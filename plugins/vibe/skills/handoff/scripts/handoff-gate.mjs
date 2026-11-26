@@ -38,6 +38,7 @@ const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/script
 const { changedPaths, visualQaFindingsProblems, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { proofGateProblems, proofTicketText } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
 
 /** Refresh the actual main branch before a publication witness can be recorded. */
 function fetchCurrentMain(worktree) {
@@ -170,6 +171,9 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   // The PR-create hook refuses an active session's PR without one placement line; checking it here keeps the gated body final.
   const placement = readSessionRecord(worktree)?.status === "active" ? placementLineProblem(readFileSync(body, "utf8")) : null;
   if (placement) throw new Error(placement);
+  const proofs = proofGateProblems(worktree, { base: targets.base.oid, bodyText: readFileSync(body, "utf8"),
+    ticketText: proofTicketText(ticket, members.map((member) => member.slice(member.indexOf("=") + 1))), runs: runsEvidence });
+  if (proofs.length) throw new Error(`proof receipts: ${proofs.join("; ")}`);
   if (ticket) {
     const criteria = runScript(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "criteria-audit.mjs"),
       "--worktree", worktree, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--at", "head",

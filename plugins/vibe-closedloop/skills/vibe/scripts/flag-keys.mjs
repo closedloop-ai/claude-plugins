@@ -186,6 +186,11 @@ export function approvalStatus(flagKeys, key) {
   return approval.decision;
 }
 
+/** Whether a session still has to record its flag keys: none recorded yet, an explicit none counting as recorded; an owned prototype needs none. */
+export function flagKeysUnrecorded(record) {
+  return Boolean(record) && !isOwnedPrototypeSession(record) && !record.flagKeys;
+}
+
 /**
  * What blocks handoff in a session's recorded keys: none recorded, a proposed
  * key without the person's yes for its current proposal, or an approved key
@@ -195,7 +200,7 @@ export function flagKeyProblems(record) {
   if (!record || isOwnedPrototypeSession(record)) {
     return [];
   }
-  if (!record.flagKeys) {
+  if (flagKeysUnrecorded(record)) {
     return ["no keys to see the work are recorded (flag-keys.mjs record)"];
   }
   const problems = [];

@@ -962,5 +962,9 @@
  "4d286793a74ee11a9491": "test fixture line rewritten in place: plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs now marks a full 40-character ready head and passes its visual QA findings file (a ready head with no local tree carries visual QA findings)",
  "1e18c039fa85c2eb76b8": "comment reworded for ISS-14116 (the hook modules moved from vibe-core into vibe; vibe-core keeps the entry points): tools/vibe-bench/src/plugin-snapshot.ts:6",
  "31b89a6a0111b2ce292d": "comment reworded for ISS-14116 (vibeHelper reads the pinned vibe's own lib/ first, then vibe-core, then the skill folder): tools/vibe-bench/src/session-preflight.ts:94",
- "4b8921b0a7855fd549e2": "comment reworded for ISS-14116 (vibe-core keeps the hook entry points and loader; the modules they run live in vibe): tools/vibe-bench/src/vibe-change-scope.ts:20"
+ "4b8921b0a7855fd549e2": "comment reworded for ISS-14116 (vibe-core keeps the hook entry points and loader; the modules they run live in vibe): tools/vibe-bench/src/vibe-change-scope.ts:20",
+ "c20f5fb33d4277f246ca": "Handoff-gate members fixture session record now carries its flag-keys record in the original write (the proof gate requires one).",
+ "2668fb2d45b27b6d1fa8": "Cloud-dispatch triage fixture session record now carries its flag-keys record in the original write (the proof gate requires one).",
+ "8db3291e364169256802": "test fixture line rewritten in place: plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs registers the NO-HEAD remote writer with a non-vibe --branch (push-check refuses a remote row with no branch, whose kind cannot be read)",
+ "c483e3e7032cb802f28a": "test fixture line rewritten in place: plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs registers the tree-less w1 writer with a non-vibe --branch (push-check refuses a row with no local tree and no branch, whose kind cannot be read)"
 }

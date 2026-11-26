@@ -117,6 +117,11 @@ Do not change code, suppress a check, shrink an allowlist yourself, skip an
 assertion, raise a timeout or update a snapshot to clear it. List pre-existing
 failures accurately. Existing tests run; nobody writes them in vibe or handoff.
 
+At handoff, confirm the reproduction was built first (red before the fix) whenever the means existed,
+each new test was proved able to fail as it was written, and each operator-facing command ran as written:
+`node ../lib/handoff/scripts/proof-receipts.mjs check --worktree <wt> --base <sha> --body <file> --ticket <file> --runs <file>`
+lists what is missing for the writer.
+
 ## Coverage advice and the missing tests list
 
 Report needed new coverage into the local plan, never author it. Check source

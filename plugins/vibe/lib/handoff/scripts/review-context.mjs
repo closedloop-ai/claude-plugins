@@ -6,6 +6,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { ticketCriteria } from "../../../skills/handoff/scripts/criteria-list.mjs";
 import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
+import { flagKeysBeforeReviewProblem } from "./proof-receipts.mjs";
 
 const fence = "```review-ticket";
 const supply = "Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].";
@@ -62,6 +63,8 @@ export function boundReviewContext(brief, worktree, orchDir, ticket) {
     try { binding = JSON.parse(blocks[0][1]); } catch { /* Use the same actionable refusal for damaged JSON. */ }
   }
   if (!binding) throw new Error(supply);
+  const flagKeysProblem = flagKeysBeforeReviewProblem(readSessionRecord(worktree));
+  if (flagKeysProblem) throw new Error(flagKeysProblem);
   const present = sessionLiveTicket(readSessionRecord(worktree) ?? {});
   const source = checkBinding(binding, ticket ?? present);
   if (present && present !== source.ticket) throw new Error(supply);

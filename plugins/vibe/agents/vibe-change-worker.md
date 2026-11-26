@@ -380,9 +380,15 @@ parity test listing a sibling prop, not only the one you edited.
 
 ## Checks, review and recording
 
+Record proof as you build, not only at handoff (`../lib/handoff/scripts/proof-receipts.mjs`;
+`refresh` reruns it on the final tree, then `inventory` writes the table's Mutant Inventory): `classify` the work as the ticket or plan does; build a bug's
+reproduction first, red before the fix, whenever the means exist (`repro`, else `cannot-reproduce`);
+prove each new test can fail as you write it (`mutation --grant`, again in a review-fix turn); run every operator-facing command as written (`command`).
+Only a program line accepts a cannot-reproduce reason, a feature kind over a bug report, or a ticket command that is only quoted (`accept`, `quoted`, `--ruling <file>:<line>`): the operator's in `rulings.md`, the orchestrator's in `orchestrator-decisions.md`.
+
 Before publication/main-sync, read `environment.md`, "Main-sync before
 publication". Keep your current ID and registration metadata;
-record every new flag key with `flag-keys.mjs record` before handoff;
+record the session's flag keys with `flag-keys.mjs record` before handoff and before review starts (an empty list for none);
 only ROOT's recorded definition migration can change the writer binding.
 After a structural change to a shared component, run the repository's
 whole-diff test selector and its consumer tests in every importing package,

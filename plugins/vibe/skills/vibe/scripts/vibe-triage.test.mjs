@@ -459,9 +459,15 @@ function vibeFixture() {
   gitAt(root, 'worktree', 'add', '-b', 'vibe/iss-13804-cloud-dispatch', worktree);
   const gitDir = gitAt(worktree, 'rev-parse', '--absolute-git-dir');
   const now = new Date().toISOString();
-  writeSessionRecord(worktree, { slug: 'iss-13804-cloud-dispatch', branch: 'vibe/iss-13804-cloud-dispatch', summary: 'Cloud worker test', ticket: 'ISS-13804', liveTicket: 'ISS-13804', liveTicketCreatedBySession: false, status: 'active', mode: 'blank', operator: OPERATOR, baseCommit: gitAt(worktree, 'rev-parse', 'HEAD'), createdAt: now, lastActiveAt: now });
+  writeSessionRecord(worktree, { slug: 'iss-13804-cloud-dispatch', branch: 'vibe/iss-13804-cloud-dispatch', summary: 'Cloud worker test', ticket: 'ISS-13804', liveTicket: 'ISS-13804', liveTicketCreatedBySession: false, status: 'active', mode: 'blank', operator: OPERATOR, baseCommit: gitAt(worktree, 'rev-parse', 'HEAD'), createdAt: now, lastActiveAt: now, flagKeys: { surfaces: [] } });
   writeFileSync(path.join(gitDir, 'vibe-spec-card.json'), JSON.stringify({ stage: 'locked', source: 'ISS-13804', criteria: [{ id: 'AC-1', text: 'Dispatch autonomously.', source: 'ISS-13804 v2' }] }), { mode: 0o600 });
   return { root, worktree, gitDir, remote };
+}
+
+/** The live ticket body and criteria inputs the handoff gate reads for a session with a live ticket. */
+function ticketInputs(gitDir) {
+  const file = (name, text) => { const target = path.join(gitDir, name); writeFileSync(target, text); return target; };
+  return { ticket: file('ticket.md', '## Acceptance criteria\n- [ ] Dispatch autonomously.\n'), audit: file('audit.json', '{}\n'), matrix: file('matrix.json', '{}\n') };
 }
 
 function sourcedCloudRequest(worktree) {
@@ -822,7 +828,7 @@ test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.
   const bodyFile = path.join(gitDir, 'body.md');
   writeFileSync(bodyFile, `PR body\n${PLACEMENT}`);
   const reviews = claudeReviewReceipts(worktree, gitDir);
-  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
+  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
   refreshImportWitness(worktree, { bodyFile });
   placementReady(t, worktree, remote);
   const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
@@ -853,13 +859,14 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
   // The inventory needs a whole repository, so this stand-in judges only the verifier evidence, with the real
   // pr-facts check and the rulings file the gate passed it.
   const runScript = (_command, args) => {
+    if (args[0].endsWith('criteria-audit.mjs')) return { status: 0, stdout: '', stderr: '' };
     const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     const rulings = value('--rulings');
     const problems = prEvidenceValidationProblems(JSON.parse(readFileSync(value('--runs'), 'utf8')), RULED_COMMIT,
       { candidateFiles: RULED_FILES, receiptDir: gitDir, rulingsText: rulings && readFileSync(rulings, 'utf8') });
     return { status: 0, stdout: JSON.stringify({ ok: problems.length === 0, blocking: { prBody: true, prEvidence: problems.length === 0 } }), stderr: '' };
   };
-  const gate = (rulings) => recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: runsFile, rulings, receipts }, { runScript });
+  const gate = (rulings) => recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: runsFile, rulings, receipts, ...ticketInputs(gitDir) }, { runScript });
   const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
   assert.throws(() => gate(undefined), /did not pass body and verifier evidence checks/, 'the cited ruling is unverified without its rulings file');
   assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: handoff gate has not passed/);
@@ -892,7 +899,7 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   const title = 'ISS-13804, ISS-13805, ISS-13806: Cloud dispatch';
   const oneMember = 'ISS-13804, ISS-13805: Cloud dispatch';
   const reviews = claudeReviewReceipts(worktree, gitDir);
-  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, title }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
+  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, title, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
 
   const before = readFileSync(path.join(gitDir, 'vibe-cloud-import.json'), 'utf8');
   assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: the session delivers member tickets ISS-13805, ISS-13806; pass --title so the gate checks the PR names them/);
