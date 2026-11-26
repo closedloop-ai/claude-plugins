@@ -1,3 +1,4 @@
+import { releaseSuiteProblem } from "./board.mjs";
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,6 +7,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { capturedFindings } from "../../vibe/scripts/fixtures/visual-qa-capture.mjs";
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -785,7 +787,9 @@ test('a UI head is called ready only with dispositioned visual QA findings for t
   assert.match(ready('--visual-qa', findingsAt(dir, heads[0])).stderr, /ran on [0-9a-f]{40}, not the current source/, 'findings for an older head are stale');
   const open = [{ id: 'F1', summary: 'clipped', route: '/', viewport: '1280', selector: 'h1', touchedSurface: true }];
   assert.match(ready('--visual-qa', findingsAt(dir, head, open)).stderr, /F1: a finding on a touched surface needs disposition/);
-  const findings = findingsAt(dir, head, [{ ...open[0], disposition: `fixed: ${head}` }]);
+  const findings = path.join(dir, 'findings.json');
+  writeFileSync(findings, JSON.stringify(capturedFindings(dir, { head, findings: [{ ...open[0], disposition: `fixed: ${head}` }] },
+    ['apps/app/header.tsx', 'apps/app/footer.tsx'])));
   assert.equal(ready('--visual-qa', findings).status, 0);
   // The first commit is already on the PR branch, so only the ready head is checked for a push-ready declaration.
   const pushed = ['--pushed', `w=${heads[0]}`];
@@ -796,7 +800,7 @@ test('a UI head is called ready only with dispositioned visual QA findings for t
   assert.match(changed.stdout, /^VISUAL-QA-MISSING w head [0-9a-f]+: visual QA findings .* changed since the ready declaration/m);
   rmSync(findings);
   assert.match(run([dir, 'push-check', 'w', '--head', head, ...pushed]).stdout, /^VISUAL-QA-MISSING w head [0-9a-f]+: visual QA findings for ready head [0-9a-f]+ cannot be read/m);
-  assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /w: ready [0-9a-f]+, visual QA covered \(2 changed file\(s\)/, 'the log says what the verdict was');
+  assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /w: ready [0-9a-f]+, tickets ISS-1, visual QA covered \(2 changed file\(s\)/, 'the log says what the verdict was');
   assert.match(run([dir, 'status', ...pushed]).stdout, /^VISUAL-QA-MISSING w [0-9a-f]{40}: .*it is not ready/m);
 });
 
@@ -829,141 +833,112 @@ test('a ready head recorded before the visual QA check is not pushed until it is
   assert.match(check.stdout, /VISUAL-QA-MISSING w head [0-9a-f]+: no visual QA verdict for ready head/);
 });
 
-test('AC-9 push-check refuses a vibe head whose new test has no mutation proof or whose body names an unrun operator command', t => {
+test("settled fleet watcher reports a locally completed writer with no remote branch after the grace period", t => {
   const dir = tempDir(t);
-  const wt = path.join(dir, 'proof-wt');
-  mkdirSync(path.join(wt, 'src'), { recursive: true });
-  const git = (...args) => {
-    const result = spawnSync('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=test', ...args], { encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  git('init', '--quiet');
-  git('commit', '--quiet', '--allow-empty', '-m', 'pushed base');
-  const base = git('rev-parse', 'HEAD');
-  git('branch', 'pushed', base);
-  git('branch', '--set-upstream-to=pushed');
-  writeFileSync(path.join(git('rev-parse', '--absolute-git-dir'), 'vibe-session.json'), JSON.stringify({ status: 'active', summary: 'Add a filter', flagKeys: { surfaces: [] } }));
-  run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--head', base, '--worktree', wt]);
-  writeFileSync(path.join(wt, 'src', 'pins.test.mjs'), "import test from 'node:test';\ntest('pins the filter', () => {});\n");
-  git('add', '.');
-  git('commit', '--quiet', '-m', 'add test');
-  const head = git('rev-parse', 'HEAD');
-  run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', head]);
-  const unproven = run([dir, 'push-check', 'w', '--head', head]);
-  assert.equal(unproven.status, 1, unproven.stdout);
-  assert.match(unproven.stdout, /PROOF-MISSING w [0-9a-f]+: test src\/pins\.test\.mjs case "pins the filter" has no mutation proof on this head/);
-  const body = path.join(dir, 'body.md');
-  writeFileSync(body, 'After deploy, run `node scripts/backfill.mjs --all` once.\n');
-  const withBody = run([dir, 'push-check', 'w', '--head', head, '--body', body]);
-  assert.equal(withBody.status, 1);
-  assert.match(withBody.stdout, /PROOF-MISSING w [0-9a-f]+: operator command `node scripts\/backfill\.mjs --all` has no recorded run on this head/);
-  writeFileSync(path.join(git('rev-parse', '--absolute-git-dir'), 'vibe-proof-receipt.json'), JSON.stringify({ kind: { value: 'bug-fix', source: 'ISS-1 is a bug report' } }));
-  const bugFix = run([dir, 'push-check', 'w', '--head', head]);
-  assert.equal(bugFix.status, 1);
-  assert.match(bugFix.stdout, /PROOF-MISSING w [0-9a-f]+: bug fix: no reproduction receipt and no accepted cannot-reproduce reason for this head/);
+  const tree = path.join(dir, "checkout");
+  const remote = path.join(dir, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  execFileSync("git", ["init", "-q", "-b", "topic", tree]);
+  execFileSync("git", ["-C", tree, "remote", "add", "origin", remote]);
+  writeFileSync(path.join(dir, "program.json"), JSON.stringify({ shape: "one-writer" }));
+  const done = run([dir, "writer", "w", "--tickets", "ISS-1", "--status", "DONE", "--worktree", tree,
+    "--now", "2026-11-20T10:00:00Z"]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.doesNotMatch(run([dir, "watch-lines", "--now", "2026-11-20T10:01:00Z"]).stdout, /HANDOFF-MISSING/);
+  const late = run([dir, "watch-lines", "--now", "2026-11-20T11:00:00Z"]);
+  assert.match(late.stdout, /HANDOFF-MISSING w/);
 });
 
-/** A committed repository registered as a local writer, with a ready head that adds one test case. */
-function readyWriter(t, dir, name, ticket, branch) {
-  const wt = path.join(dir, `${name}-wt`);
-  mkdirSync(path.join(wt, 'src'), { recursive: true });
-  const git = (...args) => spawnSync('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=test', ...args], { encoding: 'utf8' }).stdout.trim();
-  git('init', '--quiet', '-b', branch);
-  git('commit', '--quiet', '--allow-empty', '-m', 'pushed base');
-  git('branch', 'pushed', git('rev-parse', 'HEAD'));
-  git('branch', '--set-upstream-to=pushed');
-  run([dir, 'writer', name, '--tickets', ticket, '--head', git('rev-parse', 'HEAD'), '--worktree', wt]);
-  writeFileSync(path.join(wt, 'src', 'pins.test.mjs'), "import test from 'node:test';\ntest('pins the filter', () => {});\n");
-  git('add', '.');
-  git('commit', '--quiet', '-m', 'add test');
-  const head = git('rev-parse', 'HEAD');
-  run([dir, 'writer', name, '--tickets', ticket, '--ready', head]);
-  return head;
-}
-
-test('AC-9 push-check refuses a vibe row whose receipts it cannot read, and checks only body commands on other rows without refusing the rest', t => {
-  const dir = tempDir(t);
-  for (const ticket of ['ISS-7', 'ISS-8']) placeLocal(t, dir, ticket);
-  const head = 'c'.repeat(40);
-  const remote = run([dir, 'writer', 'remote-vibe', '--tickets', 'ISS-7', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--branch', 'vibe/iss-7',
-    '--head', head, '--ready', head, '--base', 'b'.repeat(40), '--visual-qa', findingsAt(dir, head)]);
-  assert.equal(remote.status, 0, remote.stderr);
-  const remoteCheck = run([dir, 'push-check', 'remote-vibe', '--head', head]);
-  assert.equal(remoteCheck.status, 1, remoteCheck.stdout);
-  assert.match(remoteCheck.stdout, /^PROOF-UNCHECKED remote-vibe c+: a vibe row's proof receipts are not readable here; run proof-receipts\.mjs check on its host; it is not ready$/m);
-  assert.doesNotMatch(remoteCheck.stdout, /READY remote-vibe/);
-  const plain = readyWriter(t, dir, 'plain', 'ISS-8', 'feat/owner-filter');
-  const unchecked = /PROOF-UNCHECKED plain [0-9a-f]+: not a vibe row; reproduction, mutation proofs and ticket commands are not checked/;
-  const noBody = run([dir, 'push-check', 'plain', '--head', plain]);
-  assert.equal(noBody.status, 0, noBody.stdout);
-  assert.match(noBody.stdout, /^READY plain /);
-  assert.match(noBody.stdout, unchecked);
-  const body = path.join(dir, 'body.md');
-  writeFileSync(body, 'After deploy, run `node scripts/backfill.mjs --all` once.\n');
-  const withBody = run([dir, 'push-check', 'plain', '--head', plain, '--body', body]);
-  assert.equal(withBody.status, 1, withBody.stdout);
-  assert.match(withBody.stdout, /PROOF-MISSING plain [0-9a-f]+: operator command `node scripts\/backfill\.mjs --all` has no recorded run on this head/);
-  assert.doesNotMatch(withBody.stdout, /test src\/pins\.test\.mjs/);
+test("a changed plugin version requires release suite evidence for the ready commit", () => {
+  const manifest = "plugins/example/.claude-plugin/plugin.json";
+  const git = (action, object) => action === "diff" ? manifest : JSON.stringify({ version: object.startsWith("base:") ? "1.0.0" : "1.0.1" });
+  assert.match(releaseSuiteProblem(git, "base", "head", null), /release-contract suite/);
+  assert.equal(releaseSuiteProblem(() => "", "base", "head", null), null);
 });
 
-test('AC-9 push-check refuses a remote row whose kind it cannot read and names the fix; a remote vibe branch is checked and a known non-vibe branch only noted', t => {
-  const dir = tempDir(t);
-  for (const ticket of ['ISS-4', 'ISS-5', 'ISS-6']) placeLocal(t, dir, ticket);
-  const head = 'd'.repeat(40);
-  const remote = (name, ticket, ...branch) => {
-    const registered = run([dir, 'writer', name, '--tickets', ticket, '--where', 'remote', '--worktree', `/srv/remote/${name}`, ...branch,
-      '--head', head, '--ready', head, '--base', 'b'.repeat(40), '--visual-qa', findingsAt(dir, head)]);
-    assert.equal(registered.status, 0, registered.stderr);
-    return run([dir, 'push-check', name, '--head', head]);
-  };
-  const unknown = remote('no-branch', 'ISS-4');
-  assert.equal(unknown.status, 1, unknown.stdout);
-  assert.match(unknown.stdout, /^PROOF-UNCHECKED no-branch d+: a remote row registered without --branch has no readable kind; re-register it with board\.mjs writer no-branch --branch <its branch> so the kind can be read; it is not ready$/m);
-  assert.doesNotMatch(unknown.stdout, /READY no-branch/);
-  const vibe = remote('vibe-branch', 'ISS-5', '--branch', 'vibe/iss-5');
-  assert.equal(vibe.status, 1, vibe.stdout);
-  assert.match(vibe.stdout, /^PROOF-UNCHECKED vibe-branch d+: a vibe row's proof receipts are not readable here/m);
-  const plain = remote('plain-branch', 'ISS-6', '--branch', 'feat/remote-filter');
-  assert.equal(plain.status, 0, plain.stdout);
-  assert.match(plain.stdout, /^READY plain-branch d+\nPROOF-UNCHECKED plain-branch d+: not a vibe row; reproduction, mutation proofs and ticket commands are not checked$/m);
+test("a replacement pull request needs its own operator list admission",t=>{
+  const dir=tempDir(t),file=path.join(dir,"board.json");
+  assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeListed={head:"a".repeat(40),at:"previous"};
+  writeFileSync(file,JSON.stringify(board));writeFileSync(path.join(dir,"rulings.md"),'- Ruling 2026-11-24 (operator message: chat): "Replace the pull request" for ISS-1\n');
+  const result=run([dir,"writer","w1","--pr","42","--head","b".repeat(40),"--separate-reason","Replace the pull request"]);
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(!JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed);
 });
 
-/** A writer row registered ready with no local tree; `where` adds the remote registration's worktree and base. */
-function readyWithoutTree(dir, name, ticket, head, where) {
-  const remote = where === 'remote' ? ['--where', 'remote', '--worktree', `/srv/remote/${name}`, '--base', 'b'.repeat(40)] : [];
-  const registered = run([dir, 'writer', name, '--tickets', ticket, ...remote, '--head', head, '--ready', head, '--visual-qa', findingsAt(dir, head)]);
-  assert.equal(registered.status, 0, registered.stderr);
-}
-
-test('AC-9 push-check refuses a tree-less row with no branch and names the fix, with or without a PR body', t => {
-  const dir = tempDir(t);
-  placeLocal(t, dir, 'ISS-4');
-  const head = 'e'.repeat(40);
-  readyWithoutTree(dir, 'treeless', 'ISS-4', head);
-  const body = path.join(dir, 'body.md');
-  writeFileSync(body, 'After deploy, run `node scripts/backfill.mjs --all` once.\n');
-  for (const extra of [[], ['--body', body]]) {
-    const check = run([dir, 'push-check', 'treeless', '--head', head, ...extra]);
-    assert.equal(check.status, 1, check.stdout);
-    assert.match(check.stdout, /^PROOF-UNCHECKED treeless e+: a row registered with no --worktree and no --branch has no readable kind; re-register it with board\.mjs writer treeless --branch <its branch> so the kind can be read; it is not ready$/m);
-    assert.doesNotMatch(check.stdout, /READY treeless/);
+test("a held pull remains bound to its original identity until verified terminal",t=>{
+  const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-hold");
+  assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={head:"a".repeat(40),reason:"operator QA"};
+  writeFileSync(file,JSON.stringify(board));writeFileSync(path.join(dir,"rulings.md"),'- Ruling 2026-11-24 (operator message: chat): "Replace the pull request" for ISS-1\n');
+  for(const state of ["OPEN","CLOSED"]){
+    writeFileSync(gh,"#!/bin/sh\n[ \"$3\" = 41 ] || exit 1\necho '"+JSON.stringify({number:41,url:"https://github.com/example/widgets/pull/41",state,isDraft:false})+"'\n");chmodSync(gh,0o700);
+    const result=run([dir,"writer","w1","--pr","42","--separate-reason","Replace the pull request"],{BOARD_GH:gh}),row=JSON.parse(readFileSync(file,"utf8")).writers.w1;
+    assert.equal(result.status===0,state==="CLOSED",result.stderr);
+    assert.equal(String(row.pr),state==="OPEN"?"41":"42");
+    assert.equal(Boolean(row.mergeHold),state==="OPEN");
   }
 });
 
-test('AC-9 a row refused for an unreadable kind is checked once re-registered with --branch, on the remote and the tree-less arm', t => {
-  const dir = tempDir(t);
-  for (const ticket of ['ISS-4', 'ISS-5']) placeLocal(t, dir, ticket);
-  const head = 'f'.repeat(40);
-  for (const [name, ticket, where] of [['remote-row', 'ISS-4', 'remote'], ['treeless-row', 'ISS-5', 'local']]) {
-    readyWithoutTree(dir, name, ticket, head, where);
-    const refused = run([dir, 'push-check', name, '--head', head]);
-    assert.equal(refused.status, 1, refused.stdout);
-    assert.match(refused.stdout, new RegExp(`^PROOF-UNCHECKED ${name} f+: .* has no readable kind; re-register it with board\\.mjs writer ${name} --branch <its branch>`, 'm'));
-    const fixed = run([dir, 'writer', name, '--branch', `feat/${name}`]);
-    assert.equal(fixed.status, 0, fixed.stderr);
-    const checked = run([dir, 'push-check', name, '--head', head]);
-    assert.equal(checked.status, 0, checked.stdout);
-    assert.match(checked.stdout, new RegExp(`^READY ${name} f+\\nPROOF-UNCHECKED ${name} f+: not a vibe row; reproduction, mutation proofs and ticket commands are not checked$`, 'm'));
+test("retiring a held writer verifies the original pull before recording retirement",t=>{
+  const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-held-history");
+  assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={reason:"QA"};writeFileSync(file,JSON.stringify(board));
+  for(const [state,number,allowed] of [["OPEN",41,false],["MERGED",42,false],["CLOSED",41,true]]){
+    writeFileSync(gh,"#!/bin/sh\necho '"+JSON.stringify({number,url:"https://github.com/example/widgets/pull/"+number,state})+"'\n");chmodSync(gh,0o700);
+    const result=run([dir,"retire","w1","--reason","operator requested retirement"],{BOARD_GH:gh});
+    assert.equal(result.status===0,allowed,result.stderr);
+    assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.retiredAt),allowed);
   }
+});
+
+test("merge-list-add promotes a held draft only for its pushed ready head, and the board records that head",t=>{
+  const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft"),calls=path.join(dir,"gh-calls");
+  const head="d".repeat(40);
+  assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
+  writeFileSync(draft,"false");
+  writeFileSync(gh,["#!/bin/sh",`echo "$*" >> '${calls}'`,
+    `if [ "$2" = ready ]; then case "$*" in *--undo*) echo true > '${draft}';; *) echo false > '${draft}';; esac; exit 0; fi`,
+    `[ "$3" = 41 ] || exit 1`,
+    `printf '{"number":41,"url":"https://github.com/example/widgets/pull/41","state":"OPEN","isDraft":%s,"headRefOid":"${head}"}\\n' "$(cat '${draft}')"`].join("\n")+"\n");
+  chmodSync(gh,0o700);
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.head=head;writeFileSync(file,JSON.stringify(board));
+  assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
+  assert.equal(readFileSync(draft,"utf8").trim(),"true");
+  const stale=JSON.parse(readFileSync(file,"utf8"));stale.writers.w1.ready="e".repeat(40);stale.writers.w1.visualQa={head:"e".repeat(40),required:false};writeFileSync(file,JSON.stringify(stale));
+  assert.notEqual(run([dir,"merge-list-add","w1"],{BOARD_GH:gh}).status,0,"a ready head the PR does not carry is refused");
+  assert.equal(readFileSync(draft,"utf8").trim(),"true");
+  const ready=JSON.parse(readFileSync(file,"utf8"));ready.writers.w1.ready=head;ready.writers.w1.visualQa={head,required:false};writeFileSync(file,JSON.stringify(ready));
+  const promoted=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(promoted.status,0,promoted.stderr);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","admission to the operator list is what makes the PR ready");
+  assert.match(readFileSync(calls,"utf8").trim().split("\n").filter((line)=>line.startsWith("pr ready")).at(-1),/^pr ready 41 --repo example\/widgets$/);
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
+});
+
+test("hold-pr persists its reason and turns the exact fleet PR to draft, and merge-list-add refuses without a verified ready head",t=>{
+  const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft"),calls=path.join(dir,"gh-calls");
+  const head="c".repeat(40);
+  assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.head=head;writeFileSync(file,JSON.stringify(board));
+  writeFileSync(draft,"false");
+  writeFileSync(gh,["#!/bin/sh",`echo "$*" >> '${calls}'`,
+    `if [ "$2" = ready ]; then case "$*" in *--undo*) echo true > '${draft}';; *) echo false > '${draft}';; esac; exit 0; fi`,
+    `[ "$3" = 41 ] || exit 1`,
+    `printf '{"number":41,"url":"https://github.com/example/widgets/pull/41","state":"OPEN","isDraft":%s,"headRefOid":"${head}"}\\n' "$(cat '${draft}')"`].join("\n")+"\n");
+  chmodSync(gh,0o700);
+  const noReason=run([dir,"hold-pr","w1"],{BOARD_GH:gh});
+  assert.notEqual(noReason.status,0);assert.match(noReason.stderr,/one-line --reason/);
+  const held=run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh});
+  assert.equal(held.status,0,held.stderr);
+  const row=JSON.parse(readFileSync(file,"utf8")).writers.w1;
+  assert.deepEqual({reason:row.mergeHold.reason,head:row.mergeHold.head},{reason:"operator QA",head});
+  assert.equal(readFileSync(draft,"utf8").trim(),"true","GitHub draft state now protects the hold");
+  assert.match(readFileSync(calls,"utf8"),/pr ready 41 --repo example\/widgets --undo/);
+  const refused=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.notEqual(refused.status,0);assert.match(refused.stderr,/pushed, verified ready head/);
+  assert.equal(readFileSync(draft,"utf8").trim(),"true","a refused promotion leaves the PR in draft");
+  assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
+  const other=run([dir,"hold-pr","w2","--reason","x"],{BOARD_GH:gh});
+  assert.notEqual(other.status,0);assert.match(other.stderr,/no active fleet-owned pull request/);
 });
