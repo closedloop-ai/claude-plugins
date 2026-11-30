@@ -118,6 +118,38 @@ test("AC-1 a feature ticket whose plan classifies the work as a bug fix is refus
   assert.deepEqual(gate(f, { ticketText }), []);
 });
 
+test("AC-1 the plan line the writer instructions name classifies the work, and its feature form does not", (t) => {
+  const instructions = readFileSync(fileURLToPath(new URL("../../../agents/vibe-change-worker.md", import.meta.url)), "utf8");
+  const named = /`classify` the work as the ticket or plan does and record it in the plan as `(Kind: bug fix)` or `(Kind: feature)`/.exec(instructions.replace(/\s+/g, " "));
+  assert.ok(named, "vibe-change-worker.md names the plan's kind line in its classify sentence");
+  const f = fixture(t, { summary: "Archived filter on the Sessions list" });
+  const ticketText = "## Feature\nAdd an archived filter to the Sessions list.\n";
+  proveAddTest(f);
+  const { plans } = localPlanPaths(f.worktree);
+  mkdirSync(plans, { recursive: true });
+  writeFileSync(path.join(plans, "wt.md"), `# Implementation Plan: archived filter\n\n## Summary\n\n- ${named[2]}\n`);
+  assert.deepEqual(gate(f, { ticketText }), [], "the feature line does not classify the work as a bug fix");
+  writeFileSync(path.join(plans, "wt.md"), `# Implementation Plan: archived filter\n\n## Summary\n\n- ${named[1]}\n`);
+  assert.deepEqual(gate(f, { ticketText }), ["bug fix: no reproduction receipt and no accepted cannot-reproduce reason for this head (proof-receipts.mjs repro)"]);
+});
+
+test("AC-10 AC-4 a surface named like a lane is reproduced on, at record time and at the gate; a test-file surface is still refused", (t) => {
+  for (const surface of ["GitHub integration settings", "the status mutation toast", "e2e status page"]) {
+    const f = fixture(t);
+    classifyWork(f.worktree, { kind: "bug-fix", source: "ISS-1 is a bug report" });
+    reproduce(f, { surface });
+    proveAddTest(f);
+    assert.deepEqual(gate(f, { ticketText: `## Bug report\nSteps to reproduce: open ${surface}; it shows none.\n` }), [], surface);
+  }
+  const f = fixture(t);
+  assert.throws(() => reproduce(f, { surface: "src/add.test.mjs" }), /test lane result is never a reproduction/);
+  classifyWork(f.worktree, { kind: "bug-fix", source: "ISS-1 is a bug report" });
+  reproduce(f);
+  proveAddTest(f);
+  editReceipt(f, (receipt) => { receipt.reproduction.surface = "src/add.test.mjs"; });
+  assert.ok(gate(f, { ticketText: `${TICKET}Seen in src/add.test.mjs.\n` }).some((problem) => problem.startsWith("bug fix: a test lane result is never a reproduction (src/add.test.mjs)")));
+});
+
 test("AC-4 a unit, integration, mutation or e2e lane run is never a reproduction", (t) => {
   const f = fixture(t);
   const lanes = ["pnpm vitest run src/add.test.ts", "node --test src/add.test.mjs", "pnpm test:e2e", "uv run pytest tools", "npx playwright test",

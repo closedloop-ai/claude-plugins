@@ -11,7 +11,7 @@
 // them. The handoff gate, its PR-create read side and the fleet push-check
 // refuse through proofGateProblems (a non-vibe row: bodyCommandProblems); the
 // review launch refuses a session with no flag-keys record through
-// flagKeysBeforeReviewProblem.
+// flag-keys.mjs's flagKeysBeforeReviewProblem.
 //
 // Usage, recording:
 //   proof-receipts.mjs classify  --worktree <wt> --kind bug-fix|feature --source <ticket type or plan line>
@@ -46,7 +46,7 @@ import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { addedLineNumbers, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths } from "../../vibe/scripts/session-artifact-paths.mjs";
 import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
-import { flagKeyProblems, flagKeysUnrecorded } from "../../../skills/vibe/scripts/flag-keys.mjs";
+import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -98,8 +98,9 @@ function oneOf(value, allowed, message) {
   return value;
 }
 
+/** A surface is refused only as a test file; lane words are checked in the commands, since a surface may be named "integration settings". */
 function laneProblem(surface, commands) {
-  const lane = [surface, ...commands].find((text) => text && (TEST_LANE.test(text) || isTestFile(text) || isCollectedTestFile(text)));
+  const lane = [surface, ...commands].find((text) => text && (isTestFile(text) || isCollectedTestFile(text))) ?? commands.find((text) => text && TEST_LANE.test(text));
   return lane ? `a test lane result is never a reproduction (${lane}); reproduce the reported behavior on the surface the report names` : null;
 }
 
@@ -313,12 +314,6 @@ export function refreshProofs(worktree) {
     } catch (error) { problems.push(`${label}: ${error.message}`); }
   }
   return { ...readProofReceipt(worktree), problems };
-}
-
-/** Why a review cannot start yet: a vibe session with no flag-keys record, or null. */
-export function flagKeysBeforeReviewProblem(record) {
-  return flagKeysUnrecorded(record)
-    ? "record the session's flag keys before review starts (flag-keys.mjs record; an empty surfaces list records none)" : null;
 }
 
 function normalized(text) {

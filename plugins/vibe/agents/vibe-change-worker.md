@@ -382,7 +382,7 @@ parity test listing a sibling prop, not only the one you edited.
 ## Checks, review and recording
 
 Record proof as you build, not only at handoff (`../lib/handoff/scripts/proof-receipts.mjs`;
-`refresh` reruns it on the final tree, then `inventory` writes the table's Mutant Inventory): `classify` the work as the ticket or plan does; build a bug's
+`refresh` reruns it on the final tree, then `inventory` writes the table's Mutant Inventory): `classify` the work as the ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`; build a bug's
 reproduction first, red before the fix, whenever the means exist (`repro`, else `cannot-reproduce`);
 prove each new test can fail as you write it (`mutation --grant`, again in a review-fix turn); run every operator-facing command as written (`command`).
 Only a program line accepts a cannot-reproduce reason, a feature kind over a bug report, or a ticket command that is only quoted (`accept`, `quoted`, `--ruling <file>:<line>`): the operator's in `rulings.md`, the orchestrator's in `orchestrator-decisions.md`.

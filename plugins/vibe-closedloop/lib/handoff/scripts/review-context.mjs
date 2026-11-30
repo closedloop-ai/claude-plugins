@@ -6,7 +6,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { ticketCriteria } from "../../../skills/handoff/scripts/criteria-list.mjs";
 import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
-import { flagKeysBeforeReviewProblem } from "./proof-receipts.mjs";
+import { flagKeysBeforeReviewProblem } from "../../../skills/vibe/scripts/flag-keys.mjs";
 
 const fence = "```review-ticket";
 const supply = "Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].";
