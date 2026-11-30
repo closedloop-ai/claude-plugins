@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { probeCloudCapabilities, startDockerProbe } from "./cloud-capability-probe.mjs";
+import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, redactSecrets, startDockerProbe } from "./cloud-capability-probe.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 
 const COMMIT = "a".repeat(40);
@@ -33,7 +33,7 @@ test("ISS-14476 fixed cloud capability lane refuses caller argv and uses only th
   }
 });
 
-function fixture(t, { missingDocker = false, missingSocket = false, pullFails = false, electronFails = false, composeFails = false } = {}) {
+function fixture(t, { missingDocker = false, missingSocket = false, pullFails = false, electronFails = false, composeFails = false, root = false, electronOutput } = {}) {
   const home = makeHome("vibe-probe-capability-");
   t.after(home.cleanup);
   const calls = [];
@@ -41,6 +41,7 @@ function fixture(t, { missingDocker = false, missingSocket = false, pullFails = 
   let time = 0;
   const run = () => probeCloudCapabilities({
     directory: home.root,
+    root,
     now: () => time,
     wait: async (ms) => { time += 2_500 * ms; },
     socketExists: () => !missingSocket,
@@ -53,7 +54,7 @@ function fixture(t, { missingDocker = false, missingSocket = false, pullFails = 
     command: async (file, args) => {
       calls.push([file, ...args]);
       if (file === "xvfb-run") {
-        if (electronFails) return NO("xauth not found", "Xvfb failed", 3);
+        if (electronFails) return NO(electronOutput ?? "xauth not found", "Xvfb failed", 3);
         return YES(args.includes("--version") ? "v43.8.4" : "Electron loaded about:blank on its virtual display");
       }
       if (args[0] === "compose") return composeFails ? NO("compose unavailable", "no plugin") : YES("Docker Compose version v5.7.1");
@@ -211,4 +212,53 @@ test("AC-101 Docker bootstrap is proven only by a running daemon or the default-
   assert.equal(dataRoot(calls[0]), path.join(defaultDirectory, "data"), "the default driver keeps its data root where the caller placed it");
   assert.ok(!calls[0].includes("--storage-driver"), "the default driver passes no storage driver, like a plain dockerd");
   assert.equal(dataRoot(calls[1]), path.join(home.root, "vfs", "data"));
+});
+
+test("ISS-14874 AC-3 the probe starts Electron with --no-sandbox as root, as Playwright's Electron loader does on Linux", async (t) => {
+  const f = fixture(t, { root: true });
+  const report = await f.run();
+  const electron = f.calls.filter(([command]) => command === "xvfb-run");
+  assert.equal(electron.length, 2);
+  for (const call of electron) {
+    assert.deepEqual(call.slice(0, 7), ["xvfb-run", "-a", "pnpm", "--package=electron@43.8.4", "dlx", "electron", "--no-sandbox"]);
+  }
+  assert.equal(electron[0].at(-1), "--version");
+  assert.match(electron[1].at(-1), /cloud-capability-electron\.cjs$/);
+  assert.equal(report.electron.window.result, "YES");
+  assert.ok(!electronProbeArgs(false).includes("--no-sandbox"), "a non-root probe keeps Electron's sandbox");
+  assert.ok(electronProbeArgs(true).includes("--no-sandbox"));
+});
+
+test("ISS-14874 AC-2 a failed capability check returns each failing command's last lines, secrets redacted", async (t) => {
+  const output = ["starting", "line two", "proxy https://user:hunter2@proxy.invalid:3128", "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123",
+    "[1234:ERROR:zygote_host_impl_linux.cc(100)] Running as root without --no-sandbox is not supported."].join("\n");
+  const outcome = await fixture(t, { electronFails: true, electronOutput: output, pullFails: true }).run();
+  const line = capabilityFailureLine(outcome, { zsh: { result: "NO", exitCode: 1, output: "dpkg-query: no packages found matching zsh\n" } });
+  assert.match(line, /^CLOUD_CAPABILITY_FAILURES \{/);
+  const failures = JSON.parse(line.slice("CLOUD_CAPABILITY_FAILURES ".length));
+  assert.deepEqual(Object.keys(failures).sort(), ["defaultHello", "electronVersion", "electronWindow", "vfsHello", "zsh"]);
+  assert.equal(failures.electronVersion.exitCode, 3);
+  assert.equal(failures.electronVersion.reason, "Xvfb failed");
+  assert.equal(failures.electronVersion.tail.length, 4, "only the last lines");
+  assert.match(failures.electronVersion.tail.at(-1), /Running as root without --no-sandbox/);
+  assert.doesNotMatch(line, /hunter2|ghp_abcdefghijklmnop/);
+  assert.match(line, /<redacted>/);
+  assert.equal(failures.zsh.tail[0], "dpkg-query: no packages found matching zsh");
+  assert.equal(failures.defaultHello.tail[0], "rate limited");
+  assert.equal(failures.electronWindow.reason, "the pinned Electron version did not start under Xvfb");
+  const passing = await fixture(t).run();
+  assert.equal(capabilityFailureLine(passing), "CLOUD_CAPABILITY_FAILURES {}");
+  const huge = { ...passing, electron: { version: { result: "NO", exitCode: 1, output: Array.from({ length: 50 }, (_, i) => `${i} ${"x".repeat(400)}`).join("\n") },
+    window: { result: "NO", exitCode: 1, output: "y".repeat(5000) } } };
+  const bounded = capabilityFailureLine(huge);
+  assert.ok(Buffer.byteLength(bounded) <= 1800, "the line stays inside the lane's stdout tail");
+  assert.ok(JSON.parse(bounded.slice("CLOUD_CAPABILITY_FAILURES ".length)).electronWindow, "every failing command keeps its entry");
+});
+
+test("ISS-14874 redaction removes credentials from capability output", () => {
+  assert.doesNotMatch(redactSecrets("Authorization: Bearer abcdefghijklmnop"), /abcdefghijklmnop/);
+  assert.equal(redactSecrets("curl -H 'X: Bearer abcdefghijklmnop'"), "curl -H 'X: Bearer <redacted>'");
+  assert.equal(redactSecrets("npm_config_password='s3cret value'"), "npm_config_password=<redacted>");
+  assert.equal(redactSecrets("git clone https://x-access-token:abc@github.com/o/r"), "git clone https://<redacted>@github.com/o/r");
+  assert.equal(redactSecrets("plain output"), "plain output");
 });

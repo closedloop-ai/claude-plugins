@@ -59,6 +59,9 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   record({...CHECKS,chromium:false,dockerBootstrap:true});
   assert.equal(admitCloudEnvironment([{name:"docker-setup",command:"pnpm docker:ensure",containerPnpm:true}],
     {...inputs,currentAccount:PIN.accountUuid}), null);
+  // ISS-14874 AC-9: no daemon runs at lane start (docker false), but the measured bootstrap starts one.
+  assert.equal(admitCloudEnvironment([{name:"web-container",command:"e2e/run-containerized.sh -- --list",cloudE2E:"(preflight)"}],
+    {...inputs,currentAccount:PIN.accountUuid}), null);
   assert.throws(check, /desktop-tests.*chromium/, "a partial new measurement supersedes a passing measurement");
   assert.equal(record(CHECKS), true);
   assert.equal(record(CHECKS, { outcome: { name: "cloud-capabilities", exitCode: 1, stdoutTail: "" } }), false);
@@ -141,7 +144,7 @@ test("ISS-14476 classifies each lane and refuses incomplete, excessive, credenti
     { name: "api-ci", command: JSON.stringify({ workflow: {}, job: { steps: [{ run: "pnpm test", "working-directory": "apps/api" }] } }), workflow: {} },
   ]);
   assert.deepEqual(classified[0].prerequisites, { packages: [], capabilities: [], env: null });
-  assert.deepEqual(classified[1].prerequisites.capabilities, ["docker"]);
+  assert.deepEqual(classified[1].prerequisites.capabilities, ["dockerBootstrap"], "the lane starts the daemon itself, so the measured bootstrap admits it");
   assert.deepEqual(classified[2].prerequisites.capabilities, ["workspace", "ports", "chromium", "chromium1254", "display"]);
   assert.deepEqual(classified[2].prerequisites.packages, ["@repo/required"]);
   assert.equal(classified[3].prerequisites.env.kind, "api-test");

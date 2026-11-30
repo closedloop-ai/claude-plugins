@@ -124,8 +124,9 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     if (capabilities.includes("controlNamespace")) capabilities.push("nonRoot","ports");
     if (capabilities.includes("chromium")) capabilities.push("chromium1254");
     if (ordinary && requiresSetup && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")) capabilities.push("workspace");
-    if (lane.cloudE2E && lane.command.startsWith("e2e/")) capabilities.push("docker");
-    if (lane.containerPnpm) capabilities.push("dockerBootstrap");
+    // A containerized lane starts the daemon itself when none runs (cloud-validation-e2e.mjs dockerStartCommand), so the
+    // measured bootstrap admits it; a daemon already running at lane start is not required.
+    if (lane.containerPnpm || (lane.cloudE2E && lane.command.startsWith("e2e/"))) capabilities.push("dockerBootstrap");
     else if (lane.cloudE2E && lane.command.startsWith("pnpm")) capabilities.push("display");
     const needsEnv = ordinary && commands.some((command) => API_TEST?.test(command));
     if (needsEnv) capabilities.push("nonRoot");
@@ -329,7 +330,9 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
     }
     const artifact = result.artifact ? artifactReader(request, result.artifact) : null;
-    return { ...result, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,
+    // Each lane report says where it ran; a lane routed elsewhere was refused before dispatch.
+    const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map((lane) => ({ ...lane, ranOn: "claude-cloud" })) } : {};
+    return { ...result, ...lanesWhere, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}) };
   }));
 }

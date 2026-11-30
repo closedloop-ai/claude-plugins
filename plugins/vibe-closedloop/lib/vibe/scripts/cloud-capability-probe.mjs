@@ -28,7 +28,7 @@ async function run(command, args, seconds) {
 }
 
 /** Measure the lane tools the cloud worker shell actually selects: zsh's configured packages and the exact tool versions. */
-export async function measureLaneTools(command = run) {
+export async function measureLaneTools(command = run, failures = {}) {
   const probes = [
     // dpkg's own state, not `zsh --version`: an unpacked but unconfigured zsh still runs (r24 left both iU).
     ["zsh", "dpkg-query", ["-W", "-f=${Status}\\n", "zsh", "zsh-common"], /^install ok installed\ninstall ok installed$/],
@@ -43,6 +43,7 @@ export async function measureLaneTools(command = run) {
     // The capture merges stderr, where uv prints environment deprecation warnings ahead of the version line.
     const output = result.output.split("\n").filter((line) => !/^warning: /.test(line)).join("\n").trim();
     flags[name] = result.result === "YES" && version.test(output);
+    if (!flags[name]) failures[name] = result.result === "YES" ? { ...result, reason: "unexpected version output" } : result;
   }
   return flags;
 }
@@ -117,9 +118,18 @@ async function dockerDriver(driver, dir, { command, start, socketExists, wait, n
   return { daemon: started, helloWorld, cleanup: stopped ? "YES" : "NO" };
 }
 
+/**
+ * Electron's arguments under Xvfb. Cloud lanes run as root, and Electron refuses to start as root without
+ * `--no-sandbox` ("Running as root without --no-sandbox is not supported"), so the probe starts it the way Playwright's
+ * Electron loader does on Linux: with `--no-sandbox` whenever the probe itself is root.
+ */
+export function electronProbeArgs(root = process.getuid?.() === 0) {
+  return ["-a", "pnpm", `--package=electron@${ELECTRON_VERSION}`, "dlx", "electron", ...(root ? ["--no-sandbox"] : [])];
+}
+
 /** Observe fixed capability commands only. Absent capabilities are measured outcomes, with every command captured. */
 export async function probeCloudCapabilities({ directory, defaultDirectory = path.join(directory, "overlay-default"), command = run, start = startDockerProbe, socketExists = existsSync, wait = sleep,
-  now = Date.now } = {}) {
+  now = Date.now, root = process.getuid?.() === 0 } = {}) {
   const dependencies = { command, start, socketExists, wait, now };
   const compose = await command("docker", ["compose", "version"], 10);
   const defaultDriver = await dockerDriver("default", defaultDirectory, dependencies);
@@ -128,7 +138,7 @@ export async function probeCloudCapabilities({ directory, defaultDirectory = pat
       electron: { version: fail("previous owned daemon did not stop"), window: fail("Electron did not run") } };
   }
   const vfsDriver = await dockerDriver("vfs", path.join(directory, "vfs"), dependencies);
-  const electronArgs = ["-a", "pnpm", `--package=electron@${ELECTRON_VERSION}`, "dlx", "electron"];
+  const electronArgs = electronProbeArgs(root);
   let version = await command("xvfb-run", [...electronArgs, "--version"], 120);
   if (version.result === "YES" && !version.output.includes(`v${ELECTRON_VERSION}`)) version = fail("Electron did not report its pinned version", version.output);
   let window = version.result === "YES"
@@ -153,6 +163,44 @@ export function capabilityReasonLine({defaultDriver,vfsDriver}) {
     reasons[name]=String(outcome.reason || last || `exit ${outcome.exitCode}`).replace(/\s+/g," ").slice(-40);
   }
   return "CLOUD_CAPABILITY_REASONS "+JSON.stringify(reasons);
+}
+
+const FAILURE_LINES = 4;
+const FAILURE_LINE_CHARS = 160;
+const FAILURE_LINE_BYTES = 1800;
+
+/** `text` with URL userinfo, bearer tokens, known token shapes and secret-named assignments replaced by `<redacted>`. */
+export function redactSecrets(text) {
+  return String(text ?? "")
+    .replace(/([a-z][\w+.-]*:\/\/)[^\s/@]+@/gi, "$1<redacted>@")
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16})\b/g, "<redacted>")
+    .replace(/\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1$2<redacted>");
+}
+
+/**
+ * Each failed capability command's last lines of output, secrets redacted, on one line that stays in the lane's
+ * stdout tail ahead of the runtime report, so the lane result shows why a check failed. The probe's
+ * full streams stay private; this line carries only the tail of each failing command.
+ */
+export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, electron }, laneTools = {}) {
+  const outcomes = { compose, defaultDaemon: defaultDriver?.daemon, defaultHello: defaultDriver?.helloWorld, vfsDaemon: vfsDriver?.daemon,
+    vfsHello: vfsDriver?.helloWorld, electronVersion: electron?.version, electronWindow: electron?.window, ...laneTools };
+  const failures = {};
+  for (const [name, outcome] of Object.entries(outcomes)) {
+    if (!outcome || outcome.result === "YES") continue;
+    const lines = redactSecrets(outcome.output).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-FAILURE_LINES)
+      .map((line) => line.length > FAILURE_LINE_CHARS ? "…" + line.slice(-FAILURE_LINE_CHARS) : line);
+    failures[name] = { exitCode: outcome.exitCode ?? null, ...(outcome.reason ? { reason: redactSecrets(outcome.reason).slice(0, FAILURE_LINE_CHARS) } : {}), tail: lines };
+  }
+  let line = "CLOUD_CAPABILITY_FAILURES " + JSON.stringify(failures);
+  // Drop the oldest output lines first, so every failing command keeps its name, exit and reason within the budget.
+  while (Buffer.byteLength(line) > FAILURE_LINE_BYTES && Object.values(failures).some(({ tail }) => tail.length)) {
+    const longest = Object.values(failures).reduce((a, b) => (b.tail.length > a.tail.length ? b : a));
+    longest.tail.shift();
+    line = "CLOUD_CAPABILITY_FAILURES " + JSON.stringify(failures);
+  }
+  return line;
 }
 
 /**
@@ -200,18 +248,21 @@ if (isEntryPoint(import.meta.url)) {
       process.stdout.write(`CLOUD_CAPABILITIES ${JSON.stringify(outcome)}\n`);
       if ([outcome.defaultDriver, outcome.vfsDriver].some(({ cleanup }) => cleanup === "NO")) {
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
+        process.stdout.write(capabilityFailureLine(outcome)+"\n");
         process.exitCode = 78;
       }
       else {
         const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 }).trim();
         const host = probeCloudHostRuntime(root);
         const docker = await run("docker", ["info", "--format", "{{.ServerVersion}}"], 10);
-        const checks = { ...host.checks, ...await measureLaneTools(), docker: docker.result === "YES" && outcome.compose.result === "YES",
+        const laneToolFailures = {};
+        const checks = { ...host.checks, ...await measureLaneTools(run, laneToolFailures), docker: docker.result === "YES" && outcome.compose.result === "YES",
           dockerBootstrap: dockerBootstrapMeasured(outcome, docker),
           display: outcome.electron.version.result === "YES" && outcome.electron.window.result === "YES" };
         process.stdout.write(`CLOUD_HOST_DETAILS ${JSON.stringify(host.details)}\n`);
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
         process.stdout.write(capabilityReasonLine(outcome)+"\n");
+        process.stdout.write(capabilityFailureLine(outcome, laneToolFailures)+"\n");
         process.stdout.write(`CLOUD_HOST_RUNTIME ${JSON.stringify({ commit, checks })}\n`);
       }
     } catch (error) {

@@ -12,6 +12,31 @@ const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
 const web = "e2e/run-containerized.sh -- --list";
 
+// The committed Desktop job: its pre-suite steps and its suite step's D-Bus and keyring wrapper come from here.
+const DESKTOP_WORKFLOW = [
+  "on: pull_request",
+  "jobs:",
+  "  desktop-e2e:",
+  "    runs-on: ubuntu-latest",
+  "    defaults:",
+  "      run:",
+  "        working-directory: apps/desktop",
+  "    steps:",
+  "      - uses: actions/checkout@v4",
+  "      - name: Install Electron system packages",
+  "        run: sudo apt-get install -y xvfb",
+  "      - name: Verify Electron binary",
+  "        run: pnpm electron-check",
+  "      - name: Build Desktop",
+  "        run: pnpm build",
+  "        env:",
+  "          BUILD_MODE: e2e",
+  "      - name: Run Desktop E2E",
+  "        run: |",
+  "          dbus-run-session -- bash -c 'echo \"\" | gnome-keyring-daemon --unlock; xvfb-run -a --server-args=\"-screen 0 1920x1080x24\" pnpm test:e2e -- --shard=${{ matrix.shard }}'",
+  "",
+].join("\n");
+
 /** Use only a synthetic committed runner and stub capability commands. A lane cannot open a browser or Docker. */
 function fixture(t) {
   const f = makeHome("vibe-cloud-e2e-");
@@ -21,7 +46,7 @@ function fixture(t) {
     "package.json": JSON.stringify({ scripts: { "docker:ensure": "node scripts/docker.mjs", "e2e:containerized": "bash e2e/run-containerized.sh" } }),
     "e2e/small.spec.ts": "export {};\n",
     [desktopPath]: "export {};\n",
-    ".github/workflows/desktop-e2e-validation.yml": 'run: xvfb-run -a --server-args="-screen 0 1920x1080x24" pnpm test:e2e\n',
+    ".github/workflows/desktop-e2e-validation.yml": DESKTOP_WORKFLOW,
     "e2e/run-containerized.sh": "#!/bin/sh\nprintf '%s\\n' SAFE-WEB-RUNNER\n",
   } });
   chmodSync(path.join(worktree, "e2e/run-containerized.sh"), 0o755);
@@ -33,8 +58,10 @@ function fixture(t) {
   const bin = path.join(f.root, "bin");
   mkdirSync(bin);
   const command = (name, body) => writeFileSync(path.join(bin, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
-  command("pnpm", "printf '%s\\n' SAFE-DESKTOP-RUNNER");
-  command("xvfb-run", "printf '%s\\n' SAFE-DISPLAYLESS-RUNNER");
+  command("pnpm", "printf 'SAFE-DESKTOP-RUNNER %s BUILD_MODE=%s DIR=%s\\n' \"$*\" \"${BUILD_MODE:-}\" \"$(basename \"$PWD\")\"");
+  command("xvfb-run", "printf '%s\\n' SAFE-DISPLAYLESS-RUNNER; shift 2; exec \"$@\"");
+  command("dbus-run-session", "printf '%s\\n' DBUS-SESSION; [ \"$1\" = -- ] && shift; exec \"$@\"");
+  command("gnome-keyring-daemon", "printf '%s\\n' KEYRING-UNLOCKED");
   const run = (shell) => spawnSync("/bin/bash", ["-c", shell], {
     cwd: worktree, encoding: "utf8", env: { ...process.env, PATH: bin + ":" + process.env.PATH }, timeout: 8_000,
   });
@@ -54,7 +81,7 @@ test("ISS-14476 allows only the two documented cloud E2E argv shapes at the exac
   ]) {
     assert.throws(() => validateValidationRequest(f.request(argv)), /Cloud E2E lanes|committed file/);
   }
-  assert.match(validationBrief(f.request(desktop)), /cd apps\/desktop && xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
+  assert.match(validationBrief(f.request(desktop)), /xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
 });
 
 test("ISS-14476 refuses missing cloud Docker or displayless capability before invoking the harmless runners", (t) => {
@@ -75,6 +102,48 @@ test("ISS-14476 refuses missing cloud Docker or displayless capability before in
   for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
   f.command("uname", "printf '%s\\n' Linux");
   assert.match(result(desktop).stdout, /SAFE-DISPLAYLESS-RUNNER/);
+});
+
+test("ISS-14874 AC-4 a Desktop lane runs the committed workflow's pre-suite steps and its suite wrapper for one spec", (t) => {
+  const f = fixture(t);
+  for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
+  f.command("uname", "printf '%s\\n' Linux");
+  const lane = validationLanes(f.request(desktop)).lanes[0];
+  assert.doesNotMatch(lane.cloudE2E, /apt-get/, "machine provisioning belongs to the cloud setup script");
+  const run = f.run(lane.cloudE2E);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split("\n"), [
+    "SAFE-DESKTOP-RUNNER electron-check BUILD_MODE= DIR=desktop",
+    "SAFE-DESKTOP-RUNNER build BUILD_MODE=e2e DIR=desktop",
+    "DBUS-SESSION",
+    "KEYRING-UNLOCKED",
+    "SAFE-DISPLAYLESS-RUNNER",
+    "SAFE-DESKTOP-RUNNER test:e2e test/e2e/approved.spec.ts BUILD_MODE= DIR=desktop",
+  ], "verify, build, then the spec inside CI's D-Bus and keyring session, with the CI shard argument replaced by the spec");
+  assert.match(run.stderr, /CLOUD_E2E_SKIPPED_STEP Install Electron system packages: it provisions the machine with apt/);
+  assert.match(run.stderr, /CLOUD_E2E_STEP Verify Electron binary\nCLOUD_E2E_STEP Build Desktop\nCLOUD_E2E_STEP Run Desktop E2E/);
+  f.command("pnpm", "case \"$*\" in build) exit 3;; esac; printf 'SAFE %s\\n' \"$*\"");
+  const failed = f.run(lane.cloudE2E);
+  assert.equal(failed.status, 3, "a failing pre-suite step fails the lane before the suite");
+  assert.doesNotMatch(failed.stdout, /test:e2e/);
+});
+
+test("ISS-14874 AC-9 a containerized lane starts the daemon first when none answers", (t) => {
+  const f = fixture(t);
+  const state = path.join(path.dirname(f.request(web).worktree), "dockerd-started");
+  f.command("id", "printf '%s\\n' 0");
+  f.command("docker", `case "$1" in compose) exit 0;; info) [ -f '${state}' ];; esac`);
+  f.command("dockerd", `: > '${state}'`);
+  const started = f.run(validationLanes(f.request(web)).lanes[0].cloudE2E);
+  assert.equal(started.status, 0, started.stderr);
+  assert.match(started.stderr, /CLOUD_E2E_DOCKER starting dockerd/);
+  assert.match(started.stdout, /SAFE-WEB-RUNNER/);
+  rmSync(state);
+  f.command("id", "printf '%s\\n' 1000");
+  const refused = f.run(validationLanes(f.request(web)).lanes[0].cloudE2E);
+  assert.equal(refused.status, 78);
+  assert.match(refused.stderr, /cannot start one as root/);
+  assert.doesNotMatch(refused.stdout, /SAFE-WEB/);
 });
 
 test("AC-101 committed pnpm container lanes retain private output and a compact status", (t) => {

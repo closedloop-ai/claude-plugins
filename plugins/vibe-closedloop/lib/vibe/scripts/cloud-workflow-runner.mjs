@@ -11,11 +11,18 @@ import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdir
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cloudHostEnvironment, HOST_NETWORK, hostNetworkEnvironment, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, runLaneGroup, runsAsScript, validationHostActor } from "./cloud-validation-host.mjs";
+import { cloudHostEnvironment, HOST_NETWORK, hostNetworkEnvironment, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
 const JOB_MINUTES = 15;
+// The most one lane may run in the cloud: each lane is its own runner call, and the cloud ends one background task at
+// 30 minutes, so a lane keeps a margin for its record. A job's `timeout-minutes` is a GitHub-runner budget; the cloud
+// runs slower (2026-11-30: `node-tests`, timeout-minutes 10, was stopped at 10 minutes with CLOUD_HOST_LANE_TIMEOUT), so
+// a lane gets twice its job's budget, at least the default, within this cap.
+export const CLOUD_LANE_MAX_MINUTES = 25;
+const CLOUD_SLOWDOWN = 2;
+export const CLOUD_LANE_ROUTED = "CLOUD_LANE_ROUTED";
 // GitHub's runner leaves a new file 0644: main's CI passes the tests that require it. The agent's own umask is unknown,
 // and under 077 four Node tests failed (the r12 kit's cloud emulation), so a lane never inherits it.
 const LANE_UMASK = 0o022;
@@ -275,6 +282,36 @@ export function pullRequestBase(checkout) {
 }
 
 /**
+ * The cloud limit for one workflow job, decided before dispatch: `minutes` is the limit the lane runs
+ * under, and `routed` names why the lane goes to another machine instead, when its job's own budget is already over
+ * the cloud's per-lane cap, so no writer waits for a lane the cloud cannot finish.
+ */
+export function cloudLaneLimit(job) {
+  const budget = job?.["timeout-minutes"];
+  if (budget === undefined) return { minutes: JOB_MINUTES, routed: null };
+  if (budget > CLOUD_LANE_MAX_MINUTES) {
+    return { minutes: null, routed: `its job allows ${budget} min, over the cloud host's per-lane limit of ${CLOUD_LANE_MAX_MINUTES} min` };
+  }
+  return { minutes: Math.min(CLOUD_LANE_MAX_MINUTES, Math.max(JOB_MINUTES, budget * CLOUD_SLOWDOWN)), routed: null };
+}
+
+/** The cloud limit for a resolved workflow lane's canonical command (its `{workflow, job}` JSON). */
+export function workflowLaneLimit(command) {
+  return cloudLaneLimit(JSON.parse(command).job);
+}
+
+/**
+ * Git trust for every step: a step may run Git in the lane's clone or in a repository another uid owns (the root-owned
+ * checkout, a fetched test release), and Git refuses those as dubious ownership (2026-11-30: two tooling lanes exited 1
+ * with "detected dubious ownership in repository"). GitHub's runner runs every step as the checkout's owner, so no step
+ * there meets that refusal; the cloud lane is a single-tenant, discarded sandbox, so the runner marks every repository
+ * safe for the step user, after the existing Git settings.
+ */
+export function stepGitEnvironment(env) {
+  return rootSetupGitEnvironment(env, "*");
+}
+
+/**
  * Run one lane's job in declared order. Step output goes to `stdio`; each step's line names the identity it ran as. The
  * lane's exit code is its first failing step's, unless that step continues on error. The runner's own streams pass by
  * name, never by number: the agent opens them write-only (`2>file`), and runLaneGroup reads back a numbered stderr,
@@ -292,6 +329,8 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   run = runLaneGroup, provision = ownTree, sudo = grantActorSudo, stdio = ["ignore", "inherit", "inherit"], log = (line) => process.stdout.write(line + "\n"), now = Date.now }) {
   const { workflow = {}, job } = definition;
   const plan = workflowLanePlan(definition);
+  const limit = cloudLaneLimit(job);
+  if (limit.routed) refuse(`${CLOUD_LANE_ROUTED}: ${limit.routed}; run it on another machine`);
   if (!conditionHolds(job.if, false)) refuse(`the job condition ${job.if} is false for a pull request`);
   if (!base && plan.some(({ step }) => step.run?.includes(BASE_REF))) refuse("a step names the pull request base branch, which the cloud checkout does not record");
   const actor = validationHostActor({ uid, gid });
@@ -313,10 +352,10 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   // settings, as GitHub's runner user does, its sudo keeps them, and a proxy URL's userinfo never reaches a step. A root
   // runner gives the actor a readable copy of each host CA path it cannot read (actorCertificates).
   const network = stepNetworkEnvironment(environment);
-  const host = { ...cloudHostEnvironment(environment, home, home), ...(asRoot ? actorCertificates(network, path.join(work, "ca"), actor) : network) };
+  const host = stepGitEnvironment({ ...cloudHostEnvironment(environment, home, home), ...(asRoot ? actorCertificates(network, path.join(work, "ca"), actor) : network) });
   const env = { ...strings(workflow.env), ...strings(job.env) };
   const bins = [];
-  const deadline = now() + (job["timeout-minutes"] ?? JOB_MINUTES) * 60_000;
+  const deadline = now() + limit.minutes * 60_000;
   const steps = [];
   let exitCode = 0;
   const release = asRoot ? sudo({ actor, run, cwd: clone, env: { ...host, PATH: lanePath([], environment.PATH, actor) } }) : () => {};
@@ -341,14 +380,14 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
       chmodSync(script, 0o644);
       const argv = shell === "sh" ? ["sh", ["-e", script]] : shell === "bash" ? ["bash", ["--noprofile", "--norc", "-eo", "pipefail", script]] : ["bash", ["-e", script]];
       const stepEnv = { ...host, ...github, ...env, ...strings(step.env), PATH: lanePath(bins, environment.PATH, actor) };
-      const limit = Math.max(1000, Math.min((step["timeout-minutes"] ?? Infinity) * 60_000, deadline - now()));
-      const result = run(argv[0], argv[1], { cwd: path.join(clone, directory), env: stepEnv, ...actor, stdio }, { timeout: limit });
+      const stepLimit = Math.max(1000, Math.min((step["timeout-minutes"] ?? Infinity) * 60_000, deadline - now()));
+      const result = run(argv[0], argv[1], { cwd: path.join(clone, directory), env: stepEnv, ...actor, stdio }, { timeout: stepLimit });
       const code = Number.isInteger(result.exitCode) ? result.exitCode : 1;
       steps.push([index + 1, role, as, code]);
       if (code !== 0 && step["continue-on-error"] !== true && exitCode === 0) exitCode = code;
     }
   } finally { release(); }
-  log(`CLOUD_WORKFLOW_LANE ${JSON.stringify({ exitCode, steps, ...(repaired.length ? { repaired } : {}) })}`);
+  log(`CLOUD_WORKFLOW_LANE ${JSON.stringify({ exitCode, steps, limitMinutes: limit.minutes, ...(repaired.length ? { repaired } : {}) })}`);
   return { exitCode, steps };
 }
 
