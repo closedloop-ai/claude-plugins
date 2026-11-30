@@ -42,6 +42,7 @@
  */
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson } from "./captured-json.mjs";
+import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { MACHINE_OUTCOMES, measuredProbeTranscript, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
@@ -261,38 +262,6 @@ function toolResultText(body, structured) {
   return text;
 }
 
-/** Match execution evidence to tool calls. Proposed tool use without a result never proves an execution. */
-function remoteTriggerStream(stdout) {
-  const proposed = new Map();
-  const executed = [];
-  let terminal = null;
-  for (const line of stdout.split("\n")) {
-    if (!line.trim()) continue;
-    const event = capturedJson(line);
-    if (event?.type === "result") terminal = event;
-    const content = event?.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const item of content) {
-      if (item?.type === "tool_use" && item.name === "RemoteTrigger" && typeof item.id === "string") {
-        proposed.set(item.id, proposed.has(item.id) ? undefined : item.input);
-      }
-      if (item?.type === "tool_result" && proposed.has(item.tool_use_id)) {
-        const raw = typeof item.content === "string" ? item.content : Array.isArray(item.content)
-          ? item.content.map((entry) => entry?.text ?? "").join("\n") : "";
-        executed.push({ input: proposed.get(item.tool_use_id), raw, structured: event.tool_use_result });
-      }
-    }
-  }
-  return { terminal, executed };
-}
-
-/** One line of reported text with credential strings removed, or "" for a non-string. */
-function redactedLine(value, preserveFormatting = false) {
-  if (typeof value !== "string") return "";
-  const clean = value.replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+|\bBearer\s+[A-Za-z0-9._~+-]+/gi, "[redacted]");
-  return preserveFormatting ? clean.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "") : clean.replace(/[\x00-\x20\x7f]+/g, " ").trim();
-}
-
 /** Keep failure evidence bounded and omit lookalike lifecycle events and credential strings. */
 function triggerDiagnostic(result, terminal, last) {
   const clean = (value) => redactedLine(value).slice(0, 400);
@@ -325,11 +294,22 @@ export function remoteTrigger(action, payload, { pause = pauseSync, ...options }
 }
 
 function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout }) {
-  const unexpected = `RemoteTrigger ${action} called an unexpected action`;
-  if (action === "create" && !hasIntent(home, intent)) throw new Error(unexpected);
+  if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
-  const prompt = `Call RemoteTrigger exactly once with this complete tool input: ${JSON.stringify(sent)}. Do not call any other tool or take any other action.`;
-  const result = run("claude", ["-p", prompt, "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
+  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
+  if (action !== "create") return triggerAnswer(action, sent, result, timeout);
+  try { return triggerAnswer(action, sent, result, timeout); }
+  catch (error) {
+    // The full stream of a failed create stays in vibe's private state; the error names where.
+    const saved = keepCreateStream({ home, intent, result });
+    if (saved && error instanceof Error) error.message += ` [stream kept at ${saved}]`;
+    throw error;
+  }
+}
+
+/** Read one RemoteTrigger call's answer from its Claude stream, refusing anything not proved to be that exact call. */
+function triggerAnswer(action, sent, result, timeout) {
+  const unexpected = `RemoteTrigger ${action} called an unexpected action`;
   let frames;
   try { frames = remoteTriggerStream(result.stdout ?? ""); }
   catch (error) { if (result.error?.code !== "ETIMEDOUT") throw error; }
@@ -339,6 +319,9 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
   const diagnostic = triggerDiagnostic(result, terminal, last);
   if (result.error?.code === "ETIMEDOUT" && (action !== "run" || executed.length !== 1 || !last?.raw.trim())) {
     throw Object.assign(new Error(`Claude RemoteTrigger ${action} timed out on this machine after ${timeout / 1000} s (${diagnostic})`), { code: CloudCallError.Timeout });
+  }
+  if (frames && !result.error && rejectedBeforeRun(frames)) {
+    throw Object.assign(new Error(`Claude Code refused the RemoteTrigger ${action} input before running it, so nothing reached the routine service (${diagnostic})`), { code: TOOL_NOT_EXECUTED });
   }
   const details = diagnostic ? ` (${diagnostic})` : "";
   const processFailed = result.status !== 0 || terminal?.is_error === true || String(terminal?.subtype ?? "").startsWith("error_");
