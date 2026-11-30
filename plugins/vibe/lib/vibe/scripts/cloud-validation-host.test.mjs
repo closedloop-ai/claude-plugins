@@ -344,8 +344,9 @@ test("empty browser preflight streams retain the originating setup failure",t=>{
 });
 
 // The trust and proxy assertions changed with the CA passthrough's removal (team-lead, 2026-11-24, attempt six:
-// "Drop the CA passthrough unless the run proves it's needed"); the secret assertions are unchanged.
-test("the non-root lane actor gets no host trust, proxy or secret setting", () => {
+// "Drop the CA passthrough unless the run proves it's needed"); the secret assertions are unchanged. Since ISS-14874
+// AC-10 the actor's lanes get the network settings from actorNetworkEnvironment alone, never from this standard one.
+test("the actor's standard environment carries no host trust, proxy or secret setting", () => {
   const env = cloudHostEnvironment({
     PATH: "/usr/bin", NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
     NODE_USE_SYSTEM_CA: "1", HTTPS_PROXY: "http://proxy.internal:3128", NO_PROXY: "localhost,127.0.0.1",
@@ -399,7 +400,7 @@ test("AC-101 a root pnpm fetch that does not report the pinned version stops set
 const HOST_NETWORK_FIXTURE = { NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
   NODE_USE_SYSTEM_CA: "1", HTTPS_PROXY: "http://user:token@proxy.internal:3128", NO_PROXY: "localhost,127.0.0.1" };
 
-test("AC-101 root setup keeps the host's own CA and proxy settings for its registry fetches and the actor gets none (r18)", (t) => {
+test("AC-101 ISS-14874 AC-10 root setup keeps the host's own CA and proxy settings for its registry fetches, and the actor gets them with proxy URLs stripped of credentials (r18)", (t) => {
   const f = fixture(t);
   writeFileSync(path.join(f.checkout, "package.json"), JSON.stringify({ packageManager: "pnpm@12.14.0" }));
   const called = [];
@@ -415,7 +416,45 @@ test("AC-101 root setup keeps the host's own CA and proxy settings for its regis
   for (const root of ["pnpm --version", "pnpm install", "pnpm --filter @scope/contract"]) {
     for (const [key, value] of Object.entries(HOST_NETWORK_FIXTURE)) assert.equal(env(root)[key], value, `${root} ${key}`);
   }
-  for (const key of Object.keys(HOST_NETWORK_FIXTURE)) assert.equal(env("pnpm --filter api")[key], undefined, `actor ${key}`);
+  // ISS-14874 AC-10 (team-lead 2026-11-30) superseded "the actor gets none" (team-lead 2026-11-24, attempt six).
+  for (const [key, value] of Object.entries(HOST_NETWORK_FIXTURE)) {
+    assert.equal(env("pnpm --filter api")[key], key === "HTTPS_PROXY" ? "http://proxy.internal:3128" : value, `actor ${key}`);
+  }
+});
+
+test("ISS-14874 AC-10 an ordinary lane's actor gets the host's proxy without credentials and a readable copy of a CA file only root can read", (t) => {
+  const f = fixture(t);
+  const certs = path.join(path.dirname(f.directory), "certs");
+  mkdirSync(certs);
+  const bundle = path.join(certs, "root-only.pem");
+  writeFileSync(bundle, "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n");
+  chmodSync(bundle, 0o600);
+  // A file every user reaches through world-searchable directories, as the runner's own CA test uses.
+  const readable = "/etc/hosts";
+  const environment = { PATH: "/bin", SSL_CERT_FILE: bundle, NODE_EXTRA_CA_CERTS: readable, UV_NATIVE_TLS: "true",
+    HTTPS_PROXY: "http://user:token@proxy.internal:3128", https_proxy: "HTTP://name:pass@proxy.internal", NO_PROXY: "localhost", GITHUB_TOKEN: "ghs_fixture" };
+  const plan = (uid, lanes) => {
+    const called = [];
+    runCloudHostPlan({ ...f, lanes, uid, gid: uid, environment, provision: () => {},
+      run: (command, args, options) => { called.push({ command: [command, ...args].join(" "), options }); return PASS; } });
+    return (prefix) => called.find(({ command }) => command.startsWith(prefix)).options;
+  };
+  const asRoot = plan(0, [{ name: "setup:repo-bootstrap", command: "pnpm install --frozen-lockfile", prerequisite: true }, { name: "lint", command: "pnpm lint" }]);
+  const lane = asRoot("pnpm lint");
+  assert.equal(lane.uid, 65534, "the lane runs as the actor");
+  assert.deepEqual([lane.env.HTTPS_PROXY, lane.env.https_proxy, lane.env.NO_PROXY, lane.env.UV_NATIVE_TLS],
+    ["http://proxy.internal:3128", "HTTP://proxy.internal", "localhost", "true"], "proxy URLs reach the actor without their userinfo");
+  assert.equal(lane.env.GITHUB_TOKEN, undefined, "no credential setting reaches the actor");
+  assert.notEqual(lane.env.SSL_CERT_FILE, bundle, "the actor never gets a CA path it cannot read");
+  assert.ok(lane.env.SSL_CERT_FILE.startsWith(realpathSync(f.directory) + path.sep), lane.env.SSL_CERT_FILE);
+  assert.equal(statSync(lane.env.SSL_CERT_FILE).mode & 0o777, 0o644, "the copy is readable by the actor");
+  assert.equal(statSync(path.dirname(lane.env.SSL_CERT_FILE)).mode & 0o777, 0o755);
+  assert.equal(readFileSync(lane.env.SSL_CERT_FILE, "utf8"), readFileSync(bundle, "utf8"));
+  assert.equal(lane.env.NODE_EXTRA_CA_CERTS, readable, "a CA file the actor can read keeps the host's path");
+  const setup = asRoot("pnpm install").env;
+  assert.deepEqual([setup.SSL_CERT_FILE, setup.HTTPS_PROXY], [bundle, "http://user:token@proxy.internal:3128"], "root setup keeps the host's own values");
+  const own = plan(1000, [{ name: "lint", command: "pnpm lint" }])("pnpm lint").env;
+  assert.deepEqual([own.SSL_CERT_FILE, own.HTTPS_PROXY], [bundle, "http://proxy.internal:3128"], "a non-root runner's lanes are its own user's, so nothing is copied");
 });
 
 test("AC-101 a failed root pnpm fetch names its exit and output, without credentials, in every lane it stops (r18)", (t) => {

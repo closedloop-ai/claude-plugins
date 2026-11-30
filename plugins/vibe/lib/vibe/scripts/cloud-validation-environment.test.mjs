@@ -59,6 +59,9 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   record({...CHECKS,chromium:false,dockerBootstrap:true});
   assert.equal(admitCloudEnvironment([{name:"docker-setup",command:"pnpm docker:ensure",containerPnpm:true}],
     {...inputs,currentAccount:PIN.accountUuid}), null);
+  // ISS-14874 AC-9: no daemon runs at lane start (docker false), but the measured bootstrap starts one.
+  assert.equal(admitCloudEnvironment([{name:"web-container",command:"e2e/run-containerized.sh -- --list",cloudE2E:"(preflight)"}],
+    {...inputs,currentAccount:PIN.accountUuid}), null);
   assert.throws(check, /desktop-tests.*chromium/, "a partial new measurement supersedes a passing measurement");
   assert.equal(record(CHECKS), true);
   assert.equal(record(CHECKS, { outcome: { name: "cloud-capabilities", exitCode: 1, stdoutTail: "" } }), false);
@@ -141,7 +144,7 @@ test("ISS-14476 classifies each lane and refuses incomplete, excessive, credenti
     { name: "api-ci", command: JSON.stringify({ workflow: {}, job: { steps: [{ run: "pnpm test", "working-directory": "apps/api" }] } }), workflow: {} },
   ]);
   assert.deepEqual(classified[0].prerequisites, { packages: [], capabilities: [], env: null });
-  assert.deepEqual(classified[1].prerequisites.capabilities, ["docker"]);
+  assert.deepEqual(classified[1].prerequisites.capabilities, ["dockerBootstrap"], "the lane starts the daemon itself, so the measured bootstrap admits it");
   assert.deepEqual(classified[2].prerequisites.capabilities, ["workspace", "ports", "chromium", "chromium1254", "display"]);
   assert.deepEqual(classified[2].prerequisites.packages, ["@repo/required"]);
   assert.equal(classified[3].prerequisites.env.kind, "api-test");
@@ -232,7 +235,8 @@ test("direct labels never change requirements and equivalent package commands sh
   assert.deepEqual(describe("api",'pnpm --filter api "test"'),describe("api","pnpm --filter api test"));
 });
 
-test("finished owned validation is replayable after capability proof expiry",async t=>{
+/** A finished cloud validation saved in its receipt, so validateCommit replays `validationReport` with no provider I/O. */
+async function savedValidation(t,validationReport){
   const {createHash}=await import("node:crypto");
   const {recordEnvironmentPin}=await import("./cloud-routines.mjs");
   const {validationReceiptName}=await import("./cloud-receipts.mjs");
@@ -244,8 +248,20 @@ test("finished owned validation is replayable after capability proof expiry",asy
   const digest=createHash("sha256").update(JSON.stringify(request)).digest("hex");
   const receipt=path.join(worktree,".git",validationReceiptName(commit,digest));
   await recordEnvironmentPin({home:f.home,...PIN});
-  writeFileSync(receipt,JSON.stringify({requestDigest:digest,...PIN,environment:{id:ENV},taskId:"saved",runId:"saved",status:"completed",validationReport:{passed:true}}));
-  const clients={home:f.home,currentAccount:()=>PIN.accountUuid,remote:()=>assert.fail("no provider I/O for completed run")};
+  writeFileSync(receipt,JSON.stringify({requestDigest:digest,...PIN,environment:{id:ENV},taskId:"saved",runId:"saved",status:"completed",validationReport}));
+  return {request,clients:{home:f.home,currentAccount:()=>PIN.accountUuid,remote:()=>assert.fail("no provider I/O for completed run")}};
+}
+
+test("ISS-14874 AC-6 each lane in a cloud validation result says it ran in the Claude cloud",async t=>{
+  const {request,clients}=await savedValidation(t,{passed:true,lanes:[{name:"api",exitCode:0},{name:"web",exitCode:1,diagnosis:"failed"}]});
+  const result=await validateCommit(request,clients);
+  assert.deepEqual(result.lanes,[{name:"api",exitCode:0,ranOn:"claude-cloud"},{name:"web",exitCode:1,diagnosis:"failed",ranOn:"claude-cloud"}]);
+  const bare=await savedValidation(t,{passed:true});
+  assert.equal((await validateCommit(bare.request,bare.clients)).lanes,undefined,"a report with no lanes gains none");
+});
+
+test("finished owned validation is replayable after capability proof expiry",async t=>{
+  const {request,clients}=await savedValidation(t,{passed:true});
   assert.equal((await validateCommit(request,clients)).taskId,"saved");
   await assert.rejects(validateCommit(request,{...clients,currentAccount:()=>"other"}),/account/i);
 });

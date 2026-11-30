@@ -4,6 +4,31 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.115
+
+#### Changed
+
+- Once the cloud check passes, writers run their selected test lanes, Desktop and web E2E included, through `cloud-worker.mjs validate` by default. Only a lane `validate` refuses before dispatch (`CLOUD_LANES_UNAVAILABLE`, `CLOUD_LANE_ROUTED`, `CLOUD_E2E_UNAVAILABLE`) goes to the second laptop, with the refusal's reason. Every cloud lane report carries `ranOn: "claude-cloud"`.
+- vibe's cloud setup template keeps only what any repository needs: package repair, Xvfb, xvfb-run, xauth, D-Bus, GTK 3 (`libgtk-3-0t64`, else `libgtk-3-0`) and Chromium's system dependencies through `playwright install-deps chromium`, each failing the setup when its install fails. A provider's cloud recipe can name its own setup script (`setupScript.file`, a Markdown file whose `bash` block is the script) and the checks it installs. `cloud-worker.mjs check` prints that script, or vibe's template, when the environment lacks a tool it installs.
+- A provider's cloud recipe can declare `dockerDaemonArgs`, a list of `--flag` or `--flag=value` words that every `dockerd` a lane or the probe starts receives, with the default and the vfs storage driver alike. No declaration adds no arguments; any other shape is refused before a daemon starts.
+
+#### Fixed
+
+- The capability probe starts Electron with `--no-sandbox` when it runs as root, as Playwright's Electron loader does on Linux. Electron refuses to start as root without it, so cloud runs had measured `electronVersion`, `electronWindow` and `display` NO.
+- A failed capability command now returns its last lines of output in the lane result, with secrets redacted (`CLOUD_CAPABILITY_FAILURES`), lane tools included, so the reason a check failed is visible.
+- A Desktop E2E cloud lane runs the `run` steps before the suite in the exact commit's Desktop workflow job, each in its working directory with its literal environment, then the suite step itself narrowed to the one spec, so CI's D-Bus and keyring session is kept. A step the cloud cannot run as committed is named on stderr and skipped.
+- Cloud workflow lanes mark every repository safe for Git for the step user, after the existing Git settings, so steps that run Git in a checkout another user owns no longer fail with "detected dubious ownership".
+- A workflow lane gets twice its job's `timeout-minutes`, at least the default and at most 25 minutes. A lane whose job allows more than 25 minutes is refused before dispatch with `CLOUD_LANE_ROUTED` and its reason, so no writer waits for a lane the cloud cannot finish.
+- A lane that needs Docker starts it first when no daemon answers: a root `dockerd` with the default storage driver that must answer and run hello-world. When it fails, the lane stops that daemon and starts one with `--storage-driver vfs`. Containerized pnpm lanes now start Docker this way before the repository's own entry point. The capability probe's `dockerBootstrap` counts a vfs daemon that ran hello-world as well as a default one. Before, admission rested on the default driver, whose hello-world passed on some cloud runs and failed on others while vfs passed.
+- The capability probe's vfs daemon now measures the data root the lane's vfs start uses (`/var/lib/vibe-docker-vfs`), and the probe and the lane start build their `dockerd` arguments in one place (`cloud-docker-daemon.mjs`), so what admits a Docker lane and how the lane starts Docker cannot drift.
+- An ordinary cloud lane that runs as the non-root actor now gets the host's CA and proxy settings the way workflow-recipe steps do: proxy URLs without their userinfo, and a readable copy of a CA file only root can read. Before, only workflow steps and root setup received them, so an ordinary lane that installed from a registry could not reach it. One owner in `cloud-validation-host.mjs` serves both.
+- Compared with 1.1.111, all plugin Markdown, including the generated plugin and the provider, is about 2038 words longer (`instruction-words.mjs --path plugins`). The generic Vibe plugin alone grew by 71 words.
+
+### vibe-closedloop-provider v1.0.9
+
+- Owns the ClosedLoop cloud environment setup script (`skills/closedloop-provider/references/cloud-env-setup.md`, built into `skills/fleet-orchestrator/templates/cloud-env-setup-closedloop.md`), which the symphony-alpha cloud recipe names with its checks (`zsh`, `uv`, `python313`, `node24`, `pnpm`, `chromium1254`, `display`). It carries vibe's display stack verbatim and adds zsh, uv with Python 3.13, Node 24 and the pinned pnpm, `gnome-keyring` for the Desktop E2E keyring session, `libnotify4` and `libxss1`, and the pinned Chromium headless shell 1254.
+- Declares `dockerDaemonArgs: ["--registry-mirror=https://mirror.gcr.io"]` in the symphony-alpha cloud recipe, the mirror the repository's own Docker entry point used in the cloud, so image pulls keep it now that vibe starts the daemon first.
+
 ### vibe v1.1.111
 
 #### Added

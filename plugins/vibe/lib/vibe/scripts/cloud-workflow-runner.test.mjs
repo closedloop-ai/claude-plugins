@@ -5,7 +5,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { git, makeCheckout, makeHome, privateSudoers } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { actorCanSearch, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
+import { actorCanSearch } from "./cloud-validation-host.mjs";
+import { CLOUD_LANE_MAX_MINUTES, cloudLaneLimit, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -142,7 +143,9 @@ test("AC-68 as root, the actor gets passwordless sudo before the first step and 
     assert.equal(step.options.env.NODE_EXTRA_CA_CERTS, "/etc/ssl/certs/ca-certificates.crt", "every step has the host's registry trust");
     assert.equal(step.options.env.SECRET_EXAMPLE, undefined, "nothing else from the host's environment");
     assert.equal(step.options.env.HOME, home, "the actor's home is the lane's own");
-    assert.equal(step.options.env.GIT_CONFIG_COUNT, "1", "no step trusts another owner's checkout: the actor owns its clone");
+    assert.equal(step.options.env.GIT_CONFIG_COUNT, "2");
+    assert.deepEqual([step.options.env.GIT_CONFIG_KEY_1, step.options.env.GIT_CONFIG_VALUE_1], ["safe.directory", "*"],
+      "every step trusts the repositories it reads, as GitHub's runner does by running steps as the checkout's owner (ISS-14874 AC-7)");
   }
   assert.equal(readFileSync(packages.args.at(-1), "utf8"), "sudo apt-get update -qq && sudo apt-get install -y -qq zsh", "a sudo step runs as written");
   for (const step of [packages, install]) assert.equal(step.options.cwd, path.join(clone, "tools/widget"));
@@ -420,7 +423,7 @@ const CREDENTIALS = Object.fromEntries(["GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_A
 // Every name a step's environment may hold: the lane's standard settings, GitHub's runner variables, the CA and proxy
 // settings, the three a shell exports itself, and the text encoding macOS adds to every process.
 const STEP_NAMES = ["PATH", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME", "PNPM_HOME", "TZ", "LC_ALL", "CONTROL_REGISTRY_DIR",
-  "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "CI", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_BASE_REF", "GITHUB_WORKSPACE",
+  "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "CI", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_BASE_REF", "GITHUB_WORKSPACE",
   "RUNNER_OS", "RUNNER_TEMP", ...Object.keys(CA_AND_PROXY), "PWD", "SHLVL", "_", ...(process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : [])];
 
 function carriesOnlyCaAndProxy(env, where) {
@@ -552,4 +555,34 @@ process.stdout.write(JSON.stringify({ inside, after: shell() }));`;
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", probe, f.checkout, f.commit, f.work], { encoding: "utf8" });
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), { inside: "0022", after: "0077" }, "the lane step sees 022, and the caller's 077 is back after the lane");
+});
+
+test("ISS-14874 AC-7 a step that runs Git in a repository another uid owns passes, as on GitHub's runner", (t) => {
+  const f = lane(t);
+  // The original checkout stays the runner's (root's, in the cloud); the step reads it as the actor.
+  const { runner } = runnerCommand(f, [job([{ uses: "actions/checkout@v4" }, { run: `git -C ${JSON.stringify(f.checkout)} rev-parse HEAD; git rev-parse HEAD` }])]);
+  const ran = runner("0");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.doesNotMatch(ran.stderr, /dubious ownership/);
+  assert.equal(ran.stdout.split("\n").filter((line) => line === f.commit).length, 2, "both the foreign checkout and the lane's clone answer");
+});
+
+test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed before any step when its job's budget is over the cap", (t) => {
+  assert.deepEqual(cloudLaneLimit({}), { minutes: 15, routed: null }, "a job with no budget keeps the host default");
+  assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 10 }), { minutes: 20, routed: null }, "node-tests (10 min on GitHub) gets twice its budget");
+  assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 3 }), { minutes: 15, routed: null });
+  assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 20 }), { minutes: CLOUD_LANE_MAX_MINUTES, routed: null });
+  assert.match(cloudLaneLimit({ "timeout-minutes": 40 }).routed, /allows 40 min, over the cloud host's per-lane limit of 25 min/);
+  const f = lane(t);
+  const timeouts = [];
+  const lines = [];
+  const run = (command, args, options, limits) => { timeouts.push(limits.timeout); return PASS; };
+  const result = runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 10 }), work: f.work,
+    uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run, log: (line) => lines.push(line), now: () => 0 });
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(timeouts, [20 * 60_000], "the step runs under the lane's cloud limit, not the GitHub budget");
+  assert.match(lines.at(-1), /"limitMinutes":20/, "the lane report names the limit it ran under");
+  assert.throws(() => runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 40 }),
+    work: mkdtempSync(path.join(f.root, "lane-")), uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => assert.fail("no step runs") }),
+  /CLOUD_LANE_ROUTED: its job allows 40 min/);
 });

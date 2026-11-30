@@ -1,16 +1,43 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
+import { dockerStartCommand } from "./cloud-validation-e2e.mjs";
 
 const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
 const web = "e2e/run-containerized.sh -- --list";
+
+// The committed Desktop job: its pre-suite steps and its suite step's D-Bus and keyring wrapper come from here.
+const DESKTOP_WORKFLOW = [
+  "on: pull_request",
+  "jobs:",
+  "  desktop-e2e:",
+  "    runs-on: ubuntu-latest",
+  "    defaults:",
+  "      run:",
+  "        working-directory: apps/desktop",
+  "    steps:",
+  "      - uses: actions/checkout@v4",
+  "      - name: Install Electron system packages",
+  "        run: sudo apt-get install -y xvfb",
+  "      - name: Verify Electron binary",
+  "        run: pnpm electron-check",
+  "      - name: Build Desktop",
+  "        run: pnpm build",
+  "        env:",
+  "          BUILD_MODE: e2e",
+  "      - name: Run Desktop E2E",
+  "        run: |",
+  "          dbus-run-session -- bash -c 'echo \"\" | gnome-keyring-daemon --unlock; xvfb-run -a --server-args=\"-screen 0 1920x1080x24\" pnpm test:e2e -- --shard=${{ matrix.shard }}'",
+  "",
+].join("\n");
 
 /** Use only a synthetic committed runner and stub capability commands. A lane cannot open a browser or Docker. */
 function fixture(t) {
@@ -21,7 +48,7 @@ function fixture(t) {
     "package.json": JSON.stringify({ scripts: { "docker:ensure": "node scripts/docker.mjs", "e2e:containerized": "bash e2e/run-containerized.sh" } }),
     "e2e/small.spec.ts": "export {};\n",
     [desktopPath]: "export {};\n",
-    ".github/workflows/desktop-e2e-validation.yml": 'run: xvfb-run -a --server-args="-screen 0 1920x1080x24" pnpm test:e2e\n',
+    ".github/workflows/desktop-e2e-validation.yml": DESKTOP_WORKFLOW,
     "e2e/run-containerized.sh": "#!/bin/sh\nprintf '%s\\n' SAFE-WEB-RUNNER\n",
   } });
   chmodSync(path.join(worktree, "e2e/run-containerized.sh"), 0o755);
@@ -33,13 +60,52 @@ function fixture(t) {
   const bin = path.join(f.root, "bin");
   mkdirSync(bin);
   const command = (name, body) => writeFileSync(path.join(bin, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
-  command("pnpm", "printf '%s\\n' SAFE-DESKTOP-RUNNER");
-  command("xvfb-run", "printf '%s\\n' SAFE-DISPLAYLESS-RUNNER");
-  const run = (shell) => spawnSync("/bin/bash", ["-c", shell], {
-    cwd: worktree, encoding: "utf8", env: { ...process.env, PATH: bin + ":" + process.env.PATH }, timeout: 8_000,
+  command("pnpm", "printf 'SAFE-DESKTOP-RUNNER %s BUILD_MODE=%s DIR=%s\\n' \"$*\" \"${BUILD_MODE:-}\" \"$(basename \"$PWD\")\"");
+  command("xvfb-run", "printf '%s\\n' SAFE-DISPLAYLESS-RUNNER; shift 2; exec \"$@\"");
+  command("dbus-run-session", "printf '%s\\n' DBUS-SESSION; [ \"$1\" = -- ] && shift; exec \"$@\"");
+  command("gnome-keyring-daemon", "printf '%s\\n' KEYRING-UNLOCKED");
+  command("docker", "exit 0");
+  const run = (shell, timeout = 8_000) => spawnSync("/bin/bash", ["-c", shell], {
+    cwd: worktree, encoding: "utf8", env: { ...process.env, PATH: bin + ":" + process.env.PATH }, timeout,
   });
-  return { request, command, run };
+  return { request, command, run, root: f.root };
 }
+
+/**
+ * A fake root Docker for the lane's own start, in a fresh state directory per call: each dockerd records its argv,
+ * answers or exits as `outcome` says for its driver, logs a TERM it receives, and stops by itself once the test ends it.
+ */
+function fakeDocker(f, outcome) {
+  const state = path.join(f.root, `docker-${++fakeDocker.runs}`);
+  mkdirSync(state);
+  const bit = (value) => (value ? 0 : 1);
+  f.command("id", "printf '%s\\n' 0");
+  f.command("dockerd", [
+    'd=default; case " $* " in *" vfs "*) d=vfs;; esac',
+    `printf '%s\\n' "$@" > "${state}/$d.args"`,
+    `if [ $d = vfs ]; then ok=${bit(outcome.vfsDaemon)}; else ok=${bit(outcome.defaultDaemon)}; fi`,
+    '[ $ok = 0 ] || { echo "$d daemon failed to start"; exit 1; }',
+    `echo $d > "${state}/up"`,
+    `trap 'echo "TERM $d" >> "${state}/signals"; rm -f "${state}/up"; exit 0' TERM`,
+    `i=0; while [ ! -f "${state}/stop" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; rm -f "${state}/up"`,
+  ].join("\n"));
+  f.command("docker", [
+    `case "$1" in compose) exit 0;; info) [ -f "${state}/up" ];; run) d=$(cat "${state}/up" 2>/dev/null)`,
+    `  if [ "$d" = vfs ]; then exit ${bit(outcome.vfsHello)}; elif [ "$d" = default ]; then exit ${bit(outcome.defaultHello)}; else exit 1; fi;; esac`,
+  ].join("\n"));
+  const args = (driver) => existsSync(path.join(state, `${driver}.args`)) ? readFileSync(path.join(state, `${driver}.args`), "utf8").trim().split("\n").filter(Boolean) : null;
+  const signals = () => existsSync(path.join(state, "signals")) ? readFileSync(path.join(state, "signals"), "utf8").trim().split("\n") : [];
+  // Ending a fake daemon is its own stop file; wait until it has gone so the next run finds no daemon answering.
+  const stop = () => {
+    writeFileSync(path.join(state, "stop"), "");
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (const deadline = Date.now() + 5_000; existsSync(path.join(state, "up")) && Date.now() < deadline;) Atomics.wait(pause, 0, 0, 50);
+  };
+  return { args, signals, stop };
+}
+fakeDocker.runs = 0;
+// The lane start waits in whole seconds per daemon (up to about 4 s when both drivers fail), so its runs get more room.
+const DOCKER_RUN_MS = 30_000;
 
 test("ISS-14476 allows only the two documented cloud E2E argv shapes at the exact commit", (t) => {
   const f = fixture(t);
@@ -54,7 +120,7 @@ test("ISS-14476 allows only the two documented cloud E2E argv shapes at the exac
   ]) {
     assert.throws(() => validateValidationRequest(f.request(argv)), /Cloud E2E lanes|committed file/);
   }
-  assert.match(validationBrief(f.request(desktop)), /cd apps\/desktop && xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
+  assert.match(validationBrief(f.request(desktop)), /\(cd 'apps\/desktop' && bash -eo pipefail -c .*xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
 });
 
 test("ISS-14476 refuses missing cloud Docker or displayless capability before invoking the harmless runners", (t) => {
@@ -75,6 +141,180 @@ test("ISS-14476 refuses missing cloud Docker or displayless capability before in
   for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
   f.command("uname", "printf '%s\\n' Linux");
   assert.match(result(desktop).stdout, /SAFE-DISPLAYLESS-RUNNER/);
+});
+
+test("ISS-14874 AC-4 a Desktop lane runs the committed workflow's pre-suite steps and its suite wrapper for one spec", (t) => {
+  const f = fixture(t);
+  for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
+  f.command("uname", "printf '%s\\n' Linux");
+  const lane = validationLanes(f.request(desktop)).lanes[0];
+  assert.doesNotMatch(lane.cloudE2E, /apt-get/, "machine provisioning belongs to the cloud setup script");
+  const run = f.run(lane.cloudE2E);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split("\n"), [
+    "SAFE-DESKTOP-RUNNER electron-check BUILD_MODE= DIR=desktop",
+    "SAFE-DESKTOP-RUNNER build BUILD_MODE=e2e DIR=desktop",
+    "DBUS-SESSION",
+    "KEYRING-UNLOCKED",
+    "SAFE-DISPLAYLESS-RUNNER",
+    "SAFE-DESKTOP-RUNNER test:e2e test/e2e/approved.spec.ts BUILD_MODE= DIR=desktop",
+  ], "verify, build, then the spec inside CI's D-Bus and keyring session, with the CI shard argument replaced by the spec");
+  assert.match(run.stderr, /CLOUD_E2E_SKIPPED_STEP Install Electron system packages: it provisions the machine with apt/);
+  assert.match(run.stderr, /CLOUD_E2E_STEP Verify Electron binary\nCLOUD_E2E_STEP Build Desktop\nCLOUD_E2E_STEP Run Desktop E2E/);
+  f.command("pnpm", "case \"$*\" in build) exit 3;; esac; printf 'SAFE %s\\n' \"$*\"");
+  const failed = f.run(lane.cloudE2E);
+  assert.equal(failed.status, 3, "a failing pre-suite step fails the lane before the suite");
+  assert.doesNotMatch(failed.stdout, /test:e2e/);
+});
+
+test("ISS-14874 AC-9 a containerized lane starts the daemon first when none answers", (t) => {
+  const f = fixture(t);
+  const state = path.join(path.dirname(f.request(web).worktree), "dockerd-started");
+  f.command("id", "printf '%s\\n' 0");
+  f.command("docker", `case "$1" in compose) exit 0;; info) [ -f '${state}' ];; esac`);
+  f.command("dockerd", `: > '${state}'`);
+  const started = f.run(validationLanes(f.request(web)).lanes[0].cloudE2E);
+  assert.equal(started.status, 0, started.stderr);
+  assert.match(started.stderr, /CLOUD_E2E_DOCKER starting dockerd/);
+  assert.match(started.stdout, /SAFE-WEB-RUNNER/);
+  rmSync(state);
+  f.command("id", "printf '%s\\n' 1000");
+  const refused = f.run(validationLanes(f.request(web)).lanes[0].cloudE2E);
+  assert.equal(refused.status, 78);
+  assert.match(refused.stderr, /cannot start one as root/);
+  assert.doesNotMatch(refused.stdout, /SAFE-WEB/);
+});
+
+test("ISS-14874 AC-9 the web lane keeps a default dockerd that runs hello-world, else stops it and starts vfs on its own data root, else refuses with both logs", (t) => {
+  const f = fixture(t);
+  const lane = (outcome) => {
+    const docker = fakeDocker(f, outcome);
+    const ran = f.run(validationLanes(f.request(web)).lanes[0].cloudE2E, DOCKER_RUN_MS);
+    docker.stop();
+    return { ...ran, docker };
+  };
+  const kept = lane({ defaultDaemon: true, defaultHello: true, vfsDaemon: true, vfsHello: true });
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(kept.stderr, /CLOUD_E2E_DOCKER dockerd runs with the default storage driver/);
+  assert.match(kept.stdout, /SAFE-WEB-RUNNER/);
+  assert.ok(kept.docker.args("default"), "the default dockerd started");
+  assert.equal(kept.docker.args("vfs"), null, "no vfs dockerd starts when the default one runs hello-world");
+  assert.deepEqual(kept.docker.signals(), [], "the running daemon is never signalled");
+
+  const fellBack = lane({ defaultDaemon: true, defaultHello: false, vfsDaemon: true, vfsHello: true });
+  assert.equal(fellBack.status, 0, fellBack.stderr);
+  assert.match(fellBack.stderr, /the dockerd with the default storage driver did not answer and run hello-world/);
+  assert.match(fellBack.stderr, /CLOUD_E2E_DOCKER dockerd runs with the vfs storage driver/);
+  assert.match(fellBack.stdout, /SAFE-WEB-RUNNER/);
+  assert.deepEqual(fellBack.docker.signals(), ["TERM default"], "only the default dockerd this lane started is stopped, before vfs starts");
+  assert.deepEqual(fellBack.docker.args("vfs").slice(-4), ["--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
+
+  const neither = lane({ defaultDaemon: false, defaultHello: false, vfsDaemon: false, vfsHello: false });
+  assert.equal(neither.status, 78);
+  assert.match(neither.stderr, /default daemon failed to start[\s\S]*vfs daemon failed to start/, "each failed daemon's log tail is on stderr");
+  assert.match(neither.stderr, /CLOUD_E2E_UNAVAILABLE: no dockerd this lane started answered and ran hello-world, with the default or the vfs storage driver\./);
+  assert.doesNotMatch(neither.stdout, /SAFE-WEB/, "the lane command never runs without a daemon");
+});
+
+test("ISS-14874 AC-9 a containerized pnpm lane starts Docker before its command, and a refused start leaves exit 78 and never runs it", (t) => {
+  const f = fixture(t);
+  const order = path.join(f.root, "order");
+  f.command("pnpm", `echo "pnpm $* up=$(docker info >/dev/null 2>&1 && echo yes || echo no)" >> '${order}'`);
+  const lane = validationLanes(f.request("pnpm docker:ensure")).lanes.at(-1);
+  assert.equal(lane.containerPnpm, true);
+  const outcome = (ran) => {
+    const exitFile = /exit-file=(\S+)/.exec(ran.stdout)?.[1];
+    assert.ok(exitFile, ran.stdout);
+    t.after(() => rmSync(path.dirname(exitFile), { recursive: true, force: true }));
+    return { exit: readFileSync(exitFile, "utf8"), log: readFileSync(path.join(path.dirname(exitFile), "output.log"), "utf8") };
+  };
+  const docker = fakeDocker(f, { defaultDaemon: true, defaultHello: true, vfsDaemon: true, vfsHello: true });
+  const started = f.run(lane.cloudE2E, DOCKER_RUN_MS);
+  docker.stop();
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(outcome(started).exit, "0\n");
+  assert.equal(readFileSync(order, "utf8"), "pnpm docker:ensure up=yes\n", "the command runs once, after the lane's daemon answers");
+  f.command("id", "printf '%s\\n' 1000");
+  rmSync(order);
+  const refused = f.run(lane.cloudE2E, DOCKER_RUN_MS);
+  assert.equal(refused.status, 78);
+  const { exit, log } = outcome(refused);
+  assert.equal(exit, "78\n");
+  assert.match(log, /cannot start one as root/);
+  assert.equal(existsSync(order), false, "the repository command never runs");
+});
+
+test("ISS-14874 AC-9 measurement and lane start agree on every default and vfs outcome and start dockerd with the same arguments", async (t) => {
+  const f = fixture(t);
+  const recipe = { dockerDaemonArgs: ["--registry-mirror=https://mirror.example.test"] };
+  const mirror = "--registry-mirror=https://mirror.example.test";
+  const yes = (output = "") => ({ result: "YES", exitCode: 0, output }), no = (output = "") => ({ result: "NO", exitCode: 1, output });
+  const isolation = new Set(["--host", "--exec-root", "--pidfile"]);
+  const laneArgs = (args) => args.filter((arg, index) => !isolation.has(arg) && !isolation.has(args[index - 1]));
+  const measure = async (outcome) => {
+    const started = {};
+    let driver = null;
+    const report = await probeCloudCapabilities({ directory: mkdirSync(path.join(f.root, `probe-${++fakeDocker.runs}`), { recursive: true }), recipe,
+      now: () => 0, wait: async () => {}, socketExists: () => true,
+      start: (args) => {
+        driver = args.includes("vfs") ? "vfs" : "default";
+        started[driver] = args;
+        const up = outcome[`${driver}Daemon`];
+        return { status: () => (up ? null : no("exited")), output: () => "", stop: async () => true };
+      },
+      command: async (file, args) => {
+        if (args.includes("hello-world")) return outcome[`${driver}Hello`] ? yes() : no();
+        return yes("v43.8.4 Electron loaded about:blank on its virtual display");
+      } });
+    return { measured: dockerBootstrapMeasured(report, no()), started };
+  };
+  const corpus = [
+    [{ defaultDaemon: true, defaultHello: true, vfsDaemon: true, vfsHello: true }, "default"],
+    [{ defaultDaemon: true, defaultHello: false, vfsDaemon: true, vfsHello: true }, "vfs"],
+    [{ defaultDaemon: false, defaultHello: false, vfsDaemon: true, vfsHello: true }, "vfs"],
+    [{ defaultDaemon: true, defaultHello: false, vfsDaemon: true, vfsHello: false }, null],
+    [{ defaultDaemon: false, defaultHello: false, vfsDaemon: false, vfsHello: false }, null],
+  ];
+  for (const [outcome, driver] of corpus) {
+    const docker = fakeDocker(f, outcome);
+    const ran = f.run(dockerStartCommand(recipe), DOCKER_RUN_MS);
+    docker.stop();
+    const { measured, started } = await measure(outcome);
+    const row = JSON.stringify(outcome);
+    assert.equal(ran.status, driver ? 0 : 78, `${row} ${ran.stderr}`);
+    assert.equal(measured, driver !== null, `the measurement admits exactly when the lane start succeeds: ${row}`);
+    if (driver) assert.match(ran.stderr, new RegExp(`dockerd runs with the ${driver} storage driver`), row);
+    for (const name of ["default", "vfs"]) {
+      if (docker.args(name)) assert.deepEqual(laneArgs(started[name]).filter((arg, index, args) => name === "vfs" || (arg !== "--data-root" && args[index - 1] !== "--data-root")),
+        docker.args(name), `the probe's ${name} dockerd takes the lane's arguments: ${row}`);
+    }
+  }
+  const docker = fakeDocker(f, corpus[1][0]);
+  f.run(dockerStartCommand(recipe), DOCKER_RUN_MS);
+  docker.stop();
+  assert.deepEqual(docker.args("default"), [mirror], "the repository's daemon arguments reach the default dockerd");
+  assert.deepEqual(docker.args("vfs"), [mirror, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"],
+    "and the vfs dockerd, on the vfs data root the probe measures");
+  const { started } = await measure(corpus[1][0]);
+  assert.deepEqual(laneArgs(started.vfs), [mirror, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
+  assert.ok(started.default.includes(mirror));
+});
+
+test("ISS-14874 AC-9 AC-5 with no provider daemon arguments neither dockerd gets extra arguments", async (t) => {
+  const f = fixture(t);
+  const docker = fakeDocker(f, { defaultDaemon: true, defaultHello: false, vfsDaemon: true, vfsHello: true });
+  const ran = f.run(dockerStartCommand({}), DOCKER_RUN_MS);
+  docker.stop();
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.ok(docker.args("default") && docker.args("vfs"), "both dockerds started, so their argument lists are real");
+  assert.deepEqual(docker.args("default"), [], "the default dockerd is a plain dockerd");
+  assert.deepEqual(docker.args("vfs"), ["--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
+  const starts = [];
+  await probeCloudCapabilities({ directory: f.root, recipe: {}, now: () => 0, wait: async () => {}, socketExists: () => true,
+    start: (args) => { starts.push(args); return { status: () => null, output: () => "", stop: async () => true }; },
+    command: async () => ({ result: "YES", exitCode: 0, output: "v43.8.4 Electron loaded about:blank on its virtual display" }) });
+  assert.equal(starts.length, 2);
+  assert.ok(starts.every((args) => !args.some((arg) => arg.startsWith("--registry-mirror"))), "the probe adds none either");
 });
 
 test("AC-101 committed pnpm container lanes retain private output and a compact status", (t) => {

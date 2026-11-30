@@ -70,8 +70,8 @@ import { codexEnvironment, installInstruction, PROVENANCE_COMMAND, provenancePro
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
-import { connectionLabel, providerDataOr, sessionBinding } from "./provider.mjs";
-import { failScript } from "./provider.mjs";
+import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
+import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
@@ -768,6 +768,9 @@ export function validationLanes(request) {
     if (/e2e/i.test(source.path) || /(?:^|[^a-z])e2e(?:$|[^a-z])/i.test(name)) {
       throw new Error("Pass a documented direct cloud E2E lane instead of a whole E2E workflow recipe.");
     }
+    // A lane the cloud cannot finish is routed before dispatch with its reason, never learned at the end.
+    const limit = workflowLaneLimit(matches[0].command);
+    if (limit.routed) throw new Error(`${CLOUD_LANE_ROUTED}: workflow lane ${name}: ${limit.routed}; run it on L2 (remote slot heavy)`);
     return { name, command: matches[0].command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 } };
   });
   return { lanes: describeCloudLanes(lanes, { read, commit: request.commit }), laneSource: source };

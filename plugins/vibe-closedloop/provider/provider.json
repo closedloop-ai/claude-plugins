@@ -688,7 +688,22 @@
           "postgresql",
           "redis-server"
         ],
-        "apiWorkflowPattern": "^\\s*run:\\s+pnpm\\s+--(?:filter(?:=| )api|dir(?:=| )apps/api)\\s+[^\\n]*--env-file(?:=| )apps/api/\\.env\\.test(?:\\s|$)"
+        "apiWorkflowPattern": "^\\s*run:\\s+pnpm\\s+--(?:filter(?:=| )api|dir(?:=| )apps/api)\\s+[^\\n]*--env-file(?:=| )apps/api/\\.env\\.test(?:\\s|$)",
+        "setupScript": {
+          "file": "skills/fleet-orchestrator/templates/cloud-env-setup-closedloop.md",
+          "checks": [
+            "zsh",
+            "uv",
+            "python313",
+            "node24",
+            "pnpm",
+            "chromium1254",
+            "display"
+          ]
+        },
+        "dockerDaemonArgs": [
+          "--registry-mirror=https://mirror.gcr.io"
+        ]
       }
     },
     "tickets": {
@@ -908,6 +923,7 @@
   },
   "placed": {
     "closedloop-graph.md": "skills/vibe/references/closedloop-graph.md",
+    "cloud-env-setup.md": "skills/fleet-orchestrator/templates/cloud-env-setup-closedloop.md",
     "ticket-template.md": "skills/vibe/references/ticket-template.md",
     "ticket-units.md": "skills/fleet-orchestrator/references/ticket-units.md"
   }

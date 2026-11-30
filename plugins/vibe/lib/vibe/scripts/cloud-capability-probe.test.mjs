@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { probeCloudCapabilities, startDockerProbe } from "./cloud-capability-probe.mjs";
+import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, redactSecrets, startDockerProbe } from "./cloud-capability-probe.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 
 const COMMIT = "a".repeat(40);
@@ -33,7 +33,7 @@ test("ISS-14476 fixed cloud capability lane refuses caller argv and uses only th
   }
 });
 
-function fixture(t, { missingDocker = false, missingSocket = false, pullFails = false, electronFails = false, composeFails = false } = {}) {
+function fixture(t, { missingDocker = false, missingSocket = false, pullFails = false, electronFails = false, composeFails = false, root = false, electronOutput } = {}) {
   const home = makeHome("vibe-probe-capability-");
   t.after(home.cleanup);
   const calls = [];
@@ -41,6 +41,7 @@ function fixture(t, { missingDocker = false, missingSocket = false, pullFails = 
   let time = 0;
   const run = () => probeCloudCapabilities({
     directory: home.root,
+    root,
     now: () => time,
     wait: async (ms) => { time += 2_500 * ms; },
     socketExists: () => !missingSocket,
@@ -53,7 +54,7 @@ function fixture(t, { missingDocker = false, missingSocket = false, pullFails = 
     command: async (file, args) => {
       calls.push([file, ...args]);
       if (file === "xvfb-run") {
-        if (electronFails) return NO("xauth not found", "Xvfb failed", 3);
+        if (electronFails) return NO(electronOutput ?? "xauth not found", "Xvfb failed", 3);
         return YES(args.includes("--version") ? "v43.8.4" : "Electron loaded about:blank on its virtual display");
       }
       if (args[0] === "compose") return composeFails ? NO("compose unavailable", "no plugin") : YES("Docker Compose version v5.7.1");
@@ -187,16 +188,21 @@ test("AC-101 the reason line names why each failed private Docker run failed and
   assert.equal(capabilityReasonLine({ defaultDriver: { daemon: yes, helloWorld: yes }, vfsDriver: { daemon: yes, helloWorld: yes } }), "CLOUD_CAPABILITY_REASONS {}");
 });
 
-test("AC-101 Docker bootstrap is proven only by a running daemon or the default-driver dockerd the entry point uses, never by vfs alone", async (t) => {
+// ISS-14874 AC-9 (team-lead ruling 2026-11-30, SUP-01): the lane start now falls back to vfs, so a vfs bootstrap that
+// answers and runs hello-world admits a Docker lane; it replaced "never by vfs alone", which held while the start used
+// only the default driver.
+test("AC-101 ISS-14874 AC-9 Docker bootstrap is proven by a running daemon or by a default or vfs dockerd that answers and runs hello-world, as the lane start tries them", async (t) => {
   const { dockerBootstrapMeasured } = await import("./cloud-capability-probe.mjs");
   const yes = { result: "YES" }, no = { result: "NO" };
-  const outcome = (defaultDaemon, defaultHello, vfsHello, compose = yes) => ({ compose,
-    defaultDriver: { daemon: defaultDaemon, helloWorld: defaultHello }, vfsDriver: { daemon: yes, helloWorld: vfsHello } });
-  assert.equal(dockerBootstrapMeasured(outcome(no, no, yes), no), false, "a vfs-only hello-world is not how the entry point starts Docker");
-  assert.equal(dockerBootstrapMeasured(outcome(yes, yes, no), no), true, "the default driver started and ran hello-world");
-  assert.equal(dockerBootstrapMeasured(outcome(yes, no, yes), no), false, "a default daemon that cannot run hello-world does not prove bootstrap");
-  assert.equal(dockerBootstrapMeasured(outcome(no, no, no), yes), true, "an already running daemon needs no bootstrap");
-  assert.equal(dockerBootstrapMeasured(outcome(yes, yes, yes, no), yes), false, "Compose is required");
+  const outcome = (defaultDaemon, defaultHello, vfsDaemon, vfsHello, compose = yes) => ({ compose,
+    defaultDriver: { daemon: defaultDaemon, helloWorld: defaultHello }, vfsDriver: { daemon: vfsDaemon, helloWorld: vfsHello } });
+  assert.equal(dockerBootstrapMeasured(outcome(yes, no, yes, yes), no), true, "env_01DDp7 3:57 PM: the default hello-world failed and vfs ran it");
+  assert.equal(dockerBootstrapMeasured(outcome(no, no, yes, yes), no), true, "a default daemon that never started, then vfs");
+  assert.equal(dockerBootstrapMeasured(outcome(yes, yes, no, no), no), true, "the default driver started and ran hello-world");
+  assert.equal(dockerBootstrapMeasured(outcome(yes, no, yes, no), no), false, "neither driver ran hello-world");
+  assert.equal(dockerBootstrapMeasured(outcome(yes, no, no, yes), no), false, "a vfs hello-world without its daemon proves nothing");
+  assert.equal(dockerBootstrapMeasured(outcome(no, no, no, no), yes), true, "an already running daemon needs no bootstrap");
+  assert.equal(dockerBootstrapMeasured(outcome(yes, yes, yes, yes, no), yes), false, "Compose is required");
 
   const home = makeHome("vibe-probe-default-root-");
   t.after(home.cleanup);
@@ -204,11 +210,61 @@ test("AC-101 Docker bootstrap is proven only by a running daemon or the default-
   const { mkdirSync } = await import("node:fs");
   mkdirSync(path.dirname(defaultDirectory));
   const calls = [];
-  await probeCloudCapabilities({ directory: home.root, defaultDirectory, now: () => 0, wait: async () => {}, socketExists: () => true,
+  await probeCloudCapabilities({ directory: home.root, defaultDirectory, now: () => 0, wait: async () => {}, socketExists: () => true, recipe: {},
     start: (args) => { calls.push(args); return { status: () => null, output: () => "", stop: async () => true }; },
     command: async () => ({ result: "YES", exitCode: 0, output: "v43.8.4 Electron loaded about:blank on its virtual display" }) });
   const dataRoot = (args) => args[args.indexOf("--data-root") + 1];
   assert.equal(dataRoot(calls[0]), path.join(defaultDirectory, "data"), "the default driver keeps its data root where the caller placed it");
   assert.ok(!calls[0].includes("--storage-driver"), "the default driver passes no storage driver, like a plain dockerd");
-  assert.equal(dataRoot(calls[1]), path.join(home.root, "vfs", "data"));
+  assert.equal(dataRoot(calls[1]), "/var/lib/vibe-docker-vfs", "the vfs driver measures the data root the lane's vfs start uses");
+  assert.equal(calls[1].filter((arg) => arg === "--data-root").length, 1);
+});
+
+test("ISS-14874 AC-3 the probe starts Electron with --no-sandbox as root, as Playwright's Electron loader does on Linux", async (t) => {
+  const f = fixture(t, { root: true });
+  const report = await f.run();
+  const electron = f.calls.filter(([command]) => command === "xvfb-run");
+  assert.equal(electron.length, 2);
+  for (const call of electron) {
+    assert.deepEqual(call.slice(0, 7), ["xvfb-run", "-a", "pnpm", "--package=electron@43.8.4", "dlx", "electron", "--no-sandbox"]);
+  }
+  assert.equal(electron[0].at(-1), "--version");
+  assert.match(electron[1].at(-1), /cloud-capability-electron\.cjs$/);
+  assert.equal(report.electron.window.result, "YES");
+  assert.ok(!electronProbeArgs(false).includes("--no-sandbox"), "a non-root probe keeps Electron's sandbox");
+  assert.ok(electronProbeArgs(true).includes("--no-sandbox"));
+});
+
+test("ISS-14874 AC-2 a failed capability check returns each failing command's last lines, secrets redacted", async (t) => {
+  const output = ["starting", "line two", "proxy https://user:hunter2@proxy.invalid:3128", "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123",
+    "[1234:ERROR:zygote_host_impl_linux.cc(100)] Running as root without --no-sandbox is not supported."].join("\n");
+  const outcome = await fixture(t, { electronFails: true, electronOutput: output, pullFails: true }).run();
+  const line = capabilityFailureLine(outcome, { zsh: { result: "NO", exitCode: 1, output: "dpkg-query: no packages found matching zsh\n" } });
+  assert.match(line, /^CLOUD_CAPABILITY_FAILURES \{/);
+  const failures = JSON.parse(line.slice("CLOUD_CAPABILITY_FAILURES ".length));
+  assert.deepEqual(Object.keys(failures).sort(), ["defaultHello", "electronVersion", "electronWindow", "vfsHello", "zsh"]);
+  assert.equal(failures.electronVersion.exitCode, 3);
+  assert.equal(failures.electronVersion.reason, "Xvfb failed");
+  assert.equal(failures.electronVersion.tail.length, 4, "only the last lines");
+  assert.match(failures.electronVersion.tail.at(-1), /Running as root without --no-sandbox/);
+  assert.doesNotMatch(line, /hunter2|ghp_abcdefghijklmnop/);
+  assert.match(line, /<redacted>/);
+  assert.equal(failures.zsh.tail[0], "dpkg-query: no packages found matching zsh");
+  assert.equal(failures.defaultHello.tail[0], "rate limited");
+  assert.equal(failures.electronWindow.reason, "the pinned Electron version did not start under Xvfb");
+  const passing = await fixture(t).run();
+  assert.equal(capabilityFailureLine(passing), "CLOUD_CAPABILITY_FAILURES {}");
+  const huge = { ...passing, electron: { version: { result: "NO", exitCode: 1, output: Array.from({ length: 50 }, (_, i) => `${i} ${"x".repeat(400)}`).join("\n") },
+    window: { result: "NO", exitCode: 1, output: "y".repeat(5000) } } };
+  const bounded = capabilityFailureLine(huge);
+  assert.ok(Buffer.byteLength(bounded) <= 1800, "the line stays inside the lane's stdout tail");
+  assert.ok(JSON.parse(bounded.slice("CLOUD_CAPABILITY_FAILURES ".length)).electronWindow, "every failing command keeps its entry");
+});
+
+test("ISS-14874 redaction removes credentials from capability output", () => {
+  assert.doesNotMatch(redactSecrets("Authorization: Bearer abcdefghijklmnop"), /abcdefghijklmnop/);
+  assert.equal(redactSecrets("curl -H 'X: Bearer abcdefghijklmnop'"), "curl -H 'X: Bearer <redacted>'");
+  assert.equal(redactSecrets("npm_config_password='s3cret value'"), "npm_config_password=<redacted>");
+  assert.equal(redactSecrets("git clone https://x-access-token:abc@github.com/o/r"), "git clone https://<redacted>@github.com/o/r");
+  assert.equal(redactSecrets("plain output"), "plain output");
 });
