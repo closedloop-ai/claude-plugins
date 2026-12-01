@@ -118,22 +118,59 @@ export const FAILURES_LABEL = "CLOUD_CAPABILITY_FAILURES";
 export const FAILURES_LINE_BYTES = 1800;
 /** The failures line the reporter prints after its record: with a record under 400 characters it fits a final message under 1,800. */
 export const FAILURES_MESSAGE_BYTES = 1300;
+/** A managed-host lane's failed Chromium preflight, keyed `lane<index>`: the machine record carries its diagnosis only. */
+export const LANE_FAILURES_LABEL = "CLOUD_LANE_FAILURES";
+const PREFLIGHT_FAILED = "Chromium preflight failed";
 const FAILURE_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
 const FAILURE_FIELD_CHARS = 161;
-const FAILURES_AT = new RegExp("(?<![A-Za-z0-9_])" + FAILURES_LABEL + " (?=\\{)", "g");
+const failuresAt = (label) => new RegExp("(?<![A-Za-z0-9_])" + label + " (?=\\{)", "g");
 
 /**
- * The capability failures line for `failures` (check name to `{exitCode, reason?, tail}`), at most `bytes` long:
- * the oldest output lines go first, so every failing check keeps its name, exit and reason.
+ * The failures line for `failures` (check or lane name to `{exitCode, reason?, tail}`), at most `bytes` long:
+ * the oldest output lines go first, so every failure keeps its name, exit and reason.
  */
-export function boundedFailureLine(failures, bytes) {
-  let line = FAILURES_LABEL + " " + JSON.stringify(failures);
+export function boundedFailureLine(failures, bytes, label = FAILURES_LABEL) {
+  let line = label + " " + JSON.stringify(failures);
   while (Buffer.byteLength(line) > bytes && Object.values(failures).some(({ tail }) => tail.length)) {
     const longest = Object.values(failures).reduce((a, b) => (b.tail.length > a.tail.length ? b : a));
     longest.tail.shift();
-    line = FAILURES_LABEL + " " + JSON.stringify(failures);
+    line = label + " " + JSON.stringify(failures);
   }
   return line;
+}
+
+/**
+ * The reporter's line for lanes whose Chromium preflight failed, from their private records (`<index>.json`), whose
+ * stderrTail the managed host already redacted: each keeps its last four lines. "" when no preflight failed.
+ */
+export function laneFailureLine(records) {
+  const failures = {};
+  for (const [index, record] of records.entries()) {
+    if (record?.diagnosis !== PREFLIGHT_FAILED || record.exitCode === 0) continue;
+    const tail = String(record.stderrTail ?? "").split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-4);
+    failures["lane" + index] = { exitCode: Number.isInteger(record.exitCode) ? record.exitCode : null, reason: PREFLIGHT_FAILED,
+      tail: tail.map((line) => line.slice(-FAILURE_FIELD_CHARS)) };
+  }
+  return Object.keys(failures).length ? boundedFailureLine(failures, FAILURES_MESSAGE_BYTES, LANE_FAILURES_LABEL) : "";
+}
+
+/**
+ * Put a carried failures line on its lane result, redacted again here: the fixed-width machine record carries no lane
+ * output, so the line comes from the lane's own report or the reporter's copy in the run log. The capability probe's
+ * line joins its stdoutTail; a failed Chromium preflight's last lines join that lane's stderrTail.
+ */
+export function withCarriedFailures(result, { probe = false, index, sources, redact }) {
+  if (!probe && result.diagnosis !== PREFLIGHT_FAILED) return;
+  const label = probe ? FAILURES_LABEL : LANE_FAILURES_LABEL;
+  const line = sources.map((text) => probeFailureLine(text, { bytes: FAILURES_LINE_BYTES, redact, label })).find(Boolean);
+  if (!line) return;
+  if (!probe) {
+    const entry = JSON.parse(line.slice(label.length + 1))["lane" + index];
+    if (entry) result.stderrTail = [result.stderrTail, ...entry.tail].filter(Boolean).join("\n");
+    return;
+  }
+  const kept = String(result.stdoutTail ?? "").split("\n").filter((row) => row && !row.startsWith(label + " "));
+  result.stdoutTail = [...kept, line].join("\n");
 }
 
 /** One failures record rebuilt from its allowlisted fields, each text passed through `redact`; null when it has another shape. */
@@ -151,20 +188,20 @@ function failureRecord(value, redact) {
 }
 
 /**
- * The capability failures line in `text` (the probe's private stdout, or a run log holding the reporter's copy),
+ * The `label` failures line in `text` (the probe's private stdout, or a run log holding the reporter's copy),
  * rebuilt from its allowlisted fields with `redact` applied to every text and bounded to `bytes`. "" when no complete
  * record names a failure, or when complete records disagree; a copy a log cut short is not a record.
  */
-export function probeFailureLine(text, { bytes = FAILURES_MESSAGE_BYTES, redact = (value) => value } = {}) {
+export function probeFailureLine(text, { bytes = FAILURES_MESSAGE_BYTES, redact = (value) => value, label = FAILURES_LABEL } = {}) {
   const found = new Set();
   // Anywhere in a line, as an agent copies it: after a log prefix, in backticks or after the record on the same line.
   for (const line of String(text ?? "").split(/\r?\n/)) {
-    for (const match of line.matchAll(FAILURES_AT)) {
+    for (const match of line.matchAll(failuresAt(label))) {
       const failures = failureRecord(jsonValueAt(line, match.index + match[0].length), redact);
       if (failures && Object.keys(failures).length) found.add(JSON.stringify(failures));
     }
   }
-  return found.size === 1 ? boundedFailureLine(JSON.parse([...found][0]), bytes) : "";
+  return found.size === 1 ? boundedFailureLine(JSON.parse([...found][0]), bytes, label) : "";
 }
 
 export const MACHINE_OUTCOMES = "machine-v2";

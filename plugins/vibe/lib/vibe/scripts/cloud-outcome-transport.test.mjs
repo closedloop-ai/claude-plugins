@@ -118,7 +118,8 @@ test("the requested result ref supplies the same verified outcomes when its log 
       { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     ).trim();
   const pointer = publish();
-  const child = run("rev-parse", "HEAD");
+  // The reporter builds its commit with plumbing and leaves HEAD alone (team-lead, AC-9, 8:01 PM CST): read it from the result ref.
+  const child = run("ls-remote", origin, "refs/heads/" + branch).split(/\s+/)[0];
   assert.equal(pointer, "VIBE_OUTCOME_ARTIFACT " + child + ":" + createHash("sha256").update(bytes).digest("hex"));
   assert.throws(publish, /already exists/);
   const log = 'tool: VIBE_VALIDATION_LANE {"index":0,"part":0,"parts":8}…';
@@ -130,6 +131,51 @@ test("the requested result ref supplies the same verified outcomes when its log 
     () => parseValidationResult(log + "\nVIBE_OUTCOME_ARTIFACT " + child + ":" + "0".repeat(64), req),
     /SHA-256 differs/,
   );
+});
+
+test("ISS-14874 AC-9 the reporter publishes its exact outcome tree in a checkout whose hooks rewrite commits, and the push still runs the repository's push hook", async (t) => {
+  const { chmodSync, existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { encodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const fixture = makeHome("outcome-hooks-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const run = (...args) => git(worktree, args, fixture.home);
+  const base = run("rev-parse", "HEAD");
+  const branch = "vibe-validation-results/fixture-hooks", file = ".vibe-validation-outcomes-abcdef12.json";
+  const artifact = { kind: "validation-outcomes", branch, path: file };
+  const stream = { bytes: 17, sha256: "c".repeat(64) };
+  const encoded = encodeOutcomes({ key: "a".repeat(64), commit: base, host: "fixture", repository: subject.repository,
+    directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] });
+  const bytes = JSON.stringify({ version: 1, encoded }) + "\n";
+  const origin = join(fixture.root, "result.git");
+  run("init", "--quiet", "--bare", origin);
+  run("remote", "set-url", "origin", origin);
+  // Wired as husky wires them: a pre-commit hook that reformats every staged JSON file, and a pre-push hook.
+  const hooks = join(fixture.root, "hooks"), committed = join(fixture.root, "pre-commit-ran"), pushed = join(fixture.root, "pre-push-ran");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho ran > '" + committed + "'\nfor f in $(git diff --cached --name-only -- '*.json'); do printf '{\\n  \"reformatted\": true\\n}\\n' > \"$f\"; git add \"$f\"; done\n");
+  writeFileSync(join(hooks, "pre-push"), "#!/bin/sh\necho ran > '" + pushed + "'\nexit 0\n");
+  for (const hook of ["pre-commit", "pre-push"]) chmodSync(join(hooks, hook), 0o755);
+  run("config", "core.hooksPath", hooks);
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const pointer = execFileSync(process.execPath, ["--input-type=module", "-e",
+    "import {publishOutcomes} from " + JSON.stringify(writer) + ";console.log(publishOutcomes(...JSON.parse(process.argv[1])))",
+    JSON.stringify([artifact, base, encoded])], { cwd: worktree, env: { ...process.env, HOME: fixture.home }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+  const child = run("ls-remote", origin, "refs/heads/" + branch).split(/\s+/)[0];
+  assert.equal(pointer, "VIBE_OUTCOME_ARTIFACT " + child + ":" + createHash("sha256").update(bytes).digest("hex"));
+  assert.equal(run("--git-dir", origin, "cat-file", "blob", child + ":" + file) + "\n", bytes, "the published file holds the reporter's exact bytes");
+  assert.equal(run("rev-list", "--parents", "-n", "1", child), child + " " + base);
+  assert.deepEqual(run("ls-tree", "-r", "--name-only", child).split("\n"), [...run("ls-tree", "-r", "--name-only", base).split("\n"), file].sort(),
+    "the tree is the validated commit's plus the outcome file");
+  assert.equal(run("rev-parse", "HEAD"), base, "HEAD stays at the validated commit");
+  assert.equal(run("status", "--porcelain"), "", "the working tree and index are untouched");
+  assert.ok(existsSync(pushed), "the push ran the repository's push hook");
+  assert.equal(existsSync(committed), false, "no commit hook ran");
 });
 
 test("standalone reporter hashes both real streams and emits only the canonical probe fields", async (t) => {

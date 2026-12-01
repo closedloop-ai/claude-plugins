@@ -61,23 +61,27 @@ test("ISS-14476 the runtime sends every lane to a non-root actor with fixed disj
   }
 });
 
-test("ISS-14476 Chromium setup retries a failed install, caches only success and uses a headless smoke", (t) => {
+// ISS-14874 AC-4 (team-lead, 2026-11-30): the lane user uses the browser the setup script installed as root; an install
+// as uid 65534 failed on the root-owned store's lock (cse_0197q288AogeAdHPSVDTnXAd). It replaced "retries a failed install".
+test("ISS-14476 ISS-14874 AC-4 Chromium setup retries a failed launch, caches only success, uses a headless smoke and installs nothing as the lane user", (t) => {
   const { checkout, directory } = fixture(t);
   writeFileSync(path.join(checkout, "pnpm-lock.yaml"), "fixture\n");
   const calls = [];
-  let installFails = true;
+  let launchFails = true;
   const options = { environment: {}, actor: { uid: 1500, gid: 1500 }, home: directory,
     run: (_file, args) => {
       calls.push(args);
       if (args.includes("--version")) return {...PASS,stdoutTail:"Version 1.65.0"};
-      return args.includes("install") && installFails ? FAIL : PASS;
+      if (args.includes("install")) return {...FAIL,stderrTail:"EACCES: permission denied, mkdir '/opt/pw-browsers/__dirlock'"};
+      return args.includes("screenshot") && launchFails ? FAIL : PASS;
     } };
   assert.equal(prepareHostChromium(checkout, options).exitCode, 1);
-  installFails = false;
+  launchFails = false;
   assert.equal(prepareHostChromium(checkout, options).exitCode, 0);
   assert.equal(prepareHostChromium(checkout, options).exitCode, 0);
-  assert.deepEqual(calls.filter(args=>args.includes("install")), [["exec", "playwright", "install", "chromium"], ["exec", "playwright", "install", "chromium"]]);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.filter(args=>args.includes("screenshot")).length, 2, "both uncached runs launched the installed browser");
+  assert.deepEqual(calls.filter(args=>args.includes("install")), []);
+  assert.equal(calls.length, 6);
   assert.ok(calls.at(-1).includes("--browser=chromium"));
   assert.ok(!calls.flat().includes("--with-deps"));
 });
@@ -328,6 +332,60 @@ test("browser preflight diagnostic survives combined control port admission",t=>
   const row=runCloudHostPlan({...fixture(t),lanes:[{name:"browser",command:"pnpm test:storybook",isolateControlPorts:true,browser:true}],uid:1000,gid:1000,
     run:()=>assert.fail("browser lane must stay unrun"),browser:()=>({...FAIL,stderrTail:"Operation not permitted"})})[0];
   assert.equal(row.diagnosis,"Chromium preflight failed");assert.equal(row.exitCode,FAIL.exitCode);
+});
+
+// Session cse_0197q288AogeAdHPSVDTnXAd: the preflight failed with EACCES and the lane result's tails were empty, since
+// the fixed-width machine record carries a diagnosis and no lane output.
+test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the managed lane result through the reporter, and no other lane's", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const f = makeHome("vibe-preflight-tails-");
+  t.after(f.cleanup);
+  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
+  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "c".repeat(64);
+  const host = fixture(t);
+  const preflight = { ...FAIL, stderrTail: ["Downloading Chromium", "proxy https://user:hunter2@proxy.invalid:3128",
+    "Error: EACCES: permission denied, mkdir '/opt/pw-browsers/__dirlock'"].join("\n"), diagnosis: "Chromium install failed" };
+  const [browser] = runCloudHostPlan({ ...host, lanes: [{ name: "browser", command: "pnpm test:storybook", browser: true }], uid: 1000, gid: 1000,
+    run: () => assert.fail("the browser lane must stay unrun"), browser: () => preflight });
+  const streams = { stdout: path.join(host.directory, "unit.stdout"), stderr: path.join(host.directory, "unit.stderr") };
+  for (const file of Object.values(streams)) writeFileSync(file, "private unit output\n");
+  const unit = { name: "unit", exitCode: 1, stdoutTail: "", stderrTail: "private unit failure", diagnosis: "process failed; see private stream evidence", streamFiles: streams };
+  const directory = writeHostLaneFiles(realpathSync(tmpdir()), [browser, unit]);
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["browser", "unit"], combined: [], probe: -1, frozen: [] })).toString("base64url");
+  const output = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
+    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const printed = output.trim().split("\n");
+  assert.match(printed[0], /^VIBE_OUTCOMES_V1 /, "the record stays first");
+  assert.equal(printed.length, 2, "one failures line follows the record");
+  assert.ok(Buffer.byteLength(output) < 1800, "record and line fit the final message");
+  assert.doesNotMatch(output, /hunter2|private unit/, "the run log gets only the preflight's redacted tail");
+  const carried = JSON.parse(printed[1].slice("CLOUD_LANE_FAILURES ".length));
+  assert.deepEqual(Object.keys(carried), ["lane0"], "a lane whose preflight passed carries nothing");
+  const request = { worktree, provider: "claude", model: "claude-sonnet-5-5", repository, branch: "main", commit,
+    lanes: [{ name: "browser", command: "pnpm test:storybook" }, { name: "unit", command: "node --test unit.test.mjs" }] };
+  const log = "[2026-11-30T21:00:00Z] tool_result: " + output.slice(0, 400) + "\n[2026-11-30T21:00:01Z] assistant: " + output.trim();
+  const lanes = parseValidationResult(log, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key }).lanes;
+  assert.equal(lanes[0].diagnosis, "Chromium preflight failed");
+  assert.match(lanes[0].stderrTail, /EACCES: permission denied, mkdir '\/opt\/pw-browsers\/__dirlock'/);
+  assert.match(lanes[0].stderrTail, /Chromium install failed/, "the preflight's own diagnosis is its last line");
+  assert.match(lanes[0].stderrTail, /<redacted>@proxy\.invalid/);
+  assert.doesNotMatch(lanes[0].stderrTail, /hunter2/);
+  assert.equal(lanes[1].passed, false, "the unit lane's result was read");
+  assert.doesNotMatch(lanes[1].stderrTail ?? "", /EACCES|Chromium/, "the other lane's result carries none of it");
+  const { outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
+  const copy = /CLOUD_LANE_FAILURES line after its first line, copy that line exactly as the last line of your final message/;
+  assert.match(outcomeInstruction(request, request.lanes, key, true), copy, "the managed brief has the agent keep the line");
+  assert.doesNotMatch(outcomeInstruction(request, request.lanes, key, null), /CLOUD_LANE_FAILURES/, "a portable brief, which has no host preflight, does not");
 });
 
 test("Turbo scheduling respects the script dispatch and forwarded argument boundary",t=>{

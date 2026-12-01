@@ -9,7 +9,6 @@ import {
   readFileSync,
   readSync,
   realpathSync,
-  writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
@@ -20,6 +19,7 @@ import {
   checkOutcomeArtifact,
   encodeOutcomes,
   FAILURES_LABEL,
+  laneFailureLine,
   observeProbeLine,
   probeFailureLine,
   outcomeLine,
@@ -31,14 +31,19 @@ const deny = (message) => {
   throw new Error("cloud outcome writer: " + message);
 };
 function git(...args) {
+  return gitOutput(args).trim();
+}
+/** One git command with optional stdin, its output untouched (a NUL-separated listing keeps every byte). */
+function gitOutput(args, input) {
   try {
     return execFileSync("git", args, {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       timeout: 30000,
-    }).trim();
+    });
   } catch {
-    deny("git " + args[0] + " failed; inspect the provider session privately");
+    deny("git " + args.find((arg) => !arg.includes("=") && arg !== "-c") + " failed; inspect the provider session privately");
   }
 }
 function checkedStream(file, probe, commit, frozenLane) {
@@ -132,8 +137,8 @@ export function retainedContainerStream(directory,index,status) {
 
 /**
  * Consume only fixed private stream filenames. Raw bytes and diagnostics never enter the publication document: the
- * record is fixed-width, and the probe's own bounded failures line is returned beside it for the
- * reporter's output only.
+ * record is fixed-width, and the probe's own bounded failures line, or a failed Chromium preflight's redacted last
+ * lines, is returned beside it for the reporter's output only.
  */
 export function machineOutcomes(spec, directory) {
   let failures = "";
@@ -154,6 +159,7 @@ export function machineOutcomes(spec, directory) {
   if (!dir.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid())
     deny("stream directory permissions or owner differ");
   requireOutcomeCapacity(spec.names.length, spec.artifact);
+  const records = [];
   const lanes = spec.names.map((name, index) => {
     const file = path.join(directory, index + ".json"),
       fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -167,6 +173,7 @@ export function machineOutcomes(spec, directory) {
     }
     if (rec.name !== name || (rec.exitCode === null && !rec.notRun))
       deny("actual lane name or missing status differs");
+    records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
     for (const ch of ["stdout", "stderr"]) {
       const read = checkedStream(
@@ -186,9 +193,16 @@ export function machineOutcomes(spec, directory) {
       deny("missing successful frozen verdict");
     return evidence;
   });
-  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }), failures };
+  // One line follows the record, within the final message's 1,800 characters: the probe runs alone, never on the
+  // managed host that writes a failed Chromium preflight.
+  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }), failures: failures || laneFailureLine(records) };
 }
-/** Publish only the sanitized outcome document to its expressly requested fresh result ref. */
+/**
+ * Publish only the sanitized outcome document to its expressly requested fresh result ref. The commit is built with
+ * plumbing (hash-object, mktree, commit-tree), which runs no repository hook: a checkout whose pre-commit hook
+ * reformatted the outcome JSON left a tree the reporter refused, and nothing was published. HEAD, the index and the
+ * working tree stay as they were; the push is a plain push.
+ */
 export function publishOutcomes(artifact, parent, encoded) {
   if(artifact?.kind !== "validation-outcomes") deny("expected typed result artifact");
   checkOutcomeArtifact({ resultArtifact: artifact });
@@ -197,21 +211,13 @@ export function publishOutcomes(artifact, parent, encoded) {
     deny("result reference already exists; authorize a new proof ref");
   const bytes = JSON.stringify({ version: 1, encoded }) + "\n",
     hash = createHash("sha256").update(bytes).digest("hex");
-  writeFileSync(artifact.path, bytes, { flag: "wx", mode: 0o600 });
-  git("add", "--", artifact.path);
-  git(
-    "-c",
-    "user.name=Validation outcomes",
-    "-c",
-    "user.email=validation@fixture.invalid",
-    "commit",
-    "--only",
-    "-m",
-    "chore(vibe): record validation outcomes",
-    "--",
-    artifact.path,
-  );
-  const child = git("rev-parse", "HEAD");
+  const entries = gitOutput(["ls-tree", "-z", parent]);
+  if (entries.split("\0").some((entry) => entry.slice(entry.indexOf("\t") + 1) === artifact.path))
+    deny("outcome file already exists in the validated commit");
+  const blob = gitOutput(["hash-object", "-w", "--stdin"], bytes).trim();
+  const tree = gitOutput(["mktree", "-z"], entries + "100644 blob " + blob + "\t" + artifact.path + "\0").trim();
+  const child = git("-c", "user.name=Validation outcomes", "-c", "user.email=validation@fixture.invalid",
+    "commit-tree", tree, "-p", parent, "-m", "chore(vibe): record validation outcomes");
   if (
     git("rev-list", "--parents", "-n", "1", child) !== child + " " + parent ||
     git("diff-tree", "--no-commit-id", "--name-only", "-r", child) !== artifact.path ||

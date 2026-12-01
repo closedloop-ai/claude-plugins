@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, redactSecrets, startDockerProbe } from "./cloud-capability-probe.mjs";
+import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, startDockerProbe } from "./cloud-capability-probe.mjs";
+import { redactSecrets } from "./cloud-validation-host.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 
 const COMMIT = "a".repeat(40);

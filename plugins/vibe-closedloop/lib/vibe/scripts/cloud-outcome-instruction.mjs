@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { brotliCompressSync } from "node:zlib";
 import { readFileSync } from "node:fs";
-import { outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { FAILURES_LABEL, LANE_FAILURES_LABEL, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 
 /** Files required to execute the shipped outcome writer in a private directory. */
 export const reporterFiles = Object.freeze([
@@ -48,17 +48,19 @@ function portableReporter(spec) {
 }
 
 /**
- * The capability probe's failed checks reach the lane result only through the run log: the record is
- * fixed-width and the outcomes JSON carries no lane output, so the reporter prints the probe's redacted failures line
- * after its record and the final message keeps it.
+ * The capability probe's failed checks, and a managed lane's failed Chromium preflight, reach the lane result only
+ * through the run log: the record is fixed-width and the outcomes JSON carries no lane output, so the reporter prints
+ * the redacted failures line after its record and the final message keeps it.
  */
-const PROBE_FAILURES = "When the reporter's output has a CLOUD_CAPABILITY_FAILURES line after its first line, copy that line exactly as the last line of your final message, after the result line; it is the only line allowed there and counts toward the 1,800 characters.";
+const copyFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, after the result line; it is the only line allowed there and counts toward the 1,800 characters.`;
 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
-  const failures = lanes.some((lane) => lane.capabilityProbe) ? [PROBE_FAILURES] : [];
+  // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
+  const failures = lanes.some((lane) => lane.capabilityProbe) ? [copyFailures(FAILURES_LABEL)]
+    : managedHost && !compact ? [copyFailures(LANE_FAILURES_LABEL)] : [];
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. Never place these in an outcome artifact.',
     artifact

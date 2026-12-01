@@ -160,6 +160,17 @@ export function redactUserinfo(text) {
 }
 
 /**
+ * `text` with userinfo (redactUserinfo: a URL's through its last `@`, or a schemeless `user:password@host`), bearer
+ * tokens, known token shapes and secret-named assignments replaced by `<redacted>`.
+ */
+export function redactSecrets(text) {
+  return redactUserinfo(text ?? "")
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16})\b/g, "<redacted>")
+    .replace(/\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1$2<redacted>");
+}
+
+/**
  * An actor's CA and proxy settings, a workflow step's or an ordinary lane's, its proxy values without userinfo through
  * the authority's last `@`, with or without a URL scheme: no proxy credential reaches commit code (V11-5).
  */
@@ -379,7 +390,11 @@ function inControlNamespace(binary,args) {
     'ip link set lo up || exit 78; exec "$@"',"control-lane",binary,...args]];
 }
 
-/** Install only the committed workspace's Chromium and prove a headless launch before allowing a browser lane. */
+/**
+ * Prove the setup script's pinned Chromium launches headless for the lane user before allowing a browser lane. The setup
+ * script installs it into the root-owned store as root; the lane user only reads it. An install run as the lane user
+ * (uid 65534) failed before any spec: Playwright locks the store first (EACCES on /opt/pw-browsers/__dirlock).
+ */
 export function prepareHostChromium(cwd, { environment, run = execFile, actor, home }) {
   let lock;
   try { lock = readFileSync(path.join(cwd, "pnpm-lock.yaml")); }
@@ -393,8 +408,6 @@ export function prepareHostChromium(cwd, { environment, run = execFile, actor, h
   if (version.exitCode !== 0 || version.stdoutTail.trim() !== "Version " + BROWSER_VERSION) {
     return {...version,exitCode:78,diagnosis:"workspace Playwright differs from the installed browser setup " + BROWSER_VERSION};
   }
-  const installed = run("pnpm", ["exec", "playwright", "install", "chromium"], credentialFree);
-  if (installed.exitCode !== 0) return installed;
   const probe = path.join(home, "chromium-preflight.png");
   const launched = run("pnpm", ["exec", "playwright", "screenshot", "--browser=chromium", "data:text/html,probe", probe], credentialFree);
   if (launched.exitCode === 0) READY_CHROMIUM.set(key, launched);
@@ -623,12 +636,13 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
       const preflight = lane.browser ? browser(root, { environment: env, run, actor, home }) : null;
-      let validCommand = lane.displayless ? ["xvfb-run", ["-a", "--server-args=-screen 0 1920x1080x24", command, ...args]] : [command, args];
+      let validCommand = [command, args];
       // Nested control tests select from their own fixed port range. Give them a fresh loopback namespace.
       if (lane.isolateControlPorts) validCommand = inControlNamespace(...validCommand);
       const failedPreflight = preflight && preflight.exitCode !== 0;
       const includingBrowser = failedPreflight
-        ? { ...preflight, stderrTail:[preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n"), diagnosis: "Chromium preflight failed" }
+        // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
+        ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
         : streams ? runLane(...validCommand, options, streams, index, laneLimits) : run(...validCommand, options);
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {

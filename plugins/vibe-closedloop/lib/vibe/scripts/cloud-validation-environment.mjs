@@ -158,11 +158,13 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   if (problems.length) {
     throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} have no current exact environment, account and tooling proof; run on L2 (remote slot heavy)`);
   }
-  const container = (lane) => lane.containerPnpm || (lane.cloudE2E && lane.command.startsWith("e2e/"));
+  // Every cloud E2E lane runs its own committed workflow command on the portable route: the managed host runs only a
+  // lane's bare command, which skips the Desktop workflow's pre-suite steps (verify Electron binary, build, D-Bus, keyring).
+  const container = (lane) => lane.containerPnpm || Boolean(lane.cloudE2E);
   const setup = (lane) => lane.prerequisite === true;
   if (lanes.every((lane) => container(lane) || setup(lane))) return null;
   if (lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen || container(lane))) {
-    throw new Error("submit frozen-render, containerized E2E or exact-tooling capability probes separately from non-root application lanes");
+    throw new Error("submit frozen-render, containerized or Desktop E2E, or exact-tooling capability probes separately from non-root application lanes");
   }
   for (const lane of lanes) routeArgv(lane.command, bootstrapCommand);
   return { tool, affected };
@@ -223,7 +225,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
   const plan = {
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
-      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), envSource: affected.find(({ name }) => name === lane.name)?.env?.source ?? null, displayless: Boolean(lane.cloudE2E && capability(lane.name, "display")) })),
+      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), envSource: affected.find(({ name }) => name === lane.name)?.env?.source ?? null })),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;

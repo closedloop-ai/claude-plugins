@@ -69,6 +69,22 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.equal(admitCloudEnvironment([{ name: "unit", command: "node --test simple.test.mjs" }], {}), null);
 });
 
+test("ISS-14874 AC-4 a Desktop E2E lane stays off the managed host so its committed workflow pre-suite steps run", (t) => {
+  const f = makeHome("vibe-runtime-desktop-e2e-");
+  t.after(f.cleanup);
+  const desktop = { name: "desktop-e2e", command: "pnpm --dir apps/desktop test:e2e test/e2e/branches-row-click.spec.ts", cloudE2E: "(workflow suite)" };
+  const [described] = describeCloudLanes([desktop]);
+  assert.ok(described.prerequisites.capabilities.includes("display"), "the lane needs a measured display before admission");
+  const inputs = { home: f.home, pin: PIN, tool: TOOL, environmentId: ENV, now: NOW, currentAccount: PIN.accountUuid };
+  const checks = Object.fromEntries(["workspace", "nonRoot", "ports", "chromium", "gitUtc", ...described.prerequisites.capabilities].map((key) => [key, true]));
+  assert.equal(confirmCloudEnvironment({ ...inputs, completed: true, sessionId: "session-desktop",
+    outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` } }), true);
+  // The managed host runs only the lane's own command; the portable route runs its workflow command (verify Electron
+  // binary, build Desktop, D-Bus and keyring session, then the spec). Session cse_0197q288AogeAdHPSVDTnXAd took the host.
+  assert.equal(admitCloudEnvironment([desktop], inputs), null);
+  assert.throws(() => admitCloudEnvironment([desktop, LANES[0]], inputs), /separately from non-root application lanes/);
+});
+
 test("ISS-14476 validate names unsupported lanes before any cloud create, update, run or test command", async (t) => {
   const f = makeHome("vibe-runtime-pre-mutation-");
   t.after(f.cleanup);

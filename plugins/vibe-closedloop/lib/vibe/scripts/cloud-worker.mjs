@@ -43,9 +43,9 @@
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { FAILURES_LABEL, FAILURES_LINE_BYTES, MACHINE_OUTCOMES, measuredProbeTranscript, probeFailureLine, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
-import { redactSecrets } from "./cloud-capability-probe.mjs";
+import { redactSecrets } from "./cloud-validation-host.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
@@ -853,7 +853,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     const raw=report.lanes[index], result=reportedLane(lane,raw,report.structured,index,managedHost);
     if (outcomeTransport && lane.capabilityProbe && result.passed)
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
-    if (lane.capabilityProbe) withProbeFailures(result,[raw.stdoutTail,text]);
+    withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw.stdoutTail,text]:[text],redact:redactSecrets});
     return result;
   });
   let artifact;
@@ -870,17 +870,6 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const { host, remote, origin } = result.provenance;
   return { commit: request.commit, branch: request.branch, repository: request.repository, provenance: { host, remote, origin, commit: request.commit }, lanes,
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), passed: lanes.every((lane) => lane.passed), ...(artifact ? { artifact } : {}) };
-}
-
-/**
- * Put the probe's failed checks on the lane result, redacted again here: the lane's own report, else
- * the reporter's copy in the run log, since the fixed-width machine record carries no lane output.
- */
-function withProbeFailures(result, sources) {
-  const line = sources.map((text) => probeFailureLine(text, { bytes: FAILURES_LINE_BYTES, redact: redactSecrets })).find(Boolean);
-  if (!line) return;
-  const kept = String(result.stdoutTail ?? "").split("\n").filter((row) => row && !row.startsWith(FAILURES_LABEL + " "));
-  result.stdoutTail = [...kept, line].join("\n");
 }
 
 /**
