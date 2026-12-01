@@ -12,7 +12,7 @@
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isLocalPlanPath, localPlanPaths, localPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
+import { isLocalPlanPath, localPlanPaths, localPlanPrefix, sessionChangeLog } from "../../vibe/scripts/local-plans.mjs";
 import { lineIndex } from "./line-index.mjs";
 import { migrationId, migrationProblems } from "../../vibe/scripts/migration-publish.mjs";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
@@ -819,7 +819,8 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   const planPrefix = localPlanPrefix(binding);
   const files = [...parseUnifiedDiff(git(worktree, ["diff", "--no-color", "--unified=0", "-M", base]), planPrefix), ...untrackedAsAdded(worktree, planPrefix)]
     .filter((file) => !exclude.has(file.path));
-  const logFile = changeLog ?? path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "vibe-changes.md");
+  const { file: logFile, receiptDir } = changeLog == null
+    ? sessionChangeLog(worktree, binding) : { file: changeLog, receiptDir: path.dirname(changeLog) };
   const log = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
   const repo = gitRepo(worktree, base, isFrozenStory, storyReplacements,
     compileDiffRules(providerDataOr(binding, "recipes", "diffRules", null), binding), sessionInternalIds(worktree, log),
@@ -828,7 +829,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   repo.retiredTests = () => readRetiredTests(worktree);
   repo.tableRows = sessionTableRows(worktree);
   repo.currentHead = () => git(worktree, ["rev-parse", "HEAD"]);
-  repo.receiptDir = path.dirname(logFile);
+  repo.receiptDir = receiptDir;
   repo.surfaceProofs = () => {
     const evidence = path.join(repo.receiptDir, "vibe-pr-evidence.json");
     return existsSync(evidence) ? JSON.parse(readFileSync(evidence, "utf8")) : null;

@@ -104,7 +104,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { prototypeRecipe, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
-import { committedLocalPlans, isLocalPlanPath, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
+import { committedLocalPlans, isLocalPlanPath, sessionChangeLog, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../vibe/scripts/prototype-session.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
@@ -398,7 +398,7 @@ const result = withStableSource(worktree, (source) => {
    */
   function inventoryCacheKey() {
     const read = (file) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
-    const changeLog = read(path.join(gitDir, "vibe-changes.md")) ?? "";
+    const changeLog = read(sessionChangeLog(worktree).file) ?? "";
     const { probedAt: _probedAt, ...binding } = sessionBinding(worktree) ?? {};
     const recordInputs = [record?.localFixes, record?.storyReplacements, record?.flagKeys, record?.vercel?.storybookUrl,
       record?.stack?.storybookUrl].map((value) => value ?? null);

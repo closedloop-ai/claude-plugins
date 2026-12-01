@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.112
+
+#### Fixed
+
+- When a writer cannot write under the git directory, the diff rules, the guardrails gate's size check and the inventory cache key read its change log, and the decision-table gate its table, from the provider's folder in the worktree. The copy counts only as a regular file, reached through no symlink, that git does not track. Receipts stay in the git directory.
+- The card-layout check ignores a count assertion written inside a string or template literal. A real assertion beside a quoted message or an apostrophe in JSX text is still reported.
+- Across all plugin Markdown, including eval prompts and graders and the generated plugin, the release is about 0 words longer than v1.1.111.
+
 ### vibe v1.1.111
 
 #### Added

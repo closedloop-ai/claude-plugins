@@ -9,7 +9,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { escapeRegExp } from "./source-imports.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
-import { expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { expectArgumentSpan, literalTextSpans, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
@@ -321,6 +321,7 @@ export function testIntegrityCandidates(files, read) {
     const parsedMatches = parsedAssertions(source, changedLines);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
     const absenceMatches = allAbsenceMatches.filter((match) => !testStandInAssertion(file.path, source, match, read));
+    let literals;
     const perLineCount = new Map();
     for (const match of absenceMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
     const perLineOrdinal = new Map();
@@ -345,7 +346,9 @@ export function testIntegrityCandidates(files, read) {
           "changed assertion claims an element is absent", entry.text.trim(), "",
           `${file.path}:${entry.line}:${entry.text.search(/\S/) + 1}`));
       }
-      if (COUNT_ONE.test(entry.text) && !busyStateCount(countAssertionText(entry.text))
+      const countText = COUNT_ONE.test(entry.text)
+        ? withoutQuotedCounts(entry, sourceLines, literals ??= literalTextSpans(file.path, source) ?? []) : "";
+      if (COUNT_ONE.test(countText) && !busyStateCount(countAssertionText(countText))
         && LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, entry.line, 16)}`)) {
         found.push(candidate("layout", file.path, entry.line, caseName,
           "card, metric, or summary coverage asserts only one element"));
@@ -876,4 +879,18 @@ function countAssertionText(text) {
   if (!count) return text;
   const start = text.lastIndexOf("expect", count.index);
   return text.slice(Math.max(start, 0), count.index + count[0].length);
+}
+
+/**
+ * The line with each single-element count inside a string or template literal blanked: a test fixture's text asserts
+ * nothing. Lexing the line alone would read an apostrophe in JSX text as a quote and lose a real assertion, so the
+ * spans come from the parsed file; a file it cannot parse has none and keeps every count.
+ */
+function withoutQuotedCounts(entry, sourceLines, literals) {
+  if (sourceLines[entry.line - 1] !== entry.text) return entry.text;
+  const lineStart = sourceLines.slice(0, entry.line - 1).reduce((offset, line) => offset + line.length + 1, 0);
+  return entry.text.replace(new RegExp(COUNT_ONE.source, "g"), (count, index) => {
+    const start = lineStart + index;
+    return literals.some((span) => span.start <= start && start + count.length <= span.end) ? " ".repeat(count.length) : count;
+  });
 }

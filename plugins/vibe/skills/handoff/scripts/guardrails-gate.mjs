@@ -35,7 +35,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { execCommand, stdoutOf, tailLines, toolDidNotRun } from "../../vibe/scripts/ws3-exec.mjs";
-import { localPlanPaths, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
+import { localPlanPaths, sessionChangeLog, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { readRetiredTests } from "../../vibe/scripts/retired-tests.mjs";
 import { assertionStatements, movedTestCases, regularTestText } from "./test-repair-moves.mjs";
@@ -329,9 +329,9 @@ export function createGuardrailsGate({
   function sizeFindings({ files, worktree, base, readHead, readBase }) {
     const found = [];
     const evidence = () => {
-      const queried = git(worktree, ["rev-parse", "--absolute-git-dir"]);
-      const ledger = path.join(queried.stdout.trim(), "vibe-changes.md");
-      return queried.status === 0 && exists(ledger) ? read(ledger).split("\n").map((line) => DEBT_LINE.exec(line)).filter(Boolean) : [];
+      let ledger;
+      try { ledger = sessionChangeLog(worktree).file; } catch { return []; }
+      return exists(ledger) ? read(ledger).split("\n").map((line) => DEBT_LINE.exec(line)).filter(Boolean) : [];
     };
     let debt;
     const sources = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path));

@@ -1,7 +1,7 @@
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { localPlanPaths } from "../../vibe/scripts/session-artifact-paths.mjs";
+import { sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
 
 const REVIEW_SECTIONS = ["Verification Findings", "Adversarial Review", "Fixes Applied"];
 const PLACEHOLDER = /^\(?(?:append-only after implementation|post-implementation|(?:pending|tbd)\b.*)\)?[.!]?$/i;
@@ -45,7 +45,7 @@ function pendingRuling(line) {
 
 /** Source-backed table content required before a build or import may advance to handoff. */
 export function decisionTableProblems(worktree) {
-  const expected = localPlanPaths(realpathSync(worktree)).decisionTable;
+  const expected = sessionDecisionTable(realpathSync(worktree));
   const name = path.basename(expected);
   let text;
   try {

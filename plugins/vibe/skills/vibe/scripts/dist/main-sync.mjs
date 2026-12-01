@@ -225481,7 +225481,7 @@ import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from
 import { parseArgs } from "node:util";
 var { git: git4 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 var { sessionBinding: sessionBinding3, scriptExitCode: scriptExitCode2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
+var { knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
 function sessionLocalPlanPrefix(worktree) {
   return localPlanPrefix(sessionBinding3(worktree));
 }
