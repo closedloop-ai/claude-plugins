@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import path from "node:path";
 import test from "node:test";
 import { approvedSignalTargets, startTimeOf, stopOwnedPid } from "../../../hooks/kill-guard.mjs";
+import { processInfo } from "../../vibe/scripts/session-processes.mjs";
 import { makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { heldPullProblems, unreadyCommits } from "./board.mjs";
 import { captureCommand } from "./capture-command.mjs";
@@ -70,7 +71,9 @@ setInterval(() => {}, 1000);
   const [code] = await exited;
   assert.notEqual(code, 0, "a cancelled capture does not report success");
   assert.ok(existsSync(cleaned), "the forked child received the cancellation and finished its cleanup before the supervisor exited");
-  assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+  // Gone, or a zombie its new parent has not collected: a host whose init never reaps orphans (a Claude cloud lane)
+  // keeps the exited child's pid addressable, as run-bounded's group check allows.
+  assert.equal(processInfo(childPid), null, "the forked child is no longer running");
   assert.ok(existsSync(timing), "timing is written once the group is gone");
   assert.ok(statSync(timing).mtimeMs >= statSync(cleaned).mtimeMs, "timing follows the group's cleanup");
 });
