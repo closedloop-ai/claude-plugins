@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildEvalBaseline } from "./eval-baseline.ts";
-import { collectClaudeEval, finalizeLocalEval } from "./eval-collector.ts";
-import { SystemNightlyCommands } from "./eval-nightly.ts";
+import { collectClaudeEval, finalizeLocalEval, stableEvalFailureReason } from "./eval-collector.ts";
+import { reportNightlyInfrastructureFailure, SystemNightlyCommands } from "./eval-nightly.ts";
 import { retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
 import { isRetrySafeSlackFailure, SlackNightlyRegressionReporter } from "./eval-slack.ts";
 import type { SlackClaudeResult } from "./eval-slack.ts";
@@ -80,6 +80,77 @@ test("AC-086 failed summary keeps exactly the owning evidence pair and both fail
   assert.deepEqual(parsed.claudeFailureEvidence, [evidence]);
   assert.equal(nightlyTaskSummary(1, malformed + "\n" + infra, log).claudeFailureEvidence, undefined);
   assert.equal(nightlyTaskSummary(0, "SKIPPED " + log + "\n" + record, log).claudeFailureEvidence, undefined);
+});
+
+const ANSWERED = { passed: true, error: null, skippedPaidGraders: false, costUsd: 0, judgeCostUsd: 0,
+  graders: [{ name: "answers", passed: true }] };
+
+/** One native eval result with one run per case, as the Claude plugin eval writes it. */
+function nativeEval(runs: Record<string, object>) {
+  return { schemaVersion: 1, partial: false, claudeVersion: expected.cliVersion, costUsd: 0, durationSeconds: 1,
+    suite: { ablation: "none", modelOverride: "sonnet", plugins: [
+      { name: "vibe", version: expected.version, path: expected.vibePath },
+      { name: "closedloop-core", version: expected.coreVersion, path: expected.corePath }] },
+    cases: Object.entries(runs).map(([name, run]) => ({ name, runsPerCase: 1, arms: { with: [{ ...ANSWERED, ...run }] } })),
+    aggregates: { casesTotal: Object.keys(runs).length, casesPassed: Object.keys(runs).length } };
+}
+
+function collected(runs: Record<string, object>): string {
+  try { collectClaudeEval(nativeEval(runs), Object.keys(runs), expected); }
+  catch (error) { return stableEvalFailureReason(error, "claude"); }
+  return "collected";
+}
+
+/** The reason as the nightly child throws it, the scheduler forwards it and the summary line carries it. */
+async function nightlyFailure(invalidReason: string): Promise<string> {
+  const record = finalizeLocalEval({ pluginSha: "a".repeat(40), createdAt: "2026-12-01T00:00:00Z", wallMs: 1,
+    deterministicOnly: false, selectedCases: ["fixture"], runtimes: [
+      { runtime: "claude", exitCode: 1, result: null, invalidReason },
+      { runtime: "codex", exitCode: 1, result: null, invalidReason: "eval-codex-artifact-invalid" }] });
+  let thrown = "";
+  try {
+    buildEvalBaseline({ results: [record], pluginVersion: expected.version,
+      catalog: [{ id: "fixture", skill: "vibe", contentHash: "a".repeat(64) }] });
+  } catch (error) { thrown = String((error as Error).stack); }
+  const child = "process.stderr.write(" + JSON.stringify(thrown) + ");process.exitCode=1;";
+  const forwarded = await new SystemNightlyCommands(() => {}).node(["-e", child]).then(() => "", (error: Error) => error.message);
+  const logs: string[] = [];
+  const posted: string[] = [];
+  await reportNightlyInfrastructureFailure(forwarded,
+    { reportInfrastructure: async (notice) => { posted.push(notice.reason); } }, (line) => logs.push(line), () => {});
+  assert.deepEqual(posted, [forwarded], "the alert carries the same reason as the log");
+  return nightlyTaskSummary(1, logs.join(""), "/fixture/schedule.log").failure ?? "";
+}
+
+const incomplete: Array<[string, object, string]> = [
+  ["no passed value", { passed: undefined }, "no-verdict"],
+  ["skipped paid graders", { skippedPaidGraders: true }, "paid-graders-skipped"],
+  ["a sign-in error", { passed: undefined, error: "exit 1: Not logged in · Please run /login" }, "run-error:not-logged-in"],
+  ["a usage limit error", { error: { type: "rate_limit", message: "You have hit your weekly limit" } }, "run-error:usage-limit"],
+  ["a timeout error", { error: "run timed out after 600s" }, "run-error:timeout"],
+  ["any other error", { error: "exit 7" }, "run-error:other"],
+];
+
+for (const [kind, run, cause] of incomplete) {
+  test("an incomplete Claude run says its cause and case in the nightly failure line: " + kind, async () => {
+    const reason = "eval-claude-run-incomplete:" + cause + ":pm-second";
+    assert.equal(collected({ "pm-first": {}, "pm-second": run }), reason);
+    assert.equal(await nightlyFailure(reason), "VIBE_NIGHTLY_INFRA_FAILURE eval-baseline-runtime-incomplete:claude:" + reason);
+  });
+}
+
+test("an incomplete Claude run never prints its error text, a path or a token", async () => {
+  const path = "/Users/fixture/private/reply.json", token = "ghp_" + "a1B2".repeat(9);
+  for (const error of [`open ${path}: bearer ${token}`, { message: path, detail: { token } }, [token, path]]) {
+    const reason = collected({ "pm-second": { error } });
+    assert.equal(reason, "eval-claude-run-incomplete:run-error:other:pm-second");
+    const failure = await nightlyFailure(reason);
+    for (const text of [path, token, "fixture/private", "bearer"]) assert.ok(!failure.includes(text), failure);
+  }
+  for (const name of [path, token, "ghp_abcdefgh12", "pm-second <!here>"]) {
+    assert.equal(collected({ [name]: { error: "exit 7" } }), "eval-claude-run-incomplete:run-error:other:unnamed-case",
+      "a case name that is not a plain case id is left out");
+  }
 });
 
 function relay(result: SlackClaudeResult): SlackNightlyRegressionReporter {

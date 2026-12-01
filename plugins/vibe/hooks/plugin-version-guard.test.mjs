@@ -233,6 +233,40 @@ test("a session checkout's own plugin source is a script root; another checkout'
     "a plugin root in a checkout that is not the session's is checked against the installed release");
 });
 
+test("a SendMessage may name a script that exists on a writer's branch but not yet in the installed vibe", (t) => {
+  const dir = home(t);
+  const checkout = path.join(dir, "branch");
+  execFileSync("git", ["init", "-q", checkout]);
+  const root = path.join(checkout, "plugins", "vibe");
+  const scripts = path.join(root, "skills", "fleet-orchestrator", "scripts");
+  mkdirSync(scripts, { recursive: true });
+  mkdirSync(path.join(root, ".claude-plugin"), { recursive: true });
+  writeFileSync(path.join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "vibe", version: "0.0.1" }));
+  writeFileSync(path.join(scripts, "branch-check.mjs"), "export {};\n");
+  const elsewhere = path.join(dir, "elsewhere");
+  execFileSync("git", ["init", "-q", elsewhere]);
+  record(dir, { status: "current", loadedSkill: loaded(dir) });
+  const event = (tool, text) => ({ tool_name: tool, session_id: SESSION, cwd: elsewhere,
+    tool_input: tool === "Agent" ? { subagent_type: "general-purpose", prompt: text } : { to: "main", message: text } });
+  const refused = (tool, text) => pluginVersionGuard(event(tool, text), dir)?.reason ?? null;
+  const absolute = path.join(scripts, "branch-check.mjs");
+  assert.equal(refused("SendMessage", `The sweep lives in ${absolute}:12.`), null, "the path names the branch's own file");
+  assert.match(refused("SendMessage", "Ran fleet-orchestrator/scripts/branch-check.mjs") ?? "", /does not exist in installed vibe/, "no branch of this program has it");
+  const programHome = path.join(dir, "fleet");
+  mkdirSync(path.join(programHome, "programs", "bugs"), { recursive: true });
+  const board = path.join(programHome, "programs", "bugs", "board.json");
+  writeFileSync(board, JSON.stringify({ writers: { w1: { worktree: checkout } } }));
+  mkdirSync(path.join(dir, ".vibe-hook-scope", "fleet-binding"), { recursive: true });
+  writeFileSync(path.join(dir, ".vibe-hook-scope", "fleet-binding", `${SESSION}.json`),
+    JSON.stringify({ chat: SESSION, home: programHome, program: "bugs", boundAt: "2026-12-01T00:00:00Z" }));
+  assert.equal(refused("SendMessage", "Ran fleet-orchestrator/scripts/branch-check.mjs"), null, "a writer's branch in this chat's program has it");
+  assert.match(refused("SendMessage", "Run fleet-orchestrator/scripts/never-written.mjs") ?? "", /does not exist in installed vibe/);
+  assert.match(refused("SendMessage", "Run fleet-orchestrator/scripts/../../../x.mjs") ?? "", /escapes its installed root/);
+  assert.match(refused("Agent", "Run fleet-orchestrator/scripts/branch-check.mjs") ?? "", /does not exist in installed vibe/, "a launch still runs only installed scripts");
+  rmSync(path.join(scripts, "branch-check.mjs"));
+  assert.match(refused("SendMessage", `Run ${absolute}`) ?? "", /does not exist in installed vibe/);
+});
+
 test("a SendMessage in a session whose provider binding is disconnected is refused with the declared connection keys", (t) => {
   const dir = home(t);
   const provider = { state: "bound-disconnected", connectionsNeeded: [{ name: "tracker", check: "mcp tracker get-me" }, { name: "graph", check: "mcp graph sync_status" }] };

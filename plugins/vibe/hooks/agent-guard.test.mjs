@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentGuard, agentLaunchProblem, writerBindingProblem } from "./agent-guard.mjs";
+import { agentGuard, agentLaunchProblem, paneLaunchProblem, writerBindingProblem } from "./agent-guard.mjs";
 import { PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
 import { vibeRoot } from "../shared/vibe-install.mjs";
 import { activatedChat } from "./activation-test-support.mjs";
@@ -126,4 +126,25 @@ test("a vibe-generic worker or reviewer launch is refused as a vibe one is, by i
   for (const other of ["vibe-core:vibe-change-worker", "general-purpose", "vibe-generic:handoff", undefined]) {
     assert.equal(agentLaunchProblem({ subagent_type: other }), null, String(other));
   }
+});
+
+test("a named launch into a terminal pane is refused when its name can push the pane's command past the line limit", (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "vibe-agent-guard-pane-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(path.join(home, ".claude"));
+  const settings = (value) => writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify(value));
+  const launch = (name) => ({ tool_name: "Agent", cwd: home, tool_input: { subagent_type: "general-purpose", prompt: "Read the report", ...(name ? { name } : {}) } });
+  const problem = (name, env, platform = "darwin") => paneLaunchProblem(launch(name), { home, env, platform });
+  const pane = { ITERM_SESSION_ID: "w0t0p0" };
+  settings({ teammateMode: "tmux" });
+  assert.match(problem("audit-1114-mesh", {}) ?? "", /15 characters.*never starts.*8 characters or fewer.*leave name out/s);
+  assert.match(agentGuard(launch("audit-1114-mesh"), home, { env: {}, platform: "darwin" })?.reason ?? "", /never starts/, "the routed guard refuses it");
+  for (const name of ["w-14694", "eight888", undefined]) assert.equal(problem(name, pane), null, String(name));
+  assert.equal(problem("audit-1114-mesh", pane, "linux"), null, "the cut is macOS's terminal line limit");
+  settings({ teammateMode: "in-process" });
+  assert.equal(problem("audit-1114-mesh", pane), null, "an in-process teammate has no pane command");
+  settings({});
+  assert.match(problem("audit-1114-mesh", pane) ?? "", /never starts/, "automatic mode opens a pane in iTerm");
+  assert.match(problem("audit-1114-mesh", { TMUX: "/tmp/tmux,1,0" }) ?? "", /never starts/);
+  assert.equal(problem("audit-1114-mesh", {}), null, "automatic mode outside tmux and iTerm stays in process");
 });

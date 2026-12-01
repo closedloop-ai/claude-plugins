@@ -154,6 +154,9 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     if (lane.workflow) missing.unshift("non-root workflow step execution");
     return missing.length ? [`${name} (${missing.join(", ")})`] : [];
   });
+  if (problems.length && tool === undefined) {
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof, and the request names no runtimeTool; add the tooling commit and ref the capability probe measured and submit it again, or run on L2 (remote slot heavy)`);
+  }
   if (problems.length) {
     throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} have no current exact environment, account and tooling proof; run on L2 (remote slot heavy)`);
   }

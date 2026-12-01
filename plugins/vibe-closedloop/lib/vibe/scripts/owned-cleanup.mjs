@@ -409,12 +409,15 @@ export function pendingOwnedCleanups({ home = os.homedir() } = {}) {
   }).map((file) => `LEFTOVER ${path.basename(file)}`));
 }
 
-/** Reconcile up to one bounded batch; every target is rechecked before non-forced removal. */
+/**
+ * Reconcile up to one bounded batch; every target is rechecked before non-forced removal. `record`, a name
+ * pendingOwnedCleanups lists, visits that one record now, whatever its backoff; its proofs are the same.
+ */
 export async function sweepOwnedCleanups({ home = os.homedir(), readPr = currentPr,
   processAlive = activePid, lockHeld = defaultLockHeld, beforeRemove = () => {},
   processCwds = defaultProcessCwds, slotHeld = defaultSlotHeld,
   docker = dockerRun, now = Date.now(), maxRecords = MAX_RECORDS, forceDiscovery = false,
-  deadline = Date.now() + MAX_MS, clock = Date.now, scratchSweep } = {}) {
+  deadline = Date.now() + MAX_MS, clock = Date.now, scratchSweep, record: only = null } = {}) {
   const result = { removed: [], leftover: [] };
   const dir = recordsDir(home);
   if (!forceDiscovery && !hasPendingOwnedCleanups({ home })) return result;
@@ -427,7 +430,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     try {
       if (regularJson(file).state === 'complete') { rmSync(file); return false; }
     } catch { /* Unreadable records stay visible. */ }
-    return true;
+    return !only || only === path.join('records', name);
   }) : [];
   let offset = 0;
   try { offset = Number(regularJson(cursorFile(home)).next) || 0; } catch { /* Start at the first record. */ }
@@ -444,7 +447,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     if (record.version !== VERSION || record.kind !== 'worktree') {
       result.leftover.push(`LEFTOVER ${name}: unsupported ownership record`); continue;
     }
-    if (record.nextCheckAt && now < Date.parse(record.nextCheckAt)) continue;
+    if (!only && record.nextCheckAt && now < Date.parse(record.nextCheckAt)) continue;
     try {
       if (!existsSync(record.worktree)) {
         const listed = git(record.repo, ['worktree', 'list', '--porcelain'], { timeoutMs: remainingTimeout(deadline, clock) });
@@ -486,7 +489,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
   }
   if (names.length) writeAtomic(cursorFile(home), { next: (offset + worktreeVisits) % names.length });
   const scratchDir = path.join(cleanupDir(home), 'scratch-programs');
-  const scratchNames = existsSync(scratchDir) ? readdirSync(scratchDir).filter((name) => name.endsWith('.json')).sort() : [];
+  const scratchNames = !only && existsSync(scratchDir) ? readdirSync(scratchDir).filter((name) => name.endsWith('.json')).sort() : [];
   let scratchOffset = 0;
   try { scratchOffset = Number(regularJson(path.join(cleanupDir(home), 'scratch.cursor')).next) || 0; } catch { /* First pass. */ }
   let scratchVisits = 0;
@@ -529,8 +532,9 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     try {
       if (regularJson(file).state === 'complete') { rmSync(file); delete e2eBackoff[key]; return false; }
     } catch { /* Unreadable records stay visible. */ }
-    return !e2eBackoff[key] || now >= Date.parse(e2eBackoff[key]);
+    return only ? only === path.basename(file) : !e2eBackoff[key] || now >= Date.parse(e2eBackoff[key]);
   });
+  if (only && names.length + e2eCandidates.length === 0) throw new Error(`No cleanup record ${only}; "cleanup-sweep status" lists them`);
   let e2eOffset = 0;
   try { e2eOffset = Number(regularJson(path.join(cleanupDir(home), 'e2e.cursor')).next) || 0; } catch { /* First pass. */ }
   const e2eSelected = Array.from({ length: Math.min(e2eCandidates.length, 6, Math.max(0, maxRecords - worktreeVisits - scratchVisits)) },

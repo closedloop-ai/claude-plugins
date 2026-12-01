@@ -184,6 +184,11 @@ test("a change anywhere in a frozen story's import closure blocks until its iden
   const handRolled = run(t, { base, head: { "packages/design-system/components/cell.tsx": "export const cell = 2;\n" }, changeLog: "Frozen render unchanged: all 1 stories: storybook test-runner on base and branch, identical\n" });
   assert.deepEqual(handRolled.found, [["frozen-render", "apps/storybook/stories/row.stories.tsx"]]);
   assert.match(handRolled.blocking[0].fix, /frozen-render-gate\.mjs/);
+  for (const source of ["e2e/wcag.spec.ts", "the writer"]) {
+    const expected = run(t, { base, head: { "packages/design-system/components/cell.tsx": "export const cell = 2;\n" },
+      changeLog: `Frozen render: all 1 story files (1 stories) EXPECTED: ${source}\n` });
+    assert.deepEqual(expected.found, [["frozen-render", "apps/storybook/stories/row.stories.tsx"]], "ISS-14915: calling a frozen story expected settles nothing");
+  }
 });
 
 test("frozen story dependency closure includes imported styles and token JSON (ISS-13411 review)", (t) => {

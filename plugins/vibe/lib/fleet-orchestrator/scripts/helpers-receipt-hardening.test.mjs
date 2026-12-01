@@ -105,3 +105,30 @@ test('AC-88 a completion page changed after finalization is never accepted, so t
   writeFileSync(event, JSON.stringify({ thread: { id: 'session-1', turns: [{ id: 'turn-1', status: 'completed' }] } }) + '\n');
   assert.notEqual(run([reviewer.dir, 'accepted', reviewer.name, '--report', finalized.out]).status, 0);
 });
+
+test('an accepted helper can be marked stopped after its source moved on, its checkout went or its definition was uninstalled', (t) => {
+  const accepted = () => {
+    const h = registered(t);
+    const { out, result } = h.final(`findings\n${h.marker()}\n`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(run([h.dir, 'accepted', h.name, '--report', out]).status, 0);
+    return h;
+  };
+  const gone = { source: (h) => writeFileSync(path.join(h.dir, 'source', 'app.txt'), 'the next change\n'),
+    checkout: (h) => rmSync(path.join(h.dir, 'source'), { recursive: true }),
+    definition: (h) => rmSync(path.join(h.dir, 'definition.md')) };
+  for (const [what, change] of Object.entries(gone)) {
+    const h = accepted();
+    change(h);
+    const stopped = run([h.dir, 'stopped', h.name]);
+    assert.equal(stopped.status, 0, `${what}: ${stopped.stderr}`);
+    assert.ok(ledger(h.dir)[h.name].stoppedAt, what);
+  }
+  const unaccepted = registered(t);
+  gone.source(unaccepted);
+  assert.notEqual(run([unaccepted.dir, 'stopped', unaccepted.name]).status, 0, 'a helper without an accepted report still cannot be stopped');
+  const edited = accepted();
+  gone.source(edited);
+  edited.file('deliverable.md', 'changed after acceptance\n');
+  assert.notEqual(run([edited.dir, 'stopped', edited.name]).status, 0, 'a changed report still cannot justify a stop');
+});

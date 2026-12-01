@@ -78,7 +78,7 @@ export function startupFile(home = os.homedir()) {
 }
 
 /** Records a question once; a repeated key returns the existing entry instead. */
-export function askQuestion(questions, { key, question, product = false, codeEvidence, fallback, deadlineMinutes, newFact, rulings, ticketRecord, now = new Date().toISOString() }) {
+export function askQuestion(questions, { key, question, product = false, codeEvidence, fallback, deadlineMinutes, newFact, rulings, ticketRecord, chat, now = new Date().toISOString() }) {
   requireKey(key);
   requireText("--question", question);
   if (asksLeaveForInScopeWork(question)) {
@@ -102,7 +102,7 @@ export function askQuestion(questions, { key, question, product = false, codeEvi
   const deadlineAt = waits ? null : new Date(Date.parse(now) + minutes * 60_000).toISOString();
   const entry = {
     key, question, ...(product ? { product: true, codeEvidence } : {}),
-    ...(newFact ? { newFact, rulings } : {}), ...(ticketRecord ? { ticketRecord } : {}),
+    ...(newFact ? { newFact, rulings } : {}), ...(ticketRecord ? { ticketRecord } : {}), ...(chat ? { chat } : {}),
     ...(waits ? { waitsForPerson: true } : { default: fallback.trim(), deadlineAt, ifNoAnswer: ifNoAnswerLine(deadlineAt, fallback.trim()) }),
     askedAt: now, answer: null, answeredAt: null,
   };
@@ -244,7 +244,7 @@ function run(argv, home = os.homedir()) {
       if (!allowed) return { ask: false, rulings, reason: "Apply the recorded ruling. Ask only if the question names a specific uncovered new fact." };
       const { questions, result } = askQuestion(load(worktree, home), {
         key: values.key, question: values.question, product: values.product, codeEvidence: values["code-evidence"],
-        newFact: rulings.length ? newFact : undefined, rulings, ticketRecord,
+        newFact: rulings.length ? newFact : undefined, rulings, ticketRecord, chat: commandChat(),
         fallback: values.default, deadlineMinutes: values["deadline-minutes"],
       });
       if (result.ask) {

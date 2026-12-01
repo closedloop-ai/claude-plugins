@@ -224989,10 +224989,14 @@ function syncLocation(worktree) {
   const place = ownedSyncCheckout(worktree);
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
-  if (prototype ? session.mode !== null : session.mode === null && session.vercel != null) {
+  if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
     throw new MainSyncError("Main-sync requires the exact active owned session branch and mode");
   }
   return place;
+}
+function hostedEnvironment(session) {
+  const { vercel, lastRequestId } = session;
+  return Boolean(lastRequestId || vercel?.lastDeployedCommit || vercel?.lastDeployedAt || vercel?.deploymentIds || vercel?.verifiedAt || vercel?.verifiedRequestId);
 }
 function syncContext(raw, operation) {
   const input = mainSyncInputSchema.parse(raw);

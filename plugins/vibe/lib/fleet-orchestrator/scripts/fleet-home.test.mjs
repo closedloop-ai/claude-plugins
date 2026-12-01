@@ -51,6 +51,7 @@ test('a new program reads none of an earlier program; resume names the active on
   assert.equal(refused.status, 2);
   assert.match(refused.stderr, /^ACTIVE iss-1: close it/m);
   assert.equal(run(['close', '--home', home]).status, 0);
+  assert.match(run(['close', '--home', home]).stdout, new RegExp(`^no active program in ${home}$`, 'm'), 'with nothing open there is nothing to close');
   assert.equal(run(['start', 'iss-2', '--shape', 'fleet', '--home', home]).status, 0);
   const second = run(['resume', '--home', home]).stdout;
   assert.match(second, /^ACTIVE iss-2 /m);
@@ -1269,4 +1270,14 @@ try { unbindChat('chat-e', { HOME: process.env.HOME }); console.log('OK'); } cat
   rmSync(lock);
   assert.equal(await done, 'OK');
   assert.deepEqual(programChats(home, 'p', env), ['chat-y']);
+});
+
+test('close names the program it closed, for the chat that owns it and for a home with no chat', (t) => {
+  const home = path.join(tempRoot(t), 'fleet');
+  const env = { HOME: path.join(home, 'user') };
+  startProgram(home, 'iss-1', 'one-writer', { env, chat: 'closing-chat' });
+  assert.equal(closeProgram(home, { env, chat: 'closing-chat' }), `closed iss-1 in ${home}`);
+  assert.equal(closeProgram(home, { env, chat: 'closing-chat' }), `no active program in ${home}`);
+  startProgram(home, 'iss-2', 'one-writer', { env, chat: null });
+  assert.equal(closeProgram(home, { env, chat: null }), `closed iss-2 in ${home}`);
 });

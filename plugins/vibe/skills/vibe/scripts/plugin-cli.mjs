@@ -1,6 +1,7 @@
 // Finding the Claude Code and Codex CLIs and reading which plugins from vibe's marketplace each lists.
 // It loads nothing from vibe-core, so plugin-version.mjs can still report a missing vibe-core.
 
+import { execFileSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +15,22 @@ export const OWN_PLUGIN = SELF.name;
 export const BUNDLED_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
 /** harness-identity.mjs's Harness values, the names a harness goes by on the wire. */
 const CLAUDE = "claude";
+
+/**
+ * How long one `plugin list --json` may take. A cold Codex inventory took 53.6 and about 70 seconds, a warm one 1.2, and
+ * its answer is the required authority for what is installed, so every caller waits for the cold path.
+ */
+export const PLUGIN_LIST_TIMEOUT_MS = 120_000;
+
+/** One CLI's raw `plugin list --json` output; a list past its bound throws naming that step. */
+export function listPlugins(cli, { timeoutMs = PLUGIN_LIST_TIMEOUT_MS } = {}) {
+  try {
+    return execFileSync(cli, ["plugin", "list", "--json"], { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    if (error.code !== "ETIMEDOUT") throw error;
+    throw new Error(`${path.basename(cli)} plugin list did not answer within ${timeoutMs / 1000} s`, { cause: error });
+  }
+}
 
 /** The CLI for `harness` that exists on this machine, or null: PATH first, then its usual install places. */
 export function findCli(harness, env = process.env, home = os.homedir()) {

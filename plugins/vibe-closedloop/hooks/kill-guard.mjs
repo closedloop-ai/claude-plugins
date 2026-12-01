@@ -11,7 +11,7 @@
 // process that was recorded.
 //
 // The hook runs from pre-tool-use.mjs.
-// Usage: kill-guard.mjs own <pid>... | stop <pid> | apply-approved <program> <receipt.json> <literal original command>
+// Usage: kill-guard.mjs own <pid>... | stop <pid> | tree <pid> | apply-approved <program> <receipt.json> <literal original command>
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -133,6 +133,22 @@ export function stopOwnedPid(pid, { cwd = process.cwd(), ledger = readLedger(led
   signal(pid, "SIGTERM");
 }
 
+function readPs(args) {
+  return execFileSync("ps", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024 });
+}
+
+/**
+ * A recorded process and what it started, one `pid ppid elapsed` line each. No command line or environment is read,
+ * of this session's processes or anyone else's.
+ */
+export function ownTree(pid, { cwd = process.cwd(), ledger = readLedger(ledgerFile()), startOf = startTimeOf, ps = readPs } = {}) {
+  if (!recordedOwn(ledger, pid, cwd, startOf)) throw new Error("tree needs one live PID this session started and recorded");
+  const rows = ps(["-axo", "pid=,ppid=,etime="]).trim().split("\n").map((line) => line.trim().split(/\s+/));
+  const tree = rows.filter(([id]) => Number(id) === pid);
+  for (const [parent] of tree) tree.push(...rows.filter(([id, ppid]) => ppid === parent && id !== parent));
+  return tree.map((row) => row.join(" "));
+}
+
 /** Verify a single exact command receipt against its ruling and the process identities it approved. */
 export function approvedSignalTargets(record, { command, rulings, owns, clock = Date.now, startOf = startTimeOf }) {
   if (record?.version !== 1 || record.command !== command || !APPROVED_SIGNALS.has(record.signal)
@@ -199,8 +215,9 @@ if (isEntryPoint(import.meta.url)) {
     const [action, ...args] = process.argv.slice(2);
     if (action === "own" && args.length) recordOwn(args, process.cwd());
     else if (action === "stop" && args.length === 1 && /^\d+$/.test(args[0])) stopOwnedPid(Number(args[0]));
+    else if (action === "tree" && args.length === 1 && /^\d+$/.test(args[0])) process.stdout.write(`${ownTree(Number(args[0])).join("\n")}\n`);
     else if (action === "apply-approved" && args.length === 3) applyApproved(...args);
-    else throw new Error("usage: kill-guard.mjs own <pid>... | stop <pid> | apply-approved <program> <receipt.json> <literal original command>");
+    else throw new Error("usage: kill-guard.mjs own <pid>... | stop <pid> | tree <pid> | apply-approved <program> <receipt.json> <literal original command>");
   } catch (error) {
     process.stderr.write(`kill-guard: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

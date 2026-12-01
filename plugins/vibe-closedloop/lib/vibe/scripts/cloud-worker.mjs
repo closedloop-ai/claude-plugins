@@ -944,6 +944,15 @@ function archivedInitError(remote, sessionId) {
   try { return sessionInitError(remote("get_run_log", { session_id: sessionId })?.log); } catch { return null; }
 }
 
+// Both wordings the Claude CLI returns when its permission check refuses a tool call.
+const PERMISSION_DENIAL = /Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason: [^\n]+/;
+
+/** A result that never arrived because the session was denied permission names that denial as the cause. */
+function deniedResult(log, error) {
+  const denial = /result branch fetch failed|requires machine outcome evidence/.test(error.message) && PERMISSION_DENIAL.exec(log)?.[0];
+  return denial ? new Error(`cloud validation session was denied permission to run a command: ${redactedLine(denial).slice(0, DIAGNOSIS_CHARS)} (${error.message})`) : error;
+}
+
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
@@ -980,7 +989,9 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       let log;
       try { log = remote("get_run_log", { session_id: finished.sessionId }); }
       catch (error) { throw pollTimeout(error, finished, resume); }
-      return parseValidationResult(logText(log), finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader});
+      try {
+        return parseValidationResult(logText(log), finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader});
+      } catch (error) { throw deniedResult(logText(log), error); }
     },
     onReport: (result, finished) => recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch: request.branch }, result, finished),
     endedDetail, artifactReader,

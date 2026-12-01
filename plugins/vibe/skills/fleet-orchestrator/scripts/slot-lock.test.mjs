@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { processGone } from '../../vibe/scripts/process-gone-test-support.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./slot-lock.sh', import.meta.url));
 const TIMEOUT = { timeout: 20_000 };
@@ -166,7 +167,7 @@ test('SIGTERM stops the command and frees the slot', TIMEOUT, async () => {
   assert.deepEqual(await run.exited, { code: 143, signal: null });
   assert.equal(existsSync(join(root, 'e2e-1.lock')), false);
   const childPid = Number(readFileSync(marker, 'utf8'));
-  assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' });
+  assert.ok(await processGone(childPid));
 });
 
 test('rejects bad arguments with usage and exit 2', TIMEOUT, () => {

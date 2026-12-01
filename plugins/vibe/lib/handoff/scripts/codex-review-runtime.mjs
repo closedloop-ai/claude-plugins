@@ -13,7 +13,7 @@ import { assembleProviderText, sessionBinding } from "../../vibe/scripts/provide
 import { evidenceArray } from "./handoff-evidence.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { boundReviewContext, reviewDoctrine } from "./review-context.mjs";
+import { boundReviewContext, reviewDoctrine, unmatchedQuestionProblems } from "./review-context.mjs";
 import { findingProblems } from "../../../skills/fleet-orchestrator/scripts/finding-brief.mjs";
 import { connectViaProxy, daemonSocket } from "../../codex-fleet-monitor/scripts/liveness.mjs";
 import { findCli } from "../../../skills/vibe/scripts/plugin-cli.mjs";
@@ -225,6 +225,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       if (result.head !== helper.source.head || !isDeepStrictEqual(result.source, helper.source) ||
           result.role !== input.role || result.runtime !== "codex" || result.workerId !== threadId ||
           !isDeepStrictEqual(result.completion, completion)) throw new Error("Critic findings differ from the registered head or completed turn");
+      const unmatched = unmatchedQuestionProblems(result.questions);
+      if (unmatched.length) throw new Error("Critic review: " + unmatched.join("; "));
       if (!Array.isArray(result.findings) || result.findings.some(finding => typeof finding?.touchedSurface !== "boolean")) {
         throw new Error("Critic findings must be a list with a boolean touchedSurface on each entry");
       }

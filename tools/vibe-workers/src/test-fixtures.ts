@@ -219,6 +219,8 @@ process.stdin.on('end', () => {
     compact.data.findings = [];
     if (payload.input.includes("REVIEW_CONFLICT")) compact.data.findings.push({
       contradicts: "Preserve the original label.", question: "Should the label change?", blocking: true, id: "one", evidence: "Label differs." });
+    if (payload.input.includes("REVIEW_PARAPHRASE")) compact.data.questions = [{ kind: "QUESTION",
+      contradicts: "a paraphrase of the label ruling", question: "Should the label change?" }];
   }
   if (mainSyncResult) compact.data.mainSyncResult = mainSyncResult;
   if (discardReceipt) compact.data.discardReceipt = discardReceipt;

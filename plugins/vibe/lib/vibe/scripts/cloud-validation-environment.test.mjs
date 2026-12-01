@@ -78,6 +78,12 @@ test("ISS-14476 validate names unsupported lanes before any cloud create, update
   const calls = [];
   await assert.rejects(() => validateCommit(request, { home: f.home, remote: (action) => { calls.push(action); } }),
     /CLOUD_LANES_UNAVAILABLE: desktop-tests.*gardener.*run on L2 \(remote slot heavy\)/);
+  const { runtimeTool: _tool, ...untooled } = request;
+  const clients = { home: f.home, remote: (action) => { calls.push(action); } };
+  await assert.rejects(() => validateCommit(untooled, clients),
+    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*the request names no runtimeTool; add the tooling commit and ref the capability probe measured and submit it again, or run on L2 \(remote slot heavy\)/);
+  await assert.rejects(() => validateCommit(request, clients), (error) => !/runtimeTool/.test(error.message),
+    "a request that names its tool is told about the proof it lacks");
   assert.deepEqual(calls, []);
 });
 

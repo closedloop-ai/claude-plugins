@@ -102,7 +102,8 @@ path merely because another rule describes how its content should look.
    blocking; name the helper (`guardrails.md`, "Copy"). The inventory's
    `outsideAllowed` already blocks every docs path (`guardrails.md`, "Feature
    docs at handoff"); confirm the Feature docs record names pages without
-   drafting words for them.
+   drafting words for them. The plugin's own tool messages, in the repository
+   that publishes it, are not copy (`guardrails.md`, "Copy").
 5. Accessibility: icon-only controls without accessible names, disclosures
    without `aria-expanded`, state conveyed by color alone, a second `<main>`.
 6. Fake data: a fetch to an endpoint that does not exist in the repo's API
@@ -230,7 +231,7 @@ path merely because another rule describes how its content should look.
      test or a sibling production helper) instead of a literal or the spec's
      words is blocking, because it agrees with the code it should check
      (`vibe-change-worker.md`, "Tests: repair, don't author"), in a repair too.
-   - Recompute the inventory's responsive, absence and layout candidates. A
+   - Recompute the inventory's responsive, absence, layout and value candidates. A
      narrow/mobile test without a desktop-width failure, an absence test whose
      owner is mocked or which asserts before a positive mounted signal, or a
      metric/summary/card test with only a count assertion is blocking. Match
@@ -375,6 +376,13 @@ path merely because another rule describes how its content should look.
     counted `Baseline inventory:` and cited `Baseline element:` lines; omission
     or "plausibly intended" is blocking. A spec change without a human source
     is blocking (`spec-change`).
+    Read each ticket a changed comment, record or PR body names as a behavior
+    or visual source and quote the words that ask for it; a citation its text
+    does not support is blocking (`unsupported-citation`). A repair that changes
+    rendered pixels, one made to pass an existing test included, is named in the
+    PR body with a criterion, PRD line or dated operator ruling; a test is never
+    its source. A frozen story or visual diff called expected without such a
+    source stays unresolved and blocks; a test or an agent's word is not one.
 16. Tech debt and flag keys (`guardrails.md`, "No new tech debt" and
     "Feature flags"): each item of a kind that section lists with no
     `Debt:` reason is blocking: a mechanism checks 1, 7, 8 or 12 find, a

@@ -113,7 +113,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { watcherState } from "../../codex-fleet-monitor/scripts/watcher.mjs";
 import { configuredStaleSeconds, readUsageReadings, usageProblems, usageStatuses } from "../../codex-fleet-monitor/scripts/usage-state.mjs";
-import { remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
+import { abandonedWriter, remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
 import { runtimeMixLine } from "./fleet-capacity.mjs";
 import { readThreads } from "../../vibe/scripts/pr-threads.mjs";
 import { freeUnitName, joinReasons, unitMemberProblems, validTickets } from "./ticket-units.mjs";
@@ -426,11 +426,11 @@ function recordCandidates(board, file) {
 }
 
 /** Open units claim all their members. A standalone writer owns its remaining active tickets. */
-function activeOwners(board) {
+function activeOwners(orchDir, board) {
   const units = Object.entries(board.units);
   const owners = units.filter(([, unit]) => !unit.closed).map(([name, unit]) => ({ ...unit, unit: name, label: "unit " + name }));
   for (const [writer, row] of Object.entries(board.writers)) {
-    if (row.retiredAt) continue;
+    if (row.retiredAt || abandonedWriter(orchDir, writer, row)) continue;
     const tickets = (row.tickets ?? []).filter(ticket => !units.some(([, unit]) => unit.writer === writer && unit.tickets.includes(ticket)));
     const unresolved = !row.tickets?.length && !units.some(([, unit]) => unit.writer === writer);
     if (tickets.length || unresolved) owners.push({ writer, tickets, repo: row.repo, unresolved, label: "writer " + writer });
@@ -452,7 +452,7 @@ function requireAssignmentStatus(orchDir, tickets, writer) {
 function admit(orchDir, board, { unit, writer, tickets, repo, placementOnly = false, changes = [] }, values, at) {
   const conflicts = [...changes];
   const target = unit ? "unit " + unit : "writer " + writer;
-  for (const owner of activeOwners(board)) {
+  for (const owner of activeOwners(orchDir, board)) {
     if (unit && owner.unit === unit || writer && owner.writer === writer && (!unit || !owner.unit)) continue;
     if (!placementOnly && owner.unresolved && !(repo && owner.repo && repo !== owner.repo)) {
       conflicts.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
@@ -781,7 +781,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const decision = recordPlacement(board.placements, name, {
       evidence, keepLocal: values["keep-local"], rulingSource: values["ruling-source"], rulings: programRulings(orchDir), imported,
     }, at);
-    const owner = activeOwners(board).find(current => current.tickets.includes(name));
+    const owner = activeOwners(orchDir, board).find(current => current.tickets.includes(name));
     if (values.writer || !owner) {
       admit(orchDir, board, { writer: values.writer, tickets: [name], repo: values.repo, placementOnly: !values.writer }, values, at);
     }

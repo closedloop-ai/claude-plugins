@@ -1,13 +1,13 @@
 // Mechanical evidence gate for tests whose setup can make them pass without
 // exercising the behavior they claim. The verifier records a failing mutation
-// for each changed responsive, absence, or card-layout assertion. PR facts
+// for each changed responsive, absence, card-layout, or null-value assertion. PR facts
 // recomputes the candidates from the final diff, so prose cannot waive one.
 
-import { isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { escapeRegExp } from "./source-imports.mjs";
+import { escapeRegExp, importSpecifiers, resolveImport } from "./source-imports.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
 import { expectArgumentSpan, literalTextSpans, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
@@ -36,7 +36,7 @@ const NOT_BUSY = new RegExp([
 // Any other negation in a busy-state count (`:not(...)`, `hasNot`, `hasNotText`, an inequality or a
 // comparison with false) also keeps the layout check.
 const BUSY_NEGATION = /:not\(|\bhasNot(?:Text)?\b|!==?|===?\s*["'`]?false\b/i;
-const PROOF_CLASSES = new Set(["responsive", "absence", "layout"]);
+const PROOF_CLASSES = new Set(["responsive", "absence", "layout", "value"]);
 const SHA = /^[a-f0-9]{40}$/;
 
 function addedLines(file) {
@@ -268,7 +268,7 @@ function parsedAssertions(source, changedLines) {
     const endLine = lineNumberAt(source, matcherClose);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) continue;
     const column = match.index - source.lastIndexOf("\n", match.index);
-    matches.push({ line, column, endLine, absence, argument, expectArgument: source.slice(open + 1, close).trim(), start: match.index, end: matcherClose + 1, argumentStart: open + 1, argumentEnd: close,
+    matches.push({ line, column, endLine, method, absence, argument, expectArgument: source.slice(open + 1, close).trim(), start: match.index, end: matcherClose + 1, argumentStart: open + 1, argumentEnd: close,
       text: source.slice(match.index, matcherClose + 1).replace(/\s+/g, " ") });
   }
   return matches;
@@ -309,6 +309,36 @@ function testStandInAssertion(filePath, source, assertion, read) {
   return moduleExportReturnsOnlyNull(helperPath, helper, imported) === true;
 }
 
+// Any text a test file or its helper needs to reach something rendered.
+const UI_REACH = /testing-library|playwright|storybook|cypress|enzyme|\b(?:get|query|find)(?:All)?By[A-Z]\w*|\bquerySelector|\bgetElement|\b(?:screen|locator|canvas|canvasElement|container|wrapper|document|window)\s*(?:[.)},;]|\?\.)|\bpage\s*[.,})]|\b(?:render\w*|(?:shallow)?[mM]ount\w*|within|createRoot|createElement)\s*[(<]|\btoMatch(?:Aria)?Screenshot/;
+
+// The same for a module outside the tests, where `page` or `window` is an ordinary word.
+const UI_MODULE_REACH = /testing-library|playwright|storybook|\b(?:get|query|find)(?:All)?By[A-Z]\w*\s*\(|\bquerySelector|\bgetElement\w*\(|\bcreate(?:Root|Element|Portal)\s*\(|\bfrom\s+["'](?:react-dom|react)\b|\bBrowserWindow\b/;
+const PLAIN_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
+const PLAIN_READ_LIMIT = 200;
+
+/**
+ * Whether a test file can only be asserting plain values: it is not a component, story or E2E file, and
+ * neither it nor anything it imports, transitively, can reach something rendered. A relative or workspace
+ * import that cannot be read, or an import graph over the limit, proves nothing: the file keeps the UI classes.
+ */
+function plainValueTest(file, read) {
+  if (!PLAIN_TEST_FILE.test(file) || isE2ePath(file)) return false;
+  const files = { has: (target) => typeof read(target) === "string" };
+  const seen = new Set([file]);
+  for (const current of seen) {
+    if (seen.size > PLAIN_READ_LIMIT || /\.[cm]?[jt]sx$/.test(current)) return false;
+    const source = read(current) ?? "";
+    if ((isTestFile(current) ? UI_REACH : UI_MODULE_REACH).test(source)) return false;
+    for (const specifier of importSpecifiers(current, source)) {
+      const target = resolveImport(current, specifier, files);
+      if (target) seen.add(target);
+      else if (/^[.@]/.test(specifier)) return false;
+    }
+  }
+  return true;
+}
+
 /** Candidates in changed test/story code that need failing-mutation proof. */
 export function testIntegrityCandidates(files, read) {
   const found = [];
@@ -321,6 +351,8 @@ export function testIntegrityCandidates(files, read) {
     const parsedMatches = parsedAssertions(source, changedLines);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
     const absenceMatches = allAbsenceMatches.filter((match) => !testStandInAssertion(file.path, source, match, read));
+    let plain;
+    const isPlain = () => plain ??= plainValueTest(file.path, read);
     let literals;
     const perLineCount = new Map();
     for (const match of absenceMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
@@ -328,8 +360,9 @@ export function testIntegrityCandidates(files, read) {
     for (const match of absenceMatches) {
       const ordinal = (perLineOrdinal.get(match.line) ?? 0) + 1;
       perLineOrdinal.set(match.line, ordinal);
-      found.push(candidate("absence", file.path, match.line, nearestCase(sourceLines, match.line),
-        "changed assertion claims an element is absent", match.text,
+      const value = match.method === "toBeNull" && isPlain();
+      found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(sourceLines, match.line),
+        value ? "changed assertion claims a value is null" : "changed assertion claims an element is absent", match.text,
         perLineCount.get(match.line) > 1 ? `:${ordinal}` : "",
         `${file.path}:${match.line}:${match.column}`));
     }
@@ -350,8 +383,9 @@ export function testIntegrityCandidates(files, read) {
         ? withoutQuotedCounts(entry, sourceLines, literals ??= literalTextSpans(file.path, source) ?? []) : "";
       if (COUNT_ONE.test(countText) && !busyStateCount(countAssertionText(countText))
         && LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, entry.line, 16)}`)) {
-        found.push(candidate("layout", file.path, entry.line, caseName,
-          "card, metric, or summary coverage asserts only one element"));
+        const value = !/toHaveCount/.test(countText) && isPlain();
+        found.push(candidate(value ? "value" : "layout", file.path, entry.line, caseName,
+          value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
       }
     }
   }
@@ -523,7 +557,7 @@ function exactAssertionFailure(proof, source, receipt = {}) {
 
 /** Resolve a private immutable runner receipt; a summary alone cannot prove a Storybook mutation ran. */
 function rawProofReceipt(proof, receiptDir, readSource) {
-  const required = proof?.class === "absence" || (proof?.class === "responsive" && text(proof?.assertionLocation));
+  const required = proof?.class === "absence" || (["responsive", "value"].includes(proof?.class) && text(proof?.assertionLocation));
   if (!proof?.rawReceipt && !required) return { output: null, problems: [] };
   const label = `testIntegrityProofs ${proof?.candidate ?? "entry"}`;
   if (typeof proof?.rawReceipt !== "string" || !/^[A-Za-z0-9_.-]+\.json$/.test(proof.rawReceipt)
@@ -620,14 +654,14 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
     const pathSafe = safeProofPath(proof?.path);
     if (!pathSafe) problems.push(`${label} path must be a repo-relative source file`);
     if (!text(proof?.candidate) || !text(proof?.path) || !text(proof?.case) || !PROOF_CLASSES.has(proof?.class)) {
-      problems.push(`${label} needs candidate, path, case and class (responsive, absence, or layout)`);
+      problems.push(`${label} needs candidate, path, case and class (responsive, absence, layout, or value)`);
     }
     for (const field of ["mutation", "command", "observedFailure"]) {
       if (!text(proof?.[field])) problems.push(`${label} needs ${field}`);
     }
     if (proof?.restoredPass !== true) problems.push(`${label} must record restoredPass: true`);
     if (!SHA.test(proof?.commit ?? "")) problems.push(`${label} needs the tested 40-character commit SHA`);
-    const assertionProof = proof?.class === "absence" || (proof?.class === "responsive" && text(proof?.assertionLocation));
+    const assertionProof = proof?.class === "absence" || (["responsive", "value"].includes(proof?.class) && text(proof?.assertionLocation));
     if (proof?.class === "responsive" && (proof.viewportSource !== "registered" || !text(proof.desktopWidthMutation))) {
       problems.push(`${label} responsive proof needs viewportSource: "registered" and desktopWidthMutation`);
     }
@@ -679,7 +713,7 @@ export function testIntegrityProblems(evidence, files, read, commit, receiptDir,
   const problems = [...testIntegrityProofShapeProblems(evidence, receiptDir, read)];
   const proofs = Array.isArray(evidence?.testIntegrityProofs) ? evidence.testIntegrityProofs : [];
   if (!Array.isArray(evidence?.testIntegrityProofs)) {
-    problems.push("changed responsive, absence, or card-layout tests need testIntegrityProofs failing-mutation evidence");
+    problems.push("changed responsive, absence, card-layout, or value tests need testIntegrityProofs failing-mutation evidence");
   }
   for (const item of candidates) {
     const matches = proofs.filter((proof) => proof?.candidate === item.id);
@@ -691,10 +725,10 @@ export function testIntegrityProblems(evidence, files, read, commit, receiptDir,
     if (proof.path !== item.path || proof.case !== item.case || proof.class !== item.kind) {
       problems.push(`${item.id}: proof path, case and class must match the recomputed candidate`);
     }
-    if (["absence", "responsive"].includes(item.kind) && proof.assertionLine !== item.assertionLine) {
+    if (["absence", "responsive", "value"].includes(item.kind) && proof.assertionLine !== item.assertionLine) {
       problems.push(`${item.id}: proof assertionLine must match the changed assertion`);
     }
-    if (["absence", "responsive"].includes(item.kind) && proof.assertionLocation !== item.assertionLocation) {
+    if (["absence", "responsive", "value"].includes(item.kind) && proof.assertionLocation !== item.assertionLocation) {
       problems.push(`${item.id}: proof assertionLocation must match the changed assertion`);
     }
     if (item.kind === "absence" && proof.ownerBoundary === "test-stand-in") {

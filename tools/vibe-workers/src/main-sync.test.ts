@@ -36,14 +36,24 @@ function traceGit<T>(value: ReturnType<typeof setup>, action: () => T) {
 const inputScan = (args: string[]) => args.includes("--others") || args[0] === "write-tree" || (args[0] === "ls-tree" && args.includes("-r"));
 
 describe("production main-sync publication CLIs", () => {
-  it("admits a vibe session with no hosted environment and no data mode, and refuses a mode-less one with an environment", () => {
+  it("admits a vibe session with no hosted environment and no data mode, and refuses a mode-less one whose environment was requested or deployed", () => {
     const value = setup();
     const recordFile = join(value.metadata, "vibe-session.json");
     const record = JSON.parse(readFileSync(recordFile, "utf8"));
     writeFileSync(recordFile, JSON.stringify({ ...record, mode: null, vercel: null }));
     expect(syncLocation(value.worktree).session.mode).toBeNull();
-    writeFileSync(recordFile, JSON.stringify({ ...record, mode: null }));
-    expect(() => syncLocation(value.worktree)).toThrow(/exact active owned session branch and mode/);
+    // The shape every session starts with: alias URLs, and no request or deployment behind them (ISS-14821).
+    const aliases = { appUrl: "https://app.example.invalid", lastDeployedCommit: null, lastDeployedAt: null, deploymentIds: null, verifiedAt: null };
+    writeFileSync(recordFile, JSON.stringify({ ...record, mode: null, vercel: aliases }));
+    expect(syncLocation(value.worktree).session.mode).toBeNull();
+    const head = "a".repeat(40);
+    const hosted = [{ lastRequestId: "request-1" }, ...[{ lastDeployedCommit: head }, { lastDeployedAt: "2026-11-26T00:00:00Z" },
+      { deploymentIds: { app: "dpl_1" } }, { verifiedAt: "2026-11-26T00:00:00Z" }, { verifiedRequestId: "request-1" }]
+      .map((field) => ({ vercel: { ...aliases, ...field } }))];
+    for (const field of hosted) {
+      writeFileSync(recordFile, JSON.stringify({ ...record, mode: null, vercel: aliases, ...field }));
+      expect(() => syncLocation(value.worktree), JSON.stringify(field)).toThrow(/exact active owned session branch and mode/);
+    }
   });
 
   it("admits only the real canonical committed-input Biome derivative without trimming raw trailing bytes or rewriting it", () => {

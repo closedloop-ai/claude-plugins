@@ -119,6 +119,25 @@ test('AC-36 the writer definition carries each of the five ISS-14353 behavior an
   for (const [pattern, name] of rules) assert.match(writer, pattern, name);
 });
 
+test("ISS-14915 the guardrails reviewer blocks a source the ticket or a person does not give", () => {
+  const reviewer = read('../../../agents/vibe-guardrails-reviewer.md');
+  const check = reviewer.slice(reviewer.indexOf('\n15. Rule provenance'), reviewer.indexOf('\n16. ')).replace(/\s+/g, ' ');
+  for (const [pattern, name] of [
+    [/Read each ticket a changed comment, record or PR body names as a behavior or visual source and quote the words that ask for it; a citation its text does not support is blocking \(`unsupported-citation`\)/, 'an unsupported ticket citation'],
+    [/A repair that changes rendered pixels, one made to pass an existing test included, is named in the PR body with a criterion, PRD line or dated operator ruling; a test is never its source/, 'a pixel-changing repair whose only source is a test'],
+    [/A frozen story or visual diff called expected without such a source stays unresolved and blocks; a test or an agent's word is not one/, 'an expected row that cites a test'],
+  ]) assert.match(check, pattern, name);
+});
+
+test("the copy rule and its reviewer exempt the plugin's own tool messages and nothing a product shows", () => {
+  const rule = read('../references/guardrails.md').split('## Copy\n')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  assert.match(rule, /messages the plugin's own scripts, hooks, skills and agents print, in the repository that publishes the plugin, are not user-visible words/i);
+  assert.match(rule, /Anything a product renders still is/);
+  assert.match(rule, /The person is the author of user-visible words\./);
+  const reviewer = read('../../../agents/vibe-guardrails-reviewer.md').replace(/\s+/g, ' ');
+  assert.match(reviewer, /The plugin's own tool messages, in the repository that publishes it, are not copy \(`guardrails\.md`, "Copy"\)/);
+});
+
 test('handoff documents that prepare-main-sync runs in the environment worker\'s exclusive redeploy record action', () => {
   const handoff = read('../../handoff/references/handoff-pr.md');
   assert.match(handoff, /`prepare-main-sync` runs in the environment worker's exclusive\s+`redeploy` record action/);

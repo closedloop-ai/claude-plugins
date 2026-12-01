@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { BUILDER_CACHE_CAP, ownedBuildEnvironment, prepareRunOwnedBuild } from './owned-builder.mjs';
+import { BUILDER_CACHE_CAP, ownedBuildEnvironment, prepareRunOwnedBuild, removeOwnedRunState, verifyOwnedRunState } from './owned-builder.mjs';
 import { reconcileGeneratedE2E, reserveGeneratedE2E } from './owned-docker.mjs';
 import { sweepOwnedCleanups } from './owned-cleanup.mjs';
 
@@ -183,4 +183,38 @@ test('failed capped prune leaves an exact retryable builder and run record', (t)
   assert.throws(() => reconcileGeneratedE2E(record, { run: flaky }), /prune|busy/i);
   assert.ok(f.docker.has('container:' + f.builderContainer));
   assert.doesNotThrow(() => reconcileGeneratedE2E(record, { run: f.run }));
+});
+
+test('a reboot that renumbered the disk does not block cleanup, and nothing else may change the run state identity', (t) => {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-owned-reboot-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const token = 'd'.repeat(32);
+  const root = path.join(home, 'run-state', token);
+  const shim = path.join(root, 'bin', 'docker');
+  mkdirSync(path.dirname(shim), { recursive: true });
+  writeFileSync(shim, '');
+  const identity = (file) => { const { dev, ino } = lstatSync(file); return { dev, ino }; };
+  const renumbered = (saved) => ({ ...saved, dev: saved.dev + 1 });
+  const saved = { path: root, ...renumbered(identity(root)), shim: renumbered(identity(shim)) };
+  // The run's command starts after its state is made, so a file born later is not the recorded one.
+  const command = (offset) => ({ startedAt: new Date(lstatSync(shim).birthtimeMs + offset).toISOString() });
+  const record = { token, runState: saved, child: command(60_000) };
+  const rebooted = { bootedAt: Date.now() + 60_000 };
+  // No reboot since the directory was made: a changed device number is a changed identity.
+  const before = { bootedAt: lstatSync(root).birthtimeMs - 60_000 };
+  assert.throws(() => verifyOwnedRunState(record, before), /changed identity/);
+  assert.equal(verifyOwnedRunState(record, rebooted), true);
+  for (const changed of [{ ino: saved.ino + 1 }, { shim: { ...saved.shim, ino: saved.shim.ino + 1 } }]) {
+    assert.throws(() => verifyOwnedRunState({ ...record, runState: { ...saved, ...changed } }, rebooted), /changed identity/);
+  }
+  assert.throws(() => verifyOwnedRunState({ ...record, token: 'e'.repeat(32) }, rebooted), /changed identity/);
+  for (const child of [command(-60_000), undefined, {}, { startedAt: 'unreadable' }]) {
+    const unproven = { ...record, child };
+    assert.throws(() => verifyOwnedRunState(unproven, rebooted), /changed identity/, JSON.stringify(child));
+    assert.throws(() => removeOwnedRunState(unproven, rebooted), /changed identity/);
+    assert.equal(existsSync(root), true, 'a run state no command start time bounds stays a leftover');
+  }
+  removeOwnedRunState(record, rebooted);
+  assert.equal(existsSync(root), false);
+  assert.equal(record.runState, null);
 });

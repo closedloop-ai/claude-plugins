@@ -135,7 +135,7 @@ jobs:
   node-tests:
     name: Node Tests (skill scripts)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -239,15 +239,18 @@ jobs:
             echo "::error::only $tracked tracked bundles under $DIST; bundles are missing or ignored (root .gitignore dist/ rule?). The plugin cannot run without them."
             exit 1
           fi
+          set -- "$DIST"
+          # The vibe-workers build also writes bundles beside the hooks' own modules.
+          if [ "$TOOL" = vibe-workers ]; then set -- "$DIST" plugins/vibe/lib/vibe/scripts; fi
           npm run build
-          if ! git -C ../.. diff --exit-code -- "$DIST" || [ -n "$(git -C ../.. status --porcelain -- "$DIST")" ]; then
-            git -C ../.. status --porcelain -- "$DIST"
-            echo "::error::$DIST is stale or contains untracked bundles. Run 'npm run build' in tools/$TOOL and commit the result."
+          if ! git -C ../.. diff --exit-code -- "$@" || [ -n "$(git -C ../.. status --porcelain -- "$@")" ]; then
+            git -C ../.. status --porcelain -- "$@"
+            echo "::error::$* is stale or contains untracked bundles. Run 'npm run build' in tools/$TOOL and commit the result."
             exit 1
           fi
           npm run build
-          if ! git -C ../.. diff --exit-code -- "$DIST" || [ -n "$(git -C ../.. status --porcelain -- "$DIST")" ]; then
-            git -C ../.. status --porcelain -- "$DIST"
+          if ! git -C ../.. diff --exit-code -- "$@" || [ -n "$(git -C ../.. status --porcelain -- "$@")" ]; then
+            git -C ../.. status --porcelain -- "$@"
             echo "::error::scripts/dist is stale or contains untracked bundles. Run 'npm run build' in tools/design-inventory and commit the result."
             exit 1
           fi

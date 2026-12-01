@@ -7,7 +7,7 @@
 
 import { readGitInventory } from "./git-inventory.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { isVibePlugin } from "../../../shared/plugin-roots.mjs";
 
@@ -152,12 +152,28 @@ function installedReferences(text, pluginRoot, worktree, scope) {
   return refs;
 }
 
+/** Whether a vibe plugin inside `checkout`'s own tree holds `relative` as a contained regular file. */
+function checkoutHolds(checkout, relative) {
+  try {
+    const plugins = path.join(realpathSync(gitScope(checkout, ["rev-parse", "--show-toplevel"]).trim()), "plugins");
+    return readdirSync(plugins).map((name) => path.join(plugins, name))
+      .some((root) => isVibePluginRoot(root) && containedFile(path.join(root, relative), realpathSync(root)));
+  } catch { return false; }
+}
+
+/** The plugin roots absolute script paths in `text` name. */
+function namedRoots(text) {
+  return [...String(text ?? "").matchAll(TOKEN)].map(([token]) => SCRIPT_PATH.exec(trimToken(token))?.[1])
+    .filter((prefix) => prefix && path.isAbsolute(prefix));
+}
+
 /**
  * Missing, unsafe or non-file vibe plugin script references in `text`. Only a reviewer brief (`reviewSource`) requires a
  * repository-qualified script to exist in the worktree already; a writer's brief may name a script its change adds
- * (operator item 31(b), #433).
+ * (operator item 31(b), #433). A message that only reports may name a script the installed release lacks when the
+ * checkout its path names, or one of `branchCheckouts()`, holds it.
  */
-export function pluginScriptProblems(text, pluginRoot, worktree = null, { reviewSource = false } = {}) {
+export function pluginScriptProblems(text, pluginRoot, worktree = null, { reviewSource = false, branchCheckouts = null } = {}) {
   const root = realpathSync(pluginRoot);
   const scope = repositoryScope(worktree);
   const problems = sourceScriptPaths(text, scope, reviewSource);
@@ -168,6 +184,7 @@ export function pluginScriptProblems(text, pluginRoot, worktree = null, { review
     }
     const candidate = path.resolve(root, relative);
     if (candidate === root || !candidate.startsWith(`${root}${path.sep}`) || !existsSync(candidate)) {
+      if (branchCheckouts && [...namedRoots(text), ...branchCheckouts()].some((checkout) => checkoutHolds(checkout, relative))) continue;
       problems.push(`${relative}: plugin script does not exist in installed vibe ${installedPluginVersion(root) ?? "unknown"}`);
       continue;
     }

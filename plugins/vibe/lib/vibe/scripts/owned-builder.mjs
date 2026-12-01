@@ -1,6 +1,7 @@
 import { capturedJson } from "./captured-json.mjs";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
   rmdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupDir, dockerResult, dockerRun, regularJson, writeAtomic } from './owned-state.mjs';
@@ -250,12 +251,24 @@ export function recordBuiltTags(record) {
   return record.builtTags;
 }
 
-export function verifyOwnedRunState(record) {
+/**
+ * Whether a file is the one recorded. A disk's device number can change at a reboot, so after one the same inode at
+ * the recorded path counts only when the file was already there before the machine started, and before the run's
+ * command did: the run state is made first. A record with no readable start time proves neither, so its run state stays
+ * a leftover.
+ */
+function sameFile(current, saved, record, bootedAt) {
+  const started = Date.parse(record.child?.startedAt ?? '');
+  return current.ino === saved.ino && (current.dev === saved.dev
+    || (current.birthtimeMs < bootedAt && current.birthtimeMs <= started));
+}
+
+export function verifyOwnedRunState(record, { bootedAt = Date.now() - os.uptime() * 1000 } = {}) {
   const saved = record.runState;
   let current;
   try { current = lstatSync(saved.path); }
   catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
-  if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== saved.dev || current.ino !== saved.ino
+  if (!current.isDirectory() || current.isSymbolicLink() || !sameFile(current, saved, record, bootedAt)
     || realpathSync(saved.path) !== saved.path || !saved.path.endsWith(path.join('run-state', record.token))) {
     throw new Error('Run-owned builder state root changed identity');
   }
@@ -263,16 +276,16 @@ export function verifyOwnedRunState(record) {
     let shim;
     try { shim = lstatSync(path.join(saved.path, 'bin', 'docker')); }
     catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    if (shim && (!shim.isFile() || shim.isSymbolicLink() || shim.dev !== saved.shim.dev || shim.ino !== saved.shim.ino)) {
+    if (shim && (!shim.isFile() || shim.isSymbolicLink() || !sameFile(shim, saved.shim, record, bootedAt))) {
       throw new Error('Run-owned Docker shim changed identity');
     }
   }
   return true;
 }
 
-export function removeOwnedRunState(record) {
+export function removeOwnedRunState(record, boot) {
   if (!record.runState) return;
-  if (!verifyOwnedRunState(record)) { record.runState = null; return; }
+  if (!verifyOwnedRunState(record, boot)) { record.runState = null; return; }
   const root = record.runState.path;
   const allowed = new Set(['bin', 'built-tags.jsonl', 'owned-images.json']);
   if (readdirSync(root).some((name) => !allowed.has(name))) throw new Error('Run-owned state contains unknown files');

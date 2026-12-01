@@ -12,7 +12,7 @@ import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { reviewQuestions } from "./review-context.mjs";
+import { reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
 import { codexGraphSetupProblem, readCodexReviewTurn } from "./codex-review-runtime.mjs";
 import { exitOnProviderBroken } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -190,6 +190,7 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
     if (worktree && receipt.worktree !== realpathSync(worktree)) { problems.push(`${role}: receipt belongs to another worktree`); continue; }
     if (!validSourceIdentity(receipt.source)
       || (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(role))) problems.push(`${role}: review source differs from current source`);
+    problems.push(...unmatchedQuestionProblems(receipt.questions).map(problem => `${role}: ${problem}`));
     if (receipt.kind === "native-final") {
       try {
         const helper = readHelpers(receipt.orchDir)[receipt.helperName];

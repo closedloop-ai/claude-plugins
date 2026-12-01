@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { BENCHMARK_EFFORT, BENCHMARK_MODEL, BENCHMARK_TASK, claudeArgs,
   LOCAL_MCP_URL, requirePinnedClaude } from "./contract.ts";
 import type { BenchmarkShape } from "./result-schema.ts";
 import type { PreparedFixture } from "./fixture.ts";
 import { cleanupClaudeLaunch, prepareClaudeLaunch } from "./launch.ts";
+import type { ExpectedEvalPlugin } from "./eval-collector.ts";
+import { evalPluginClosure } from "./eval-plugin-closure.ts";
 import { providerVibeDir, type PluginSnapshot } from "./plugin-snapshot.ts";
 import { projectSearchOracle } from "../oracle/project-search-oracle.ts";
 import { checkVibeVersion, writeBenchmarkSessionRecord } from "./session-preflight.ts";
@@ -41,16 +43,18 @@ export interface ClaudeTaskEvidence {
   versionCheck: "current" | "unknown" | "outdated";
 }
 
-/** Accept only the inline snapshot plugins (the provider arm's vibe, closedloop-core, and vibe-core when the snapshot has it) plus Claude's built-ins. */
+/** The provider arm's vibe and every plugin it declares, from the snapshot's one plugins folder. */
+function snapshotPlugins(snapshot: PluginSnapshot): ExpectedEvalPlugin[] {
+  const vibeDir = providerVibeDir(snapshot);
+  return evalPluginClosure(dirname(vibeDir), "vibe", basename(vibeDir));
+}
+
+/** Accept only the inline snapshot plugins plus Claude's built-ins. */
 export function exactSnapshotPlugins(plugins: unknown, snapshot: PluginSnapshot): boolean {
+  const expected = snapshotPlugins(snapshot);
   if (!Array.isArray(plugins)) return false;
   const custom = plugins.filter((value): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && (value as Record<string, unknown>).path !== "builtin");
-  const expected = [
-    { name: "closedloop-core", path: snapshot.coreDir },
-    { name: "vibe", path: providerVibeDir(snapshot) },
-    ...(snapshot.hooksDir ? [{ name: "vibe-core", path: snapshot.hooksDir }] : []),
-  ];
   return custom.length === expected.length && expected.every((item) => custom.some((plugin) => plugin.name === item.name &&
     plugin.source === `${item.name}@inline` && plugin.path === item.path));
 }
@@ -74,8 +78,8 @@ export async function runClaudeTask(
   try {
   const prompt = shapePrompt(shape);
   const baseArgs = claudeArgs(vibeDir, launch.mcpConfigFile, launch.settingsFile, prompt).slice(0, -1);
-  baseArgs.splice(baseArgs.indexOf("--plugin-dir"), 0, "--plugin-dir", snapshot.coreDir,
-    ...(snapshot.hooksDir ? ["--plugin-dir", snapshot.hooksDir] : []));
+  baseArgs.splice(baseArgs.indexOf("--plugin-dir"), 0, ...snapshotPlugins(snapshot)
+    .filter((plugin) => plugin.name !== "vibe").flatMap((plugin) => ["--plugin-dir", plugin.path]));
   const requestedSessionId = randomUUID();
   const started = Date.now();
   const checked = checkVibeVersion(vibeDir, fixture.agentCheckout,

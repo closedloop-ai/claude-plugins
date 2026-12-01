@@ -269,7 +269,9 @@ reuse an existing string or label map. Never compose a label, button, empty
 state, tooltip, error, or helper text yourself. Before asking for missing words,
 apply `quality-loop.md`'s graph-first product research and necessity gate.
 There is no exception: product docs pages are user-visible words too ("Feature
-docs at handoff").
+docs at handoff"). Messages the plugin's own scripts, hooks, skills and agents
+print, in the repository that publishes the plugin, are not user-visible words
+and need no source. Anything a product renders still is.
 
 Wording the product already renders is reused through its helper, never
 retyped. Before writing any label, count or selection wording (for example
