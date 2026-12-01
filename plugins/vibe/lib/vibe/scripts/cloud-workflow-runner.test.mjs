@@ -576,17 +576,64 @@ test("ISS-14874 AC-7 a step that runs Git in a repository another uid owns passe
   assert.match(ran.stdout, /^\*$/m, "the step's Git trusts every repository, whichever uid owns it");
 });
 
-test("ISS-14874 AC-7 a fetch from the lane clone's origin keeps that trust in the upload-pack Git starts in the root-owned checkout (cloud run 1: tools-ts vibe-workers)", (t) => {
+test("ISS-14874 AC-7 a fetch from the root-owned checkout keeps that trust in the upload-pack Git starts there (cloud run 1: tools-ts vibe-workers)", (t) => {
   const f = lane(t);
   // Git drops its GIT_CONFIG_* variables for the upload-pack of a local remote, so this wrapper reports the trust that
   // upload-pack itself reads before it serves the fetch.
   const uploadPack = path.join(f.root, "upload-pack");
   writeFileSync(uploadPack, '#!/bin/sh\necho "UPLOAD_PACK_SAFE [$(git config --get-all safe.directory | tr \'\\n\' \' \')]" >&2\nexec git upload-pack "$@"\n');
   chmodSync(uploadPack, 0o755);
-  const { runner } = runnerCommand(f, [job([{ uses: "actions/checkout@v4" }, { run: `git -c remote.origin.uploadpack=${JSON.stringify(uploadPack)} fetch --no-tags origin` }])]);
+  const { runner } = runnerCommand(f, [job([{ uses: "actions/checkout@v4" }, { run: `git fetch --no-tags --upload-pack=${JSON.stringify(uploadPack)} ${JSON.stringify(f.checkout)}` }])]);
   const ran = runner("0");
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stderr, /^UPLOAD_PACK_SAFE \[(?:\S+ )*\* (?:\S+ )*\]$/m, "the upload-pack in the origin trusts every repository, whichever uid owns it");
+});
+
+test("ISS-14874 AC-7 a step fetches a commit the shallow cloud checkout lacks from the checkout's own origin, as GitHub's runner fetches from GitHub", (t) => {
+  const f = lane(t);
+  // The repository's remote holds an older release commit; the cloud checkout is a depth-1 clone of its newest commit.
+  const remote = path.join(f.root, "remote"), original = path.join(f.root, "original");
+  git(f.root, ["init", "--quiet", "--initial-branch=main", remote], f.home);
+  const commit = (message) => { git(remote, ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "--quiet", "--allow-empty", "-m", message], f.home); return git(remote, ["rev-parse", "HEAD"], f.home); };
+  const release = commit("release"), head = commit("head");
+  git(f.root, ["clone", "--quiet", "--depth", "1", pathToFileURL(remote).href, original], f.home);
+  assert.equal(git(original, ["rev-parse", "--is-shallow-repository"], f.home), "true");
+  assert.notEqual(spawnSync("git", ["-C", original, "cat-file", "-e", `${release}^{commit}`]).status, 0, "the cloud checkout lacks the release commit");
+  const fetch = `git fetch --quiet --no-tags --depth=1 origin ${release} && git cat-file -e ${release}^{commit} && echo "RELEASE_FETCHED"`;
+  const { runner } = runnerCommand({ ...f, checkout: original, commit: head }, [job([{ uses: "actions/checkout@v4" }, { run: fetch }])]);
+  const ran = runner("0");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /^RELEASE_FETCHED$/m, "the step reaches the release commit through the clone's origin");
+});
+
+test("ISS-14874 AC-7 the lane clone's origin is the checkout's own origin without its userinfo, so no credential reaches the clone's Git files", (t) => {
+  const f = lane(t);
+  git(f.checkout, ["remote", "set-url", "origin", "https://x-access-token:ghs_fixture@example.invalid/o/r.git"], f.home);
+  const result = runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }]), work: f.work,
+    uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => PASS, log: () => {} });
+  assert.equal(result.exitCode, 0);
+  const clone = path.join(f.work, "checkout");
+  assert.equal(git(clone, ["config", "--get", "remote.origin.url"], f.home), "https://example.invalid/o/r.git", "origin names the checkout's remote");
+  for (const name of ["config", "FETCH_HEAD", "logs/HEAD"].filter((name) => existsSync(path.join(clone, ".git", name)))) {
+    assert.doesNotMatch(readFileSync(path.join(clone, ".git", name), "utf8"), /ghs_fixture|x-access-token/, `${name} carries no credential`);
+  }
+});
+
+test("ISS-14874 AC-7 the lane clone's origin keeps an scp-like or absolute remote as given, resolves a relative one from the checkout, and is the checkout when it has no origin", (t) => {
+  const f = lane(t);
+  const originOf = (configure) => {
+    configure();
+    const work = mkdtempSync(path.join(f.root, "lane-"));
+    chmodSync(work, 0o711);
+    runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }]), work,
+      uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => PASS, log: () => {} });
+    return git(path.join(work, "checkout"), ["config", "--get", "remote.origin.url"], f.home);
+  };
+  const absolute = path.join(f.root, "elsewhere.git");
+  for (const [url, expected] of [["git@github.com:o/r.git", "git@github.com:o/r.git"], [absolute, absolute], ["../relative.git", path.resolve(f.checkout, "../relative.git")]]) {
+    assert.equal(originOf(() => git(f.checkout, ["remote", "set-url", "origin", url], f.home)), expected, url);
+  }
+  assert.equal(originOf(() => git(f.checkout, ["remote", "remove", "origin"], f.home)), f.checkout, "no origin: the checkout itself");
 });
 
 test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed before any step when its job's budget is over the cap", (t) => {

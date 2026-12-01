@@ -165,7 +165,12 @@ export function redactUserinfo(text) {
  */
 function stepNetworkEnvironment(current) {
   return Object.fromEntries(Object.entries(hostNetworkEnvironment(current)).map(([key, value]) =>
-    [key, /^https?_proxy$/i.test(key) ? value.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)[^/?#]*@/i, "$1") : value]));
+    [key, /^https?_proxy$/i.test(key) ? withoutUserinfo(value) : value]));
+}
+
+/** `url` without its userinfo, through the authority's last `@`, with or without a URL scheme. */
+export function withoutUserinfo(url) {
+  return url.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)[^/?#]*@/i, "$1");
 }
 
 /** Whether the actor can search a directory: every component grants it execute by its owner, group or other bits. */

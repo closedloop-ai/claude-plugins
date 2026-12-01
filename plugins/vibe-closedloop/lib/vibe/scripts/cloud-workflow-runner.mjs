@@ -11,7 +11,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -195,15 +195,32 @@ function git(cwd, args) {
 
 /**
  * The actor's private copy of the exact commit, with the checkout's remote branches so a base-branch step finds them,
- * and whether it is shallow. Every read happens here, while the runner still owns the copy: once the actor owns it, Git
- * refuses a root caller there as dubious ownership (the r11 kit, as root).
+ * its origin set to the checkout's own (laneOrigin), and whether it is shallow. The objects still come from the local
+ * checkout. Every read happens here, while the runner still owns the copy: once the actor owns it, Git refuses a root
+ * caller there as dubious ownership (the r11 kit, as root).
  */
 export function laneCheckout(checkout, commit, target) {
   git(checkout, ["clone", "--quiet", "--no-hardlinks", "--no-checkout", checkout, target]);
   git(target, ["fetch", "--quiet", "--no-tags", checkout, "+refs/remotes/origin/*:refs/remotes/origin/*"]);
+  git(target, ["remote", "set-url", "origin", laneOrigin(checkout)]);
   git(target, ["checkout", "--quiet", "--detach", commit]);
   if (git(target, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the lane checkout is not the validation commit");
   return { shallow: git(target, ["rev-parse", "--is-shallow-repository"]).trim() !== "false" };
+}
+
+/**
+ * The origin a lane clone fetches from: the checkout's own origin, as GitHub's runner fetches from GitHub, so a step
+ * fetching a commit the cloud checkout lacks (a shallow clone; cloud run 1: vibe-workers' release fetch failed against
+ * the checkout) reaches it. A URL loses its userinfo (withoutUserinfo), so no credential is written into the actor's
+ * clone; the actor reaches the remote with the host network settings it already gets. A relative path is resolved from
+ * the checkout, and a checkout with no origin stays the clone's origin.
+ */
+function laneOrigin(checkout) {
+  const named = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: checkout, encoding: "utf8" });
+  const url = named.status === 0 ? named.stdout.trim() : "";
+  if (!url) return checkout;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) return withoutUserinfo(url);
+  return /^[^/]+:/.test(url) || path.isAbsolute(url) ? url : path.resolve(checkout, url);
 }
 
 /** The pull request's base branch: the branch the checkout's origin names as its default, or null when unrecorded. */
