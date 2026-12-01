@@ -45,7 +45,7 @@ function fixture(t, changed) {
     return git("rev-parse", "HEAD");
   };
   const heads = changed.map(commit);
-  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ticket: "ISS-123" }));
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ticket: "ISS-123", flagKeys: { surfaces: [] } }));
   seedAlignedDecisionTable(worktree);
   const file = (name, text) => {
     const target = path.join(gitDir, name);

@@ -9,7 +9,7 @@
 //        board.mjs <orchDir> writer <name> --scope-locked <operator words> --ruling-source <citation>
 //        board.mjs <orchDir> retire <writer> --reason <merged or otherwise terminal reason>
 //        board.mjs <orchDir> placement <ticket> --evidence <file> | --keep-local <the operator's reason>
-//        board.mjs <orchDir> push-check <writer> --head <sha>
+//        board.mjs <orchDir> push-check <writer> --head <sha> [--body <PR body file>]
 //        board.mjs <orchDir> deliver <item> --to <a,b> [--kind ruling|checkpoint|note|scope] [--reference <file>] [--text <change>] [--head <sha>]
 //        board.mjs <orchDir> told <item> <recipient>
 //        board.mjs <orchDir> duty <duty> --owner <writer or helper>
@@ -124,6 +124,7 @@ import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
+import { pushProofLines } from "./push-proof.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
 
@@ -562,7 +563,7 @@ async function main(argv) {
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" },
       "launch-brief": { type: "string" },
-      reason: { type: "string" }, "visual-qa": { type: "string" }, runs: { type: "string" }, retired: { type: "boolean" },
+      reason: { type: "string" }, "visual-qa": { type: "string" }, runs: { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
   if (!workDir || !ACTIONS.includes(action)) {
@@ -726,7 +727,18 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
       return 1;
     }
+    const trustedBase = () => {
+      const git = (...args) => repositoryGit(row.worktree, args);
+      let published; try { published = git("rev-parse", "@{upstream}"); } catch { published = null; }
+      return trustedBaseOid(row, git, published);
+    };
+    const proof = pushProofLines(name, row, { ...values, trustedBase });
+    if (proof.refuse.length) {
+      for (const line of proof.refuse) process.stdout.write(`${line}\n`);
+      return 1;
+    }
     process.stdout.write(`READY ${name} ${values.head}\n`);
+    for (const line of proof.notes) process.stdout.write(`${line}\n`);
     return 0;
   }
   if (action === "pending") {

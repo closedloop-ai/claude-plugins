@@ -74,7 +74,7 @@ function fixture(t) {
   git("push", "-q", "origin", "HEAD:refs/heads/main");
   git("fetch", "-q", "origin");
   git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ticket: "ISS-123", memberTickets: ["ISS-124"] }));
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ticket: "ISS-123", memberTickets: ["ISS-124"], flagKeys: { surfaces: [] } }));
   seedAlignedDecisionTable(worktree);
   const file = (name, text) => {
     const target = path.join(gitDir, name);
@@ -109,6 +109,26 @@ function fixture(t) {
     review: (ids) => file("review.json", JSON.stringify({ pages: ["Sessions"], surfaces: ["Web"], listQueries: [], rows: reviewRows(ids) })),
   };
 }
+
+test("AC-7 AC-10 the handoff gate refuses a session with no flag-keys record, and a bug fix with no reproduction receipt", (t) => {
+  const { gitDir, worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
+  const ids = ["AC-1", "ISS-124:AC-1"];
+  const runScript = (command, args, options) => args[0].endsWith("criteria-audit.mjs") ? spawnSync(command, args, options)
+    : { status: 0, stdout: JSON.stringify(passingInventory), stderr: "" };
+  const gate = () => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(ids), matrix: matrix(ids),
+    members: [`ISS-124=${member}`], title: TITLE, review: review(ids) }, { runScript });
+  const sessionFile = path.join(gitDir, "vibe-session.json");
+  gate();
+  const current = () => handoffGateProblem(worktree, { base: "main", bodyFile: body, title: TITLE });
+  assert.equal(current(), null);
+  const { flagKeys, ...withoutKeys } = JSON.parse(readFileSync(sessionFile, "utf8"));
+  writeFileSync(sessionFile, JSON.stringify(withoutKeys));
+  assert.match(current(), /^handoff proof receipts: flag keys: no keys to see the work are recorded/, "PR creation rechecks the proofs");
+  assert.throws(gate, /flag keys: no keys to see the work are recorded/);
+  writeFileSync(sessionFile, JSON.stringify({ ...withoutKeys, flagKeys }));
+  writeFileSync(path.join(gitDir, "vibe-proof-receipt.json"), JSON.stringify({ version: 1, kind: { value: "bug-fix", source: "ISS-123 is a bug report" } }));
+  assert.throws(gate, /bug fix: no reproduction receipt/);
+});
 
 test("the gate runs the real criteria audit over each member ticket it is given, with the unit's review of the completed work", (t) => {
   const { gitDir, worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);

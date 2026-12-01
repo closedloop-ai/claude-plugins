@@ -294,11 +294,11 @@ test('remote writers report NO-HEAD without blocking status or push-check', t =>
   const head = 'a'.repeat(40);
   const base = 'b'.repeat(40);
   // A remote writer has no tree here to diff, so its ready head carries the visual QA findings for that head.
-  const unproven = run([dir, 'writer', 'remote-w', '--tickets', 'ISS-1', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--head', head,
+  const unproven = run([dir, 'writer', 'remote-w', '--tickets', 'ISS-1', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--branch', 'feat/remote-w', '--head', head,
     '--ready', head, '--base', base]);
   assert.equal(unproven.status, 2);
   assert.match(unproven.stderr, /no local tree to diff[\s\S]*no visual QA findings file/);
-  const recorded = run([dir, 'writer', 'remote-w', '--tickets', 'ISS-1', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--head', head,
+  const recorded = run([dir, 'writer', 'remote-w', '--tickets', 'ISS-1', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--branch', 'feat/remote-w', '--head', head,
     '--ready', head, '--base', base, '--visual-qa', findingsAt(dir, head)]);
   assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /visual QA covered \(no local tree to diff/);
   assert.equal(recorded.status, 0, recorded.stderr);
@@ -540,7 +540,7 @@ test('a watched program needs a green-watch owner; REQUIRED_DUTIES names others'
 
 test('a head is pushed for a writer only when the writer declared it ready (a partial commit was pushed)', (t) => {
   const dir = tempDir(t);
-  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--head', 'a77421d8fa00']).status, 0);
+  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--branch', 'feat/w1', '--head', 'a77421d8fa00']).status, 0);
   const none = run([dir, 'push-check', 'w1', '--head', 'a77421d8fa00']);
   assert.equal(none.status, 1);
   assert.match(none.stdout, /^NOT-READY w1 head a77421d8fa00, declared ready none/);

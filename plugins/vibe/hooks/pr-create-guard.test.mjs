@@ -227,7 +227,7 @@ test("vibe PR creation requires a current handoff witness and delivery placement
   const originUrl = "https://github.com/acme/guard-fixture.git";
   execFileSync("git", ["-C", worktree, "remote", "set-url", "origin", originUrl]);
   execFileSync("git", ["-C", worktree, "config", `url.${origin}.insteadOf`, originUrl]);
-  writeFileSync(path.join(gitDir, "vibe-session.json"), "{}\n");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), `${JSON.stringify({ flagKeys: { surfaces: [] } })}\n`);
   const table = seedAlignedDecisionTable(worktree);
   const aligned = readFileSync(table, "utf8");
   const transcript = path.join(gitDir, "transcript.jsonl");
