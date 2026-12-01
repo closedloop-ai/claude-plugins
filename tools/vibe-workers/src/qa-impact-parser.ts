@@ -225,6 +225,24 @@ export function sourceComments(file: string, source: string): string[] | null {
   return comments;
 }
 
+/** The text of each string literal and template part, excluding template expressions; null when the file does not parse. */
+export function literalTextSpans(file: string, source: string): SourceSpan[] | null {
+  const kind = scriptKind(file);
+  if (kind === null) return null;
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+  if (diagnostics.length > 0) return null;
+  const spans: SourceSpan[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
+      spans.push({ start: node.getStart(tree), end: node.end });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return spans;
+}
+
 /**
  * Returns whether a named module-level export is an exact constant-null function or arrow.
  * A parse failure returns null so callers fail closed instead of trusting lexical scope guesses.

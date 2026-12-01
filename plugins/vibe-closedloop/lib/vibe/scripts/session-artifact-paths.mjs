@@ -1,4 +1,6 @@
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { readGitInventory } from "./git-inventory.mjs";
 import { knownProviderContracts, providerDataOr, sessionBinding } from "./provider.mjs";
 import { git, readSessionRecord } from "./session-record.mjs";
 
@@ -50,4 +52,42 @@ export function localPlanPaths(worktree, { requestId = null, binding = sessionBi
     decisionTable: path.join(root, "decision-tables", `${slug}.md`),
     inWorktree: Boolean(prefix),
   };
+}
+
+/** Whether the index or HEAD holds `file` or a link above it; case is ignored, as a case-insensitive checkout does. */
+function isTracked(top, file) {
+  const wanted = file.toLowerCase();
+  return readGitInventory(top, ["ls-files", "--with-tree=HEAD", "-z", "--", `:(icase,literal)${file.split("/")[0]}`])
+    .split("\0").filter(Boolean).map((entry) => entry.toLowerCase())
+    .some((entry) => wanted === entry || wanted.startsWith(`${entry}/`));
+}
+
+/**
+ * The copy of `relative` in a provider's folder of the worktree, where a writer refused writes under the git directory
+ * keeps it; null unless it is a regular file reached through no symlink that git does not track, since a pull request
+ * could commit its own evidence.
+ */
+function worktreeCopy(worktree, relative, binding) {
+  const top = realpathSync(git(worktree, ["rev-parse", "--show-toplevel"]));
+  for (const prefix of knownLocalPlanPrefixes(binding)) {
+    const name = path.posix.join(path.posix.dirname(prefix), relative);
+    const file = path.join(top, name);
+    try {
+      if (lstatSync(file).isFile() && realpathSync(file) === file && !isTracked(top, name)) return file;
+    } catch { /* A copy that is missing or cannot be checked does not count. */ }
+  }
+  return null;
+}
+
+/** The change log the gates read, and the git directory that holds the session's receipts whichever log that is. */
+export function sessionChangeLog(worktree, binding = sessionBinding(worktree)) {
+  const receiptDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+  return { file: worktreeCopy(worktree, "vibe-changes.md", binding) ?? path.join(receiptDir, "vibe-changes.md"), receiptDir };
+}
+
+/** The decision table the handoff gate reads. */
+export function sessionDecisionTable(worktree, binding = sessionBinding(worktree)) {
+  const { decisionTable, inWorktree } = localPlanPaths(worktree, { binding });
+  if (inWorktree) return decisionTable;
+  return worktreeCopy(worktree, `decision-tables/${path.basename(decisionTable)}`, binding) ?? decisionTable;
 }

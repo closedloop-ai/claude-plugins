@@ -2038,3 +2038,38 @@ test("ISS-13846 final review a helper's own definition is not a call from the he
   assert.deepEqual(instrumentedStoryProblems(dir, "definition.json", lines), [],
     "only Live runs checkGrid; Settled's broader assertion follows a different helper");
 });
+
+/** The line numbers of `source` whose changed count assertions need card-layout proof. */
+function layoutLines(source) {
+  const file = { path: "src/summary-card.test.tsx", status: "A", added: source.split("\n").map((text, index) => ({ line: index + 1, text })) };
+  return testIntegrityCandidates([file], () => source).filter(({ kind }) => kind === "layout").map(({ line }) => line);
+}
+
+test("an assertion written inside a string fixture is not card-layout coverage", () => {
+  assert.deepEqual(layoutLines([
+    'test("fixture text", () => {',
+    "  const quoted = 'expect(cards).toHaveLength(1);';",
+    "  const multiline = `",
+    "    expect(cards).toHaveCount(1);",
+    "  `;",
+    "  check(quoted, multiline);",
+    "});",
+  ].join("\n")), []);
+});
+
+test("a real card count stays flagged beside text that looks like a string", () => {
+  assert.deepEqual(layoutLines([
+    'test("real counts", () => {',
+    '  expect(cards, "the user\'s one card").toHaveLength(1);',
+    "  render(<p>Don't</p>); expect(cards).toHaveLength(1); render(<p>It's one</p>);",
+    "  render(<p>Don't</p>); expect(cards).toHaveLength(1);",
+    "  expect(cards).toHaveLength(1); check('expect(loading).toHaveLength(1)');",
+    "  check('expect(loading).toHaveLength(1)'); expect(cards).toHaveLength(1);",
+    "  check(`${expect(cards).toHaveLength(1)}`);",
+    "});",
+  ].join("\n")), [2, 3, 4, 5, 6, 7]);
+});
+
+test("a card count in a file the parser refuses stays flagged", () => {
+  assert.deepEqual(layoutLines("test('broken', () => {\n  check('expect(cards).toHaveLength(1)');\n"), [2]);
+});
