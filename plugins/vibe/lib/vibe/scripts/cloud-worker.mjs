@@ -43,8 +43,9 @@
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { MACHINE_OUTCOMES, measuredProbeTranscript, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { FAILURES_LABEL, FAILURES_LINE_BYTES, MACHINE_OUTCOMES, measuredProbeTranscript, probeFailureLine, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
+import { redactSecrets } from "./cloud-capability-probe.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
@@ -813,7 +814,7 @@ export function validationBrief(request, managedHost = null, provedBranch = null
     compact?.start ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
-      "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
+      "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
     ] : []),
     ...(resolved.lanes.some((lane) => lane.cloudFrozen) ? [
       "The frozen-render command uses the checked-out proof tooling and pinned application inputs. Run it exactly as supplied. Chromium preflight uses no --with-deps or visible window. Report the exact FROZEN or CLOUD_FROZEN_UNAVAILABLE output.",
@@ -852,6 +853,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     const raw=report.lanes[index], result=reportedLane(lane,raw,report.structured,index,managedHost);
     if (outcomeTransport && lane.capabilityProbe && result.passed)
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
+    if (lane.capabilityProbe) withProbeFailures(result,[raw.stdoutTail,text]);
     return result;
   });
   let artifact;
@@ -868,6 +870,17 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const { host, remote, origin } = result.provenance;
   return { commit: request.commit, branch: request.branch, repository: request.repository, provenance: { host, remote, origin, commit: request.commit }, lanes,
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), passed: lanes.every((lane) => lane.passed), ...(artifact ? { artifact } : {}) };
+}
+
+/**
+ * Put the probe's failed checks on the lane result, redacted again here: the lane's own report, else
+ * the reporter's copy in the run log, since the fixed-width machine record carries no lane output.
+ */
+function withProbeFailures(result, sources) {
+  const line = sources.map((text) => probeFailureLine(text, { bytes: FAILURES_LINE_BYTES, redact: redactSecrets })).find(Boolean);
+  if (!line) return;
+  const kept = String(result.stdoutTail ?? "").split("\n").filter((row) => row && !row.startsWith(FAILURES_LABEL + " "));
+  result.stdoutTail = [...kept, line].join("\n");
 }
 
 /**

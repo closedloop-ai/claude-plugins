@@ -19,7 +19,9 @@ import { githubRepository } from "./github-remote.mjs";
 import {
   checkOutcomeArtifact,
   encodeOutcomes,
+  FAILURES_LABEL,
   observeProbeLine,
+  probeFailureLine,
   outcomeLine,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
@@ -48,6 +50,7 @@ function checkedStream(file, probe, commit, frozenLane) {
     discard = false,
     frozen;
   const evidence={};
+  let failures = "";
   function consume(final) {
     if (discard) return;
     if (frozenLane) {
@@ -69,7 +72,11 @@ function checkedStream(file, probe, commit, frozenLane) {
         frozen = verdict;
       }
     }
-    if (probe) observeProbeLine(evidence,final,commit);
+    if (probe) {
+      observeProbeLine(evidence,final,commit);
+      // Lines are read as latin1 for hashing; the probe wrote this one as UTF-8.
+      if (final.startsWith(FAILURES_LABEL + " ")) failures += Buffer.from(final, "latin1").toString("utf8") + "\n";
+    }
   }
   try {
     if (!fstatSync(fd).isFile()) deny("expected regular stream");
@@ -98,6 +105,7 @@ function checkedStream(file, probe, commit, frozenLane) {
   return {
     stream: { file, bytes, sha256: sum.digest("hex") },
     ...(frozen ? { frozen } : {}),
+    ...(failures ? { failures } : {}),
     ...evidence,
   };
 }
@@ -122,8 +130,13 @@ export function retainedContainerStream(directory,index,status) {
   return checkedStream(target,false).stream;
 }
 
-/** Consume only fixed private stream filenames. Raw bytes and diagnostics never enter the publication document. */
+/**
+ * Consume only fixed private stream filenames. Raw bytes and diagnostics never enter the publication document: the
+ * record is fixed-width, and the probe's own bounded failures line is returned beside it for the
+ * reporter's output only.
+ */
 export function machineOutcomes(spec, directory) {
+  let failures = "";
   if (
     process.env.CLAUDE_CODE_REMOTE !== "true" ||
     git("rev-parse", "HEAD") !== spec.commit ||
@@ -163,6 +176,7 @@ export function machineOutcomes(spec, directory) {
         spec.frozen?.includes(index),
       );
       if (read.frozen) evidence.frozen = read.frozen;
+      if (read.failures) failures = probeFailureLine(read.failures);
       evidence.privateStreams[ch] = read.stream;
       if (read.checks) evidence.checks = read.checks;
       if (read.capabilities) evidence.capabilities = read.capabilities;
@@ -172,7 +186,7 @@ export function machineOutcomes(spec, directory) {
       deny("missing successful frozen verdict");
     return evidence;
   });
-  return encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes });
+  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }), failures };
 }
 /** Publish only the sanitized outcome document to its expressly requested fresh result ref. */
 export function publishOutcomes(artifact, parent, encoded) {
@@ -213,9 +227,10 @@ export function publishOutcomes(artifact, parent, encoded) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
-    const encoded = machineOutcomes(spec, process.argv[3]);
+    const { encoded, failures } = machineOutcomes(spec, process.argv[3]);
     const line = spec.artifact ? publishOutcomes(spec.artifact, spec.commit, encoded) : outcomeLine(encoded);
-    process.stdout.write(line + "\n");
+    // The record first: the condensed run log keeps only the start of a tool result.
+    process.stdout.write(line + "\n" + (failures ? failures + "\n" : ""));
   } catch (e) {
     process.stderr.write(
       (String(e.message).startsWith("cloud outcome writer:") ||

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { capturedJson } from "./captured-json.mjs";
+import { capturedJson, jsonValueAt } from "./captured-json.mjs";
 
 const MARKER = "VIBE_OUTCOMES_V1 ";
 const LIMIT = 400;
@@ -111,6 +111,60 @@ export function measuredProbeTranscript(text,commit) {
   const fields=(keys,values)=>Object.fromEntries(keys.map(key=>[key,values[key]]));
   return "CLOUD_CAPABILITY_STATUS "+JSON.stringify(fields(STATUS,evidence.capabilities))+"\nCLOUD_HOST_RUNTIME "+
     JSON.stringify({commit,checks:fields(CHECKS,evidence.checks)});
+}
+
+export const FAILURES_LABEL = "CLOUD_CAPABILITY_FAILURES";
+/** The probe's own failures line, and the most a lane result keeps of it. */
+export const FAILURES_LINE_BYTES = 1800;
+/** The failures line the reporter prints after its record: with a record under 400 characters it fits a final message under 1,800. */
+export const FAILURES_MESSAGE_BYTES = 1300;
+const FAILURE_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
+const FAILURE_FIELD_CHARS = 161;
+const FAILURES_AT = new RegExp("(?<![A-Za-z0-9_])" + FAILURES_LABEL + " (?=\\{)", "g");
+
+/**
+ * The capability failures line for `failures` (check name to `{exitCode, reason?, tail}`), at most `bytes` long:
+ * the oldest output lines go first, so every failing check keeps its name, exit and reason.
+ */
+export function boundedFailureLine(failures, bytes) {
+  let line = FAILURES_LABEL + " " + JSON.stringify(failures);
+  while (Buffer.byteLength(line) > bytes && Object.values(failures).some(({ tail }) => tail.length)) {
+    const longest = Object.values(failures).reduce((a, b) => (b.tail.length > a.tail.length ? b : a));
+    longest.tail.shift();
+    line = FAILURES_LABEL + " " + JSON.stringify(failures);
+  }
+  return line;
+}
+
+/** One failures record rebuilt from its allowlisted fields, each text passed through `redact`; null when it has another shape. */
+function failureRecord(value, redact) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 32) return null;
+  const failures = {};
+  for (const [name, entry] of Object.entries(value)) {
+    if (!FAILURE_NAME.test(name) || !entry || typeof entry !== "object" || !Array.isArray(entry.tail)
+      || !(entry.exitCode === null || Number.isInteger(entry.exitCode)) || (entry.reason !== undefined && typeof entry.reason !== "string")
+      || entry.tail.some((line) => typeof line !== "string")) return null;
+    failures[name] = { exitCode: entry.exitCode, ...(entry.reason !== undefined ? { reason: redact(entry.reason).slice(0, FAILURE_FIELD_CHARS) } : {}),
+      tail: entry.tail.slice(-4).map((line) => redact(line).slice(-FAILURE_FIELD_CHARS)) };
+  }
+  return failures;
+}
+
+/**
+ * The capability failures line in `text` (the probe's private stdout, or a run log holding the reporter's copy),
+ * rebuilt from its allowlisted fields with `redact` applied to every text and bounded to `bytes`. "" when no complete
+ * record names a failure, or when complete records disagree; a copy a log cut short is not a record.
+ */
+export function probeFailureLine(text, { bytes = FAILURES_MESSAGE_BYTES, redact = (value) => value } = {}) {
+  const found = new Set();
+  // Anywhere in a line, as an agent copies it: after a log prefix, in backticks or after the record on the same line.
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    for (const match of line.matchAll(FAILURES_AT)) {
+      const failures = failureRecord(jsonValueAt(line, match.index + match[0].length), redact);
+      if (failures && Object.keys(failures).length) found.add(JSON.stringify(failures));
+    }
+  }
+  return found.size === 1 ? boundedFailureLine(JSON.parse([...found][0]), bytes) : "";
 }
 
 export const MACHINE_OUTCOMES = "machine-v2";

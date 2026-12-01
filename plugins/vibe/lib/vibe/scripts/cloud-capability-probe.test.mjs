@@ -261,6 +261,99 @@ test("ISS-14874 AC-2 a failed capability check returns each failing command's la
   assert.ok(JSON.parse(bounded.slice("CLOUD_CAPABILITY_FAILURES ".length)).electronWindow, "every failing command keeps its entry");
 });
 
+// The measured run (cse_0197q286d4gy5NCjMqX3tZ6w, ea2f9147) exited 0 with Electron NO, and its lane result held only
+// the status and runtime lines: the fixed-width record carries no output, and a passed probe kept only measurements.
+test("ISS-14874 AC-2 a passed probe's failed checks reach the validate lane result through the machine record route, secrets redacted again", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { git, makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const f = makeHome("probe-failures-route-");
+  t.after(f.cleanup);
+  const base = canonicalRequest();
+  const worktree = path.join(f.root, "checkout"), probe = CLOUD_CAPABILITIES_COMMAND.slice(5);
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + base.repository,
+    files: { [probe]: "export {};", [probe.replace("probe.mjs", "electron.cjs")]: "" } });
+  const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home);
+  git(worktree, ["config", "--unset", rewrite], f.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const request = { ...base, commit, worktree, branch: "main" };
+  const key = "d".repeat(64);
+  const status = { defaultDaemon: "YES", defaultHello: "YES", vfsDaemon: "YES", vfsHello: "YES", compose: "YES", electronVersion: "NO", electronWindow: "NO" };
+  const checks = { workspace: true, nonRoot: true, ports: true, chromium: true, gitUtc: true, controlNamespace: false, chromium1254: true, docker: false,
+    dockerBootstrap: true, display: false, zsh: true, uv: true, python313: true, node24: true, pnpm: true };
+  const failures = { electronVersion: { exitCode: 1, reason: "Xvfb failed", tail: ["GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123",
+    "Error: Electron failed to install correctly, please delete node_modules/electron and try installing again"] },
+  electronWindow: { exitCode: null, reason: "the pinned Electron version did not start under Xvfb", tail: [] } };
+  const writeLane = (dir, failuresLine) => writeFileSync(path.join(dir, "0.stdout"), [
+    "CLOUD_CAPABILITIES " + JSON.stringify({ private: "x".repeat(35000) }), "CLOUD_CAPABILITY_STATUS " + JSON.stringify(status),
+    "CLOUD_CAPABILITY_REASONS {}", failuresLine, "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit, checks }), ""].join("\n"));
+  const report = (failuresLine) => {
+    const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeLane(dir, failuresLine);
+    writeFileSync(path.join(dir, "0.stderr"), "private stderr fixture");
+    writeFileSync(path.join(dir, "0.json"), JSON.stringify({ name: "cloud-capabilities", exitCode: 0 }));
+    const spec = Buffer.from(JSON.stringify({ key, commit, repository: base.repository, names: ["cloud-capabilities"], probe: 0 })).toString("base64url");
+    const output = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, dir],
+      { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return { output, lane: parse(output) };
+  };
+  // The condensed run log keeps about 400 characters of a tool result, and the final message the agent writes.
+  function parse(output, message = output.trim()) {
+    const log = "[2026-11-30T19:20:00Z] tool_result: " + output.slice(0, 400) + "\n[2026-11-30T19:20:01Z] assistant: " + message;
+    return parseValidationResult(log, request, { outcomeTransport: MACHINE_OUTCOMES, requestKey: key }).lanes[0];
+  }
+
+  const failed = report("CLOUD_CAPABILITY_FAILURES " + JSON.stringify(failures));
+  assert.match(failed.output.split("\n")[0], /^VIBE_OUTCOMES_V1 /, "the record stays first, inside the kept start of the tool result");
+  assert.doesNotMatch(failed.output, /private stderr fixture|x{100}/, "the reporter prints no private stream output");
+  assert.equal(failed.lane.passed, true);
+  const rows = failed.lane.stdoutTail.split("\n");
+  assert.deepEqual(rows.map((row) => row.split(" ")[0]), ["CLOUD_CAPABILITY_STATUS", "CLOUD_HOST_RUNTIME", "CLOUD_CAPABILITY_FAILURES"]);
+  const returned = JSON.parse(rows[2].slice("CLOUD_CAPABILITY_FAILURES ".length));
+  assert.deepEqual(Object.keys(returned), ["electronVersion", "electronWindow"]);
+  assert.equal(returned.electronVersion.reason, "Xvfb failed");
+  assert.match(returned.electronVersion.tail.at(-1), /Electron failed to install correctly/);
+  assert.equal(returned.electronVersion.tail[0], "GITHUB_TOKEN=<redacted>");
+  assert.doesNotMatch(failed.lane.stdoutTail, /ghp_abcdefghijklmnop/);
+  const copied = failed.output.trim().split("\n");
+  for (const [how, message] of [["in backticks", copied.map((line) => "`" + line + "`").join("\n")], ["on the record's line", copied.join(" ")]]) {
+    assert.equal(parse(failed.output, message).stdoutTail, failed.lane.stdoutTail, "the agent's copy " + how + " is read");
+  }
+
+  const passing = report("CLOUD_CAPABILITY_FAILURES {}");
+  assert.match(passing.lane.stdoutTail, /^CLOUD_CAPABILITY_STATUS /, "the passing probe's result was read");
+  assert.equal(passing.output.trim().split("\n").length, 1, "no failures line without a failed check");
+  assert.doesNotMatch(passing.lane.stdoutTail, /CLOUD_CAPABILITY_FAILURES/);
+});
+
+test("ISS-14874 AC-2 a probe brief has the agent end its final message with the reporter's failures line, on every reporter route", async (t) => {
+  const { validationBrief } = await import("./cloud-worker.mjs");
+  const { outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
+  const { git, makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const f = makeHome("probe-failures-brief-");
+  t.after(f.cleanup);
+  const base = canonicalRequest();
+  const worktree = path.join(f.root, "checkout"), probe = CLOUD_CAPABILITIES_COMMAND.slice(5);
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + base.repository,
+    files: { [probe]: "export {};", [probe.replace("probe.mjs", "electron.cjs")]: "" } });
+  const request = { ...base, provider: "claude", model: "claude-sonnet-5-5", commit: git(worktree, ["rev-parse", "HEAD"], f.home), worktree, branch: "main" };
+  const key = "e".repeat(64);
+  const copy = /CLOUD_CAPABILITY_FAILURES line after its first line, copy that line exactly as the last line of your final message/;
+  assert.match(validationBrief(request), copy, "the portable reporter route");
+  const lanes = [{ name: "cloud-capabilities", command: CLOUD_CAPABILITIES_COMMAND, capabilityProbe: true }];
+  assert.match(outcomeInstruction(request, lanes, key, true), copy, "the managed runner route");
+  const artifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-abcdef12.json", branch: "vibe-validation-results/fixture" };
+  assert.match(outcomeInstruction({ ...request, resultArtifact: artifact }, lanes, key, true), copy, "the managed runner route with an outcomes artifact");
+  const other = outcomeInstruction(request, [{ name: "unit", command: "node --test unit.test.mjs" }], key, null);
+  assert.match(other, /invoke the reporter exactly once/, "a brief without the probe still has its reporter step");
+  assert.doesNotMatch(other, /CLOUD_CAPABILITY_FAILURES/);
+});
+
 test("ISS-14874 redaction removes credentials from capability output", () => {
   assert.doesNotMatch(redactSecrets("Authorization: Bearer abcdefghijklmnop"), /abcdefghijklmnop/);
   assert.equal(redactSecrets("curl -H 'X: Bearer abcdefghijklmnop'"), "curl -H 'X: Bearer <redacted>'");

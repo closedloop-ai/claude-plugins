@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
+import { boundedFailureLine, FAILURES_LINE_BYTES } from "./cloud-outcome-artifact.mjs";
 import { probeCloudHostRuntime, redactUserinfo } from "./cloud-validation-host.mjs";
 import { runBoundedDetailed } from "../../../skills/vibe/scripts/run-bounded.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -176,7 +177,6 @@ export function capabilityReasonLine({defaultDriver,vfsDriver}) {
 
 const FAILURE_LINES = 4;
 const FAILURE_LINE_CHARS = 160;
-const FAILURE_LINE_BYTES = 1800;
 
 /**
  * `text` with userinfo (redactUserinfo: a URL's through its last `@`, or a schemeless `user:password@host`), bearer
@@ -190,9 +190,10 @@ export function redactSecrets(text) {
 }
 
 /**
- * Each failed capability command's last lines of output, secrets redacted, on one line that stays in the lane's
- * stdout tail ahead of the runtime report, so the lane result shows why a check failed. The probe's
- * full streams stay private; this line carries only the tail of each failing command.
+ * Each failed capability command's last lines of output, secrets redacted, on one line ahead of the runtime report.
+ * The outcome reporter copies it after its machine record (cloud-outcome-writer.mjs) and validate adds it, redacted
+ * again, to the lane result, so the result shows why a check failed. The probe's full streams stay private; this line
+ * carries only the tail of each failing command.
  */
 export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, electron }, laneTools = {}) {
   const outcomes = { compose, defaultDaemon: defaultDriver?.daemon, defaultHello: defaultDriver?.helloWorld, vfsDaemon: vfsDriver?.daemon,
@@ -204,14 +205,7 @@ export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, elect
       .map((line) => line.length > FAILURE_LINE_CHARS ? "…" + line.slice(-FAILURE_LINE_CHARS) : line);
     failures[name] = { exitCode: outcome.exitCode ?? null, ...(outcome.reason ? { reason: redactSecrets(outcome.reason).slice(0, FAILURE_LINE_CHARS) } : {}), tail: lines };
   }
-  let line = "CLOUD_CAPABILITY_FAILURES " + JSON.stringify(failures);
-  // Drop the oldest output lines first, so every failing command keeps its name, exit and reason within the budget.
-  while (Buffer.byteLength(line) > FAILURE_LINE_BYTES && Object.values(failures).some(({ tail }) => tail.length)) {
-    const longest = Object.values(failures).reduce((a, b) => (b.tail.length > a.tail.length ? b : a));
-    longest.tail.shift();
-    line = "CLOUD_CAPABILITY_FAILURES " + JSON.stringify(failures);
-  }
-  return line;
+  return boundedFailureLine(failures, FAILURES_LINE_BYTES);
 }
 
 /**
