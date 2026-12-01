@@ -96,11 +96,18 @@ const literalEnv = (value: unknown): Record<string, string> | null => {
   return Object.fromEntries(entries.map(([key, item]) => [key, String(item)]));
 };
 
+// An apt or apt-get install or update, with any options (`-y`, `-o Key=value`) between the command and its verb.
+const APT_PROVISION = /(?:^|[\s;&|(])(?:sudo\s+)?apt(?:-get)?(?:\s+-\S+(?:\s+[^\s-]\S*)?)*?\s+(?:install|update)\b/m;
+const LINE_CONTINUATION = /\\\r?\n/g;
+// A file the GitHub runner hands each step and reads back after it; nothing in a cloud lane provides or applies one.
+const RUNNER_FILE = /\$\{?(GITHUB_(?:ENV|OUTPUT|PATH|STEP_SUMMARY))\b/;
+
 /**
  * The committed job whose `run` step contains `marker`, read as CI runs it: the `run` steps before that suite step (in
  * order, each with its working directory and literal env) and the suite step itself. A step the cloud cannot run as
- * committed carries why in `skip` (it needs GitHub expressions or secrets, a condition other than success, or provisions
- * the machine with apt, which the cloud setup script owns). Actions (`uses`) are the runner's own setup and are left out.
+ * committed carries why in `skip` (it needs GitHub expressions or secrets, a condition other than success, provisions
+ * the machine with apt, which the cloud setup script owns, or writes a runner file such as GITHUB_ENV, which no cloud
+ * lane provides or applies to later steps). Actions (`uses`) are the runner's own setup and are left out.
  * Unlike workflowLaneDefinitions, this reads any workflow, since a suite job may use expressions in steps it skips.
  */
 export function workflowSuiteSteps(source: string, marker: string): SuitePlan {
@@ -125,10 +132,12 @@ export function workflowSuiteSteps(source: string, marker: string): SuitePlan {
       const run = String(step.run);
       const env = literalEnv(step.env);
       const condition = step.if === undefined ? null : String(step.if).replace(/^\$\{\{\s*|\s*\}\}$/g, "").trim();
+      const runnerFile = RUNNER_FILE.exec(run)?.[1];
       const skip = condition !== null && !["success()", "always()", "true"].includes(condition) ? `its condition ${condition} is not plain success`
         : env === null ? "its env needs GitHub expressions or secrets"
         : /\$\{\{/.test(run) ? "it needs GitHub expressions or secrets"
-        : /(?:^|[\s;&|(])(?:sudo\s+)?apt(?:-get)?\s+(?:install|update)\b/m.test(run) ? "it provisions the machine with apt, which the cloud setup script owns"
+        : APT_PROVISION.test(run.replace(LINE_CONTINUATION, " ")) ? "it provisions the machine with apt, which the cloud setup script owns"
+        : runnerFile ? `it writes ${runnerFile}, a file only GitHub's runner reads`
         : null;
       return { name: typeof step.name === "string" ? step.name : `step ${index + 1}`, run, directory: directoryOf(job, step), env: { ...jobEnv, ...(env ?? {}) }, skip };
     };

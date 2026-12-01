@@ -237,11 +237,15 @@ export function workflowLaneLimit(command) {
  * checkout, a fetched test release), and Git refuses those as dubious ownership (2026-11-30: two tooling lanes exited 1
  * with "detected dubious ownership in repository"). GitHub's runner runs every step as the checkout's owner, so no step
  * there meets that refusal; the cloud lane is a single-tenant, discarded sandbox, so the runner marks every repository
- * safe for the step user, after the existing Git settings.
+ * safe for the step user, after the existing Git settings. Git drops these GIT_CONFIG_* variables for the upload-pack it
+ * starts in a local remote, the root-owned checkout the lane's clone fetches from (2026-11-30, cloud run 1: tools-ts
+ * vibe-workers' release fetch), so runLane also writes the same trust into the lane home's .gitconfig (LANE_GIT_TRUST).
  */
 export function stepGitEnvironment(env) {
   return rootSetupGitEnvironment(env, "*");
 }
+
+const LANE_GIT_TRUST = "[safe]\n\tdirectory = *\n";
 
 /**
  * Run one lane's job in declared order. Step output goes to `stdio`; each step's line names the identity it ran as. The
@@ -271,6 +275,7 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   if (asRoot && process.getuid?.() === 0 && !actorCanSearch(work, actor)) refuse("the lane's temporary directory is closed to the actor");
   const clone = path.join(work, "checkout"), home = path.join(work, "home"), tools = path.join(home, "tools"), scripts = path.join(work, "steps");
   mkdirSync(home, { mode: 0o700 });
+  writeFileSync(path.join(home, ".gitconfig"), LANE_GIT_TRUST);
   mkdirSync(path.join(home, "runner-temp"));
   // Explicit modes: a umask can narrow the ones given at creation, and the actor reads every step script.
   mkdirSync(scripts);

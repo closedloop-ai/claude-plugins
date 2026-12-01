@@ -445,11 +445,18 @@ test("ISS-14874 AC-10 an ordinary lane's actor gets the host's proxy without cre
   assert.deepEqual([lane.env.HTTPS_PROXY, lane.env.https_proxy, lane.env.NO_PROXY, lane.env.UV_NATIVE_TLS],
     ["http://proxy.internal:3128", "HTTP://proxy.internal", "localhost", "true"], "proxy URLs reach the actor without their userinfo");
   assert.equal(lane.env.GITHUB_TOKEN, undefined, "no credential setting reaches the actor");
-  assert.notEqual(lane.env.SSL_CERT_FILE, bundle, "the actor never gets a CA path it cannot read");
-  assert.ok(lane.env.SSL_CERT_FILE.startsWith(realpathSync(f.directory) + path.sep), lane.env.SSL_CERT_FILE);
-  assert.equal(statSync(lane.env.SSL_CERT_FILE).mode & 0o777, 0o644, "the copy is readable by the actor");
-  assert.equal(statSync(path.dirname(lane.env.SSL_CERT_FILE)).mode & 0o777, 0o755);
-  assert.equal(readFileSync(lane.env.SSL_CERT_FILE, "utf8"), readFileSync(bundle, "utf8"));
+  if (process.getuid() === validationHostActor({ uid: 0, gid: 0 }).uid) {
+    // The suite itself runs as the root runner's actor (a cloud lane's tests): the 0600 file is the actor's own, so it
+    // reads the host's path and nothing is copied.
+    assert.equal(lane.env.SSL_CERT_FILE, bundle, "a CA file the actor owns keeps the host's path");
+    assert.deepEqual(readdirSync(f.directory).filter((name) => name.startsWith("ca-")), [], "no copy is made");
+  } else {
+    assert.notEqual(lane.env.SSL_CERT_FILE, bundle, "the actor never gets a CA path it cannot read");
+    assert.ok(lane.env.SSL_CERT_FILE.startsWith(realpathSync(f.directory) + path.sep), lane.env.SSL_CERT_FILE);
+    assert.equal(statSync(lane.env.SSL_CERT_FILE).mode & 0o777, 0o644, "the copy is readable by the actor");
+    assert.equal(statSync(path.dirname(lane.env.SSL_CERT_FILE)).mode & 0o777, 0o755);
+    assert.equal(readFileSync(lane.env.SSL_CERT_FILE, "utf8"), readFileSync(bundle, "utf8"));
+  }
   assert.equal(lane.env.NODE_EXTRA_CA_CERTS, readable, "a CA file the actor can read keeps the host's path");
   const setup = asRoot("pnpm install").env;
   assert.deepEqual([setup.SSL_CERT_FILE, setup.HTTPS_PROXY], [bundle, "http://user:token@proxy.internal:3128"], "root setup keeps the host's own values");
@@ -468,6 +475,27 @@ test("AC-101 a failed root pnpm fetch names its exit and output, without credent
     assert.match(lane.notRun, /^prerequisite root setup: pnpm 12\.14\.0 failed: exit 1; .*ERR_PNPM_META_FETCH_FAIL.*ECONNREFUSED/);
     assert.doesNotMatch(lane.notRun, /token/);
     assert.match(lane.notRun, /http:\/\/<redacted>@proxy\.internal/);
+  }
+});
+
+test("ISS-14874 AC-10 a proxy set without a scheme reaches the actor without its credentials, and a failed setup's tail never carries them", (t) => {
+  const f = fixture(t);
+  const environment = { PATH: "/bin", HTTPS_PROXY: "user:secret@proxy.internal:3128", http_proxy: "name:p@ss@proxy.internal:8080", NO_PROXY: "localhost" };
+  const called = [];
+  runCloudHostPlan({ ...f, lanes: [{ name: "lint", command: "pnpm lint" }], uid: 1000, gid: 1000, environment, provision: () => {},
+    run: (command, args, options) => { called.push({ command: [command, ...args].join(" "), options }); return PASS; } });
+  const lane = called.find(({ command }) => command.startsWith("pnpm lint")).options.env;
+  assert.deepEqual([lane.HTTPS_PROXY, lane.http_proxy, lane.NO_PROXY], ["proxy.internal:3128", "proxy.internal:8080", "localhost"],
+    "a schemeless proxy reaches the actor without its userinfo, a password holding @ included");
+  assert.doesNotMatch(JSON.stringify(lane), /secret|p@ss/, "no proxy credential reaches the actor's environment");
+  writeFileSync(path.join(f.checkout, "package.json"), JSON.stringify({ packageManager: "pnpm@12.14.0" }));
+  const observed = runCloudHostPlan({ ...f, lanes: [{ name: "setup:repo-bootstrap", command: "pnpm install", prerequisite: true },
+    { name: "api", command: "pnpm --filter api test" }], uid: 0, gid: 0, environment, provision: () => {},
+    run: () => ({ exitCode: 1, stdoutTail: "", diagnosis: "",
+      stderrTail: "request to user:secret@proxy.internal:3128 failed, reason: connect ECONNREFUSED; retried through name:p@ss@proxy.internal:8080\n" }) });
+  for (const failed of observed) {
+    assert.doesNotMatch(failed.notRun, /secret|p@ss/, "a failure tail carries no proxy credential");
+    assert.match(failed.notRun, /request to <redacted>@proxy\.internal:3128 failed.*through <redacted>@proxy\.internal:8080/);
   }
 });
 

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { git, makeCheckout, makeHome, privateSudoers } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { actorCanSearch } from "./cloud-validation-host.mjs";
+import { actorCanSearch, validationHostActor } from "./cloud-validation-host.mjs";
 import { CLOUD_LANE_MAX_MINUTES, cloudLaneLimit, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 
@@ -486,26 +486,33 @@ test("AC-68 a root runner gives the actor a readable 0644 copy of each host CA f
     sudo: (grant) => { envs.push(grant.env); return () => {}; }, run: (command, args, options) => { envs.push(options.env); return PASS; } });
   lane0(0, f.work);
   const staged = path.join(f.work, "ca");
-  assert.equal(statSync(staged).mode & 0o777, 0o755, "the copies' directory is open to the actor");
   assert.equal(envs.length, 2, "the actor's sudo proof and the one step");
-  for (const env of envs) {
-    assert.deepEqual([env.SSL_CERT_FILE, env.REQUESTS_CA_BUNDLE, env.SSL_CERT_DIR], ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "SSL_CERT_DIR"].map((name) => path.join(staged, name)),
-      "each CA path only root can read names its copy");
-    assert.deepEqual([env.NODE_EXTRA_CA_CERTS, env.GIT_SSL_CAINFO, env.CURL_CA_BUNDLE, env.UV_NATIVE_TLS, env.HTTPS_PROXY],
-      ["/etc/hosts", "/nonexistent/vibe-ca.pem", certs, "true", "http://proxy.invalid:3128"],
-      "a readable path, a missing one, a directory where a file belongs and every other setting stay as the host set them");
-  }
-  for (const copy of [path.join(staged, "SSL_CERT_FILE"), path.join(staged, "REQUESTS_CA_BUNDLE")]) {
-    assert.equal(readFileSync(copy, "utf8"), CERTIFICATE, "the copy has the certificate's bytes");
-    assert.equal(statSync(copy).mode & 0o777, 0o644);
-  }
-  const directory = path.join(staged, "SSL_CERT_DIR");
-  assert.equal(statSync(directory).mode & 0o777, 0o755);
-  assert.deepEqual(readdirSync(directory).sort(), ["0badf00d.0", "proxy-ca.pem"], "each certificate under its own name, the hash link as a copy, no dangling link");
-  for (const name of readdirSync(directory)) {
-    assert.equal(readFileSync(path.join(directory, name), "utf8"), CERTIFICATE);
-    assert.equal(lstatSync(path.join(directory, name)).mode & 0o777, 0o644);
-    assert.ok(lstatSync(path.join(directory, name)).isFile());
+  if (process.getuid() === validationHostActor({ uid: 0, gid: 0 }).uid) {
+    // The suite itself runs as the root runner's actor (a cloud lane's tests): the closed files are the actor's own, so
+    // every CA setting keeps the host's path and nothing is copied.
+    for (const env of envs) assert.deepEqual([env.SSL_CERT_FILE, env.REQUESTS_CA_BUNDLE, env.SSL_CERT_DIR], [bundle, bundle, certs]);
+    assert.equal(existsSync(staged), false, "no copy is made");
+  } else {
+    assert.equal(statSync(staged).mode & 0o777, 0o755, "the copies' directory is open to the actor");
+    for (const env of envs) {
+      assert.deepEqual([env.SSL_CERT_FILE, env.REQUESTS_CA_BUNDLE, env.SSL_CERT_DIR], ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "SSL_CERT_DIR"].map((name) => path.join(staged, name)),
+        "each CA path only root can read names its copy");
+      assert.deepEqual([env.NODE_EXTRA_CA_CERTS, env.GIT_SSL_CAINFO, env.CURL_CA_BUNDLE, env.UV_NATIVE_TLS, env.HTTPS_PROXY],
+        ["/etc/hosts", "/nonexistent/vibe-ca.pem", certs, "true", "http://proxy.invalid:3128"],
+        "a readable path, a missing one, a directory where a file belongs and every other setting stay as the host set them");
+    }
+    for (const copy of [path.join(staged, "SSL_CERT_FILE"), path.join(staged, "REQUESTS_CA_BUNDLE")]) {
+      assert.equal(readFileSync(copy, "utf8"), CERTIFICATE, "the copy has the certificate's bytes");
+      assert.equal(statSync(copy).mode & 0o777, 0o644);
+    }
+    const directory = path.join(staged, "SSL_CERT_DIR");
+    assert.equal(statSync(directory).mode & 0o777, 0o755);
+    assert.deepEqual(readdirSync(directory).sort(), ["0badf00d.0", "proxy-ca.pem"], "each certificate under its own name, the hash link as a copy, no dangling link");
+    for (const name of readdirSync(directory)) {
+      assert.equal(readFileSync(path.join(directory, name), "utf8"), CERTIFICATE);
+      assert.equal(lstatSync(path.join(directory, name)).mode & 0o777, 0o644);
+      assert.ok(lstatSync(path.join(directory, name)).isFile());
+    }
   }
   envs.length = 0;
   const own = mkdtempSync(path.join(f.root, "lane-"));
@@ -560,11 +567,26 @@ process.stdout.write(JSON.stringify({ inside, after: shell() }));`;
 test("ISS-14874 AC-7 a step that runs Git in a repository another uid owns passes, as on GitHub's runner", (t) => {
   const f = lane(t);
   // The original checkout stays the runner's (root's, in the cloud); the step reads it as the actor.
-  const { runner } = runnerCommand(f, [job([{ uses: "actions/checkout@v4" }, { run: `git -C ${JSON.stringify(f.checkout)} rev-parse HEAD; git rev-parse HEAD` }])]);
+  const { runner } = runnerCommand(f, [job([{ uses: "actions/checkout@v4" }, { run: `git -C ${JSON.stringify(f.checkout)} rev-parse HEAD; git rev-parse HEAD; git config --get-all safe.directory || true` }])]);
   const ran = runner("0");
   assert.equal(ran.status, 0, ran.stderr);
   assert.doesNotMatch(ran.stderr, /dubious ownership/);
   assert.equal(ran.stdout.split("\n").filter((line) => line === f.commit).length, 2, "both the foreign checkout and the lane's clone answer");
+  // A test run by one uid never meets the refusal, so the trust the step gets is asserted directly.
+  assert.match(ran.stdout, /^\*$/m, "the step's Git trusts every repository, whichever uid owns it");
+});
+
+test("ISS-14874 AC-7 a fetch from the lane clone's origin keeps that trust in the upload-pack Git starts in the root-owned checkout (cloud run 1: tools-ts vibe-workers)", (t) => {
+  const f = lane(t);
+  // Git drops its GIT_CONFIG_* variables for the upload-pack of a local remote, so this wrapper reports the trust that
+  // upload-pack itself reads before it serves the fetch.
+  const uploadPack = path.join(f.root, "upload-pack");
+  writeFileSync(uploadPack, '#!/bin/sh\necho "UPLOAD_PACK_SAFE [$(git config --get-all safe.directory | tr \'\\n\' \' \')]" >&2\nexec git upload-pack "$@"\n');
+  chmodSync(uploadPack, 0o755);
+  const { runner } = runnerCommand(f, [job([{ uses: "actions/checkout@v4" }, { run: `git -c remote.origin.uploadpack=${JSON.stringify(uploadPack)} fetch --no-tags origin` }])]);
+  const ran = runner("0");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /^UPLOAD_PACK_SAFE \[(?:\S+ )*\* (?:\S+ )*\]$/m, "the upload-pack in the origin trusts every repository, whichever uid owns it");
 });
 
 test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed before any step when its job's budget is over the cap", (t) => {

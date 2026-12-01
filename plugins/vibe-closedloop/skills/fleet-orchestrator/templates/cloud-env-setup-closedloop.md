@@ -12,7 +12,8 @@ repositories' own needs:
 - uv and Python 3.13 (the Python lanes).
 - Node 24 and the repository's pinned pnpm as the agent's defaults (`vibe-eval-t0`, symphony-alpha).
 - `gnome-keyring` for symphony-alpha's Desktop E2E keyring session.
-- `libnotify4` and `libxss1`, Electron libraries the passing symphony-alpha Desktop E2E cloud run installed.
+- `libnotify4` and `libxss1`, Electron libraries the passing symphony-alpha Desktop E2E cloud run installed, and
+  `libsecret-1-0`, which symphony-alpha's Desktop E2E job installs with `gnome-keyring`.
 - The pinned Chromium headless shell 1254 in `/opt/pw-browsers` (the browser lanes).
 
 ```bash
@@ -112,8 +113,8 @@ repositories' own needs:
   apt_install gnome-keyring || { echo "gnome-keyring install failed" >&2; exit 1; }
   command -v gnome-keyring-daemon >/dev/null || { echo "gnome-keyring-daemon is missing after install" >&2; exit 1; }
   # Electron's notification and screen-saver libraries, which the only passing symphony-alpha Desktop E2E cloud run
-  # installed beside Xvfb and xauth.
-  apt_install libnotify4 libxss1 || { echo "libnotify4 and libxss1 install failed" >&2; exit 1; }
+  # installed beside Xvfb and xauth, and libsecret, which symphony-alpha's Desktop E2E job installs with gnome-keyring.
+  apt_install libnotify4 libxss1 libsecret-1-0 || { echo "libnotify4, libxss1 and libsecret-1-0 install failed" >&2; exit 1; }
 
   # Install the shared browser required by the pinned browser lanes.
   $SUDO mkdir -p /opt/pw-browsers

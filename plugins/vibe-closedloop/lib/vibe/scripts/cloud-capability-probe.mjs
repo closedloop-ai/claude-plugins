@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
-import { probeCloudHostRuntime } from "./cloud-validation-host.mjs";
+import { probeCloudHostRuntime, redactUserinfo } from "./cloud-validation-host.mjs";
 import { runBoundedDetailed } from "../../../skills/vibe/scripts/run-bounded.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -178,10 +178,12 @@ const FAILURE_LINES = 4;
 const FAILURE_LINE_CHARS = 160;
 const FAILURE_LINE_BYTES = 1800;
 
-/** `text` with URL userinfo, bearer tokens, known token shapes and secret-named assignments replaced by `<redacted>`. */
+/**
+ * `text` with userinfo (redactUserinfo: a URL's through its last `@`, or a schemeless `user:password@host`), bearer
+ * tokens, known token shapes and secret-named assignments replaced by `<redacted>`.
+ */
 export function redactSecrets(text) {
-  return String(text ?? "")
-    .replace(/([a-z][\w+.-]*:\/\/)[^\s/@]+@/gi, "$1<redacted>@")
+  return redactUserinfo(text ?? "")
     .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16})\b/g, "<redacted>")
     .replace(/\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, "$1$2<redacted>");

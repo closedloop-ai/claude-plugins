@@ -268,3 +268,12 @@ test("ISS-14874 redaction removes credentials from capability output", () => {
   assert.equal(redactSecrets("git clone https://x-access-token:abc@github.com/o/r"), "git clone https://<redacted>@github.com/o/r");
   assert.equal(redactSecrets("plain output"), "plain output");
 });
+
+test("ISS-14874 AC-2 a failure tail loses a proxy credential set without a scheme or holding an @, as a lane's proxy settings do", () => {
+  assert.equal(redactSecrets("dial tcp: proxy user:pw@proxy.internal:3128 refused"), "dial tcp: proxy <redacted>@proxy.internal:3128 refused");
+  assert.equal(redactSecrets("Get https://user:p@ss@proxy.internal:3128/v2/"), "Get https://<redacted>@proxy.internal:3128/v2/");
+  assert.equal(redactSecrets("HTTPS_PROXY=u:p@ss@proxy.internal:3128"), "HTTPS_PROXY=<redacted>@proxy.internal:3128");
+  for (const kept of ["git@github.com:o/r", "mail a@b.com", "docker.io/library/hello-world:latest@sha256:0badf00d"]) {
+    assert.equal(redactSecrets(kept), kept, "no credential, nothing redacted");
+  }
+});

@@ -8,7 +8,7 @@ import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-
 import { hostOutcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
-import { dockerStartCommand } from "./cloud-validation-e2e.mjs";
+import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
 
 const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
@@ -38,6 +38,143 @@ const DESKTOP_WORKFLOW = [
   "          dbus-run-session -- bash -c 'echo \"\" | gnome-keyring-daemon --unlock; xvfb-run -a --server-args=\"-screen 0 1920x1080x24\" pnpm test:e2e -- --shard=${{ matrix.shard }}'",
   "",
 ].join("\n");
+
+// symphony-alpha's Desktop job as committed (origin/main 423ee503, .github/workflows/desktop-e2e-validation.yml lines
+// 230-394, its action-only and post-suite steps left out): a pre-suite step that writes GITHUB_ENV, and an apt step
+// whose options sit on continuation lines.
+const REAL_DESKTOP_WORKFLOW = `on: workflow_dispatch
+jobs:
+  desktop-e2e-validation:
+    runs-on: linux_8_core_arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: \${{ github.event.client_payload.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Load Turbo remote cache signing key
+        env:
+          SIGNING_KEY: \${{ github.event_name != 'workflow_dispatch' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "TURBO_REMOTE_CACHE_SIGNATURE_KEY=$SIGNING_KEY" >> "$GITHUB_ENV"
+          fi
+
+      # ISS-11337: the same store pin the queue tier's \`desktop-e2e\` uses.
+      - name: Pin the pnpm store directory
+        run: echo "pnpm_config_store_dir=\${HOME}/setup-pnpm/node_modules/.bin/store" >> "$GITHUB_ENV"
+
+      - name: Setup pnpm
+        timeout-minutes: 3
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Install dependencies
+        run: |
+          pnpm config set fetch-retries 5
+          pnpm config set fetch-retry-mintimeout 20000
+          pnpm config set fetch-retry-maxtimeout 120000
+          pnpm config set fetch-timeout 600000
+          pnpm install --frozen-lockfile
+        env:
+          DATABASE_URL: postgresql://localhost:5432/placeholder
+
+      - name: Install Electron runtime, display and keyring dependencies
+        shell: bash
+        run: |
+          dry_run_status=0
+          dry_run_output="$(pnpm exec playwright install-deps --dry-run chromium 2>&1)" || dry_run_status=$?
+          printf '%s\\n' "$dry_run_output"
+
+          playwright_deps=()
+          runtime_deps=()
+          if [ "$dry_run_status" != "0" ]; then
+            expected_count="$(printf '%s\\n' "$dry_run_output" | sed -n 's/^Missing system dependencies (\\([0-9][0-9]*\\)):$/\\1/p')"
+            if [ -z "$expected_count" ]; then
+              echo "::error::playwright install-deps --dry-run failed without a missing-dependencies result"
+              exit "$dry_run_status"
+            fi
+            while IFS= read -r package; do
+              playwright_deps+=("$package")
+            done < <(
+              printf '%s\\n' "$dry_run_output" |
+                sed -n '/^Missing system dependencies ([0-9][0-9]*):$/,$ s/^  \\([a-z0-9][a-z0-9+.-]*\\)$/\\1/p'
+            )
+            if [ "\${#playwright_deps[@]}" != "$expected_count" ]; then
+              echo "::error::playwright dry-run declared \${expected_count} missing dependencies but yielded \${#playwright_deps[@]} safe package names"
+              exit 1
+            fi
+            for package in "\${playwright_deps[@]}"; do
+              case "$package" in
+                fonts-freefont-ttf|fonts-ipafont-gothic|fonts-tlwg-loma-otf|fonts-unifont|fonts-wqy-zenhei|xfonts-cyrillic|xfonts-encodings|xfonts-scalable|xfonts-utils)
+                  ;;
+                *)
+                  runtime_deps+=("$package")
+                  ;;
+              esac
+            done
+          fi
+
+          sudo timeout -k 30 600 apt-get \\
+            -o DPkg::Lock::Timeout=600 \\
+            -o Acquire::Retries=3 \\
+            install -y --no-install-recommends \\
+            "\${runtime_deps[@]}" \\
+            xvfb gnome-keyring libsecret-1-0
+
+      - name: Verify Electron binary install
+        run: pnpm -C apps/desktop verify:electron-binary
+
+      - name: Build desktop
+        run: pnpm --filter desktop run build
+
+      - name: Enable per-spec coverage
+        id: coverage-on
+        if: needs.batch-target.outputs.coverage == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          COVERAGE_DIR: \${{ runner.temp }}/desktop-e2e-coverage
+          KEEP_RAW: \${{ needs.batch-target.outputs.keep_raw }}
+          KEEP_RAW_DIR: \${{ runner.temp }}/desktop-e2e-raw-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$COVERAGE_DIR"
+          echo "DESKTOP_E2E_COVERAGE_DIR=$COVERAGE_DIR" >> "$GITHUB_ENV"
+          if [ "\${KEEP_RAW:-}" = "true" ]; then
+            if mkdir -p "$KEEP_RAW_DIR"; then
+              echo "DESKTOP_E2E_COVERAGE_KEEP_RAW_DIR=$KEEP_RAW_DIR" >> "$GITHUB_ENV"
+            else
+              echo "::warning::raw renderer evidence is off for this leg: its directory could not be created; coverage runs as with the switch off."
+            fi
+          fi
+
+      # The queue tier's suite step (e2e-test.yml \`Run Electron e2e\`) with the
+      # same two exit-code guards (ISS-5111, ISS-5804). No selection keys are
+      # set, so the leg is the whole suite's \`DESKTOP_E2E_SHARD\` slice.
+      - name: Run Electron e2e
+        id: run-e2e
+        working-directory: apps/desktop
+        run: |
+          set -o pipefail
+          status=0
+          dbus-run-session -- bash -c '
+            echo -n "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+            xvfb-run -a --server-args="-screen 0 1920x1080x24" pnpm test:e2e
+          ' || status=$?
+          assert_status=0
+          node scripts/assert-e2e-results.mjs || assert_status=$?
+          if [ "$assert_status" = "78" ]; then
+            if [ "$status" = "1" ]; then
+              status=0
+            fi
+          elif [ "$assert_status" != "0" ]; then
+            status=1
+          fi
+          exit "$status"
+        env:
+          DESKTOP_E2E_SHARD: \${{ matrix.shard }}/\${{ matrix.total }}
+`;
 
 /** Use only a synthetic committed runner and stub capability commands. A lane cannot open a browser or Docker. */
 function fixture(t) {
@@ -165,6 +302,35 @@ test("ISS-14874 AC-4 a Desktop lane runs the committed workflow's pre-suite step
   const failed = f.run(lane.cloudE2E);
   assert.equal(failed.status, 3, "a failing pre-suite step fails the lane before the suite");
   assert.doesNotMatch(failed.stdout, /test:e2e/);
+});
+
+test("ISS-14874 AC-4 a Desktop lane from the real workflow layout skips its runner-file and multi-line apt steps and reaches the suite", (t) => {
+  const f = fixture(t);
+  const command = desktopSuiteCommand(REAL_DESKTOP_WORKFLOW, "apps/desktop", "test/e2e/approved.spec.ts");
+  assert.ok(!command.includes('>> "$GITHUB_ENV"'), "no step writes the runner's GITHUB_ENV");
+  assert.doesNotMatch(command, /apt-get|sudo timeout/, "machine provisioning belongs to the cloud setup script");
+  const scripts = path.join(f.root, "repo/apps/desktop/scripts");
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(path.join(scripts, "assert-e2e-results.mjs"), "");
+  // GitHub's runner sets these on CI; a cloud lane has none.
+  const run = f.run(`unset GITHUB_ENV GITHUB_OUTPUT GITHUB_PATH GITHUB_STEP_SUMMARY; ${command}`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split("\n"), [
+    "SAFE-DESKTOP-RUNNER config set fetch-retries 5 BUILD_MODE= DIR=repo",
+    "SAFE-DESKTOP-RUNNER config set fetch-retry-mintimeout 20000 BUILD_MODE= DIR=repo",
+    "SAFE-DESKTOP-RUNNER config set fetch-retry-maxtimeout 120000 BUILD_MODE= DIR=repo",
+    "SAFE-DESKTOP-RUNNER config set fetch-timeout 600000 BUILD_MODE= DIR=repo",
+    "SAFE-DESKTOP-RUNNER install --frozen-lockfile BUILD_MODE= DIR=repo",
+    "SAFE-DESKTOP-RUNNER -C apps/desktop verify:electron-binary BUILD_MODE= DIR=repo",
+    "SAFE-DESKTOP-RUNNER --filter desktop run build BUILD_MODE= DIR=repo",
+    "DBUS-SESSION",
+    "SAFE-DISPLAYLESS-RUNNER",
+    "SAFE-DESKTOP-RUNNER test:e2e test/e2e/approved.spec.ts BUILD_MODE= DIR=desktop",
+  ], "every pre-suite step the cloud can run, then the spec inside CI's D-Bus and keyring session");
+  assert.match(run.stderr, /CLOUD_E2E_SKIPPED_STEP Load Turbo remote cache signing key: its env needs GitHub expressions or secrets/);
+  assert.match(run.stderr, /CLOUD_E2E_SKIPPED_STEP Pin the pnpm store directory: it writes GITHUB_ENV, a file only GitHub's runner reads/);
+  assert.match(run.stderr, /CLOUD_E2E_SKIPPED_STEP Install Electron runtime, display and keyring dependencies: it provisions the machine with apt/);
+  assert.match(run.stderr, /CLOUD_E2E_SKIPPED_STEP Enable per-spec coverage: its condition needs\.batch-target\.outputs\.coverage == 'true' is not plain success/);
 });
 
 test("ISS-14874 AC-9 a containerized lane starts the daemon first when none answers", (t) => {

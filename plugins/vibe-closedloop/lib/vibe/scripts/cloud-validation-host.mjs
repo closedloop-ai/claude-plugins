@@ -150,15 +150,22 @@ export function rootSetupEnvironment(env, current, checkout) {
   return rootSetupGitEnvironment({ ...env, ...hostNetworkEnvironment(current) }, checkout);
 }
 
-/** `text` with each URL's userinfo (a credential) replaced by `<redacted>`. */
+/**
+ * `text` with each URL's userinfo (a credential) replaced by `<redacted>`, through the authority's last `@`, and the
+ * same for a schemeless `user:password@host` such as a proxy set without a scheme.
+ */
 export function redactUserinfo(text) {
-  return String(text).replace(/([a-z][\w+.-]*:\/\/)[^\s/@]+@/gi, "$1<redacted>@");
+  return String(text).replace(/([a-z][\w+.-]*:\/\/)[^\s/?#]+@/gi, "$1<redacted>@")
+    .replace(/(^|[\s"'=(<,;])[^\s/?#@"'=(<,;:]+:[^\s/?#"']*@(?=[^\s/?#@])/g, "$1<redacted>@");
 }
 
-/** An actor's CA and proxy settings, a workflow step's or an ordinary lane's, its proxy URLs without userinfo: no proxy credential reaches commit code (V11-5). */
+/**
+ * An actor's CA and proxy settings, a workflow step's or an ordinary lane's, its proxy values without userinfo through
+ * the authority's last `@`, with or without a URL scheme: no proxy credential reaches commit code (V11-5).
+ */
 function stepNetworkEnvironment(current) {
   return Object.fromEntries(Object.entries(hostNetworkEnvironment(current)).map(([key, value]) =>
-    [key, /^https?_proxy$/i.test(key) ? value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/?#]*@/i, "$1") : value]));
+    [key, /^https?_proxy$/i.test(key) ? value.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)[^/?#]*@/i, "$1") : value]));
 }
 
 /** Whether the actor can search a directory: every component grants it execute by its owner, group or other bits. */

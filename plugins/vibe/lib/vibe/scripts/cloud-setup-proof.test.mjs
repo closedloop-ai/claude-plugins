@@ -103,7 +103,7 @@ test("ISS-14874 AC-1 the setup scripts install Xvfb, xauth, Chromium's system de
   ]);
 });
 
-test("ISS-14874 AC-1 AC-5 the provider's script installs libnotify4 and libxss1 after the keyring and stops when that install fails", (t) => {
+test("ISS-14874 AC-1 AC-5 the provider's script installs libnotify4, libxss1 and libsecret-1-0 after the keyring and stops when that install fails", (t) => {
   const provider = providerSetup().text;
   const block = provider.slice(provider.indexOf("  # BEGIN display stack"), provider.indexOf("  # Install the shared browser"));
   assert.ok(block.includes("gnome-keyring"), "the block runs through the provider's own Desktop packages");
@@ -122,11 +122,11 @@ test("ISS-14874 AC-1 AC-5 the provider's script installs libnotify4 and libxss1 
   const passed = setup();
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(passed.stdout, "done\n");
-  assert.deepEqual(passed.installs.slice(-2), ["apt-get install -y --no-install-recommends gnome-keyring", "apt-get install -y --no-install-recommends libnotify4 libxss1"]);
+  assert.deepEqual(passed.installs.slice(-2), ["apt-get install -y --no-install-recommends gnome-keyring", "apt-get install -y --no-install-recommends libnotify4 libxss1 libsecret-1-0"]);
   const failed = setup({ LIBS_FAIL: "1" });
   assert.equal(failed.status, 1);
   assert.equal(failed.stdout, "", "the setup stops at the failed install");
-  assert.match(failed.stderr, /libnotify4 and libxss1 install failed/);
+  assert.match(failed.stderr, /libnotify4, libxss1 and libsecret-1-0 install failed/);
 });
 
 test("AC-102 completion cannot rebind an unpinned, repinned or old run", (t) => {
