@@ -2073,3 +2073,81 @@ test("a real card count stays flagged beside text that looks like a string", () 
 test("a card count in a file the parser refuses stays flagged", () => {
   assert.deepEqual(layoutLines("test('broken', () => {\n  check('expect(cards).toHaveLength(1)');\n"), [2]);
 });
+
+// Lines from the pull request ISS-14152 reports; none of them asserts anything about a screen.
+const PLAIN_VALUE_TEST = [
+  'import { describe, expect, it } from "vitest";',
+  'import { sessionMeshWakeFile, sessionMeshWatcherOf } from "../src/main/session-mesh-wake.js";',
+  'describe("the wake summary", () => {',
+  '  it("names no file for a session id that could leave the folder", () => {',
+  '    expect(sessionMeshWakeFile(directory, "../outside")).toBeNull();',
+  '    expect(sessionMeshWakeFile(directory, "a/b")).toBeNull();',
+  '    expect(sessionMeshWakeFile(directory, "")).toBeNull();',
+  "    expect(sessionMeshWatcherOf(harness, data)).toBeNull();",
+  '    expect(hooksOf(entry("Stop"))).toHaveLength(1);',
+  "    expect(ours(claude.FileChanged)).toHaveLength(1);",
+  "  });",
+  "});",
+].join("\n");
+const PLAIN_VALUE_OWNER = "export const sessionMeshWakeFile = () => null;\nexport const sessionMeshWatcherOf = () => null;\n";
+
+function kindsOf(file, source, sources = {}) {
+  const added = source.split("\n").map((text, index) => ({ line: index + 1, text }))
+    .filter(({ text }) => /toBeNull|toHaveLength|toHaveCount|toBeVisible|toBeHidden/.test(text));
+  const read = target => target === file ? source : sources[target] ?? null;
+  return testIntegrityCandidates([{ path: file, status: "M", added }], read).map(({ kind }) => kind);
+}
+
+test("ISS-14152 a plain function result is a value, not a UI absence or a card layout", () => {
+  const file = "apps/desktop/test/session-mesh-wake.test.ts";
+  const sources = { "apps/desktop/src/main/session-mesh-wake.ts": PLAIN_VALUE_OWNER + 'import { parse } from "./session-mesh-types.js";\n',
+    "apps/desktop/src/main/session-mesh-types.ts": "export const parse = (page) => validator.parse(page);\n" };
+  assert.deepEqual(kindsOf(file, PLAIN_VALUE_TEST, sources), Array(6).fill("value"));
+
+  const added = [{ line: 5, text: PLAIN_VALUE_TEST.split("\n")[4] }, { line: 9, text: PLAIN_VALUE_TEST.split("\n")[8] }];
+  const read = target => target === file ? PLAIN_VALUE_TEST : sources[target] ?? null;
+  const [missing, count] = testIntegrityCandidates([{ path: file, status: "M", added }], read);
+  const base = candidate => ({ candidate: candidate.id, path: file, case: candidate.case, class: "value",
+    mutation: "return a path for the outside id", command: `pnpm vitest ${file}`, observedFailure: "the assertion failed",
+    restoredPass: true, commit: COMMIT });
+  const proofs = [withReceipt({ ...base(missing), assertionLine: missing.assertionLine, assertionLocation: missing.assertionLocation,
+    mutationRun: { command: `pnpm vitest ${file}`, exitCode: 1,
+      assertionFailure: `AssertionError: expected a path to be null at ${missing.assertionLocation}` } }, PLAIN_VALUE_TEST), base(count)];
+  const problems = entries => testIntegrityProblems({ testIntegrityProofs: entries }, [{ path: file, status: "M", added }], read, COMMIT, RECEIPT_DIR);
+  assert.deepEqual(problems(proofs), [], "the plain proof needs no mounted element");
+  assert.match(problems([]).join("\n"), /value:.*needs exactly one failing-mutation proof/, "a mutation proof is still required");
+  const unproven = structuredClone(proofs);
+  delete unproven[0].rawReceipt;
+  assert.match(problems(unproven).join("\n"), /raw runner receipt/, "an authored failure without its run is still refused");
+  assert.match(problems([{ ...proofs[0], mutationRun: undefined }, proofs[1]]).join("\n"), /needs a mutation run/);
+  const elsewhere = structuredClone(proofs);
+  delete elsewhere[0].assertionLocation;
+  assert.match(problems(elsewhere).join("\n"), /assertionLocation must match the changed assertion/);
+});
+
+test("ISS-14152 anything that can reach a screen keeps the UI absence and layout classes", () => {
+  const ts = "packages/app/owner.test.ts";
+  const body = lines => ["import { expect, it } from \"vitest\";", ...lines].join("\n");
+  const value = ['it("summary", async () => {', "  expect(await owner()).toBeNull();", "  expect(rows).toHaveLength(1);", "});"];
+  for (const [source, sources, why] of [
+    [body(['import { screen } from "@testing-library/react";', ...value]), {}, "the test imports a UI test library"],
+    [body(['import { owner } from "./owner";', ...value]), { "packages/app/owner.tsx": "export const owner = () => null;" }, "it imports a component file"],
+    [body(['import { owner } from "./support/banner";', ...value]),
+      { "packages/app/support/banner.ts": 'export const owner = () => document.querySelector(".banner");' }, "a helper queries the page"],
+    [body(['import { owner } from "./support/banner";', ...value]), {}, "a helper that cannot be read is not proven plain"],
+    [body(['import { owner } from "./support/index";', ...value]),
+      { "packages/app/support/index.ts": 'export { owner } from "./banner";',
+        "packages/app/support/banner.ts": 'export const owner = () => screen.queryByRole("status");' }, "a re-exported helper queries the screen"],
+    [body(['import { owner } from "./owner";', ...value]),
+      { "packages/app/owner.ts": 'import { find } from "./dom";\nexport const owner = () => find();',
+        "packages/app/dom.ts": 'export const find = () => document.querySelector(".banner");' }, "a module two imports away queries the page"],
+    [body(['import { owner } from "@repo/test-support/owner";', ...value]), {}, "a workspace helper that cannot be read is not proven plain"],
+    [body(["const owner = () => root.querySelector('.banner');", ...value]), {}, "the test queries a root itself"],
+    [body(["const { container } = setup();", ...value]), {}, "the test holds a rendered container"],
+  ]) assert.deepEqual(kindsOf(ts, source, sources), ["absence", "layout"], why);
+  for (const file of ["packages/app/owner.test.tsx", "e2e/summary.spec.ts", "packages/app/owner.stories.ts", "apps/desktop/test/e2e/owner.test.ts"]) {
+    assert.deepEqual(kindsOf(file, body(value)), ["absence", "layout"], file);
+  }
+  assert.deepEqual(kindsOf(ts, body(['it("gone", () => {', "  expect(banner).toBeHidden();", "  expect(rows).toHaveCount(1);", "});", "// summary"])),
+    ["absence", "layout"], "a matcher only a UI value has is never plain");
+});

@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.114
+
+#### Fixed
+
+- The test-integrity gate asks a test file that can reach nothing rendered for a plain mutation proof instead of a mounted element or card layout. A regex literal holding an apostrophe no longer makes every later test a changed assertion. The plugin's own messages need no copy source.
+- The guardrails reviewer blocks a ticket citation the ticket does not support, a pixel-changing repair whose only source is a test, and an expected visual diff without a human source.
+- A recorded question may be asked, a `zsh -n` check is not a watcher launch, and a message may name a script that exists only on the writer's branch. A pane launch whose name would cut its command off is refused. A session can read its own recorded process tree without other command lines.
+- `fleet-home close` names the program it closed. Board admission ignores rows whose worktree and session are both gone. A reboot no longer blocks cleanup of a run whose command started, `cleanup-sweep` takes one record, and old accepted helpers can be marked stopped.
+- The plugin version check waits for a slow Codex plugin list. A reviewer's question that quotes a paraphrase is returned instead of failing the turn, and the handoff gate refuses the review until it is answered. The inventory accepts a session with no data mode and no deployed environment.
+- Cloud validation reports the session's permission denial as the cause, and a missing `runtimeTool` by name.
+- The upgrade and resume evals install every plugin vibe declares, read each release's own paths and refuse an incomplete snapshot. The nightly failure line says which cause and case left a run incomplete.
+- Process-exit tests poll with a bound, the CI node lane has room to finish, and the dist check covers the `lib` bundles.
+- Across all plugin Markdown, including eval prompts and graders and the generated plugin, the release is about 326 words longer than v1.1.112.
+
 ### vibe v1.1.112
 
 #### Fixed

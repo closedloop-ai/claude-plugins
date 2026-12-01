@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { privateTextProblem } from "./private-artifact.ts";
 
 const CLAUDE_FAILURE_EVIDENCE = "VIBE_NIGHTLY_CLAUDE_FAILURE_EVIDENCE ";
 const PARTIAL_REASONS = new Set(["auth_failed", "cost_ceiling", "interrupted"]);
@@ -25,6 +26,28 @@ export function isClaudeNativeFailure(reason: string): boolean {
   if (!detail || extra !== undefined) return false;
   if (kind === "eval-claude-schema") return detail === "unknown" || /^-?\d+$/.test(detail);
   return kind === "eval-claude-partial" && (detail === "unknown" || PARTIAL_REASONS.has(detail));
+}
+
+/** The fixed classes a failed Claude process or run is reported as; its own text never leaves the machine. */
+export type ClaudeFailureClass = "not-logged-in" | "usage-limit" | "timeout" | "other";
+
+/** Classify a failed Claude process's or run's text. */
+export function claudeFailureClass(text: string): ClaudeFailureClass {
+  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(text)) return "timeout";
+  if (/not logged in|please run \/login|authentication[_ -]error|\bunauthorized\b|\bHTTP 401\b/i.test(text)) return "not-logged-in";
+  if (/(?:usage|rate|weekly|session)[_ -]limit|limit reached|\bHTTP 429\b/i.test(text)) return "usage-limit";
+  return "other";
+}
+
+/** Why one Claude eval run has no usable verdict, or null: which of the three causes, its class and its case. */
+export function claudeRunIncomplete(run: Record<string, unknown>, caseName: unknown): string | null {
+  const cause = run.error != null
+    ? "run-error:" + claudeFailureClass(typeof run.error === "string" ? run.error : JSON.stringify(run.error))
+    : typeof run.passed !== "boolean" ? "no-verdict" : run.skippedPaidGraders !== false ? "paid-graders-skipped" : null;
+  if (!cause) return null;
+  const name = typeof caseName === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(caseName) && !privateTextProblem(caseName)
+    ? caseName : "unnamed-case";
+  return `eval-claude-run-incomplete:${cause}:${name}`;
 }
 
 /** Render a paired evidence line only after both fixed output paths have been retained. */

@@ -13,17 +13,15 @@
 // Usage: hook-approval.mjs <machine label> <state dir>
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { comparePluginVersions, isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { findCli, installedPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
+import { findCli, installedPlugins, listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 import { APPROVE_HOOKS, approveHooksStep, codexHookApproval, FIRST_SPLIT_VIBE, HookApproval, hookApprovalLine, UNREAD_PLUGIN_NAME } from "../../vibe/scripts/vibe-core-hooks.mjs";
 
 // Nothing here loads vibe-core, so a Codex host where it is missing still gets its line.
 const CODEX = "codex";
 const STATE_FILE = "hook-approval.json";
-const LIST_TIMEOUT_MS = 30_000;
 /** Answers asked again on every pass until they settle. */
 const RETRIED = new Set([HookApproval.Needed, HookApproval.Unchecked]);
 const NOT_SPLIT = "not-split";
@@ -36,8 +34,7 @@ export function codexVersions(cli) {
 /** Resolve the hook entry from the target host's enabled installation, including staged watchers. */
 export function codexHookInventory(cli) {
   try {
-    const listing = capturedJson(execFileSync(cli, ["plugin", "list", "--json"],
-      { encoding: "utf8", timeout: LIST_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] }));
+    const listing = capturedJson(listPlugins(cli));
     const plugins = installedPlugins(CODEX, listing);
     const version = (name) => plugins.find((plugin) => plugin.name === name)?.version ?? null;
     const core = plugins.find((plugin) => plugin.name === "vibe-core");

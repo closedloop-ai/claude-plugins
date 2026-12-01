@@ -2,12 +2,38 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { regexEnd } from "./source-imports.mjs";
 
 const ASSERTION = /\b(?:expect|assert)\s*[.(]|\.(?:toBe|toEqual|toStrictEqual|toMatch|toThrow|toContain|toHave\w*)\b/;
 const SKIP = /\b(?:it|test|describe)\.(?:skip|todo|only)\s*\(/;
 
 const squash = (text) => text.replace(/\s+/g, " ").replace(/,\s*([)\]}])/g, "$1").replace(/\s*([()[\]{},;])\s*/g, "$1").replace(/;$/, "").trim();
+/** What may stand before a `/` that opens a regex literal; after anything else it divides or closes a JSX tag. */
+const REGEX_PREFIX = /(?:^|[([{:;,=!?&|+\-*%^~]|=>|\b(?:return|typeof|void|await|yield))\s*$/;
 const ASSERTION_START = /\b(?:expect|assert[\w.]*)\s*[.(]/g;
+
+/** Where the statement opening at `start` ends; `literals` skips what its comments and regex literals hold. */
+function statementEnd(source, start, literals) {
+  let depth = 0;
+  let quote = null;
+  for (let at = start; at < source.length; at += 1) {
+    const char = source[at];
+    if (quote) {
+      if (char === "\\") at += 1;
+      else if (char === quote) quote = null;
+    } else if (literals && (source.startsWith("//", at) || source.startsWith("/*", at))) {
+      const close = source.indexOf(source[at + 1] === "/" ? "\n" : "*/", at + 2);
+      at = close < 0 ? source.length : close - (source[at + 1] === "/" ? 1 : -1);
+    } else if (literals && char === "/" && REGEX_PREFIX.test(source.slice(start, at))) {
+      at = (regexEnd(source, at) ?? at + 1) - 1;
+    } else if (char === '"' || char === "'" || char === "`") quote = char;
+    else if ("([{".includes(char)) depth += 1;
+    else if (")]}".includes(char)) depth -= 1;
+    else if (depth === 0 && (char === ";" || (char === "\n" && /[)\]}]\s*$/.test(source.slice(start, at))))) return at;
+    if (depth < 0) return at;
+  }
+  return source.length;
+}
 
 /** The assertion statements of `source` (`expect(...)...;` across lines), each with its starting line and whitespace-free form. */
 export function assertionStatements(source) {
@@ -15,20 +41,10 @@ export function assertionStatements(source) {
   let resume = 0;
   for (const match of source.matchAll(ASSERTION_START)) {
     if (match.index < resume) continue;
-    let depth = 0;
-    let quote = null;
-    let end = source.length;
-    for (let at = match.index; at < source.length; at += 1) {
-      const char = source[at];
-      if (quote) {
-        if (char === "\\") at += 1;
-        else if (char === quote) quote = null;
-      } else if (char === '"' || char === "'" || char === "`") quote = char;
-      else if ("([{".includes(char)) depth += 1;
-      else if (")]}".includes(char)) depth -= 1;
-      else if (depth === 0 && (char === ";" || (char === "\n" && /[)\]}]\s*$/.test(source.slice(match.index, at))))) { end = at; break; }
-      if (depth < 0) { end = at; break; }
-    }
+    let end = statementEnd(source, match.index, true);
+    // JSX text can look like a comment or a regex; read plainly, what follows it stays a statement of its own.
+    const plain = statementEnd(source, match.index, false);
+    if (plain < end && source.slice(plain, end).search(ASSERTION_START) >= 0) end = plain;
     const raw = source.slice(match.index, end);
     found.push({ line: source.slice(0, match.index).split("\n").length, raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
     resume = end;

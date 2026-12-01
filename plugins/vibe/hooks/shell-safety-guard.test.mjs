@@ -62,10 +62,16 @@ test("the fleet watcher starts only as its own background call (started with & t
     { command: "cd orch && scripts/watch.sh orch", run_in_background: true },
     { command: "scripts/watch.sh orch; echo done", run_in_background: true },
     { command: "scripts/watch.sh orch" },
+    { command: "zsh -x scripts/watch.sh orch" },
+    { command: "zsh -n +n scripts/watch.sh orch" },
+    { command: "bash -o noglob scripts/watch.sh orch" },
+    { command: "zsh -c -n scripts/watch.sh" },
+    { command: "zsh -n scripts/watch.sh && scripts/watch.sh orch" },
   ];
   for (const input of refused) assert.match(watcherLaunchProblem(input) ?? "", /run_in_background/, input.command);
   for (const input of [{ command: "zsh scripts/watch.sh orch 120", run_in_background: true },
-    { command: "scripts/watch.sh orch 2>&1", run_in_background: true }, { command: "cat scripts/watch.sh" }]) {
+    { command: "scripts/watch.sh orch 2>&1", run_in_background: true }, { command: "cat scripts/watch.sh" },
+    { command: "zsh -n scripts/watch.sh" }, { command: "/bin/bash -nv scripts/watch.sh; echo parsed" }]) {
     assert.equal(watcherLaunchProblem(input), null, input.command);
   }
 });

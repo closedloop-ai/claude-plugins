@@ -68,6 +68,14 @@ test("review receipts require all launcher roles, completion identity, graph use
   captureReviewReceipt({ worktree, resultFile: receipts[1].resultFile, outFile: receipts[1].outFile, role: REVIEW_ROLES[1] });
   assert.deepEqual(reviewReceiptProblems(saved(), source), { problems: [], findings: [] }, "provider-off has no graph-call requirement");
   const verifier = receipts.find(item => item.output.agentName === "vibe-verify-worker");
+  for (const unmatched of [true, undefined]) {
+    const question = { kind: "QUESTION", contradicts: "a paraphrase", question: "Which label does mobile use?", ...(unmatched ? { unmatched } : {}) };
+    writeFileSync(verifier.resultFile, JSON.stringify({ ...verifier.output, data: { findings: [], questions: [question] } }));
+    captureReviewReceipt({ worktree, resultFile: verifier.resultFile, outFile: verifier.outFile, role: "vibe-verify-worker" });
+    const { problems } = reviewReceiptProblems(saved(), source);
+    if (unmatched) assert.match(problems.join(), /vibe-verify-worker: a QUESTION quotes no bound criterion or ruling.*Which label does mobile use\?/);
+    else assert.deepEqual(problems, [], "a quoted question is the orchestrator's to answer, as before");
+  }
   writeFileSync(verifier.resultFile, JSON.stringify({ ...verifier.output,
     data: { findings: [{ id: "N1", blocking: false, evidence: "informational note" }] } }));
   assert.doesNotThrow(() => captureReviewReceipt({ worktree, resultFile: verifier.resultFile, outFile: verifier.outFile, role: "vibe-verify-worker" }),

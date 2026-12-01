@@ -343,7 +343,9 @@ export function closeProgram(home, { env = process.env, chat = commandChat(env) 
   const clear = own ? current === own : current !== null && others.length === 0;
   if (clear) unlinkSync(path.join(home, "current"));
   if (!own && others.length > 0) return `this chat has no program in ${home}; ${current} belongs to another chat (${others.join(", ")}) and stays current`;
-  return own && current && !clear ? `closed ${own} for this chat; ${current} stays current in ${home}` : `no active program in ${home}`;
+  if (own && current && !clear) return `closed ${own} for this chat; ${current} stays current in ${home}`;
+  const closed = own ?? (clear ? current : null);
+  return closed ? `closed ${closed} in ${home}` : `no active program in ${home}`;
 }
 
 /** Close a bounded program after its handoff or terminal PR has been independently reconciled. */

@@ -249,6 +249,39 @@ test("current launches require the selected transport while a prior completed re
   assert.equal((await validate()).passed,true);assert.equal(runs,1);
 });
 
+test("a session denied permission to run its lanes is reported by its denial, and only when its result is missing", async t => {
+  const {join}=await import("node:path");
+  const {git,makeCheckout,makeHome}=await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const {validateCommit}=await import("./cloud-worker.mjs");
+  const {NO_EXECUTOR}=await import("./cloud-routines.mjs");
+  const fixture=makeHome("denied-runner-");t.after(fixture.cleanup);
+  const worktree=join(fixture.root,"checkout");makeCheckout({...fixture,checkout:worktree,remoteUrl:"https://github.com/example/widgets.git"});
+  const base=git(worktree,["rev-parse","HEAD"],fixture.home);
+  const missing=new Error("cloud validation result branch fetch failed: fatal: couldn't find remote ref refs/heads/vibe-validation-results/x");
+  const validate=(branch,log,artifactReader=()=>{throw missing;},artifact=true)=>validateCommit({...subject,worktree,commit:base,branch,lanes:specs.slice(0,1),model:"model",
+    claudeEnvironment:"env_01Fixture",pollMs:1000,...(artifact ? {resultArtifact:{kind:"validation-outcomes",path:".vibe-validation-outcomes-12345678.json",
+      branch:"vibe-validation-results/"+branch}} : {})},{home:fixture.home,executor:NO_EXECUTOR,sleep:async()=>{},artifactReader,
+    proofGit:(_cwd,args)=>args[0]==="ls-remote" ? "" : git(worktree,args,fixture.home),
+    remote:(action)=>{
+      if(action==="create" || action==="update")return {trigger:{id:"fixture-routine",mcp_connections:[]}};
+      if(action==="run")return {run_id:"run-"+branch,session_id:"session-"+branch};
+      if(action==="list_runs")return {data:[{id:"run-"+branch,status:"active",worker_status:"idle",session_id:"session-"+branch}]};
+      if(action==="get_run_log")return {log};assert.fail(action);
+    }});
+  for (const [index,text] of ["Permission for this action has been denied. Reason: Undermining Oversight. If you have other tasks, continue.",
+    "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Undermining Oversight"].entries()) {
+    await assert.rejects(validate("denied-"+index,"tool_result: "+text),(error)=>{
+      assert.match(error.message,/^cloud validation session was denied permission to run a command: Permission for this action .*Undermining Oversight/);
+      assert.match(error.message,/result branch fetch failed/,"the read failure it caused stays named");
+      return true;
+    });
+    await assert.rejects(validate("inline-"+index,"tool_result: "+text,undefined,false),/^Error: cloud validation session was denied permission.*requires machine outcome evidence/);
+  }
+  await assert.rejects(validate("absent","assistant: done"),(error)=>error===missing,"no denial in the log: the read failure is the cause");
+  await assert.rejects(validate("other","Permission for this action has been denied. Reason: x",()=>({result:{}})),/^Error: cloud validation outcome artifact is not an allowlisted/,
+    "a result that was pushed and is wrong keeps its own refusal");
+});
+
 test("a successful canonical capability record requires both complete measurement sets",async()=>{
   const {encodeOutcomes,decodeOutcomes}=await import("./cloud-outcome-artifact.mjs");
   const key="a".repeat(64),repository="example/widgets",ctx={key,commit,repository,names:["probe"],probe:0};

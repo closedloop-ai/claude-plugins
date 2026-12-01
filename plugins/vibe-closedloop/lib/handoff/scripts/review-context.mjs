@@ -71,7 +71,11 @@ export function boundReviewContext(brief, worktree, orchDir, ticket) {
   return source;
 }
 
-/** Move findings that contradict a bound criterion or ruling into the review's questions. */
+/**
+ * Move findings that contradict a bound criterion or ruling into the review's questions. A question whose quote matches
+ * no bound text is still returned, marked `unmatched`, and a finding that carries one stays a finding.
+ * unmatchedQuestionProblems stops the handoff on the mark.
+ */
 export function reviewQuestions(result, binding) {
   if (!Array.isArray(result?.findings)) return result;
   const conflicts = result.findings.filter(finding => finding && Object.hasOwn(finding, "contradicts"));
@@ -81,11 +85,21 @@ export function reviewQuestions(result, binding) {
   if (questions.some(item => typeof item?.contradicts !== "string" || !item.contradicts.trim()
       || typeof item.question !== "string" || !item.question.trim())) throw new Error("A contradiction needs quoted criteria or ruling evidence and a QUESTION.");
   const authority = [...(binding?.criteria ?? []), ...(binding?.rulings ?? [])];
-  if (questions.some(item => !authority.some(text => text.includes(item.contradicts)))) {
-    throw new Error("A QUESTION must quote the bound criterion or ruling it contradicts.");
-  }
-  return { ...result, findings: result.findings.filter(finding => !conflicts.includes(finding)),
-    questions: questions.map(({ contradicts, question }) => ({ kind: "QUESTION", contradicts, question })) };
+  const matched = item => authority.some(text => text.includes(item.contradicts));
+  return { ...result,
+    findings: result.findings.flatMap(finding => {
+      if (!conflicts.includes(finding)) return [finding];
+      const { contradicts: _quote, question: _question, ...defect } = finding;
+      return matched(finding) ? [] : [defect];
+    }),
+    questions: questions.map(item => ({ kind: "QUESTION", contradicts: item.contradicts, question: item.question,
+      ...(matched(item) ? {} : { unmatched: true }) })) };
+}
+
+/** What still refuses a review whose question quotes nothing bound: answer it, then review again with the answer bound. */
+export function unmatchedQuestionProblems(questions) {
+  return (Array.isArray(questions) ? questions : []).filter(item => item?.unmatched).map(item =>
+    `a QUESTION quotes no bound criterion or ruling ("${item.contradicts}"): ${item.question} Answer it and rerun this review with the answer on the ticket or in the rulings.`);
 }
 
 if (isEntryPoint(import.meta.url)) {

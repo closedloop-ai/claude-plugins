@@ -47,6 +47,8 @@ const RELEASE_REFS = [
   "802afdc075b4ca8442a5644975ef3571f98c38d2",
   "f8517d50715dd8569ceee44f5a9452cbf8fc18f5",
   "f45882fb9118cca457221e48e7cef850557f8246",
+  // 1.1.111 ships plugins/vibe-closedloop as vibe and declares vibe-core.
+  "39449841a51ec9a37e1eee5353726ab71fa8ff1c",
 ] as const;
 
 before(() => ensureGitCommits(REPO, RELEASE_REFS));
@@ -504,6 +506,49 @@ test("AC1 Codex cache validator binds installedPath, version, bytes and single t
     assert.throws(() => validateCodexInstalledPlugin({ home, release,
       result: { version: "1.1.25", installedPath: installed } }), /cache-invalid/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-14210 the Codex install adds every plugin vibe declares, and the version check reads the release's own paths", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-upgrade-closure-"));
+  const current = archivePluginRelease(REPO, RELEASE_REFS.at(-1)!, join(root, "current"), "1.1.111");
+  const prior = archivePluginRelease(REPO, "802afdc075b4ca8442a5644975ef3571f98c38d2", join(root, "prior"), "1.1.23");
+  const log = join(root, "codex-calls.jsonl");
+  const codex = join(root, "codex");
+  writeFileSync(codex, `#!/usr/bin/env node
+import {appendFileSync,cpSync,readFileSync} from 'node:fs';import {join} from 'node:path';
+const args=process.argv.slice(2);appendFileSync(${JSON.stringify(log)},JSON.stringify(args)+'\\n');
+if(args[1]==='add'&&args[2].startsWith('vibe@')){
+const market=JSON.parse(readFileSync(join(${JSON.stringify(join(root, "market"))},'.claude-plugin/marketplace.json')));
+const source=join(${JSON.stringify(join(root, "market"))},market.plugins.find(p=>p.name==='vibe').source);
+const version=JSON.parse(readFileSync(join(source,'.claude-plugin/plugin.json'))).version;
+const target=join(process.env.CODEX_HOME,'plugins/cache/closedloop-ai/vibe',version);
+cpSync(source,target,{recursive:true});process.stdout.write(JSON.stringify({installedPath:target,version}));}
+`);
+  chmodSync(codex, 0o700);
+  const server = await upgradeEval.fixtureVersionServer(current);
+  try {
+    for (const [release, plugins] of [[current, ["closedloop-core", "vibe-core", "vibe"]],
+      [prior, ["closedloop-core", "vibe"]]] as const) {
+      const home = join(root, `codex-home-${release.version}`);
+      writeFileSync(log, "");
+      upgradeEval.codexInstall({ codex, env: { ...process.env, CODEX_HOME: home }, marketplace: join(root, "market"),
+        release, addMarketplace: false });
+      const added = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)[2]);
+      assert.deepEqual([...added].sort(), plugins.map((name) => `${name}@closedloop-ai`).sort(), release.version);
+      assert.equal(added.at(-1), "vibe@closedloop-ai", "vibe comes after what it depends on");
+    }
+    const conversation = "11111111-2222-4333-8444-555555555557";
+    for (const [release, expected] of [[prior, /status=outdated choice=proceed/], [current, /status=current choice=none/]] as const) {
+      const caseRoot = join(root, `case-${release.version}`); mkdirSync(caseRoot);
+      const result = await prepareClaudeVersionRecord({ release, latestBase: server.url, root: caseRoot,
+        rootSessionId: conversation, home: join(root, `home-${release.version}`) });
+      assert.match(result, expected);
+      cleanupClaudeVersionRecords(caseRoot, conversation, join(root, `home-${release.version}`));
+    }
+  } finally {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("B1 Codex auth uses a disposable link and fails closed when the source is absent", () => {

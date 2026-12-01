@@ -6039,7 +6039,7 @@ function signalFailure(pid, error) {
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
 var module10 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions } = module10;
+var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module10;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;

@@ -143,8 +143,12 @@ export function completionEventProblem(event, completion, worktree, requireCheck
   return confirmed ? null : unconfirmed;
 }
 
-/** Verify the completed transition against the inputs and source read for this operation, and return the exact accepted bytes. */
-export function verifiedFinalReport(helper, reportFile, readInput = readEvidence, readSource = sourceIdentity) {
+/**
+ * Verify the completed transition against the inputs and source read for this operation, and return the exact accepted
+ * bytes. `stopping` an accepted helper ends its record: the source it reviewed may have moved on or gone, and its agent
+ * definition may have been uninstalled, but its report, deliverable and completion evidence must be the accepted ones.
+ */
+export function verifiedFinalReport(helper, reportFile, readInput = readEvidence, readSource = sourceIdentity, { stopping = false } = {}) {
   if (!helper?.startedAt || !helper.worktree || !helper.finalToken || !helper.requiresFinal || !reportFile) throw new Error("helper needs a registered worktree and final report");
   if (helper.abandonedAt) throw new Error("an abandoned helper cannot finalize or accept a report");
   if (helper.stoppedAt && !helper.acceptedAt) throw new Error("a stopped helper cannot finalize or accept a report");
@@ -157,11 +161,13 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   if (!report.completion?.sessionId || !report.completion?.turnId) throw new Error("helper report lacks completed session and turn identity");
   if (helper.loadedSkill?.runtime === "codex" && helper.workerId !== report.completion.sessionId) throw new Error("runtime did not confirm the registered helper thread");
   const capabilities = readInput(helper.capabilities.path, helper.capabilities);
-  if (!isDeepStrictEqual(readInput(helper.agentDefinition.path).fingerprint, helper.agentDefinition)) throw new Error("helper canonical agent definition changed");
+  if (!(stopping && !existsSync(helper.agentDefinition.path))
+    && !isDeepStrictEqual(readInput(helper.agentDefinition.path).fingerprint, helper.agentDefinition)) throw new Error("helper canonical agent definition changed");
   if (helper.kind === "critic" && helper.loadedSkill?.runtime === "codex" && report.findings && !report.completionEvidence) throw new Error("native critic needs runtime completion evidence");
   if (report.completionEvidence) {
     const event = readInput(report.completionEvidence.path, report.completionEvidence);
-    const problem = completionEventProblem(event.text, report.completion, helper.worktree, helper.kind === "critic" && helper.loadedSkill?.runtime === "codex");
+    const checkout = stopping && !existsSync(helper.worktree) ? null : helper.worktree;
+    const problem = completionEventProblem(event.text, report.completion, checkout, helper.kind === "critic" && helper.loadedSkill?.runtime === "codex");
     if (problem) throw new Error(problem);
   }
   const deliverable = readInput(report.deliverable.path, report.deliverable);
@@ -169,7 +175,8 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   const findings = criticFindings(helper, lines);
   if (findings && (findings.path !== report.findings?.path || findings.sha256 !== report.findings?.sha256)) throw new Error("visual critic findings changed since finalization");
   // Read source last: the ledger transition rechecks HEAD after its lock.
-  const source = readSource(helper.worktree);
+  const source = stopping && !existsSync(helper.worktree) ? null : readSource(helper.worktree);
+  if (stopping) return { report, record, capabilities, deliverable, lines };
   if (!sameSource(helper.source ?? {}, source)) throw new Error("helper source changed since start");
   if (!sameSource(report.source ?? {}, source)) throw new Error("helper report is stale for the current source");
   return { report, record, capabilities, deliverable, lines };
@@ -521,7 +528,7 @@ function prepareTransition(action, entry, values, orchDir) {
       if (action === "stopped" && (!reportFile || !isDeepStrictEqual(readInput(reportFile).fingerprint, entry.report))) {
         throw new Error("helper final report changed after acceptance");
       }
-      const { record, report } = verifiedFinalReport(entry, reportFile, readInput, readSource);
+      const { record, report } = verifiedFinalReport(entry, reportFile, readInput, readSource, { stopping: action === "stopped" });
       result = { fingerprint: record.fingerprint, report };
     } else if (action === "start") {
       const reviewer = FINAL_KINDS.has(values.kind) ? prepareReviewerStart(orchDir, values, readInput, rememberVersion) : {};

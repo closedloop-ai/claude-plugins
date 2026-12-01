@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { killProblems, recordedOwn } from "./kill-guard.mjs";
+import { killProblems, ownTree, recordedOwn } from "./kill-guard.mjs";
 import { ACTIVATED_SESSION, activatedChat } from "./activation-test-support.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 
@@ -157,4 +157,28 @@ test("apply-approved consumes the receipt before signaling only the approved liv
   assert.equal(existsSync(receipt + ".used"), true);
   const again = apply("stop the fixture child");
   assert.notEqual(again.status, 0, "a consumed receipt cannot authorize a second signal");
+});
+
+test("a session reads its recorded process tree as pid, parent and elapsed time, and nothing of anyone else's", (t) => {
+  const rows = " 4242     1 01:02:03\n 4300  4242    10:00\n 4301  4300    09:59\n 4302  4301    09:58\n  777     1 5-00:00:00\n  778   777    00:01\n";
+  const asked = [];
+  const ps = (args) => { asked.push(args); return rows; };
+  const ledger = { 4242: { cwd: "/wt", started: "S" } };
+  const tree = (pid, cwd = "/wt") => ownTree(pid, { ledger, cwd, startOf: () => "S", ps });
+  assert.deepEqual(tree(4242), ["4242 1 01:02:03", "4300 4242 10:00", "4301 4300 09:59", "4302 4301 09:58"]);
+  assert.deepEqual(asked, [["-axo", "pid=,ppid=,etime="]], "no command line, environment or user is read");
+  assert.throws(() => tree(777), /recorded/, "a process this session never recorded");
+  assert.throws(() => tree(4242, "/elsewhere"), /recorded/);
+  assert.throws(() => ownTree(4242, { ledger, cwd: "/wt", startOf: () => "reused", ps }), /recorded/);
+
+  const home = mkdtempSync(path.join(tmpdir(), "vibe-own-tree-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const child = spawn("sleep", ["30"], { stdio: "ignore" });
+  t.after(() => child.kill());
+  const cli = (...args) => spawnSync(process.execPath, [RECORDER, ...args], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.notEqual(cli("tree", String(child.pid)).status, 0, "unrecorded");
+  assert.equal(cli("own", String(child.pid)).status, 0);
+  const printed = cli("tree", String(child.pid));
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.match(printed.stdout, new RegExp(`^${child.pid} ${process.pid} [\\d:-]+\n$`));
 });

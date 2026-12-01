@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { eventCwd } from "./hook-dispatch.mjs";
+import { programWorktrees } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { readStartupRecord } from "../lib/vibe/scripts/startup-record.mjs";
 import { readTranscript } from "./skill-transcript.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
@@ -66,20 +67,29 @@ function operatorQuestionProblem(input, technicalQuestions) {
   return null;
 }
 
-/** Use the existing person/session question record. Fleet startup can precede creation of a vibe worktree. */
-function privateQuestions(cwd, home, transcript) {
-  let sessionEntries = [];
+/**
+ * The questions this chat recorded: its own session's, the ones it recorded on its program's writer sessions, and the
+ * startup ones, which are this chat's when they name it or its transcript shows the recording command. Fleet startup
+ * can precede creation of a vibe worktree.
+ */
+function privateQuestions(cwd, home, transcript, chat) {
+  const own = sessionQuestions(cwd);
+  const mine = (entry) => typeof entry.question === "string" && ((typeof chat === "string" && entry.chat === chat) || recorded(transcript ?? "", entry.question));
+  const entries = [...own, ...programWorktrees(chat, { HOME: home }).flatMap((worktree) => sessionQuestions(worktree)
+    .filter((entry) => typeof chat === "string" && entry.chat === chat).map((entry) => ({ ...entry, root: worktree })))];
   try {
-    const session = cwd && readSessionRecord(cwd);
-    if (session?.operator?.id) sessionEntries = session.questions ?? [];
-  } catch { /* Fleet can run outside a repository. */ }
-  if (!transcript || !normalize(transcript).includes(RECORD_MARKER)) return sessionEntries;
-  try {
-    const entries = JSON.parse(readFileSync(startupFile(home), "utf8")).questions;
-    return [...sessionEntries, ...entries.filter(entry => typeof entry.question === "string" && recorded(transcript, entry.question)
-      && !sessionEntries.some(current => current.key === entry.key || current.question === entry.question))];
+    const startup = JSON.parse(readFileSync(startupFile(home), "utf8")).questions;
+    return [...entries, ...startup.filter(entry => mine(entry)
+      && !own.some(current => current.key === entry.key || current.question === entry.question))];
   }
-  catch { return sessionEntries; }
+  catch { return entries; }
+}
+
+function sessionQuestions(worktree) {
+  try {
+    const session = worktree && readSessionRecord(worktree);
+    return session?.operator?.id ? session.questions ?? [] : [];
+  } catch { return []; /* Fleet can run outside a repository. */ }
 }
 
 /** Verify the full question and option text before offering a separate delivery. */
@@ -158,7 +168,7 @@ export function questionGuard(event, home = os.homedir()) {
   const skill = conversationSkill(event, home, text);
   if (!skill) return null;
   const cwd = eventCwd(event);
-  const entries = privateQuestions(cwd, home, text);
+  const entries = privateQuestions(cwd, home, text, event.session_id);
   for (const question of questions) {
     const entry = entries.find(item => item.question === question && !item.answeredAt);
     try {
@@ -195,7 +205,7 @@ export function questionGuard(event, home = os.homedir()) {
   if (skill === "fleet-orchestrator") {
     const missing = pending.some(question => !entries.some(entry => entry.question === question && !entry.answeredAt
       && entry.product === true && typeof entry.codeEvidence === "string"
-      && !codeCitationProblem("checked in code: " + entry.codeEvidence, cwd)));
+      && !codeCitationProblem("checked in code: " + entry.codeEvidence, entry.root ?? cwd)));
     return missing ? deny("Record where you checked in code privately with session-questions.mjs ask --product --code-evidence <file>:<line> for the exact question first.") : null;
   }
   return null;

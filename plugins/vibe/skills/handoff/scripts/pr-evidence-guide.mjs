@@ -61,5 +61,7 @@ export const EVIDENCE_GUIDE = [
   "assertion on its own line and rerun the mutation through a runner that reports",
   "the source column. Layout proof",
   "adds the official grid or prototype `baseline` and the `layoutAssertion` that",
-  "failed when the card moved. Never infer these fields from a green normal run.",
+  "failed when the card moved. A `value` proof (a test file that can reach nothing",
+  "rendered) keeps the assertion fields its candidate carries and needs no mounted",
+  "element. Never infer these fields from a green normal run.",
 ].join("\n");

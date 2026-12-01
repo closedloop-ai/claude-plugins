@@ -554,16 +554,17 @@ async function runChildGate([gate, command, ...args]) {
 /** Bounded cleanup CLI entry shared by root handoff and fleet terminal events. */
 async function runCleanupSweep(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true,
-    options: { 'orch-dir': { type: 'string' }, where: { type: 'string' }, 'state-dir': { type: 'string' } } });
+    options: { 'orch-dir': { type: 'string' }, where: { type: 'string' }, 'state-dir': { type: 'string' }, record: { type: 'string' } } });
   const [action] = positionals;
   if (action === 'status') return { pending: pendingOwnedCleanups() };
-  if (action !== 'sweep') throw new Error('Usage: e2e-lock.mjs cleanup-sweep status|sweep [--orch-dir <fleet directory>]');
+  if (action !== 'sweep') throw new Error('Usage: e2e-lock.mjs cleanup-sweep status|sweep [--orch-dir <fleet directory>] [--record <name status lists>]');
   if (values.where && !['local', 'remote'].includes(values.where)) throw new Error('--where must be local or remote');
   const deadline = Date.now() + 30_000;
   const fleet = values['orch-dir'] ? await registerFleetWriterRetirements(values['orch-dir'],
     { deadline, where: values.where ?? 'local', ...(values['state-dir'] ? { stateDir: values['state-dir'] } : {}) })
     : { registered: [], leftover: [], visited: 0 };
-  const result = await sweepOwnedCleanups({ forceDiscovery: true, deadline, maxRecords: remainingCleanupBudget(fleet.visited) });
+  const result = await sweepOwnedCleanups({ forceDiscovery: true, deadline, maxRecords: remainingCleanupBudget(fleet.visited),
+    record: values.record ?? null });
   return { ...result, registered: fleet.registered, leftover: [...fleet.leftover, ...result.leftover] };
 }
 

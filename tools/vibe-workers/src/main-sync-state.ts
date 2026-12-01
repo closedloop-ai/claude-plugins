@@ -9,7 +9,7 @@ import { checkoutLocation, readWriterSummary, verifySourceTurn } from "./ledger.
 import { nativeRecordOwnerSchema } from "./native-record.js";
 import { isPublisherContext, isRequestContext } from "./record-context.js";
 import { MainSyncError, commitSchema, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncStateSchema, operationContextSchema, sessionSchema,
-  type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
+  type MainSyncSession, type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
 
 export const MAIN_SYNC_FILE = "vibe-main-sync.json";
 export const CLAUDE_OPERATION_OWNER = "claude-operation-owner.json";
@@ -34,10 +34,17 @@ export function syncLocation(worktree: string) {
   const place = ownedSyncCheckout(worktree);
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
-  if (prototype ? session.mode !== null : session.mode === null && session.vercel != null) {
+  if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
     throw new MainSyncError("Main-sync requires the exact active owned session branch and mode");
   }
   return place;
+}
+
+/** Whether an environment was ever requested or deployed; a new session's record holds only the URLs one would get. */
+function hostedEnvironment(session: MainSyncSession) {
+  const { vercel, lastRequestId } = session;
+  return Boolean(lastRequestId || vercel?.lastDeployedCommit || vercel?.lastDeployedAt || vercel?.deploymentIds
+    || vercel?.verifiedAt || vercel?.verifiedRequestId);
 }
 
 /** Borrows only the caller's current exact record turn; the parent remains its cleanup owner. */

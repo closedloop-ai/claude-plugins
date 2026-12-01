@@ -124,7 +124,8 @@ function sassImports(source, start, indented) {
   return { values, end: index + (source[index] === ";" ? 1 : 0) };
 }
 
-function regexEnd(source, start) {
+/** The index after the regex literal opening at `start`, flags included; null when it is not one. */
+export function regexEnd(source, start) {
   let inClass = false;
   for (let index = start + 1; index < source.length; index += 1) {
     if (source[index] === "\\") index += 1;

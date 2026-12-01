@@ -88,7 +88,7 @@ import { parseArgs } from "node:util";
 import { isEntryPoint, isVibePlugin, VIBE_PLUGIN_NAMES } from "../../../shared/plugin-roots.mjs";
 import { vibeCore, vibeCoreProblem } from "../../../shared/vibe-core.mjs";
 import { codexHookApproval, FIRST_SPLIT_VIBE, HookApproval, hookApprovalLine } from "./vibe-core-hooks.mjs";
-import { BUNDLED_CODEX, findCli, installedPlugins, MARKETPLACE, OWN_PLUGIN } from "./plugin-cli.mjs";
+import { BUNDLED_CODEX, findCli, installedPlugins, listPlugins, MARKETPLACE, OWN_PLUGIN } from "./plugin-cli.mjs";
 import { Choice, Connection, runWithoutVibeCore } from "./plugin-version-bootstrap.mjs";
 
 // Without a vibe-core new enough to run this vibe's hooks (a Codex vibe update that did not add or update it),
@@ -448,10 +448,10 @@ function latestNote(plugin) {
   return "couldn't check for a newer version";
 }
 
-function listInstalled(harness, cli) {
+/** The enabled marketplace plugins one harness lists, or the reason its list could not be read. */
+export function listInstalled(harness, cli, options) {
   try {
-    const listing = execFileSync(cli, ["plugin", "list", "--json"], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-    return { plugins: installedPlugins(harness, listing) };
+    return { plugins: installedPlugins(harness, listPlugins(cli, options)) };
   } catch (error) {
     return { reason: `${path.basename(cli)} plugin list failed: ${firstLine(error.stderr) || error.message}` };
   }

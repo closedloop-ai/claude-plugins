@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -589,4 +589,33 @@ test('without a provider recipe only the generic generated paths are regenerable
   writeFileSync(path.join(plain.worktree, 'node_modules', 'package'), 'generated');
   assert.ok(plain.register());
   assert.deepEqual((await plain.sweep()).removed, [plain.worktree], 'a generic build output never blocks retirement');
+});
+
+test('a sweep of one named record visits only that record, at once, with every proof still required', async (t) => {
+  const f = fixture(t);
+  const file = f.register();
+  const dir = path.join(f.home, '.codex', 'vibe', 'cleanup');
+  const other = path.join(dir, 'e2e-cleanup-other.json');
+  writeFileSync(other, JSON.stringify({ kind: 'e2e' }));
+  const [record] = readdirSync(path.join(dir, 'records'));
+  // Refused once, so the scheduled sweep waits out its backoff before it looks again.
+  const refused = await f.sweep({}, { lockHeld: () => true, record: 'records/' + record });
+  assert.deepEqual([refused.removed, refused.leftover.length], [[], 1], JSON.stringify(refused));
+  assert.equal(existsSync(f.worktree), true, 'a named record gets no shortcut past its proof');
+  assert.deepEqual((await f.sweep()).removed, [], 'the scheduled sweep still waits');
+  const named = await f.sweep({}, { record: 'records/' + record });
+  assert.deepEqual(named, { removed: [f.worktree], leftover: [] }, 'the other record is not visited');
+  assert.equal(existsSync(other), true);
+  await assert.rejects(f.sweep({}, { record: 'records/' + record, forceDiscovery: true }), /No cleanup record/);
+  assert.ok(file);
+});
+
+test('cleanup-sweep takes one record from the command line and refuses one that is not there', (t) => {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-sweep-record-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), 'e2e-lock.mjs');
+  const result = spawnSync(process.execPath, [cli, 'cleanup-sweep', 'sweep', '--record', 'e2e-cleanup-gone.json'],
+    { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /No cleanup record e2e-cleanup-gone\.json/);
 });

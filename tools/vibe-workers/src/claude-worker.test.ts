@@ -117,6 +117,18 @@ describe("production Claude CLI adapter", () => {
       expect(sent).toContain("Preserve the original label.");
       expect(sent).toContain("keeps the label on mobile");
     });
+  it("returns a QUESTION that quotes a paraphrase marked unmatched, on a first turn, a retry and a later request", () => {
+    const value = setup();
+    const agentName = "vibe-verify-worker";
+    writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
+    for (const requestId of ["first", "first", "second"]) {
+      const returned = run(value, { agentName, requestId, input: "REVIEW_RECEIPT REVIEW_PARAPHRASE" });
+      expect(returned.status, returned.stdout + returned.stderr).toBe(0);
+      const saved = JSON.parse(returned.stdout);
+      expect(saved.data).toMatchObject({ findings: [], questions: [{ kind: "QUESTION",
+        contradicts: "a paraphrase of the label ruling", question: "Should the label change?", unmatched: true }] });
+    }
+  });
   it("AC-020 Claude dispatch accepts a repository test shorthand and names a real missing plugin script", () => {
     const value = setup();
     const directory = join(value.worktree, "plugins", "vibe", "skills", "vibe", "scripts");

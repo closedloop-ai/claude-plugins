@@ -83,6 +83,18 @@ export function chatBinding(chat, env = process.env) {
   return record && record.chat === chat ? record : null;
 }
 
+/** The writer worktrees on the board of the program `chat` is bound to. */
+export function programWorktrees(chat, env = process.env) {
+  const binding = chatBinding(chat, env);
+  if (!binding) return [];
+  try {
+    const board = JSON.parse(readFileSync(path.join(binding.home, "programs", binding.program, "board.json"), "utf8"));
+    return Object.values(board.writers ?? {}).map((writer) => writer?.worktree).filter((worktree) => typeof worktree === "string");
+  } catch {
+    return [];
+  }
+}
+
 function takenFile(chat, env) {
   return path.join(bindingDir(env), "taken", `${chat}.json`);
 }

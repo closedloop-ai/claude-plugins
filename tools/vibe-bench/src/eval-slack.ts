@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { EvalQuarantineEntry } from "./eval-baseline.ts";
+import { claudeFailureClass } from "./eval-nightly-diagnostics.ts";
 
 const SLACK_POST_TIMEOUT_MS = 20_000;
 const SLACK_HEALTH_TIMEOUT_MS = 10_000;
@@ -374,13 +375,8 @@ function requireSlackGateOutcome(attemptPath: string): void {
 function requireSlackRelaySuccess(result: SlackClaudeResult): void {
   if (!result.error && result.status === 0) return;
   const output = [result.error?.message, result.stderr, result.stdout].join("\n");
-  let reason = "eval-slack-claude-failed";
-  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(output)) reason = "eval-slack-claude-timeout";
-  else if (/not logged in|please run \/login|authentication[_ -]error|\bunauthorized\b|\bHTTP 401\b/i.test(output)) {
-    reason = "eval-slack-claude-auth-unavailable";
-  } else if (/(?:usage|rate|weekly|session)[_ -]limit|limit reached|\bHTTP 429\b/i.test(output)) {
-    reason = "eval-slack-claude-usage-limit";
-  }
+  const reason = { "timeout": "eval-slack-claude-timeout", "not-logged-in": "eval-slack-claude-auth-unavailable",
+    "usage-limit": "eval-slack-claude-usage-limit", "other": "eval-slack-claude-failed" }[claudeFailureClass(output)];
   throw new SlackDeliveryError(reason, false);
 }
 

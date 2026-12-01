@@ -27,6 +27,7 @@
 import os from "node:os";
 import path from "node:path";
 import { blockingProblem, markPending, readStartupRecord } from "../lib/vibe/scripts/startup-record.mjs";
+import { programWorktrees } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { commandSegments } from "./command-segments.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { conversationSkill, hookRuntime, recordHookSkill } from "./hook-session-scope.mjs";
@@ -134,6 +135,8 @@ export function pluginVersionGuard(event, home = os.homedir()) {
   if (!writerLaunch && tool !== "Agent" && tool !== "SendMessage") return null;
   if (!writerLaunch && !inVibeConversation(event, home)) return null;
   const cwd = eventCwd(event);
-  const problem = versionProblem(event?.session_id, home, cwd, tool === "SendMessage") ?? pluginScriptProblems(String(text ?? ""), vibeRoot(cwd), cwd).at(0);
+  const problem = versionProblem(event?.session_id, home, cwd, tool === "SendMessage")
+    ?? pluginScriptProblems(String(text ?? ""), vibeRoot(cwd), cwd,
+      tool === "SendMessage" ? { branchCheckouts: () => programWorktrees(event.session_id, { HOME: home }) } : {}).at(0);
   return problem ? deny(problem) : null;
 }

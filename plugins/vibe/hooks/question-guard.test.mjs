@@ -265,3 +265,42 @@ test("the skill loaded last decides, in either order", (t) => {
   assert.match(ask(transcript(t, vibeSkill, fleetSkill), BACKUP).reason, /checked in code/);
   assert.match(ask(transcript(t, fleetSkill, vibeSkill), cited).reason, /session-questions\.mjs ask/, "vibe loaded last: vibe's rule");
 });
+
+test("a question recorded through a shell variable, or on a writer's session, is asked; an unrecorded or other chat's question is refused", (t) => {
+  const question = "Which label should the empty board show?";
+  const file = transcript(t, fleetSkill, { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: {
+    command: `S=/cache/vibe/skills/vibe/scripts/session-questions.mjs; node $S ask --key label --product --question "${question}"` } }] } });
+  const home = path.dirname(file);
+  const chat = "fleet-chat-1";
+  const recorder = fileURLToPath(new URL("../skills/vibe/scripts/session-questions.mjs", import.meta.url));
+  const record = (key, words, as, ...extra) => JSON.parse(spawnSync(process.execPath, [recorder, "ask", "--key", key, "--question", words,
+    "--product", "--code-evidence", "src/label.ts:1", "--default", "Keep it", "--deadline-minutes", "5", ...extra],
+    { cwd: home, env: { ...process.env, HOME: home, CLAUDE_CODE_SESSION_ID: as, CODEX_THREAD_ID: as }, encoding: "utf8" }).stdout);
+  const allowed = (words, sessionId = chat) => ask(file, words, "AskUserQuestion", { home, cwd: home, sessionId }) === null;
+  execFileSync("git", ["init", "-q", home]);
+  mkdirSync(path.join(home, "src"));
+  writeFileSync(path.join(home, "src", "label.ts"), "export const label = 1;\n");
+  assert.equal(allowed(question), false, "nothing is recorded yet");
+  assert.equal(record("label", question, chat).ask, true);
+  assert.equal(allowed(question), true);
+  assert.equal(allowed(question, "fleet-chat-2"), false, "another chat did not record it");
+  assert.equal(allowed("Which colour should the empty board use?"), false);
+
+  const writer = path.join(home, "writer");
+  execFileSync("git", ["init", "-q", "-b", "vibe/label", writer]);
+  mkdirSync(path.join(writer, "src"));
+  writeFileSync(path.join(writer, "src", "label.ts"), "one\ntwo\n");
+  writeFileSync(path.join(writer, ".git", "vibe-session.json"), JSON.stringify({ branch: "vibe/label", status: "active", operator: { id: "person" } }));
+  const onWriter = "Which title should the writer's page show?";
+  assert.equal(record("title", onWriter, chat, "--worktree", writer, "--code-evidence", "src/label.ts:2").ask, true);
+  assert.equal(allowed(onWriter), false, "the writer is on no board of this chat");
+  const program = path.join(home, "programs", "fleet");
+  mkdirSync(program, { recursive: true });
+  writeFileSync(path.join(program, "rulings.md"), "");
+  writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { w: { worktree: writer } } }));
+  mkdirSync(path.join(home, ".vibe-hook-scope", "fleet-binding"), { recursive: true });
+  writeFileSync(path.join(home, ".vibe-hook-scope", "fleet-binding", `${chat}.json`), JSON.stringify({ chat, home, program: "fleet" }));
+  assert.equal(allowed(onWriter), true, "relative evidence resolves in the writer's worktree");
+  assert.equal(record("colour", "Which colour should the writer's page use?", "fleet-chat-2", "--worktree", writer).ask, true);
+  assert.equal(allowed("Which colour should the writer's page use?"), false, "the writer's own question is not this chat's");
+});

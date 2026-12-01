@@ -183,7 +183,7 @@ function workerDeleteProblem(event, command) {
 export function watcherLaunchProblem(input) {
   const command = typeof input?.command === "string" ? input.command.replace(REDIRECT_AMPERSAND, " ") : "";
   const segments = commandSegments(command).filter(({ words }) => words.length > 0);
-  if (!segments.some(({ words }) => invokes(words, "watch.sh"))) return null;
+  if (!segments.some(({ words }) => invokes(words, "watch.sh") && !parsesOnly(words))) return null;
   if (input.run_in_background === true && segments.length === 1 && !BACKGROUND_AMPERSAND.test(command)) return null;
   return "start watch.sh only as its own Bash call with run_in_background, never with & or inside a compound command: a detached copy never reports to you and holds the lock (stop one with kill-guard.mjs own <pid>, then kill <pid>)";
 }
@@ -335,6 +335,14 @@ export function heavySlotProblem(command, rule) {
     }
   }
   return null;
+}
+
+/** Whether `words` run their script under a local shell's own `-n`, which reads the script and executes none of it. */
+function parsesOnly(words) {
+  const start = commandPrefix(words, 0).index;
+  if (!SHELLS.has(path.basename(words[start] ?? ""))) return false;
+  const options = words.slice(start + 1, invocationIndex(words));
+  return options.some((option) => option.includes("n")) && options.every((option) => /^-[abd-np-zA-Z]+$/.test(option));
 }
 
 function invokes(words, script) {

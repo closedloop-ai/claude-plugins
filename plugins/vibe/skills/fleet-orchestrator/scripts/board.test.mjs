@@ -145,6 +145,34 @@ test('DT 09 AC-9 refuses duplicate writer, branch and PR; records a scoped opera
   assert.equal(run([dir, 'writer', 'two', '--status', 'building']).status, 0);
 });
 
+test('a writer that ran, whose worktree and session are both gone, no longer blocks a launch; one that may still run does', (t) => {
+  const dir = tempDir(t);
+  const worktree = path.join(dir, 'gone');
+  const file = path.join(dir, 'board.json');
+  const saved = readFileSync(file, 'utf8');
+  const launch = (row, setup = () => {}) => {
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), writers: { old: { tickets: ['ISS-1'], where: 'local', worktree, head: 'a'.repeat(40), ...row } } }));
+    const undo = setup();
+    const result = run([dir, 'writer', 'new', '--tickets', 'ISS-1']);
+    undo?.();
+    return result;
+  };
+  assert.equal(launch({}).status, 0, 'nothing is left of the old writer');
+  const blocked = {
+    'its worktree is still there': [{ worktree: dir }],
+    'it is on another machine': [{ where: 'remote' }],
+    'its machine is not recorded': [{ where: undefined }],
+    'it has a pull request, which retirement verifies': [{ pr: '7', repo: 'o/r' }],
+    'it never reported a commit, so its worktree may not exist yet': [{ head: undefined }],
+    'its session is registered': [{}, () => { writeFileSync(path.join(dir, 'sessions.txt'), 'local old\n'); return () => rmSync(path.join(dir, 'sessions.txt')); }],
+  };
+  for (const [why, [row, setup]] of Object.entries(blocked)) {
+    const result = launch(row, setup);
+    assert.equal(result.status, 2, why);
+    assert.match(result.stderr, /ISS-1 already belongs to writer old/, why);
+  }
+});
+
 test('DT 09 AC-9 concurrent owners cannot both claim an unowned ticket', async t => {
   const dir = tempDir(t);
   const lock = path.join(dir, 'board.lock');

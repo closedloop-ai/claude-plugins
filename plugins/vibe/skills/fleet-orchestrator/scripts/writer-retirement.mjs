@@ -79,6 +79,15 @@ export function activeWriterSession(dir, name, row) {
   return Boolean(listed && !archived);
 }
 
+/**
+ * A local writer that ran (it reported a commit), holds no pull request to verify, and whose worktree and session are
+ * both gone: nothing of it can still be working on its tickets.
+ */
+export function abandonedWriter(dir, name, row) {
+  return Boolean(row.where === "local" && row.head && !row.pr && NAME.test(name))
+    && worktreePresence(row) === "absent" && !activeWriterSession(dir, name, row);
+}
+
 /** Form a retirement record only when the board row, verified PR and owning worktree agree. */
 export function writerRetirement({ dir, name, row, pr, at, readPull, remoteHost, remoteStateDir,
   presence = worktreePresence, active = activeWriterSession }) {

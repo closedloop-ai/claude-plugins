@@ -606,6 +606,24 @@ test("AC 12 keeps a contradiction out of defects in a reviewer receipt and criti
   }
 });
 
+test("an unmatched QUESTION is in the reviewer's receipt and stops the handoff, and a critic's still refuses the turn by its text", async t => {
+  const questions = [{ contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" }];
+  const finalBody = identity => JSON.stringify({ ...identity, findings: [], questions });
+  const { input, client, runtimeRead } = reviewFixture(t, { finalBody });
+  const { report } = await runManagedReviewer(input, async () => client);
+  const { receipt } = await acceptManagedReviewer({ ...input, report }, runtimeRead);
+  const saved = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.deepEqual(saved.questions, [{ kind: "QUESTION", ...questions[0], unmatched: true }]);
+  // The second read replays the saved result; the one problem it reports is the question.
+  const problems = reviewReceiptProblems([saved], saved.source).problems.filter(problem => problem.startsWith(input.role + ":"));
+  assert.equal(problems.length, 1, problems.join());
+  assert.match(problems[0], /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
+  const critic = criticFixture(t, { finalBody });
+  await assert.rejects(runManagedReviewer(critic.input, async () => critic.client),
+    /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
+  assert.ok(critic.readHelper().abandonedAt);
+});
+
 test("AC 12 refuses missing or changed tracker authority before launching any final helper kind", t => {
   const { input } = reviewFixture(t);
   const cli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));

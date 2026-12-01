@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import {
-  assertVibeSession, lastMessages, loadState, nextState, ORCHESTRATOR_PROVENANCE, parseCli, PLUGIN_LIST_TIMEOUT_MS, run, saveState,
+  assertVibeSession, lastMessages, loadState, nextState, ORCHESTRATOR_PROVENANCE, parseCli, run, saveState,
 } from './codex-session.mjs';
 import { FLEET_SECTION_NAME, WORKER_THREAD_SOURCE } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
 import * as sessions from './codex-session.mjs';
@@ -571,10 +571,6 @@ test('idle migration updates the load record after actor acknowledgements and re
   assert.equal(readFileSync(join(f.dir, 'board.json'), 'utf8'), '{"w1":"unchanged"}');
   assert.equal(readFileSync(join(f.dir, '.git/vibe-session.json'), 'utf8'), sessionBefore);
   assert.equal(assertVibeSession(f.dir).branch, 'vibe/original');
-});
-
-test('a cold plugin inventory has enough time to finish before launch or reload', () => {
-  assert.ok(PLUGIN_LIST_TIMEOUT_MS >= 60_000, `cold codex plugin list needs at least 60s, got ${PLUGIN_LIST_TIMEOUT_MS}`);
 });
 
 /** App Server answers as a live daemon does: a not-loaded turn summary, then newest-first item pages for that turn. */

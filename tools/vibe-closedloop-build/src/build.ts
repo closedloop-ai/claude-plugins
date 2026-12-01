@@ -62,7 +62,7 @@ export const EXCLUDED: readonly { pattern: RegExp; why: string }[] = [
   { pattern: /(?:^|\/)fixtures\//, why: "test fixtures" },
   { pattern: /(?:^|\/)(?:__pycache__|node_modules)\/|\.pyc$|(?:^|\/)\.DS_Store$/, why: "caches and installs" },
   { pattern: /(?:^|\/|-)test-fixtures?\.mjs$/, why: "test fixture modules, by name, as the generic scan exempts them" },
-  { pattern: /(?:^|\/|-)test-support\.mjs$/, why: "test support modules, by name, imported only by tests" },
+  { pattern: /(?:^|\/|-)test-support\.(?:mjs|d\.mts)$/, why: "test support modules, by name, imported only by tests" },
   {
     pattern: /^skills\/(?:vibe\/scripts\/skill-split|cl-sweep\/scripts\/core-client-fixture|codex-fleet-monitor\/scripts\/test-support|fleet-orchestrator\/scripts\/fleet-test-support)\.mjs$/,
     why: "test support imported only by tests",

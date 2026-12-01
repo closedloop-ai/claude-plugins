@@ -2,6 +2,8 @@
 // capability-binding launcher. Native dispatch skips session and graph tools.
 
 import { deny, eventCwd } from "./hook-dispatch.mjs";
+import { readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { commandCalls } from "./command-calls.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
@@ -22,6 +24,7 @@ const CAPABILITY_BOUND_ADVISORS = new Set([
 const STARTUP_ROLES = new Set(["vibe-requirements-worker", "vibe-setup-worker"]);
 const TAKEOVER_REVIEWERS = new Set(["vibe-adversarial-reviewer", "vibe-guardrails-reviewer"]);
 const LAUNCHER = "skills/vibe/scripts/dist/claude-worker.mjs";
+const PANE_NAME_MAX = 8;
 const REVIEW_RECEIPTS = "skills/handoff/scripts/review-receipts.mjs";
 
 const CODEX_GLOBAL_VALUES = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox",
@@ -70,10 +73,30 @@ export function agentLaunchProblem(input, cwd = process.cwd()) {
 }
 
 /** The PreToolUse result for a native vibe agent launch, or null. */
-export function agentGuard(event, home) {
+export function agentGuard(event, home, paneHost) {
   const problem = agentLaunchProblem(event?.tool_input, eventCwd(event))
+    ?? paneLaunchProblem(event, { home, ...paneHost })
     ?? writerBindingProblem(event, home);
   return problem ? deny(problem) : null;
+}
+
+/**
+ * A named agent can start as a pane teammate whose launch command is typed into a terminal. macOS cuts that line at
+ * about 1,024 characters, and the Agent tool still reports success for a process that never started. Names of 15 and 16
+ * characters went over the limit and names of 8 fit (2026-11-30, 2026-12-01).
+ */
+export function paneLaunchProblem(event, { home = os.homedir(), env = process.env, platform = process.platform } = {}) {
+  const name = event?.tool_input?.name;
+  if (typeof name !== "string" || name.length <= PANE_NAME_MAX || platform !== "darwin" || !opensPanes(home, env)) return null;
+  return `do not launch an agent named ${name}: its ${name.length} characters can push the pane's launch command past the terminal line limit, `
+    + `where it is cut off and the agent never starts while the Agent tool reports success. Use a name of ${PANE_NAME_MAX} characters or fewer with a short prompt that points at a brief file, or leave name out`;
+}
+
+function opensPanes(home, env) {
+  let mode;
+  try { mode = JSON.parse(readFileSync(path.join(home ?? os.homedir(), ".claude", "settings.json"), "utf8")).teammateMode; }
+  catch { /* No readable setting is the automatic mode. */ }
+  return mode === "tmux" || (mode !== "in-process" && Boolean(env.TMUX || env.ITERM_SESSION_ID));
 }
 
 /**

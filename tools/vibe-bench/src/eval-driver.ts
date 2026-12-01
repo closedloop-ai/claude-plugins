@@ -18,6 +18,7 @@ import { buildEvalBaseline, evalBaselineFileName, evalBaselineModelsMatchPolicy,
   resolveLastGreenEvalBaseline,
   resolveLatestEvalBaseline } from "./eval-baseline.ts";
 import type { EvalBaselineArtifact, EvalQuarantineEntry } from "./eval-baseline.ts";
+import { evalPluginClosure } from "./eval-plugin-closure.ts";
 import { evalCaseCatalog } from "./eval-selection.ts";
 import type { EvalCaseDefinition } from "./eval-selection.ts";
 import { classifyVibeChangeScopeBetween } from "./vibe-change-scope.ts";
@@ -388,38 +389,6 @@ export function codexEvalRunnerPath(): string {
 export function codexEvalBudgetSeconds(caseCount: number): number {
   if (!Number.isInteger(caseCount) || caseCount <= 0) throw new Error("eval-case-count-invalid");
   return Math.max(1800, caseCount * 90);
-}
-
-/**
- * A plugin and every plugin it depends on, transitively, read from the
- * manifests under one plugins folder. Each plugin is visited once, so a
- * dependency cycle ends; a dependency the folder lacks is refused.
- */
-function evalPluginClosure(pluginsRoot: string, plugin: string): ExpectedEvalPlugin[] {
-  const closure = new Map<string, ExpectedEvalPlugin>();
-  const pending = [plugin];
-  while (pending.length) {
-    const name = pending.shift()!;
-    if (closure.has(name)) continue;
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error("eval-plugin-dependency-invalid");
-    const manifestFile = join(pluginsRoot, name, ".claude-plugin", "plugin.json");
-    if (!existsSync(manifestFile)) throw new Error("eval-plugin-dependency-missing");
-    let manifest: Record<string, unknown>;
-    try { manifest = nativeObject(JSON.parse(readFileSync(manifestFile, "utf8")), "eval-plugin-manifest-invalid"); }
-    catch { throw new Error("eval-plugin-manifest-invalid"); }
-    if (manifest.name !== name || typeof manifest.version !== "string") {
-      throw new Error("eval-plugin-manifest-invalid");
-    }
-    const dependencies = manifest.dependencies === undefined ? []
-      : nativeArray(manifest.dependencies, "eval-plugin-dependency-invalid");
-    closure.set(name, { name, version: manifest.version,
-      path: realpathSync(join(pluginsRoot, name)) });
-    for (const dependency of dependencies) {
-      if (typeof dependency !== "string") throw new Error("eval-plugin-dependency-invalid");
-      pending.push(dependency);
-    }
-  }
-  return [...closure.values()];
 }
 
 const CASE_PLUGINS_LINE = /^plugins:[ \t]*(.*)$/;
