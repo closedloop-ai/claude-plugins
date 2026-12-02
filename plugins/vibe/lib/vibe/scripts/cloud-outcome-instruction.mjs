@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import { brotliCompressSync } from "node:zlib";
 import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { FAILURES_LABEL, LANE_FAILURES_LABEL, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { toolingRoot } from "./cloud-validation-recipes.mjs";
+
+const SHA = /^[a-f0-9]{40}$/;
 
 /** Files required to execute the shipped outcome writer in a private directory. */
 export const reporterFiles = Object.freeze([
@@ -32,6 +39,38 @@ export function outcomeSpec(request,lanes,key,managedHost) {
 export function hostReporter(request, lanes, key) {
   const { key: outcomeKey, repository, probe, frozen, artifact } = outcomeSpec(request, lanes, key, true);
   return { files: [...reporterFiles], key: outcomeKey, repository, probe, frozen, artifact };
+}
+
+/**
+ * The tooling commit that holds the installed reporter: the request's pinned runtime tool, else the commit Claude Code
+ * recorded when it installed this plugin's name and version (a Codex install of the same version has the same files).
+ * Null when neither exists; the in-cloud hash check refuses a commit whose reporter bytes differ.
+ */
+function reporterCommit(request) {
+  if (validTool(request.runtimeTool)) return request.runtimeTool.commit;
+  let self;
+  try { self = pluginInstall(import.meta.url); } catch { return null; }
+  let registry;
+  try { registry = JSON.parse(readFileSync(path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json"), "utf8")); } catch { return null; }
+  const records = registry?.plugins?.[`${self.name}@${pluginMarketplace(self)}`];
+  const record = Array.isArray(records) ? records.find((entry) => entry?.version === self.version && SHA.test(entry?.gitCommitSha ?? "")) : null;
+  return record?.gitCommitSha ?? null;
+}
+
+/**
+ * The reporter comes from its tooling commit by a short fetch the agent copies exactly, checked against the installed
+ * bytes. The inline payload (about 20 KB of base64) was one Sonnet could not copy, so a Desktop run whose five lanes
+ * all exited 0 returned no result (session cse_01H58iagT4c64SNRaKLqBbgw).
+ */
+function fetchedReporter(spec, commit) {
+  const root = toolingRoot + "/lib/vibe/scripts";
+  const sha = createHash("sha256").update(Buffer.concat(reporterFiles.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
+  const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
+  const files = reporterFiles.join(" ");
+  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && ` +
+    `for f in ${files}; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat ${files} | sha256sum | cut -c1-64)" = ${sha})`;
+  const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
+  return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
 }
 
 function portableReporter(spec) {
@@ -68,7 +107,9 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
       : "The managed runner runs the shipped reporter itself after its lanes, and its first output line is the bounded machine record. Do not run a reporter yourself; keep that line in the run log by reading the runner's output.",
     ...failures,
   ].join("\n\n");
-  const reporter=compact ?? portableReporter(outcomeSpec(request,lanes,key,managedHost));
+  const spec = () => outcomeSpec(request,lanes,key,managedHost);
+  const commit = compact ? null : reporterCommit(request);
+  const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
   // A workflow brief's runner writes every lane record itself (cloud-workflow-brief.mjs), so the agent is told to write none.
   const records = compact ? [
     "The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Never place private lane evidence in an outcome artifact.",

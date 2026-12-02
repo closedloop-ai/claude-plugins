@@ -56,8 +56,11 @@ async function killedLauncher(t, signal, acknowledged) {
   return { ...f, receipt, held };
 }
 
-/** Request `key` asking for admission 15 minutes after the launch, past LAUNCH_WINDOW_MS, with `remote` as the provider. */
-const admitLater = (f, key, receipt, remote, action) => withCloudValidationAdmission({ home: f.home, account: ACCOUNT, key, receipt, metadata: {}, timeoutMs: 300, sleepMs: 20,
+/**
+ * Request `key` asking for admission 15 minutes after the launch, past LAUNCH_WINDOW_MS, with `remote` as the provider.
+ * One slot, so the killed launcher's reservation fills the account.
+ */
+const admitLater = (f, key, receipt, remote, action) => withCloudValidationAdmission({ home: f.home, account: ACCOUNT, key, receipt, metadata: {}, timeoutMs: 300, sleepMs: 20, capacity: 1,
   now: () => Date.now() + 15 * 60 * 1000, report: () => {}, recover: (entry) => recoverValidationReservation(entry, { ledger: { runs: [] }, remote }) }, action);
 const BUSY = { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" };
 

@@ -6,12 +6,19 @@ import { processIdentityStatus, readProcessIdentity } from "../../../shared/proc
 import { acquire, release } from "./e2e-lock.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 
-// A standing routine owns its configuration and its current provider run until the run is terminal.
-export const CLOUD_VALIDATION_CAPACITY = 1;
+// Validations one account runs at once. Measured 2026-12-02 on the pinned environment: seven Sonnet sessions ran at
+// once and none was refused (cse_01H58iagixaiYxaLKWAi8tzq, cse_01H58iaebWoaUBxK7wprDhCH, cse_01H58iafVjKHHNew73tsYcEJ,
+// cse_01H58iacg8JfytzdBfyQvmfx, cse_01H58iah25UcRZLU85icXi5s, cse_01H58iagK5PXKJM6UC7ES1Zr, cse_01H58iagWGazkKdUCDGCUQEh).
+// Seven is the most tried, a lower bound, not a ceiling: https://code.claude.com/docs/en/routines ("Usage and limits")
+// names an account limit on tasks running at the same time without a number. Launches still pass one at a time through
+// the standing routine's lock and its hourly run limit (cloud-routines.mjs ROUTINE_RUNS_PER_HOUR).
+export const CLOUD_VALIDATION_CAPACITY = 7;
 // An accepted run logs its launch marker within minutes. Past this window a launch whose launcher is gone, that no
 // provider run acknowledged and that every provider read proved absent is reclaimed, so the queue never waits on it forever.
 export const LAUNCH_WINDOW_MS = 10 * 60 * 1000;
 const BUSY = "CLOUD_VALIDATION_QUEUE_TIMEOUT";
+// The lock wait every queue change gets at least, so a request past its deadline still leaves the queue.
+const LOCK_WAIT_FLOOR_MS = 5_000;
 const TERMINAL = new Set(["completed", "failed", "canceled", "cancelled", "archived"]);
 // Recovery's answers when the provider proves nothing: every read succeeded, or a read threw.
 const UNPROVEN = new Set(["unknown", "unreadable"]);
@@ -29,11 +36,16 @@ function readQueue(file) {
   return state;
 }
 
-/** Change one account's queue under its lock. */
-async function updateQueue(file, change) {
+/**
+ * Change one account's queue under its lock, waiting for the lock up to `waitMs`. A queued request passes the time
+ * left before its own deadline: a fixed 5-second wait failed queued requests under contention while their deadlines
+ * had minutes left (two queued requests failed after 591 s and 32 s).
+ */
+async function updateQueue(file, change, waitMs = LOCK_WAIT_FLOOR_MS) {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const lock = path.join(path.dirname(file), "queue.lock");
   const holder = { pid: process.pid, token: randomUUID(), purpose: "cloud-validation-queue" };
-  const locked = await acquire(lock, holder, { waitSeconds: 5, pollMs: 10 });
+  const locked = await acquire(lock, holder, { waitSeconds: Math.max(LOCK_WAIT_FLOOR_MS, waitMs) / 1000, pollMs: 10 });
   if (!locked.acquired) throw new Error("cloud validation queue state is busy; retry the exact request");
   try {
     const current = readQueue(file);
@@ -56,6 +68,7 @@ function abandonedRecord(entry, reason) {
 export async function withCloudValidationAdmission({ home, account, key, receipt, metadata, timeoutMs, signal, recover, now = Date.now,
   wait = (ms, currentSignal) => delay(ms, undefined, { signal: currentSignal }), sleepMs = 500,
   drainUnbound = false, report = (line) => process.stderr.write(`${line}\n`), identityOf = readProcessIdentity, launchWindowMs = LAUNCH_WINDOW_MS,
+  capacity = CLOUD_VALIDATION_CAPACITY,
 }, action) {
   const queues = queuesDir(home);
   // The first verified pin must wait for any earlier unbound provider run, including an interrupted launch.
@@ -63,15 +76,24 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
     await withCloudValidationAdmission({home, account:"unbound-validation", key:"drain:"+account+":"+key, receipt, metadata,
       timeoutMs,signal,recover,now,wait,sleepMs,report,identityOf,launchWindowMs,drainUnbound:true},async()=>{});
   }
-  const dir = path.join(queues,identityKey(account));
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, "queue.json");
+  // Each slot is its own one-run queue; slot 0 keeps the account's original queue file. Unbound runs keep one slot.
+  const slots = Array.from({ length: account === "unbound-validation" ? 1 : Math.max(1, capacity) },
+    (_, slot) => path.join(queues, identityKey(slot === 0 ? account : `${account}#${slot}`), "queue.json"));
+  const load = (candidate) => {
+    const state = readQueue(candidate);
+    return state.active?.key === key || state.queued.some((entry) => entry.key === key) ? -1 : (state.active ? 1 : 0) + state.queued.length;
+  };
+  // The slot already holding this request, else the least loaded, the lowest first.
+  let file = slots.reduce((best, candidate) => load(candidate) < load(best) ? candidate : best);
   const owner = { token: randomUUID(), pid: process.pid, identity: identityOf(process.pid), key, receipt, metadata };
   const deadline = now() + timeoutMs;
   if (!owner.identity) throw new Error("cloud validation could not determine its exact queue process identity");
-  report(`CLOUD_VALIDATION_CAPACITY ${CLOUD_VALIDATION_CAPACITY}: one active validation per account; excess requests wait in order`);
+  report(`CLOUD_VALIDATION_CAPACITY ${slots.length}: at most ${slots.length} active validation${slots.length === 1 ? "" : "s"} per account; excess requests wait in order`);
   const alive = (entry) => launcherAlive(entry, identityOf);
-  const update = (change) => updateQueue(file, change);
+  let selected = false;
+  // Waiting, a change waits up to the request's own deadline; admitted, it may be past that deadline after a long run,
+  // and still gets the request's whole queue budget so a busy lock never replaces the run's result.
+  const update = (change) => updateQueue(file, change, selected ? timeoutMs : deadline - now());
 
   await update((state) => {
     const previous = state.queued.find((entry) => entry.key === key);
@@ -79,15 +101,17 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
     if (previous) Object.assign(previous, owner);
     else state.queued.push(owner);
   });
-  let selected = false;
   let unresolved = false;
   // Admitted onto a receipt the person already abandoned: such a request refuses before any launch, so it holds nothing.
   let abandonedBefore = false;
   try {
     while (!selected) {
       signal?.throwIfAborted();
+      // Each liveness check runs ps, so it reads an unlocked snapshot: run under the lock, every waiter's poll held it
+      // for one ps per queued entry. The atomic rename keeps the snapshot whole; only tokens it proved gone are dropped.
+      const goneTokens = new Set(readQueue(file).queued.filter((entry) => entry.token !== owner.token && !alive(entry)).map(({ token }) => token));
       const active = await update((state) => {
-        const gone = state.queued.filter((entry) => entry.token !== owner.token && !alive(entry));
+        const gone = state.queued.filter((entry) => goneTokens.has(entry.token));
         state.queued = state.queued.filter((entry) => !gone.includes(entry));
         state.abandoned = [...state.abandoned, ...gone.map(({ key: queuedKey }) => ({ key: queuedKey, reason: "owner exited before launch" }))].slice(-200);
         if (!state.active && state.queued[0]?.token === owner.token) {
@@ -124,7 +148,15 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
         });
       }
       if (selected) break;
-      if (now() >= deadline) throw Object.assign(new Error(`${BUSY}: this request did not launch; retry the same request after the active reservation settles`), { code: BUSY });
+      // A slot that is free with nobody waiting takes this request rather than leaving it behind a long run.
+      const free = slots.find((candidate) => candidate !== file && load(candidate) === 0);
+      if (free && active?.token !== owner.token) {
+        await update((state) => { state.queued = state.queued.filter((entry) => entry.token !== owner.token); });
+        file = free;
+        await update((state) => { state.queued.push(owner); });
+        continue;
+      }
+      if (now() >= deadline) throw Object.assign(new Error(`${BUSY}: this request did not launch before its queue deadline; every validation slot stayed taken. Retry the same request after one settles`), { code: BUSY });
       await wait(Math.min(sleepMs, Math.max(1, deadline - now())), signal);
     }
     // Called before the provider run with its launch nonce, and again with the run and session ids the moment it is acknowledged.

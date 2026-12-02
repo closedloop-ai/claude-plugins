@@ -26,6 +26,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { acquire, release } from "./e2e-lock.mjs";
 import { legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
@@ -41,6 +42,13 @@ const STANDING_CRON = "0 0 1 1 *";
 const TOKEN_LINE = "VIBE_ROUTINE_TOKEN";
 /** Run records kept; proved removals are all kept (ids and times only), so an old receipt is never re-queued. */
 const KEEP_RUNS = 200;
+/**
+ * Runs one routine may start in an hour: "Run now", API fires and re-running a one-off task share 30 per hour per
+ * routine, and the action fails until the window resets (https://code.claude.com/docs/en/routines, "Usage and
+ * limits"). Every launch on this machine goes through its one standing routine, so this is the machine's launch rate.
+ */
+export const ROUTINE_RUNS_PER_HOUR = 30;
+const HOUR_MS = 60 * 60 * 1000;
 const ROUTINE_ID = /^[\w-]+$/;
 const RECEIPT_BYTES = 1024 * 1024;
 const LOCK_POLL_MS = 1000;
@@ -232,7 +240,9 @@ function confirmConnectors(updated, allowlist) {
  * run it, and record the run's session id in the ledger before the lock is released. `afterRun` receives the
  * launch with the acknowledged run and session ids before the ledger is written.
  */
-export async function runOnStanding({ remote, home = os.homedir(), environment, ccr, brief, allowlist = [], label, waitMs, refusal, account = currentClaudeAccount, requestKey, beforeRun, afterRun }) {
+export async function runOnStanding({ remote, home = os.homedir(), environment, ccr, brief, allowlist = [], label, waitMs, refusal, account = currentClaudeAccount, requestKey, beforeRun, afterRun,
+  now = Date.now, sleep = (ms) => delay(ms), report = (line) => process.stderr.write(`${line}\n`) }) {
+  const deadline = now() + (waitMs ?? 0);
   return withRoutineLock(home, waitMs, async () => {
     const ledger = readLedger(home);
     requireLedgerPin(ledger, environment, home, account);
@@ -249,6 +259,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       standing = null;
     }
     standing ??= createStanding(ledger, { home, remote, ccr, environment, refusal });
+    await withinHourlyRuns(ledger, standing.id, { now, sleep, report, deadline });
     // An allow-listed connector is set on the same routine through update; one a fresh create did not attach is refused.
     const connectorsFor = (routine) => {
       if (allowlist.length === 0) return [];
@@ -568,4 +579,19 @@ export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 
     writeLedger(home, ledger);
     return ledger;
   });
+}
+
+/**
+ * Wait, holding the routine lock, until the standing routine is under its hourly run limit, or refuse with the limit
+ * named when the wait would pass the request's deadline. The provider would fail the run itself; this says why first.
+ */
+async function withinHourlyRuns(ledger, routineId, { now, sleep, report, deadline }) {
+  const started = ledger.runs.filter((run) => run.routineId === routineId).map((run) => Date.parse(run.startedAt ?? ""))
+    .filter((at) => Number.isFinite(at) && now() - at < HOUR_MS).sort((a, b) => a - b);
+  if (started.length < ROUTINE_RUNS_PER_HOUR) return;
+  const opens = started[started.length - ROUTINE_RUNS_PER_HOUR] + HOUR_MS;
+  const limit = `CLOUD_ROUTINE_HOURLY_LIMIT: this machine's standing routine started ${started.length} runs in the last hour, and a routine may start ${ROUTINE_RUNS_PER_HOUR} an hour (https://code.claude.com/docs/en/routines, "Usage and limits")`;
+  if (opens > deadline) throw Object.assign(new Error(`${limit}; the next run can start at ${new Date(opens).toISOString()}, past this request's deadline. Retry the same request then`), { code: "CLOUD_ROUTINE_HOURLY_LIMIT" });
+  report(`${limit}; waiting until ${new Date(opens).toISOString()} to launch`);
+  await sleep(Math.max(0, opens - now()));
 }

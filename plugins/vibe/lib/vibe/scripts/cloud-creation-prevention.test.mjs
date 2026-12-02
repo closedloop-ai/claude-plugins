@@ -8,6 +8,7 @@ import { confirmCloudEnvironment } from "./cloud-validation-environment.mjs";
 import { checkCloudSetup } from "./cloud-environment.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger, recordEnvironmentPin, runOnStanding } from "./cloud-routines.mjs";
 import { createStreamDir, remoteTriggerPrompt } from "./cloud-trigger-stream.mjs";
+import { writeAtomic } from "./owned-state.mjs";
 import { remoteTrigger, validateCommit } from "./cloud-worker.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
@@ -320,4 +321,39 @@ test("the check command derives the live account itself and fails a changed or u
   assert.equal(unverified.row?.code, "CLOUD_ACCOUNT_UNVERIFIED");
   fake(`printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","storedClaudeAiLogin":true,"accountUuid":"${PINNED}"}'; exit 0`);
   assert.equal(check().row?.ok, true, "the pinned account and environment match");
+});
+
+// ISS-15038: every launch on a machine runs its one standing routine, and a routine may start 30 runs an hour; past that
+// the provider fails the run. The thirty-first launch waits for the window when it can, and otherwise says why.
+test("ISS-15038 the standing routine's thirty-first run in an hour waits for the window or refuses naming the limit", async (t) => {
+  const { ROUTINE_RUNS_PER_HOUR } = await import("./cloud-routines.mjs");
+  const fixture = makeHome("vibe-routine-hourly-");
+  t.after(fixture.cleanup);
+  const { home } = fixture;
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT });
+  let clock = Date.parse("2026-12-02T23:00:00Z"), runs = 0;
+  const actions = [];
+  const remote = (action) => {
+    actions.push(action);
+    if (action === "create" || action === "update") return { trigger: { id: "standing", mcp_connections: [] } };
+    if (action === "run") return { run_id: `run-${++runs}` };
+    assert.fail("unexpected remote operation " + action);
+  };
+  const lines = [], slept = [];
+  const start = (waitMs) => runOnStanding({ home, remote, account: () => ACCOUNT, environment: { id: ENV }, ccr: { environment_id: ENV },
+    brief: "harmless fixture", waitMs, now: () => clock, sleep: async (ms) => { slept.push(ms); clock += ms; }, report: (line) => lines.push(line) });
+  for (let index = 0; index < ROUTINE_RUNS_PER_HOUR; index++) await start(1000);
+  const ledger = readLedger(home);
+  // The ledger stamps real start times; place the thirty runs one minute apart inside the fixture's hour.
+  ledger.runs.forEach((run, index) => { run.startedAt = new Date(clock - (ROUTINE_RUNS_PER_HOUR - index) * 60_000).toISOString(); });
+  writeAtomic(ledgerPath(home), ledger);
+  actions.length = 0;
+  await assert.rejects(start(60_000), (error) => error.code === "CLOUD_ROUTINE_HOURLY_LIMIT"
+    && /started 30 runs in the last hour, and a routine may start 30 an hour \(https:\/\/code\.claude\.com\/docs\/en\/routines/.test(error.message)
+    && /past this request's deadline\. Retry the same request then$/.test(error.message));
+  assert.deepEqual(actions, [], "nothing is sent past the limit");
+  await start(31 * 60_000);
+  assert.deepEqual(slept, [30 * 60_000], "the oldest run of the hour leaves the window after thirty minutes");
+  assert.match(lines[0], /^CLOUD_ROUTINE_HOURLY_LIMIT: .* waiting until 2026-12-02T23:30:00\.000Z to launch$/);
+  assert.deepEqual(actions, ["update", "run"]);
 });

@@ -4,7 +4,6 @@ import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSy
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
 
 const NO_INPUT = "ignore";
 const UNPRIVILEGED_FALLBACK = 65534;
@@ -18,63 +17,17 @@ const HOST_TIMEOUT = 15 * 60_000;
 
 function digest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
-const API_VALUES = {
-  AWS_ACCESS_KEY_ID: /^test-(?:aws-)?(?:access-)?key(?:-id)?$/,
-  AWS_SECRET_ACCESS_KEY: /^test-(?:aws-)?(?:secret-)?key$/,
-  AWS_REGION: /^(?:us|eu|ap|ca|sa|af|me|il|mx)-[a-z]+-[1-9]$/,
-};
-
-function optional(read, file) {
-  try { return read(file); } catch { return null; }
-}
-
-function apiFixture(read, recipe) {
-  if (!recipe?.apiFixture || !recipe.apiWorkflowPattern) return null;
-  const { apiFixture: fixturePath, apiSetup: setupPath, apiWorkflow: workflowPath } = recipe;
-  const bytes = optional(read, fixturePath);
-  if (typeof bytes !== "string" || bytes.length > 512) return null;
-  const setup = optional(read, setupPath);
-  const workflow = optional(read, workflowPath);
-  const source = /^\s*(?:dotenv\.config|dotenvConfig)\s*\(\s*\{[^;]*["']\.env\.test["']/m.test(setup ?? "") ? setupPath
-    : new RegExp(recipe.apiWorkflowPattern, "m").test(workflow ?? "") ? workflowPath : null;
-  if (!source) return null;
-  const values = {};
-  for (const raw of bytes.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const match = /^([A-Z_]+)=([a-z0-9-]+)$/.exec(line);
-    if (!match || Object.hasOwn(values, match[1]) || !Object.hasOwn(API_VALUES, match[1]) || !API_VALUES[match[1]].test(match[2])) return null;
-    values[match[1]] = match[2];
-  }
-  const keys = Object.keys(values).sort();
-  if (keys.length !== Object.keys(API_VALUES).length) return null;
-  return { metadata: { path: fixturePath, source, sha256: digest(bytes), sourceSha256: digest(source === setupPath ? setup : workflow), keys }, values };
-}
-
-/** Bind API test fixture metadata to exact committed bytes. Keep its values out of requests and receipts. */
-export function cloudApiEnvironment(read, commit, recipe) {
-  const fixture = apiFixture(read, recipe);
-  return fixture ? { ...fixture.metadata, commit } : null;
-}
-
-function hostApiEnvironment(root, declaration, run, recipe, options) {
-  const read = (file) => {
-    const result = run("git", ["show", `HEAD:${file}`], options);
-    if (result.exitCode !== 0) throw new Error("approved fixture file is missing");
-    return result.stdoutTail;
-  };
-  const head = run("git", ["rev-parse", "HEAD"], options);
-  const fixture = apiFixture(read, recipe);
-  if (!fixture || head.exitCode !== 0 || declaration.commit !== head.stdoutTail.trim() ||
-      !isDeepStrictEqual(declaration, { ...fixture.metadata, commit: declaration.commit })) return null;
-  return fixture.values;
-}
-
-function redactFixture(result, values) {
-  for (const field of ["stdoutTail", "stderrTail", "diagnosis"]) {
-    for (const value of Object.values(values ?? {})) result[field] = String(result[field] ?? "").replaceAll(value, "[test fixture]");
-  }
-  return result;
+/**
+ * An API test lane runs with exactly the environment the provider's CI step gives the same tests: every key matching
+ * the recipe's `apiEnvironment.clear` pattern is removed from the lane, then its `values` are set. A committed fixture
+ * of test credentials contradicted that step, which sets no credentials, and the repository's own key schema.
+ */
+export function apiTestEnvironment(env, recipe) {
+  const contract = recipe?.apiEnvironment;
+  if (!contract || typeof contract.clear !== "string" || !contract.values || typeof contract.values !== "object")
+    throw new Error("the provider recipe declares no API test environment");
+  const clear = new RegExp(contract.clear);
+  return { ...Object.fromEntries(Object.entries(env).filter(([key]) => !clear.test(key))), ...contract.values };
 }
 
 /** Reserve an exclusive per-lane range in the cloud host's private state and release it only by exact owner. */
@@ -648,13 +601,17 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         args.push("--concurrency=1",...forwarded);
       }
       if (command === "pnpm" && program === "typecheck") env.TURBO_TYPECHECK_CONCURRENCY = "1";
-      const values = lane.envSource ? hostApiEnvironment(root, lane.envSource, run, contract?.data?.recipes?.cloudValidation,{cwd:root,env,...actor}) : null;
-      if (lane.envSource && !values) return skipped(lane.name, "approved committed non-secret test fixture differs; run on L2 (remote slot heavy)");
+      let laneEnv = env;
+      try { if (lane.apiTest === true) laneEnv = apiTestEnvironment(env, contract?.data?.recipes?.cloudValidation); }
+      catch (error) { return skipped(lane.name, `${error.message}; run on L2 (remote slot heavy)`); }
+      // A setup lane runs the repository's own bootstrap, which tells a Claude cloud session from a local checkout by
+      // this marker; without it the bootstrap wrote local stub settings that the API lanes refuse.
+      if (lane.prerequisite === true && environment.CLAUDE_CODE_REMOTE === "true") laneEnv = { ...laneEnv, CLAUDE_CODE_REMOTE: "true" };
       // Environment setup (the repository bootstrap and the workspace builds the lanes depend on) runs as root, and the
       // actor then owns what it wrote. As the actor, a workspace build's pnpm self-install of the pinned version stalled
       // with no CPU for 39 minutes while the same bootstrap finished in 37 s as root (r17).
       const rootSetup = asRoot && lane.prerequisite === true;
-      const options = rootSetup ? { cwd: root, env: rootSetupEnvironment({ ...env, ...values }, environment, root) } : { cwd: root, env: { ...env, ...values }, ...actor };
+      const options = rootSetup ? { cwd: root, env: rootSetupEnvironment(laneEnv, environment, root) } : { cwd: root, env: laneEnv, ...actor };
       if (command === "pnpm" && args.slice(0, 3).join(" ") === "control up web") {
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
@@ -673,7 +630,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       }
       if (rootSetup) { provision(root, actor); provision(home, actor); }
       if (lane.prerequisite && includingBrowser.exitCode !== 0) prerequisiteFailure = lane.name;
-      return { name: lane.name, ...redactFixture(includingBrowser, values), runtime: { uid: rootSetup ? 0 : actor.uid, ports: [ports.first, ports.last] } };
+      return { name: lane.name, ...includingBrowser, runtime: { uid: rootSetup ? 0 : actor.uid, ports: [ports.first, ports.last] } };
     };
     // Each lane reports its own wall time as it ends, so a run cut off by a host limit still shows where the time went.
     return lanes.map((lane, index) => {
