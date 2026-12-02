@@ -41,7 +41,7 @@ export function linkedCloudFixture(gitAt) {
   gitAt(root, 'worktree', 'add', '-b', 'vibe/iss-13804-cloud-dispatch', worktree);
   const gitDir = gitAt(worktree, 'rev-parse', '--absolute-git-dir');
   const now = new Date().toISOString();
-  writeSessionRecord(worktree, { slug: 'iss-13804-cloud-dispatch', branch: 'vibe/iss-13804-cloud-dispatch', summary: 'Cloud worker test', ticket: 'ISS-13804', liveTicket: 'ISS-13804', liveTicketCreatedBySession: false, status: 'active', mode: 'blank', operator: OPERATOR, baseCommit: gitAt(worktree, 'rev-parse', 'HEAD'), createdAt: now, lastActiveAt: now });
+  writeSessionRecord(worktree, { slug: 'iss-13804-cloud-dispatch', branch: 'vibe/iss-13804-cloud-dispatch', summary: 'Cloud worker test', ticket: 'ISS-13804', liveTicket: 'ISS-13804', liveTicketCreatedBySession: false, status: 'active', mode: 'blank', operator: OPERATOR, baseCommit: gitAt(worktree, 'rev-parse', 'HEAD'), createdAt: now, lastActiveAt: now, flagKeys: { surfaces: [] } });
   writeFileSync(path.join(gitDir, 'vibe-spec-card.json'), JSON.stringify({ stage: 'locked', source: 'ISS-13804', criteria: [{ id: 'AC-1', text: 'Dispatch autonomously.', source: 'ISS-13804 v2' }] }), { mode: 0o600 });
   return { root, worktree, gitDir, remote };
 }

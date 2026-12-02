@@ -12,7 +12,7 @@ test("prevention remote readiness accepts bound legacy evidence and rejects stal
   const { dir, run, evidence } = fixture(t);
   const head = "a".repeat(40);
   const base = "b".repeat(40);
-  const args = ["writer", "remote-proof", "--tickets", "ISS-7", "--where", "remote", "--worktree", "/fixture/remote",
+  const args = ["writer", "remote-proof", "--tickets", "ISS-7", "--where", "remote", "--worktree", "/fixture/remote", "--branch", "feat/remote-proof",
     "--head", head, "--ready", head, "--base", base];
   const placed = run("placement", "ISS-7", "--evidence", evidence("app", NEEDS_APP));
   assert.equal(placed.status, 0, placed.stderr);

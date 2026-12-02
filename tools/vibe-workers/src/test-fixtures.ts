@@ -47,7 +47,7 @@ export function fixture() {
   keepFixtureMaintenanceForeground(worktree);
   execFileSync("git", ["commit", "--allow-empty", "-m", "Fixture initial state"], { cwd: worktree, stdio: "ignore" });
   const metadata = join(worktree, ".git");
-  writeFileSync(join(metadata, "vibe-session.json"), JSON.stringify({ worktree, branch: "vibe/test", provider: PROVIDER_BINDING }));
+  writeFileSync(join(metadata, "vibe-session.json"), JSON.stringify({ worktree, branch: "vibe/test", provider: PROVIDER_BINDING, flagKeys: { surfaces: [] } }));
   const agentRoot = join(base, "vibe");
   mkdirSync(join(agentRoot, "agents"), { recursive: true });
   mkdirSync(join(agentRoot, ".claude-plugin"));

@@ -2,7 +2,7 @@
 // its worktree. These run the gates that read them against both places.
 
 import assert from "node:assert/strict";
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { localPlanPaths } from "../../vibe/scripts/local-plans.mjs";
@@ -13,6 +13,8 @@ import { put } from "./diff-rules-test-fixture.mjs";
 import { runDiffRules } from "./diff-rules.mjs";
 
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
+const { proofGateProblems, writeMutantInventory } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
+const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const FOLDER = ".closedloop-ai";
 const LOG = `${FOLDER}/vibe-changes.md`;
 const SQL = "packages/database/prisma/migrations/20261201000000_fresh/migration.sql";
@@ -110,6 +112,65 @@ for (const [name, place] of REFUSED) {
     assert.deepEqual(decisionTableProblems(fixture.checkout), []);
   });
 }
+
+const INVENTORY = "\n## Mutant Inventory\n\n| Test file | Case | Mutation | Outcome |\n| --- | --- | --- | --- |\n| `src/a.test.mjs` | adds | add subtracts | killed |\n";
+const NO_INVENTORY = "the session decision table has no ## Mutant Inventory section for the mutation log's runs that still hold (proof-receipts.mjs inventory)";
+
+/** Log one killed mutant on the current tree, so the gate requires the inventory that lists it. */
+function logMutant(fixture) {
+  put(fixture.checkout, { ".git/vibe-proof-receipt.json": JSON.stringify({ mutationLog: [{ path: "src/a.test.mjs", case: "adds",
+    mutation: "add subtracts", outcome: "killed", restoredExit: 0, treeSha256: sourceIdentity(fixture.checkout).treeSha256 }] }) });
+}
+
+/** What the proof gate says about the mutant inventory of the table it reads. */
+function inventoryProblems(fixture) {
+  return proofGateProblems(fixture.checkout, { base: fixture.git("rev-parse", "HEAD") }).filter((problem) => /mutant inventory|Mutant Inventory/.test(problem));
+}
+
+for (const [name, place] of REFUSED) {
+  test(`a worktree decision table that is ${name} holds no mutant inventory`, (t) => {
+    const fixture = repo(t);
+    const recordedTable = localPlanPaths(fixture.checkout, { binding: null }).decisionTable;
+    place(fixture, `${FOLDER}/decision-tables/${path.basename(recordedTable)}`, `${TABLE}${INVENTORY}`);
+    logMutant(fixture);
+    assert.deepEqual(inventoryProblems(fixture), [NO_INVENTORY], "the copy's rows do not count");
+    assert.equal(writeMutantInventory(fixture.checkout).table, recordedTable, "the inventory is written to the table the gate reads");
+    assert.deepEqual(inventoryProblems(fixture), []);
+  });
+}
+
+test("the mutant inventory is written to and checked in the untracked worktree table the decision-table gate reads", (t) => {
+  const fixture = repo(t);
+  const recordedTable = localPlanPaths(fixture.checkout, { binding: null }).decisionTable;
+  const copy = `${FOLDER}/decision-tables/${path.basename(recordedTable)}`;
+  mkdirSync(path.dirname(recordedTable), { recursive: true });
+  writeFileSync(recordedTable, `${TABLE.replace("\nAligned", "\nNot aligned")}${INVENTORY}`);
+  put(fixture.checkout, { [copy]: TABLE });
+  logMutant(fixture);
+  assert.deepEqual(decisionTableProblems(fixture.checkout), [], "ROOT the gate reads the worktree table");
+  assert.deepEqual(inventoryProblems(fixture), [NO_INVENTORY], "the git directory's rows do not count");
+  // With no session record the table is named after the checkout's own folder, whatever link names it.
+  symlinkSync(fixture.checkout, path.join(path.dirname(fixture.checkout), "other"));
+  writeMutantInventory(path.join(path.dirname(fixture.checkout), "other"));
+  assert.match(readFileSync(path.join(fixture.checkout, copy), "utf8"), /\| `src\/a\.test\.mjs` \| adds \| add subtracts \| killed \|/);
+  assert.deepEqual(inventoryProblems(fixture), []);
+  assert.deepEqual(decisionTableProblems(fixture.checkout), []);
+});
+
+test("a bound session's worktree table that is a symlink holds no mutant inventory and is never written through", (t) => {
+  const fixture = repo(t);
+  put(fixture.checkout, { ".git/vibe-session.json": JSON.stringify({ status: "active", slug: "wt", provider: PROVIDER_BINDING }) });
+  const { decisionTable, inWorktree } = localPlanPaths(fixture.checkout);
+  assert.equal(inWorktree, true);
+  put(fixture.checkout, { "linked/table.md": `${TABLE}${INVENTORY}` });
+  mkdirSync(path.dirname(decisionTable), { recursive: true });
+  symlinkSync(path.join(fixture.checkout, "linked/table.md"), decisionTable);
+  logMutant(fixture);
+  assert.deepEqual(inventoryProblems(fixture), [NO_INVENTORY]);
+  assert.throws(() => writeMutantInventory(fixture.checkout), /not a contained regular file/);
+  assert.equal(readFileSync(path.join(fixture.checkout, "linked/table.md"), "utf8"), `${TABLE}${INVENTORY}`);
+  assert.equal(existsSync(decisionTable), true);
+});
 
 test("the decision-table gate reads the untracked table in the worktree over the one in the git directory", (t) => {
   const fixture = repo(t);

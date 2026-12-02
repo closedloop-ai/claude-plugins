@@ -22,17 +22,23 @@ function scriptKind(file: string): ts.ScriptKind | null {
   return extension ? SCRIPT_KINDS[extension] ?? null : null;
 }
 
+/** TypeScript recovers from malformed input, so acceptance checks must inspect the parse diagnostics. */
+function parsedSourceFile(file: string, source: string): ts.SourceFile | null {
+  const kind = scriptKind(file);
+  if (kind === null) return null;
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
+  return diagnostics.length === 0 ? tree : null;
+}
+
 /**
  * Parses one JavaScript or TypeScript file with the compiler bundled into the
  * vibe plugin and prints its AST without comments. A null result is a proof
  * failure, never evidence that an edit is comment-only.
  */
 export function commentlessAst(file: string, source: string): string | null {
-  const kind = scriptKind(file);
-  if (kind === null) return null;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
-  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
-  if (diagnostics.length > 0) return null;
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return null;
   return ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed }).printFile(tree);
 }
 
@@ -149,6 +155,177 @@ export function awaitedLocalCompareLines(file: string, source: string): number[]
 const TEST_RUNNERS = new Set(["node:test", "vitest", "@playwright/test"]);
 type SourceSpan = { start: number; end: number };
 
+const CASE_FUNCTIONS = new Set(["it", "test"]);
+const CASE_MODIFIERS = new Set(["only", "skip", "concurrent", "todo", "fails"]);
+
+/** Each factory wraps the case function, whose other supported modifiers are simple properties. */
+function baseCaseCallee(expression: ts.Expression): ts.Expression | null {
+  if (ts.isCallExpression(expression) || ts.isTaggedTemplateExpression(expression)) {
+    const factory = ts.isCallExpression(expression) ? expression.expression : expression.tag;
+    if (!ts.isPropertyAccessExpression(factory) || factory.name.text !== "each") return null;
+    expression = factory.expression;
+  }
+  while (ts.isPropertyAccessExpression(expression) && CASE_MODIFIERS.has(expression.name.text)) {
+    expression = expression.expression;
+  }
+  return expression;
+}
+
+/**
+ * A qualified call must stand on its own or be explicitly returned or awaited.
+ * This preserves runner namespaces and Node subtests without taking matcher values for cases.
+ */
+function qualifiedCaseUse(call: ts.CallExpression): boolean {
+  let subject: ts.Expression = call;
+  while (ts.isParenthesizedExpression(subject.parent)) subject = subject.parent;
+  const parent = subject.parent;
+  return ts.isExpressionStatement(parent) || ts.isAwaitExpression(parent) || ts.isVoidExpression(parent)
+    || ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === subject);
+}
+
+/** The title of a proof-gate case call, or undefined when the node is not one. */
+function proofCaseTitle(node: ts.Node, tree: ts.SourceFile): string | undefined {
+  if (!ts.isCallExpression(node)) return undefined;
+  const callee = baseCaseCallee(node.expression);
+  const recognized = callee && (ts.isIdentifier(callee) ? CASE_FUNCTIONS.has(callee.text)
+    : ts.isPropertyAccessExpression(callee)
+      && (ts.isIdentifier(callee.expression) || callee.expression.kind === ts.SyntaxKind.ThisKeyword
+        || callee.expression.kind === ts.SyntaxKind.SuperKeyword)
+      && CASE_FUNCTIONS.has(callee.name.text) && qualifiedCaseUse(node));
+  const argument = node.arguments[0];
+  return recognized && argument ? quotedCaseTitle(argument, tree) : undefined;
+}
+
+/** A concatenated title keeps its leading quoted text, as in earlier proof receipts. */
+function quotedCaseTitle(argument: ts.Expression, tree: ts.SourceFile): string | undefined {
+  while (ts.isBinaryExpression(argument) && argument.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    argument = argument.left;
+  }
+  if (ts.isStringLiteralLike(argument) || ts.isTemplateExpression(argument)) return argument.getText(tree).slice(1, -1);
+}
+
+/**
+ * Locate proof-gate calls with quoted titles using one-based, inclusive Git line ranges.
+ * The exclusive end offset distinguishes overlapping Git lines from nested calls.
+ * Keep the title's source spelling for existing receipt lookup and refuse parser recovery.
+ */
+export function proofTestCaseSpans(
+  file: string,
+  source: string,
+): Array<{ name: string; start: number; end: number; endOffset: number }> | null {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return null;
+  const spans: Array<{ name: string; start: number; end: number; endOffset: number }> = [];
+  // Git counts LF even when JavaScript recognizes a Unicode separator or a bare CR as a new line.
+  const lineNumber = (offset: number) => source.slice(0, offset).split("\n").length;
+  const visit = (node: ts.Node): void => {
+    const title = proofCaseTitle(node, tree);
+    if (title !== undefined) {
+      const header = ts.isAwaitExpression(node.parent) || ts.isVoidExpression(node.parent) ? node.parent : node;
+      spans.push({
+        name: title,
+        start: lineNumber(header.getStart(tree)),
+        end: lineNumber(node.end - 1),
+        endOffset: node.end,
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return spans;
+}
+
+const SUITE_FUNCTIONS = new Set(["describe", "suite"]);
+// The suite modifiers and factories of node:test, Vitest and Playwright. Anything else, such as a hook, is not a suite.
+const SUITE_MODIFIERS = new Set(["only", "skip", "todo", "concurrent", "sequential", "shuffle", "serial", "parallel", "fixme", "expectFailure"]);
+const SUITE_FACTORIES = new Set(["each", "for", "skipIf", "runIf"]);
+
+/** Whether a call's function is describe or suite, or a runner's own such as test.describe, with known modifiers and factories. */
+function isSuiteCallee(expression: ts.Expression): boolean {
+  while (!ts.isIdentifier(expression)) {
+    if (ts.isCallExpression(expression) || ts.isTaggedTemplateExpression(expression)) {
+      const factory = ts.isCallExpression(expression) ? expression.expression : expression.tag;
+      if (!ts.isPropertyAccessExpression(factory) || !SUITE_FACTORIES.has(factory.name.text)) return false;
+      expression = factory.expression;
+    } else if (ts.isPropertyAccessExpression(expression)) {
+      if (SUITE_FUNCTIONS.has(expression.name.text)) return ts.isIdentifier(expression.expression);
+      if (!SUITE_MODIFIERS.has(expression.name.text)) return false;
+      expression = expression.expression;
+    } else return false;
+  }
+  return SUITE_FUNCTIONS.has(expression.text);
+}
+
+/** The statement a call stands in, or null when its value is used. */
+function callStatement(call: ts.Node): ts.ExpressionStatement | null {
+  let node: ts.Node = call.parent;
+  while (ts.isAwaitExpression(node) || ts.isVoidExpression(node) || ts.isParenthesizedExpression(node)) node = node.parent;
+  return ts.isExpressionStatement(node) ? node : null;
+}
+
+/** Whether every function around the node is a suite's or a case's inline callback, so no helper, hook or method runs it. */
+function outsideHelpers(node: ts.Node, tree: ts.SourceFile): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isClassStaticBlockDeclaration(parent)) return false;
+    if (!ts.isFunctionLike(parent)) continue;
+    const call = parent.parent;
+    const inline = ts.isCallExpression(call) && call.arguments.some((argument) => argument === parent) && callStatement(call);
+    if (!inline || !(isSuiteCallee(call.expression) || proofCaseTitle(call, tree) !== undefined)) return false;
+  }
+  return true;
+}
+
+/** The statement a case call with its own inline body stands in: what can be added, edited or removed as one case. */
+function separateCase(call: ts.Node, tree: ts.SourceFile): ts.ExpressionStatement | null {
+  if (!ts.isCallExpression(call) || !call.arguments.some((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) return null;
+  const statement = callStatement(call);
+  return statement && outsideHelpers(statement, tree) ? statement : null;
+}
+
+// Vitest reads these from a comment anywhere in the file, and they change how every case in it runs.
+const ENVIRONMENT_DIRECTIVE = /@(?:(?:vitest|jest)-environment(?:-options\s*.*|\s*\S*)|module-tag\s*\S*)/g;
+
+/**
+ * The test file's syntax without its other cases: every call titled `name`, whatever encloses it, and all code outside
+ * any case, with literal text and comments kept and other whitespace dropped. A case is left out only when it is a
+ * statement with its own inline body outside every helper, so `return pattern.test("text")`, a shared callback and a
+ * helper's own cases stay. Null when the file cannot be parsed or holds no such case.
+ */
+export function proofCaseSource(file: string, source: string, name: string): string | null {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return null;
+  const own: ts.Node[] = [];
+  const others: ts.Node[] = [];
+  const collect = (node: ts.Node): void => {
+    const title = proofCaseTitle(node, tree);
+    const statement = title === undefined ? null : separateCase(node, tree);
+    if (title === name) own.push(node);
+    else if (statement) others.push(statement);
+    ts.forEachChild(node, collect);
+  };
+  collect(tree);
+  if (own.length === 0) return null;
+  const holds = (outer: ts.Node, inner: ts.Node) => outer.pos <= inner.pos && inner.end <= outer.end;
+  const left = new Set(others.filter((other) => !own.some((call) => holds(other, call) || holds(call, other))));
+  // A comment above another case belongs to that case, but the file's header and its environment directives always count.
+  const kept: string[] = [source.slice(0, tree.getStart(tree)).trim(), ...(source.match(ENVIRONMENT_DIRECTIVE) ?? [])];
+  const print = (node: ts.Node): void => {
+    if (left.has(node)) return;
+    const children = node.getChildren(tree);
+    if (children.length === 0) {
+      // Leading space in JSX text is rendered, so it is not trivia.
+      const start = ts.isJsxText(node) ? node.pos : node.getStart(tree);
+      kept.push(source.slice(node.pos, start).trim().replace(/\s+/g, " "), source.slice(start, node.end));
+      return;
+    }
+    kept.push(`(${node.kind}`);
+    children.forEach(print);
+    kept.push(")");
+  };
+  print(tree);
+  return JSON.stringify(kept.filter(Boolean));
+}
+
 function assertionSpans(tree: ts.SourceFile, body: ts.Node): SourceSpan[] {
   const bindings = new Set<string>();
   for (const statement of tree.statements) {
@@ -179,11 +356,8 @@ export function topLevelTestCases(
   source: string,
   includeAssertions = false,
 ): Array<SourceSpan & { name: string; runner: string; assertions?: SourceSpan[] }> | null {
-  const kind = scriptKind(file);
-  if (kind === null) return null;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
-  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
-  if (diagnostics.length > 0) return null;
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return null;
   const bindings = new Map<string, string>();
   for (const statement of tree.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
@@ -194,7 +368,7 @@ export function topLevelTestCases(
     if (!clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) continue;
     for (const specifier of clause.namedBindings.elements) {
       const name = (specifier.propertyName ?? specifier.name).text;
-      if (!specifier.isTypeOnly && ["test", "it"].includes(name)) bindings.set(specifier.name.text, `${runner}:${name}`);
+      if (!specifier.isTypeOnly && CASE_FUNCTIONS.has(name)) bindings.set(specifier.name.text, `${runner}:${name}`);
     }
   }
   return tree.statements.flatMap((statement) => {

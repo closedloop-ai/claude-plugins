@@ -17,6 +17,7 @@ import { missingTicketNames } from "./ticket-names.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { BodyFileError, readPrBodyFile } from "./gate-override.mjs";
 import { decisionTableProblems } from "./decision-table-gate.mjs";
+import { proofGateProblems, proofTicketText } from "./proof-receipts.mjs";
 
 const GATE_FILE = "vibe-handoff-gate.json";
 export const EVIDENCE_KEYS = Object.freeze(["body", "runs", "ticket", "rulings", "audit", "matrix", "review"]);
@@ -116,6 +117,9 @@ export function handoffGateProblem(worktree, { base, bodyFile, title } = {}) {
     for (const [key, label] of Object.entries(DOCUMENT_EVIDENCE)) {
       if ((record.evidence?.[key] ?? []).some(saved => JSON.stringify(evidenceFingerprint(saved.path)) !== JSON.stringify(saved))) return `handoff ${label} evidence changed`;
     }
+    const proofs = proofGateProblems(worktree, { base: record.base?.oid, bodyText: readFileSync(bodyFile, "utf8"),
+      ticketText: proofTicketText(record.evidence?.ticket?.path, (record.evidence?.members ?? []).map((saved) => saved.path)), runs: JSON.parse(readFileSync(record.evidence.runs.path, "utf8")) });
+    if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
     if (!Array.isArray(record.receipts)) return "handoff review receipt changed";
     if (reviewReceiptProblems(readReviewReceipts(record.receipts), sourceIdentity(worktree),
       { worktree, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []) }).problems.length) return "handoff review evidence is stale or incomplete";

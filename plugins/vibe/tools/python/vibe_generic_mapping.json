@@ -974,5 +974,9 @@
  "ffdc4fb7537b95569d57": "regenerated: plugins/vibe/skills/vibe/scripts/dist/main-sync.mjs is built from tools/vibe-workers/src",
  "7b2c474027fb3b78bc15": "pr-create-guard.test.mjs preserves the provider graph alias in its launcher fixture and binds the canonical checkout to the review result.",
  "8b3942e3f1851621a62c": "review-receipts.test.mjs preserves the provider graph alias in its launcher fixture and binds the canonical checkout to the review result.",
- "f984c85177d4052be87e": "vibe-triage.test.mjs preserves the provider graph alias in its launcher fixture and binds the canonical checkout to the review result."
+ "f984c85177d4052be87e": "vibe-triage.test.mjs preserves the provider graph alias in its launcher fixture and binds the canonical checkout to the review result.",
+ "c20f5fb33d4277f246ca": "Handoff-gate members fixture session record now carries its flag-keys record in the original write (the proof gate requires one).",
+ "2668fb2d45b27b6d1fa8": "Cloud-dispatch triage fixture session record now carries its flag-keys record in the original write (the proof gate requires one).",
+ "8db3291e364169256802": "test fixture line rewritten in place: plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs registers the NO-HEAD remote writer with a non-vibe --branch (push-check refuses a remote row with no branch, whose kind cannot be read)",
+ "c483e3e7032cb802f28a": "test fixture line rewritten in place: plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs registers the tree-less w1 writer with a non-vibe --branch (push-check refuses a row with no local tree and no branch, whose kind cannot be read)"
 }
