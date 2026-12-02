@@ -516,15 +516,20 @@ function changedTests(worktree, base, head) {
   });
 }
 
+const hasEditText = ({ find, replace }) => typeof find === "string" && typeof replace === "string";
+// An old-format run has neither text.
+const readableEdit = (run) => hasEditText(run) || (run.find === undefined && run.replace === undefined);
+
 /**
  * Whether a recorded proof is exactly a killed run in the mutation log that passed once restored: same mutant, tree, test
  * and code hashes, authoring record, exit and output. A later run of that mutant that still holds supersedes it, so the
  * latest must be killed and pass once restored too.
  */
 function loggedProof(receipt, proof, view) {
+  if (!hasEditText(proof)) return false;
   const latest = receipt.mutationLog.filter((run) => mutantKey(run) === mutantKey(proof) && stillHolds(run, view)).at(-1);
-  return latest?.outcome === "killed" && latest.restoredExit === 0 && receipt.mutationLog.some((run) => run.path === proof.path && run.case === proof.case && run.target === proof.target
-    && isDeepStrictEqual([run.findSha256, run.replaceSha256], editHashes(run)) && run.mutation === proof.mutation && run.findSha256 === sha256(String(proof.find)) && run.replaceSha256 === sha256(String(proof.replace))
+  return latest?.outcome === "killed" && latest.restoredExit === 0 && receipt.mutationLog.some((run) => run.path === proof.path && run.case === proof.case && run.target === proof.target && readableEdit(run)
+    && isDeepStrictEqual([run.findSha256, run.replaceSha256], editHashes(run)) && run.mutation === proof.mutation && run.findSha256 === sha256(proof.find) && run.replaceSha256 === sha256(proof.replace)
     && run.caseSha256 === proof.caseSha256 && run.testSha256 === proof.testSha256 && run.targetSha256 === proof.targetSha256
     && isDeepStrictEqual(run.authoring, proof.authoring)
     && run.treeSha256 === proof.source?.treeSha256 && run.outcome === "killed" && run.restoredExit === 0 && run.mutatedExit === proof.mutatedExit && run.outputSha256 === proof.outputSha256);

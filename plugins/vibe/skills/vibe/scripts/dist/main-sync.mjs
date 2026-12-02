@@ -219982,7 +219982,7 @@ function vibeCore(relative9) {
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
 var module = await vibeCore("lib/vibe/scripts/captured-json.mjs");
-var { capturedJson, capturedJsonDocuments, firstLine } = module;
+var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module;
 
 // src/main-sync.ts
 import { spawnSync as spawnSync9 } from "node:child_process";

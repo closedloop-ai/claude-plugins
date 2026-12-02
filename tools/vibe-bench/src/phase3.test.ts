@@ -397,12 +397,9 @@ test("scheduled task wrapper keeps T2 behind the local heavy slot", () => {
   assert.doesNotMatch(readme, /SLACK_BOT_TOKEN|SLACK_CHANNEL_ID|vibe-eval\.env/);
 });
 
-// The committed quarantine holds one case, the generic-arm case that failed 2 of 3 Codex samples on 2026-11-18
-// (operator ruling: quarantine only on 2 or more failed samples, owned by ISS-14116 for 7 days); it carries the
-// shared owner and deadline loadEvalQuarantine requires.
-test("the committed quarantine holds only the measured generic-arm case, with its owner and deadline", () => {
-  assert.deepEqual(loadEvalQuarantine().map(({ runtime, case: id, owner, deadline }) => ({ runtime, case: id, owner, deadline })),
-    [{ runtime: "codex", case: "pm-generic-repo-gates-not-shipped", owner: "ISS-14116", deadline: "2026-11-25" }]);
+// Its one case left when its grader accepted a correct ending (operator ruling, 2026-12-01).
+test("the committed quarantine holds no case", () => {
+  assert.deepEqual(loadEvalQuarantine(), []);
 });
 
 test("T2 store rolls reliability forward and resolves only its atomic newest baseline", () => {
@@ -625,8 +622,7 @@ test("expired quarantine remains readable, gates failures and is surfaced for Sl
     catalog, pluginVersion: "1.2.3", createdAt: "2026-10-29T00:00:00Z" });
   assert.doesNotThrow(() => verifyEvalBaseline(baseline));
   const quarantine = evalQuarantineStatus(new Date("2026-11-14T00:00:00Z"));
-  // The committed quarantine's one case (ISS-14116, deadline 2026-11-25) is not expired on this date.
-  assert.deepEqual(quarantine.entries.map((entry) => entry.case), ["pm-generic-repo-gates-not-shipped"]);
+  assert.deepEqual(quarantine.entries, []);
   assert.deepEqual(quarantine.expired, []);
   const failedAfterExpiry = buildEvalBaseline({
     results: [comparisonEval("b".repeat(40), { "case-a": false })], catalog,

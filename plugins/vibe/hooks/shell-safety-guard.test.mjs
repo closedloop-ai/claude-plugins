@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -119,6 +119,128 @@ test("ISS-14193 queued E2E script files are inspected and direct execution needs
   assert.equal(slotProblem(script), null);
   writeFileSync(script, "#!/bin/sh\ne2e-slot.sh --native-desktop --head 0123abc ISS-1 pnpm test:e2e\n", { mode: 0o700 });
   assert.match(slotProblem(script) ?? "", /--head <sha>/);
+});
+
+/** A folder holding x.sh (a wrapper call the guard accepts), bad.sh (one it refuses) and a cwd elsewhere. */
+function slotScripts(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "e2e-slot-operand-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["work", "elsewhere"]) mkdirSync(path.join(dir, name));
+  const [work, elsewhere] = [path.join(dir, "work"), path.join(dir, "elsewhere")];
+  writeFileSync(path.join(work, "x.sh"), "#!/bin/bash\ne2e-slot.sh --head 0123abc ISS-1 pnpm test:e2e\n", { mode: 0o600 });
+  writeFileSync(path.join(work, "bad.sh"), "#!/bin/bash\ne2e-slot.sh ISS-1 pnpm test:e2e\n", { mode: 0o700 });
+  return { work, problem: (command, cwd = elsewhere) => e2eSlotProblem(command, SLOT_RULE, { cwd }) };
+}
+
+test("ISS-14797 a script that is read, listed, chmodded or run by an interpreter behind a wrapper needs no executable bit", (t) => {
+  const { work, problem } = slotScripts(t);
+  for (const command of [
+    `node run-bounded.mjs 28800 bash ${work}/x.sh`,
+    `node run-bounded.mjs 28800 /bin/bash ${work}/x.sh`,
+    `head -2 ${work}/x.sh; ls -l ${work}/x.sh`,
+    `chmod +x ${work}/x.sh`,
+    `e2e-slot.sh --head 0123abc ISS-1 bash ${work}/x.sh`,
+    `. ${work}/x.sh`,
+    `cd ${work} && zsh ./x.sh`,
+    "chmod +x ./missing.sh", "cat $DIR/missing.sh", "bash -n ./missing.sh",
+    "install -m 755 p/e2e-slot.sh ~/vibe-remote/e2e-slot.sh.new && mv -f ~/vibe-remote/e2e-slot.sh.new ~/vibe-remote/e2e-slot.sh",
+    "ssh host 'cd ~/wt && ./missing.sh'", "on-path.sh --fast",
+    "cd $DIR && on-path.sh --fast", "cd $DIR && bash -n ./x.sh", "ssh host 'bash $DIR/x.sh'",
+    "./missing.sh", "bash ./missing.sh", "scripts/missing.sh --flag", `(cd ${work}); bash missing.sh`,
+  ]) assert.equal(problem(command), null, command);
+});
+
+test("ISS-14797 a script run directly needs the executable bit and a shebang, after a cd and behind the slot wrapper too", (t) => {
+  const { work, problem } = slotScripts(t);
+  for (const command of [`${work}/x.sh`, `cd ${work} && ./x.sh`, `pushd ${work} && ./x.sh`, `env -C ${work} ./x.sh`,
+    `e2e-slot.sh --head 0123abc ISS-1 ${work}/x.sh`, `e2e-slot.sh --head 0123abc --native-desktop ISS-1 ${work}/x.sh`]) {
+    assert.match(problem(command) ?? "", /not executable with a shebang/, command);
+  }
+  assert.match(problem("./x.sh", work) ?? "", /not executable with a shebang/);
+  chmodSync(path.join(work, "x.sh"), 0o700);
+  assert.equal(problem("./x.sh", work), null);
+  writeFileSync(path.join(work, "x.sh"), "e2e-slot.sh --head 0123abc ISS-1 pnpm test:e2e\n");
+  assert.match(problem("./x.sh", work) ?? "", /not executable with a shebang/, "no shebang");
+});
+
+test("ISS-14797 a script in command position is run directly after a negation, a coprocess, a keyword or any option of a wrapper", (t) => {
+  const { work, problem } = slotScripts(t);
+  writeFileSync(path.join(work, "n.sh"), "e2e-slot.sh --head 0123abc ISS-1 pnpm test:e2e\n", { mode: 0o700 });
+  for (const before of ["! ", "coproc ", "coproc { ", "coproc N { ", "env -v ", "env -iv ", "env -S ", "sudo -b ", "sudo -nE ", "sudo -nu root ", "sudo -uroot ", "exec -la n ",
+    "exec -la n.txt.sh ", "builtin exec ", "builtin exec -la n ", "time -p ", "time -l ", "nohup ", "if ", "if ! ", "if A=1 ", "if sudo -b ", "while ! ", "! if ", "coproc while ", "! until ", "until ", "{ ", "! { ", "! env -v ",
+    "! time -p ", "! eval ", "! bash -c ", "sudo -b bash -c ", "A=1 ! ", "trap ", "trap -- ", "! trap ", "! e2e-slot.sh --head 0123abc ISS-1 ", "sudo -b e2e-slot.sh --head 0123abc ISS-1 "]) {
+    for (const script of ["./x.sh", "./n.sh", `${work}/x.sh`]) {
+      const command = `${before}${script}${before.endsWith("{ ") ? "; }" : ""}`;
+      assert.match(problem(command, work) ?? "", /not executable with a shebang/, command);
+    }
+  }
+  for (const command of ["! env -C \"$ROOT\" ./x.sh", `! cd ${path.dirname(work)} && ./work/x.sh`, `if env -C ${work} ./x.sh`, "! cd \"$ROOT\" && ./gone.sh"]) assert.notEqual(problem(command), null, command);
+  for (const trap of ["trap ./x.sh EXIT", "trap './x.sh' EXIT", "trap -- ./x.sh EXIT INT"]) assert.match(problem(trap, work) ?? "", /not executable with a shebang/, trap);
+  for (const read of ["trap - EXIT", "trap 'echo hi' EXIT", "! cat ./x.sh", "if ! grep -q a ./x.sh", "! bash ./x.sh", "sudo -b bash ./x.sh", "env -v sh x.sh", "! dash ./n.sh", "coproc chmod +x x.sh", "command -v ./x.sh", "! bash -n ./x.sh"]) {
+    assert.equal(problem(read, work), null, read);
+  }
+});
+
+test("ISS-14797 a relative script resolves after the command's own directory changes, so its slot call is checked", (t) => {
+  const { work, problem } = slotScripts(t);
+  for (const command of [
+    `cd ${work} && node run-bounded.mjs 28800 ./bad.sh`,
+    `cd ${work} && node run-bounded.mjs 28800 bash ./bad.sh`,
+    `cd ${work}; ./bad.sh`,
+    `pushd ${work} && ./bad.sh`,
+    `cd -- ${work} && ./bad.sh`,
+    `W=${work}; cd $W && ./bad.sh`,
+    `W=${work}; cd "\${W}" && . ./bad.sh`,
+    `export W=${work}; cd $W && ./bad.sh`,
+    `true && cd ${work} && ./bad.sh`,
+    `cd ${path.dirname(work)} && cd work && ./bad.sh`,
+    `(cd ${work} && ./bad.sh)`,
+    `bash -c 'cd ${work} && ./bad.sh'`,
+    `env -C ${work} ./bad.sh`,
+    `${work}/bad.sh`,
+    `timeout 60 ${work}/bad.sh`,
+  ]) assert.match(problem(command) ?? "", /bad\.sh: e2e-slot\.sh needs --head <sha>/, command);
+  assert.match(problem("test -d missing && cd /; ./bad.sh", work) ?? "", /bad\.sh: e2e-slot\.sh needs/, "a conditional cd may not run");
+  assert.equal(problem(`(cd ${work}); cat bad.sh`), null, "a subshell's cd stays in it");
+  for (const command of [`(cd ${work}); bash bad.sh`, `cd ${work} & bash bad.sh`, `false && cd ${work}; bash bad.sh`]) {
+    assert.equal(problem(command), null, command);
+  }
+});
+
+test("ISS-14797 an executed script whose path cannot be resolved is refused by name", (t) => {
+  const { work, problem } = slotScripts(t);
+  for (const command of [`cd ${work} && ./missing.sh`, `cd ${work} && bash missing.sh`,
+    `cd ${work} && node run-bounded.mjs 28800 ./missing.sh`, "cd $DIR && ./x.sh", "env -C $DIR ./x.sh",
+    "bash $DIR/x.sh", "node run-bounded.mjs 28800 $DIR/x.sh", "cd \"$(pwd)\" && ./x.sh", `cd ${work} && cd - && ./x.sh`, `cd ${work} && popd && ./x.sh`,
+    `W=/; W=${work}; cd $W && ./x.sh`, "cd $DIR && . x.sh",
+    "cd $DIR && node run-bounded.mjs 28800 bash x.sh", "cd $DIR && e2e-slot.sh --head 0123abc ISS-1 zsh x.sh", `cd ${work} && true && cd $DIR; bash ./x.sh`]) {
+    assert.match(problem(command) ?? "", /^SLOT-SCRIPT-UNRESOLVED .*\.sh/, command);
+  }
+  assert.match(problem("W=$(pwd); cd $W && ./x.sh", work) ?? "", /^SLOT-SCRIPT-UNRESOLVED/, "a substitution's value is unknown");
+  assert.equal(e2eSlotProblem("cd $DIR && bash ./missing.sh", null, { cwd: work }), null, "no provider, no rule");
+});
+
+test("ISS-14797 every way to run an unsafe script of the session directory is refused, whatever directory the command is in", (t) => {
+  const { work, problem } = slotScripts(t);
+  const runs = ["./bad.sh", "bad.sh", "bash bad.sh", "bash -eo pipefail bad.sh", "bash -euo pipefail ./bad.sh", "sh +o posix bad.sh", "dash bad.sh", "/bin/ksh ./bad.sh",
+    ". ./bad.sh", "find . -exec ./bad.sh \\;", "find . -execdir bash bad.sh {} +", "find . -ok ./bad.sh \\;", "parallel ./bad.sh ::: a", "xargs ./bad.sh",
+    "npx ./bad.sh", "pnpm exec ./bad.sh", "npm exec -- bash bad.sh", "yarn dlx ./bad.sh", "uv run ./bad.sh", "node run-bounded.mjs 60 ./bad.sh",
+    "timeout 60 dash bad.sh", "ssh host ./bad.sh", "e2e-slot.sh --head 0123abc ISS-1 bash -eo pipefail bad.sh"];
+  for (const move of ["", "cd \"$ROOT\" && ", "cd $(pwd) && ", "cd - && ", "popd; ", "cd /nowhere && ", `cd ${path.dirname(work)} && `, "env -C \"$ROOT\" "]) {
+    for (const run of runs) assert.notEqual(problem(`${move}${run}`, work), null, `${move}${run}`);
+  }
+  for (const run of runs.filter((text) => !/^(?:bad\.sh|ssh)/.test(text))) {
+    const gone = `cd "$ROOT" && ${run.replace("bad.sh", "./gone.sh").replace("././", "./")}`;
+    assert.match(problem(gone, work) ?? "", /^SLOT-SCRIPT-UNRESOLVED/, gone);
+  }
+  for (const run of ["find . -exec bash gone.sh {} +", "npm exec -- sh gone.sh"]) assert.match(problem(`cd "$ROOT" && ${run}`, work) ?? "", /^SLOT-SCRIPT-UNRESOLVED/, run);
+  assert.match(problem("zsh -n ~/vibe-remote/e2e-slot.sh") ?? "", /needs --head/, "a syntax check of the wrapper, as before");
+  assert.match(problem("bash -euo pipefail $DIR/x.sh", work) ?? "", /^SLOT-SCRIPT-UNRESOLVED/);
+  for (const read of ["find . -path ./gone.sh", "pnpm lint ./gone.sh", "find . -name gone.sh", "cat gone.sh", "dash -n gone.sh"]) assert.equal(problem(`cd "$ROOT" && ${read}`, work), null, read);
+  writeFileSync(path.join(work, "x.sh"), readFileSync(path.join(work, "x.sh")), { mode: 0o600 });
+  mkdirSync(path.join(work, "sub"));
+  writeFileSync(path.join(work, "sub", "x.sh"), "#!/bin/bash\n", { mode: 0o700 });
+  assert.equal(problem("cd sub && ./x.sh", work), null, "the executable bit is asked of the file that runs, not of the session directory's");
 });
 
 test('nested remote shell options cannot bypass E2E identity', () => {

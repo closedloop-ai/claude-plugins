@@ -159,7 +159,7 @@ test("AC-68 the compact brief runs each workflow lane through the shipped runner
   const lane=runLane(dir,worktree,resultsDirectory(t));
   assert.equal(lane.status,0,lane.stderr);
   assert.match(lane.stdout,/^compact lane$/m);
-  assert.match(lane.stdout.trim().split("\n").at(-1),/^CLOUD_WORKFLOW_LANE \{"exitCode":0,"steps":\[\[1,"action",\d+,0\],\[2,"actor",\d+,0\]\]\}$/);
+  assert.match(lane.stdout.trim().split("\n").at(-1),/^CLOUD_WORKFLOW_LANE \{"exitCode":0,"steps":\[\[1,"action",\d+,0\],\[2,"actor",\d+,0\]\],"limitMinutes":15\}$/, "ISS-14874 AC-8: the lane line names the limit it ran under");
   assert.equal(git(worktree,["status","--porcelain"],f.home),"");
 });
 
@@ -320,5 +320,21 @@ test("ISS-14476 each lane's line names the packages the plan's repair finished b
   const {prepare,lane}=repairedPlan(t);
   const ran=lane(prepare({exitCode:0,partlyInstalled:["zsh:unpacked","zsh-common:unpacked"],detail:""}));
   assert.equal(ran.status,0,ran.stderr);
-  assert.match(ran.stdout.trim().split("\n").at(-1),/^CLOUD_WORKFLOW_LANE \{"exitCode":0,"steps":\[\[1,"action",\d+,0\],\[2,"actor",\d+,0\]\],"repaired":\["zsh:unpacked","zsh-common:unpacked"\]\}$/);
+  assert.match(ran.stdout.trim().split("\n").at(-1),/^CLOUD_WORKFLOW_LANE \{"exitCode":0,"steps":\[\[1,"action",\d+,0\],\[2,"actor",\d+,0\]\],"limitMinutes":15,"repaired":\["zsh:unpacked","zsh-common:unpacked"\]\}$/, "ISS-14874 AC-8: the lane line names the limit it ran under");
+});
+
+test("ISS-14874 AC-8 a workflow lane whose job allows more than the cloud's per-lane limit is routed before dispatch with its reason", (t) => {
+  const f=makeHome("vibe-workflow-routed-");t.after(f.cleanup);
+  const workflow="name: ci\non: pull_request\njobs:\n"+
+    "  fits:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo fits\n"+
+    "  long:\n    runs-on: ubuntu-latest\n    timeout-minutes: 40\n    steps:\n      - run: echo long\n";
+  const worktree=path.join(f.root,"checkout"), repository="example/widgets";
+  makeCheckout({...f,checkout:worktree,remoteUrl:"https://github.com/"+repository+".git",files:{[workflowPath]:workflow}});
+  const commit=git(worktree,["rev-parse","HEAD"],f.home);
+  const request=(name)=>({provider:"claude",repository,commit,worktree,branch:"main",model:"fixture-model",lanes:[{name}],
+    laneSource:{kind:"github-workflow",path:workflowPath,sha256:checksum(workflow),commit}});
+  assert.deepEqual(validationLanes(request("fits")).lanes.map((lane)=>lane.name),["fits"],"a job within the limit is admitted");
+  assert.throws(()=>validationLanes(request("long")),
+    /^Error: CLOUD_LANE_ROUTED: workflow lane long: its job allows 40 min, over the cloud host's per-lane limit of 25 min.*; run it on L2 \(remote slot heavy\)$/);
+  assert.throws(()=>validationBrief(request("long")),/CLOUD_LANE_ROUTED: workflow lane long/,"no brief is written for a routed lane");
 });

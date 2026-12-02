@@ -393,7 +393,11 @@ test("without the staging e2e identities the local web e2e lane is recorded not 
   t.after(cleanup);
   const worktree = path.join(root, "wt");
   git(root, ["init", "--quiet", "--initial-branch=main", worktree], home);
-  git(worktree, ["commit", "--quiet", "--allow-empty", "-m", "base"], home);
+  // The app's env file is ignored, as in the repository it models: setting an identity there changes no source, so the
+  // Desktop pass recorded below still holds on a machine that has the displayless harness (a Linux cloud host).
+  writeFileSync(path.join(worktree, ".gitignore"), ".env.local\n");
+  git(worktree, ["add", ".gitignore"], home);
+  git(worktree, ["commit", "--quiet", "-m", "base"], home);
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
   const web = "pnpm test:e2e";
   const report = path.join(root, "lanes.txt");

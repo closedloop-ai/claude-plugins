@@ -1333,3 +1333,37 @@ test("AC-6a an old-format run without its edit's text is keyed by its recorded h
   assert.deepEqual(rowsOf(f), [["return zero", "killed"], ["add subtracts", "killed"]]);
   assert.deepEqual(proofProblems(f), []);
 });
+
+test("AC-6a a hand-edited proof whose find or replace is not text is refused, although its text form and its hash are of killed runs", (t) => {
+  for (const [field, edit] of [["find", { find: "a + b;", replace: "a - b" }], ["replace", { find: "a + b", replace: "0" }]]) {
+    const f = fixture(t, { summary: "Add a Sessions filter" });
+    recordMutationProof(f.worktree, mutant("another edit", edit.replace, { find: edit.find }));
+    proveAddTest(f);
+    writeFileSync(NOTES(f), "the failing run passes\n");
+    assert.throws(() => recordMutationProof(f.worktree, mutant("add subtracts", "a - b", { command: "node --test src/add.test.mjs || test -f notes.txt" })), /did not fail/);
+    editReceipt(f, ({ mutations: [proof], mutationLog: [other] }) => {
+      proof[`${field}Sha256`] = other[`${field}Sha256`];
+      proof[field] = [proof[field]];
+    });
+    assert.deepEqual(proofProblems(f), [UNLOGGED], field);
+  }
+});
+
+test("AC-6a a logged run backs a proof only with both texts or, in the old format, neither", (t) => {
+  const f = fixture(t, { summary: "Add a Sessions filter" });
+  proveAddTest(f);
+  const { find, replace } = readProofReceipt(f.worktree).mutationLog[0];
+  const logged = (texts) => editReceipt(f, ({ mutationLog: [run] }) => {
+    delete run.find;
+    delete run.replace;
+    Object.assign(run, texts);
+  });
+  for (const texts of [{ find: [find], replace }, { find, replace: [replace] }, { find: null, replace: null }, { find }, { replace }]) {
+    logged(texts);
+    assert.deepEqual(proofProblems(f), [UNLOGGED], JSON.stringify(texts));
+  }
+  for (const texts of [{}, { find, replace }]) {
+    logged(texts);
+    assert.deepEqual(proofProblems(f), [], JSON.stringify(texts));
+  }
+});

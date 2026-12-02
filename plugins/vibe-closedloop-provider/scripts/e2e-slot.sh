@@ -1,0 +1,110 @@
+#!/bin/zsh
+# Usage: e2e-slot.sh [--head <sha>] [--native-desktop] <owner-label> <command...>
+# Native Desktop E2E callers must use --native-desktop; generic web and containerized callers omit it.
+# Serializes e2e (shared compose project cl-e2e and fixed ports) on this machine.
+# First come, first served: each waiter takes a ticket and runs only when its ticket is the oldest live one.
+# The worktree must stay clean and at the HEAD captured when the run entered the queue.
+# --head names the pushed commit to test: a rerun started before the push landed once tested the old HEAD
+# twice, so with --head the run refuses unless HEAD is that commit, at entry and after waiting.
+L=/tmp/cl-e2e.lock
+Q=/tmp/cl-e2e.queue
+
+requested_head=
+if [ "$1" = --head ]; then
+  requested_head=$2
+  shift 2 2>/dev/null || { echo "e2e-slot: --head needs a commit SHA" >&2; exit 2; }
+  case $requested_head in
+    *[!0-9a-fA-F]*|'') echo "e2e-slot: --head needs a commit SHA, not '$requested_head'" >&2; exit 2 ;;
+  esac
+fi
+native_desktop=false
+if [ "$1" = --native-desktop ]; then
+  native_desktop=true
+  shift
+fi
+if [ $# -lt 2 ]; then
+  echo "Usage: e2e-slot.sh [--head <sha>] [--native-desktop] <owner-label> <command...>" >&2
+  exit 2
+fi
+
+# One line when this machine's copy is not the newest release installed here. The run goes on either way.
+self=${0:A}
+releases=()
+for file in ~/.claude/plugins/cache/closedloop-ai/vibe/*/skills/fleet-orchestrator/scripts/e2e-slot.sh(N) \
+  ~/.codex/plugins/cache/closedloop-ai/vibe/*/skills/fleet-orchestrator/scripts/e2e-slot.sh(N); do
+  releases+=("${${file%/skills/*}:t} $file")
+done
+releases=("${(on)releases[@]}")
+released=${releases[-1]#* }
+if [ -n "$released" ] && ! cmp -s "$self" "$released"; then
+  echo "e2e-slot: this copy differs from the released one; update it: install -m 755 ${(q)released} ${(q)self}.new && mv -f ${(q)self}.new ${(q)self}" >&2
+fi
+
+owner=$1; shift
+worktree=$(git rev-parse --show-toplevel 2>/dev/null) || {
+  echo "e2e-slot: run from the worktree whose commit will be tested" >&2
+  exit 1
+}
+intended_head=${requested_head:-$(git -C "$worktree" rev-parse HEAD)} || exit 1
+# The commit under test must be checked out with no modified tracked file. Uses git only: importing this
+# from a plugin clone broke every e2e run when that clone was pulled and the file had moved (2026-12-01).
+check_tested_head() {
+  local head dirty intended=${(L)intended_head}
+  if [ ${#intended} -lt 7 ] || [ ${#intended} -gt 40 ]; then
+    echo "e2e-slot: name the commit to test as a SHA (--head <sha>)" >&2
+    return 1
+  fi
+  head=$(git -C "$worktree" rev-parse HEAD) || return 1
+  if [ "${head[1,${#intended}]}" != "$intended" ]; then
+    echo "HEAD-MISMATCH the worktree is at ${head[1,12]}, not $intended_head: check out the commit to test (a failed checkout leaves the old one)" >&2
+    return 1
+  fi
+  dirty=$(git -C "$worktree" status --porcelain --untracked-files=no) || return 1
+  if [ -n "$dirty" ]; then
+    echo "DIRTY-WORKTREE modified tracked files would make the run test something other than ${head[1,12]}:" >&2
+    echo "$dirty" >&2
+    return 1
+  fi
+}
+
+# Refuse a dirty worktree before it occupies the queue. Recheck after waiting so
+# a checkout or edit made while queued cannot run under the captured SHA.
+check_tested_head || exit 1
+mkdir -p $Q
+ticket="$Q/$(date +%s%N 2>/dev/null || date +%s)-$$"
+echo "$owner" > "$ticket"
+trap 'rm -f "$ticket"' EXIT; trap 'rm -f "$ticket"; exit 143' INT TERM
+while true; do
+  for t in $Q/*(N); do
+    p=${t##*-}
+    kill -0 $p 2>/dev/null || rm -f "$t"
+  done
+  head=$(ls $Q | sort | head -1)
+  if [ "$Q/$head" = "$ticket" ]; then
+    if mkdir $L 2>/dev/null; then break; fi
+    if [ -f $L/pid ] && ! kill -0 $(cat $L/pid) 2>/dev/null; then rm -rf $L; continue; fi
+  fi
+  echo "e2e slot busy: $(cat $L/owner 2>/dev/null); queue position $(ls $Q | sort | grep -n "${ticket##*/}" | cut -d: -f1); waiting"
+  sleep 30 & wait $!
+done
+rm -f "$ticket"
+echo $$ > $L/pid; echo "$owner since $(date '+%H:%M')" > $L/owner
+trap 'rm -rf $L' EXIT; trap 'rm -rf $L; exit 143' INT TERM
+check_tested_head || exit 1
+if $native_desktop; then
+  unset CLOSEDLOOP_API_KEY
+  api_env="$worktree/apps/api/.env.local"
+  if [ ! -f "$api_env" ]; then
+    echo "e2e-slot: native Desktop requires apps/api/.env.local in the checked worktree" >&2
+    exit 1
+  fi
+  liveblocks_secret=$(grep -hE '^(export )?LIVEBLOCKS_SECRET=' "$api_env" 2>/dev/null | tail -1 | sed -E "s/^(export )?LIVEBLOCKS_SECRET=//; s/^[\"']//; s/[\"']$//")
+  if [ -z "$liveblocks_secret" ]; then
+    echo "e2e-slot: native Desktop requires a nonblank LIVEBLOCKS_SECRET in apps/api/.env.local" >&2
+    exit 1
+  fi
+  export LIVEBLOCKS_SECRET="$liveblocks_secret"
+  unset liveblocks_secret
+fi
+echo "e2e-slot: testing $(git -C "$worktree" rev-parse HEAD)"
+"$@"

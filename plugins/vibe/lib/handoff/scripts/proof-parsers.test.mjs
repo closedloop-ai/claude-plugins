@@ -302,6 +302,19 @@ test("AC-6 a case's proof depends on its own text and its file's code outside ot
   for (const [why, text, name] of different) assert.notEqual(deps(text, name), deps(source.join("\n"), name), why);
   const bare = (environment) => `// @vitest-environment ${environment}\ntest('first', () => {});\ntest('own', () => {});\n`;
   assert.notEqual(deps(bare("jsdom"), "own"), deps(bare("node"), "own"), "the header above another case");
+  // Vitest reads a module tag only right after `//` or `*`, and an environment directive after anything.
+  const lines = (...comment) => `test('first', () => {});\n${comment.join("\n")}\ntest('second', () => {});\ntest('own', () => {});\n`;
+  for (const [why, from, to] of [
+    ["a line comment", ["// note @module-tag a"], ["// @module-tag a"]],
+    ["a block comment", ["/* note @module-tag a */"], ["/* @module-tag a */"]],
+    ["a JSDoc line", ["/**", " * note @module-tag a", " */"], ["/**", " * @module-tag a", " */"]],
+    ["a comment after a bare module tag", ["// note", "// @module-tag", "// note @module-tag a"], ["// note", "// @module-tag", "// @module-tag a"]],
+    ["a comment after a bare environment directive", ["// @vitest-environment", "// note @module-tag a"], ["// @vitest-environment", "// @module-tag a"]],
+  ]) assert.notEqual(deps(lines(...from), "own"), deps(lines(...to), "own"), `a module tag that became one in ${why}`);
+  assert.notEqual(deps(lines("// note @module-tag a"), "own"), deps(lines("// note @module-tag b"), "own"), "a tag with no marker still counts");
+  for (const name of ["vitest", "jest"]) {
+    assert.equal(deps(lines(`// note @${name}-environment jsdom`), "own"), deps(lines(`// @${name}-environment jsdom`), "own"), name);
+  }
   assert.equal(deps(source.join("\n"), "absent"), null);
   assert.equal(deps("test('own', () => {", "own"), null, "a file that cannot be parsed");
 });

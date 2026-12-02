@@ -43,6 +43,12 @@ REVIEWED_TIMEOUT_LINES = {
         "`timeout 10 env ELECTRON_RUN_AS_NODE=1 ${APP}/Contents/MacOS/Closedloop helper.js`,":
             f"{GUARD_INPUT}: a Node helper under timeout, it is allowed",
     },
+    "hooks/shell-safety-guard.test.mjs": {
+        "`timeout 60 ${work}/bad.sh`,": "a command string the e2e slot guard is tested against, not a command the plugin runs",
+    },
+    "lib/vibe/scripts/cloud-validation-e2e.test.mjs": {
+        "sudo timeout -k 30 600 apt-get \\\\": "a workflow fixture's text, never run",
+    },
 }
 
 

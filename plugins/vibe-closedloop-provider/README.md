@@ -23,8 +23,8 @@ connection answered for `tickets` and `plans`, closedloop-graph answered for
 `{"schema": 1, "provider": "vibe-closedloop-provider"}`; a missing or
 malformed one binds the other capabilities and withholds `recipes` with one
 named reason. A session started without the provider
-stays generic until it ends. The folder holds text and data only: no hooks and
-no scripts. vibe's one guard engine reads its rules.
+stays generic until it ends. The folder holds text and data, no hooks, and one
+script that no session loads (below). vibe's one guard engine reads its rules.
 
 ## The build
 
@@ -45,6 +45,20 @@ from `place`. Never edit `plugins/vibe-closedloop` by hand; change `plugins/vibe
 this folder and rebuild. Install the build as `vibe@closedloop-ai`; to run vibe with
 no provider, install `vibe-generic@closedloop-ai`, which is `plugins/vibe` as
 it stands.
+
+## The shared e2e slot script
+
+`scripts/e2e-slot.sh` is the only source of the script `slotCommand` names. The
+build ships it (`scripts` in `build.json`). Install or update a machine's copy
+with one command, which replaces the file by rename, so a run already waiting
+keeps the file it started with:
+
+```bash
+install -m 755 <vibe plugin>/skills/fleet-orchestrator/scripts/e2e-slot.sh ~/vibe-remote/e2e-slot.sh.new && mv -f ~/vibe-remote/e2e-slot.sh.new ~/vibe-remote/e2e-slot.sh
+```
+
+A run prints this command, with its paths, when the machine's copy differs from
+the newest vibe release installed there, and still runs.
 
 ## The main-sync recipe
 

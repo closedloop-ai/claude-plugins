@@ -157,6 +157,23 @@ describe("assembly", () => {
     }
   });
 
+  it("ships each listed provider script byte for byte and executable, and refuses one it lacks or a path outside the plugin", () => {
+    const scripts = { "scripts/slot.sh": "skills/fleet/scripts/slot.sh" };
+    const paths = fixture({}, {}, { scripts });
+    expect(() => buildClosedLoopVibe(paths)).toThrow(/ships scripts\/slot\.sh, which is not a script of the provider/);
+    write(join(paths.provider, "scripts/slot.sh"), "#!/bin/zsh\necho vibe-generic:x\n");
+    buildClosedLoopVibe(paths);
+    const built = join(paths.output, "skills/fleet/scripts/slot.sh");
+    expect(readFileSync(built, "utf8")).toBe("#!/bin/zsh\necho vibe-generic:x\n");
+    expect(statSync(built).mode & 0o777).toBe(0o755);
+    expect(JSON.parse(readFileSync(join(paths.output, "provider/provider.json"), "utf8"))).not.toHaveProperty("scripts");
+    for (const target of ["provider/slot.sh", "../slot.sh", "/slot.sh", "skills/slot.mjs"]) {
+      const bad = fixture({}, {}, { scripts: { "scripts/slot.sh": target } });
+      write(join(bad.provider, "scripts/slot.sh"), "");
+      expect(() => buildClosedLoopVibe(bad), target).toThrow(/not a script path in the plugin outside provider/);
+    }
+  });
+
   it("names skills and agents as vibe: whatever the source plugin calls itself", () => {
     const paths = fixture({ "skills/a/SKILL.md": "Run `/vibe-generic:vibe`, then `vibe-generic:handoff`; `my-vibe-generic:x` stays.\n" }, {});
     buildClosedLoopVibe(paths);

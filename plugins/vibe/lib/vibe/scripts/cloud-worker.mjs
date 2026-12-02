@@ -42,8 +42,10 @@
  */
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine } from "./captured-json.mjs";
-import { MACHINE_OUTCOMES, measuredProbeTranscript, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
+import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
+import { redactSecrets } from "./cloud-validation-host.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
@@ -70,8 +72,8 @@ import { codexEnvironment, installInstruction, PROVENANCE_COMMAND, provenancePro
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
-import { connectionLabel, providerDataOr, sessionBinding } from "./provider.mjs";
-import { failScript } from "./provider.mjs";
+import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
+import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
@@ -260,38 +262,6 @@ function toolResultText(body, structured) {
   return text;
 }
 
-/** Match execution evidence to tool calls. Proposed tool use without a result never proves an execution. */
-function remoteTriggerStream(stdout) {
-  const proposed = new Map();
-  const executed = [];
-  let terminal = null;
-  for (const line of stdout.split("\n")) {
-    if (!line.trim()) continue;
-    const event = capturedJson(line);
-    if (event?.type === "result") terminal = event;
-    const content = event?.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const item of content) {
-      if (item?.type === "tool_use" && item.name === "RemoteTrigger" && typeof item.id === "string") {
-        proposed.set(item.id, proposed.has(item.id) ? undefined : item.input);
-      }
-      if (item?.type === "tool_result" && proposed.has(item.tool_use_id)) {
-        const raw = typeof item.content === "string" ? item.content : Array.isArray(item.content)
-          ? item.content.map((entry) => entry?.text ?? "").join("\n") : "";
-        executed.push({ input: proposed.get(item.tool_use_id), raw, structured: event.tool_use_result });
-      }
-    }
-  }
-  return { terminal, executed };
-}
-
-/** One line of reported text with credential strings removed, or "" for a non-string. */
-function redactedLine(value, preserveFormatting = false) {
-  if (typeof value !== "string") return "";
-  const clean = value.replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+|\bBearer\s+[A-Za-z0-9._~+-]+/gi, "[redacted]");
-  return preserveFormatting ? clean.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "") : clean.replace(/[\x00-\x20\x7f]+/g, " ").trim();
-}
-
 /** Keep failure evidence bounded and omit lookalike lifecycle events and credential strings. */
 function triggerDiagnostic(result, terminal, last) {
   const clean = (value) => redactedLine(value).slice(0, 400);
@@ -324,11 +294,22 @@ export function remoteTrigger(action, payload, { pause = pauseSync, ...options }
 }
 
 function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout }) {
-  const unexpected = `RemoteTrigger ${action} called an unexpected action`;
-  if (action === "create" && !hasIntent(home, intent)) throw new Error(unexpected);
+  if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
-  const prompt = `Call RemoteTrigger exactly once with this complete tool input: ${JSON.stringify(sent)}. Do not call any other tool or take any other action.`;
-  const result = run("claude", ["-p", prompt, "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
+  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
+  if (action !== "create") return triggerAnswer(action, sent, result, timeout);
+  try { return triggerAnswer(action, sent, result, timeout); }
+  catch (error) {
+    // The full stream of a failed create stays in vibe's private state; the error names where.
+    const saved = keepCreateStream({ home, intent, result });
+    if (saved && error instanceof Error) error.message += ` [stream kept at ${saved}]`;
+    throw error;
+  }
+}
+
+/** Read one RemoteTrigger call's answer from its Claude stream, refusing anything not proved to be that exact call. */
+function triggerAnswer(action, sent, result, timeout) {
+  const unexpected = `RemoteTrigger ${action} called an unexpected action`;
   let frames;
   try { frames = remoteTriggerStream(result.stdout ?? ""); }
   catch (error) { if (result.error?.code !== "ETIMEDOUT") throw error; }
@@ -338,6 +319,9 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
   const diagnostic = triggerDiagnostic(result, terminal, last);
   if (result.error?.code === "ETIMEDOUT" && (action !== "run" || executed.length !== 1 || !last?.raw.trim())) {
     throw Object.assign(new Error(`Claude RemoteTrigger ${action} timed out on this machine after ${timeout / 1000} s (${diagnostic})`), { code: CloudCallError.Timeout });
+  }
+  if (frames && !result.error && rejectedBeforeRun(frames)) {
+    throw Object.assign(new Error(`Claude Code refused the RemoteTrigger ${action} input before running it, so nothing reached the routine service (${diagnostic})`), { code: TOOL_NOT_EXECUTED });
   }
   const details = diagnostic ? ` (${diagnostic})` : "";
   const processFailed = result.status !== 0 || terminal?.is_error === true || String(terminal?.subtype ?? "").startsWith("error_");
@@ -767,6 +751,9 @@ export function validationLanes(request) {
     if (/e2e/i.test(source.path) || /(?:^|[^a-z])e2e(?:$|[^a-z])/i.test(name)) {
       throw new Error("Pass a documented direct cloud E2E lane instead of a whole E2E workflow recipe.");
     }
+    // A lane the cloud cannot finish is routed before dispatch with its reason, never learned at the end.
+    const limit = workflowLaneLimit(matches[0].command);
+    if (limit.routed) throw new Error(`${CLOUD_LANE_ROUTED}: workflow lane ${name}: ${limit.routed}; run it on L2 (remote slot heavy)`);
     return { name, command: matches[0].command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 } };
   });
   return { lanes: describeCloudLanes(lanes, { read, commit: request.commit }), laneSource: source };
@@ -826,7 +813,7 @@ export function validationBrief(request, managedHost = null, provedBranch = null
     compact?.start ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
-      "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
+      "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
     ] : []),
     ...(resolved.lanes.some((lane) => lane.cloudFrozen) ? [
       "The frozen-render command uses the checked-out proof tooling and pinned application inputs. Run it exactly as supplied. Chromium preflight uses no --with-deps or visible window. Report the exact FROZEN or CLOUD_FROZEN_UNAVAILABLE output.",
@@ -865,6 +852,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     const raw=report.lanes[index], result=reportedLane(lane,raw,report.structured,index,managedHost);
     if (outcomeTransport && lane.capabilityProbe && result.passed)
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
+    withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw.stdoutTail,text]:[text],redact:redactSecrets});
     return result;
   });
   let artifact;

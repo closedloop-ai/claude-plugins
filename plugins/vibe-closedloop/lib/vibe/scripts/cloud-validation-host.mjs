@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -131,11 +131,12 @@ export function cloudHostEnvironment(current, home, registry) {
 }
 
 // The host's own registry trust and proxy settings (r18: without them the first registry fetch failed in 1 s, where
-// r17's bootstrap with them took 37 s). The managed host's root setup keeps them and its non-root actor never receives
-// them (team-lead, 2026-11-24, attempt six). A workflow lane's steps all run as the actor, installs included, so they
-// receive them, proxy URLs without userinfo (cloud-workflow-runner.mjs stepNetworkEnvironment), and a CA path only root can
-// read as a readable copy (actorCertificates). uv reads the system trust store only under UV_NATIVE_TLS or
-// UV_SYSTEM_CERTS, which the cloud sets (r24's `uv sync` warned about UV_NATIVE_TLS).
+// r17's bootstrap with them took 37 s). Root setup keeps them as the host set them. Every command the non-root actor
+// runs, a workflow lane's steps and an ordinary lane's command alike (team-lead 2026-11-30, superseding
+// the 2026-11-24 attempt-six ruling that the actor never receives them), gets them as stepNetworkEnvironment leaves
+// them, proxy URLs without userinfo, and a CA path only root can read as a readable copy (actorCertificates). uv reads
+// the system trust store only under UV_NATIVE_TLS or UV_SYSTEM_CERTS, which the cloud sets (r24's `uv sync` warned about
+// UV_NATIVE_TLS).
 export const HOST_NETWORK = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
   "NODE_USE_SYSTEM_CA", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
 
@@ -149,9 +150,133 @@ export function rootSetupEnvironment(env, current, checkout) {
   return rootSetupGitEnvironment({ ...env, ...hostNetworkEnvironment(current) }, checkout);
 }
 
-/** `text` with each URL's userinfo (a credential) replaced by `<redacted>`. */
+/**
+ * `text` with each URL's userinfo (a credential) replaced by `<redacted>`, through the authority's last `@`, and the
+ * same for a schemeless `user:password@host` such as a proxy set without a scheme. A password may hold `#`, `?`, `@`
+ * or a slash, so a path with an `@` after a port may go too.
+ */
 export function redactUserinfo(text) {
-  return String(text).replace(/([a-z][\w+.-]*:\/\/)[^\s/@]+@/gi, "$1<redacted>@");
+  return String(text).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)(?:[^/]+|[^/:@]+:.*)@/gis))
+    .replace(/[^\s"']+/g, (part) => throughLastAt(part, /(^|[=(<,;])[^/@=(<,;:]+:(?!\/\/).*@/s, /[/?#@]/));
+}
+
+/** `word` with what `pattern` finds up to its last `@` (one not followed by a `not` character) redacted, in time linear in the word. */
+function throughLastAt(word, pattern, not = /[]/) {
+  let end = word.length + 1;
+  do end = word.lastIndexOf("@", end - 2) + 1; while (end > 1 && not.test(word[end] ?? ""));
+  return word.slice(0, end).replace(pattern, "$1<redacted>@") + word.slice(end);
+}
+
+const SECRET_VALUE = /(?<![\w-])((?=[\w-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|(?:API|PRIVATE|ACCESS)[_-]?KEY|CREDENTIAL|AUTH))[\w-]+\\*["']?)(\s*[=:]\s*)(\\+"[^"]*"|"[^"]*"|'[^']*'|\S+)/gi;
+
+/** What a delimiter after the value's first `@` starts, if it can be another secret's name; else nothing. */
+function afterAt(value) {
+  const rest = value.slice(value.indexOf("@")).replace(/^[^;,&"'{}]*/, "");
+  return /[=:]|bearer|cookie/i.test(rest) ? rest : "";
+}
+
+/**
+ * `text` with userinfo (redactUserinfo, and a URL's through its word's last `@`), bearer tokens, cookies, known token
+ * shapes, secret-named assignments and options replaced by `<redacted>`. A secret-named value that holds an `@` goes
+ * first and keeps one, so no part of it is left as a host and a URL around it is still read as one; `afterAt` leaves an
+ * unquoted one's rest to the rules below. A URL's own user name is left to the URL rule. Other values wait for the
+ * bearer pass, which needs the word before the token.
+ */
+export function redactSecrets(text) {
+  return redactUserinfo(String(text ?? "").replace(SECRET_VALUE, (all, key, sep, value, at, whole) => value.includes("@") && whole.slice(at - 3, at) !== "://" ? `${key}${sep}<redacted>@<redacted>${/^\\*["']/.test(value) ? "" : afterAt(value)}` : all).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)[^/:@]+:.*@/is)))
+    .replace(/\b((?:set-)?cookie["']?\s*[:=]).*/gi, "$1 <redacted>")
+    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{8,}|glpat-[\w-]{8,}|AKIA[A-Z0-9]{16})\b|(?<![\w-])(?=[\w-]*eyJ)[\w-]+\.[\w-]+\.[\w-]*/g, "<redacted>")
+    .replace(/(?<![\w-])((?=([\w-]*?--))\2(?=[\w-]*(?:TOKEN|PASSWORD))[\w-]+\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1<redacted>")
+    .replace(SECRET_VALUE, "$1$2<redacted>");
+}
+
+/**
+ * An actor's CA and proxy settings, a workflow step's or an ordinary lane's, its proxy values without userinfo through
+ * the authority's last `@`, with or without a URL scheme: no proxy credential reaches commit code (V11-5). A value
+ * that still holds an `@` is dropped, since what stands before it may be a credential.
+ */
+function stepNetworkEnvironment(current) {
+  return Object.fromEntries(Object.entries(hostNetworkEnvironment(current)).map(([key, value]) =>
+    [key, /^https?_proxy$/i.test(key) ? withoutUserinfo(value) : value])
+    .filter(([key, value]) => !/^https?_proxy$/i.test(key) || !value.includes("@")));
+}
+
+/** `url` without its userinfo, through the authority's last `@`, with or without a URL scheme. */
+export function withoutUserinfo(url) {
+  return url.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)[^/]*@/i, "$1");
+}
+
+/** Whether the actor can search a directory: every component grants it execute by its owner, group or other bits. */
+export function actorCanSearch(directory, actor, stat = statSync) {
+  for (let current = path.resolve(directory); ; current = path.dirname(current)) {
+    let info;
+    try { info = stat(current); } catch { return false; }
+    const bits = info.uid === actor.uid ? info.mode >> 6 : info.gid === actor.gid ? info.mode >> 3 : info.mode;
+    if (!info.isDirectory() || (bits & 1) === 0) return false;
+    if (path.dirname(current) === current) return true;
+  }
+}
+
+// The host CA settings that name a certificate file, and the one that names a certificate directory.
+const CA_FILES = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"];
+const CA_DIRECTORY = "SSL_CERT_DIR";
+
+/**
+ * Whether the actor can read `target` by its mode bits, through every directory above it and above the file a link
+ * names; for a directory, also list and search it and read each certificate file in it.
+ */
+function actorCanRead(target, actor) {
+  let real, info;
+  try { real = realpathSync(target); info = statSync(real); } catch { return false; }
+  const bits = info.uid === actor.uid ? info.mode >> 6 : info.gid === actor.gid ? info.mode >> 3 : info.mode;
+  if ((bits & 4) === 0 || !actorCanSearch(path.dirname(target), actor) || !actorCanSearch(path.dirname(real), actor)) return false;
+  if (!info.isDirectory()) return true;
+  return (bits & 1) !== 0 && readdirSync(real).every((name) => {
+    const entry = path.join(real, name);
+    try { return !statSync(entry).isFile() || actorCanRead(entry, actor); } catch { return true; }
+  });
+}
+
+/**
+ * The CA settings an actor started by root receives, in a workflow step or an ordinary lane (s5 lint smoke: uv as the actor loaded no CA certificate from a host
+ * CA path only root could read). Each CA file, or certificate directory, the host names that the actor cannot read is
+ * copied into `directory`, which is root's, 0755, inside the lane's private area and removed with it: a file 0644, and
+ * a directory 0755 holding each certificate file under its own name (hash links become copies). That setting names the
+ * copy. A setting the actor can read keeps the host's path, and one naming no such file or directory stays as the host
+ * set it. Only these CA settings are copied; proxies and everything else pass as stepNetworkEnvironment leaves them.
+ */
+function actorCertificates(network, directory, actor) {
+  const staged = {};
+  const copy = (source, target) => { copyFileSync(source, target); chmodSync(target, 0o644); };
+  for (const key of [...CA_FILES, CA_DIRECTORY]) {
+    const source = network[key];
+    if (typeof source !== "string" || !path.isAbsolute(source)) continue;
+    let info;
+    try { info = statSync(source); } catch { continue; }
+    if (!(key === CA_DIRECTORY ? info.isDirectory() : info.isFile()) || actorCanRead(source, actor)) continue;
+    if (!existsSync(directory)) { mkdirSync(directory); chmodSync(directory, 0o755); }
+    const target = path.join(directory, key);
+    if (key === CA_DIRECTORY) {
+      mkdirSync(target);
+      chmodSync(target, 0o755);
+      for (const name of readdirSync(source)) {
+        try { if (statSync(path.join(source, name)).isFile()) copy(path.join(source, name), path.join(target, name)); } catch { /* a dangling link is no certificate */ }
+      }
+    } else copy(source, target);
+    staged[key] = target;
+  }
+  return { ...network, ...staged };
+}
+
+/**
+ * The CA and proxy settings every command the non-root actor runs receives, a workflow step's and an ordinary lane's
+ * alike: proxy URLs without userinfo, and when root started it, a readable copy in `directory` of each CA path only
+ * root can read.
+ */
+export function actorNetworkEnvironment(current, directory, actor, asRoot) {
+  const network = stepNetworkEnvironment(current);
+  return asRoot ? actorCertificates(network, directory, actor) : network;
 }
 
 /** A short, credential-free account of a failed setup command for the lanes it stops. */
@@ -288,7 +413,11 @@ function inControlNamespace(binary,args) {
     'ip link set lo up || exit 78; exec "$@"',"control-lane",binary,...args]];
 }
 
-/** Install only the committed workspace's Chromium and prove a headless launch before allowing a browser lane. */
+/**
+ * Prove the setup script's pinned Chromium launches headless for the lane user before allowing a browser lane. The setup
+ * script installs it into the root-owned store as root; the lane user only reads it. An install run as the lane user
+ * (uid 65534) failed before any spec: Playwright locks the store first (EACCES on /opt/pw-browsers/__dirlock).
+ */
 export function prepareHostChromium(cwd, { environment, run = execFile, actor, home }) {
   let lock;
   try { lock = readFileSync(path.join(cwd, "pnpm-lock.yaml")); }
@@ -302,8 +431,6 @@ export function prepareHostChromium(cwd, { environment, run = execFile, actor, h
   if (version.exitCode !== 0 || version.stdoutTail.trim() !== "Version " + BROWSER_VERSION) {
     return {...version,exitCode:78,diagnosis:"workspace Playwright differs from the installed browser setup " + BROWSER_VERSION};
   }
-  const installed = run("pnpm", ["exec", "playwright", "install", "chromium"], credentialFree);
-  if (installed.exitCode !== 0) return installed;
   const probe = path.join(home, "chromium-preflight.png");
   const launched = run("pnpm", ["exec", "playwright", "screenshot", "--browser=chromium", "data:text/html,probe", probe], credentialFree);
   if (launched.exitCode === 0) READY_CHROMIUM.set(key, launched);
@@ -454,6 +581,9 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   mkdirSync(leases, { recursive: true, mode: 0o700 });
   const asRoot = (uid ?? process.getuid?.()) === 0;
   if (asRoot && !provisioned) { provision(root, actor); provision(home, actor); }
+  // An ordinary lane's actor gets the host's CA and proxy settings as a workflow step's does (AC-10); each call stages
+  // its own copies, because the setup and lane phases share the work directory.
+  const actorNetwork = actorNetworkEnvironment(environment, path.join(work, `ca-${randomUUID()}`), actor, asRoot);
   const streams = run === execFile ? mkdtempSync(path.join(work,"streams-")) : null;
   let prerequisiteFailure;
   let prerequisiteDetail = "";
@@ -503,7 +633,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const registry = path.join(home, `control-${index}-${ports.first}-${ports.last}`);
       mkdirSync(registry, { recursive: true, mode: 0o700 });
       if ((uid ?? process.getuid?.()) === 0) provision(registry, actor);
-      const env = cloudHostEnvironment(environment, home, registry);
+      const env = { ...cloudHostEnvironment(environment, home, registry), ...actorNetwork };
       const read = file => readFileSync(path.join(root,file),"utf8");
       const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command), read);
       const [,program] = canonicalCloudArgv([command,...args]);
@@ -529,12 +659,13 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
       const preflight = lane.browser ? browser(root, { environment: env, run, actor, home }) : null;
-      let validCommand = lane.displayless ? ["xvfb-run", ["-a", "--server-args=-screen 0 1920x1080x24", command, ...args]] : [command, args];
+      let validCommand = [command, args];
       // Nested control tests select from their own fixed port range. Give them a fresh loopback namespace.
       if (lane.isolateControlPorts) validCommand = inControlNamespace(...validCommand);
       const failedPreflight = preflight && preflight.exitCode !== 0;
       const includingBrowser = failedPreflight
-        ? { ...preflight, stderrTail:[preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n"), diagnosis: "Chromium preflight failed" }
+        // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
+        ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
         : streams ? runLane(...validCommand, options, streams, index, laneLimits) : run(...validCommand, options);
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {
@@ -699,8 +830,9 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     runtime.chromium1254 = details.chromiumInstall.exitCode === 0;
     if (runtime.chromium1254) {
       // Root fetches the pinned Playwright with the host's network settings, as root setup installs a lane's
-      // dependencies; the actor never receives them and launches the installed copy offline, as every browser lane
-      // does. An actor `pnpm dlx` in this fresh home always needed the registry (chromium false in cse_0197q288).
+      // dependencies; this probe's actor launch gets none of them and launches the installed copy offline, so the
+      // measurement never rests on the registry. An actor `pnpm dlx` in this fresh home always needed the registry
+      // (chromium false in cse_0197q288).
       const browser = path.join(sandbox, "browser");
       mkdirSync(browser);
       writeFileSync(path.join(browser, "package.json"), '{"name":"vibe-runtime-browser","private":true}');

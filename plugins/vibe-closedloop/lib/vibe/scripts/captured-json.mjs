@@ -42,6 +42,13 @@ export function capturedJsonDocuments(input) {
   return values;
 }
 
+/** The one JSON value starting at `start` in `text`, whatever follows it; undefined when none is complete there. */
+export function jsonValueAt(text, start) {
+  const end = valueEnd(text, start);
+  if (end < 0) return undefined;
+  try { return JSON.parse(text.slice(start, end)); } catch { return undefined; }
+}
+
 /** Decode a command or protocol frame that promises exactly one JSON value. */
 export function capturedJson(input) {
   if (typeof input === "string" || Buffer.isBuffer(input)) {

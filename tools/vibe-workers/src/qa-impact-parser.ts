@@ -350,8 +350,9 @@ function separateCase(call: ts.Node, tree: ts.SourceFile): ts.ExpressionStatemen
   return statement && outsideHelpers(statement, tree) ? statement : null;
 }
 
-// Vitest reads these from a comment anywhere in the file, and they change how every case in it runs.
-const ENVIRONMENT_DIRECTIVE = /@(?:(?:vitest|jest)-environment(?:-options\s*.*|\s*\S*)|module-tag\s*\S*)/g;
+// Vitest reads these anywhere in the file, and they change how every case in it runs. It reads a module tag only right
+// after `//` or `*`, so that marker counts too. A lookahead, so that one directive never takes in the next one's marker.
+const ENVIRONMENT_DIRECTIVE = /(?=((?:(?:\/\/|\*)\s*)?@module-tag\s*\S*|@(?:vitest|jest)-environment(?:-options\s*.*|\s*\S*)))/g;
 
 /**
  * The test file's syntax without its other cases: every call titled `name`, whatever encloses it, and all code outside
@@ -376,7 +377,7 @@ export function proofCaseSource(file: string, source: string, name: string): str
   const holds = (outer: ts.Node, inner: ts.Node) => outer.pos <= inner.pos && inner.end <= outer.end;
   const left = new Set(others.filter((other) => !own.some((call) => holds(other, call) || holds(call, other))));
   // A comment above another case belongs to that case, but the file's header and its environment directives always count.
-  const kept: string[] = [source.slice(0, tree.getStart(tree)).trim(), ...(source.match(ENVIRONMENT_DIRECTIVE) ?? [])];
+  const kept: string[] = [source.slice(0, tree.getStart(tree)).trim(), ...Array.from(source.matchAll(ENVIRONMENT_DIRECTIVE), ([, directive]) => directive ?? "")];
   const print = (node: ts.Node): void => {
     if (left.has(node)) return;
     const children = node.getChildren(tree);
