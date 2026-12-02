@@ -244,6 +244,18 @@ export function separationRuling(program, reason, tickets) {
   return null;
 }
 
+/**
+ * The program's quoted operator ruling, with its source, whose decision names `ticket` by its whole id, or null. A ruling
+ * copied from a ticket (`ticket:` channel) or one with no quoted words is never the operator's authority for a worker.
+ */
+export function operatorTicketRuling(program, ticket) {
+  for (const match of String(program ?? "").matchAll(PROGRAM_RULING)) {
+    const [, date, channel, source, decision] = match;
+    if (channel !== "ticket" && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) return { date, channel, source, decision };
+  }
+  return null;
+}
+
 /** A dated operator ruling line: its channel, its optional source after a colon, and its decision. */
 const OPERATOR_RULING = /^\s*[-*]\s*Ruling\s+(\d{4}-\d{2}-\d{2})\s+\((operator message|AskUserQuestion)(?::\s*([^)]*?))?\s*\):\s*(\S.*)$/;
 const LOCATOR_CHANNELS = new Set(["chat", "slack", "dm", "email", "call", "meeting"]);

@@ -104,7 +104,7 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
 
 /**
  * Why `call` would merge a pull request that changes the repository's UI paths without visual QA findings for its
- * current head, or null. A file list GitHub cut short is treated as changing UI.
+ * current head, or null. A file list that stays short after reading every page is treated as changing UI.
  */
 function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRemote) {
   const { checkout, unresolved, remote } = headBranchCheckout(call, headBranch, environment);
@@ -119,8 +119,13 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
   try { view = capturedJson(gh(args, { cwd: call.cwd })); }
   catch (error) { return `${name} refused: visual QA cannot be checked because gh could not list the pull request's files (${String(error?.message ?? error).split("\n")[0]}); rerun when gh can answer`; }
   const { files, changedFiles, headRefOid, body } = view ?? {};
-  const paths = Array.isArray(files) ? files.map((file) => file?.path).filter((file) => typeof file === "string") : [];
-  const complete = Array.isArray(files) && Number.isInteger(changedFiles) && paths.length >= changedFiles;
+  let paths = Array.isArray(files) ? files.map((file) => file?.path).filter((file) => typeof file === "string") : [];
+  let complete = Array.isArray(files) && Number.isInteger(changedFiles) && paths.length >= changedFiles;
+  // gh pr view lists at most 100 files; a larger pull request is read page by page before it is judged.
+  if (!complete && Number.isInteger(changedFiles)) {
+    const listed = pagedFiles(call, gh, changedFiles);
+    if (listed) [paths, complete] = [listed, true];
+  }
   let gateWitness = checkout ? () => readFileSync(gatePath(checkout), "utf8") : null;
   let expected = checkout ? undefined : null;
   if (remote) {
@@ -153,6 +158,20 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
     if (problems.length) return `${name} refused: visual QA is required (${verdict.reason}): ${problems.join("; ")}`;
   }
   return null;
+}
+
+/** Every changed file of the pull request from the paginated files API, or null when that listing fails or comes up short. */
+function pagedFiles(call, gh, changedFiles) {
+  try {
+    const { url } = capturedJson(gh(["pr", "view", ...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : []), "--json", "url"], { cwd: call.cwd })) ?? {};
+    const pr = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(url ?? "");
+    if (!pr) return null;
+    const listed = String(gh(["api", "--paginate", `repos/${pr[1]}/${pr[2]}/pulls/${pr[3]}/files`, "--jq", ".[].filename"], { cwd: call.cwd }))
+      .split("\n").filter(Boolean);
+    return listed.length >= changedFiles ? listed : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whichever of the session's binding and the head's recorded one declare UI paths, or the refusal when either cannot be read. */

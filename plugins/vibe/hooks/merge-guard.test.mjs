@@ -314,3 +314,35 @@ echo '{"author":{"login":"operator"},"headRefName":"vibe/ui"}'
   assert.equal(output.permissionDecision, "deny");
   assert.match(output.permissionDecisionReason, /visual QA is required/);
 });
+
+test("ISS-15030 AC-7 a pull request over GitHub's 100-file view is judged on its full paginated file list", (t) => {
+  const { worktree, binding } = uiBinding(t);
+  const head = "c".repeat(40);
+  const docs = Array.from({ length: 101 }, (_, index) => `docs/page-${index}.md`);
+  const prs = { 454: docs, 455: [...docs.slice(0, 100), "apps/app/header.tsx"] };
+  const calls = [];
+  const gh = (args, { paginationFails = false } = {}) => {
+    calls.push(args.join(" "));
+    if (args[0] === "api" && args[1] === "user") return "operator\n";
+    if (args[0] === "api") {
+      const number = /^repos\/acme\/app\/pulls\/(\d+)\/files$/.exec(args[2])?.[1];
+      assert.ok(args.includes("--paginate"), "every page is read");
+      if (paginationFails || !number) throw new Error("HTTP 502");
+      return prs[number].join("\n") + "\n";
+    }
+    if (args.includes("files,changedFiles,headRefOid,body")) {
+      // gh pr view lists at most 100 files.
+      return JSON.stringify({ files: prs[args[2]].slice(0, 100).map((file) => ({ path: file })), changedFiles: prs[args[2]].length, headRefOid: head, body: "" });
+    }
+    if (args.includes("url")) return JSON.stringify({ url: `https://github.com/acme/app/pull/${args[2]}` });
+    return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
+  };
+  const problem = (command, options) => mergeProblem(command, (args) => gh(args, options), { cwd: worktree, environment: {}, binding });
+  assert.equal(problem("gh pr merge 454 --squash --auto"), null, "101 non-UI files merge without visual QA");
+  assert.ok(calls.includes("api --paginate repos/acme/app/pulls/454/files --jq .[].filename"));
+  const ui = problem("gh pr merge 455 --squash --auto") ?? "";
+  assert.match(ui, /visual QA is required \(1 changed file\(s\)[^)]*apps\/app\/header\.tsx\)/, "the 101st file is UI");
+  assert.doesNotMatch(ui, /listed only part/);
+  assert.match(problem("gh pr merge 454 --squash --auto", { paginationFails: true }) ?? "", /listed only part of its changed files/,
+    "a failed pagination is still treated as partial");
+});

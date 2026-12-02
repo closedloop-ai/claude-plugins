@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.119
+
+#### Fixed
+
+- ISS-15030: `cloud-worker.mjs check` no longer fails lane-tools only because the last capability proof is older than 30 minutes. A stale proof that measured every tool present asks only for a fresh capability run. The setup script is printed only when a tool was measured missing or there was never a proof.
+- The environment-setup row passes after a run that succeeded, and the api row names the error a failed `claude -p` reports instead of "result success".
+- A cloud-capabilities validate request without `repository` takes it from the worktree's origin.
+- A new chrome-account row says a script cannot verify the Chrome and Claude in Chrome extension account, and names the manual check.
+- The merge guard reads a pull request's full paginated file list when GitHub's view stops at 100 files. Only a failed listing is treated as changing UI.
+- The fleet launch guard lets a fleet chat start read-only and operational workers. A plain code-writing worker starts only when the program's rulings.md quotes an operator ruling naming each of its tickets. The brief declares `Worker role:` and `Tickets:`; a brief with no role is a writer.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.118. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.118
 
 #### Added

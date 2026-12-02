@@ -7,7 +7,7 @@ import { checkCloudSetup, cloudSetupScript } from "./cloud-environment.mjs";
 // The ClosedLoop build's own setup script, which carries the repository tools vibe's generic template leaves out.
 import { checkCloudSetup as providerCheckSetup, cloudSetupScript as providerSetup } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-environment.mjs";
 import { CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
-import { confirmCloudEnvironment, recordRuntimeFromValidation, measuredSetupTools } from "./cloud-validation-environment.mjs";
+import { confirmCloudEnvironment, recordRuntimeFromValidation, lastSetupMeasurement } from "./cloud-validation-environment.mjs";
 import { PACKAGE_REPAIR, repairHostPackages } from "./cloud-validation-host.mjs";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
@@ -50,7 +50,13 @@ test("AC-102 check requires current measured account, environment and every chec
   assert.equal(providerCheck().ok, true);
   record({ ...own, chromium1254: false });
   assert.equal(providerCheck().ok, false, "a previous browser revision cannot satisfy the canonical setup");
+  // ISS-15030 AC-1 (operator ruling): a stale proof whose tools were all measured present no longer fails lane-tools or
+  // asks for the setup script; it asks only for a fresh capability run. A stale proof with a tool measured false still refuses.
   record(checks, Date.now() - 31 * 60_000);
+  const stale = check().checks.find((entry) => entry.check === "lane-tools");
+  assert.equal(stale.ok, null);
+  assert.match(stale.detail, /needs a fresh capability run before capability lanes/);
+  record({ ...checks, [setup.checks[0]]: false }, Date.now() - 31 * 60_000);
   refused(check());
 });
 
@@ -137,7 +143,7 @@ test("AC-102 completion cannot rebind an unpinned, repinned or old run", (t) => 
   const commit = "a".repeat(40);
   const outcome = { name: "cloud-capabilities", exitCode: 0, stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit, checks }) };
   const run = { runId: "run", routineId: "routine", sessionId: "session", startedAt: new Date().toISOString() };
-  const measured = () => measuredSetupTools(f.home, pin, pin.accountUuid, pin.environmentId)?.node24;
+  const measured = () => { const last = lastSetupMeasurement(f.home, pin, pin.accountUuid, pin.environmentId); return last?.fresh ? last.checks.node24 : undefined; };
   const canonical = [{name:outcome.name,command:CLOUD_CAPABILITIES_COMMAND,capabilityProbe:true}];
   const capture = (fields, lanes=canonical) => recordRuntimeFromValidation({ lanes, home: f.home, branch: "main", currentAccount: () => pin.accountUuid,
     ledger: () => ({ environmentPin: pin, runs: [{ ...run, ...fields }] }) }, { commit, lanes: [outcome] },

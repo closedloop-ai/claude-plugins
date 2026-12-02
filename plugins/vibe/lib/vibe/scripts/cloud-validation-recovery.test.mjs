@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { recordEnvironmentPin, readLedger, runOnStanding } from "./cloud-routines.mjs";
-import { executeCloudValidation, measuredSetupTools, recordRuntimeFromValidation } from "./cloud-validation-environment.mjs";
+import { executeCloudValidation, lastSetupMeasurement, recordRuntimeFromValidation } from "./cloud-validation-environment.mjs";
 import { CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
 import { remoteTrigger } from "./cloud-worker.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
@@ -53,7 +53,8 @@ for(const variant of ["nonzero CLI","trailing frame"]) test("uncertain provider 
   await f.run({start,remote});
   assert.equal(starts,1);
   assert.equal(f.ledger().runs.filter(r=>r.accountUuid===accountUuid && r.environmentId===environmentId && r.runId==="run").length,1);
-  assert.equal(measuredSetupTools(f.home,pin,accountUuid,environmentId)?.node24,true);
+  const last = lastSetupMeasurement(f.home,pin,accountUuid,environmentId);
+  assert.equal(last?.fresh && last.checks.node24,true);
 });
 
 test("expired completed capability request runs afresh while an in-flight receipt resumes",async t=>{
