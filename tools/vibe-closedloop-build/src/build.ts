@@ -81,6 +81,8 @@ interface BuildData {
    * plugins/vibe on main kept it, so built text names it as main's did. It replaces a source file at that path.
    */
   place: Record<string, string>;
+  /** Each script of the provider, by its path in the provider, mapped to its path in the built plugin. */
+  scripts?: Record<string, string>;
 }
 
 type Binding = { state: "bound"; name: string; root: string; capabilities: string[] };
@@ -90,6 +92,7 @@ const RECIPES = "recipes";
 const BUNDLED_REFERENCES = "..";
 const BLOCK_START = /^<!-- block: [a-z0-9-]+ -->$/m;
 const PLACED_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_./-]+\.md$/;
+const SCRIPT_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9_./-]+\.sh$/;
 const PROVIDER_NAME = /(?<![\w-])provider:((?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.md)/g;
 const GENERIC_PREFIX = /(?<![\w-])vibe-generic:/g;
 /** The generic plugin's own install id (`vibe-generic@<marketplace>`) and cache folder (a `/vibe-generic/` path segment). */
@@ -135,6 +138,7 @@ export class ClosedLoopBuild {
     this.contract = contract;
     this.data = JSON.parse(readFileSync(join(paths.provider, BUILD_DATA), "utf8")) as BuildData;
     checkPlacement(join(paths.provider, contract.references), this.data.place);
+    checkScripts(paths.provider, this.data.scripts ?? {});
     const capabilities = Object.keys(contract.capabilities);
     this.realBinding = { state: "bound", name: contract.name, root: paths.provider, capabilities };
     this.stage = mkdtempSync(join(tmpdir(), "vibe-closedloop-build-"));
@@ -185,6 +189,7 @@ export class ClosedLoopBuild {
     add(`${BUNDLED_PROVIDER_DIR}/${CONTRACT_FILE}`, { kind: "contract", relative: CONTRACT_FILE });
     add(BUILD_MARKER, { kind: "marker", relative: BUILD_MARKER });
     for (const [target, file] of placed) add(target, { kind: "reference", relative: file });
+    for (const [file, target] of Object.entries(this.data.scripts ?? {})) add(target, { kind: "script", relative: file });
     return new Map([...entries].sort(([a], [b]) => compare(a, b)));
   }
 
@@ -195,6 +200,8 @@ export class ClosedLoopBuild {
         return readFileSync(join(this.paths.source, entry.relative));
       case "reference":
         return readFileSync(join(this.paths.provider, this.contract.references, entry.relative));
+      case "script":
+        return readFileSync(join(this.paths.provider, entry.relative));
       case "contract":
         return json({ ...this.contract, references: BUNDLED_REFERENCES, placed: this.data.place });
       case "manifest":
@@ -323,7 +330,7 @@ interface Assembled {
 }
 
 export type Entry =
-  | { kind: "copy" | "markdown" | "reference" | "contract" | "marker"; relative: string }
+  | { kind: "copy" | "markdown" | "reference" | "script" | "contract" | "marker"; relative: string }
   | { kind: "manifest"; relative: string; content: Buffer }
   | { kind: "cold"; relative: string; id: string };
 
@@ -379,6 +386,13 @@ function checkPlacement(references: string, place: Record<string, string>): void
   }
 }
 
+function checkScripts(provider: string, scripts: Record<string, string>): void {
+  for (const [file, target] of Object.entries(scripts)) {
+    if (!SCRIPT_PATH.test(file) || !isFile(join(provider, file))) throw new Error(`build.json ships ${file}, which is not a script of the provider`);
+    if (!SCRIPT_PATH.test(target) || target.startsWith(`${BUNDLED_PROVIDER_DIR}/`)) throw new Error(`build.json ships ${file} at ${target}, which is not a script path in the plugin outside provider/`);
+  }
+}
+
 function listFiles(dir: string, prefix = ""): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir)) {
@@ -405,7 +419,7 @@ function withNote(text: string, note: string): string {
 
 function executable(entry: Entry, paths: BuildPaths): boolean {
   if (entry.kind === "copy") return (statSync(join(paths.source, entry.relative)).mode & 0o111) !== 0;
-  return false;
+  return entry.kind === "script";
 }
 
 function json(value: unknown): Buffer {

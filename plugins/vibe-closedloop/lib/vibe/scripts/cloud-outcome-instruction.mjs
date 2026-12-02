@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { brotliCompressSync } from "node:zlib";
 import { readFileSync } from "node:fs";
-import { outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { FAILURES_LABEL, LANE_FAILURES_LABEL, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 
 /** Files required to execute the shipped outcome writer in a private directory. */
 export const reporterFiles = Object.freeze([
@@ -47,15 +47,26 @@ function portableReporter(spec) {
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
 }
 
+/**
+ * The capability probe's failed checks, and a managed lane's failed Chromium preflight, reach the lane result only
+ * through the run log: the record is fixed-width and the outcomes JSON carries no lane output, so the reporter prints
+ * the redacted failures line after its record and the final message keeps it.
+ */
+const copyFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, after the result line; it is the only line allowed there and counts toward the 1,800 characters.`;
+
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
+  // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
+  const failures = lanes.some((lane) => lane.capabilityProbe) ? [copyFailures(FAILURES_LABEL)]
+    : managedHost && !compact ? [copyFailures(LANE_FAILURES_LABEL)] : [];
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. Never place these in an outcome artifact.',
     artifact
-      ? "The managed runner runs the shipped reporter itself after its lanes. It publishes the typed outcomes JSON as one child commit on the authorized fresh result branch, and its last output line is the verified result pointer. Do not run a reporter yourself; report that line."
-      : "The managed runner runs the shipped reporter itself after its lanes, and its last output line is the bounded machine record. Do not run a reporter yourself; keep that line in the run log by reading the runner's output.",
+      ? "The managed runner runs the shipped reporter itself after its lanes. It publishes the typed outcomes JSON as one child commit on the authorized fresh result branch, and its first output line is the verified result pointer. Do not run a reporter yourself; report that line."
+      : "The managed runner runs the shipped reporter itself after its lanes, and its first output line is the bounded machine record. Do not run a reporter yourself; keep that line in the run log by reading the runner's output.",
+    ...failures,
   ].join("\n\n");
   const reporter=compact ?? portableReporter(outcomeSpec(request,lanes,key,managedHost));
   // A workflow brief's runner writes every lane record itself (cloud-workflow-brief.mjs), so the agent is told to write none.
@@ -74,9 +85,10 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     reporter.reporter,
     ...(artifact
       ? [
-          "The reporter will publish only the typed outcomes JSON, as one child commit on the explicitly authorized fresh result branch. Its tool output is the complete verified result pointer. It refuses a previously existing result branch.",
+          "The reporter will publish only the typed outcomes JSON, as one child commit on the explicitly authorized fresh result branch. Its first output line is the complete verified result pointer. It refuses a previously existing result branch.",
         ]
       : []),
+    ...failures,
   ].join("\n\n");
 }
 

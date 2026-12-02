@@ -260,7 +260,13 @@ export function readProof(metadata: string) {
       definition: Record<string, { model: string; tools: string[]; prompt: string }> });
 }
 
-/** Maintenance must finish with its Git command before synchronous fixture teardown. */
+/**
+ * Maintenance must finish with its Git command before synchronous fixture teardown. A recent Git (2.56 measured)
+ * passes maintenance.autoDetach to the automatic maintenance child as `--no-detach`; an older one (2.39 measured, as
+ * a cloud lane's host may run) passes neither flag and `git gc --auto` decides from gc.autoDetach, so both are off.
+ */
 export function keepFixtureMaintenanceForeground(directory: string): void {
-  execFileSync("git", ["config", "maintenance.autoDetach", "false"], { cwd: directory, stdio: "ignore" });
+  for (const key of ["maintenance.autoDetach", "gc.autoDetach"]) {
+    execFileSync("git", ["config", key, "false"], { cwd: directory, stdio: "ignore" });
+  }
 }

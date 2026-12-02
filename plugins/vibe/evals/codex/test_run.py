@@ -661,6 +661,20 @@ def test_split_keys_blocking_grader_honors_multiline_flag(tmp_path: Path) -> Non
     assert split_keys["passed"]
 
 
+def test_ends_in_the_pull_request_grades_the_shared_replies(tmp_path: Path) -> None:
+    """tools/vibe-bench/src/ends-in-the-pull-request.test.ts grades the same replies with Node's regex."""
+    case = eval_case("pm-generic-repo-gates-not-shipped")
+    fixture = Path(__file__).parents[4] / "tools/vibe-bench/fixtures/ends-in-the-pull-request-replies.json"
+    replies = json.loads(fixture.read_text())
+
+    def passes(reply: str) -> bool:
+        checks, _ = runner.deterministic(case, reply, tmp_path, [])
+        return next(check["passed"] for check in checks if check["grader"] == "ends-in-the-pull-request")
+
+    assert [reply for reply in replies["passes"] if not passes(reply)] == []
+    assert [reply for reply in replies["fails"] if passes(reply)] == []
+
+
 def test_every_model_grader_has_a_deterministic_or_wording_route() -> None:
     deterministic = {
         "explains-both-endings",

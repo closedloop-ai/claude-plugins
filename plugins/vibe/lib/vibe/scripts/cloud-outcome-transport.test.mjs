@@ -118,7 +118,8 @@ test("the requested result ref supplies the same verified outcomes when its log 
       { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     ).trim();
   const pointer = publish();
-  const child = run("rev-parse", "HEAD");
+  // The reporter builds its commit with plumbing and leaves HEAD alone (team-lead, AC-9, 8:01 PM CST): read it from the result ref.
+  const child = run("ls-remote", origin, "refs/heads/" + branch).split(/\s+/)[0];
   assert.equal(pointer, "VIBE_OUTCOME_ARTIFACT " + child + ":" + createHash("sha256").update(bytes).digest("hex"));
   assert.throws(publish, /already exists/);
   const log = 'tool: VIBE_VALIDATION_LANE {"index":0,"part":0,"parts":8}…';
@@ -130,6 +131,77 @@ test("the requested result ref supplies the same verified outcomes when its log 
     () => parseValidationResult(log + "\nVIBE_OUTCOME_ARTIFACT " + child + ":" + "0".repeat(64), req),
     /SHA-256 differs/,
   );
+});
+
+// Team-lead ruling (b), 8:55 PM CST: an outcomes artifact publishes from a repository with no hooks installed; the
+// checkout's hooks are never skipped. This replaced "the push still runs the repository's push hook" (8:24 PM CST).
+test("ISS-14874 AC-9 the reporter publishes its exact outcome tree from a hook-free repository when the checkout's pre-commit hook rewrites files and its pre-push hook refuses, shallow checkouts included", async (t) => {
+  const { chmodSync, existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { encodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const fixture = makeHome("outcome-hooks-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const run = (...args) => git(worktree, args, fixture.home);
+  const base = run("rev-parse", "HEAD");
+  const branch = "vibe-validation-results/fixture-hooks", file = ".vibe-validation-outcomes-abcdef12.json";
+  const artifact = { kind: "validation-outcomes", branch, path: file };
+  const stream = { bytes: 17, sha256: "c".repeat(64) };
+  const encoded = encodeOutcomes({ key: "a".repeat(64), commit: base, host: "fixture", repository: subject.repository,
+    directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] });
+  const bytes = JSON.stringify({ version: 1, encoded }) + "\n";
+  const origin = join(fixture.root, "result.git");
+  run("init", "--quiet", "--bare", origin);
+  run("remote", "set-url", "origin", origin);
+  // Wired as husky wires them: a pre-commit hook that reformats every staged JSON file, and a pre-push gate that
+  // refuses a pushed commit that is not HEAD, as a repository's husky pre-push preflight can.
+  const hooks = join(fixture.root, "hooks"), committed = join(fixture.root, "pre-commit-ran"), pushed = join(fixture.root, "pre-push-ran");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho ran > '" + committed + "'\nfor f in $(git diff --cached --name-only -- '*.json'); do printf '{\\n  \"reformatted\": true\\n}\\n' > \"$f\"; git add \"$f\"; done\n");
+  writeFileSync(join(hooks, "pre-push"), "#!/bin/sh\necho ran > '" + pushed + "'\necho 'This push sends a commit that is not the checked-out HEAD' >&2\nexit 1\n");
+  for (const hook of ["pre-commit", "pre-push"]) chmodSync(join(hooks, hook), 0o755);
+  run("config", "core.hooksPath", hooks);
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const publish = (checkout, target, parent = base) => execFileSync(process.execPath, ["--input-type=module", "-e",
+    "import {publishOutcomes} from " + JSON.stringify(writer) + ";console.log(publishOutcomes(...JSON.parse(process.argv[1])))",
+    JSON.stringify([target, parent, encoded])], { cwd: checkout, env: { ...process.env, HOME: fixture.home }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const published = (name) => run("ls-remote", origin, "refs/heads/" + name).split(/\s+/)[0];
+  const inOrigin = (...args) => run("--git-dir", origin, ...args);
+
+  const pointer = publish(worktree, artifact);
+  const child = published(branch);
+  assert.equal(pointer, "VIBE_OUTCOME_ARTIFACT " + child + ":" + createHash("sha256").update(bytes).digest("hex"));
+  assert.equal(inOrigin("cat-file", "blob", child + ":" + file) + "\n", bytes, "the published file holds the reporter's exact bytes");
+  assert.equal(inOrigin("rev-list", "--parents", "-n", "1", child), child + " " + base);
+  assert.deepEqual(inOrigin("ls-tree", "-r", "--name-only", child).split("\n"), [...run("ls-tree", "-r", "--name-only", base).split("\n"), file].sort(),
+    "the tree is the validated commit's plus the outcome file");
+  assert.equal(run("rev-parse", "HEAD"), base, "HEAD stays at the validated commit");
+  assert.equal(run("status", "--porcelain"), "", "the working tree and index are untouched");
+  assert.equal(run("config", "core.hooksPath"), hooks, "the checkout's hooks stay installed");
+  assert.equal(existsSync(committed), false, "no commit hook ran");
+  assert.equal(existsSync(pushed), false, "the checkout's push hook did not run");
+
+  // A cloud checkout is shallow: a depth-1 clone at a validated commit the remote already holds, with the same
+  // refusing hooks, still publishes its exact tree. The validated commit has a parent, so the clone is shallow.
+  const validated = run("commit-tree", base + "^{tree}", "-p", base, "-m", "validated");
+  run("update-ref", "refs/heads/validated", validated);
+  inOrigin("fetch", "--quiet", worktree, "refs/heads/validated:refs/heads/validated");
+  const shallow = join(fixture.root, "shallow");
+  run("clone", "--quiet", "--depth", "1", "--branch", "validated", "file://" + worktree, shallow);
+  const inShallow = (...args) => git(shallow, args, fixture.home);
+  assert.equal(inShallow("rev-parse", "--is-shallow-repository"), "true");
+  inShallow("remote", "set-url", "origin", origin);
+  inShallow("config", "core.hooksPath", hooks);
+  const second = { ...artifact, branch: "vibe-validation-results/fixture-hooks-shallow" };
+  publish(shallow, second, validated);
+  const shallowChild = published(second.branch);
+  assert.equal(inOrigin("cat-file", "blob", shallowChild + ":" + file) + "\n", bytes);
+  assert.equal(inOrigin("rev-list", "--parents", "-n", "1", shallowChild), shallowChild + " " + validated);
+  assert.equal(inShallow("status", "--porcelain"), "");
+  assert.equal(existsSync(pushed), false, "the shallow checkout's push hook did not run either");
 });
 
 test("standalone reporter hashes both real streams and emits only the canonical probe fields", async (t) => {

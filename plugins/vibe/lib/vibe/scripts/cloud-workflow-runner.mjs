@@ -7,15 +7,22 @@
 // writes the lane's record, <index>.json, into the results directory itself (writeLaneRecord).
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cloudHostEnvironment, HOST_NETWORK, hostNetworkEnvironment, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, runLaneGroup, runsAsScript, validationHostActor } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
 const JOB_MINUTES = 15;
+// The most one lane may run in the cloud: each lane is its own runner call, and the cloud ends one background task at
+// 30 minutes, so a lane keeps a margin for its record. A job's `timeout-minutes` is a GitHub-runner budget; the cloud
+// runs slower (2026-11-30: `node-tests`, timeout-minutes 10, was stopped at 10 minutes with CLOUD_HOST_LANE_TIMEOUT), so
+// a lane gets twice its job's budget, at least the default, within this cap.
+export const CLOUD_LANE_MAX_MINUTES = 25;
+const CLOUD_SLOWDOWN = 2;
+export const CLOUD_LANE_ROUTED = "CLOUD_LANE_ROUTED";
 // GitHub's runner leaves a new file 0644: main's CI passes the tests that require it. The agent's own umask is unknown,
 // and under 077 four Node tests failed (the r12 kit's cloud emulation), so a lane never inherits it.
 const LANE_UMASK = 0o022;
@@ -114,12 +121,6 @@ function processAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
 
-/** A step's CA and proxy settings, its proxy URLs without userinfo: no proxy credential reaches commit code (V11-5). */
-export function stepNetworkEnvironment(current) {
-  return Object.fromEntries(Object.entries(hostNetworkEnvironment(current)).map(([key, value]) =>
-    [key, /^https?_proxy$/i.test(key) ? value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/?#]*@/i, "$1") : value]));
-}
-
 /** A job or step condition for a pull request validation; one with no status function implies success(), as in CI. */
 export function conditionHolds(condition, failed, event = "pull_request") {
   if (condition === undefined) return !failed;
@@ -133,68 +134,6 @@ export function conditionHolds(condition, failed, event = "pull_request") {
   const match = /^github\.event_name\s*(==|!=)\s*(['"])([a-z_]+)\2$/.exec(text);
   if (!match) refuse(`unsupported condition ${text}`);
   return (match[3] === event) === (match[1] === "==");
-}
-
-/** Whether the actor can search a directory: every component grants it execute by its owner, group or other bits. */
-export function actorCanSearch(directory, actor, stat = statSync) {
-  for (let current = path.resolve(directory); ; current = path.dirname(current)) {
-    let info;
-    try { info = stat(current); } catch { return false; }
-    const bits = info.uid === actor.uid ? info.mode >> 6 : info.gid === actor.gid ? info.mode >> 3 : info.mode;
-    if (!info.isDirectory() || (bits & 1) === 0) return false;
-    if (path.dirname(current) === current) return true;
-  }
-}
-
-// The host CA settings that name a certificate file, and the one that names a certificate directory.
-const CA_FILES = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"];
-const CA_DIRECTORY = "SSL_CERT_DIR";
-
-/**
- * Whether the actor can read `target` by its mode bits, through every directory above it and above the file a link
- * names; for a directory, also list and search it and read each certificate file in it.
- */
-export function actorCanRead(target, actor) {
-  let real, info;
-  try { real = realpathSync(target); info = statSync(real); } catch { return false; }
-  const bits = info.uid === actor.uid ? info.mode >> 6 : info.gid === actor.gid ? info.mode >> 3 : info.mode;
-  if ((bits & 4) === 0 || !actorCanSearch(path.dirname(target), actor) || !actorCanSearch(path.dirname(real), actor)) return false;
-  if (!info.isDirectory()) return true;
-  return (bits & 1) !== 0 && readdirSync(real).every((name) => {
-    const entry = path.join(real, name);
-    try { return !statSync(entry).isFile() || actorCanRead(entry, actor); } catch { return true; }
-  });
-}
-
-/**
- * The CA settings a root runner's steps receive (s5 lint smoke: uv as the actor loaded no CA certificate from a host
- * CA path only root could read). Each CA file, or certificate directory, the host names that the actor cannot read is
- * copied into `directory`, which is root's, 0755, inside the lane's private area and removed with it: a file 0644, and
- * a directory 0755 holding each certificate file under its own name (hash links become copies). That setting names the
- * copy. A setting the actor can read keeps the host's path, and one naming no such file or directory stays as the host
- * set it. Only these CA settings are copied; proxies and everything else pass as stepNetworkEnvironment leaves them.
- */
-export function actorCertificates(network, directory, actor) {
-  const staged = {};
-  const copy = (source, target) => { copyFileSync(source, target); chmodSync(target, 0o644); };
-  for (const key of [...CA_FILES, CA_DIRECTORY]) {
-    const source = network[key];
-    if (typeof source !== "string" || !path.isAbsolute(source)) continue;
-    let info;
-    try { info = statSync(source); } catch { continue; }
-    if (!(key === CA_DIRECTORY ? info.isDirectory() : info.isFile()) || actorCanRead(source, actor)) continue;
-    if (!existsSync(directory)) { mkdirSync(directory); chmodSync(directory, 0o755); }
-    const target = path.join(directory, key);
-    if (key === CA_DIRECTORY) {
-      mkdirSync(target);
-      chmodSync(target, 0o755);
-      for (const name of readdirSync(source)) {
-        try { if (statSync(path.join(source, name)).isFile()) copy(path.join(source, name), path.join(target, name)); } catch { /* a dangling link is no certificate */ }
-      }
-    } else copy(source, target);
-    staged[key] = target;
-  }
-  return { ...network, ...staged };
 }
 
 /** The lane's PATH: the tools its setup actions installed, then each host directory the actor can search. */
@@ -256,16 +195,37 @@ function git(cwd, args) {
 
 /**
  * The actor's private copy of the exact commit, with the checkout's remote branches so a base-branch step finds them,
- * and whether it is shallow. Every read happens here, while the runner still owns the copy: once the actor owns it, Git
- * refuses a root caller there as dubious ownership (the r11 kit, as root).
+ * its origin set to the checkout's own (laneOrigin), and whether it is shallow. The objects still come from the local
+ * checkout. Every read happens here, while the runner still owns the copy: once the actor owns it, Git refuses a root
+ * caller there as dubious ownership (the r11 kit, as root).
  */
 export function laneCheckout(checkout, commit, target) {
   git(checkout, ["clone", "--quiet", "--no-hardlinks", "--no-checkout", checkout, target]);
   git(target, ["fetch", "--quiet", "--no-tags", checkout, "+refs/remotes/origin/*:refs/remotes/origin/*"]);
+  git(target, ["remote", "set-url", "origin", laneOrigin(checkout)]);
   git(target, ["checkout", "--quiet", "--detach", commit]);
   if (git(target, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the lane checkout is not the validation commit");
   return { shallow: git(target, ["rev-parse", "--is-shallow-repository"]).trim() !== "false" };
 }
+
+/**
+ * The origin a lane clone fetches from: the checkout's own origin, as GitHub's runner fetches from GitHub, so a step
+ * fetching a commit the cloud checkout lacks (a shallow clone; cloud run 1: vibe-workers' release fetch failed against
+ * the checkout) reaches it. The origin is written only in a form that can carry no credential into the actor's clone: a
+ * plain URL after its userinfo is dropped (an ssh name with no password stays, the fetch needs it), `name@host:path`, or a local path (a relative one resolved from the
+ * checkout). Any other form, and a checkout with no origin, leaves the checkout as the clone's origin.
+ */
+function laneOrigin(checkout) {
+  const named = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: checkout, encoding: "utf8" });
+  const url = named.status === 0 ? named.stdout.trim() : "", plain = /^(?:git\+)?ssh:\/\/\w+@/i.test(url) ? url : withoutUserinfo(url);
+  if (PLAIN_REMOTE.test(plain) && !/%(?:25)*(?:40|3f|23)/i.test(plain)) return plain;
+  if (SCP_REMOTE.test(url) || LOCAL_REMOTE.test(url)) return url;
+  return !url || /^(?:\/\/|[^/]+:)/.test(url) ? checkout : path.resolve(checkout, url);
+}
+
+const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/[^@?#\s]*$/i;
+const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
+const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
 
 /** The pull request's base branch: the branch the checkout's origin names as its default, or null when unrecorded. */
 export function pullRequestBase(checkout) {
@@ -273,6 +233,44 @@ export function pullRequestBase(checkout) {
   const name = head.status === 0 ? head.stdout.trim() : "";
   return name.startsWith("origin/") && name.length > 7 ? name.slice(7) : null;
 }
+
+/**
+ * The cloud limit for one workflow job, decided before dispatch: `minutes` is the limit the lane runs
+ * under, and `routed` names why the lane goes to another machine instead, when its job's own budget is already over
+ * the cloud's per-lane cap, so no writer waits for a lane the cloud cannot finish.
+ */
+export function cloudLaneLimit(job) {
+  const budget = job?.["timeout-minutes"];
+  if (budget === undefined) return { minutes: JOB_MINUTES, routed: null };
+  if (budget > CLOUD_LANE_MAX_MINUTES) {
+    return { minutes: null, routed: `its job allows ${budget} min, over the cloud host's per-lane limit of ${CLOUD_LANE_MAX_MINUTES} min` };
+  }
+  return { minutes: Math.min(CLOUD_LANE_MAX_MINUTES, Math.max(JOB_MINUTES, budget * CLOUD_SLOWDOWN)), routed: null };
+}
+
+/** The cloud limit for a resolved workflow lane's canonical command (its `{workflow, job}` JSON). */
+export function workflowLaneLimit(command) {
+  return cloudLaneLimit(JSON.parse(command).job);
+}
+
+/**
+ * Git trust for every step: a step may run Git in the lane's clone or in the root-owned checkout, and Git refuses a
+ * repository another uid owns as dubious ownership (2026-11-30: two tooling lanes exited 1 with "detected dubious
+ * ownership in repository"). GitHub's runner runs every step as the checkout's owner, so no step there meets that
+ * refusal. The runner marks those two repositories safe, and no other, after the existing Git settings: each as given
+ * and by realpath, and with its .git, the path an older Git's upload-pack checks (measured on Ubuntu 24.04's 2.43.0).
+ * Git drops these GIT_CONFIG_* variables for the upload-pack it starts in a local remote, the root-owned checkout
+ * (2026-11-30, cloud run 1: tools-ts vibe-workers' release fetch), so runLane also writes the same trust into the lane
+ * home's .gitconfig (laneGitTrust).
+ */
+export function stepGitEnvironment(env, trusted) {
+  return trusted.reduce((settings, directory) => rootSetupGitEnvironment(settings, directory), env);
+}
+
+const trustedDirectories = (...repositories) => repositories.flatMap((directory) => [directory, realpathSync(directory)])
+  .flatMap((directory) => [directory, path.join(directory, ".git")]);
+
+const laneGitTrust = (trusted) => `[safe]\n${trusted.map((directory) => `\tdirectory = ${JSON.stringify(directory)}\n`).join("")}`;
 
 /**
  * Run one lane's job in declared order. Step output goes to `stdio`; each step's line names the identity it ran as. The
@@ -292,6 +290,8 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   run = runLaneGroup, provision = ownTree, sudo = grantActorSudo, stdio = ["ignore", "inherit", "inherit"], log = (line) => process.stdout.write(line + "\n"), now = Date.now }) {
   const { workflow = {}, job } = definition;
   const plan = workflowLanePlan(definition);
+  const limit = cloudLaneLimit(job);
+  if (limit.routed) refuse(`${CLOUD_LANE_ROUTED}: ${limit.routed}; run it on another machine`);
   if (!conditionHolds(job.if, false)) refuse(`the job condition ${job.if} is false for a pull request`);
   if (!base && plan.some(({ step }) => step.run?.includes(BASE_REF))) refuse("a step names the pull request base branch, which the cloud checkout does not record");
   const actor = validationHostActor({ uid, gid });
@@ -305,18 +305,19 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   mkdirSync(scripts);
   chmodSync(scripts, 0o755);
   const { shallow } = laneCheckout(checkout, commit, clone);
+  const trusted = trustedDirectories(checkout, clone);
+  writeFileSync(path.join(home, ".gitconfig"), laneGitTrust(trusted));
   const own = () => { if (asRoot) { provision(clone, actor); provision(home, actor); } };
   own();
   const github = { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: base ?? "",
     GITHUB_WORKSPACE: clone, RUNNER_OS: "Linux", RUNNER_TEMP: path.join(home, "runner-temp") };
   // Every step is the actor's, installs included, so the actor reaches the registries with the host's own network
   // settings, as GitHub's runner user does, its sudo keeps them, and a proxy URL's userinfo never reaches a step. A root
-  // runner gives the actor a readable copy of each host CA path it cannot read (actorCertificates).
-  const network = stepNetworkEnvironment(environment);
-  const host = { ...cloudHostEnvironment(environment, home, home), ...(asRoot ? actorCertificates(network, path.join(work, "ca"), actor) : network) };
+  // runner gives the actor a readable copy of each host CA path it cannot read (cloud-validation-host.mjs actorNetworkEnvironment).
+  const host = stepGitEnvironment({ ...cloudHostEnvironment(environment, home, home), ...actorNetworkEnvironment(environment, path.join(work, "ca"), actor, asRoot) }, trusted);
   const env = { ...strings(workflow.env), ...strings(job.env) };
   const bins = [];
-  const deadline = now() + (job["timeout-minutes"] ?? JOB_MINUTES) * 60_000;
+  const deadline = now() + limit.minutes * 60_000;
   const steps = [];
   let exitCode = 0;
   const release = asRoot ? sudo({ actor, run, cwd: clone, env: { ...host, PATH: lanePath([], environment.PATH, actor) } }) : () => {};
@@ -341,14 +342,14 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
       chmodSync(script, 0o644);
       const argv = shell === "sh" ? ["sh", ["-e", script]] : shell === "bash" ? ["bash", ["--noprofile", "--norc", "-eo", "pipefail", script]] : ["bash", ["-e", script]];
       const stepEnv = { ...host, ...github, ...env, ...strings(step.env), PATH: lanePath(bins, environment.PATH, actor) };
-      const limit = Math.max(1000, Math.min((step["timeout-minutes"] ?? Infinity) * 60_000, deadline - now()));
-      const result = run(argv[0], argv[1], { cwd: path.join(clone, directory), env: stepEnv, ...actor, stdio }, { timeout: limit });
+      const stepLimit = Math.max(1000, Math.min((step["timeout-minutes"] ?? Infinity) * 60_000, deadline - now()));
+      const result = run(argv[0], argv[1], { cwd: path.join(clone, directory), env: stepEnv, ...actor, stdio }, { timeout: stepLimit });
       const code = Number.isInteger(result.exitCode) ? result.exitCode : 1;
       steps.push([index + 1, role, as, code]);
       if (code !== 0 && step["continue-on-error"] !== true && exitCode === 0) exitCode = code;
     }
   } finally { release(); }
-  log(`CLOUD_WORKFLOW_LANE ${JSON.stringify({ exitCode, steps, ...(repaired.length ? { repaired } : {}) })}`);
+  log(`CLOUD_WORKFLOW_LANE ${JSON.stringify({ exitCode, steps, limitMinutes: limit.minutes, ...(repaired.length ? { repaired } : {}) })}`);
   return { exitCode, steps };
 }
 

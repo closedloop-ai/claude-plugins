@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("./e2e-slot.sh", import.meta.url));
+const PROVIDER = path.join(path.dirname(SCRIPT), "..");
+const BUILT = "skills/fleet-orchestrator/scripts/e2e-slot.sh";
+const LIVE = "/tmp/cl-e2e";
+const LIMIT = { timeout: 30_000 };
+const RUN_LIMIT = 20_000;
+
+/** The script with its lock and queue moved into `dir` and its poll shortened. Nothing here runs the live paths. */
+function standIn(dir) {
+  const source = readFileSync(SCRIPT, "utf8");
+  assert.deepEqual(source.match(/\/tmp\/\S+/g), [`${LIVE}.lock`, `${LIVE}.queue`]);
+  assert.equal(source.split("sleep 30 &").length, 2);
+  const text = source.replaceAll(LIVE, path.join(dir, "slot")).replace("sleep 30 &", "sleep 0.1 &");
+  assert.ok(!text.includes(LIVE));
+  return text;
+}
+
+function fixture(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "e2e-slot-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, "home");
+  const worktree = path.join(dir, "worktree");
+  const script = path.join(dir, "e2e-slot.sh");
+  for (const folder of [home, worktree]) mkdirSync(folder);
+  writeFileSync(script, standIn(dir), { mode: 0o755 });
+  const env = { ...process.env, HOME: home, ZDOTDIR: home, GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (text) => {
+    writeFileSync(path.join(worktree, "tracked.txt"), text);
+    git("add", "tracked.txt");
+    git("commit", "-qm", text);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  const first = commit("first");
+  const head = commit("second");
+  // Each run is its own group, killed at the limit and after the test: a command still running would keep this
+  // process's pipes open.
+  const start = (...args) => {
+    const child = spawn("zsh", [script, ...args], { cwd: worktree, env, detached: true });
+    const job = { text: "", stdout: "", stderr: "" };
+    for (const name of ["stdout", "stderr"]) child[name].on("data", (chunk) => { job[name] += chunk; job.text += chunk; });
+    const stop = () => { try { process.kill(-child.pid, "SIGKILL"); } catch (error) { assert.equal(error.code, "ESRCH"); } };
+    const timer = setTimeout(stop, RUN_LIMIT);
+    job.exited = new Promise((resolve) => child.on("close", (status) => { clearTimeout(timer); resolve(status); }));
+    t.after(stop);
+    return job;
+  };
+  const run = async (...args) => {
+    const job = start(...args);
+    return { status: await job.exited, text: job.text, stdout: job.stdout, stderr: job.stderr };
+  };
+  return { dir, home, worktree, script, env, first, head, git, commit, run, start,
+    lock: path.join(dir, "slot.lock"), queue: path.join(dir, "slot.queue"), file: (name) => path.join(dir, name) };
+}
+
+async function until(condition) {
+  const deadline = Date.now() + 20_000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, `waited too long for ${condition}`);
+    await delay(20);
+  }
+}
+
+/** Runs a command that prints RAN under the slot and says whether it ran. */
+const ran = async (f, head) => {
+  const result = await f.run("--head", head, "owner", "echo", "RAN");
+  return { ...result, ran: /^RAN$/m.test(result.stdout) };
+};
+
+test("runs the command when the named commit is checked out and clean, then frees the slot", LIMIT, async (t) => {
+  const f = fixture(t);
+  const result = await ran(f, f.head);
+  assert.deepEqual([result.status, result.ran], [0, true], result.text);
+  assert.match(result.stdout, new RegExp(`^e2e-slot: testing ${f.head}$`, "m"));
+  assert.ok(!existsSync(f.lock));
+  assert.equal((await f.run("--head", f.head, "owner", "zsh", "-c", "exit 7")).status, 7, "the command's status is the run's");
+});
+
+test("a short SHA and an upper-case SHA name the same commit", LIMIT, async (t) => {
+  const f = fixture(t);
+  for (const name of [f.head.slice(0, 7), f.head.toUpperCase(), f.head.slice(0, 12).toUpperCase()]) {
+    assert.equal((await ran(f, name)).ran, true, name);
+  }
+});
+
+test("a SHA too short, too long or not a SHA is refused", LIMIT, async (t) => {
+  const f = fixture(t);
+  for (const [name, status] of [[f.head.slice(0, 6), 1], [`${f.head}0`, 1], ["HEAD", 2], ["", 2]]) {
+    const result = await ran(f, name);
+    assert.deepEqual([result.status, result.ran], [status, false], name);
+    assert.match(result.stderr, /SHA/, name);
+  }
+});
+
+test("a wrong commit, a modified tracked file and a staged file are refused; an untracked file is not", LIMIT, async (t) => {
+  const f = fixture(t);
+  const wrong = await ran(f, f.first);
+  assert.deepEqual([wrong.status, wrong.ran], [1, false]);
+  assert.match(wrong.stderr, /^HEAD-MISMATCH/m);
+  writeFileSync(path.join(f.worktree, "untracked.txt"), "x");
+  assert.equal((await ran(f, f.head)).ran, true, "untracked");
+  writeFileSync(path.join(f.worktree, "tracked.txt"), "edited");
+  const dirty = await ran(f, f.head);
+  assert.deepEqual([dirty.status, dirty.ran], [1, false]);
+  assert.match(dirty.stderr, /^DIRTY-WORKTREE[\s\S]*tracked\.txt/m);
+  f.git("checkout", "-q", "tracked.txt");
+  f.git("add", "untracked.txt");
+  const staged = await ran(f, f.head);
+  assert.deepEqual([staged.status, staged.ran], [1, false]);
+  assert.match(staged.stderr, /^DIRTY-WORKTREE[\s\S]*untracked\.txt/m);
+});
+
+test("a second run waits for the first and runs once the first leaves", LIMIT, async (t) => {
+  const f = fixture(t);
+  const go = f.file("go");
+  const first = f.start("--head", f.head, "first-run", "sh", "-c", `until [ -e '${go}' ]; do sleep 0.05; done; echo FIRST-DONE`);
+  await until(() => first.text.includes("testing"));
+  const second = f.start("--head", f.head, "second-run", "echo", "SECOND");
+  await until(() => second.text.includes("waiting"));
+  assert.match(second.text, /e2e slot busy: first-run since \d\d:\d\d; queue position 1; waiting/);
+  assert.doesNotMatch(second.text, /testing|SECOND/);
+  writeFileSync(go, "");
+  assert.deepEqual([await first.exited, await second.exited], [0, 0]);
+  assert.match(first.text, /FIRST-DONE/);
+  assert.match(second.text, /SECOND/);
+  assert.ok(!existsSync(f.lock));
+});
+
+test("a HEAD that moved, or a file edited, while the run waited refuses the run and frees the slot", LIMIT, async (t) => {
+  const f = fixture(t);
+  for (const [change, refusal] of [[() => f.commit("third"), "HEAD-MISMATCH"],
+    [() => writeFileSync(path.join(f.worktree, "tracked.txt"), "edited"), "DIRTY-WORKTREE"]]) {
+    mkdirSync(f.lock);
+    writeFileSync(path.join(f.lock, "pid"), `${process.pid}`);
+    const job = f.start("--head", f.git("rev-parse", "HEAD"), "owner", "echo", "RAN");
+    await until(() => job.text.includes("waiting"));
+    change();
+    rmSync(f.lock, { recursive: true });
+    assert.equal(await job.exited, 1);
+    assert.match(job.text, new RegExp(`^${refusal}`, "m"));
+    assert.doesNotMatch(job.text, /^RAN$/m);
+    assert.ok(!existsSync(f.lock));
+  }
+});
+
+test("a dead holder's lock and a dead waiter's ticket are taken over", LIMIT, async (t) => {
+  const f = fixture(t);
+  const dead = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
+  for (const folder of [f.lock, f.queue]) mkdirSync(folder);
+  writeFileSync(path.join(f.lock, "pid"), dead);
+  writeFileSync(path.join(f.queue, `0-${dead}`), "gone");
+  assert.equal((await ran(f, f.head)).ran, true);
+  assert.ok(!existsSync(f.lock));
+});
+
+/** Puts `text` in the stand-in home as the script of release `version` installed for `runtime`. */
+function release(f, runtime, version, text) {
+  const file = path.join(f.home, runtime, "plugins/cache/closedloop-ai/vibe", version, BUILT);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text, { mode: 0o755 });
+  return file;
+}
+
+test("one line says this copy differs from the newest installed release, and its command updates it by rename", LIMIT, async (t) => {
+  const f = fixture(t);
+  const text = readFileSync(f.script, "utf8");
+  assert.doesNotMatch((await ran(f, f.head)).text, /differs/, "no release installed");
+  release(f, ".claude", "1.1.9", `${text}# older\n`);
+  assert.match((await ran(f, f.head)).text, /differs/, "a release installed for one runtime only");
+  rmSync(release(f, ".codex", "1.1.10", `${text}# older\n`));
+  release(f, ".codex", "1.1.8", `${text}# older\n`);
+  const newest = release(f, ".codex", "1.1.116", text);
+  assert.doesNotMatch((await ran(f, f.head)).text, /differs/, "1.1.116 is newer than 1.1.9");
+  writeFileSync(newest, `${text}# newer\n`);
+  const result = await ran(f, f.head);
+  assert.equal(result.ran, true, "still runs");
+  const lines = result.text.split("\n").filter((line) => line.includes("differs"));
+  assert.equal(lines.length, 1);
+  const command = lines[0].split("update it: ")[1];
+  assert.match(command, /^install -m 755 \S+ \S+\.new && mv -f \S+\.new \S+$/);
+  chmodSync(newest, 0o644);
+  const inode = statSync(f.script).ino;
+  assert.equal(spawnSync("zsh", ["-c", command], { env: f.env }).status, 0);
+  assert.equal(readFileSync(f.script, "utf8"), readFileSync(newest, "utf8"));
+  assert.notEqual(statSync(f.script).ino, inode, "a new file took the name");
+  assert.equal(statSync(f.script).mode & 0o777, 0o755);
+  assert.doesNotMatch((await ran(f, f.head)).text, /differs/);
+});
+
+test("the head check needs git alone: it runs with no node and no plugin installed", LIMIT, async (t) => {
+  const f = fixture(t);
+  const bin = f.file("bin");
+  mkdirSync(bin);
+  for (const tool of ["node", "npm", "npx"]) writeFileSync(path.join(bin, tool), "#!/bin/sh\necho called >> \"$CALLS\"\nexit 1\n", { mode: 0o755 });
+  f.env.PATH = `${bin}:${process.env.PATH}`;
+  f.env.CALLS = f.file("calls");
+  assert.equal((await ran(f, f.head)).ran, true);
+  assert.match((await ran(f, f.first)).stderr, /^HEAD-MISMATCH/m);
+  assert.ok(!existsSync(f.env.CALLS));
+});
+
+test("the provider's slot command is the copy this script installs, and the README's one command installs it", () => {
+  const { slotCommand } = JSON.parse(readFileSync(path.join(PROVIDER, "provider.json"), "utf8")).data.recipes.e2e;
+  assert.equal(path.basename(slotCommand), path.basename(SCRIPT));
+  const build = JSON.parse(readFileSync(path.join(PROVIDER, "build.json"), "utf8"));
+  assert.equal(build.scripts["scripts/e2e-slot.sh"], BUILT);
+  const command = `install -m 755 <vibe plugin>/${BUILT} ${slotCommand}.new && mv -f ${slotCommand}.new ${slotCommand}`;
+  assert.ok(readFileSync(path.join(PROVIDER, "README.md"), "utf8").includes(command));
+});

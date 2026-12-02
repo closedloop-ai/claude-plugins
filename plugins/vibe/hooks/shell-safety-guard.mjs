@@ -18,10 +18,11 @@
 
 // Runs from pre-tool-use.mjs.
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { commandPrefix, commandSegments } from "./command-segments.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
+import { scriptOperands, ScriptUse } from "./script-operands.mjs";
 import { providerGuardRule, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { launcherWorker } from "../lib/vibe/scripts/worker-scope.mjs";
 
@@ -274,6 +275,7 @@ function invocationIndex(words) {
 /**
  * Require the deployed slot wrapper's real `<headFlag> <sha> <owner> <command>` interface, under `rule` (the bound
  * provider's `data.guards.e2eSlot`: the wrapper's name, its head flag and the flags it refuses); none without one.
+ * A script the command names is read for the same calls; one it executes must resolve to a file.
  */
 export function e2eSlotProblem(command, rule, { cwd = process.cwd(), inspectScripts = true } = {}) {
   if (!rule?.script) return null;
@@ -287,7 +289,7 @@ export function e2eSlotProblem(command, rule, { cwd = process.cwd(), inspectScri
       if (refused) {
         return `${rule.script} does not accept ${refused}; it would treat that flag as the owner label and execute the hash as a command`;
       }
-      const nativeFlag = rule.nativeDesktopFlag ?? "--native-desktop";
+      const nativeFlag = slotNativeFlag(rule);
       const nativeAt = words.indexOf(nativeFlag, start + 3);
       if (nativeAt >= 0 && nativeAt !== start + 3) {
         return `${rule.script} needs ${nativeFlag} after ${rule.headFlag} <sha> and before the owner label`;
@@ -297,29 +299,36 @@ export function e2eSlotProblem(command, rule, { cwd = process.cwd(), inspectScri
         return `${rule.script} needs ${rule.headFlag} <sha>, optional ${nativeFlag}, owner label, then command`;
       }
     }
-    if (!inspectScripts) continue;
-    for (let index = 0; index < words.length; index += 1) {
-      const candidate = scriptFile(words[index], cwd);
-      if (!candidate || path.basename(candidate) === rule.script) continue;
-      const source = readFileSync(candidate, "utf8");
+  }
+  return inspectScripts ? slotScriptProblem(command, rule, cwd) : null;
+}
+
+const slotNativeFlag = (rule) => rule.nativeDesktopFlag ?? "--native-desktop";
+
+/** The index of the command a slot wrapper call runs, or -1. */
+function slotCommandAt(words, rule) {
+  const start = invocationIndex(words);
+  if (path.basename(words[start] ?? "") !== rule.script) return -1;
+  return start + (words[start + 3] === slotNativeFlag(rule) ? 5 : 4);
+}
+
+function slotScriptProblem(command, rule, cwd) {
+  for (const { word, use, files, resolved, session } of scriptOperands(command, { cwd, slotCommandAt: (words) => slotCommandAt(words, rule) })) {
+    if (path.basename(word) === rule.script) continue;
+    if (!resolved && use !== ScriptUse.Named) {
+      return `SLOT-SCRIPT-UNRESOLVED ${word} is executed, but its file cannot be found from this command, so its ${rule.script} calls cannot be checked; name the script by an absolute path`;
+    }
+    for (const file of new Set([...files, ...session])) {
+      const source = readFileSync(file, "utf8");
       if (!source.includes(rule.script)) continue;
-      const nested = e2eSlotProblem(source, rule, { cwd: path.dirname(candidate), inspectScripts: false });
-      if (nested) return `${candidate}: ${nested}`;
-      const interpreter = index > 0 && ["bash", "sh", "zsh"].includes(path.basename(words[0]))
-        && !words.slice(1, index).some((word) => /^-[^-]*c/.test(word) || word === "--command");
-      if (!interpreter && (!(statSync(candidate).mode & 0o111) || !source.startsWith("#!"))) {
-        return `${candidate} is queued for direct execution but is not executable with a shebang; make it executable or run bash ${candidate}`;
+      const nested = e2eSlotProblem(source, rule, { cwd: path.dirname(file), inspectScripts: false });
+      if (nested) return `${file}: ${nested}`;
+      if (use === ScriptUse.Direct && files.includes(file) && (!(statSync(file).mode & 0o111) || !source.startsWith("#!"))) {
+        return `${file} is queued for direct execution but is not executable with a shebang; make it executable or run bash ${file}`;
       }
     }
   }
   return null;
-}
-
-function scriptFile(word, cwd) {
-  if (typeof word !== "string" || !word.endsWith(".sh")) return null;
-  const candidate = path.isAbsolute(word) ? word : path.resolve(cwd, word);
-  try { return existsSync(candidate) && statSync(candidate).isFile() ? candidate : null; }
-  catch { return null; }
 }
 
 /**

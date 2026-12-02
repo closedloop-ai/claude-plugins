@@ -3,19 +3,21 @@ import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { checkCloudSetup } from "./cloud-environment.mjs";
+import { checkCloudSetup, cloudSetupScript } from "./cloud-environment.mjs";
+// The ClosedLoop build's own setup script, which carries the repository tools vibe's generic template leaves out.
+import { checkCloudSetup as providerCheckSetup, cloudSetupScript as providerSetup } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-environment.mjs";
 import { CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
 import { confirmCloudEnvironment, recordRuntimeFromValidation, measuredSetupTools } from "./cloud-validation-environment.mjs";
 import { PACKAGE_REPAIR, repairHostPackages } from "./cloud-validation-host.mjs";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
-test("AC-102 check requires current measured account, environment and all five tools", (t) => {
+test("AC-102 check requires current measured account, environment and every check its setup script installs", (t) => {
   const f = makeHome("vibe-cloud-setup-");
   t.after(f.cleanup);
   const pin = { accountUuid: "a0a01111-1111-4111-a111-111111111111", environmentId: "env_Fixture" };
   const tool = { commit: "a".repeat(40), ref: "refs/heads/proof" };
-  const checks = { workspace: true, nonRoot: true, ports: true, chromium: false, gitUtc: true,
-    zsh: true, uv: true, python313: true, node24: true, pnpm: true };
+  const setup = cloudSetupScript();
+  const checks = { workspace: true, nonRoot: true, ports: true, chromium: true, gitUtc: true, ...Object.fromEntries(setup.checks.map((key) => [key, true])) };
   const remote = (action) => {
     assert.equal(action, "list");
     return { data: [{ id: "standing", job_config: { ccr: { environment_id: pin.environmentId } } }] };
@@ -27,25 +29,105 @@ test("AC-102 check requires current measured account, environment and all five t
       stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit: tool.commit, checks: flags }) } });
   const refused = (result) => {
     assert.equal(result.ok, false);
-    const detail = result.checks.find((row) => row.check === "lane-tools")?.detail;
-    for (const pattern of [/claude.ai\/code/, /Setup script/, /cloud-env-setup.sh/, /CLOUD_CLAUDE_ENV/, /config.env/]) assert.match(detail, pattern);
+    const row = result.checks.find((entry) => entry.check === "lane-tools");
+    for (const pattern of [/claude.ai\/code/, /Setup script/, /cloud-env-setup/, /CLOUD_CLAUDE_ENV/, /config.env/]) assert.match(row?.detail, pattern);
+    assert.equal(row.setupScript, setup.text, "the check prints the setup script this install uses");
   };
   refused(check({ remote: () => ({ data: [] }) }));
   refused(check());
   record(checks);
-  assert.equal(check().ok, false, "a previous browser revision cannot satisfy the canonical setup");
-  record({...checks, chromium:true, chromium1254:true});
   assert.equal(check().ok, true);
   refused(check({ account: { uuid: "b0b02222-2222-4222-b222-222222222222" } }));
   refused(check({ environmentPin: null }));
-  for (const name of ["zsh", "uv", "python313", "node24", "pnpm"]) {
-    record({ ...checks, chromium:true, chromium1254:true, [name]: false });
+  for (const name of setup.checks) {
+    record({ ...checks, [name]: false });
     refused(check());
   }
+  // The browser revision is now the provider's own setup check (AC-5), so its build still refuses a previous revision.
+  const own = { ...checks, ...Object.fromEntries(providerSetup().checks.map((key) => [key, true])) };
+  const providerCheck = () => providerCheckSetup({ claudeEnvironment: pin.environmentId }, { home: f.home, account: { uuid: pin.accountUuid }, environmentPin: pin, remote });
+  record(own);
+  assert.equal(providerCheck().ok, true);
+  record({ ...own, chromium1254: false });
+  assert.equal(providerCheck().ok, false, "a previous browser revision cannot satisfy the canonical setup");
   record(checks, Date.now() - 31 * 60_000);
   refused(check());
 });
 
+test("ISS-14874 AC-5 vibe's template keeps what any repository needs; a provider's recipe names its own script and checks", (t) => {
+  const generic = cloudSetupScript({ recipe: {} });
+  assert.match(generic.file, /skills\/fleet-orchestrator\/templates\/cloud-env-setup\.sh$/);
+  assert.deepEqual(generic.checks, ["pnpm", "display"]);
+  for (const own of [/zsh/, /node24|latest-v24/, /chromium_headless_shell/, /uv python install/]) assert.doesNotMatch(generic.text, own, "one repository's tools live in its provider");
+  const f = makeHome("vibe-provider-setup-");
+  t.after(f.cleanup);
+  mkdirSync(path.join(f.root, "templates"));
+  writeFileSync(path.join(f.root, "templates/own.md"), "# Own\n\n```bash\n#!/bin/bash\necho own\n```\n");
+  const own = cloudSetupScript({ root: f.root, recipe: { setupScript: { file: "templates/own.md", checks: ["zsh", "display", "unknown", "zsh"] } } });
+  assert.deepEqual(own, { file: path.join(f.root, "templates/own.md"), text: "#!/bin/bash\necho own\n", checks: ["zsh", "display"] });
+  assert.equal(cloudSetupScript({ recipe: { setupScript: { file: "../escape.md" } } }).file, generic.file, "a path outside the install is never read");
+  const built = providerSetup();
+  assert.match(built.file, /cloud-env-setup-closedloop\.md$/, "the built provider names its own script");
+  assert.deepEqual(built.checks, ["zsh", "uv", "python313", "node24", "pnpm", "chromium1254", "display"]);
+});
+
+test("ISS-14874 AC-1 the setup scripts install Xvfb, xauth, Chromium's system dependencies and GTK 3, and the provider's carries vibe's display block verbatim", (t) => {
+  const generic = cloudSetupScript({ recipe: {} }).text;
+  const display = generic.slice(generic.indexOf("  # BEGIN display stack"), generic.indexOf("  # END display stack"));
+  assert.ok(display.length > 0);
+  for (const piece of ["apt_install xvfb xauth dbus", "apt_install libgtk-3-0t64 || apt_install libgtk-3-0", "playwright@1.65.0 install-deps chromium",
+    "for tool in Xvfb xvfb-run xauth dbus-run-session"]) assert.ok(display.includes(piece), piece);
+  const provider = providerSetup().text;
+  assert.ok(provider.includes(display), "the provider's script installs the same display stack");
+  assert.match(provider, /apt_install gnome-keyring/);
+  for (const script of [generic, provider]) {
+    assert.ok(script.indexOf(PACKAGE_REPAIR) > 0 && script.indexOf(PACKAGE_REPAIR) < script.indexOf("apt-get install"), "package repair runs before any install");
+    assert.equal(spawnSync("bash", ["-n"], { input: script }).status, 0, "the script parses");
+  }
+  // Run the display block against fakes: an Ubuntu 24.04 apt that knows GTK 3 only as libgtk-3-0t64.
+  const f = makeHome("vibe-display-setup-");
+  t.after(f.cleanup);
+  const bin = path.join(f.root, "bin"), log = path.join(f.root, "log");
+  mkdirSync(bin);
+  writeFileSync(log, "");
+  const fake = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> "$LOG"\n${body}\n`, { mode: 0o755 });
+  fake("apt-get", 'case " $* " in *" libgtk-3-0 "*) exit 100;; *" xvfb "*) for b in Xvfb xvfb-run xauth dbus-run-session; do printf "#!/bin/sh\\n" > "$BIN/$b"; chmod +x "$BIN/$b"; done;; esac');
+  fake("npx", "exit 0");
+  const ran = spawnSync("bash", ["-c", 'SUDO=""\n' + display + "echo done"], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, LOG: log, BIN: bin } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map((line) => line.replace(/ -o \S+/g, "")), [
+    "apt-get update",
+    "apt-get install -y --no-install-recommends xvfb xauth dbus",
+    "apt-get install -y --no-install-recommends libgtk-3-0t64",
+    "npx --yes playwright@1.65.0 install-deps chromium",
+  ]);
+});
+
+test("ISS-14874 AC-1 AC-5 the provider's script installs libnotify4, libxss1 and libsecret-1-0 after the keyring and stops when that install fails", (t) => {
+  const provider = providerSetup().text;
+  const block = provider.slice(provider.indexOf("  # BEGIN display stack"), provider.indexOf("  # Install the shared browser"));
+  assert.ok(block.includes("gnome-keyring"), "the block runs through the provider's own Desktop packages");
+  const f = makeHome("vibe-provider-libs-");
+  t.after(f.cleanup);
+  const bin = path.join(f.root, "bin"), log = path.join(f.root, "log");
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> "$LOG"\n${body}\n`, { mode: 0o755 });
+  fake("apt-get", 'case " $* " in *" libnotify4 "*) [ -z "$LIBS_FAIL" ] || exit 100;; *" xvfb "*) for b in Xvfb xvfb-run xauth dbus-run-session; do printf "#!/bin/sh\\n" > "$BIN/$b"; chmod +x "$BIN/$b"; done;; *" gnome-keyring "*) printf "#!/bin/sh\\n" > "$BIN/gnome-keyring-daemon"; chmod +x "$BIN/gnome-keyring-daemon";; esac');
+  fake("npx", "exit 0");
+  const setup = (env = {}) => {
+    writeFileSync(log, "");
+    const ran = spawnSync("bash", ["-c", 'SUDO=""\n' + block + "echo done"], { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, LOG: log, BIN: bin, ...env } });
+    return { ...ran, installs: readFileSync(log, "utf8").trim().split("\n").filter((line) => line.startsWith("apt-get install")).map((line) => line.replace(/ -o \S+/g, "")) };
+  };
+  const passed = setup();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.equal(passed.stdout, "done\n");
+  assert.deepEqual(passed.installs.slice(-2), ["apt-get install -y --no-install-recommends gnome-keyring", "apt-get install -y --no-install-recommends libnotify4 libxss1 libsecret-1-0"]);
+  const failed = setup({ LIBS_FAIL: "1" });
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, "", "the setup stops at the failed install");
+  assert.match(failed.stderr, /libnotify4, libxss1 and libsecret-1-0 install failed/);
+});
 
 test("AC-102 completion cannot rebind an unpinned, repinned or old run", (t) => {
   const f = makeHome("vibe-launch-proof-");
@@ -103,7 +185,7 @@ test("AC-102 measures selected executables and exact required language versions;
 test("ISS-14476 setup finishes interrupted dpkg configuration with no prompt, installs zsh unless both packages are configured, and fails loudly", (t) => {
   const f = makeHome("vibe-zsh-setup-");
   t.after(f.cleanup);
-  const template = readFileSync(new URL("../../../skills/fleet-orchestrator/templates/cloud-env-setup.sh", import.meta.url), "utf8").split("\n");
+  const template = providerSetup().text.split("\n");
   const start = template.findIndex((line) => line.startsWith("  # zsh (CI's node-tests lane)"));
   const end = template.findIndex((line) => line.startsWith("  # uv + Python 3.13"));
   assert.ok(start > 0 && end > start, "the template's zsh block is found");
@@ -139,7 +221,7 @@ test("ISS-14476 setup finishes interrupted dpkg configuration with no prompt, in
 });
 
 test("ISS-14476 the template runs the validation host's package repair verbatim, before it installs zsh", () => {
-  const template = readFileSync(new URL("../../../skills/fleet-orchestrator/templates/cloud-env-setup.sh", import.meta.url), "utf8");
+  const template = providerSetup().text;
   const at = template.indexOf(PACKAGE_REPAIR);
   assert.ok(at > 0, "the template holds the exact lines cloud validation runs before any lane");
   assert.ok(at < template.indexOf("apt-get install"), "the repair comes before the zsh install");

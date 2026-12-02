@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { git, makeCheckout, makeHome, privateSudoers } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { actorCanSearch, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
+import { actorCanSearch, validationHostActor } from "./cloud-validation-host.mjs";
+import { CLOUD_LANE_MAX_MINUTES, cloudLaneLimit, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,10 @@ function lane(t, files = {}) {
   chmodSync(work, 0o711);
   return { ...f, checkout, work, commit: git(checkout, ["rev-parse", "HEAD"], f.home) };
 }
+
+// What a lane's Git trusts: the checkout and the clone, as given and by realpath, each with its .git, which is the path
+// an older Git's upload-pack checks (measured on Ubuntu 24.04's 2.43.0).
+const trusted = (checkout, clone) => [checkout, clone].flatMap((directory) => [directory, realpathSync(directory)]).flatMap((directory) => [directory, path.join(directory, ".git")]);
 
 // The mode is set after the write, so a root test run under umask 077 still leaves a stub the actor can run.
 function file(target, content, mode = 0o644) {
@@ -142,7 +147,10 @@ test("AC-68 as root, the actor gets passwordless sudo before the first step and 
     assert.equal(step.options.env.NODE_EXTRA_CA_CERTS, "/etc/ssl/certs/ca-certificates.crt", "every step has the host's registry trust");
     assert.equal(step.options.env.SECRET_EXAMPLE, undefined, "nothing else from the host's environment");
     assert.equal(step.options.env.HOME, home, "the actor's home is the lane's own");
-    assert.equal(step.options.env.GIT_CONFIG_COUNT, "1", "no step trusts another owner's checkout: the actor owns its clone");
+    const { GIT_CONFIG_COUNT: count, ...env } = step.options.env;
+    const entries = Array.from({ length: Number(count) }, (_, index) => [env[`GIT_CONFIG_KEY_${index}`], env[`GIT_CONFIG_VALUE_${index}`]]);
+    assert.deepEqual(entries.slice(1), trusted(f.checkout, clone).map((directory) => ["safe.directory", directory]),
+      "no step trusts another owner's repository but the checkout and the lane's clone (ISS-14874 AC-7)");
   }
   assert.equal(readFileSync(packages.args.at(-1), "utf8"), "sudo apt-get update -qq && sudo apt-get install -y -qq zsh", "a sudo step runs as written");
   for (const step of [packages, install]) assert.equal(step.options.cwd, path.join(clone, "tools/widget"));
@@ -420,7 +428,7 @@ const CREDENTIALS = Object.fromEntries(["GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_A
 // Every name a step's environment may hold: the lane's standard settings, GitHub's runner variables, the CA and proxy
 // settings, the three a shell exports itself, and the text encoding macOS adds to every process.
 const STEP_NAMES = ["PATH", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME", "PNPM_HOME", "TZ", "LC_ALL", "CONTROL_REGISTRY_DIR",
-  "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "CI", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_BASE_REF", "GITHUB_WORKSPACE",
+  "GIT_CONFIG_COUNT", ...Array.from({ length: 9 }, (_, index) => [`GIT_CONFIG_KEY_${index}`, `GIT_CONFIG_VALUE_${index}`]).flat(), "CI", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_BASE_REF", "GITHUB_WORKSPACE",
   "RUNNER_OS", "RUNNER_TEMP", ...Object.keys(CA_AND_PROXY), "PWD", "SHLVL", "_", ...(process.platform === "darwin" ? ["__CF_USER_TEXT_ENCODING"] : [])];
 
 function carriesOnlyCaAndProxy(env, where) {
@@ -483,26 +491,33 @@ test("AC-68 a root runner gives the actor a readable 0644 copy of each host CA f
     sudo: (grant) => { envs.push(grant.env); return () => {}; }, run: (command, args, options) => { envs.push(options.env); return PASS; } });
   lane0(0, f.work);
   const staged = path.join(f.work, "ca");
-  assert.equal(statSync(staged).mode & 0o777, 0o755, "the copies' directory is open to the actor");
   assert.equal(envs.length, 2, "the actor's sudo proof and the one step");
-  for (const env of envs) {
-    assert.deepEqual([env.SSL_CERT_FILE, env.REQUESTS_CA_BUNDLE, env.SSL_CERT_DIR], ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "SSL_CERT_DIR"].map((name) => path.join(staged, name)),
-      "each CA path only root can read names its copy");
-    assert.deepEqual([env.NODE_EXTRA_CA_CERTS, env.GIT_SSL_CAINFO, env.CURL_CA_BUNDLE, env.UV_NATIVE_TLS, env.HTTPS_PROXY],
-      ["/etc/hosts", "/nonexistent/vibe-ca.pem", certs, "true", "http://proxy.invalid:3128"],
-      "a readable path, a missing one, a directory where a file belongs and every other setting stay as the host set them");
-  }
-  for (const copy of [path.join(staged, "SSL_CERT_FILE"), path.join(staged, "REQUESTS_CA_BUNDLE")]) {
-    assert.equal(readFileSync(copy, "utf8"), CERTIFICATE, "the copy has the certificate's bytes");
-    assert.equal(statSync(copy).mode & 0o777, 0o644);
-  }
-  const directory = path.join(staged, "SSL_CERT_DIR");
-  assert.equal(statSync(directory).mode & 0o777, 0o755);
-  assert.deepEqual(readdirSync(directory).sort(), ["0badf00d.0", "proxy-ca.pem"], "each certificate under its own name, the hash link as a copy, no dangling link");
-  for (const name of readdirSync(directory)) {
-    assert.equal(readFileSync(path.join(directory, name), "utf8"), CERTIFICATE);
-    assert.equal(lstatSync(path.join(directory, name)).mode & 0o777, 0o644);
-    assert.ok(lstatSync(path.join(directory, name)).isFile());
+  if (process.getuid() === validationHostActor({ uid: 0, gid: 0 }).uid) {
+    // The suite itself runs as the root runner's actor (a cloud lane's tests): the closed files are the actor's own, so
+    // every CA setting keeps the host's path and nothing is copied.
+    for (const env of envs) assert.deepEqual([env.SSL_CERT_FILE, env.REQUESTS_CA_BUNDLE, env.SSL_CERT_DIR], [bundle, bundle, certs]);
+    assert.equal(existsSync(staged), false, "no copy is made");
+  } else {
+    assert.equal(statSync(staged).mode & 0o777, 0o755, "the copies' directory is open to the actor");
+    for (const env of envs) {
+      assert.deepEqual([env.SSL_CERT_FILE, env.REQUESTS_CA_BUNDLE, env.SSL_CERT_DIR], ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "SSL_CERT_DIR"].map((name) => path.join(staged, name)),
+        "each CA path only root can read names its copy");
+      assert.deepEqual([env.NODE_EXTRA_CA_CERTS, env.GIT_SSL_CAINFO, env.CURL_CA_BUNDLE, env.UV_NATIVE_TLS, env.HTTPS_PROXY],
+        ["/etc/hosts", "/nonexistent/vibe-ca.pem", certs, "true", "http://proxy.invalid:3128"],
+        "a readable path, a missing one, a directory where a file belongs and every other setting stay as the host set them");
+    }
+    for (const copy of [path.join(staged, "SSL_CERT_FILE"), path.join(staged, "REQUESTS_CA_BUNDLE")]) {
+      assert.equal(readFileSync(copy, "utf8"), CERTIFICATE, "the copy has the certificate's bytes");
+      assert.equal(statSync(copy).mode & 0o777, 0o644);
+    }
+    const directory = path.join(staged, "SSL_CERT_DIR");
+    assert.equal(statSync(directory).mode & 0o777, 0o755);
+    assert.deepEqual(readdirSync(directory).sort(), ["0badf00d.0", "proxy-ca.pem"], "each certificate under its own name, the hash link as a copy, no dangling link");
+    for (const name of readdirSync(directory)) {
+      assert.equal(readFileSync(path.join(directory, name), "utf8"), CERTIFICATE);
+      assert.equal(lstatSync(path.join(directory, name)).mode & 0o777, 0o644);
+      assert.ok(lstatSync(path.join(directory, name)).isFile());
+    }
   }
   envs.length = 0;
   const own = mkdtempSync(path.join(f.root, "lane-"));
@@ -552,4 +567,125 @@ process.stdout.write(JSON.stringify({ inside, after: shell() }));`;
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", probe, f.checkout, f.commit, f.work], { encoding: "utf8" });
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), { inside: "0022", after: "0077" }, "the lane step sees 022, and the caller's 077 is back after the lane");
+});
+
+// A step's Git treats every repository as another uid's under this Git switch, so one uid's test run meets the refusal.
+const OTHER_OWNER = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+
+test("ISS-14874 AC-7 a step runs Git in the checkout and its own clone whichever uid owns them, and any other directory stays refused", (t) => {
+  const f = lane(t);
+  const other = path.join(f.root, "other"), linked = path.join(f.root, "linked #1");
+  git(f.root, ["clone", "--quiet", f.checkout, other], f.home);
+  symlinkSync(f.root, linked);
+  const read = (directory) => `git -C ${JSON.stringify(directory)} rev-parse HEAD`;
+  const { runner } = runnerCommand(f, [
+    job([{ uses: "actions/checkout@v4" }, { run: `${read(f.checkout)}; ${read(path.join(linked, "checkout"))}; ${read(".")}`, env: OTHER_OWNER }]),
+    job([{ uses: "actions/checkout@v4" }, { run: read(other), env: OTHER_OWNER }]),
+    // The lane's own .gitconfig alone carries the same trust, for the Git processes that drop the GIT_CONFIG_* variables.
+    job([{ uses: "actions/checkout@v4" }, { run: `unset GIT_CONFIG_COUNT; ${read(f.checkout)}; ${read(".")}; ! ${read(other)}`, env: OTHER_OWNER }]),
+  ]);
+  const ran = runner("0");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stdout.split("\n").filter((line) => line === f.commit).length, 3, "the foreign checkout, by any spelling, and the lane's clone answer");
+  const refused = runner("1");
+  assert.equal(refused.status, 128, refused.stderr);
+  assert.match(refused.stderr, /dubious ownership/, "no step trusts another owner's checkout");
+  const configured = runner("2");
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.equal(configured.stdout.split("\n").filter((line) => line === f.commit).length, 2);
+});
+
+test("ISS-14874 AC-7 a fetch from the root-owned checkout keeps that trust in the upload-pack Git starts there (cloud run 1: tools-ts vibe-workers)", (t) => {
+  const f = lane(t);
+  // Git drops its GIT_CONFIG_* variables for the upload-pack of a local remote, so this wrapper reports the trust that
+  // upload-pack itself reads before it serves the fetch. A checkout path with Git's own comment and quote characters is kept whole.
+  const checkout = path.join(f.root, 'odd #1 "a"');
+  git(f.root, ["clone", "--quiet", f.checkout, checkout], f.home);
+  const uploadPack = path.join(f.root, "upload-pack");
+  writeFileSync(uploadPack, '#!/bin/sh\ngit config --global --get-all safe.directory | sed "s/^/UPLOAD_PACK_SAFE /" >&2\nexec git upload-pack "$@"\n');
+  chmodSync(uploadPack, 0o755);
+  const { runner } = runnerCommand({ ...f, checkout }, [job([{ uses: "actions/checkout@v4" }, { run: `git fetch --no-tags --upload-pack=${JSON.stringify(uploadPack)} '${checkout}'\npwd -P`, env: OTHER_OWNER }])]);
+  const ran = runner("0");
+  assert.equal(ran.status, 0, ran.stderr);
+  const clone = ran.stdout.split("\n").find((line) => line.endsWith("/checkout"));
+  const reported = ran.stderr.split("\n").filter((line) => line.startsWith("UPLOAD_PACK_SAFE ")).map((line) => line.slice("UPLOAD_PACK_SAFE ".length));
+  // The clone is gone by now, so both lists are compared without macOS's /private prefix, which is all realpath adds here.
+  assert.deepEqual([...new Set(reported.map((directory) => directory.replace(/^\/private\//, "/")))],
+    [checkout, clone].map((directory) => directory.replace(/^\/private\//, "/")).flatMap((directory) => [directory, `${directory}/.git`]),
+    "the upload-pack trusts the checkout and the lane's clone, and nothing else");
+});
+
+test("ISS-14874 AC-7 a step fetches a commit the shallow cloud checkout lacks from the checkout's own origin, as GitHub's runner fetches from GitHub", (t) => {
+  const f = lane(t);
+  // The repository's remote holds an older release commit; the cloud checkout is a depth-1 clone of its newest commit.
+  const remote = path.join(f.root, "remote"), original = path.join(f.root, "original");
+  git(f.root, ["init", "--quiet", "--initial-branch=main", remote], f.home);
+  const commit = (message) => { git(remote, ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "--quiet", "--allow-empty", "-m", message], f.home); return git(remote, ["rev-parse", "HEAD"], f.home); };
+  const release = commit("release"), head = commit("head");
+  git(f.root, ["clone", "--quiet", "--depth", "1", pathToFileURL(remote).href, original], f.home);
+  assert.equal(git(original, ["rev-parse", "--is-shallow-repository"], f.home), "true");
+  assert.notEqual(spawnSync("git", ["-C", original, "cat-file", "-e", `${release}^{commit}`]).status, 0, "the cloud checkout lacks the release commit");
+  const fetch = `git fetch --quiet --no-tags --depth=1 origin ${release} && git cat-file -e ${release}^{commit} && echo "RELEASE_FETCHED"`;
+  const { runner } = runnerCommand({ ...f, checkout: original, commit: head }, [job([{ uses: "actions/checkout@v4" }, { run: fetch }])]);
+  const ran = runner("0");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /^RELEASE_FETCHED$/m, "the step reaches the release commit through the clone's origin");
+});
+
+test("ISS-14874 AC-7 the lane clone's origin is the checkout's own origin without its userinfo, so no credential reaches the clone's Git files", (t) => {
+  const f = lane(t);
+  git(f.checkout, ["remote", "set-url", "origin", "https://x-access-token:ghs_fixture@example.invalid/o/r.git"], f.home);
+  const result = runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }]), work: f.work,
+    uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => PASS, log: () => {} });
+  assert.equal(result.exitCode, 0);
+  const clone = path.join(f.work, "checkout");
+  assert.equal(git(clone, ["config", "--get", "remote.origin.url"], f.home), "https://example.invalid/o/r.git", "origin names the checkout's remote");
+  for (const name of ["config", "FETCH_HEAD", "logs/HEAD"].filter((name) => existsSync(path.join(clone, ".git", name)))) {
+    assert.doesNotMatch(readFileSync(path.join(clone, ".git", name), "utf8"), /ghs_fixture|x-access-token/, `${name} carries no credential`);
+  }
+});
+
+test("ISS-14874 AC-7 the lane clone's origin is the checkout's only when it can carry no credential, and is the checkout otherwise", (t) => {
+  const f = lane(t);
+  const origin = (url) => {
+    git(f.checkout, url === null ? ["remote", "remove", "origin"] : ["config", "remote.origin.url", url], f.home);
+    const work = mkdtempSync(path.join(f.root, "lane-"));
+    chmodSync(work, 0o711);
+    runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }]), work,
+      uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => PASS, log: () => {} });
+    return git(path.join(work, "checkout"), ["config", "--get", "remote.origin.url"], f.home);
+  };
+  const absolute = path.join(f.root, "elsewhere@1.git");
+  const kept = ["git@github.com:o/r.git", absolute, `file://${absolute}`, "file://host/o/r.git", "https://github.invalid/o/r.git", "http://127.0.0.1:41234/git/o/r",
+    "git://github.invalid/o/r.git", "ssh://github.invalid:22/o/r.git", "https://[::1]:8443/o/r.git"];
+  for (const url of kept) assert.equal(origin(url), url, url);
+  for (const [url, expected] of [["https://x:SEC@github.invalid/o/r.git", "https://github.invalid/o/r.git"], ["HTTPS://x@github.invalid/o/r.git", "HTTPS://github.invalid/o/r.git"],
+    ["ssh://git@github.invalid/o/r.git", "ssh://git@github.invalid/o/r.git"], ["git+ssh://git@github.invalid:22/o/r.git", "git+ssh://git@github.invalid:22/o/r.git"],
+    ["ssh://git:SEC@github.invalid/o/r.git", "ssh://github.invalid/o/r.git"], ["ssh://S%45C@github.invalid/o/r.git", "ssh://github.invalid/o/r.git"], ["https://SEC@github.invalid/o/r.git", "https://github.invalid/o/r.git"], ["../relative.git", path.resolve(f.checkout, "../relative.git")]]) assert.equal(origin(url), expected, url);
+  const refused = ["https://x:SE/C@github.invalid/o/r.git", "https://github.invalid/o/r.git?token=SEC", "x:SEC@github.invalid/o/r.git", "//x:SEC@h/o",
+    "https://github.invalid/o/r.git#SEC", "https://x:SE%2FC%40github.invalid/o/r.git", "https://github.invalid/SEC%40h/r.git", "https://github.invalid/r.git%3ftoken=SEC", "https://github.invalid/r.git%23SEC", "https://github.invalid/r.git%253FSEC",
+    "https://x:SEC/o/r.git", "ext::sh -c 'x SEC'", "fd::17/SEC", "ftp://github.invalid/o/r.git", "git@h:SEC@h/o", "git@h:o?SEC", "git@h:o#SEC", "x:SEC@h:o/r.git",
+    "file://x:SEC@h/o", "file://x:SE/C@h/o", "file:////x:SEC@h/o"];
+  for (const url of refused) assert.equal(origin(url), f.checkout, url);
+  assert.equal(origin(null), f.checkout, "no origin: the checkout itself");
+});
+
+test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed before any step when its job's budget is over the cap", (t) => {
+  assert.deepEqual(cloudLaneLimit({}), { minutes: 15, routed: null }, "a job with no budget keeps the host default");
+  assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 10 }), { minutes: 20, routed: null }, "node-tests (10 min on GitHub) gets twice its budget");
+  assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 3 }), { minutes: 15, routed: null });
+  assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 20 }), { minutes: CLOUD_LANE_MAX_MINUTES, routed: null });
+  assert.match(cloudLaneLimit({ "timeout-minutes": 40 }).routed, /allows 40 min, over the cloud host's per-lane limit of 25 min/);
+  const f = lane(t);
+  const timeouts = [];
+  const lines = [];
+  const run = (command, args, options, limits) => { timeouts.push(limits.timeout); return PASS; };
+  const result = runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 10 }), work: f.work,
+    uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run, log: (line) => lines.push(line), now: () => 0 });
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(timeouts, [20 * 60_000], "the step runs under the lane's cloud limit, not the GitHub budget");
+  assert.match(lines.at(-1), /"limitMinutes":20/, "the lane report names the limit it ran under");
+  assert.throws(() => runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 40 }),
+    work: mkdtempSync(path.join(f.root, "lane-")), uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => assert.fail("no step runs") }),
+  /CLOUD_LANE_ROUTED: its job allows 40 min/);
 });

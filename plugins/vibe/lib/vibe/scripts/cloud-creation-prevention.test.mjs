@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
 import { currentClaudeAccount } from "./cloud-account-pin.mjs";
 import { confirmCloudEnvironment } from "./cloud-validation-environment.mjs";
 import { checkCloudSetup } from "./cloud-environment.mjs";
-import { NO_EXECUTOR, readLedger, recordEnvironmentPin, runOnStanding } from "./cloud-routines.mjs";
+import { ledgerPath, NO_EXECUTOR, readLedger, recordEnvironmentPin, runOnStanding } from "./cloud-routines.mjs";
+import { createStreamDir, remoteTriggerPrompt } from "./cloud-trigger-stream.mjs";
 import { remoteTrigger, validateCommit } from "./cloud-worker.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
@@ -25,7 +27,7 @@ test("ISS-14476 validates observed account and exact environment instead of acce
   assert.equal(readLedger(home).environmentPin.accountUuid, ACCOUNT);
   const commit = "a".repeat(40);
   const checks = { workspace: true, nonRoot: true, ports: true, chromium: true, chromium1254:true, gitUtc: true,
-    zsh: true, uv: true, python313: true, node24: true, pnpm: true };
+    zsh: true, uv: true, python313: true, node24: true, pnpm: true, display: true };
   confirmCloudEnvironment({ home, pin, environmentId: ENV, tool: { commit, ref: "refs/heads/fixture" }, sessionId: "session",
     completed: true, outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit, checks }) } });
   const current = { uuid: ACCOUNT };
@@ -69,7 +71,23 @@ test("ISS-14476 accepts OAuth UUID only for the active Claude profile", () => {
     /CLOUD_ACCOUNT_UNVERIFIED/);
 });
 
-function cloudFixture(t, { refused = false, duplicate = false } = {}) {
+/**
+ * The Claude stream of a create whose tool input Claude Code could not parse, as captured from a denied local
+ * `claude -p` run of the real create prompt: the model closed the input with one brace too many.
+ */
+function rejectedCreateStream(sent) {
+  const raw = `${JSON.stringify(sent).replace('{"action":"create","body":', '{"action": "create", "body": ')}}`;
+  return [
+    { type: "system", subtype: "init", model: "claude-opus-5-5", permissionMode: "default", tools: ["RemoteTrigger"] },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_rejected", name: "RemoteTrigger", input: { __unparsedToolInput: { raw, len: raw.length } }, caller: { type: "direct" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_rejected", is_error: true,
+      content: `<tool_use_error>InputValidationError: RemoteTrigger was called with input that could not be parsed as JSON.\nYou sent (first 200 of ${raw.length} bytes): ${raw.slice(0, 200)}\nCommon causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.</tool_use_error>` }] },
+      tool_use_result: `InputValidationError: JSON parse failed (${raw.length} bytes)` },
+    { type: "result", subtype: "error_max_turns", is_error: true, num_turns: 2, terminal_reason: "max_turns", errors: ["Reached maximum number of turns (1)"] },
+  ].map((event) => JSON.stringify(event)).join("\n");
+}
+
+function cloudFixture(t, { refused = false, duplicate = false, rejected = 0 } = {}) {
   const fixture = makeHome("vibe-confirm-create-");
   t.after(fixture.cleanup);
   const worktree = path.join(fixture.root, "repo");
@@ -78,11 +96,13 @@ function cloudFixture(t, { refused = false, duplicate = false } = {}) {
   const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
   const calls = [];
   let runCount = 0;
+  let creates = 0;
   let activeRequest;
   const remote = (action, body, options = {}) => remoteTrigger(action, body, {
     ...options, home: fixture.home, run: (_command, args) => {
-      const sent = JSON.parse(args[1].split("complete tool input: ")[1].split(". Do not call")[0]);
-      calls.push({ action, maxTurns: Number(args[args.indexOf("--max-turns") + 1]), sent });
+      const sent = JSON.parse(args[1].split("complete tool input:")[1].split("Do not call")[0]);
+      calls.push({ action, maxTurns: Number(args[args.indexOf("--max-turns") + 1]), sent, intents: readLedger(fixture.home).intents.map(({ token }) => token) });
+      if (action === "create" && (creates += 1) <= rejected) return { status: 1, stdout: rejectedCreateStream(sent), stderr: "" };
       let value;
       let head = "HTTP 200";
       let tail = "";
@@ -149,6 +169,93 @@ test("ISS-14476 leaves an ambiguous duplicate create result for intent reconcili
   assert.deepEqual(f.calls.map(({ action }) => action), ["create"]);
   assert.equal(readLedger(f.home).standing, null);
   assert.equal(readLedger(f.home).intents.length, 1);
+});
+
+const tokenOf = (sent) => sent.body.job_config.ccr.events[0].data.message.content;
+const keptStreams = (home) => {
+  const dir = createStreamDir(home);
+  return existsSync(dir) ? readdirSync(dir).sort().map((name) => JSON.parse(readFileSync(path.join(dir, name), "utf8"))) : [];
+};
+
+test("ISS-14874 ROUTINE-2 ROUTINE-3 ROUTINE-4 a create Claude Code refused before running drops its intent, keeps its stream and sends one fresh create that becomes the standing routine", async (t) => {
+  const f = cloudFixture(t, { rejected: 1 });
+  assert.equal((await f.validate()).passed, true);
+  const creates = f.calls.filter(({ action }) => action === "create");
+  assert.deepEqual(creates.map(({ maxTurns }) => maxTurns), [1, 1], "each create keeps its single turn");
+  const [first, second] = creates.map(({ sent }) => tokenOf(sent));
+  assert.match(first, /^VIBE_ROUTINE_TOKEN [0-9a-f-]{36}$/);
+  assert.notEqual(second, first, "the fresh create carries a new intent token");
+  assert.equal(creates[1].intents.length, 1, "the refused create's intent was dropped before the fresh one was recorded");
+  assert.equal(`VIBE_ROUTINE_TOKEN ${creates[1].intents[0]}`, second);
+  assert.deepEqual(readLedger(f.home).intents, []);
+  assert.equal(readLedger(f.home).standing?.id, "standing-fixture");
+  const [kept, ...more] = keptStreams(f.home);
+  assert.deepEqual(more, [], "only the failed create keeps a stream");
+  assert.equal(`VIBE_ROUTINE_TOKEN ${kept.intent}`, first);
+  assert.equal(kept.exitStatus, 1);
+  assert.ok(kept.lines.some((line) => line.includes("<tool_use_error>InputValidationError: RemoteTrigger was called with input that could not be parsed as JSON.")));
+  assert.ok(kept.lines.some((line) => line.includes('"__unparsedToolInput"')));
+});
+
+test("ISS-14874 ROUTINE-3 a second refusal before running is thrown after exactly two creates and leaves no intent", async (t) => {
+  const f = cloudFixture(t, { rejected: 2 });
+  await assert.rejects(f.validate(), /Claude Code refused the RemoteTrigger create input before running it, so nothing reached the routine service.*\[stream kept at .*create-streams/s);
+  assert.deepEqual(f.calls.map(({ action, maxTurns }) => [action, maxTurns]), [["create", 1], ["create", 1]]);
+  assert.deepEqual(readLedger(f.home).intents, []);
+  assert.equal(readLedger(f.home).standing, null);
+  assert.equal(keptStreams(f.home).length, 2);
+});
+
+test("ISS-14874 ROUTINE-3 ROUTINE-4 a real refusal still sends one create and keeps its stream, and a created routine keeps none", async (t) => {
+  const refused = cloudFixture(t, { refused: true });
+  await assert.rejects(refused.validate(), /environment_not_found/);
+  assert.deepEqual(refused.calls.map(({ action }) => action), ["create"], "a 4xx answer is never sent again");
+  assert.deepEqual(readLedger(refused.home).intents, []);
+  const [kept, ...more] = keptStreams(refused.home);
+  assert.deepEqual(more, []);
+  assert.ok(kept.lines.some((line) => line.includes("environment_not_found")));
+  const created = cloudFixture(t);
+  assert.equal((await created.validate()).passed, true);
+  assert.deepEqual(keptStreams(created.home), []);
+});
+
+test("ISS-14874 ROUTINE-2 only a stream whose every call was refused unparsed, with none unanswered, is classed as not run", (t) => {
+  const { home, cleanup } = makeHome("vibe-not-run-");
+  t.after(cleanup);
+  const token = "intent-fixture";
+  mkdirSync(path.dirname(ledgerPath(home)), { recursive: true });
+  writeFileSync(ledgerPath(home), JSON.stringify({ ...readLedger(home), intents: [{ token, name: "vibe cloud worker", requestedAt: new Date().toISOString(), pid: process.pid }] }));
+  const sent = { action: "create", body: { name: "vibe cloud worker" } };
+  const rejected = rejectedCreateStream(sent).split("\n");
+  const created = (id) => [
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "RemoteTrigger", input: sent }] } }),
+    JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: 'HTTP 200 CREATE_TRIGGER_OUTCOME_CREATED\n{"trigger":{"id":"trig_made"}}' }] } }),
+  ];
+  const create = (stdout, extra = {}) => () => remoteTrigger("create", { body: sent.body }, { home, intent: token, run: () => ({ status: 1, stdout, stderr: "", ...extra }) });
+  assert.throws(create(rejected.join("\n")), { code: "CLOUD_TOOL_NOT_EXECUTED" });
+  // A refused call followed by one that ran reached the service: it stays an unproven create for intent reconciliation.
+  assert.throws(create([...rejected.slice(0, 3), ...created("toolu_ran"), rejected[3]].join("\n")),
+    (error) => error.code !== "CLOUD_TOOL_NOT_EXECUTED" && /RemoteTrigger create failed.*CREATE_TRIGGER_OUTCOME_CREATED/.test(error.message));
+  // A call with no answer may still have run.
+  const unanswered = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_open", name: "RemoteTrigger", input: sent }] } });
+  assert.throws(create([...rejected.slice(0, 3), unanswered, rejected[3]].join("\n")), (error) => error.code !== "CLOUD_TOOL_NOT_EXECUTED" && /RemoteTrigger create/.test(error.message));
+  // A process error (here its output overflowed) leaves the stream unproven.
+  assert.throws(create(rejected.join("\n"), { error: Object.assign(new Error("spawnSync claude ENOBUFS"), { code: "ENOBUFS" }) }), (error) => error.code !== "CLOUD_TOOL_NOT_EXECUTED");
+  assert.throws(create(rejected.join("\n"), { status: null, error: Object.assign(new Error("spawnSync claude ETIMEDOUT"), { code: "ETIMEDOUT" }) }), { code: "CLOUD_CALL_TIMEOUT" });
+  // A tool error on an input that did parse is not this rejection.
+  const parsedError = rejected.map((line) => {
+    const event = JSON.parse(line);
+    const use = event.message?.content?.[0];
+    if (use?.type === "tool_use") use.input = sent;
+    return JSON.stringify(event);
+  });
+  assert.ok(parsedError[1].includes('"input":{"action":"create"'), "the fixture's call now carries a parsed input");
+  assert.throws(create(parsedError.join("\n")), (error) => error.code !== "CLOUD_TOOL_NOT_EXECUTED");
+});
+
+test("ISS-14874 ROUTINE-1 the RemoteTrigger prompt gives the tool input indented, one key per line", () => {
+  assert.equal(remoteTriggerPrompt({ action: "get", trigger_id: "trig_1" }),
+    'Call RemoteTrigger exactly once with this complete tool input:\n\n{\n  "action": "get",\n  "trigger_id": "trig_1"\n}\n\nDo not call any other tool or take any other action.');
 });
 
 

@@ -10,7 +10,8 @@
  * The ledger lives outside any worktree, in the home folder's .codex/vibe/cloud,
  * so it survives a crash and a worktree removal. An intent is written before
  * every create, so a routine is on record before it exists; a create whose answer
- * was lost is found again by its token on the next sweep. Routines vibe
+ * was lost is found again by its token on the next sweep, and one Claude Code
+ * refused before running it is dropped at once and sent fresh one time. Routines vibe
  * recorded elsewhere (receipts of older runs, a retired standing routine, one
  * retired with `routines --retire`) are queued for removal; an entry leaves the queue only when RemoteTrigger `get`
  * answers HTTP 404 for it. The removal itself is a headless `claude -p --chrome`
@@ -30,6 +31,7 @@ import { legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs"
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
 import { checkEnvironmentPin, currentClaudeAccount } from "./cloud-account-pin.mjs";
+import { TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
 export const ROUTINE_NAME = "vibe cloud worker";
 const LEDGER_SCHEMA = "vibe.cloud-routines/1";
@@ -46,6 +48,14 @@ const LOCK_POLL_MS = 1000;
 const STALE_INTENT_MS = 90 * 1000;
 /** A stale intent is looked up in this many sweeps at most; one never listed by then is dropped (its create made nothing). */
 const INTENT_LOOKUPS = 5;
+/**
+ * An intent this old is past any create its own `claude -p` could still finish, even one whose parent process died
+ * and so never stopped it at 90 s: when the account's whole routine list (a page answering `has_more: false`) does
+ * not show its token, its create made nothing and it is dropped in that one sweep.
+ */
+const SETTLED_INTENT_MS = 10 * 60 * 1000;
+/** Sends of one standing create: the first, and one fresh create when Claude Code refused the first before running it. */
+const CREATE_ATTEMPTS = 2;
 /** A run still marked started past this wall time ended without a mark (its poll gave up); the run limit is 35 minutes. */
 const RUN_WALL_MS = 35 * 60 * 1000;
 /**
@@ -153,24 +163,34 @@ function retireStanding(ledger) {
   if (old) queueRemoval(ledger, { id: old.id, name: old.name ?? ROUTINE_NAME, reason: "retired-standing", source: "ledger" });
 }
 
-/** Create the standing routine with its intent on record first; a refused (4xx) create drops the intent. */
+/**
+ * Create the standing routine with its intent on record first. A refused (4xx) create drops the intent. A create
+ * Claude Code refused before running (TOOL_NOT_EXECUTED) made nothing either: its intent is dropped and one fresh
+ * create, with a new intent, is sent; a second such refusal is thrown.
+ */
 function createStanding(ledger, { home, remote, ccr, environment, refusal }) {
-  const token = randomUUID();
-  ledger.intents.push({ token, name: ROUTINE_NAME, requestedAt: new Date().toISOString(), pid: process.pid });
-  writeLedger(home, ledger);
   let created;
-  try {
-    created = remote("create", { body: {
-      name: ROUTINE_NAME, enabled: false, cron_expression: STANDING_CRON,
-      job_config: { ccr: { ...ccr, events: [userEvent(`${TOKEN_LINE} ${token}`)] } },
-    } }, { intent: token, home });
-  } catch (error) {
-    if (error?.httpStatus >= 400 && error.httpStatus < 500) {
-      ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
-      if (error?.code === CloudSetupError.GitHubTokenMissing) ledger.githubTokenMissingAt = new Date().toISOString();
-      writeLedger(home, ledger);
+  let token;
+  for (let attempt = 1; ; attempt += 1) {
+    token = randomUUID();
+    ledger.intents.push({ token, name: ROUTINE_NAME, requestedAt: new Date().toISOString(), pid: process.pid });
+    writeLedger(home, ledger);
+    try {
+      created = remote("create", { body: {
+        name: ROUTINE_NAME, enabled: false, cron_expression: STANDING_CRON,
+        job_config: { ccr: { ...ccr, events: [userEvent(`${TOKEN_LINE} ${token}`)] } },
+      } }, { intent: token, home });
+      break;
+    } catch (error) {
+      const notSent = error?.code === TOOL_NOT_EXECUTED;
+      if (notSent || (error?.httpStatus >= 400 && error.httpStatus < 500)) {
+        ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
+        if (error?.code === CloudSetupError.GitHubTokenMissing) ledger.githubTokenMissingAt = new Date().toISOString();
+        writeLedger(home, ledger);
+      }
+      if (notSent && attempt < CREATE_ATTEMPTS) continue;
+      throw refusal ? refusal(error) : error;
     }
-    throw refusal ? refusal(error) : error;
   }
   const id = created?.trigger?.id;
   if (!id) throw new Error("RemoteTrigger create returned no routine id");
@@ -401,19 +421,25 @@ function processGone(pid) {
 /**
  * Find the routine of each stale intent (its create answer was lost) by its token on the first list page (the
  * RemoteTrigger list takes no cursor): with no standing routine it becomes the standing one, otherwise it is queued
- * for removal. An intent not found is looked for again at each sweep, at most INTENT_LOOKUPS times, then dropped.
+ * for removal. An intent not found is looked for again at each sweep, at most INTENT_LOOKUPS times, then dropped;
+ * one older than SETTLED_INTENT_MS that a complete list (`has_more: false`) does not show is dropped at once.
  */
 function resolveIntents(ledger, remote, now) {
-  const stale = ledger.intents.filter((intent) => processGone(intent.pid) || now - Date.parse(intent.requestedAt ?? "") > STALE_INTENT_MS);
+  const age = (intent) => now - Date.parse(intent.requestedAt ?? "");
+  const stale = ledger.intents.filter((intent) => processGone(intent.pid) || age(intent) > STALE_INTENT_MS);
   if (stale.length === 0) return;
-  let routines;
-  try { routines = remote("list", {})?.data ?? []; } catch { return; }
+  let listed;
+  try { listed = remote("list", {}); } catch { return; }
+  const routines = listed?.data ?? [];
+  const complete = Array.isArray(listed?.data) && listed.has_more === false;
   for (const intent of stale) {
     const line = `${TOKEN_LINE} ${intent.token}`;
     const routine = routines.find((item) => firstPrompt(item).some((prompt) => prompt.trim() === line));
     if (!ROUTINE_ID.test(routine?.id ?? "")) {
       intent.lookups = (intent.lookups ?? 0) + 1;
-      if (intent.lookups >= INTENT_LOOKUPS) ledger.intents = ledger.intents.filter((entry) => entry.token !== intent.token);
+      if (intent.lookups >= INTENT_LOOKUPS || (complete && age(intent) > SETTLED_INTENT_MS)) {
+        ledger.intents = ledger.intents.filter((entry) => entry.token !== intent.token);
+      }
       continue;
     }
     ledger.intents = ledger.intents.filter((entry) => entry.token !== intent.token);

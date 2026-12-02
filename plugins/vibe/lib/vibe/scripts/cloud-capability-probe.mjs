@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { probeCloudHostRuntime } from "./cloud-validation-host.mjs";
+import { dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
+import { boundedFailureLine, FAILURES_LINE_BYTES } from "./cloud-outcome-artifact.mjs";
+import { probeCloudHostRuntime, redactSecrets } from "./cloud-validation-host.mjs";
 import { runBoundedDetailed } from "../../../skills/vibe/scripts/run-bounded.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -28,7 +30,7 @@ async function run(command, args, seconds) {
 }
 
 /** Measure the lane tools the cloud worker shell actually selects: zsh's configured packages and the exact tool versions. */
-export async function measureLaneTools(command = run) {
+export async function measureLaneTools(command = run, failures = {}) {
   const probes = [
     // dpkg's own state, not `zsh --version`: an unpacked but unconfigured zsh still runs (r24 left both iU).
     ["zsh", "dpkg-query", ["-W", "-f=${Status}\\n", "zsh", "zsh-common"], /^install ok installed\ninstall ok installed$/],
@@ -43,6 +45,7 @@ export async function measureLaneTools(command = run) {
     // The capture merges stderr, where uv prints environment deprecation warnings ahead of the version line.
     const output = result.output.split("\n").filter((line) => !/^warning: /.test(line)).join("\n").trim();
     flags[name] = result.result === "YES" && version.test(output);
+    if (!flags[name]) failures[name] = result.result === "YES" ? { ...result, reason: "unexpected version output" } : result;
   }
   return flags;
 }
@@ -82,13 +85,21 @@ export function startDockerProbe(args, spawnChild = spawn, pause = sleep) {
   };
 }
 
-async function dockerDriver(driver, dir, { command, start, socketExists, wait, now }) {
+/**
+ * The probe's dockerd for `driver`: the lane's own arguments from cloud-docker-daemon.mjs, plus a private socket, exec
+ * root and pid file so it never meets another daemon, and for the default driver a private data root, because the
+ * default data root may belong to a daemon already running. The vfs data root is the one the lane's vfs start uses.
+ */
+export function probeDaemonArgs(driver, dir, recipe) {
+  return ["--host", `unix://${path.join(dir, "docker.sock")}`, "--exec-root", path.join(dir, "exec"), "--pidfile", path.join(dir, "daemon.pid"),
+    ...(driver === "default" ? ["--data-root", path.join(dir, "data")] : []), ...dockerDaemonArgs(driver, recipe)];
+}
+
+async function dockerDriver(driver, dir, { command, start, socketExists, wait, now, recipe }) {
   mkdirSync(dir);
   const socket = path.join(dir, "docker.sock");
-  const url = `unix://${socket}`;
-  const host = ["--host", url];
-  const args = [...host, "--data-root", path.join(dir, "data"), "--exec-root", path.join(dir, "exec"), "--pidfile", path.join(dir, "daemon.pid"),
-    ...(driver === "vfs" ? ["--storage-driver", "vfs"] : [])];
+  const host = ["--host", `unix://${socket}`];
+  const args = probeDaemonArgs(driver, dir, recipe);
   let daemon;
   try { daemon = start(args); }
   catch (error) { return { daemon: fail(error.code ?? error.message), helloWorld: fail("daemon did not start") }; }
@@ -117,10 +128,19 @@ async function dockerDriver(driver, dir, { command, start, socketExists, wait, n
   return { daemon: started, helloWorld, cleanup: stopped ? "YES" : "NO" };
 }
 
+/**
+ * Electron's arguments under Xvfb. Cloud lanes run as root, and Electron refuses to start as root without
+ * `--no-sandbox` ("Running as root without --no-sandbox is not supported"), so the probe starts it the way Playwright's
+ * Electron loader does on Linux: with `--no-sandbox` whenever the probe itself is root.
+ */
+export function electronProbeArgs(root = process.getuid?.() === 0) {
+  return ["-a", "pnpm", `--package=electron@${ELECTRON_VERSION}`, "dlx", "electron", ...(root ? ["--no-sandbox"] : [])];
+}
+
 /** Observe fixed capability commands only. Absent capabilities are measured outcomes, with every command captured. */
 export async function probeCloudCapabilities({ directory, defaultDirectory = path.join(directory, "overlay-default"), command = run, start = startDockerProbe, socketExists = existsSync, wait = sleep,
-  now = Date.now } = {}) {
-  const dependencies = { command, start, socketExists, wait, now };
+  now = Date.now, root = process.getuid?.() === 0, recipe } = {}) {
+  const dependencies = { command, start, socketExists, wait, now, recipe };
   const compose = await command("docker", ["compose", "version"], 10);
   const defaultDriver = await dockerDriver("default", defaultDirectory, dependencies);
   if (defaultDriver.cleanup === "NO") {
@@ -128,7 +148,7 @@ export async function probeCloudCapabilities({ directory, defaultDirectory = pat
       electron: { version: fail("previous owned daemon did not stop"), window: fail("Electron did not run") } };
   }
   const vfsDriver = await dockerDriver("vfs", path.join(directory, "vfs"), dependencies);
-  const electronArgs = ["-a", "pnpm", `--package=electron@${ELECTRON_VERSION}`, "dlx", "electron"];
+  const electronArgs = electronProbeArgs(root);
   let version = await command("xvfb-run", [...electronArgs, "--version"], 120);
   if (version.result === "YES" && !version.output.includes(`v${ELECTRON_VERSION}`)) version = fail("Electron did not report its pinned version", version.output);
   let window = version.result === "YES"
@@ -155,6 +175,28 @@ export function capabilityReasonLine({defaultDriver,vfsDriver}) {
   return "CLOUD_CAPABILITY_REASONS "+JSON.stringify(reasons);
 }
 
+const FAILURE_LINES = 4;
+const FAILURE_LINE_CHARS = 160;
+
+/**
+ * Each failed capability command's last lines of output, secrets redacted, on one line ahead of the runtime report.
+ * The outcome reporter copies it after its machine record (cloud-outcome-writer.mjs) and validate adds it, redacted
+ * again, to the lane result, so the result shows why a check failed. The probe's full streams stay private; this line
+ * carries only the tail of each failing command.
+ */
+export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, electron }, laneTools = {}) {
+  const outcomes = { compose, defaultDaemon: defaultDriver?.daemon, defaultHello: defaultDriver?.helloWorld, vfsDaemon: vfsDriver?.daemon,
+    vfsHello: vfsDriver?.helloWorld, electronVersion: electron?.version, electronWindow: electron?.window, ...laneTools };
+  const failures = {};
+  for (const [name, outcome] of Object.entries(outcomes)) {
+    if (!outcome || outcome.result === "YES") continue;
+    const lines = redactSecrets(outcome.output).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-FAILURE_LINES)
+      .map((line) => line.length > FAILURE_LINE_CHARS ? "…" + line.slice(-FAILURE_LINE_CHARS) : line);
+    failures[name] = { exitCode: outcome.exitCode ?? null, ...(outcome.reason ? { reason: redactSecrets(outcome.reason).slice(0, FAILURE_LINE_CHARS) } : {}), tail: lines };
+  }
+  return boundedFailureLine(failures, FAILURES_LINE_BYTES);
+}
+
 /**
  * Remove the probe's private daemon state after its report is out. A failed removal is reported on its own line and
  * never replaces the measured report or the lane's exit status: the files sit under .git in a throwaway checkout.
@@ -170,13 +212,13 @@ export function removeProbeState(root, { remove = rmSync, write = (line) => proc
 }
 
 /**
- * Whether a lane can start Docker the way the committed bootstrap entry point does: a running daemon, or a plain
- * root dockerd with the default storage driver that answers and runs hello-world. The vfs fallback is measured
- * and reported, but it is not how the entry point starts Docker, so it never proves bootstrap.
+ * Whether a lane can start Docker the way its lane command does (cloud-validation-e2e.mjs `dockerStartCommand`): a
+ * running daemon, or a plain root dockerd that answers and runs hello-world with the default storage driver or, when
+ * that fails, with vfs. The lane start falls back to vfs in the same order, so a vfs bootstrap admits the lane.
  */
-export function dockerBootstrapMeasured({ compose, defaultDriver }, docker) {
-  return compose.result === "YES" && (docker.result === "YES" ||
-    (defaultDriver.daemon.result === "YES" && defaultDriver.helloWorld.result === "YES"));
+export function dockerBootstrapMeasured({ compose, defaultDriver, vfsDriver }, docker) {
+  const runs = (driver) => driver?.daemon?.result === "YES" && driver?.helloWorld?.result === "YES";
+  return compose.result === "YES" && (docker.result === "YES" || runs(defaultDriver) || runs(vfsDriver));
 }
 
 /** Emit the measured outcomes separately from private command logs so a clipped tool preview preserves each verdict. */
@@ -200,18 +242,21 @@ if (isEntryPoint(import.meta.url)) {
       process.stdout.write(`CLOUD_CAPABILITIES ${JSON.stringify(outcome)}\n`);
       if ([outcome.defaultDriver, outcome.vfsDriver].some(({ cleanup }) => cleanup === "NO")) {
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
+        process.stdout.write(capabilityFailureLine(outcome)+"\n");
         process.exitCode = 78;
       }
       else {
         const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 }).trim();
         const host = probeCloudHostRuntime(root);
         const docker = await run("docker", ["info", "--format", "{{.ServerVersion}}"], 10);
-        const checks = { ...host.checks, ...await measureLaneTools(), docker: docker.result === "YES" && outcome.compose.result === "YES",
+        const laneToolFailures = {};
+        const checks = { ...host.checks, ...await measureLaneTools(run, laneToolFailures), docker: docker.result === "YES" && outcome.compose.result === "YES",
           dockerBootstrap: dockerBootstrapMeasured(outcome, docker),
           display: outcome.electron.version.result === "YES" && outcome.electron.window.result === "YES" };
         process.stdout.write(`CLOUD_HOST_DETAILS ${JSON.stringify(host.details)}\n`);
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
         process.stdout.write(capabilityReasonLine(outcome)+"\n");
+        process.stdout.write(capabilityFailureLine(outcome, laneToolFailures)+"\n");
         process.stdout.write(`CLOUD_HOST_RUNTIME ${JSON.stringify({ commit, checks })}\n`);
       }
     } catch (error) {

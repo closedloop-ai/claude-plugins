@@ -79,3 +79,68 @@ export function workflowLaneDefinitions(source: string): WorkflowLane[] {
   if (!lanes.length) throw new Error("workflow has no lanes");
   return lanes;
 }
+
+type SuiteStep = { name: string; run: string; directory: string; env: Record<string, string>; skip: string | null };
+type SuitePlan = { job: string; before: SuiteStep[]; suite: SuiteStep };
+type Fields = Record<string, unknown>;
+
+/** A YAML mapping's fields, or null for any other value. */
+const fields = (value: unknown): Fields | null => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
+
+const isLiteral = (item: unknown): boolean => ["string", "number", "boolean"].includes(typeof item) && !/\$\{\{/.test(String(item));
+
+/** The literals of these env scopes, the last scope winning; a key whose winning value is an expression is dropped. */
+const literalEnv = (...scopes: unknown[]): Record<string, string> =>
+  Object.fromEntries(Object.entries<unknown>(Object.assign({}, ...scopes.map(fields))).filter(([, item]) => isLiteral(item)).map(([key, item]) => [key, String(item)]));
+
+// An apt or apt-get install or update, with any options (`-y`, `-o Key=value`) between the command and its verb.
+const APT_PROVISION = /(?:^|[\s;&|(])(?:sudo\s+)?apt(?:-get)?(?:\s+-\S+(?:\s+[^\s-]\S*)?)*?\s+(?:install|update)\b/m;
+const LINE_CONTINUATION = /\\\r?\n/g;
+// A file the GitHub runner hands each step and reads back after it; nothing in a cloud lane provides or applies one.
+const RUNNER_FILE = /\$\{?(GITHUB_(?:ENV|OUTPUT|PATH|STEP_SUMMARY))\b/;
+
+/**
+ * The committed job whose `run` step contains `marker`, read as CI runs it: the `run` steps before that suite step (in
+ * order, each with its working directory and literal env) and the suite step itself. A step the cloud cannot run as
+ * committed carries why in `skip` (it needs GitHub expressions or secrets, a condition other than success, provisions
+ * the machine with apt, which the cloud setup script owns, or writes a runner file such as GITHUB_ENV, which no cloud
+ * lane provides or applies to later steps). Actions (`uses`) are the runner's own setup and are left out.
+ * Unlike workflowLaneDefinitions, this reads any workflow, since a suite job may use expressions in steps it skips.
+ */
+export function workflowSuiteSteps(source: string, marker: string): SuitePlan {
+  const document = parseDocument(source, { uniqueKeys: true });
+  if (document.errors.length) throw new Error("invalid workflow YAML");
+  const workflow = fields(document.toJS({ maxAliasCount: 0 }));
+  const jobs = fields(workflow?.jobs) ?? {};
+  const defaults = (scope: Fields | null): unknown => fields(fields(scope?.defaults)?.run)?.["working-directory"];
+  const directoryOf = (job: Fields, step: Fields): string => {
+    const directory = step["working-directory"] ?? defaults(job) ?? defaults(workflow) ?? ".";
+    return typeof directory === "string" ? directory : ".";
+  };
+  const found: SuitePlan[] = [];
+  for (const [name, value] of Object.entries(jobs)) {
+    const job = fields(value);
+    const steps = job && Array.isArray(job.steps) ? job.steps.map((step: unknown) => fields(step)) : [];
+    const at = steps.findIndex((step) => typeof step?.run === "string" && step.run.includes(marker));
+    const suite = steps[at];
+    if (!job || at < 0 || !suite) continue;
+    const read = (step: Fields, index: number): SuiteStep => {
+      const run = String(step.run);
+      const env = step.env === undefined ? {} : fields(step.env);
+      const condition = step.if === undefined ? null : String(step.if).replace(/^\$\{\{\s*|\s*\}\}$/g, "").trim();
+      const runnerFile = RUNNER_FILE.exec(run)?.[1];
+      const skip = condition !== null && !["success()", "always()", "true"].includes(condition) ? `its condition ${condition} is not plain success`
+        : !env || !Object.values(env).every(isLiteral) ? "its env needs GitHub expressions or secrets"
+        : /\$\{\{/.test(run) ? "it needs GitHub expressions or secrets"
+        : APT_PROVISION.test(run.replace(LINE_CONTINUATION, " ")) ? "it provisions the machine with apt, which the cloud setup script owns"
+        : runnerFile ? `it writes ${runnerFile}, a file only GitHub's runner reads`
+        : null;
+      return { name: typeof step.name === "string" ? step.name : `step ${index + 1}`, run, directory: directoryOf(job, step), env: literalEnv(workflow?.env, job.env, env), skip };
+    };
+    const before = steps.slice(0, at).flatMap((step, index) => step && typeof step.run === "string" ? [read(step, index)] : []);
+    found.push({ job: name, before, suite: read(suite, at) });
+  }
+  const [plan, extra] = found;
+  if (!plan || extra) throw new Error(plan ? "more than one committed job runs the suite" : "no committed job runs the suite");
+  return plan;
+}

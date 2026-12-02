@@ -19,8 +19,36 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { measuredSetupTools } from "./cloud-validation-environment.mjs";
+import { cloudRecipe } from "./cloud-validation-recipes.mjs";
 import { parseConfig } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { defaultHome } from "../../fleet-orchestrator/scripts/fleet-home.mjs";
+
+const VIBE_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const GENERIC_SETUP = "skills/fleet-orchestrator/templates/cloud-env-setup.sh";
+// What vibe's own template installs and the capability lane measures: pnpm and the virtual-display Electron stack.
+const GENERIC_SETUP_CHECKS = ["pnpm", "display"];
+const MEASURED = new Set(["zsh", "uv", "python313", "node24", "pnpm", "chromium1254", "display", "docker", "dockerBootstrap"]);
+const MEASURED_NAMES = { zsh: "zsh", uv: "uv", python313: "Python 3.13", node24: "Node 24", pnpm: "pnpm", chromium1254: "Chromium headless shell 1254",
+  display: "virtual-display Electron (Xvfb, xauth, GTK 3)", docker: "a running Docker daemon", dockerBootstrap: "a Docker daemon the lane can start" };
+
+/**
+ * The cloud environment's setup script this install tells the operator to paste, and the measured checks it installs
+ *: a provider's own script when its cloud recipe names one (a Markdown file in this install whose
+ * ```bash block is the script), else vibe's generic template. Unknown check names are dropped, so a provider cannot
+ * require a measurement the capability lane never makes.
+ */
+export function cloudSetupScript({ recipe = cloudRecipe, root = VIBE_ROOT } = {}) {
+  const own = recipe?.setupScript;
+  if (own && typeof own.file === "string" && /^(?!\/)(?!.*\.\.)[A-Za-z0-9_./-]+\.md$/.test(own.file)) {
+    const file = path.join(root, own.file);
+    const block = /^```bash\n([\s\S]*?)^```$/m.exec(readFileSync(file, "utf8"));
+    if (!block) throw new Error(`the provider's cloud setup script ${file} has no bash block`);
+    const checks = Array.isArray(own.checks) ? own.checks.filter((key) => MEASURED.has(key)) : [];
+    return { file, text: block[1], checks: checks.length ? [...new Set(checks)] : GENERIC_SETUP_CHECKS };
+  }
+  const file = path.join(root, GENERIC_SETUP);
+  return { file, text: readFileSync(file, "utf8"), checks: GENERIC_SETUP_CHECKS };
+}
 
 export const CLAUDE_ENV_VAR = "VIBE_CLOUD_CLAUDE_ENV";
 export const CLAUDE_ENV_CONFIG_KEY = "CLOUD_CLAUDE_ENV";
@@ -223,11 +251,12 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
   const ownsEnvironment = checks.some((row) => row.check === "environment-use" && row.ok === true);
   const observed = ownsEnvironment && !accountProblem && account?.uuid && environment
     ? measuredSetupTools(home, environmentPin, account.uuid, environment.id) : null;
-  const missing = ["zsh", "uv", "python313", "node24", "pnpm", "chromium1254"].filter((key) => observed?.[key] !== true);
-  const template = fileURLToPath(new URL("../../../skills/fleet-orchestrator/templates/cloud-env-setup.sh", import.meta.url));
+  const setup = cloudSetupScript();
+  const missing = setup.checks.filter((key) => observed?.[key] !== true);
   checks.push(missing.length ? { check: "lane-tools", ok: false, code: "CLOUD_SETUP_UNVERIFIED",
-    detail: `Missing current account/environment measurements for ${missing.join(", ")}. At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste ${template} into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${path.join(defaultHome(env), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.` }
-    : { check: "lane-tools", ok: true, detail: "A current measured run on this account and environment verified zsh, uv, Python 3.13, Node 24, pnpm and Chromium headless shell 1254." });
+    detail: `Missing current account/environment measurements for ${missing.join(", ")}. At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${path.join(defaultHome(env), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
+    setupScript: setup.text }
+    : { check: "lane-tools", ok: true, detail: `A current measured run on this account and environment verified ${setup.checks.map((key) => MEASURED_NAMES[key]).join(", ")}.` });
   if (pending) checks.push({ check: "routine-removal", ok: null, detail: pending });
   return { ok: checks.every((entry) => entry.ok !== false), environment, checks };
 }

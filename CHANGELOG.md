@@ -4,6 +4,35 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.117
+
+#### Added
+
+- ISS-14952: the shared e2e slot script has its source, tests and one-command install in the ClosedLoop provider, and ships in the built vibe. Its head check needs git alone, and a run says when the machine's copy differs from the newest release installed there.
+
+#### Changed
+
+- ISS-14874: once the cloud check passes, writers run their selected test lanes, Desktop and web E2E included, in the cloud by default. Only a lane `validate` refuses before dispatch goes to the second laptop. A cloud lane's report carries `ranOn: "claude-cloud"`.
+- vibe's cloud setup template keeps what any repository needs, the virtual display and GTK 3 included. A provider's cloud recipe can name its own setup script and the checks it installs (`setupScript`), and arguments for every `dockerd` a lane starts (`dockerDaemonArgs`).
+
+#### Fixed
+
+- The capability probe starts Electron with `--no-sandbox` as root. A failed probe or Chromium preflight returns its last lines, secrets redacted, in the lane result.
+- A Desktop E2E cloud lane runs the committed workflow's steps before the suite, then the suite step narrowed to its spec. A step the cloud cannot run as committed is named and skipped.
+- Cloud workflow steps can run Git in a checkout another user owns, and an ordinary lane gets the host's CA and proxy settings without credentials.
+- A workflow lane gets twice its job's `timeout-minutes`, at most 25 minutes; a longer job is refused before dispatch (`CLOUD_LANE_ROUTED`).
+- A lane that needs Docker starts it, with the vfs driver when the default one fails. The probe measures the same start.
+- The outcome reporter publishes from a bare repository with no hooks, so a repository's own hooks neither rewrite nor refuse the result.
+- `cloud-worker.mjs` creates its standing routine again. A create Claude Code refused before running it is `CLOUD_TOOL_NOT_EXECUTED` and is sent once more.
+- ISS-14797: the e2e slot guard asks for an executable bit only on a script the command runs directly. It resolves a relative script after `cd`, `pushd` and `env -C`, and refuses one it cannot resolve (`SLOT-SCRIPT-UNRESOLVED`).
+- The `ends-in-the-pull-request` eval grader accepts an ending that opens the PR in other words and rejects one that denies it. Its expired quarantine entry is gone.
+- A mutation proof or logged run whose find or replace was hand-edited into something other than text backs no proof. A comment change that turns a `@module-tag` on expires the proofs of its file.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 74 words longer than v1.1.116. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition. The provider grew by 1,059, mostly the setup script and README.
+
+### vibe-closedloop-provider v1.0.9
+
+- Owns the ClosedLoop cloud environment setup script, declares the registry mirror for Docker lanes, and holds the e2e slot script.
+
 ### vibe v1.1.116
 
 #### Fixed
