@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { firstLine } from "./captured-json.mjs";
 import { readSessionRecord } from "./session-record.mjs";
 import { readReviewReceipts, gatePath, handoffGateProblem } from "../../handoff/scripts/handoff-gate-check.mjs";
 import { decisionTableProblems } from "../../handoff/scripts/decision-table-gate.mjs";
@@ -15,7 +16,7 @@ import { provenanceProblem } from "./cloud-repository.mjs";
 import { validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { FABLE_REVIEW_MODELS } from "./review-models.mjs";
 import { sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
-import { COMMAND_MS, evidencePath, firstLine, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
+import { COMMAND_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
   runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
 
 function requireClean(worktree) {

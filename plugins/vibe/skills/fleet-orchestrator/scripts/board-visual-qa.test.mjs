@@ -4,9 +4,21 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { encodePng } from "../../handoff/scripts/png-diff.mjs";
-import { fixture, NEEDS_APP } from "./writer-placement-test-fixture.mjs";
+import { acceptRemoteCritic, fixture, NEEDS_APP } from "./writer-placement-test-fixture.mjs";
 
 bindProviderInProcess(after);
+
+/**
+ * Writes `body` as the findings file in `dir` and, unless `accept` is false, the fleet ledger's accepted
+ * visual-qa-critic helper for `worktree` and `head` whose report fingerprints those bytes (rows W-02 to W-05).
+ */
+function remoteFindings(dir, worktree, head, body, { accept = true } = {}) {
+  const findings = path.join(dir, "findings.json");
+  writeFileSync(findings, JSON.stringify(body));
+  acceptRemoteCritic(dir, worktree, head, findings);
+  if (!accept) writeFileSync(path.join(dir, "helpers.json"), "{}");
+  return findings;
+}
 
 test("prevention remote readiness accepts bound legacy evidence and rejects stale or overflowing captured evidence", (t) => {
   const { dir, run, evidence } = fixture(t);
@@ -16,11 +28,7 @@ test("prevention remote readiness accepts bound legacy evidence and rejects stal
     "--head", head, "--ready", head, "--base", base];
   const placed = run("placement", "ISS-7", "--evidence", evidence("app", NEEDS_APP));
   assert.equal(placed.status, 0, placed.stderr);
-  const report = path.join(dir, "findings.json");
-  const ready = (body) => {
-    writeFileSync(report, JSON.stringify(body));
-    return run(...args, "--visual-qa", report);
-  };
+  const ready = (body) => run(...args, "--visual-qa", remoteFindings(dir, "/fixture/remote", head, body));
   assert.match(run(...args).stderr, /no visual QA findings file/);
   assert.match(ready({ head: base, findings: [] }).stderr, /not the current source/);
   const legacy = ready({ head, findings: [] });
@@ -41,4 +49,25 @@ test("prevention remote readiness accepts bound legacy evidence and rejects stal
   const overflow = { path: ":root", horizontal: true, vertical: false, blocking: true,
     scrollWidth: 410, clientWidth: 390, scrollHeight: 800, clientHeight: 800, farEndPng: "end.png" };
   assert.match(ready(captured([overflow])).stderr, /unintended overflow/);
+});
+
+test("W-02 W-04 W-05: a remote ready head needs the fleet ledger's accepted visual-qa-critic for the exact findings it reads", (t) => {
+  const { dir, run, evidence } = fixture(t);
+  const head = "a".repeat(40);
+  const args = ["writer", "remote-critic", "--tickets", "ISS-7", "--where", "remote", "--worktree", "/fixture/remote",
+    "--head", head, "--ready", head, "--base", "b".repeat(40)];
+  assert.equal(run("placement", "ISS-7", "--evidence", evidence("app", NEEDS_APP)).status, 0);
+  const body = { head, findings: [] };
+  const missing = run(...args, "--visual-qa", remoteFindings(dir, "/fixture/remote", head, body, { accept: false }));
+  assert.notEqual(missing.status, 0, "W-04: no accepted critic in the fleet ledger");
+  assert.match(missing.stderr, /no accepted visual-qa-critic report names these findings for head a{40}: have the visual-qa-critic review these findings at this head/);
+  const otherWorktree = run(...args, "--visual-qa", remoteFindings(dir, "/fixture/elsewhere", head, body));
+  assert.match(otherWorktree.stderr, /no accepted visual-qa-critic report names these findings/, "W-04: a critic accepted for another worktree");
+  const findings = remoteFindings(dir, "/fixture/remote", head, body);
+  writeFileSync(findings, JSON.stringify({ head, findings: [{ id: "F1", touchedSurface: false }] }));
+  const changed = run(...args, "--visual-qa", findings);
+  assert.notEqual(changed.status, 0, "W-05: findings changed after acceptance");
+  assert.match(changed.stderr, /handoff visual QA findings changed since the gate/, "the existing refusal for bytes that differ from a bound fingerprint");
+  const accepted = run(...args, "--visual-qa", remoteFindings(dir, "/fixture/remote", head, body));
+  assert.equal(accepted.status, 0, "W-02: the fleet ledger's matching accepted critic passes: " + accepted.stderr);
 });

@@ -15,6 +15,7 @@ import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
 import { boundReviewContext, reviewDoctrine, unmatchedQuestionProblems } from "./review-context.mjs";
 import { findingProblems } from "../../../skills/fleet-orchestrator/scripts/finding-brief.mjs";
+import { managedFindingsRecord } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { connectViaProxy, daemonSocket } from "../../codex-fleet-monitor/scripts/liveness.mjs";
 import { findCli } from "../../../skills/vibe/scripts/plugin-cli.mjs";
 
@@ -160,7 +161,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   const aliases = graphAliases(reads);
   if (reads.some(capability => capability.access !== "read")) throw new Error("Reviewers require read-only capabilities");
   const brief = readHelperInput(resolveHelperBrief(orchDir, input.brief));
-  const criteria = boundReviewContext(brief.text, worktree, orchDir);
+  const criteria = boundReviewContext(brief.text, worktree, orchDir, undefined, { ticketless: critic });
   const definitionPath = critic ? realpathSync(path.resolve(worktree, input.agentDefinition))
     : fileURLToPath(new URL(`../../../agents/${input.role}.md`, import.meta.url));
   if (critic && !definitionPath.startsWith(worktree + path.sep)) throw new Error("The critic definition must belong to the source repository");
@@ -234,15 +235,21 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
         const problems = findingProblems(result.findings);
         if (problems.length) throw new Error("Critic findings need actionable evidence: " + problems.join("; "));
       }
-      findings = { head: result.head, findings: result.findings, ...(result.questions ? { questions: result.questions } : {}) };
+      findings = managedFindingsRecord(result);
+    }
+    // A critic's findings file exists before finalization, so the final report fingerprints it (and the turn that
+    // the App Server confirmed completed in this checkout) for the accepted critic record the visual QA gate reads.
+    const visualQa = path.join(directory, "findings.json");
+    const completionEvent = path.join(directory, "completion-event.json");
+    if (critic) {
+      writeFileSync(visualQa, JSON.stringify(findings) + "\n", { flag: "wx", mode: 0o600 });
+      writeFileSync(completionEvent, JSON.stringify({ thread: { id: observed.sessionId, ...(observed.cwd ? { cwd: observed.cwd } : {}),
+        turns: [{ id: observed.turnId, status: observed.status }] } }) + "\n", { flag: "wx", mode: 0o600 });
     }
     helperAction(orchDir, "final", input.helper, "--deliverable", deliverable, "--session-id", threadId,
-      "--turn-id", finished.turnId, "--out", report);
-    if (critic) {
-      const visualQa = path.join(directory, "findings.json");
-      writeFileSync(visualQa, JSON.stringify(findings) + "\n", { flag: "wx", mode: 0o600 });
-      return { threadId, visualQa };
-    }
+      "--turn-id", finished.turnId, "--out", report, ...(critic ? ["--findings", visualQa, "--completion-event", completionEvent] : []));
+    // The accept step names this report: `helpers.mjs <orchDir> accepted <name> --report <report>`.
+    if (critic) return { threadId, visualQa, report };
     return { threadId, report, deliverable };
   } catch (error) {
     const cleanup = [];

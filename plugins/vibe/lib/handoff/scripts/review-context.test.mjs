@@ -1,6 +1,163 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { reviewQuestions } from "./review-context.mjs";
+import { fileURLToPath } from "node:url";
+import { boundReviewContext, formatReviewContext, reviewQuestions } from "./review-context.mjs";
+
+const CLI = fileURLToPath(new URL("./review-context.mjs", import.meta.url));
+const SUPPLY = /tracker by slug.*review-ticket/;
+const LIVE_CRITERION = "Keep the original label.";
+const MEMBER_CRITERION = "Show the count beside each group header.";
+const LIVE_RULING = "- Ruling 2026-01-03 (operator message: transcript 1): TASK-42 keeps that label on mobile too.";
+const MEMBER_RULING = "- Ruling 2026-01-04 (operator message: transcript 2): TASK-43 counts archived rows too.";
+
+/** A session worktree whose record names a live ticket and its member tickets, with each ticket's tracker read. */
+function unitFixture(t, { members = ["TASK-43"] } = {}) {
+  const orchDir = realpathSync(mkdtempSync(path.join(tmpdir(), "review-unit-")));
+  t.after(() => rmSync(orchDir, { recursive: true, force: true }));
+  const worktree = path.join(orchDir, "worktree");
+  mkdirSync(worktree);
+  execFileSync("git", ["init", "-q", worktree]);
+  writeFileSync(path.join(worktree, ".git", "vibe-session.json"), JSON.stringify({ liveTicket: "TASK-42", flagKeys: { surfaces: [] }, ...(members ? { memberTickets: members } : {}) }));
+  const read = (slug, content) => {
+    const file = path.join(orchDir, `${slug}.json`);
+    writeFileSync(file, JSON.stringify({ slug, latestVersion: 2, version: { version: 2, content, contentTruncated: false } }));
+    return file;
+  };
+  const reads = {
+    "TASK-42": read("TASK-42", `## Acceptance criteria\n1. ${LIVE_CRITERION}\n`),
+    "TASK-43": read("TASK-43", `## Acceptance criteria\n- [ ] ${MEMBER_CRITERION}\n`),
+    "TASK-99": read("TASK-99", "## Acceptance criteria\n- [ ] Unrelated work.\n"),
+  };
+  // The rulings the blocks cite. The program index the launcher checks in the orchestration directory is written only by R-07.
+  const rulings = path.join(orchDir, "fixture-rulings.md");
+  writeFileSync(rulings, `${LIVE_RULING}\n${MEMBER_RULING}\n`);
+  return { orchDir, worktree, reads, rulings };
+}
+
+const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+
+test("AC-8 R-01 R-08 R-09: a two-ticket unit binds both tickets' criteria and rulings, and a contradiction in the second ticket raises a question", t => {
+  const { orchDir, worktree, reads, rulings } = unitFixture(t);
+  // The reads are given in the other order: each is paired with the ticket its tracker response names.
+  const brief = "Review the unit.\n\n" + formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-43"], reads["TASK-42"]], rulings);
+  assert.equal(brief.match(/^```review-ticket$/gm).length, 2);
+  const binding = boundReviewContext(brief, worktree, orchDir);
+  assert.equal(binding.ticket, "TASK-42");
+  assert.deepEqual(binding.tickets.map(entry => [entry.ticket, entry.version]), [["TASK-42", 2], ["TASK-43", 2]]);
+  assert.ok(binding.criteria.some(text => text.includes(LIVE_CRITERION)));
+  assert.ok(binding.criteria.some(text => text.includes(MEMBER_CRITERION)));
+  assert.deepEqual(binding.rulings, [LIVE_RULING, MEMBER_RULING]);
+
+  const result = reviewQuestions({ findings: [
+    { title: "the header count is computed twice" },
+    { title: "drop the count", contradicts: MEMBER_CRITERION, question: "Should the count stay beside each group header?" },
+    { title: "skip archived rows", contradicts: "TASK-43 counts archived rows too.", question: "Should archived rows count?" },
+  ] }, binding);
+  assert.deepEqual(result.findings, [{ title: "the header count is computed twice" }]);
+  assert.deepEqual(result.questions, [
+    { kind: "QUESTION", contradicts: MEMBER_CRITERION, question: "Should the count stay beside each group header?" },
+    { kind: "QUESTION", contradicts: "TASK-43 counts archived rows too.", question: "Should archived rows count?" },
+  ]);
+  assert.deepEqual(reviewQuestions({ findings: [{ contradicts: "Unrelated work.", question: "Why?" }] }, binding).questions,
+    [{ kind: "QUESTION", contradicts: "Unrelated work.", question: "Why?", unmatched: true }], "a ticket outside the unit is no bound text");
+});
+
+test("AC-8 R-01 R-02: the CLI binds repeated --ticket, or with --worktree the live ticket and every member ticket the session recorded", t => {
+  const { worktree, reads, rulings } = unitFixture(t);
+  const expected = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]], rulings) + "\n";
+  const repeated = cli("--ticket", "TASK-42", "--ticket", "TASK-43", "--read", reads["TASK-43"], "--read", reads["TASK-42"], "--rulings", rulings);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(repeated.stdout, expected);
+  const fromRecord = cli("--worktree", worktree, "--read", reads["TASK-42"], "--read", reads["TASK-43"], "--rulings", rulings);
+  assert.equal(fromRecord.status, 0, fromRecord.stderr);
+  assert.equal(fromRecord.stdout, expected);
+});
+
+test("AC-8 R-01: the CLI refuses a ticket with no read, a read for no listed ticket and two reads for one ticket", t => {
+  const { reads } = unitFixture(t);
+  for (const args of [
+    ["--ticket", "TASK-42", "--ticket", "TASK-43", "--read", reads["TASK-42"]],
+    ["--ticket", "TASK-42", "--read", reads["TASK-42"], "--read", reads["TASK-43"]],
+    ["--ticket", "TASK-42", "--ticket", "TASK-43", "--read", reads["TASK-42"], "--read", reads["TASK-42"]],
+    ["--ticket", "TASK-42", "--ticket", "TASK-42", "--read", reads["TASK-42"], "--read", reads["TASK-42"]],
+  ]) {
+    const refused = cli(...args);
+    assert.equal(refused.status, 1, args.join(" "));
+    assert.match(refused.stderr, SUPPLY, args.join(" "));
+    assert.equal(refused.stdout, "");
+  }
+});
+
+test("AC-8 R-04 R-06: a block for a ticket outside the unit, a second block for one ticket, a damaged block, or several blocks with no session ticket are refused", t => {
+  const { orchDir, worktree, reads, rulings } = unitFixture(t);
+  const both = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]], rulings);
+  assert.ok(boundReviewContext(both, worktree, orchDir), "the unit's own blocks bind");
+  const block = slug => formatReviewContext(slug, reads[slug], rulings).split("\n").slice(1).join("\n");
+  assert.throws(() => boundReviewContext(`${both}\n${block("TASK-99")}`, worktree, orchDir), SUPPLY, "a ticket outside the unit");
+  assert.throws(() => boundReviewContext(`${both}\n${block("TASK-43")}`, worktree, orchDir), SUPPLY, "a second block for one ticket");
+  assert.throws(() => boundReviewContext(`${both}\n\`\`\`review-ticket\n{"ticket":\n\`\`\``, worktree, orchDir), SUPPLY, "a damaged block");
+  const bare = path.join(orchDir, "bare");
+  mkdirSync(bare);
+  execFileSync("git", ["init", "-q", bare]);
+  assert.throws(() => boundReviewContext(both, bare, orchDir), SUPPLY, "several blocks with no session ticket to anchor them");
+});
+
+test("AC-8 R-05: a unit review that leaves out a member ticket is refused, naming it", t => {
+  const { orchDir, worktree, reads, rulings } = unitFixture(t, { members: ["TASK-43", "TASK-44"] });
+  const brief = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]], rulings);
+  assert.throws(() => boundReviewContext(brief, worktree, orchDir),
+    { message: "The session's unit also delivers TASK-44; read each from the tracker by slug and append its review-ticket block (repeat --ticket and --read for every member ticket)." });
+  const liveOnly = formatReviewContext("TASK-42", reads["TASK-42"], rulings);
+  assert.throws(() => boundReviewContext(liveOnly, worktree, orchDir), /also delivers TASK-43, TASK-44;/);
+});
+
+test("AC-8 R-07: a program ruling naming the second ticket that its block leaves out is refused", t => {
+  const { orchDir, worktree, reads, rulings } = unitFixture(t);
+  const brief = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]], rulings);
+  writeFileSync(path.join(orchDir, "rulings.md"), `${LIVE_RULING}\n${MEMBER_RULING}\n`);
+  assert.ok(boundReviewContext(brief, worktree, orchDir), "the index holds only the bound rulings");
+  writeFileSync(path.join(orchDir, "rulings.md"), `${LIVE_RULING}\n${MEMBER_RULING}\n- Ruling 2026-01-05 (operator message: transcript 3): TASK-43 hides the count on mobile.\n`);
+  assert.throws(() => boundReviewContext(brief, worktree, orchDir), SUPPLY);
+});
+
+test("AC-8 R-03: a session with no member tickets keeps the single-ticket binding and output unchanged", t => {
+  const { orchDir, worktree, reads, rulings } = unitFixture(t, { members: null });
+  const brief = formatReviewContext("TASK-42", reads["TASK-42"], rulings);
+  const lines = brief.split("\n");
+  assert.equal(lines.length, 4);
+  assert.deepEqual([lines[1], lines[3]], ["```review-ticket", "```"]);
+  const block = JSON.parse(lines[2]);
+  assert.deepEqual(Object.keys(block), ["ticket", "trackerRead", "read", "rulingRecord", "rulings"]);
+  const binding = boundReviewContext(brief, worktree, orchDir);
+  assert.deepEqual(binding, { ticket: "TASK-42", version: 2, sha256: createHash("sha256").update(lines[2]).digest("hex"),
+    criteria: [`1. ${LIVE_CRITERION}`], rulings: [LIVE_RULING] });
+  const single = cli("--ticket", "TASK-42", "--read", reads["TASK-42"], "--rulings", rulings);
+  assert.equal(single.status, 0, single.stderr);
+  assert.equal(single.stdout, brief + "\n");
+  const member = formatReviewContext("TASK-43", reads["TASK-43"], rulings);
+  assert.throws(() => boundReviewContext(member, worktree, orchDir), SUPPLY, "another ticket is still refused");
+  assert.throws(() => boundReviewContext(`${brief}\n${member.split("\n").slice(1).join("\n")}`, worktree, orchDir), SUPPLY, "and so is a second block");
+});
+
+test("AC-10 GR-8: a visual critic in a session with no live ticket binds no review criteria without a review-ticket block, and a ticketed session or a reviewer without its block is still refused", t => {
+  const { orchDir, worktree } = unitFixture(t);
+  const critic = { ticketless: true };
+  assert.throws(() => boundReviewContext("Review the header.", worktree, orchDir, undefined, critic), SUPPLY, "a session with a live ticket still needs its block");
+  const bare = path.join(orchDir, "ticketless");
+  mkdirSync(bare);
+  execFileSync("git", ["init", "-q", bare]);
+  assert.equal(boundReviewContext("Review the header.", bare, orchDir, undefined, critic), null, "a ticketless session's critic binds no criteria");
+  assert.throws(() => boundReviewContext("Review the header.", bare, orchDir, "TASK-42", critic), SUPPLY, "a named ticket still needs its block");
+  assert.throws(() => boundReviewContext("Review the header.", bare, orchDir), SUPPLY, "a reviewer or verifier still needs its block");
+  writeFileSync(path.join(bare, ".git", "vibe-session.json"), JSON.stringify({ status: "active" }));
+  assert.throws(() => boundReviewContext("Review the header.", bare, orchDir, undefined, critic), /record the session's flag keys before review starts/,
+    "a ticketless vibe session's critic still needs the flag-keys record");
+});
 
 const binding = { criteria: ["AC-1: the button keeps the label on mobile."], rulings: ["- Ruling 2026-11-30 (operator message: chat): \"one label everywhere\""] };
 const finding = (id, extra) => ({ id, blocking: true, evidence: "app.ts:1", premises: [], ...extra });

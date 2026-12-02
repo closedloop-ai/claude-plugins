@@ -8,7 +8,11 @@
 // inside a criteria section of either form, one at list level right after the
 // template list, and one elsewhere whose heading or list label names criteria
 // or whose text leads with a criterion id. What is read, and so every id, is
-// unchanged.
+// unchanged. The criteria audit reads through auditedCriteria, which adds to
+// these boxes their own ids (AC-6a, bold or not), the lines nested under them,
+// and a ticket's numbered list when it has no boxes, and reports what it cannot
+// read there (a line inside the list or a stray lettered box); the readers
+// above keep their outputs.
 
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { readFileSync } from "node:fs";
@@ -26,21 +30,151 @@ const LIST_LABEL = /^\s*[-*]\s+([^[\s].*?):\s*$/;
 const NAMES_CRITERIA = /\bcriteri(?:a|on)\b/i;
 const LEADS_WITH_ID = /^AC-\d+\b/;
 
+// An unboxed numbered item at the start of a line: its number, an optional letter (6a) and its text.
+const NUMBERED_ITEM = /^(\d+)([a-z]?)[.)]\s+(?!\[[ xX]\])(\S.*)/;
+// A criterion's own id at the start of its text, as written and bold or not: AC-6a, AC-6A, AC-6, 6a. or 6).
+const OWN_ID = /^(?:\*\*)?(?:AC-(\d+[a-zA-Z]?)(?![\w-])|(\d+[a-zA-Z]?)[.)](?=[\s*]))/;
+// The audit's numbered item: up to three spaces in, a letter of either case kept as written (2A. is AC-2A).
+const AUDIT_ITEM = /^ {0,3}(\d+)([a-zA-Z]?)[.)]\s+(?!\[[ xX]\])(\S.*)/;
+// A line that starts its own list item, so it never continues the item above it.
+const LIST_MARKER = /^\s*(?:[-*+]|\d+[.)]|[a-zA-Z][.)])(?:\s|$)/;
+// A box outside the sections whose text leads with a criterion id, lettered or bold included.
+const LEADS_WITH_OWN_ID = /^(?:\*\*)?AC-\d+/;
+
+/**
+ * The visible lines in each acceptance criteria section as `[line, boundary, index]`.
+ * A boundary is "subheading" inside a section or "section" at its closing heading.
+ */
+function* criteriaSectionLines(lines) {
+  let level = 0;
+  for (const [index, line] of lines) {
+    const heading = HEADING.exec(line);
+    if (heading) {
+      const depth = heading[1].length;
+      if (level) yield [line, depth <= level ? "section" : "subheading", index];
+      if (depth <= level) level = 0;
+      if (!level && CRITERIA_HEADING.test(line)) level = depth;
+    } else if (level) yield [line, null, index];
+  }
+}
+
 /** Ordered, unboxed acceptance items in the ticket body's dedicated Markdown section. */
 export function numberedCriteriaIds(ticket, lines = proseLines(ticket)) {
   const ids = new Set();
-  let level = 0;
-  for (const [,line] of lines) {
-    const heading = HEADING.exec(line);
-    if (heading) {
-      if (CRITERIA_HEADING.test(line)) level = level ? Math.min(level, heading[1].length) : heading[1].length;
-      else if (heading[1].length <= level) level = 0;
-    } else if (level) {
-      const item = /^(\d+)[.)]\s+(?!\[[ xX]\])\S/.exec(line);
-      if (item) ids.add("AC-" + (ids.size + 1));
-    }
+  for (const [line, heading] of criteriaSectionLines(lines)) {
+    const item = heading ? null : NUMBERED_ITEM.exec(line);
+    if (item && !item[2]) ids.add("AC-" + (ids.size + 1));
   }
   return ids;
+}
+
+/**
+ * The numbered items under the ticket's `Acceptance criteria` headings, each with its own id as written (AC-6a for
+ * `6a.`, AC-2A for `2A.`) and its text, and the lines inside the list it does not read. An item may sit up to three
+ * spaces in. Its text takes the indented lines below it and an unindented line right after it that starts no list item.
+ * A numbered line indented to the item's content column or past it is nested in that item. Lines already consumed by
+ * the checkbox reader are skipped. Any other line after an item and before the next one (a bullet, an `a.` line,
+ * a paragraph between items) is unread, even across subheadings. At the end of the section or ticket, held list
+ * markers before trailing prose are unread. A paragraph after the last item ends the list silently.
+ */
+function numberedCriteria(ticket, checkboxLines) {
+  const items = [];
+  const unread = [];
+  let open = null;
+  let pending = [];
+  let previous = "";
+  // At the end of a section, only held list markers before trailing prose are unread.
+  const close = () => {
+    const end = pending.findIndex((held) => !LIST_MARKER.test(held));
+    if (items.length) unread.push(...(end < 0 ? pending : pending.slice(0, end)));
+    [open, pending] = [null, []];
+  };
+  for (const [raw, boundary, index] of criteriaSectionLines(proseLines(ticket))) {
+    if (boundary) {
+      previous = "";
+      if (boundary === "section") close();
+      else open = null;
+      continue;
+    }
+    if (checkboxLines.has(index)) continue;
+    const line = raw.trimEnd();
+    const indent = line.length - line.trimStart().length;
+    const item = AUDIT_ITEM.exec(line);
+    if (item && !(open && indent >= open.column)) {
+      if (items.length) unread.push(...pending);
+      pending = [];
+      items.push(open = { id: `AC-${item[1]}${item[2]}`, parts: [item[3]], column: line.length - item[3].length });
+    } else if (line !== "") {
+      if (open && (/^\s/.test(line) || (previous !== "" && !LIST_MARKER.test(line)))) open.parts.push(line.trim());
+      else if (items.length) [open, pending] = [null, [...pending, line.trim()]];
+    }
+    previous = line;
+  }
+  close();
+  return { items: items.map(({ id, parts }) => ({ id, text: parts.join(" ") })), unread };
+}
+
+/** The problem for checkboxes under `name` that read as criteria but that the reader does not read. */
+const unreadBoxesProblem = (name) => `the ticket has checkboxes under "${name}" that read as acceptance criteria in a form or place this audit does not read; write each as a "- [ ]" box directly in the "Acceptance criteria" section or the "- Acceptance criteria:" list`;
+
+/**
+ * The criteria the criteria audit reads, and the problems with them. Each box keeps an explicit id (AC-6, 6a.) or
+ * uses its position when unlabelled. Its text includes the lines it owns. With no box read, the numbered items under an `Acceptance criteria`
+ * heading, each with its own id. Unread boxes, numbered items beside read boxes and an id given twice are problems, so
+ * nothing is dropped silently.
+ */
+export function auditedCriteria(ticket) {
+  const problems = unreadCriteriaProblems(ticket);
+  const lines = ticket.split(/\r\n|\n|\r/);
+  const all = checkboxes(ticket);
+  // A stray box leading with a lettered or bold id is reported here; the other gates' reader is unchanged.
+  for (const box of all) {
+    if (!box.read && !NAMES_CRITERIA.test(box.under) && !LEADS_WITH_ID.test(box.text) && LEADS_WITH_OWN_ID.test(box.text)) problems.push(unreadBoxesProblem(box.under));
+  }
+  const boxes = all.filter((box) => box.read).map((box) => ({ ...box, nested: nestedLines(lines, box.line) }));
+  const checkboxLines = new Set(boxes.flatMap((box) => [box.line, ...box.nested.map(([index]) => index)]));
+  const { items: numbered, unread } = numberedCriteria(ticket, checkboxLines);
+  let criteria = numbered;
+  if (boxes.length) {
+    criteria = boxes.map((box, index) => {
+      const own = OWN_ID.exec(box.text);
+      const id = `AC-${own ? own[1] ?? own[2] : index + 1}`;
+      return { id, text: [box.text, ...box.nested.map(([, line]) => line)].join(" ") };
+    });
+    if (numbered.length) problems.push("the ticket has numbered items beside the checkboxes of its acceptance criteria, and this audit reads only the checkboxes; write every criterion in one list form");
+  } else {
+    for (const line of unread) problems.push(`the ticket has a line in its acceptance criteria list that this audit does not read: "${line}"; indent it under its criterion or give it its own number`);
+  }
+  const seen = new Set();
+  for (const { id } of criteria) {
+    if (seen.has(id)) problems.push(`the ticket lists criterion ${id} more than once; give each criterion its own id`);
+    seen.add(id);
+  }
+  return { criteria, problems: [...new Set(problems)] };
+}
+
+/**
+ * Indexed lines nested under the box on line `at`, as `[index, text]`. A heading or a line at or left of the
+ * marker ends the box. A nested box owns its own lines, so the parent resumes after the child.
+ */
+function nestedLines(lines, at) {
+  const indent = (text) => text.length - text.trimStart().length;
+  const marker = indent(lines[at]);
+  const nested = [];
+  let child = null;
+  for (let index = at + 1; index < lines.length; index++) {
+    const line = lines[index].trimEnd();
+    if (line === "") continue;
+    if (indent(line) <= marker || HEADING.test(line)) break;
+    // The shallowest nested box owns the lines below it, so a grandchild's lines are never read into the parent.
+    if (ANY_CHECKBOX.test(line)) child = child === null ? indent(line) : Math.min(child, indent(line));
+    else if (child !== null && indent(line) > child) continue;
+    else {
+      child = null;
+      nested.push([index, line.trim()]);
+    }
+  }
+  return nested;
 }
 
 /** Ignore examples and hidden comments in cited ticket or PR text. */
@@ -78,7 +212,7 @@ export function criteriaStates(ticket) {
  */
 export function unreadCriteriaProblems(ticket) {
   const under = checkboxStates(ticket).filter((box) => box.reportedUnder !== null).map((box) => box.reportedUnder);
-  return [...new Set(under)].map((name) => `the ticket has checkboxes under "${name}" that read as acceptance criteria in a form or place this audit does not read; write each as a "- [ ]" box directly in the "Acceptance criteria" section or the "- Acceptance criteria:" list`);
+  return [...new Set(under)].map(unreadBoxesProblem);
 }
 
 /**
@@ -118,7 +252,7 @@ function checkboxes(ticket) {
   let lastHeadingLevel = 0;
   let listHeadingLevel = 0;
   const indentOf = (text) => text.length - text.trimStart().length;
-  for (const line of ticket.split("\n")) {
+  for (const [at, line] of ticket.split("\n").entries()) {
     const heading = HEADING.exec(line);
     if (heading) {
       const level = heading[1].length;
@@ -143,7 +277,7 @@ function checkboxes(ticket) {
     }
     const item = inList ? CHECKBOX.exec(line) : headingLevel ? TOP_CHECKBOX.exec(line) : null;
     if (item) {
-      found.push({ read: true, text: item[2], checked: item[1] !== " " });
+      found.push({ read: true, text: item[2], checked: item[1] !== " ", line: at });
       continue;
     }
     // Whether the list was still being read when this line began: a box on the line that ends the reading is in it.
@@ -161,7 +295,13 @@ function checkboxes(ticket) {
   return found;
 }
 
-/** Each member ticket's criteria as <slug>:AC-n, and the recorded members that have no body. */
+/** The criterion ids of a ticket body and the `<slug>=<body>` files of the members the session recorded, as the criteria audit names them. */
+export function bodyCriteriaIds(ticket, members, recorded, read) {
+  const own = ticket ? auditedCriteria(read(ticket)).criteria : [];
+  return new Set([...own, ...memberCriteria(members.filter((entry) => recorded.includes(entry.slice(0, entry.indexOf("=")))), [], read).criteria].map(({ id }) => id));
+}
+
+/** Each member ticket's criteria as <slug>:AC-n (auditedCriteria), and the recorded members that have no body. */
 export function memberCriteria(members, recorded = [], read = file => readFileSync(file, "utf8")) {
   const problems = [];
   const criteria = [];
@@ -171,10 +311,10 @@ export function memberCriteria(members, recorded = [], read = file => readFileSy
     const slug = entry.slice(0, at);
     if (at <= 0 || !new RegExp(`^${trackerKey()}$`).test(slug)) throw new Error(`--member needs <slug>=<ticket body file>, got ${entry}`);
     given.add(slug);
-    const body = read(entry.slice(at + 1));
-    const own = ticketCriteria(body).map(({ id, text }) => ({ id: `${slug}:${id}`, text }));
+    const audited = auditedCriteria(read(entry.slice(at + 1)));
+    const own = audited.criteria.map(({ id, text }) => ({ id: `${slug}:${id}`, text }));
     if (own.length === 0) problems.push(`member ${slug} has no acceptance criteria checklist`);
-    problems.push(...unreadCriteriaProblems(body).map((problem) => `member ${slug}: ${problem}`));
+    problems.push(...audited.problems.map((problem) => `member ${slug}: ${problem}`));
     criteria.push(...own);
   }
   for (const slug of recorded) if (!given.has(slug)) problems.push(`member ${slug} is recorded on the session but has no --member body; its criteria are not audited`);

@@ -52,6 +52,49 @@
 // also needs a measured row within it, and every listed list query needs such
 // a criterion naming its page and kind.
 //
+// A criterion that applies to fewer pages or surfaces than its words require
+// ("Remove project is listed last in the bulk picker", on a unit touching
+// Sessions and Documents) is declared in review.json's optional `applies`:
+//   {"criterion", "pages": [...], "surfaces": [...], "reason": "<why the rest do not apply>"}
+// Either list may be left out (the default then stands). Every default page or
+// surface it leaves out is N/A with that reason and prints
+// `N/A <ticket> <criterion>: pages <...>; surfaces <...>: <reason>`. A declaration
+// is refused, and the criterion keeps every default page and surface, when it has
+// no reason, lists no page, lists no surface while the review declares surfaces,
+// names a page or surface the review does not know,
+// drops one the criterion names, or narrows cross-page or cross-surface wording.
+//
+// A PRD criterion another change already delivered is listed in the optional
+// `deliveredElsewhere`: {"criterion", "pr": "<owner>/<repo>#<number>"} or
+// {"criterion", "ticket": "<ticket key>"}. The script looks the citation up itself
+// (`gh pr view` for a pull request; the bound tracker's `tickets.statusLookup`
+// provider data for a ticket) and closes the criterion only for a merged pull
+// request or a ticket in the tracker's done states; it prints
+// `DELIVERED-ELSEWHERE <ticket> <criterion>: <citation> <evidence>`. A row of
+// this review that fails the criterion keeps it a gap, with the citation shown
+// beside the failed rows. Any other answer, a failed or unavailable lookup, or a
+// ticket or plan criterion leaves the criterion to its own evidence with the
+// refusal as a gap. Only a closed criterion is left out of the criteria that can
+// cover a list query the unit touches; a refused one is judged like any other.
+//
+// A gap an operator ruling leaves open (a post-merge check, a cell that cannot
+// be captured, a row another change owns) is listed in the optional
+// `dispositions`: {"criterion": "<ticket>:<criterion>", "rulings": "<the program's
+// rulings file>", "line": <its line number>}. That file is the rulings.md of the one
+// fleet program that registers this worktree, else `<orchDir>/rulings.md` with `--record`.
+// `--record`, and `--rulings` at the handoff gate, must name that same file; a symlink, a
+// copy or any other file is refused. The script reads that line itself
+// and disposes the gap only when it is an operator ruling (rulings-check.mjs
+// readOperatorRuling: the operator channel, then optionally the session record's
+// operator and a channel-and-time locator, nothing else) whose quoted words name
+// the gap's ticket or its criterion id; it prints
+// `DISPOSED <ticket> <criterion>: <file>:<line>: <the line>`, records it under
+// `disposedGaps`, and leaves it out of `gaps` and `ok`, which the status hook
+// reads. Any other line, or a file or line that cannot be read, keeps the gap.
+// A disposition whose id matches no gap is a problem naming that id, except
+// after a review.json shape problem (no gaps are judged then); a gap the gate
+// override covers still counts as matched.
+//
 // Prints `GAP <ticket> <criterion>: <missing>` for every criterion without
 // passing evidence, by ticket and criterion number, then a summary line (or
 // JSON with --json); exits 1 on any gap or problem. With `--record`, writes the
@@ -60,12 +103,14 @@
 // board that has no criteria here.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, closeSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { criteriaStates, memberCriteria, ticketCriteria, unreadCriteriaProblems } from "./criteria-list.mjs";
-import { ACROSS_PAGES, ACROSS_SURFACES, KNOWN_SURFACES, namedSurfaces, namesIn, noSurfaceLine, noSurfaceMarks } from "./criterion-surface.mjs";
+import { auditedCriteria, criteriaStates, memberCriteria } from "./criteria-list.mjs";
+import { ACROSS_PAGES, ACROSS_SURFACES, KNOWN_SURFACES, LOCAL_CRITERION_ID, namedSurfaces, namesIn, noSurfaceLine, noSurfaceMarks } from "./criterion-surface.mjs";
 import { listQueryGaps, listQueryShapeProblems, measuredMissing } from "./list-query-performance.mjs";
+import { readOperatorRuling, rulingNamesScope } from "./rulings-check.mjs";
+import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readBoard } from "../../fleet-orchestrator/scripts/ticket-units.mjs";
 import { trackerKey } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -73,6 +118,8 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { fleetProgramsFor } = await vibeCore("lib/vibe/scripts/capture-ledger.mjs");
+const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { unitReviewFile } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -87,6 +134,13 @@ const documentPrefix = () => new RegExp(providerDataOr(sessionBinding(null), "ti
 const ID_LINE = /^\s*(?:[-*]\s+(?:\[[ xX]\]\s*)?)?(?:\*\*)?([A-Z]{1,6}-\d+(?:[-.]\d+)*)\.?(?:\*\*)?[.:]?\s+(\S.*)$/;
 export const NOT_VISIBLE = "NOT-VISIBLE";
 const CODE_REF = /^(.+?):(\d+)(?:-(\d+))?$/;
+const PR_CITATION = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
+const LOOKUP_TIMEOUT_MS = 30_000;
+/** Refusing lookups: a caller that injects none closes no criterion as delivered elsewhere. */
+const NO_LOOKUPS = Object.freeze({
+  pullRequest: () => ({ problem: "no pull request lookup is available" }),
+  ticketStatus: () => ({ problem: "no ticket status lookup is available" }),
+});
 const IMAGE_MAGIC = [[0x89, 0x50, 0x4e, 0x47], [0xff, 0xd8, 0xff], [0x47, 0x49, 0x46, 0x38], [0x52, 0x49, 0x46, 0x46]];
 
 /** The PRD's criteria: checklist items under an acceptance heading, and lines that lead with their own id. */
@@ -129,8 +183,127 @@ export function requiredCells(criterion, review) {
   return { pages: [...new Set(required)], surfaces };
 }
 
-/** Every criterion's gaps against the review rows; `capture` and `codeRef` check one row's evidence. */
-export function reviewGaps(criteria, review, { codeRef = () => null, capture = () => ({ problem: null, sha256: null }), anchor = "unit", marks = new Map() } = {}) {
+/**
+ * The cells of a criterion with an `applies` declaration, and the default pages and surfaces it leaves N/A, or the
+ * refusal that keeps the default cells: a declaration needs its reason and at least one page, names only pages and
+ * surfaces the review knows, and never drops one the criterion names or narrows its cross-page or cross-surface wording.
+ */
+function declaredCells(criterion, cells, entry, review) {
+  if (typeof entry.reason !== "string" || !entry.reason.trim()) {
+    return { refusal: "the pages and surfaces it applies to need the reason the others do not; until then every page and surface stays required" };
+  }
+  const knownPages = [...review.pages, ...review.otherPages];
+  const knownSurfaces = [...review.surfaces, ...KNOWN_SURFACES.filter((surface) => !includesName(review.surfaces, surface))];
+  const pages = entry.pages ?? cells.pages;
+  const surfaces = entry.surfaces ?? cells.surfaces;
+  if (pages.length === 0) return { refusal: "it lists no page; a criterion with nothing to see takes a NOT-VISIBLE row" };
+  if (surfaces.length === 0 && review.surfaces.length > 0) return { refusal: "it lists no surface; a criterion with nothing to see takes a NOT-VISIBLE row" };
+  const unknownPage = pages.find((page) => !includesName(knownPages, page));
+  if (unknownPage) return { refusal: `${unknownPage} is not a page of this review` };
+  const unknownSurface = surfaces.find((surface) => !includesName(knownSurfaces, surface));
+  if (unknownSurface) return { refusal: `${unknownSurface} is not a surface of this review` };
+  if (entry.pages && ACROSS_PAGES.test(criterion.text)) return { refusal: "the criterion applies across pages, so it cannot be narrowed" };
+  if (entry.surfaces && ACROSS_SURFACES.test(criterion.text)) return { refusal: "the criterion applies across surfaces, so it cannot be narrowed" };
+  // A named page outside the default cells (a PRD criterion's untouched page) was never required, so it cannot be dropped.
+  const dropped = [...namesIn(criterion.text, cells.pages).filter((page) => !includesName(pages, page)),
+    ...namesIn(criterion.text, cells.surfaces).filter((surface) => !includesName(surfaces, surface))];
+  if (dropped.length > 0) return { refusal: `it drops ${dropped.join(", ")}, which the criterion names` };
+  return {
+    cells: { pages, surfaces },
+    notApplicable: { pages: cells.pages.filter((page) => !includesName(pages, page)), surfaces: cells.surfaces.filter((surface) => !includesName(surfaces, surface)) },
+  };
+}
+
+/**
+ * The verified evidence that a PRD criterion was delivered elsewhere, or the refusal that leaves it to its own
+ * evidence. Only the lookup's answer counts: a merged pull request (state MERGED with its merge time), or a ticket the
+ * tracker reports in a done state.
+ */
+function deliveredCitation(criterion, entry, lookups) {
+  if (criterion.origin !== Origin.Prd) return { refusal: "only a PRD criterion can be delivered elsewhere; this unit's own criteria need their own evidence" };
+  if (typeof entry.pr === "string") {
+    const match = PR_CITATION.exec(entry.pr.trim());
+    if (!match) return { refusal: `${JSON.stringify(entry.pr)} is not <owner>/<repo>#<number>; name the repository` };
+    const citation = `${match[1]}#${match[2]}`;
+    const answer = lookups.pullRequest(match[1], Number(match[2]));
+    if (answer.problem) return { refusal: `${citation} could not be verified (${answer.problem})` };
+    if (answer.state !== "MERGED" || !answer.mergedAt) return { refusal: `${citation} is ${answer.state ?? "in no known state"}, not merged` };
+    return { citation, evidence: `merged ${answer.mergedAt}` };
+  }
+  const slug = entry.ticket.trim();
+  if (!slugPattern().test(slug)) return { refusal: `${JSON.stringify(entry.ticket)} is not a ticket key` };
+  const answer = lookups.ticketStatus(slug);
+  if (answer.problem) return { refusal: `${slug} could not be verified (${answer.problem})` };
+  if (answer.done !== true) return { refusal: `${slug} is ${answer.status}, not done` };
+  return { citation: slug, evidence: answer.status };
+}
+
+/**
+ * The gaps a cited operator ruling disposes, and the rest. A disposition names a gap by its `<ticket>:<criterion>` id
+ * and cites one line of a program rulings file; `read(file)` returns the file's text. The line must be an operator
+ * ruling (rulings-check.mjs readOperatorRuling, with `operator` as the configured operator's name) whose quoted words name the gap's ticket, or its criterion id when that id is not a bare
+ * `AC-n` (those repeat across tickets). Anything else, including a file or line that cannot be read, keeps the gap
+ * counted with the refusal added to what it is missing; no other field of the disposition is read. A disposition whose
+ * id matches none of `gapIds` (by default the gaps given; null skips the check) is a problem naming that id, never
+ * silently ignored.
+ */
+export function disposeGaps(gaps, dispositions = [], { read, operator = null, gapIds = gaps.map((gap) => `${gap.ticket}:${gap.criterion}`) }) {
+  const byId = new Map();
+  const problems = [];
+  for (const entry of dispositions) {
+    if (byId.has(entry.criterion)) problems.push(`more than one disposition for ${entry.criterion}`);
+    else byId.set(entry.criterion, entry);
+  }
+  const remaining = [];
+  const disposed = [];
+  for (const gap of gaps) {
+    const entry = byId.get(`${gap.ticket}:${gap.criterion}`);
+    if (!entry) {
+      remaining.push(gap);
+      continue;
+    }
+    const cited = citedRuling(gap, entry, read, operator);
+    if (cited.refusal) remaining.push({ ...gap, missing: [...gap.missing, `disposition refused: ${cited.refusal}`] });
+    else disposed.push({ ...gap, rulings: entry.rulings, line: entry.line, ruling: cited.text });
+  }
+  const known = gapIds === null ? null : new Set(gapIds);
+  for (const id of known ? byId.keys() : []) {
+    if (!known.has(id)) problems.push(`disposition for ${id} matches no gap in this review; check its <ticket>:<criterion> id`);
+  }
+  return { gaps: remaining, disposed, problems };
+}
+
+function citedRuling(gap, entry, read, operator) {
+  let text;
+  try { text = read(entry.rulings); }
+  catch (error) { return { refusal: `${entry.rulings} cannot be read (${error instanceof Error ? error.message : String(error)})` }; }
+  const lines = text.split("\n");
+  const line = lines[entry.line - 1];
+  if (line === undefined) return { refusal: `${entry.rulings} has no line ${entry.line} (${lines.length} lines)` };
+  const { ruling, problem } = readOperatorRuling(line, { operator });
+  if (!ruling) return { refusal: `${entry.rulings}:${entry.line} ${problem}` };
+  const names = [gap.ticket, ...(LOCAL_CRITERION_ID.test(gap.criterion) ? [] : [gap.criterion])];
+  if (!rulingNamesScope(ruling.quote, names, { exact: true })) return { refusal: `the operator ruling at ${entry.rulings}:${entry.line} names neither ${gap.ticket} nor ${gap.ticket} ${gap.criterion} in its quoted words` };
+  return { text: line.trim() };
+}
+
+/** The entries of an optional review.json list keyed by criterion, and the problems of entries for unknown or repeated criteria. */
+function entriesByCriterion(list, key, known) {
+  const byId = new Map();
+  const problems = [];
+  for (const entry of list ?? []) {
+    if (!known.has(entry.criterion)) problems.push(`${key} entry for ${entry.criterion}, which the unit does not list`);
+    else if (byId.has(entry.criterion)) problems.push(`more than one ${key} entry for ${entry.criterion}`);
+    else byId.set(entry.criterion, entry);
+  }
+  return { byId, problems };
+}
+
+/**
+ * Every criterion's gaps against the review rows; `capture` and `codeRef` check one row's evidence, and `lookups`
+ * (`pullRequest(repo, number)`, `ticketStatus(slug)`) verify a delivered-elsewhere citation; without them none closes.
+ */
+export function reviewGaps(criteria, review, { codeRef = () => null, capture = () => ({ problem: null, sha256: null }), anchor = "unit", marks = new Map(), lookups = NO_LOOKUPS } = {}) {
   const gaps = [];
   const problems = shapeProblems(review);
   if (problems.length > 0) return { gaps, problems, outOfScope: [], notVisible: [] };
@@ -140,28 +313,51 @@ export function reviewGaps(criteria, review, { codeRef = () => null, capture = (
     if (!known.has(row?.criterion)) problems.push(`review row for ${row?.criterion ?? "(no criterion)"}, which the unit does not list`);
   }
   problems.push(...captureReuse(rows, capture));
+  const declarations = entriesByCriterion(review.applies, "applies", known);
+  const citations = entriesByCriterion(review.deliveredElsewhere, "deliveredElsewhere", known);
+  problems.push(...declarations.problems, ...citations.problems);
   const outOfScope = [];
   const notVisible = [];
   const noSurface = [];
+  const notApplicable = [];
+  const deliveredElsewhere = [];
   for (const criterion of criteria) {
-    const cells = requiredCells(criterion, review);
-    if (cells === null) {
+    const required = requiredCells(criterion, review);
+    if (required === null) {
       outOfScope.push(criterion);
       continue;
     }
-    const own = rows.filter((row) => row?.criterion === criterion.id);
     const missing = [];
+    const own = rows.filter((row) => row?.criterion === criterion.id);
+    const failed = own.filter((row) => row.verdict !== "MET" && row.verdict !== NOT_VISIBLE).map(failedRow);
+    const cited = citations.byId.get(criterion.id);
+    const delivered = cited ? deliveredCitation(criterion, cited, lookups) : null;
+    if (delivered?.citation && failed.length === 0) {
+      deliveredElsewhere.push({ ...splitId(criterion.id), citation: delivered.citation, evidence: delivered.evidence });
+      continue;
+    }
+    if (delivered?.citation) {
+      gaps.push({ ...splitId(criterion.id), missing: [`delivered elsewhere by ${delivered.citation} (${delivered.evidence}), but this unit's own review fails it`, ...failed] });
+      continue;
+    }
+    if (delivered) missing.push(`delivered elsewhere refused: ${delivered.refusal}`);
     const marked = marks.get(criterion.id);
     const visible = review.pages.length === 0 ? namedSurfaces(criterion, [...review.otherPages, ...KNOWN_SURFACES], marks) : [];
     if (visible.length > 0) missing.push(`names ${visible.join(", ")}, so it is user-visible and needs visual QA, but the review declares no pages or surfaces`);
     const exempt = marked ? null : notVisibleRow(criterion, own, review, missing);
     if (marked) noSurface.push({ ...splitId(criterion.id), reason: marked.reason });
     if (exempt) notVisible.push({ ...splitId(criterion.id), reason: exempt.reason.trim() });
-    for (const row of own.filter((entry) => entry.verdict !== "MET" && entry.verdict !== NOT_VISIBLE)) missing.push(`${row.part} ${row.verdict ?? "with no verdict"}${row.note ? ` (${row.note})` : ""}`);
+    missing.push(...failed);
     const code = own.filter((row) => row.part === Part.Code && row.verdict === "MET");
     const codeProblems = code.map((row) => codeRef(row.ref)).filter(Boolean);
     if (code.length === 0) missing.push("no code review row (file:line)");
     else if (codeProblems.length === code.length) missing.push(...codeProblems);
+    const declared = declarations.byId.get(criterion.id);
+    const scoped = declared && !exempt && !marked ? declaredCells(criterion, required, declared, review) : null;
+    if (scoped?.refusal) missing.push(`declaration refused: ${scoped.refusal}`);
+    const cells = scoped?.cells ?? required;
+    const na = scoped?.notApplicable;
+    if (na && na.pages.length + na.surfaces.length > 0) notApplicable.push({ ...splitId(criterion.id), ...na, reason: declared.reason.trim() });
     for (const page of exempt || marked ? [] : cells.pages) {
       for (const surface of cells.surfaces) {
         const visual = own.filter((row) => row.part === Part.Visual && row.verdict === "MET" && sameName(row.page, page) && sameName(row.surface, surface));
@@ -173,14 +369,21 @@ export function reviewGaps(criteria, review, { codeRef = () => null, capture = (
     missing.push(...measuredMissing(criterion, own));
     if (missing.length > 0) gaps.push({ ...splitId(criterion.id), missing });
   }
-  const inScope = criteria.filter((criterion) => !outOfScope.includes(criterion));
+  const closed = new Set(deliveredElsewhere.map((entry) => `${entry.ticket}:${entry.criterion}`));
+  const inScope = criteria.filter((criterion) => !outOfScope.includes(criterion) && !closed.has(criterion.id));
   const namesPage = (text, page) => namesIn(text, [page]).length > 0 || ACROSS_PAGES.test(text);
   gaps.push(...listQueryGaps(review.listQueries, inScope, { anchor, namesPage, codeRef }));
-  return { gaps, problems, outOfScope, notVisible, ...(noSurface.length > 0 ? { noSurface } : {}) };
+  return { gaps, problems, outOfScope, notVisible, ...(noSurface.length > 0 ? { noSurface } : {}),
+    ...(notApplicable.length > 0 ? { notApplicable } : {}), ...(deliveredElsewhere.length > 0 ? { deliveredElsewhere } : {}) };
+}
+
+/** What one review row the unit failed is missing, as its gap reads it. */
+function failedRow(row) {
+  return `${row.part} ${row.verdict ?? "with no verdict"}${row.note ? ` (${row.note})` : ""}`;
 }
 
 /** One line per gap, by ticket then criterion number, for the operator. */
-export function gapLines({ gaps, problems, outOfScope, notVisible = [], noSurface = [] }) {
+export function gapLines({ gaps, problems, outOfScope, notVisible = [], noSurface = [], notApplicable = [], deliveredElsewhere = [], disposedGaps = [] }) {
   const order = (id) => id.split(/[^0-9]+/).filter(Boolean).map(Number);
   const sorted = [...gaps].sort((a, b) => a.ticket.localeCompare(b.ticket) || compareNumbers(order(a.criterion), order(b.criterion)) || a.criterion.localeCompare(b.criterion));
   return [
@@ -188,15 +391,20 @@ export function gapLines({ gaps, problems, outOfScope, notVisible = [], noSurfac
     ...sorted.map((gap) => `GAP ${gap.ticket} ${gap.criterion}: ${gap.missing.join("; ")}`),
     ...notVisible.map((entry) => `NOT-VISIBLE ${entry.ticket} ${entry.criterion}: ${entry.reason}`),
     ...noSurface.map((entry) => noSurfaceLine(`${entry.ticket}:${entry.criterion}`, entry.reason)),
+    ...notApplicable.map((entry) => `N/A ${entry.ticket} ${entry.criterion}: ${[["pages", entry.pages], ["surfaces", entry.surfaces]]
+      .filter(([, names]) => names.length > 0).map(([kind, names]) => `${kind} ${names.join(", ")}`).join("; ")}: ${entry.reason}`),
+    ...deliveredElsewhere.map((entry) => `DELIVERED-ELSEWHERE ${entry.ticket} ${entry.criterion}: ${entry.citation} ${entry.evidence}`),
+    ...disposedGaps.map((entry) => `DISPOSED ${entry.ticket} ${entry.criterion}: ${entry.rulings}:${entry.line}: ${entry.ruling}`),
     ...outOfScope.map((criterion) => `OUT-OF-SCOPE ${criterion.id.replace(":", " ")}: names only pages the unit does not touch`),
   ];
 }
 
 /** The criteria the unit is reviewed against: the ticket's, every member's and every PRD's. */
 export function unitCriteria({ slug, ticket, members = [], prds = [], plans = [], recorded = [], read = file => readFileSync(file, "utf8") }) {
-  const own = ticketCriteria(ticket).map(({ id, text }) => ({ id: `${slug}:${id}`, text, origin: Origin.Ticket }));
+  const audited = auditedCriteria(ticket);
+  const own = audited.criteria.map(({ id, text }) => ({ id: `${slug}:${id}`, text, origin: Origin.Ticket }));
   const memberSet = memberCriteria(members, recorded, read);
-  const problems = [...(own.length === 0 ? ["the ticket has no acceptance criteria checklist"] : []), ...unreadCriteriaProblems(ticket), ...memberSet.problems];
+  const problems = [...(own.length === 0 ? ["the ticket has no acceptance criteria checklist"] : []), ...audited.problems, ...memberSet.problems];
   const documentCriteria = (entries, flag, kind, origin) => entries.flatMap((entry) => {
     const at = entry.indexOf("=");
     const document = entry.slice(0, at);
@@ -222,6 +430,13 @@ function shapeProblems(review) {
   }
   if (review?.otherPages !== undefined && (!Array.isArray(review.otherPages) || review.otherPages.some((entry) => typeof entry !== "string"))) problems.push("review.json otherPages must be a list of page names");
   problems.push(...listQueryShapeProblems(review?.listQueries));
+  const names = (list) => list === undefined || (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry.trim()));
+  optionalEntries(review?.applies, "applies", problems, (entry) => (entry.pages !== undefined || entry.surfaces !== undefined) && names(entry.pages) && names(entry.surfaces),
+    "needs criterion, and pages or surfaces as lists of names");
+  optionalEntries(review?.deliveredElsewhere, "deliveredElsewhere", problems, (entry) => (typeof entry.pr === "string") !== (typeof entry.ticket === "string"),
+    "needs criterion and one of pr (<owner>/<repo>#<number>) or ticket");
+  optionalEntries(review?.dispositions, "dispositions", problems, (entry) => typeof entry.rulings === "string" && entry.rulings.trim() !== "" && Number.isInteger(entry.line) && entry.line > 0,
+    "needs criterion (the gap's <ticket>:<criterion>), rulings (the rulings file) and line (its line number)");
   if (!Array.isArray(review?.rows)) problems.push("review.json needs rows");
   else {
     review.rows.forEach((row, index) => {
@@ -232,6 +447,18 @@ function shapeProblems(review) {
   }
   review.otherPages ??= [];
   return problems;
+}
+
+/** Shape problems of an optional review.json list whose entries each name a criterion. */
+function optionalEntries(list, key, problems, valid, need) {
+  if (list === undefined) return;
+  if (!Array.isArray(list)) {
+    problems.push(`review.json ${key} must be a list`);
+    return;
+  }
+  list.forEach((entry, index) => {
+    if (typeof entry?.criterion !== "string" || !valid(entry)) problems.push(`review.json ${key} entry ${index + 1} ${need}`);
+  });
 }
 
 function captureReuse(rows, capture) {
@@ -329,28 +556,119 @@ function checkCapture(file) {
 function anchorSlug(worktree) {
   try {
     const record = readSessionRecord(worktree);
-    return { slug: record?.liveTicket ?? record?.ticket ?? null, members: record?.memberTickets ?? [] };
+    return { slug: record?.liveTicket ?? record?.ticket ?? null, members: record?.memberTickets ?? [], operator: record?.operator?.name ?? null };
   } catch {
-    return { slug: null, members: [] };
+    return { slug: null, members: [], operator: null };
   }
 }
 
+/** `gh pr view`'s state and merge time for a pull request, or the problem that kept it from answering. */
+export function pullRequestLookup({ gh = "gh", run = spawnSync } = {}) {
+  return (repo, number) => {
+    const result = run(gh, ["pr", "view", String(number), "--repo", repo, "--json", "state,mergedAt"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: LOOKUP_TIMEOUT_MS });
+    if (result.error || result.status !== 0) return { problem: `gh pr view failed: ${firstLine(result.stderr) || result.error?.message || `exit ${result.status}`}` };
+    try {
+      const { state, mergedAt } = capturedJson(result.stdout);
+      return { state, mergedAt: mergedAt ?? null };
+    } catch {
+      return { problem: `gh pr view answered something other than JSON: ${firstLine(result.stdout)}` };
+    }
+  };
+}
+
+// Run in a child so the review stays synchronous: GET the url with the key from the named environment variable, and
+// print only the status field of the answer (inside its envelope when it has one), or the problem.
+const FETCH_STATUS = `
+const [url, tokenEnv, envelope, field] = process.argv.slice(1);
+const say = (value) => process.stdout.write(JSON.stringify(value));
+let response;
+try {
+  response = await fetch(url, { headers: { Authorization: "Bearer " + process.env[tokenEnv], Accept: "application/json" }, signal: AbortSignal.timeout(20000) });
+} catch (error) {
+  const cause = error?.cause?.code ?? error?.cause?.message;
+  say({ failed: (error?.message || "fetch failed") + (cause ? " (" + cause + ")" : "") });
+  process.exit(0);
+}
+if (!response.ok) say({ problem: "HTTP " + response.status });
+else {
+  let body;
+  try { body = await response.json(); } catch (error) {
+    if (error?.name === "SyntaxError") say({ problem: "a body that is not JSON (" + (response.headers.get("content-type") || "no content type") + ")" });
+    else {
+      const cause = error?.cause?.code ?? error?.cause?.message;
+      say({ failed: (error?.message || "reading the answer failed") + (cause ? " (" + cause + ")" : "") });
+    }
+    process.exit(0);
+  }
+  const document = envelope && body && typeof body === "object" && body[envelope] !== undefined ? body[envelope] : body;
+  const status = document && typeof document === "object" ? document[field] : undefined;
+  say(typeof status === "string" && body?.success !== false ? { status } : { problem: "the answer has no " + field });
+}`;
+
+/**
+ * The bound tracker's status for a ticket, read through its provider's `tickets.statusLookup`
+ * (`{url: "https://...{slug}...", tokenEnv, envelope?, statusField, done: [<done states>]}`), or the problem that kept
+ * it from answering. The key stays in the child's environment: it is never an argument and never printed.
+ */
+export function ticketStatusLookup(spec, { env = process.env, run = spawnSync } = {}) {
+  return (slug) => {
+    if (!validStatusLookup(spec)) return { problem: "the bound tracker declares no status lookup" };
+    if (!env[spec.tokenEnv]) return { problem: `${spec.tokenEnv} is not set` };
+    const url = spec.url.replaceAll("{slug}", encodeURIComponent(slug));
+    const result = run(process.execPath, ["--input-type=module", "-e", FETCH_STATUS, url, spec.tokenEnv, spec.envelope ?? "", spec.statusField],
+      { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: LOOKUP_TIMEOUT_MS });
+    if (result.error || result.status !== 0) return { problem: `the tracker lookup failed: ${firstLine(result.stderr) || result.error?.message || `exit ${result.status}`}` };
+    let answer;
+    try { answer = capturedJson(result.stdout); } catch { return { problem: "the tracker lookup printed no answer" }; }
+    if (typeof answer?.failed === "string") return { problem: `the tracker lookup failed: ${answer.failed}` };
+    if (typeof answer?.status !== "string") return { problem: `the tracker answered ${answer?.problem ?? "nothing readable"}` };
+    return { status: answer.status, done: spec.done.includes(answer.status) };
+  };
+}
+
+function validStatusLookup(spec) {
+  return typeof spec?.url === "string" && spec.url.startsWith("https://") && spec.url.includes("{slug}")
+    && typeof spec.tokenEnv === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(spec.tokenEnv)
+    && typeof spec.statusField === "string" && spec.statusField !== "" && (spec.envelope === undefined || typeof spec.envelope === "string")
+    && Array.isArray(spec.done) && spec.done.length > 0 && spec.done.every((status) => typeof status === "string");
+}
+
+/** The real lookups for one review run, each citation asked once. */
+function defaultLookups(worktree) {
+  const memo = (lookup) => {
+    const seen = new Map();
+    return (...key) => {
+      const id = key.join("#");
+      if (!seen.has(id)) seen.set(id, lookup(...key));
+      return seen.get(id);
+    };
+  };
+  return {
+    pullRequest: memo(pullRequestLookup()),
+    ticketStatus: memo(ticketStatusLookup(providerDataOr(sessionBinding(worktree), "tickets", "statusLookup", null))),
+  };
+}
+
+
 /** Reviews a unit's completed work from files: the criteria, the gaps and the operator's lines. */
-export function reviewUnit({ worktree, ticket, review, body, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, read = file => readFileSync(file, "utf8") }) {
+export function reviewUnit({ worktree, ticket, review, body, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, lookups, rulings, record, read = file => readFileSync(file, "utf8") }) {
   const session = anchorSlug(worktree);
   const anchor = slug ?? session.slug;
   if (!anchor || !slugPattern().test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
   const { criteria, problems: criteriaProblems } = unitCriteria({ slug: anchor, ticket: read(ticket), members, prds, plans, recorded: session.members, read });
   const parsed = JSON.parse(read(review));
-  if (Array.isArray(parsed?.rows)) parsed.rows = parsed.rows.map((row) => (/^AC-\d+$/.test(row?.criterion ?? "") ? { ...row, criterion: `${anchor}:${row.criterion}` } : row));
+  for (const key of ["rows", "applies", "deliveredElsewhere", "dispositions"]) {
+    if (Array.isArray(parsed?.[key])) parsed[key] = parsed[key].map((row) => (LOCAL_CRITERION_ID.test(row?.criterion ?? "") ? { ...row, criterion: `${anchor}:${row.criterion}` } : row));
+  }
   const tickets = [anchor, ...members.map((entry) => entry.slice(0, entry.indexOf("=")))];
   const surface = audit ? noSurfaceMarks(read(audit), auditCriteria(criteria, anchor, tickets), { worktree, at }) : { marks: marks ?? new Map(), problems: [] };
-  const unitMarks = new Map([...surface.marks].map(([id, mark]) => [/^AC-\d+$/.test(id) ? `${anchor}:${id}` : id, mark]));
-  const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks });
+  const unitMarks = new Map([...surface.marks].map(([id, mark]) => [LOCAL_CRITERION_ID.test(id) ? `${anchor}:${id}` : id, mark]));
+  const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks, lookups: lookups ?? defaultLookups(worktree) });
   result.problems.unshift(...criteriaProblems, ...surface.problems);
   const overrideTickets = new Set(body ? gateOverrideEntries(readPrBodyFile(body, 8 * 1024 * 1024), sessionBinding(worktree))
     .flatMap((entry) => entry.tickets) : []);
   const coveredGaps = [];
+  const gapIds = shapeProblems(parsed).length > 0 ? null : result.gaps.map((gap) => `${gap.ticket}:${gap.criterion}`);
   result.gaps = result.gaps.filter((gap) => {
     const criterion = `${gap.ticket}:${gap.criterion}`;
     const row = parsed.rows?.find((entry) => entry?.criterion === criterion && typeof entry.override === "string"
@@ -359,13 +677,37 @@ export function reviewUnit({ worktree, ticket, review, body, slug, members = [],
     coveredGaps.push({ ...gap, override: row.override });
     return false;
   });
+  const reviewDir = path.dirname(path.resolve(review));
+  const disposal = disposeGaps(result.gaps, (Array.isArray(parsed.dispositions) ? parsed.dispositions : []).map((entry) => ({ ...entry, rulings: path.resolve(reviewDir, String(entry?.rulings ?? "")) })),
+    { read: programRulings({ worktree, record, rulings, read }), operator: session.operator, gapIds });
+  result.gaps = disposal.gaps;
+  result.disposedGaps = disposal.disposed;
+  result.problems.push(...disposal.problems);
   for (const missing of (unitTickets ?? []).filter((entry) => !tickets.includes(entry))) result.problems.push(`unit ticket ${missing} has no criteria in this review; pass --member ${missing}=<its body>`);
   const ok = result.gaps.length === 0 && result.problems.length === 0;
   const headRead = spawnSync("git", ["-C", worktree, "rev-parse", "--verify", "HEAD"], { encoding: "utf8" });
   const head = headRead.status === 0 ? headRead.stdout.trim() : null;
-  const lines = [...gapLines(result), `unit review: ${criteria.length - result.outOfScope.length} criteria, ${result.gaps.length} with gaps, ${result.problems.length} problems, ${result.outOfScope.length} out of scope`];
+  const notApplicable = result.notApplicable ?? [];
+  const deliveredElsewhere = result.deliveredElsewhere ?? [];
+  const closedCounts = [[deliveredElsewhere.length, "delivered elsewhere"], [notApplicable.length, "with N/A pages or surfaces"], [result.disposedGaps.length, "disposed by operator rulings"]].filter(([count]) => count > 0).map(([count, what]) => `, ${count} ${what}`).join("");
+  const lines = [...gapLines(result), `unit review: ${criteria.length - result.outOfScope.length} criteria, ${result.gaps.length} with gaps, ${result.problems.length} problems, ${result.outOfScope.length} out of scope${closedCounts}`];
   return { ok, head, tickets, criteria: criteria.map(({ id }) => id), outOfScope: result.outOfScope.map(({ id }) => id), notVisible: result.notVisible,
-    noSurface: result.noSurface ?? [], gaps: result.gaps, coveredGaps, problems: result.problems, lines };
+    noSurface: result.noSurface ?? [], notApplicable, deliveredElsewhere, gaps: result.gaps, disposedGaps: result.disposedGaps, coveredGaps, problems: result.problems, lines };
+}
+
+/** Reads a disposition's cited file only when it is the program's own rulings file, never a symlink to it or a copy. */
+function programRulings({ worktree, record, rulings, read }) {
+  return (cited) => {
+    const recorded = record && path.join(resolveWorkDir(record).dir, "rulings.md");
+    const registered = fleetProgramsFor(worktree).map((dir) => path.join(dir, "rulings.md"));
+    const [program, ...others] = registered.length ? registered : [recorded].filter(Boolean);
+    if (!program || others.length) throw new Error("no program is known: register this worktree as a writer of one fleet program, or record with --record");
+    for (const file of [program, cited, rulings, recorded].filter(Boolean)) {
+      if (lstatSync(file).isSymbolicLink()) throw new Error("a rulings file must not be a symlink");
+      if (realpathSync(file) !== realpathSync(program)) throw new Error(`${file} is not the program's rulings file ${program}`);
+    }
+    return read(rulings ?? program);
+  };
 }
 
 /** The ticket and member criteria under the ids the audit file uses: `AC-n` for the unit's own ticket, `<member>:AC-n` for a member. */

@@ -83,7 +83,7 @@ function vibeCore(relative) {
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
 var module = await vibeCore("lib/vibe/scripts/captured-json.mjs");
-var { capturedJson, capturedJsonDocuments } = module;
+var { capturedJson, capturedJsonDocuments, firstLine } = module;
 
 // src/scope-intake.ts
 import { execFileSync, spawnSync } from "node:child_process";

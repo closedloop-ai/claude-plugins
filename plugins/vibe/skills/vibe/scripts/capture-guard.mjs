@@ -13,6 +13,7 @@
 //   capture-guard.mjs end --ticket <slug> --id <entry id> --status <exit code> [--seconds <n>]
 //                     (--ledger <dir> | --repo <worktree>)
 //   capture-guard.mjs status --ticket <slug> (--ledger <dir> | --repo <worktree>)
+//   capture-guard.mjs mirror-main --repo <worktree> --ticket <slug> < completed-entry.json
 //
 // The spec is {"ticket", "ref", "pages", "states", "override"?}; the caller
 // declares the page and state counts, the only place those numbers exist.
@@ -49,7 +50,8 @@
 // (fleet.sh on the local machine) the two ledgers mirror each other: refusals
 // read both and each entry is written to both, so a direct capture in that
 // clone and a fleet capture see each other. A remote fleet capture is
-// recorded only in <orchDir>/captures. `begin` appends a
+// admitted in <orchDir>/captures. Fleet mirrors a completed main baseline to the capture clone.
+// `begin` appends a
 // running entry and `end` marks it ok (exit 0) or failed, once: `end` refuses
 // an entry that is no longer running. A running entry counts while its owning
 // process lives or until its own estimated minutes, never fewer than the
@@ -62,11 +64,11 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultLedgerDir, fleetLedgerFor, mergedCaptureLedger, readCaptureLedger } from "../../../lib/vibe/scripts/capture-ledger.mjs";
 import { workItem } from "./tracker-key.mjs";
 
 const CAPTURE_BUDGET = Object.freeze({ maxShots: 240, maxMinutes: 20, floorSecondsPerShot: 5 });
@@ -78,10 +80,9 @@ const SHA = /^[0-9a-f]{40}$/;
 const SPEC_KEYS = new Set(["ticket", "ref", "pages", "states", "override"]);
 const OVERRIDE_MARKER = /capture-guard override: (baseline|budget)\b/g;
 const RefusalKind = Object.freeze({ Baseline: "baseline", Budget: "budget" });
-const FLEET_BINDINGS = path.join(".vibe-hook-scope", "fleet-binding");
 const LOCK_WAIT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
-const USAGE = "Usage: capture-guard.mjs facts|begin|end|status (see the header of capture-guard.mjs)";
+const USAGE = "Usage: capture-guard.mjs facts|begin|end|status|mirror-main (see the header of capture-guard.mjs)";
 
 class CaptureRefusal extends Error {}
 class CaptureUsageError extends Error {}
@@ -278,78 +279,14 @@ function captureRefusals(spec, facts, ledger, { alive = processAlive, budget = C
   return { refusals, shots, estimatedMinutes: Math.ceil(seconds / 60) };
 }
 
-/** `<program>/captures` when exactly one known fleet program's board lists `repo`'s worktree as a writer's, else null. */
-async function fleetLedgerFor(repo, env = process.env) {
-  let top;
-  try {
-    top = realpathSync(git(repo, ["rev-parse", "--show-toplevel"]));
-  } catch {
-    return null;
-  }
-  const { vibeCore } = await import("../../../shared/vibe-core.mjs");
-  const { canonicalHome } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
-  const programs = new Set();
-  const listDir = (dir) => {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return [];
-    }
-  };
-  // One home, however it is spelled (a symlink or a relative FLEET_HOME), is one set of programs.
-  if (env.FLEET_HOME) {
-    const home = canonicalHome(env.FLEET_HOME);
-    for (const name of listDir(path.join(home, "programs"))) programs.add(path.join(home, "programs", name));
-  }
-  const bindings = path.join(env.HOME || os.homedir(), FLEET_BINDINGS);
-  for (const name of listDir(bindings).filter((file) => file.endsWith(".json"))) {
-    try {
-      const binding = JSON.parse(readFileSync(path.join(bindings, name), "utf8"));
-      if (typeof binding?.home === "string" && typeof binding.program === "string") programs.add(path.join(canonicalHome(binding.home), "programs", binding.program));
-    } catch { /* not a binding */ }
-  }
-  const same = (worktree) => {
-    try {
-      return realpathSync(worktree) === top;
-    } catch {
-      return false;
-    }
-  };
-  const matches = [...programs].filter((dir) => {
-    try {
-      const board = JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8"));
-      return Object.values(board?.writers ?? {}).some((writer) => typeof writer?.worktree === "string" && same(writer.worktree));
-    } catch {
-      return false;
-    }
-  });
-  return matches.length === 1 ? path.join(matches[0], "captures") : null;
-}
-
-function defaultLedgerDir(repo) {
-  const common = git(repo, ["rev-parse", "--git-common-dir"]);
-  return path.join(path.resolve(repo, common), "vibe-captures");
-}
-
 function ledgerFile(dir, ticket) {
   if (!workItem().test(ticket)) throw invalid("ticket");
   return path.join(dir, `${ticket}.json`);
 }
 
-/** The ticket's ledger; a missing file is an empty history and a symlinked one is refused. */
 function readLedger(dir, ticket) {
-  const file = ledgerFile(dir, ticket);
-  let stat;
-  try {
-    stat = lstatSync(file);
-  } catch (error) {
-    if (error.code === "ENOENT") return { version: 1, ticket, captures: [] };
-    throw error;
-  }
-  if (!stat.isFile()) throw invalid("ledger");
-  const ledger = JSON.parse(readFileSync(file, "utf8"));
-  if (!ledger || ledger.version !== 1 || ledger.ticket !== ticket || !Array.isArray(ledger.captures)) throw invalid("ledger");
-  return ledger;
+  ledgerFile(dir, ticket);
+  return readCaptureLedger(dir, ticket);
 }
 
 function writeLedger(dir, ledger) {
@@ -399,19 +336,12 @@ function withLedger(dir, ticket, change) {
   }
 }
 
-/** Every entry the ticket has in `dirs`, each id once (the first ledger's copy wins). */
-function unionLedger(dirs, ticket) {
-  const seen = new Map();
-  for (const dir of dirs) for (const entry of readLedger(dir, ticket).captures) if (!seen.has(entry.id)) seen.set(entry.id, entry);
-  return { version: 1, ticket, captures: [...seen.values()] };
-}
-
 /** Admits a capture and records it as running in `dir` and every mirror, or throws the first refusal. */
 async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = process.ppid, rulings, now = new Date(), alive = processAlive }) {
   const found = spec.override ? await findOverride(spec.override, spec.ticket, rulings) : null;
   let admitted;
   const result = withLedger(dir, spec.ticket, (ledger) => {
-    const seen = unionLedger([dir, ...mirrors], spec.ticket);
+    const seen = mergedCaptureLedger([dir, ...mirrors], spec.ticket);
     const { refusals, shots, estimatedMinutes } = captureRefusals(spec, facts, seen, { alive, now });
     if (refusals.length && !found) throw refused(refusals[0].text);
     if (refusals.length) {
@@ -444,21 +374,41 @@ function endCapture({ dir, mirrors = [], ticket, id, status, seconds, now = new 
       entry.status = status === 0 ? EntryStatus.Ok : EntryStatus.Failed;
       entry.endedAt = now.toISOString();
       if (seconds !== undefined) entry.seconds = seconds;
-      return { id, ticket, status: entry.status };
+      return { id, ticket, status: entry.status, ...(entry.main && entry.status === EntryStatus.Ok ? { mainEntry: entry } : {}) };
     });
   }
   return result;
 }
 
+/** Mirror the fleet's completed main entry to the capture clone without issuing a new baseline ID. */
+function mirrorMainCapture(repo, ticket, input) {
+  let entry;
+  try { entry = JSON.parse(input); } catch { throw invalid("main capture entry"); }
+  if (!entry || entry.main !== true || entry.status !== EntryStatus.Ok
+    || !/^[a-f0-9-]{36}$/.test(entry.id ?? "") || !/^[a-f0-9]{40}$/.test(entry.sha ?? "")
+    || !positiveInteger(entry.shots) || !Number.isFinite(Date.parse(entry.startedAt))
+    || !Number.isFinite(Date.parse(entry.endedAt))) throw invalid("main capture entry");
+  if (!captureFacts(repo, entry.sha).main) throw refused("the mirrored capture is not on this clone's default branch");
+  return withLedger(defaultLedgerDir(repo), ticket, (ledger) => {
+    const existing = ledger.captures.find((candidate) => candidate.id === entry.id);
+    if (existing && (existing.sha !== entry.sha || !existing.main || existing.status !== EntryStatus.Ok)) {
+      throw refused("the mirrored main capture conflicts with the clone's ledger");
+    }
+    if (!existing) ledger.captures.push(entry);
+    return { id: entry.id, ticket, sha: entry.sha };
+  });
+}
+
 /** The ticket's main baseline, finished captures, their shots and the measured rate, across `dir` and its mirrors. */
 function captureStatus(dir, ticket, mirrors = [], alive = processAlive) {
-  const ledger = unionLedger([dir, ...mirrors], ticket);
+  ledgerFile(dir, ticket);
+  const ledger = mergedCaptureLedger([dir, ...mirrors], ticket);
   const ok = ledger.captures.filter((entry) => entry.status === EntryStatus.Ok);
   const now = new Date();
-  const baseline = countedEntries(ledger, alive, now).find((entry) => entry.main);
+  const baseline = ok.find((entry) => entry.main) ?? countedEntries(ledger, alive, now).find((entry) => entry.main);
   return {
     ticket, ledger: ledgerFile(dir, ticket),
-    mainBaseline: baseline ? { sha: baseline.sha, startedAt: baseline.startedAt, status: baseline.status } : null,
+    mainBaseline: baseline ? { id: baseline.id, sha: baseline.sha, startedAt: baseline.startedAt, status: baseline.status } : null,
     captures: ok.length, shots: ok.reduce((sum, entry) => sum + entry.shots, 0),
     running: ledger.captures.filter((entry) => stillRunning(entry, alive, now)).length,
     secondsPerShot: measuredSecondsPerShot(ledger),
@@ -520,6 +470,10 @@ async function main(argv) {
     if (!values.ticket || !values.id) throw invalid("arguments");
     const seconds = values.seconds === undefined ? undefined : wholeNumber(values.seconds, "seconds");
     return endCapture({ dir: await dirFor(), mirrors: await mirrorsFor(), ticket: values.ticket, id: values.id, status: wholeNumber(values.status, "status"), seconds });
+  }
+  if (command === "mirror-main") {
+    if (!values.repo || !values.ticket) throw invalid("arguments");
+    return mirrorMainCapture(values.repo, values.ticket, readFileSync(0, "utf8"));
   }
   if (command === "status") {
     if (!values.ticket) throw invalid("arguments");

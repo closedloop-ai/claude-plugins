@@ -41,7 +41,7 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { logText } from "./cloud-validation-log.mjs";
-import { capturedJson } from "./captured-json.mjs";
+import { capturedJson, firstLine } from "./captured-json.mjs";
 import { MACHINE_OUTCOMES, measuredProbeTranscript, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
@@ -107,7 +107,6 @@ function checked(command, args, options) {
   return result.stdout.trim();
 }
 
-export function firstLine(value) { return String(value ?? "").trim().split("\n")[0]; }
 export function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
 
 export function git(worktree, args) { return checked("git", ["-C", worktree, ...args]); }

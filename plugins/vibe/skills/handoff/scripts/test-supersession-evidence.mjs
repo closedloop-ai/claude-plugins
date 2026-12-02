@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { validTestSupersession } from "../../vibe/scripts/retired-tests.mjs";
+import { decisionTableRows } from "../../vibe/scripts/local-plans.mjs";
 
 /** The independently authorized case proof, carried in the private decision table. */
 export function testSupersessionApprovals(text) {
   const section = /^## Authorized assertion supersessions\s*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
-  const rows = new Set([...text.matchAll(/^\|\s*(DT-[A-Za-z0-9.-]+)\s*\|/gm)].map(([, row]) => row));
+  const rows = new Set(decisionTableRows(text).map((row) => row.id).filter((id) => /^DT-[A-Za-z0-9.-]+$/.test(id)));
   return [...section.matchAll(/^[-*] Assertion supersession: (\{.+\})$/gm)].flatMap(([, json]) => {
     try {
       const record = JSON.parse(json);

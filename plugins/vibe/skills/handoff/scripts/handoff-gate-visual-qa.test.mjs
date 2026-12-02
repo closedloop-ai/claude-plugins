@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { completeCapturePng } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { encodePng } from "./png-diff.mjs";
 import assert from "node:assert/strict";
@@ -8,12 +7,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { recordHandoffGate, visualQaGate } from "./handoff-gate.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { bindProviderInProcess, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
+import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 
-const { captureReviewReceipt, REVIEW_ROLES } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { prCreateGuard } = await vibeCore("hooks/pr-create-guard.mjs");
 const { gatePath, handoffGateProblem } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 
@@ -52,15 +52,7 @@ function fixture(t, changed) {
     writeFileSync(target, text);
     return target;
   };
-  const receipts = REVIEW_ROLES.map((role, index) => {
-    const sessionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
-    const tracePath = file(`${role}.jsonl`, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__closedloop_graph__code_symbols" }] } })}\n${JSON.stringify({ type: "result", session_id: sessionId })}\n`);
-    const resultFile = file(`${role}-result.json`, JSON.stringify({ runtime: "claude", agentName: role, status: "DONE", sessionId, requestId: `request-${index}`, tracePath, worktree: realpathSync(worktree),
-      source: sourceIdentity(worktree), graphToolAliases: ["mcp__closedloop_graph__code_symbols"], data: { findings: [] } }));
-    const outFile = path.join(gitDir, `${role}-receipt.json`);
-    captureReviewReceipt({ worktree, resultFile, outFile, role });
-    return outFile;
-  });
+  const receipts = passingReviewReceipts(worktree);
   const body = file("body.md", "Delivers ISS-123.\n");
   const findings = (value) => {
     const png = "fixture-preview.png";
@@ -71,7 +63,11 @@ function fixture(t, changed) {
     }] }] };
     const currentBody = readFileSync(body, "utf8").split("\n## Visual QA\n", 1)[0].trimEnd();
     writeFileSync(body, currentBody + "\n\n" + visualQaBodySection(record) + "\n");
-    return file("findings.json", JSON.stringify(record));
+    const written = file("findings.json", JSON.stringify(record));
+    // AC-10: the gate reads findings only as an accepted visual-qa-critic left them, as `helpers.mjs accepted` records it.
+    const report = file("critic-report.json", JSON.stringify({ source: { head: value.head }, findings: evidenceFingerprint(written) }));
+    recordAcceptedCritic(worktree, value.head, evidenceFingerprint(report));
+    return written;
   };
   const gate = (visualQa) => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, visualQa }, { runScript });
   // The hook reads the binding as the harness hands it: the chat id on the event.
@@ -129,8 +125,8 @@ test("an override covers only the checks it names, and never visual QA unless it
   writeFileSync(body, "Delivers ISS-123.\nVibe gate override: ISS-900: tool false positives on lint.\n");
   assert.match(create()?.reason ?? "", /handoff gate has not passed/, "a bare override covers nothing");
   writeFileSync(body, "Delivers ISS-123.\nVibe gate override: ISS-900: handoff gate: tool false positives on lint.\n");
-  assert.match(create()?.reason ?? "", /visual QA is required \(1 changed file\(s\)[^)]*\): the handoff gate bound no visual QA findings[\s\S]*visual QA: <reason>/,
-    "an override naming other checks leaves visual QA enforced");
+  assert.match(create()?.reason ?? "", /visual QA is required \(1 changed file\(s\)[^)]*\): no visual QA findings were named[\s\S]*VISUAL_QA_FINDINGS=/,
+    "a handoff override leaves visual QA enforced through inline findings");
   writeFileSync(body, "Delivers ISS-123.\nVibe gate override: ISS-900: handoff gate, visual QA: the capture tool cannot sign in here.\n");
   assert.equal(create(), null, "naming visual QA with a reason overrides it");
   writeFileSync(body, "Delivers ISS-123.\nVibe gate override: ISS-900: handoff gate, visual check: tool false positives.\n");
@@ -153,6 +149,19 @@ test("an override path has no gate witness, so it takes visual QA findings named
   assert.match(create(`VISUAL_QA_FINDINGS=${named} `)?.reason ?? "", /visual QA is required \(1 changed file\(s\)[^)]*\): (?!no visual QA findings were named)/,
     "findings for another head are refused");
   assert.match(create("VISUAL_QA_FINDINGS=$UNSET_FINDINGS ")?.reason ?? "", /no visual QA findings were named/, "a value the guard cannot read names nothing");
+});
+
+test("AC-10 W-15: an override path refuses inline findings no accepted visual-qa-critic record names for the PR head", (t) => {
+  const { git, heads, body, findings, create } = fixture(t, ["apps/app/header.tsx"]);
+  const gitDir = git("rev-parse", "--absolute-git-dir");
+  rmSync(path.join(gitDir, "vibe-session.json"));
+  writeFileSync(body, "Delivers ISS-123.\nVibe gate override: ISS-900: session record: the session record was lost.\n");
+  const named = findings({ head: heads[0], findings: [] });
+  assert.equal(create(`VISUAL_QA_FINDINGS=${named} `), null, "the findings pass while the accepted critic record names them");
+  rmSync(path.join(gitDir, "vibe-accepted-visual-critic", `${heads[0]}.json`));
+  assert.match(create(`VISUAL_QA_FINDINGS=${named} `)?.reason ?? "",
+    /visual QA is required \(1 changed file\(s\)[^)]*\): visual QA findings \S+findings\.json: no accepted visual-qa-critic report names these findings for head [0-9a-f]{40}: have the visual-qa-critic review these findings at this head/,
+    "with no accepted critic record the inline findings are refused, naming the critic step");
 });
 
 test("a diff outside the UI paths passes without findings and records why", (t) => {

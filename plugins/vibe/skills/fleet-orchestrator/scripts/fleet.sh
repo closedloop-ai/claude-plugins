@@ -392,7 +392,7 @@ capture_stop_remote() {
 # Records how an admitted capture ended, with the seconds its command ran inside the slot (never the queue wait).
 capture_end() {
   [ -n "$capture_id" ] || return 0
-  local seconds='' timed=()
+  local seconds='' timed=() ended baseline
   if [ -n "$capture_timing" ]; then
     if [ "$where" = local ]; then
       seconds=$(cat "$capture_timing" 2>/dev/null) || seconds=''
@@ -405,7 +405,11 @@ capture_end() {
   if [[ "$seconds" =~ ^[0-9]+$ ]]; then timed=(--seconds "$seconds"); fi
   # A local capture's entry is mirrored in its clone's own ledger, so end updates both.
   if [ "$where" = local ]; then timed+=(--repo "$capture_dir"); fi
-  node "$skills/vibe/scripts/capture-guard.mjs" end --ledger "$orch/captures" --ticket "$capture_ticket" --id "$capture_id" --status "$1" ${timed[@]+"${timed[@]}"} >/dev/null || true
+  ended=$(node "$skills/vibe/scripts/capture-guard.mjs" end --ledger "$orch/captures" --ticket "$capture_ticket" --id "$capture_id" --status "$1" ${timed[@]+"${timed[@]}"}) || ended=''
+  if [ "$where" = remote ] && baseline=$(jq -ec '.mainEntry // empty' <<<"$ended"); then
+    run_remote "printf '%s' $(printf %q "$baseline") | node $(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/capture-guard.mjs") mirror-main --repo $(printf %q "$capture_dir") --ticket $(printf %q "$capture_ticket")" >/dev/null ||
+      echo "fleet: the completed main capture for $capture_ticket could not be mirrored to its writer clone" >&2
+  fi
   capture_id=''
 }
 

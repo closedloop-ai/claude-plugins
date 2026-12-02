@@ -12,7 +12,7 @@ Copy each line of every `frozenStoryMoves[].disclosures` the same way: each
 moved or retired frozen story ID with the ticket and criterion that
 authorized it (`vibe-sessions.mjs frozen-story-move`).
 
-For each review or verification turn, read the current ticket by slug. Append the output of `node <pluginRoot>/lib/handoff/scripts/review-context.mjs --ticket <slug> --read <full tracker response.json>` to the actual input, passing `--rulings <program rulings.md>` for program decisions. Report a conflict with a criterion or ruling as a QUESTION for the operator.
+For each review or verification turn, read the current ticket by slug. Append the output of `node <pluginRoot>/lib/handoff/scripts/review-context.mjs --ticket <slug> --read <full tracker response.json>` to the actual input, passing `--rulings <program rulings.md>` for program decisions. For a unit, repeat `--ticket` and `--read` for each member ticket, or pass `--worktree <wt>` to bind every ticket the session records. Report a conflict with a criterion or ruling as a QUESTION for the operator.
 
 When the person explicitly asks for a pull request to
 be raised, full tests for every change in the session are required before it
@@ -73,7 +73,7 @@ immediately before `gh pr create` with the body, verifier evidence, receipts,
 current fetched base, and the criteria ticket, audit and matrix (a session
 with a live ticket must pass `--ticket`: the proof gate reads its commands and bug signal); a unit also passes `--review`, `--prd` and any `--plan`, so its review of the completed work
 is rechecked and bound. Evidence citing a targeted-tests ruling from the
-program's rulings file also passes that file as `--rulings`. This gate rechecks mergeability, acceptance criteria, the PR body,
+program's rulings file, or a unit review whose `dispositions` cite it, also passes that file as `--rulings`. This gate rechecks mergeability, acceptance criteria, the PR body,
 verifier evidence and machine-produced reviewer findings,
 then records a private witness bound to the source. A later source change
 invalidates it; finish the affected handoff steps and rerun this gate. The
@@ -139,7 +139,7 @@ never asking for a restart.
    The guardrails reviewer marks each
    `fixed` thread `verified` or `not-verified` with `file:line` evidence;
    the writer's own report is never that verification.
-   The handoff gate's `--visual-qa` check refuses the findings file until it covers this head.
+   The handoff gate's `--visual-qa` check refuses the findings file until it covers this head and an accepted visual critic record for this head fingerprints it.
 5. Step 7: ROOT commits the fixes, the main-sync publication gate runs, and
    `vibe-environment-worker` in redeploy mode pushes the validated commit to
    the SAME branch through the normal pre-push hook. Never a force push,

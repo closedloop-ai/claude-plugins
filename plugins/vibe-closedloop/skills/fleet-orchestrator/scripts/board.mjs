@@ -906,7 +906,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const local = root && (values.where ?? row.where) !== "remote";
       const full = local ? repositoryGit(root, ["rev-parse", "--verify", "--end-of-options", `${values.ready}^{commit}`]) : values.ready;
       if (values.runs) update.releaseRuns = path.resolve(values.runs);
-      update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir));
+      const readRemote = !local && (values.where ?? row.where) === "remote"
+        ? (args) => remoteWriterRead(readConfig(resolveWorkDir(orchDir)).REMOTE_HOST, args) : undefined;
+      update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), { readRemote });
     }
     if (values.ready) update.readyHeads = [...new Set([...(row.readyHeads ?? []), row.ready, values.ready].filter(Boolean))];
     if (values.status !== undefined) {

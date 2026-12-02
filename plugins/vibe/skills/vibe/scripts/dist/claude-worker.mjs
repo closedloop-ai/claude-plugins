@@ -94,7 +94,7 @@ function vibeCore(relative) {
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
 var module = await vibeCore("lib/vibe/scripts/captured-json.mjs");
-var { capturedJson, capturedJsonDocuments } = module;
+var { capturedJson, capturedJsonDocuments, firstLine } = module;
 
 // src/claude-worker.ts
 import { execFileSync as execFileSync3, spawn, spawnSync as spawnSync2 } from "node:child_process";

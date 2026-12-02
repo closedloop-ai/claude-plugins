@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { writeActiveTicketSnapshot } from "../../vibe/scripts/test-fixtures.mjs";
 
 const BOARD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'board.mjs');
@@ -39,4 +40,13 @@ export const fixture = (t, operatorRuling) => {
     return run('placement', ticket, '--keep-local', quote, '--ruling-source', source(ticket));
   };
   return { dir, run, evidence, keep, page: () => readFileSync(path.join(dir, 'board.md'), 'utf8') };
+};
+
+/** Records the fleet ledger's accepted visual-qa-critic of `findings` for `worktree` at `head`, as `helpers.mjs accepted` leaves it. */
+export const acceptRemoteCritic = (dir, worktree, head, findings) => {
+  const report = path.join(dir, 'critic-report.json');
+  writeFileSync(report, JSON.stringify({ source: { head }, findings: evidenceFingerprint(findings) }));
+  writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ critic: { kind: 'critic', role: 'visual-qa-critic', worktree,
+    source: { head }, acceptedAt: '2026-11-30T00:00:00.000Z', report: evidenceFingerprint(report) } }));
+  return findings;
 };

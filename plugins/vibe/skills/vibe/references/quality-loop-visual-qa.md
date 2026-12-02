@@ -88,6 +88,35 @@ At each captured width, use `captureVisualQaViewport(page, options)` from
 Keep each far-end PNG and its foreground coverage in the ledger. In static cells and rows, trace absolute and sr-only descendants to their
 containing block.
 
+A listed horizontal scroller owns width any in-flow unclipped descendant
+supplies, at any depth, whatever the DOM order; an absolute box that escaped a
+nested clip still blocks when it reaches more than 1px past that. Never edit
+`blocking`. Give a blocking entry a `disposition` instead:
+
+- `intended: <id>`: a row or criterion ID from the session decision table,
+  never a Current Code row.
+- `pre-existing: <round id>`: the ticket's completed main baseline in the
+  capture guard ledger. Use its `mainBaseline.id` from `capture-guard.mjs
+  status --ticket <id>` as the round ID in the findings file. The recorded
+  head must be the PR base or an ancestor of it. The same target and viewport
+  must show the same blocking entry at least as wide.
+
+The gate checks each citation and still blocks an entry when it cannot check
+it. Render the PR body's Visual QA section with `finding-brief.mjs
+--pr-body-section --worktree <session worktree>`, which checks dispositions
+the same way before the gate runs. When the gate passes, it records the
+dispositions it verified in `<findings file>.dispositions.json` and binds that
+record's bytes into its witness; a later gate run that does not pass removes
+both. The merge guard reads the witness of the checkout holding the PR head
+branch, including a matching fleet writer checkout when run outside Git. The
+remote board reads that witness from its configured writer host. Both require
+the witness to bind the head, findings and dispositions. The PR-create guard's
+override path checks against its own checkout. Far-end coverage is measured only for entries the probe did
+not block, so list a designed scroller in `horizontalScrollers` first: a
+disposition clears only the overflow refusal, and a measured blank far end
+still fails. Write dispositions before the visual QA critic's findings are
+accepted; after that, any edit to the file is refused as changed evidence.
+
 - Default: one visual-qa reviewer reads the diff, plus the Storybook stories
   where they exist. That covers most UI changes: a new control, copy reuse,
   styling, a single page or component.

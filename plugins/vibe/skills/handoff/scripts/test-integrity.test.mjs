@@ -13,44 +13,12 @@ import {
 } from "./test-integrity.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { changedLines, COMMIT, RECEIPT_DIR, runnerOutput, withReceipt } from "./test-integrity-test-fixture.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
 
-const COMMIT = "a".repeat(40);
-const RECEIPT_DIR = mkdtempSync(path.join(tmpdir(), "test-integrity-receipts-"));
-process.on("exit", () => rmSync(RECEIPT_DIR, { recursive: true, force: true }));
 let receiptNumber = 0;
-
-/** Raw Vitest output for a summary: the runner header, the summary's own failure location and its source frame. */
-function runnerOutput(proof, source) {
-  const summary = proof.mutationRun.assertionFailure;
-  if (/^\s*FAIL\s|^\s*\d+\)\s+\[/m.test(summary)) return summary;
-  const location = /([A-Za-z0-9_./-]+\.(?:test|spec|stories)\.[cm]?[jt]sx?):(\d+):(\d+)/.exec(summary);
-  const lines = [` FAIL  ${proof.path} > ${proof.case}`, ...summary.split("\n")];
-  if (location) {
-    lines.push(` ❯ ${location[0]}`);
-    const frame = location[1] === proof.path ? source.split("\n")[Number(location[2]) - 1] : undefined;
-    if (frame !== undefined) lines.push(`  > ${location[2]}| ${frame}`, `     | ${" ".repeat(Number(location[3]) - 1)}^`);
-  }
-  return lines.join("\n");
-}
-
-function withReceipt(input, source, mutation = ' void "intentional mutation";') {
-  const hash = value => createHash("sha256").update(value).digest("hex");
-  const proof = { ...input, mutationRun: { ...input.mutationRun, assertionFailure: runnerOutput(input, source) } };
-  const old = source.split("\n")[0];
-  const mutationEdit = typeof mutation === "string" ? { old, new: `${old}${mutation}` } : mutation;
-  const receipt = { candidate: proof.candidate, target: proof.path, command: proof.command,
-    mutationExit: proof.mutationRun.exitCode, mutationOutput: proof.mutationRun.assertionFailure,
-    restoredExit: 0, restoredOutput: "Test Files 1 passed", head: proof.commit,
-    beforeSha256: hash(source), mutatedSha256: hash(source.split(mutationEdit.old).join(mutationEdit.new)), mutationEdit };
-  const name = `proof-${receiptNumber++}.json`;
-  const bytes = JSON.stringify(receipt);
-  writeFileSync(path.join(RECEIPT_DIR, name), bytes);
-  return { ...proof, rawReceipt: name, rawReceiptSha256: hash(bytes),
-    restoredOutputSha256: hash(receipt.restoredOutput) };
-}
 
 test("ISS-13846 proof source reads stay inside regular worktree files", t => {
   const root = mkdtempSync(path.join(tmpdir(), "proof-source-root-"));
@@ -64,14 +32,11 @@ test("ISS-13846 proof source reads stay inside regular worktree files", t => {
 
 function changed(path, source, needles) {
   const lines = source.split("\n");
-  return {
-    file: { path, status: "M", hunks: [{ added: needles.map((needle) => {
-      const index = lines.findIndex((line) => line.includes(needle));
-      assert.notEqual(index, -1, `${needle} is present`);
-      return { line: index + 1, text: lines[index] };
-    }) }] },
-    source,
-  };
+  return changedLines(path, source, needles.map((needle) => {
+    const index = lines.findIndex((line) => line.includes(needle));
+    assert.notEqual(index, -1, `${needle} is present`);
+    return index + 1;
+  }));
 }
 
 test("responsive, mocked-owner absence, premature absence, and count-only layout need failing mutations", () => {

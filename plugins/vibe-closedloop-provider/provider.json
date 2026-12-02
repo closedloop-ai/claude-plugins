@@ -688,6 +688,15 @@
       "issueKey": "(?:ISS|FEA)-\\d+",
       "issueCreateTool": "mcp__closedloop__create-document",
       "requirementsKey": "PRD-\\d+",
+      "statusLookup": {
+        "url": "https://api.closedloop.ai/documents/{slug}",
+        "tokenEnv": "CLOSEDLOOP_API_KEY",
+        "envelope": "data",
+        "statusField": "status",
+        "done": [
+          "DONE"
+        ]
+      },
       "unitStatusGuard": {
         "tool": "mcp__closedloop__update-document",
         "slugField": "documentId",

@@ -7,6 +7,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { capturedFindings } from "../skills/vibe/scripts/fixtures/visual-qa-capture.mjs";
 import { visualQaBodySection } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { recordAcceptedCritic } from "../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { evidenceFingerprint } from "../lib/handoff/scripts/handoff-evidence.mjs";
 import { mergeCalls, mergeGuard, mergeProblem } from "./merge-guard.mjs";
 import { PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
 import { activatedChat } from "./activation-test-support.mjs";
@@ -216,10 +218,15 @@ test("a pull request that changes UI paths is merged only with visual QA finding
   const findings = (value) => {
     const record = capturedFindings(worktree, value, ["apps/app/header.tsx"]);
     body = visualQaBodySection(record);
-    writeFileSync(path.join(worktree, "findings.json"), JSON.stringify(record));
+    const file = path.join(worktree, "findings.json");
+    writeFileSync(file, JSON.stringify(record));
+    // AC-10: the merge reads findings only as the merge worktree's accepted visual-qa-critic left them for the PR head.
+    const report = path.join(worktree, "critic-report.json");
+    writeFileSync(report, JSON.stringify({ source: { head }, findings: evidenceFingerprint(file) }));
+    recordAcceptedCritic(worktree, head, evidenceFingerprint(report));
     return "findings.json";
   };
-  const problem = (command, bound = binding) => mergeProblem(command, gh, { cwd: worktree, environment: {}, binding: bound });
+  const problem = (command) => mergeProblem(command, gh, { cwd: worktree, environment: {}, binding });
   assert.match(problem("gh pr merge 7 --squash --auto") ?? "", /gh pr merge 7 refused: visual QA is required \(1 changed file\(s\)[^)]*apps\/app\/header\.tsx\)[\s\S]*VISUAL_QA_FINDINGS=<findings\.json> gh pr merge \.\.\. with findings for head c{40}/);
   assert.equal(problem(`VISUAL_QA_FINDINGS=${findings({ head, findings: [] })} gh pr merge 7 --squash --auto`), null, "findings for the current head let it merge");
   assert.match(problem(`VISUAL_QA_FINDINGS=${findings({ head: "d".repeat(40), findings: [] })} gh pr merge 7 --squash --auto`) ?? "", /ran on d{40}, not the current source c{40}/,
@@ -232,13 +239,64 @@ test("a pull request that changes UI paths is merged only with visual QA finding
     "the author check still applies to --disable-auto");
   assert.equal(problem("gh pr merge 8 --squash --auto"), null, "a pull request outside the UI paths needs no findings");
   assert.match(problem("gh pr merge 9 --squash --auto") ?? "", /listed only part of its changed files/, "a cut-short file list is treated as UI");
-  assert.equal(problem("gh pr merge 7 --squash --auto", null), null, "a repository that declares no UI paths needs no findings");
+  const unbound = path.join(worktree, "unbound");
+  mkdirSync(unbound);
+  assert.equal(spawnSync("git", ["init", "-q", "-b", "vibe/ui", unbound]).status, 0);
+  assert.equal(mergeProblem("gh pr merge 7 --squash --auto", gh, { cwd: unbound, environment: {}, binding: null }), null,
+    "a checkout with no declared UI paths needs no findings");
   const silent = (args) => {
     if (args.includes("files,changedFiles,headRefOid,body")) throw new Error("HTTP 502");
     return gh(args);
   };
   assert.match(mergeProblem("gh pr merge 7 --squash --auto", silent, { cwd: worktree, environment: {}, binding }) ?? "",
     /visual QA cannot be checked because gh could not list the pull request's files \(HTTP 502\)/, "a failed file lookup refuses rather than merging unseen");
+});
+
+test("AC-7 V-09: the merge guard counts a reason only when the merge's worktree holds the accepted critic receipt for the PR head", (t) => {
+  const { worktree, binding } = uiBinding(t);
+  const head = "c".repeat(40);
+  const types = "apps/app/header.types.ts";
+  const record = capturedFindings(worktree, { head, findings: [], uncaptured: [{ path: types, reason: "type-only module; no screen renders it", verdict: "accepted" }] },
+    ["apps/app/header.tsx"]);
+  const findings = path.join(worktree, "findings.json");
+  writeFileSync(findings, JSON.stringify(record));
+  const gh = (args) => {
+    if (args[0] === "api") return "operator\n";
+    if (args.includes("files,changedFiles,headRefOid,body")) {
+      return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }, { path: types }, { path: "apps/app/header.test.tsx" }], changedFiles: 3, headRefOid: head, body: visualQaBodySection(record) });
+    }
+    return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
+  };
+  const problem = () => mergeProblem("VISUAL_QA_FINDINGS=findings.json gh pr merge 7 --squash --auto", gh, { cwd: worktree, environment: {}, binding });
+  assert.match(problem() ?? "", /no accepted visual-qa-critic report names these findings for head c{40}: have the visual-qa-critic review these findings at this head/,
+    "a reason with no accepted critic receipt is refused, with the findings themselves (AC-10)");
+  const report = path.join(worktree, "critic-report.json");
+  writeFileSync(report, JSON.stringify({ source: { head }, findings: evidenceFingerprint(findings) }));
+  recordAcceptedCritic(worktree, head, evidenceFingerprint(report));
+  assert.equal(problem(), null, "the receipt in the merge's worktree lets the accepted reason stand, and the test file needs nothing");
+});
+
+test("AC-10 W-15: the merge guard reads findings only with the merge worktree's accepted visual-qa-critic record of the same bytes for the PR head", (t) => {
+  const { worktree, binding } = uiBinding(t);
+  const head = "c".repeat(40);
+  const record = capturedFindings(worktree, { head, findings: [] }, ["apps/app/header.tsx"]);
+  const findings = path.join(worktree, "findings.json");
+  writeFileSync(findings, JSON.stringify(record));
+  const gh = (args) => {
+    if (args[0] === "api") return "operator\n";
+    if (args.includes("files,changedFiles,headRefOid,body")) return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }], changedFiles: 1, headRefOid: head, body: visualQaBodySection(record) });
+    return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
+  };
+  const problem = () => mergeProblem("VISUAL_QA_FINDINGS=findings.json gh pr merge 7 --squash --auto", gh, { cwd: worktree, environment: {}, binding });
+  assert.match(problem() ?? "", /gh pr merge 7 refused: visual QA is required [\s\S]*: visual QA findings \S+findings\.json: no accepted visual-qa-critic report names these findings for head c{40}: have the visual-qa-critic review these findings at this head/,
+    "findings with no accepted critic record are refused, naming the critic step");
+  const report = path.join(worktree, "critic-report.json");
+  writeFileSync(report, JSON.stringify({ source: { head }, findings: evidenceFingerprint(findings) }));
+  recordAcceptedCritic(worktree, head, evidenceFingerprint(report));
+  assert.equal(problem(), null, "the same findings pass once the merge worktree records the accepted critic for the PR head");
+  writeFileSync(findings, JSON.stringify({ ...record, findings: [{ id: "F9", summary: "edited", touchedSurface: false }] }));
+  assert.match(problem() ?? "", /visual QA findings \S+findings\.json changed after the visual-qa-critic accepted them: have the visual-qa-critic review these findings at this head/,
+    "findings changed after acceptance are refused");
 });
 
 test("the hook reads the session's binding and refuses a UI pull request without findings through the PreToolUse contract", (t) => {

@@ -16,7 +16,9 @@ const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
 const ABSENCE_ASSERTION = /toHaveCount\(\s*0\s*\)|\.not\s*\.\s*(?:toBeInTheDocument|toBeVisible|toBeAttached|toExist)\s*\(|\.\s*(?:toBeNull|toBeHidden)\s*\(/;
 const ABSENCE_MATCHER = /^\s*(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden)\s*\(/;
 const ASSERTION_FAILURE = /\bAssertionError\b|\bexpect\s*\(|\bExpected(?: count)?:|\bReceived(?: count)?:/i;
-const DIAGNOSTIC_LOCATION = /[A-Za-z0-9_./\\-]+\.(?:test|spec|stories)\.[cm]?[jt]sx?:\d+(?::\d+)?/;
+// Keep route groups, parameters, slots and intercept markers whole. A stack frame's wrapping parenthesis
+// has neither a group closer before the next separator nor the spelling of an intercept marker.
+const DIAGNOSTIC_LOCATION = /(?:[A-Za-z0-9_./\\@$-]|\[\[[^\]\s/\\]+\]\]|\[[^\]\s/\\]+\]|\([^)\s/\\]+\)(?=[/\\])|\(\.{1,3}\))+\.(?:test|spec|stories)\.[cm]?[jt]sx?:\d+(?::\d+)?/;
 const SETUP_FAILURE = /^\s*(?:Error:\s*)?(?:TypeError|ReferenceError|SyntaxError|Cannot read properties|setup (?:failed|crashed)|module not found|failed to (?:load|import))\b/i;
 const QUERY_ASSERTION = /queryBy(?:Role|Text|LabelText|TestId|PlaceholderText|DisplayValue|AltText|Title)\b/;
 const COUNT_ONE = /(?:toHaveCount|toHaveLength)\(\s*1\s*\)/;
@@ -415,13 +417,22 @@ export function proofSourceAt(worktree, file) {
   } catch { return null; }
 }
 
-function diagnosticPathMatches(actual, expected) {
+/**
+ * Whether a runner's frame path names the proof's repo path: the same path, an absolute one ending in it, or
+ * the path relative to the root the runner ran in. That root is a listed `diagnosticRoots` entry or the
+ * test's package root (a `package.json` the proof reader finds exactly there). A frame relative to any other
+ * root returns that root, so the refusal can name it.
+ */
+function diagnosticPathMatches(actual, expected, readSource) {
   const normalized = actual.replaceAll("\\", "/").replace(/^file:\/\//, "");
-  if (normalized === expected || normalized.endsWith(`/${expected}`)) return true;
+  if (normalized === expected || normalized.endsWith(`/${expected}`)) return { bound: true };
   for (const root of repositoryLayout().diagnosticRoots ?? []) {
-    if (expected.startsWith(root) && normalized === expected.slice(root.length)) return true;
+    if (expected.startsWith(root) && normalized === expected.slice(root.length)) return { bound: true };
   }
-  return false;
+  if (!normalized || !expected.endsWith(`/${normalized}`)) return { bound: false };
+  const root = expected.slice(0, expected.length - normalized.length);
+  if (typeof readSource === "function" && typeof readSource(`${root}package.json`) === "string") return { bound: true };
+  return { bound: false, unlistedRoot: root };
 }
 
 function stripAnsi(value) {
@@ -433,9 +444,10 @@ function runnerAssertionAt(failure, actualLine, actualColumn, expectedPath, expe
   const vitest = /\bFAIL\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?/m.test(failure)
     && /^\s*❯\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?:\d+:\d+/m.test(failure);
   const playwright = /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+.+\.spec\.[cm]?[jt]sx?/m.test(failure)
-    && /^\s*>\s*\d+\s*\|/m.test(failure);
+    && /^[ \t]*>[ \t]*\d+[ \t]*\|/m.test(failure);
   if (!vitest && !playwright) return false;
-  const snippets = [...failure.matchAll(/^\s*>?\s*(\d+)\s*\|\s?(.*)$/gm)];
+  // Horizontal whitespace only: `\s` would cross a blank frame line's newline and read the next line as its text.
+  const snippets = [...failure.matchAll(/^[ \t]*>?[ \t]*(\d+)[ \t]*\|[ \t]?(.*)$/gm)];
   const at = snippets.find((match) => Number(match[1]) === actualLine)?.[2]?.trim();
   if (!at) return false;
   const snippet = at.replace(/…$/, "").trim().replace(/;$/, "");
@@ -534,25 +546,27 @@ function instrumentedStoryAssertion(failure, proof, source, receipt) {
   return Boolean(story) && storyHeader(story).test(failure);
 }
 
-function exactAssertionFailure(proof, source, receipt = {}) {
+/** `{ bound }` for the runner's failure frame on the proof's assertion, with `unlistedRoot` when only its root failed to resolve. */
+function exactAssertionFailure(proof, source, receipt = {}, readSource) {
   const failure = typeof proof?.mutationRun?.assertionFailure === "string"
     ? stripAnsi(proof.mutationRun.assertionFailure) : null;
-  if (!text(failure) || SETUP_FAILURE.test(failure) || !ASSERTION_FAILURE.test(failure)) return false;
+  if (!text(failure) || SETUP_FAILURE.test(failure) || !ASSERTION_FAILURE.test(failure)) return { bound: false };
   const firstError = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):/m.exec(failure);
   const firstErrorLine = firstError ? failure.slice(firstError.index).split("\n")[0].trim() : "";
-  if (!/^AssertionError:|^Error:\s*expect\s*\(/.test(firstErrorLine)) return false;
+  if (!/^AssertionError:|^Error:\s*expect\s*\(/.test(firstErrorLine)) return { bound: false };
   const runner = /\bFAIL\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?/m.test(failure)
     || /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+.+\.spec\.[cm]?[jt]sx?/m.test(failure);
   const firstLocation = DIAGNOSTIC_LOCATION.exec(failure.slice(firstError.index))?.[0]?.match(/^(.*?):(\d+)(?::(\d+))?$/);
   const expected = proof.assertionLocation?.match(/^(.*?):(\d+)(?::(\d+))?$/);
-  if (!firstLocation || !expected) return false;
+  if (!firstLocation || !expected) return { bound: false };
   const [, actualPath, actualLine, actualColumn] = firstLocation;
   const [, expectedPath, expectedLine, expectedColumn] = expected;
-  if (!diagnosticPathMatches(actualPath, expectedPath)) return false;
+  const pathMatch = diagnosticPathMatches(actualPath, expectedPath, readSource);
+  if (!pathMatch.bound) return pathMatch;
   // Only the runner's own failure frame binds the assertion; authored text that
   // merely names the coordinate is not proof.
-  return runner && (runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source)
-    || instrumentedStoryAssertion(failure, proof, source, receipt));
+  return { bound: runner && (runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source)
+    || instrumentedStoryAssertion(failure, proof, source, receipt)) };
 }
 
 /** Resolve a private immutable runner receipt; a summary alone cannot prove a Storybook mutation ran. */
@@ -682,10 +696,14 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
       if (typeof readSource === "function" && (proofSource === null || proofSource === undefined)) {
         // Without the tested source the frame cannot be bound to the assertion (main required an exact match).
         problems.push(`${label} assertion proof source could not be read to bind the assertion`);
-      } else if (!receipt.problems.length && !exactAssertionFailure(receipt.output === null ? proof : {
-        ...proof, mutationRun: { ...proof.mutationRun, assertionFailure: receipt.output },
-      }, proofSource, receipt)) {
-        problems.push(`${label} assertion proof needs the exact assertion failure at the primary assertion location, not a setup or runtime error`);
+      } else if (!receipt.problems.length) {
+        const failure = exactAssertionFailure(receipt.output === null ? proof : {
+          ...proof, mutationRun: { ...proof.mutationRun, assertionFailure: receipt.output },
+        }, proofSource, receipt, readSource);
+        if (!failure.bound) {
+          const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a listed diagnosticRoots entry nor a package root with a package.json` : "";
+          problems.push(`${label} assertion proof needs the exact assertion failure at the primary assertion location, not a setup or runtime error${root}`);
+        }
       }
       if (proof?.class === "responsive" && !receipt.problems.length && !verifiedDesktopWidthMutation(receipt, proof)) {
         problems.push(`${label} responsive proof needs a verified narrow-to-desktop width mutation in the tested source`);

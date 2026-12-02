@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { numberedCriteriaIds, checkboxStates, criteriaStates, ticketCriteria, unreadCriteriaProblems } from "./criteria-list.mjs";
+import { auditedCriteria, numberedCriteriaIds, checkboxStates, criteriaStates, ticketCriteria, unreadCriteriaProblems } from "./criteria-list.mjs";
 import { C3A48F20_DROPS, fuzzTickets, oracleMisses, READER_ROWS, TICKET, UNREAD } from "./criteria-test-fixture.mjs";
 
 test("ISS-14136 AC-4: checkboxes that read as criteria outside the section are reported, and other checklists are not", () => {
@@ -190,5 +190,153 @@ test("thematic breaks and blank lines end empty containers at their CommonMark b
     const closed="## Acceptance criteria\n"+mark+"\n  ~~~\nAC-99: illustrated\n  ~~~\n\n1. Actual";
     assert.deepEqual([...numberedCriteriaIds(closed)],["AC-1"],mark);
     assert.ok(![...proseLines(closed)].some(([,line])=>line.includes("AC-99")),mark);
+  }
+});
+
+const DUPLICATE_PROBLEM = (id) => `the ticket lists criterion ${id} more than once; give each criterion its own id`;
+const MIXED = "the ticket has numbered items beside the checkboxes of its acceptance criteria, and this audit reads only the checkboxes; write every criterion in one list form";
+
+test("AC-9 N-06: the audit reads a numbered list with each item's own number and its indented lines, and not the paragraphs after it", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const ticket = ["## Problem", "", "1. Not a criterion.", "", "## Acceptance criteria", "", "1. The export runs.", "2. The export names its file,",
+      "   with the date.", "", "3) A third.", "", "~~~", "4. An example only.", "~~~", "", "Source for AC-1: a note.", "", "## Engineering", "5. Not a criterion either.", ""].join(eol);
+    assert.deepEqual(auditedCriteria(ticket), { criteria: [
+      { id: "AC-1", text: "The export runs." }, { id: "AC-2", text: "The export names its file, with the date." }, { id: "AC-3", text: "A third." },
+    ], problems: [] }, JSON.stringify(eol));
+    assert.deepEqual(ticketCriteria(ticket), [], "the reader the other gates use is unchanged");
+  }
+});
+
+test("AC-9 N-01 N-04 N-05: the audit reads a checkbox list by position, reading a box's nested sub-criteria into it and a nested box as its own", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] The export runs:\n  a. from the menu\n\n  b. from the shortcut\n- [ ] It finishes.\n\nNotes after the list.\n"), { criteria: [
+    { id: "AC-1", text: "The export runs: a. from the menu b. from the shortcut" }, { id: "AC-2", text: "It finishes." },
+  ], problems: [] });
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] Parent\n  - a sub-point\n  - [ ] Child\n- [ ] Last\n").criteria, [
+    { id: "AC-1", text: "Parent - a sub-point" }, { id: "AC-2", text: "Child" }, { id: "AC-3", text: "Last" },
+  ]);
+  assert.deepEqual(auditedCriteria("- Acceptance criteria:\n  - [ ] a\n    - sub one\n    - sub two\n  - [ ] b\n- Environment:\n  - [ ] run it\n").criteria, [
+    { id: "AC-1", text: "a - sub one - sub two" }, { id: "AC-2", text: "b" },
+  ]);
+  assert.deepEqual(auditedCriteria(TICKET), { criteria: ticketCriteria(TICKET), problems: [] }, "a box with no nested lines reads as before");
+});
+
+test("AC-9 N-02 N-03 N-24: each explicit criterion id is preserved and only unlabelled boxes use position", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. One.\n6. Six.\n6a. Six a.\n6b. Six b.\n7. Seven.\n").criteria.map(({ id }) => id), ["AC-1", "AC-6", "AC-6a", "AC-6b", "AC-7"]);
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] AC-6: Six.\n- [ ] AC-6a: Six a.\n- [ ] 7. Seven.\n").criteria, [
+    { id: "AC-6", text: "AC-6: Six." }, { id: "AC-6a", text: "AC-6a: Six a." }, { id: "AC-7", text: "7. Seven." },
+  ]);
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] AC-16: Sixteen.\n"), { criteria: [{ id: "AC-16", text: "AC-16: Sixteen." }], problems: [] });
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] AC-6a: Six a.\n- [ ] Untagged.\n- [ ] **9)** Nine.\n"), { criteria: [
+    { id: "AC-6a", text: "AC-6a: Six a." }, { id: "AC-2", text: "Untagged." }, { id: "AC-9", text: "**9)** Nine." },
+  ], problems: [] });
+});
+
+test("AC-9 N-07 N-08: an id given twice, or numbered items beside checkboxes, is reported, never read silently", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n2. b\n\n### Later\n\n1. c\n").problems, [DUPLICATE_PROBLEM("AC-1")], "a list that restarts under a sub-heading");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n1. b\n1. c\n").problems, [DUPLICATE_PROBLEM("AC-1")], "every item numbered 1.");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] 6a. x\n- [ ] 6a. y\n").problems, [DUPLICATE_PROBLEM("AC-6a")], "two boxes leading with one id");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] AC-2: x\n- [ ] y\n").problems, [DUPLICATE_PROBLEM("AC-2")], "explicit and positional ids collide");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] a box\n\n1. a numbered item\n"), { criteria: [{ id: "AC-1", text: "a box" }], problems: [MIXED] });
+});
+
+test("AC-9 N-11: over the seeded corpus the audit preserves explicit IDs, unlabelled box positions and all box text", () => {
+  const changed = [];
+  for (const ticket of [...READER_ROWS.map((row) => row.ticket), ...fuzzTickets(14136, 50000)]) {
+    const base = ticketCriteria(ticket);
+    const { criteria } = auditedCriteria(ticket);
+    const kept = base.length === 0 || (criteria.length === base.length && criteria.every((criterion, index) => {
+      const { id, text } = base[index];
+      // AC-3 is the corpus generator's only explicit checkbox label.
+      const expectedId = text.startsWith("AC-3: ") ? "AC-3" : id;
+      return criterion.id === expectedId && (criterion.text === text || criterion.text.startsWith(`${text} `));
+    }));
+    if (!kept) changed.push(ticket);
+  }
+  // ticketCriteria itself is pinned to the base reader by the corpus hash test above.
+  assert.deepEqual(changed.slice(0, 3), []);
+});
+
+const UNREAD_LINE = (line) => `the ticket has a line in its acceptance criteria list that this audit does not read: "${line}"; indent it under its criterion or give it its own number`;
+
+test("AC-9 N-12 VER-R13-2: an uppercase lettered item keeps its id as written, and a line inside the numbered list the audit does not read is reported", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n2A. b\n3. c\n"), { criteria: [
+    { id: "AC-1", text: "a" }, { id: "AC-2A", text: "b" }, { id: "AC-3", text: "c" },
+  ], problems: [] });
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n- b must hold\n2. c\n"), { criteria: [{ id: "AC-1", text: "a" }, { id: "AC-2", text: "c" }],
+    problems: [UNREAD_LINE("- b must hold")] });
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n\n- b must hold\n\n2. c\n").problems, [UNREAD_LINE("- b must hold")], "after a blank line, between items");
+});
+
+test("AC-9 N-13 ADV-R13-2: a parent box's sub-bullet after a nested child box is read into the parent, and the child keeps its own lines", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] Parent\n  - [ ] Child\n    - child sub\n  - parent sub\n- [ ] Last\n"), { criteria: [
+    { id: "AC-1", text: "Parent - parent sub" }, { id: "AC-2", text: "Child - child sub" }, { id: "AC-3", text: "Last" },
+  ], problems: [] });
+});
+
+test("AC-9 N-14 R13-GR-3: a bold id is the box's own and a stray lettered or bold box outside the section is reported", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] **AC-6**: Six.\n- [ ] **AC-6a**: Six a.\n"), { criteria: [
+    { id: "AC-6", text: "**AC-6**: Six." }, { id: "AC-6a", text: "**AC-6a**: Six a." },
+  ], problems: [] }, "bold ids");
+  for (const stray of ["AC-6a: late", "**AC-7**: late"]) {
+    const ticket = `${TICKET}\n## Notes\n\n- [ ] ${stray}\n`;
+    assert.deepEqual(auditedCriteria(ticket).problems, [UNREAD("Notes")], stray);
+    assert.deepEqual(unreadCriteriaProblems(ticket), [], "the reader the other gates use is unchanged");
+  }
+});
+
+test("AC-9 N-15 GR-6: a line continuing an item is read into it, an item indented one space is an item, and an unindented lettered line under an item is reported", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. The export runs\nfrom the menu.\n 2. It finishes.\n3. Three.\na. sub a\n4. Four.\n"), { criteria: [
+    { id: "AC-1", text: "The export runs from the menu." }, { id: "AC-2", text: "It finishes." }, { id: "AC-3", text: "Three." }, { id: "AC-4", text: "Four." },
+  ], problems: [UNREAD_LINE("a. sub a")] });
+});
+
+test("AC-9 N-18 SB14-1: a bullet or lettered line held after the last item is reported when a sub-heading or the end of the list closes it, and a plain paragraph still ends the list silently", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n2. b\n- c must hold\n"), { criteria: [{ id: "AC-1", text: "a" }, { id: "AC-2", text: "b" }],
+    problems: [UNREAD_LINE("- c must hold")] }, "a bullet at the end of the list");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n2. b\na. sub must hold\n").problems, [UNREAD_LINE("a. sub must hold")], "a lettered line under the last item");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n- b must hold\n### Edge cases\n2. c\n"), { criteria: [{ id: "AC-1", text: "a" }, { id: "AC-2", text: "c" }],
+    problems: [UNREAD_LINE("- b must hold")] }, "a bullet closed by a sub-heading");
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. a\n2. b\n\nSource for AC-1: a note.\n- a source bullet\n").problems, [], "after a plain paragraph the list has ended");
+});
+
+test("AC-9 N-19 GR14-2: a numbered line indented to the open item's content column is nested in that item, and numbered lines nested under a read box are not items beside the boxes", () => {
+  for (const gap of ["\n", "\n\n"]) {
+    assert.deepEqual(auditedCriteria(`## Acceptance criteria\n\n1. Parent${gap}   1. step one${gap}   2. step two${gap}2. Next\n`), { criteria: [
+      { id: "AC-1", text: "Parent 1. step one 2. step two" }, { id: "AC-2", text: "Next" },
+    ], problems: [] }, JSON.stringify(gap));
+  }
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n1. Parent\n   2. child\n"), { criteria: [{ id: "AC-1", text: "Parent 2. child" }], problems: [] });
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] AC\n  1. x\n  2. y\n"), { criteria: [{ id: "AC-1", text: "AC 1. x 2. y" }], problems: [] });
+});
+
+test("AC-9 N-20 V14-5: under nested boxes each line is read into one criterion only", () => {
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] Parent\n  - [ ] Child\n    - [ ] Grandchild\n      - grandchild sub\n    - child sub\n  - parent sub\n"), { criteria: [
+    { id: "AC-1", text: "Parent - parent sub" }, { id: "AC-2", text: "Child - child sub" }, { id: "AC-3", text: "Grandchild - grandchild sub" },
+  ], problems: [] });
+});
+
+test("AC-9 N-21 GR15-1: a heading ends checkbox indentation before the next numbered item", () => {
+  for (const heading of ["### Edge cases", "## Notes\n\nA checklist outside the criteria.\n\n## Acceptance criteria"]) {
+    const result = auditedCriteria(`## Acceptance criteria\n\n- [ ] The export runs from the menu\n${heading}\n  1. The export refuses an empty project\n`);
+    assert.deepEqual(result.criteria, [{ id: "AC-1", text: "The export runs from the menu" }]);
+    assert.equal(result.problems.length, 1, heading);
+    assert.match(result.problems[0], /numbered items beside the checkboxes/);
+  }
+});
+
+test("AC-9 N-22 GR15-2: a subheading preserves held lines when more numbered criteria follow", () => {
+  const result = auditedCriteria("## Acceptance criteria\n\n1. The export runs\n\nIt must also:\n- Refuse an empty project\n### Edge cases\n2. The export works twice\n");
+  assert.deepEqual(result, {
+    criteria: [{ id: "AC-1", text: "The export runs" }, { id: "AC-2", text: "The export works twice" }],
+    problems: [UNREAD_LINE("It must also:"), UNREAD_LINE("- Refuse an empty project")],
+  });
+});
+
+test("AC-9 N-23: a numbered item after a fenced example is reported when the checkbox did not read it", () => {
+  for (const fence of ["```", "~~~"]) {
+    const result = auditedCriteria(`## Acceptance criteria\n- [ ] Export works\n\n${fence}text\nexample\n${fence}\n\n  2. Reject an empty project\n`);
+    assert.deepEqual(result.criteria, [{ id: "AC-1", text: "Export works" }]);
+    assert.equal(result.problems.length, 1, fence);
+    assert.match(result.problems[0], /numbered items beside the checkboxes/);
   }
 });

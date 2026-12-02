@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,12 +8,12 @@ import { fileURLToPath } from "node:url";
 import { handoffGateProblem, mergeabilityProblem, resolvePrBase, reviewFindingProblems } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { recordHandoffGate } from "../../vibe/skills/handoff/scripts/handoff-gate.mjs";
 import { sourceIdentity } from "../lib/vibe/scripts/tested-head.mjs";
-import { captureReviewReceipt, REVIEW_ROLES } from "../lib/handoff/scripts/review-receipts.mjs";
 import { PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
 import { createsPullRequest, prCreateGuard, vibeWorktree } from "./pr-create-guard.mjs";
 import { readHookSkill, recordHookSkill } from "./hook-session-scope.mjs";
 import { pluginVersionPromptStart } from "./plugin-version-guard.mjs";
 import { seedAlignedDecisionTable } from "../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { passingReviewReceipts } from "../skills/handoff/scripts/handoff-review-test-fixture.mjs";
 
 const fleetHome = mkdtempSync(path.join(tmpdir(), "pr-create-fleet-home-"));
 const originalFleetHome = process.env.FLEET_HOME;
@@ -239,16 +238,7 @@ test("vibe PR creation requires a current handoff witness and delivery placement
   const event = { cwd: worktree, transcript_path: transcript, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
   assert.equal(prCreateGuard(event)?.decision, "deny");
   assert.equal(prCreateGuard({ ...event, transcript_path: null })?.decision, "deny", "the recorded vibe worktree scopes a null-transcript hook");
-  const receipts = REVIEW_ROLES.map((role, index) => {
-    const sessionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
-    const tracePath = path.join(gitDir, `${role}.jsonl`);
-    writeFileSync(tracePath, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__closedloop_graph__code_symbols" }] } })}\n${JSON.stringify({ type: "result", session_id: sessionId })}\n`);
-    const resultFile = path.join(gitDir, `${role}-result.json`);
-    writeFileSync(resultFile, JSON.stringify({ runtime: "claude", agentName: role, status: "DONE", sessionId, requestId: `request-${index}`, tracePath, worktree: realpathSync(worktree), source: sourceIdentity(worktree), graphToolAliases: ["mcp__closedloop_graph__code_symbols"], data: { findings: [] } }));
-    const outFile = path.join(gitDir, `${role}-receipt.json`);
-    captureReviewReceipt({ worktree, resultFile, outFile, role });
-    return outFile;
-  });
+  const receipts = passingReviewReceipts(worktree);
   const mark = (inventory, selectedReceipts = receipts) => recordHandoffGate({ worktree, base: "main", body: bodyFile, runs: receipts[0], receipts: selectedReceipts }, {
     runScript: () => ({ status: 0, stdout: JSON.stringify(inventory), stderr: "" }),
   });

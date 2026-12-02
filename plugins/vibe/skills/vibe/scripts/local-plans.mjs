@@ -21,8 +21,8 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { sessionBinding, scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
-export { knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog };
+const { decisionTableRows, knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
+export { decisionTableRows, knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog };
 
 /** The session at `worktree`'s in-worktree plan folder (localPlanPrefix of its binding), or null. */
 export function sessionLocalPlanPrefix(worktree) {

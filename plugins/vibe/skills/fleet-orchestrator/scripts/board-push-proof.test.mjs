@@ -1,15 +1,15 @@
 // push-check proof lines (push-proof.mjs) through the real board CLI; split from board.test.mjs by responsibility.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { bindProviderInProcess } from '../../vibe/scripts/test-fixtures.mjs';
-import { fixture, NEEDS_APP } from './writer-placement-test-fixture.mjs';
+import { acceptRemoteCritic, fixture, NEEDS_APP } from './writer-placement-test-fixture.mjs';
 
 bindProviderInProcess(after);
 
-/** An isolated program whose tickets are placed on disjoint files, with a visual QA findings file writer for a head. */
+/** An isolated program whose tickets are placed on disjoint files, with a writer of accepted visual QA findings for a remote worktree's head. */
 function program(t, tickets) {
   const f = fixture(t);
   const candidates = f.evidence('candidates', { tickets: Array.from({ length: 8 }, (_, i) => ({ slug: 'ISS-' + (i + 1), repo: 'o/r', files: ['file-' + i], surfaces: [] })) });
@@ -17,10 +17,10 @@ function program(t, tickets) {
     const placed = f.run('placement', ticket, '--evidence', f.evidence(`placement-${ticket}`, NEEDS_APP), '--candidates', candidates);
     assert.equal(placed.status, 0, placed.stderr);
   }
-  const findingsAt = (head) => {
+  const findingsAt = (head, worktree) => {
     const file = path.join(f.dir, 'findings.json');
     writeFileSync(file, JSON.stringify({ head, findings: [] }));
-    return file;
+    return acceptRemoteCritic(f.dir, worktree, head, file);
   };
   return { ...f, findingsAt };
 }
@@ -82,7 +82,7 @@ test('AC-9 push-check refuses a vibe row whose receipts it cannot read, and chec
   const { dir, run, findingsAt } = program(t, ['ISS-7', 'ISS-8']);
   const head = 'c'.repeat(40);
   const remote = run('writer', 'remote-vibe', '--tickets', 'ISS-7', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--branch', 'vibe/iss-7',
-    '--head', head, '--ready', head, '--base', 'b'.repeat(40), '--visual-qa', findingsAt(head));
+    '--head', head, '--ready', head, '--base', 'b'.repeat(40), '--visual-qa', findingsAt(head, '/srv/remote/worktree'));
   assert.equal(remote.status, 0, remote.stderr);
   const remoteCheck = run('push-check', 'remote-vibe', '--head', head);
   assert.equal(remoteCheck.status, 1, remoteCheck.stdout);
@@ -107,7 +107,7 @@ test('AC-9 push-check refuses a remote row whose kind it cannot read and names t
   const head = 'd'.repeat(40);
   const remote = (name, ticket, ...branch) => {
     const registered = run('writer', name, '--tickets', ticket, '--where', 'remote', '--worktree', `/srv/remote/${name}`, ...branch,
-      '--head', head, '--ready', head, '--base', 'b'.repeat(40), '--visual-qa', findingsAt(head));
+      '--head', head, '--ready', head, '--base', 'b'.repeat(40), '--visual-qa', findingsAt(head, `/srv/remote/${name}`));
     assert.equal(registered.status, 0, registered.stderr);
     return run('push-check', name, '--head', head);
   };
@@ -123,11 +123,20 @@ test('AC-9 push-check refuses a remote row whose kind it cannot read and names t
   assert.match(plain.stdout, /^READY plain-branch d+\nPROOF-UNCHECKED plain-branch d+: not a vibe row; reproduction, mutation proofs and ticket commands are not checked$/m);
 });
 
-/** A writer row registered ready with no local tree; `where` adds the remote registration's worktree and base. */
-function readyWithoutTree({ run, findingsAt }, name, ticket, head, where) {
-  const remote = where === 'remote' ? ['--where', 'remote', '--worktree', `/srv/remote/${name}`, '--base', 'b'.repeat(40)] : [];
-  const registered = run('writer', name, '--tickets', ticket, ...remote, '--head', head, '--ready', head, '--visual-qa', findingsAt(head));
+/**
+ * A writer row recorded ready with no local tree. A critic is accepted for a worktree, so the row is declared ready as a
+ * remote one; unless `where` is 'remote', it then loses its worktree, as a row an earlier release called ready has none.
+ */
+function readyWithoutTree({ dir, run, findingsAt }, name, ticket, head, where) {
+  const worktree = `/srv/remote/${name}`;
+  const registered = run('writer', name, '--tickets', ticket, '--where', 'remote', '--worktree', worktree, '--base', 'b'.repeat(40),
+    '--head', head, '--ready', head, '--visual-qa', findingsAt(head, worktree));
   assert.equal(registered.status, 0, registered.stderr);
+  if (where === 'remote') return;
+  const file = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(file, 'utf8'));
+  for (const key of ['where', 'worktree', 'trustedBase']) Reflect.deleteProperty(board.writers[name], key);
+  writeFileSync(file, JSON.stringify(board));
 }
 
 test('AC-9 push-check refuses a tree-less row with no branch and names the fix, with or without a PR body', t => {

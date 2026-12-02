@@ -79,7 +79,7 @@
 // conversation's record is outdated with no choice, and the vibe hooks refuse
 // worker launches in Claude Code while it is (hooks/plugin-version-guard.mjs).
 
-import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
@@ -555,10 +555,6 @@ function sweepStartup(home, now) {
       // Another process removed it.
     }
   }
-}
-
-function firstLine(text) {
-  return String(text ?? "").trim().split("\n")[0] ?? "";
 }
 
 function shellWord(word) {

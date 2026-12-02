@@ -144666,18 +144666,18 @@ ${lanes.join("\n")}
         return formatStyle + text + resetEscapeSequence;
       }
       function formatCodeSpan(file, start, length2, indent3, squiggleColor, host) {
-        const { line: firstLine, character: firstLineChar } = getLineAndCharacterOfPosition(file, start);
+        const { line: firstLine2, character: firstLineChar } = getLineAndCharacterOfPosition(file, start);
         const { line: lastLine, character: lastLineChar } = getLineAndCharacterOfPosition(file, start + length2);
         const lastLineInFile = getLineAndCharacterOfPosition(file, file.text.length).line;
-        const hasMoreThanFiveLines = lastLine - firstLine >= 4;
+        const hasMoreThanFiveLines = lastLine - firstLine2 >= 4;
         let gutterWidth = (lastLine + 1 + "").length;
         if (hasMoreThanFiveLines) {
           gutterWidth = Math.max(ellipsis.length, gutterWidth);
         }
         let context = "";
-        for (let i = firstLine; i <= lastLine; i++) {
+        for (let i = firstLine2; i <= lastLine; i++) {
           context += host.getNewLine();
-          if (hasMoreThanFiveLines && firstLine + 1 < i && i < lastLine - 1) {
+          if (hasMoreThanFiveLines && firstLine2 + 1 < i && i < lastLine - 1) {
             context += indent3 + formatColorAndReset(ellipsis.padStart(gutterWidth), gutterStyleSequence) + gutterSeparator + host.getNewLine();
             i = lastLine - 1;
           }
@@ -144690,7 +144690,7 @@ ${lanes.join("\n")}
           context += lineContent + host.getNewLine();
           context += indent3 + formatColorAndReset("".padStart(gutterWidth), gutterStyleSequence) + gutterSeparator;
           context += squiggleColor;
-          if (i === firstLine) {
+          if (i === firstLine2) {
             const lastCharForLine = i === lastLine ? lastLineChar : void 0;
             context += lineContent.slice(0, firstLineChar).replace(/\S/g, " ");
             context += lineContent.slice(firstLineChar, lastCharForLine).replace(/./g, "~");
@@ -144704,7 +144704,7 @@ ${lanes.join("\n")}
         return context;
       }
       function formatLocation(file, start, host, color = formatColorAndReset) {
-        const { line: firstLine, character: firstLineChar } = getLineAndCharacterOfPosition(file, start);
+        const { line: firstLine2, character: firstLineChar } = getLineAndCharacterOfPosition(file, start);
         const relativeFileName = host ? convertToRelativePath(file.fileName, host.getCurrentDirectory(), (fileName) => host.getCanonicalFileName(fileName)) : file.fileName;
         let output = "";
         output += color(
@@ -144714,7 +144714,7 @@ ${lanes.join("\n")}
         );
         output += ":";
         output += color(
-          `${firstLine + 1}`,
+          `${firstLine2 + 1}`,
           "\x1B[93m"
           /* Yellow */
         );
@@ -172864,14 +172864,14 @@ ${newComment.split("\n").map((c) => ` * ${c}`).join("\n")}
         function toggleLineComment(fileName, textRange, insertComment) {
           const sourceFile = syntaxTreeCache.getCurrentSourceFile(fileName);
           const textChanges2 = [];
-          const { lineStarts, firstLine, lastLine } = getLinesForRange(sourceFile, textRange);
+          const { lineStarts, firstLine: firstLine2, lastLine } = getLinesForRange(sourceFile, textRange);
           let isCommenting = insertComment || false;
           let leftMostPosition = Number.MAX_VALUE;
           const lineTextStarts = /* @__PURE__ */ new Map();
           const firstNonWhitespaceCharacterRegex = new RegExp(/\S/);
-          const isJsx = isInsideJsxElement(sourceFile, lineStarts[firstLine]);
+          const isJsx = isInsideJsxElement(sourceFile, lineStarts[firstLine2]);
           const openComment = isJsx ? "{/*" : "//";
-          for (let i = firstLine; i <= lastLine; i++) {
+          for (let i = firstLine2; i <= lastLine; i++) {
             const lineText = sourceFile.text.substring(lineStarts[i], sourceFile.getLineEndOfPosition(lineStarts[i]));
             const regExec = firstNonWhitespaceCharacterRegex.exec(lineText);
             if (regExec) {
@@ -172882,8 +172882,8 @@ ${newComment.split("\n").map((c) => ` * ${c}`).join("\n")}
               }
             }
           }
-          for (let i = firstLine; i <= lastLine; i++) {
-            if (firstLine !== lastLine && lineStarts[i] === textRange.end) {
+          for (let i = firstLine2; i <= lastLine; i++) {
+            if (firstLine2 !== lastLine && lineStarts[i] === textRange.end) {
               continue;
             }
             const lineTextStart = lineTextStarts.get(i.toString());
@@ -173006,8 +173006,8 @@ ${newComment.split("\n").map((c) => ` * ${c}`).join("\n")}
         }
         function commentSelection(fileName, textRange) {
           const sourceFile = syntaxTreeCache.getCurrentSourceFile(fileName);
-          const { firstLine, lastLine } = getLinesForRange(sourceFile, textRange);
-          return firstLine === lastLine && textRange.pos !== textRange.end ? toggleMultilineComment(
+          const { firstLine: firstLine2, lastLine } = getLinesForRange(sourceFile, textRange);
+          return firstLine2 === lastLine && textRange.pos !== textRange.end ? toggleMultilineComment(
             fileName,
             textRange,
             /*insertComment*/
@@ -219982,7 +219982,7 @@ function vibeCore(relative9) {
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
 var module = await vibeCore("lib/vibe/scripts/captured-json.mjs");
-var { capturedJson, capturedJsonDocuments } = module;
+var { capturedJson, capturedJsonDocuments, firstLine } = module;
 
 // src/main-sync.ts
 import { spawnSync as spawnSync9 } from "node:child_process";
@@ -225485,7 +225485,7 @@ import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from
 import { parseArgs } from "node:util";
 var { git: git4 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 var { sessionBinding: sessionBinding3, scriptExitCode: scriptExitCode2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
+var { decisionTableRows, knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
 function sessionLocalPlanPrefix(worktree) {
   return localPlanPrefix(sessionBinding3(worktree));
 }

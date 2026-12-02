@@ -1,5 +1,6 @@
-// The thread/read capture grammar is shared by callers that require a single reply
-// and those whose producer can emit more than one JSON document.
+// Readers of a command's captured output. The thread/read capture grammar is shared by callers that require a
+// single reply and those whose producer can emit more than one JSON document; firstLine summarizes a captured
+// stream (usually stderr) in one line for an error message.
 const white = /[ \t\r\n]/;
 
 /** Find the end of one structured or quoted JSON value, honoring escaped quotes. */
@@ -50,3 +51,6 @@ export function capturedJson(input) {
   if (values.length !== 1) throw new Error(`Expected one JSON document in captured output, received ${values.length}`);
   return values[0];
 }
+
+/** The first line of a captured stream, trimmed, for a one-line error message. */
+export function firstLine(value) { return String(value ?? "").trim().split("\n")[0]; }

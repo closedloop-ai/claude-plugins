@@ -28,8 +28,12 @@ export const ACROSS_PAGES = /\b(?:every|each|all|across)(?: the| all)?(?: \w+)? 
 export const ACROSS_SURFACES = /\bboth (?:surfaces|hosts|shells|platforms|apps)\b|\b(?:every|each|all) (?:surfaces?|hosts?|shells?|platforms?)\b/i;
 export const KNOWN_SURFACES = Object.freeze(["Web", "Desktop"]);
 
+// A ticket's own criterion id as the audit reader keeps it: AC-6, or lettered as written (AC-6a, AC-6A).
+const LOCAL_ID = String.raw`AC-\d+[a-zA-Z]?`;
+/** A whole value that is a ticket's own criterion id, with no member ticket key. */
+export const LOCAL_CRITERION_ID = new RegExp(`^${LOCAL_ID}$`);
 // A criterion id, optionally prefixed with the member ticket key it belongs to (the bound tracker's key, else a GitHub issue number; see workItemKey).
-const criterionId = () => String.raw`(?:${workItemKey()}:)?AC-\d+`;
+const criterionId = () => String.raw`(?:${workItemKey()}:)?${LOCAL_ID}`;
 const auditRow = () => new RegExp(String.raw`^\|\s*(${criterionId()})\s*\|\s*(MET|PARTIAL|MISSED)\s*\|\s*([^|]*?)\s*\|\s*(.*?)\s*\|\s*$`, "gm");
 const markLine = () => new RegExp(String.raw`^No surface:[ \t]*(${criterionId()})\b[ \t]*(?::[ \t]*(.*))?$`);
 const MARK_LIKE = /^\s*(?:[-*+>]\s*)*no[\s_-]*surface\s*:/i;

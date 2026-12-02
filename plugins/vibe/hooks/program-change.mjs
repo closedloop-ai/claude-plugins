@@ -24,7 +24,7 @@ const WORK_ITEM_MOVE = String.raw`\b(?:drop|abandon|forget|park|switch (?:to|fro
 
 export const PROGRAM_CHANGE_REMINDER = [
   "This operator message may change the program. If it does, record it before acting on it:",
-  "1. Append the operator's words to <orchDir>/rulings.md as `- Ruling YYYY-MM-DD (operator message: <quote>): <decision>`.",
+  "1. Append the operator's words to <orchDir>/rulings.md as `- Ruling YYYY-MM-DD (operator message: chat): \"<the operator's exact words>\" <decision>`.",
   "2. Add a <orchDir>/resume-log.md entry naming the new program and clearing pending items it settles; for a different program, close this one and `fleet-home.mjs start <slug>`.",
 ].join("\n");
 

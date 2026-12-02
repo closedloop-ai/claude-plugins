@@ -1,4 +1,5 @@
 import { acceptedCriticFindings } from "./visual-critic-evidence.mjs";
+import { recordedMainBaseline } from "./capture-ledger.mjs";
 import { readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
 import { farEndCoveragePasses, validFarEndCoverage } from "./viewport-overflow.mjs";
 // Whether a change needs a visual QA pass before its pull request opens, a writer calls it ready, or it is
@@ -11,16 +12,34 @@ import { farEndCoveragePasses, validFarEndCoverage } from "./viewport-overflow.m
 //
 // A findings file is the fleet's finding-brief.mjs format ({"head": "<full sha>", "findings": [...]}, `[]` when
 // QA found nothing), plus rounds with id, head, runtime and captures. Each capture records surface, target, viewport,
-// theme, covered paths and a relative PNG. Current captures cover the changed paths and touched findings need a disposition.
+// theme, covered paths and a relative PNG. Renderable changed paths need a current capture or a reason bound by
+// the accepted critic. Touched findings need a disposition.
+// A blocking overflow entry passes only with a verified `disposition` in one of the two OVERFLOW_DISPOSITION forms:
+// a decision-table row or criterion it was designed under, or a round on the base commit that shows the same entry.
+// Every caller verifies it the same way here; one without the repository or the decision table accepts only what
+// the handoff gate recorded as verified for the same findings bytes, and only while the gate's witness binds that
+// record (recordVerifiedDispositions, coverage.gateWitness).
 
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { crc32, inflateSync } from "node:zlib";
+import { isCollectedTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { providerDataOr, sessionBinding } from "./provider.mjs";
+import { writeAtomic } from "./owned-state.mjs";
+import { decisionTableRows, sessionDecisionTable } from "./session-artifact-paths.mjs";
 
 export const VISUAL_QA_STEP = "run the repository's visual QA skill on the affected screens at this head, write its findings file "
   + "with captured rounds and give every touched-surface finding a disposition "
   + "(finding-brief.mjs --require-disposition)";
+
+/** The only critic route whose findings can carry captures: the managed one records its inline findings alone. */
+const CAPTURE_STEP = "use a native visual-qa-critic whose whole deliverable is the findings file's path, rounds included "
+  + "(helpers.mjs start, final, accepted); codex-reviewer.mjs --role visual-qa-critic records no rounds";
+
+/** What a findings file with no matching accepted critic needs: the critic's review of those exact bytes at this head. */
+export const CRITIC_STEP = "have the visual-qa-critic review these findings at this head and accept its report "
+  + `(helpers.mjs <orchDir> accepted <name> --report <report>, or codex-reviewer.mjs --role visual-qa-critic); when changed files need captures, ${CAPTURE_STEP}`;
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const RUNTIMES = new Set(["storybook", "web", "electron"]);
@@ -39,12 +58,22 @@ export function declaresUiPaths(binding) {
   return uiPaths(binding).length > 0;
 }
 
-/** { required, reason, paths } for `diffPaths` in the repository `binding` names: required when a changed file sits under one of its UI paths. */
+/** A file no screen renders: a test file, anything under a `__tests__` folder, or Markdown. */
+export function neverRendered(file) {
+  return isCollectedTestFile(file) || /(?:^|\/)__tests__\//.test(file) || /\.(?:md|markdown)$/i.test(file);
+}
+
+/**
+ * { required, reason, paths } for `diffPaths` in the repository `binding` names: required when a changed file a
+ * screen can render sits under one of its UI paths.
+ */
 export function visualQaRequired(binding, diffPaths) {
   const ui = uiPaths(binding);
   if (ui.length === 0) return { required: false, reason: "the repository declares no UI paths (provider recipe recipes.areas.ui)", paths: [] };
-  const paths = [...new Set(diffPaths.filter((file) => ui.some((prefix) => file.startsWith(prefix))))];
-  if (paths.length === 0) return { required: false, reason: "no changed file is under the repository's UI paths", paths };
+  const underUi = [...new Set(diffPaths.filter((file) => ui.some((prefix) => file.startsWith(prefix))))];
+  if (underUi.length === 0) return { required: false, reason: "no changed file is under the repository's UI paths", paths: underUi };
+  const paths = underUi.filter((file) => !neverRendered(file));
+  if (paths.length === 0) return { required: false, reason: "every changed file under the repository's UI paths is a test or Markdown file", paths };
   return { required: true, reason: `${paths.length} changed file(s) under the repository's UI paths, first ${paths[0]}`, paths };
 }
 
@@ -109,23 +138,90 @@ function pngCapture(root, file) {
 const desktopSurface = (surface) => /(?:^|[^a-z])desktop(?:[^a-z]|$)/i.test(surface);
 const desktopPath = (file) => /(?:^|\/)desktop\//i.test(file);
 
+/** Whether a capture's overflow probe matches its viewport and counts no more entries than containers it checked. */
+function validProbe(capture) {
+  const { overflow } = capture;
+  return `${overflow?.width}x${overflow?.height}` === capture.viewport && Number.isSafeInteger(overflow?.checkedContainers)
+    && overflow.checkedContainers >= 1 && Array.isArray(overflow.entries) && overflow.entries.length <= overflow.checkedContainers;
+}
+
+/** Whether one probe entry is well formed: a named container that really overflows on each axis it reports. */
+function entryShape(entry) {
+  const values = [entry?.scrollWidth, entry?.clientWidth, entry?.scrollHeight, entry?.clientHeight];
+  return typeof entry?.path === "string" && entry.path.trim().length > 0
+    && values.every((value) => Number.isSafeInteger(value) && value >= 0)
+    && typeof entry.horizontal === "boolean" && typeof entry.vertical === "boolean" && typeof entry.blocking === "boolean"
+    && (entry.horizontal || entry.vertical)
+    && (!entry.horizontal || entry.scrollWidth > entry.clientWidth)
+    && (!entry.vertical || entry.scrollHeight > entry.clientHeight);
+}
+
+const blocks = (entry) => (entry.path === ":root" && entry.horizontal) || entry.blocking;
+const OVERFLOW_DISPOSITION = /^(intended|pre-existing):\s*(\S+)$/;
+const CITED_ROW = /^(?:[^\s|:]+:)?[A-Z][A-Z0-9]*(?:-[A-Za-z0-9.]+)+$/;
+/** A ticket criterion's id as the criteria audit names it, with its ticket's key when the ticket is a member. */
+const CRITERION = /^(?:[^\s|:]+:)?AC-\d+[a-zA-Z]?$/;
+
+/**
+ * Why a blocking entry's disposition does not verify, or null when it does. `intended: <id>` needs a citable row whose
+ * first cell is that id in the session decision table of `context.worktree`, or a criterion id that table, read here, does
+ * not name in any row and `context.criteria` (the ids of the ticket and member bodies the caller was given) lists. A caller given
+ * no bodies reads the recorded verdict for such a criterion, and never for a row; with `context.criteriaOnly` it reads
+ * that verdict for nothing else.
+ * The base-commit kind (OVERFLOW_DISPOSITION's second) cites a round id and needs a well-formed capture in that round of
+ * the same target and viewport whose entry at the same path also blocked and overflowed at least as far, and the
+ * recorded main baseline round on the base commit or its history. A caller without the decision table, or without the repository and its
+ * base, accepts only what the handoff gate recorded as verified for these exact findings bytes (`context.recorded`).
+ * Entries this call verifies itself are added to `context.verified`.
+ */
+function dispositionUnverified(entry, capture, round, root, context) {
+  const [, kind, citation] = OVERFLOW_DISPOSITION.exec(String(entry.disposition ?? "").trim()) ?? [];
+  if (!kind) return `its disposition must be "intended: <decision-table row or criterion>" or "pre-existing: <base round id>"`;
+  const key = JSON.stringify([round.id, capture.target, capture.viewport, entry.path, entry.disposition]);
+  const verified = () => {
+    context.verified.push(key);
+    return null;
+  };
+  const recorded = (reason, criterion = false) => ((criterion || !context.criteriaOnly) && context.recorded().has(key) ? null : `${reason}, and the handoff gate recorded no verdict for these findings`);
+  if (kind === "intended") {
+    if (!CITED_ROW.test(citation)) return `its intended disposition must cite a decision-table row or criterion id, not ${citation}`;
+    const rows = context.decisionRows();
+    if (rows?.citable.has(citation)) return verified();
+    const criterion = CRITERION.test(citation) && !rows?.lines.some((line) => lineNames(line, citation));
+    const missing = rows ? `its intended disposition cites ${citation}, which the session decision table does not hold`
+      : "its intended disposition cannot be verified without the session decision table";
+    if (!rows && (context.criteria || context.criteriaOnly)) return missing;
+    if (!context.criteria) return rows && !criterion ? missing : recorded(missing, criterion);
+    if (!criterion) return missing;
+    return context.criteria().has(citation) ? verified() : `${missing}, and no ticket body given holds that criterion (--ticket, --member)`;
+  }
+  const cited = context.rounds.get(citation);
+  if (!cited) return `its pre-existing disposition cites round ${citation}, which the findings file does not hold`;
+  const width = (value) => value.scrollWidth - value.clientWidth;
+  const same = cited.captures.some((before) => before?.target === capture.target && before?.viewport === capture.viewport && validProbe(before)
+    && before.overflow.entries.some((prior) => entryShape(prior) && prior.path === entry.path && blocks(prior)
+      && pngCapture(root, prior.farEndPng) && (!entry.horizontal || (prior.horizontal && width(entry) <= width(prior) + 1))));
+  if (!same) return `its pre-existing disposition cites round ${citation}, whose capture of ${capture.target} at ${capture.viewport} does not show the same blocking entry at least as wide`;
+  if (!context.git || !FULL_SHA.test(context.base ?? "")) return recorded("its pre-existing disposition cannot be verified without the repository and its base commit");
+  try { context.git("merge-base", "--is-ancestor", cited.head, context.base); }
+  catch { return `its pre-existing disposition cites round ${citation}, whose head is not on the base commit ${context.base}`; }
+  const baseline = context.mainBaseline();
+  if (baseline?.id !== citation || baseline.sha !== cited.head) {
+    return `its pre-existing disposition cites round ${citation}, which is not the ticket's recorded main baseline`;
+  }
+  return verified();
+}
+
 /** Check that the rest viewport has a complete scroll census and each scroller has a distinct far-end capture. */
-function overflowProblems(capture, round, root, artifacts) {
+function overflowProblems(capture, round, root, artifacts, context) {
   const { overflow } = capture;
   const visible = `${overflow?.width}x${overflow?.height}`;
-  if (visible !== capture.viewport || !Number.isSafeInteger(overflow?.checkedContainers)
-    || overflow.checkedContainers < 1 || !Array.isArray(overflow.entries) || overflow.entries.length > overflow.checkedContainers) {
+  if (!validProbe(capture)) {
     return [`${round.id}: ${capture.target} at ${capture.viewport} needs its runtime overflow probe`];
   }
   const paths = new Set();
   return overflow.entries.flatMap((entry) => {
-    const values = [entry?.scrollWidth, entry?.clientWidth, entry?.scrollHeight, entry?.clientHeight];
-    const shape = typeof entry?.path === "string" && !paths.has(entry.path) && entry.path.trim().length > 0
-      && values.every((value) => Number.isSafeInteger(value) && value >= 0)
-      && typeof entry.horizontal === "boolean" && typeof entry.vertical === "boolean" && typeof entry.blocking === "boolean"
-      && (entry.horizontal || entry.vertical)
-      && (!entry.horizontal || entry.scrollWidth > entry.clientWidth)
-      && (!entry.vertical || entry.scrollHeight > entry.clientHeight);
+    const shape = entryShape(entry) && !paths.has(entry.path);
     if (!shape || artifacts.has(entry?.farEndPng) || !pngCapture(root, entry?.farEndPng)) {
       return [`${round.id}: ${capture.target} at ${visible} has incomplete or duplicate far-end scroll evidence`];
     }
@@ -142,21 +238,88 @@ function overflowProblems(capture, round, root, artifacts) {
         return [`${round.id}: blank far-end viewport at ${capture.target} ${visible}: ${entry.path} has foreground in ${filled.length}/${bands} height bands; furthest box: ${cause}`];
       }
     }
-    if ((entry.path === ":root" && entry.horizontal) || entry.blocking) {
+    if (blocks(entry)) {
+      const unverified = entry.disposition === undefined
+        ? "a designed or base-commit overflow needs a verified disposition on the entry"
+        : dispositionUnverified(entry, capture, round, root, context);
+      if (unverified === null) return [];
       const cause = entry.protruding?.x?.path ?? entry.protruding?.y?.path ?? entry.path;
-      return [`${round.id}: unintended overflow at ${capture.target} ${visible}: ${entry.path} (${entry.scrollWidth}/${entry.clientWidth}px); furthest box: ${cause}`];
+      return [`${round.id}: unintended overflow at ${capture.target} ${visible}: ${entry.path} (${entry.scrollWidth}/${entry.clientWidth}px); furthest box: ${cause}; ${unverified}`];
     }
     return [];
   });
 }
 
-/** Validate the ordered evidence ledger and map current captures to every changed UI path. */
-function captureProblems(record, root, current, changed, git) {
-  if (!Array.isArray(record.rounds) || record.rounds.length === 0) return ["visual QA needs captured rounds"];
+/** The session decision table of `worktree`: the ids an intended disposition may cite (never a Current Code row) and every line; null when it cannot be read or has no row. */
+function citableRows(worktree) {
+  if (!worktree) return null;
+  try {
+    const text = readFileSync(sessionDecisionTable(worktree), "utf8");
+    const rows = decisionTableRows(text);
+    const citable = rows.filter(({ sections }) => !sections.some((section) => /\bcurrent code\b/i.test(section)));
+    return rows.length ? { citable: new Set(citable.map(({ id }) => id)), lines: text.split(/\r?\n/) } : null;
+  } catch {
+    return null;
+  }
+}
+
+const PLAIN_CRITERION = /^(?:([A-Z][A-Z0-9]*-\d+):)?AC-0*(\d+[A-Z]?)$/i;
+const CRITERION_WORD = /(?<![A-Z])A[^A-Z0-9]{0,3}CS?(?![A-Z])|CRITERI(?:ON|A)(?![A-Z])/;
+const ROW_MARKERS = /^(?:[\s>|*+-]|\d+[.)]\s|\[[ X]\])*/i;
+
+/**
+ * Whether a table line's first cell may name criterion `id`. A cell that is one plain id is compared by number, and by
+ * member when both name one. Any other cell with a digit that has AC or criterion as a word, or an entity, may name it.
+ */
+function lineNames(source, id) {
+  const line = source.replace(/\\\||[`]/g, " ").replace(/[\u2502\u2503\u00a6]/g, "|");
+  if (!/\||<t[dhr]/i.test(line)) return false;
+  const text = (/<t[dhr]/i.test(line) ? line : line.replace(ROW_MARKERS, "").split("|")[0]).normalize("NFKC").replace(/\p{Cf}/gu, "");
+  const plain = PLAIN_CRITERION.exec(text.replace(/^[\s*_]+/, "").trimEnd().replace(/(?<![*_])[*_]+$/, ""));
+  const cited = PLAIN_CRITERION.exec(id);
+  if (plain && cited) return plain[2].toUpperCase() === cited[2].toUpperCase() && (!plain[1] || !cited[1] || plain[1].toUpperCase() === cited[1].toUpperCase());
+  if (!/\d/.test(text)) return false;
+  return /&(?!(?:amp|lt|gt|quot|nbsp);)#?\w+;/i.test(text) || [/<[^<>]*>|[*_~\\]/g, /[*_~\\]/g, /<[^<>]*>/g].some((markup) =>
+    ["", " "].some((gap) => CRITERION_WORD.test(text.replace(markup, gap).toUpperCase())));
+}
+
+/**
+ * Each changed path an `uncaptured` entry names, mapped to whether its reason stands: a plain repository path, a
+ * single-line reason of at most 250 characters with no `|`, verdict exactly "accepted" in every entry for it, and
+ * findings the visual reviewer accepted.
+ */
+function reasonVerdicts(record, changed, reviewed) {
+  const verdicts = new Map();
+  for (const entry of Array.isArray(record.uncaptured) ? record.uncaptured : []) {
+    const file = entry?.path;
+    if (typeof file !== "string" || !SOURCE_PATH.test(file) || !changed.includes(file)) continue;
+    const stands = typeof entry.reason === "string" && entry.reason.trim() !== "" && SINGLE_VALUE.test(entry.reason)
+      && entry.verdict === "accepted";
+    verdicts.set(file, (verdicts.get(file) ?? true) && stands);
+  }
+  if ([...verdicts.values()].some(Boolean) && !reviewed()) for (const file of verdicts.keys()) verdicts.set(file, false);
+  return verdicts;
+}
+
+/** Validate the capture ledger, including accepted reasons and verified blocking overflow. */
+function captureProblems(record, root, current, changed, verification) {
+  const { git, worktree, reviewed } = verification;
+  const verdicts = changed ? reasonVerdicts(record, changed, () => reviewed) : new Map();
+  const explained = (file) => verdicts.get(file) === true;
+  const noRounds = !Array.isArray(record.rounds) || record.rounds.length === 0;
+  if (noRounds && changed?.length && changed.every(explained)) return [];
+  if (noRounds) return [`visual QA needs captured rounds${reviewed && changed?.length ? `: ${CAPTURE_STEP}` : ""}`];
   const defects = [];
   const covered = new Set();
   const roundIds = new Set();
   const artifacts = new Set();
+  // A disposition may cite any round of the file, earlier or later, so index them before matching.
+  const cited = new Map(record.rounds.filter((round) => SINGLE_VALUE.test(round?.id ?? "") && FULL_SHA.test(round.head ?? "")
+    && Array.isArray(round.captures)).map((round) => [round.id, round]));
+  let rows, baseline;
+  const context = { ...verification, rounds: cited,
+    decisionRows: () => (rows === undefined ? (rows = citableRows(worktree)) : rows),
+    mainBaseline: () => (baseline === undefined ? (baseline = recordedMainBaseline(worktree)) : baseline) };
   for (const round of record.rounds) {
     if (!SINGLE_VALUE.test(round?.id ?? "") || roundIds.has(round.id) || !FULL_SHA.test(round.head ?? "")
       || !RUNTIMES.has(round.runtime) || !Array.isArray(round.captures) || round.captures.length === 0) {
@@ -178,7 +341,7 @@ function captureProblems(record, root, current, changed, git) {
         continue;
       }
       artifacts.add(capture.png);
-      const overflow = overflowProblems(capture, round, root, artifacts);
+      const overflow = overflowProblems(capture, round, root, artifacts, context);
       if (fresh) defects.push(...overflow);
       if (fresh) for (const file of capture.paths) {
         if (!desktopPath(file) || round.runtime === "electron") covered.add(file);
@@ -187,7 +350,11 @@ function captureProblems(record, root, current, changed, git) {
   }
   if (covered.size === 0) defects.push("no captured round covers the current head");
   if (changed === null) defects.push("the changed UI paths could not be verified against the capture ledger");
-  for (const file of changed ?? []) if (!covered.has(file)) defects.push(`no current-head visual QA capture covers ${file}`);
+  for (const file of changed ?? []) {
+    if (covered.has(file) || explained(file)) continue;
+    defects.push(`no current-head visual QA capture covers ${file}`
+      + (verdicts.has(file) ? ", and the visual reviewer has not accepted a reason for it" : ""));
+  }
   return defects;
 }
 
@@ -195,7 +362,7 @@ function captureProblems(record, root, current, changed, git) {
 export function visualQaBodySection(record) {
   const missing = record.findings.find(finding => typeof finding.summary !== "string" || !finding.summary.trim() || !/^[^\r\n]{1,250}$/u.test(finding.summary));
   if (missing) throw new Error("a published finding needs a single-line summary");
-  const rounds = record.rounds.map((round) =>
+  const rounds = (record.rounds ?? []).map((round) =>
     `- ${round.id} | ${round.head} | ${round.runtime} | ${round.captures.reduce((sum, capture) => sum + 1 + (capture.overflow?.entries?.length ?? 0), 0)} PNGs | ` +
     round.captures.map((capture) => `${capture.surface}, ${capture.target}, ${capture.viewport}, ${capture.theme}`).join(" / "));
   const findings = record.findings.map((finding, index) =>
@@ -232,37 +399,120 @@ export function visualQaFindingsProblems(file, head, git = null, binding = sessi
   return readVisualQaFindings(file, head, git, binding, coverage, worktree, expected).problems;
 }
 
-/** Authenticate the findings once and return the fingerprint of the bytes used for the verdict. */
+/**
+ * Authenticate the findings once and return the fingerprint of the bytes used for the verdict, with the overflow
+ * dispositions this call verified itself. `coverage.base` is the commit a base-commit disposition's round must sit on,
+ * `coverage.decisionTableWorktree` selects the decision table checkout, or null when the caller requires a gate
+ * verdict even though it can find the critic's acceptance in `worktree`.
+ * `coverage.gateWitness` locates the private handoff gate witness, as a path or a reader supplied by the caller.
+ * `coverage.gateBranch` is the selected writer branch when the caller already knows it. `coverage.criteria` returns the
+ * criterion ids of the bodies a caller that reads no recorded verdict was given, and `coverage.criteriaOnly` limits the
+ * recorded verdict to criteria for a caller that checks every other citation itself.
+ */
 export function readVisualQaFindings(file, head, git, binding, coverage, worktree, expected) {
   if (!file) return { problems: [`no visual QA findings file (pass --visual-qa <findings.json>): ${VISUAL_QA_STEP}`] };
+  let accepted;
   try {
-    const { text, fingerprint } = readEvidence(file, expected ?? acceptedCriticFindings(worktree, head));
+    accepted = worktree ? acceptedCriticFindings(worktree, head) : expected;
+    if (!accepted && (worktree || expected === null)) {
+      // Findings for another tree need a new QA run before any critic, so that refusal stays the more specific one.
+      const stale = headProblems(JSON.parse(readEvidence(file).text), file, head, git);
+      return { problems: stale.length ? stale : [`visual QA findings ${file}: no accepted visual-qa-critic report names these findings for head ${head || "(unknown)"}: ${CRITIC_STEP}`] };
+    }
+    const { text, fingerprint } = readEvidence(file, expected ?? accepted);
+    if (accepted && (accepted.sha256 !== fingerprint.sha256 || accepted.path !== fingerprint.path)) {
+      return { problems: [`visual QA findings ${file} changed after the visual-qa-critic accepted them: ${CRITIC_STEP}`] };
+    }
     const record = JSON.parse(text);
-    const problems = parsedFindingsProblems(record, fingerprint.path, coverage?.renderSection ? record?.head : head, git, binding, coverage);
-    return { fingerprint, problems, ...(problems.length ? {} : { record }) };
+    let recorded;
+    const decisionTableWorktree = coverage?.decisionTableWorktree === undefined ? worktree : coverage.decisionTableWorktree;
+    const verification = { git, reviewed: Boolean(accepted), base: coverage?.base ?? null, worktree: decisionTableWorktree, criteria: coverage?.criteria, criteriaOnly: coverage?.criteriaOnly,
+      recorded: () => (recorded ??= recordedDispositions(fingerprint, coverage?.gateWitness, head, coverage?.gateBranch)), verified: [] };
+    const problems = parsedFindingsProblems(record, fingerprint.path, coverage?.renderSection ? record?.head : head, binding, coverage, verification);
+    return { fingerprint, problems, verifiedDispositions: verification.verified, ...(problems.length ? {} : { record }) };
   } catch (error) {
     if (expected && error.code === "ENOENT") return { problems: ["the handoff gate's visual QA findings could not be verified"] };
     if (expected && error.message.startsWith("Evidence changed:")) return { problems: ["handoff visual QA findings changed since the gate"] };
+    if (accepted && error.message.startsWith("Evidence changed:")) {
+      return { problems: [`visual QA findings ${file} changed after the visual-qa-critic accepted them: ${CRITIC_STEP}`] };
+    }
     return { problems: [`visual QA findings ${file} cannot be read: ${error.message}`] };
   }
 }
 
-function parsedFindingsProblems(parsed, file, head, git, binding, coverage) {
+function headProblems(parsed, file, head, git) {
   const qaHead = String(parsed?.head ?? "").toLowerCase();
   if (!FULL_SHA.test(qaHead)) return [`visual QA findings ${file} must name the full head it ran on`];
   const current = String(head ?? "").toLowerCase();
   const covers = git ? sameTree(git, qaHead, current) : current.length >= 7 && qaHead.startsWith(current);
-  if (!covers) return [`visual QA findings ${file} ran on ${qaHead}, not the current source ${current || "(unknown)"}: ${VISUAL_QA_STEP}`];
+  return covers ? [] : [`visual QA findings ${file} ran on ${qaHead}, not the current source ${current || "(unknown)"}: ${VISUAL_QA_STEP}`];
+}
+
+function parsedFindingsProblems(parsed, file, head, binding, coverage, verification) {
+  const stale = headProblems(parsed, file, head, verification.git);
+  if (stale.length) return stale;
+  const current = String(head ?? "").toLowerCase();
   const problems = dispositionProblems(parsed?.findings, binding);
-  const headOnly = coverage?.remoteHeadOnly === true && git === null && parsed.rounds === undefined && coverage.body === undefined;
-  if (coverage && !headOnly) {
-    problems.push(...captureProblems(parsed, path.dirname(file), current, coverage.paths ?? null, git));
+  const headOnly = coverage?.remoteHeadOnly === true && verification.git === null && parsed.rounds === undefined && coverage.body === undefined;
+  // A reasons-only ledger can be rendered before publication. The gate verifies the reasons against changed paths.
+  const renderReasonsOnly = coverage?.renderSection
+    && !parsed.rounds?.length && Array.isArray(parsed.uncaptured) && parsed.uncaptured.length > 0;
+  if (coverage && !headOnly && !renderReasonsOnly) {
+    problems.push(...captureProblems(parsed, path.dirname(file), current, coverage.paths ?? null, verification));
     if (problems.length === 0 && coverage.body !== undefined) {
       const section = /^## Visual QA[ \t]*\r?\n[\s\S]*?(?=^##\s|$(?![\s\S]))/m.exec(coverage.body)?.[0];
       if (section?.trim() !== visualQaBodySection(parsed)) problems.push("the PR body needs the complete Visual QA section from the capture ledger");
     }
   }
   return problems.map((problem) => `visual QA findings ${file}: ${problem}`);
+}
+
+/** The file beside the findings file at `findingsPath` where the handoff gate records the overflow dispositions it verified. */
+const dispositionVerdictPath = (findingsPath) => `${findingsPath}.dispositions.json`;
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * Record the overflow dispositions a passing visual QA verdict (readVisualQaFindings of `file`) verified itself,
+ * bound to the exact findings bytes, and return the record's { path, sha256 } for the gate witness, or null. A
+ * verdict that does not pass, or verified none, removes any earlier record by the findings path, even when the
+ * findings could not be read, so a later refusal is never outlived by an earlier pass.
+ */
+export function recordVerifiedDispositions(file, checked) {
+  let findingsPath = checked?.fingerprint?.path;
+  if (!findingsPath && file) {
+    try { findingsPath = realpathSync(file); } catch { findingsPath = path.resolve(file); }
+  }
+  if (!findingsPath) return null;
+  const record = dispositionVerdictPath(findingsPath);
+  if (!checked?.fingerprint || checked.problems?.length !== 0 || !checked.verifiedDispositions?.length) {
+    rmSync(record, { force: true });
+    return null;
+  }
+  writeAtomic(record, { findingsSha256: checked.fingerprint.sha256, dispositions: checked.verifiedDispositions.map((key) => JSON.parse(key)) });
+  return { path: record, sha256: sha256(readFileSync(record)) };
+}
+
+/**
+ * The dispositions the handoff gate recorded for exactly these findings bytes, or none. The record counts only
+ * while the gate witness at `witnessFile` binds both these findings bytes and the record's own bytes, so a record
+ * written by hand, or one a later gate run did not bind, is never read.
+ */
+function recordedDispositions(fingerprint, readWitness, head, branch) {
+  try {
+    const witness = JSON.parse(typeof readWitness === "function" ? readWitness() : readFileSync(readWitness, "utf8"));
+    const bound = witness?.visualQa;
+    if (!witness?.inventoryPassed || !witness.reviewPassed || !witness.prBodyPassed || !witness.prEvidencePassed
+      || !FULL_SHA.test(witness.source?.head ?? "") || !witness.source.head.startsWith(String(head ?? "").toLowerCase())
+      || !branch || branch !== witness.branch) return new Set();
+    const text = readFileSync(dispositionVerdictPath(fingerprint.path));
+    if (bound?.findings?.sha256 !== fingerprint.sha256 || bound?.dispositions?.sha256 !== sha256(text)) return new Set();
+    const verdict = JSON.parse(text.toString("utf8"));
+    if (verdict?.findingsSha256 !== fingerprint.sha256 || !Array.isArray(verdict.dispositions)) return new Set();
+    return new Set(verdict.dispositions.filter((key) => Array.isArray(key) && key.length === 5 && key.every((part) => typeof part === "string"))
+      .map((key) => JSON.stringify(key)));
+  } catch {
+    return new Set();
+  }
 }
 
 /** Every path changed between `base` and `head` in the repository `git` runs in, without rename pairing. */

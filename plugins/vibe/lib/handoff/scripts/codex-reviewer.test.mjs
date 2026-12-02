@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,7 +14,9 @@ import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { captureReviewReceipt, reviewReceiptProblems } from "./review-receipts.mjs";
 import { acceptManagedReviewer, readCodexReviewTurn, runManagedReviewer } from "./codex-review-runtime.mjs";
 import { reviewBrief } from "./review-context-test-support.mjs";
+import { formatReviewContext } from "./review-context.mjs";
 import { reviewFixture } from "./codex-reviewer-test-support.mjs";
+import { capturedFindings } from "../../../skills/vibe/scripts/fixtures/visual-qa-capture.mjs";
 
 test("AC 12 refuses an ungrounded review before connecting to a model", async t => {
   const { input } = reviewFixture(t);
@@ -624,8 +626,34 @@ test("an unmatched QUESTION is in the reviewer's receipt and stops the handoff, 
   assert.ok(critic.readHelper().abandonedAt);
 });
 
+test("AC-8 R-09 R-10: a managed reviewer of a two-ticket unit gets both tickets' criteria and rulings, and a contradiction in the second ticket becomes a QUESTION", async t => {
+  const conflict = { id: "two", blocking: true, contradicts: "Show the count beside each group header.", question: "Should the count stay beside each header?" };
+  const { input, calls, client, runtimeRead, readHelper } = reviewFixture(t, { finalBody: identity => JSON.stringify({ ...identity, findings: [conflict] }) });
+  writeFileSync(path.join(input.worktree, ".git", "vibe-session.json"), JSON.stringify({ liveTicket: "TASK-42", memberTickets: ["TASK-43"], flagKeys: { surfaces: [] } }));
+  const member = path.join(input.orchDir, "member-ticket.json");
+  writeFileSync(member, JSON.stringify({ slug: "TASK-43", latestVersion: 1,
+    version: { version: 1, content: "## Acceptance criteria\n- [ ] Show the count beside each group header.\n", contentTruncated: false } }));
+  const program = path.join(input.orchDir, "fixture-rulings.md");
+  writeFileSync(program, readFileSync(program, "utf8") + "\n- Ruling 2026-01-04 (operator message: transcript 2): TASK-43 counts archived rows too.\n");
+  const unitBrief = formatReviewContext(["TASK-42", "TASK-43"], [path.join(input.orchDir, "review-ticket.json"), member], program);
+  writeFileSync(input.brief, "Review the source for regressions.\n\n" + formatReviewContext("TASK-42", path.join(input.orchDir, "review-ticket.json"), program));
+  await assert.rejects(runManagedReviewer(input, async () => { throw new Error("opened client"); }), /also delivers TASK-43/);
+  writeFileSync(input.brief, "Review the source for regressions.\n\n" + unitBrief);
+  const run = await runManagedReviewer(input, async () => client);
+  const sent = calls.find(([name]) => name === "turn/start")[1].input[0].text;
+  for (const words of ["Keep the original label.", "keeps that label on mobile too.", "Show the count beside each group header.", "TASK-43 counts archived rows too."]) {
+    assert.ok(sent.includes(words), words);
+  }
+  assert.deepEqual(readHelper().reviewCriteria.tickets.map(entry => entry.ticket), ["TASK-42", "TASK-43"]);
+  const result = JSON.parse(readFileSync((await acceptManagedReviewer({ ...input, report: run.report }, runtimeRead)).receipt));
+  assert.deepEqual(result.findings, []);
+  assert.deepEqual(result.questions, [{ kind: "QUESTION", contradicts: conflict.contradicts, question: conflict.question }]);
+});
+
 test("AC 12 refuses missing or changed tracker authority before launching any final helper kind", t => {
   const { input } = reviewFixture(t);
+  // A session with a live ticket: since GR-8, only there does a critic still need its review-ticket block.
+  writeFileSync(path.join(input.worktree, ".git", "vibe-session.json"), JSON.stringify({ liveTicket: "TASK-42", flagKeys: { surfaces: [] } }));
   const cli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
   const args = [input.orchDir, "start", "review", "--runtime", "codex", "--role", input.role, "--worker-id", "native",
     "--worktree", input.worktree, "--agent-definition", input.definitionPath, "--capabilities", input.capabilities, "--brief", input.brief];
@@ -646,11 +674,55 @@ test("AC 12 refuses missing or changed tracker authority before launching any fi
   assert.throws(() => readFileSync(path.join(input.orchDir, "helpers.json")), { code: "ENOENT" });
 });
 
+test("AC-10 W-18 GR-8: a ticketless session's visual critic starts with no review-ticket block and is accepted, and a ticketed session without its block is refused at start", async t => {
+  const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
+  const { input, client, readHelper } = criticFixture(t);
+  writeFileSync(input.brief, "Review the changed screens.");
+  const { visualQa, report } = await runManagedReviewer(input, async () => client);
+  assert.equal(readHelper().reviewCriteria, null, "the ticketless critic binds no review criteria");
+  const accepted = spawnSync(process.execPath, [helpersCli, input.orchDir, "accepted", input.helper, "--report", report], { encoding: "utf8" });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.ok(readHelper().acceptedAt, "the critic is accepted");
+  const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.deepEqual(visualQaFindingsProblems(visualQa, head, null, null, null, input.worktree), [], "its findings pass the gate through the accepted record");
+
+  const ticketed = criticFixture(t, { directory: input.orchDir, helper: "ticketed" });
+  writeFileSync(path.join(ticketed.input.worktree, ".git", "vibe-session.json"), JSON.stringify({ liveTicket: "TASK-42", flagKeys: { surfaces: [] } }));
+  writeFileSync(ticketed.input.brief, "Review the changed screens.");
+  const start = spawnSync(process.execPath, [helpersCli, ticketed.input.orchDir, "start", "ticketed", "--kind", "critic", "--runtime", "codex",
+    "--role", "visual-qa-critic", "--worker-id", "native", "--worktree", ticketed.input.worktree, "--agent-definition", ticketed.input.agentDefinition,
+    "--capabilities", ticketed.input.capabilities, "--brief", ticketed.input.brief], { encoding: "utf8" });
+  assert.notEqual(start.status, 0, "a session with a live ticket and no block is refused at start");
+  assert.match(start.stderr, /tracker by slug.*review-ticket/);
+  assert.equal(JSON.parse(readFileSync(path.join(input.orchDir, "helpers.json"), "utf8")).ticketed, undefined, "nothing is registered");
+});
+
+test("AC-10 W-18 GR-8 ADV-R14-2: in a ticketless session a reviewer role started as a critic with no review-ticket block is refused at start", t => {
+  const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
+  const { input } = criticFixture(t, { helper: "posing" });
+  writeFileSync(input.brief, "Review the changed screens.");
+  // The reviewer's own definition, so only the missing block can refuse the start.
+  const definition = path.join(input.worktree, "adversarial.md");
+  writeFileSync(definition, "---\nname: vibe-adversarial-reviewer\n---\nReview the change.\n");
+  execFileSync("git", ["-C", input.worktree, "add", "adversarial.md"]);
+  execFileSync("git", ["-C", input.worktree, "-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qm", "reviewer"]);
+  const start = spawnSync(process.execPath, [helpersCli, input.orchDir, "start", "posing", "--kind", "critic", "--runtime", "codex",
+    "--role", "vibe-adversarial-reviewer", "--worker-id", "native", "--worktree", input.worktree, "--agent-definition", definition,
+    "--capabilities", input.capabilities, "--brief", input.brief], { encoding: "utf8" });
+  assert.notEqual(start.status, 0, "only the visual-qa-critic role starts without its block");
+  assert.match(start.stderr, /tracker by slug.*review-ticket/);
+  const ledger = path.join(input.orchDir, "helpers.json");
+  assert.equal(existsSync(ledger) ? JSON.parse(readFileSync(ledger, "utf8")).posing : undefined, undefined, "nothing is registered");
+});
+
 test("DT-10 AC-10 managed repository critic produces only ready-gate findings for the registered head", async t => {
   const { input, client, readHelper } = criticFixture(t);
   const { visualQa } = await runManagedReviewer(input, async () => client);
   const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   assert.deepEqual(JSON.parse(readFileSync(visualQa)), { head, findings: [] });
+  // AC-10: the coordinator accepts the critic as documented before any gate reads its findings.
+  const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
+  execFileSync(process.execPath, [helpersCli, input.orchDir, "accepted", input.helper, "--report", readHelper().finalReportPath]);
   const boardCli = fileURLToPath(new URL("../../../skills/fleet-orchestrator/scripts/board.mjs", import.meta.url));
   const program = path.join(input.orchDir, "programs", "critic-test");
   mkdirSync(program, { recursive: true });
@@ -658,12 +730,76 @@ test("DT-10 AC-10 managed repository critic produces only ready-gate findings fo
   const placement = path.join(program, "placement.json");
   writeFileSync(placement, JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: ["visual"] }));
   execFileSync(process.execPath, [boardCli, program, "placement", "#1", "--evidence", placement]);
-  execFileSync(process.execPath, [boardCli, program, "writer", "author", "--tickets", "#1", "--ready", head, "--visual-qa", visualQa]);
+  // AC-10: the board reads the fleet ledger's accepted critic (kept in its own directory, as when both commands share
+  // one orchDir) for the row's worktree.
+  copyFileSync(path.join(input.orchDir, "helpers.json"), path.join(program, "helpers.json"));
+  execFileSync(process.execPath, [boardCli, program, "writer", "author", "--tickets", "#1", "--ready", head, "--visual-qa", visualQa,
+    "--where", "remote", "--worktree", input.worktree, "--head", head, "--base", "b".repeat(40)]);
   const row = JSON.parse(readFileSync(path.join(program, "board.json"))).writers.author;
   assert.equal(row.visualQa.findings.path, visualQa);
   assert.equal(readHelper().kind, "critic");
   await assert.rejects(acceptManagedReviewer({ ...input, report: readHelper().finalReportPath }), /finalized report/);
   assert.throws(() => readFileSync(path.join(path.dirname(visualQa), "receipt.json")), { code: "ENOENT" });
+});
+
+test("AC-10 W-09: a managed critic's findings are fingerprinted at finalization, pass the gate once accepted, and are refused when changed", async t => {
+  const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
+  const accept = (input, report) => spawnSync(process.execPath, [helpersCli, input.orchDir, "accepted", input.helper, "--report", report], { encoding: "utf8" });
+  const { input, client, readHelper } = criticFixture(t);
+  const { visualQa, report: finalReport } = await runManagedReviewer(input, async () => client);
+  assert.equal(realpathSync(finalReport), readHelper().finalReportPath, "the run returns the final report the accept step names");
+  const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const report = JSON.parse(readFileSync(finalReport, "utf8"));
+  assert.equal(report.findings.path, realpathSync(visualQa), "the final report fingerprints the findings file");
+  assert.match(visualQaFindingsProblems(visualQa, head, null, null, null, input.worktree).join(" "), /no accepted visual-qa-critic report names these findings/);
+  const accepted = accept(input, finalReport);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(visualQaFindingsProblems(visualQa, head, null, null, null, input.worktree), [], "the accepted critic's findings pass");
+  writeFileSync(visualQa, JSON.stringify({ head, findings: [{ id: "F9", touchedSurface: false }] }) + "\n");
+  assert.match(visualQaFindingsProblems(visualQa, head, null, null, null, input.worktree).join(" "), /changed after the visual-qa-critic accepted them/);
+
+  const second = criticFixture(t);
+  const run = await runManagedReviewer(second.input, async () => second.client);
+  writeFileSync(run.visualQa, JSON.stringify({ head, findings: [{ id: "F9", touchedSurface: false }] }) + "\n");
+  const refused = accept(second.input, second.readHelper().finalReportPath);
+  assert.notEqual(refused.status, 0, "findings edited before acceptance are refused");
+  assert.match(refused.stderr, /Evidence changed|managed critic findings differ from its finalized result/);
+  assert.equal(second.readHelper().acceptedAt, undefined);
+});
+
+test("AC-10 W-09: final binds a managed critic's findings file only when it is exactly the record its inline result gives", t => {
+  const { input, readHelper } = reviewFixture(t);
+  const cli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, input.orchDir, ...args], { encoding: "utf8" });
+  const session = "managed-critic", turn = "critic-turn";
+  const definition = path.join(input.orchDir, "critic.md");
+  writeFileSync(definition, "---\nname: visual-qa-critic\n---\nInspect the captures.");
+  assert.equal(run("start", input.helper, "--runtime", "codex", "--kind", "critic", "--role", "visual-qa-critic", "--worktree", input.worktree,
+    "--worker-id", session, "--agent-definition", definition, "--capabilities", input.capabilities, "--brief", input.brief).status, 0);
+  const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const output = path.join(input.orchDir, "final.txt"), page = path.join(input.orchDir, "thread.json"), findings = path.join(input.orchDir, "findings.json");
+  writeFileSync(output, JSON.stringify({ head, findings: [] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
+  writeFileSync(page, JSON.stringify({ thread: { id: session, cwd: input.worktree, turns: [{ id: turn, status: "completed" }] } }));
+  const final = (out) => run("final", input.helper, "--deliverable", output, "--session-id", session, "--turn-id", turn,
+    "--completion-event", page, "--findings", findings, "--out", path.join(input.orchDir, out));
+  writeFileSync(findings, JSON.stringify({ head, findings: [{ id: "F1", touchedSurface: false }] }));
+  const differs = final("differs.json");
+  assert.notEqual(differs.status, 0);
+  assert.match(differs.stderr, /managed critic findings differ from its finalized result/);
+  assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
+  // The visual QA gate reads no questions, so a question that quotes nothing bound is never accepted as findings.
+  const asked = { contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" };
+  writeFileSync(output, JSON.stringify({ head, findings: [], questions: [asked] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
+  writeFileSync(findings, JSON.stringify({ head, findings: [], questions: [{ kind: "QUESTION", ...asked, unmatched: true }] }));
+  const unmatched = final("unmatched.json");
+  assert.notEqual(unmatched.status, 0);
+  assert.match(unmatched.stderr, /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
+  assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
+  writeFileSync(output, JSON.stringify({ head, findings: [] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
+  writeFileSync(findings, JSON.stringify({ head, findings: [] }) + "\n");
+  const bound = final("report.json");
+  assert.equal(bound.status, 0, bound.stderr);
+  assert.equal(JSON.parse(readFileSync(path.join(input.orchDir, "report.json"), "utf8")).findings.path, realpathSync(findings));
 });
 
 test("DT-10 AC-10 rejects mismatched heads and malformed findings before publishing", async t => {
@@ -878,4 +1014,34 @@ test("documented reviewer, verifier and critic recipes reach the native receipt 
   writeFileSync(findings, JSON.stringify({head, findings: []}, null, 2));
   assert.match(visualQaFindingsProblems(findings, head, null, null, null, input.worktree).join(" "), /fingerprint|changed|match/i);
 
+});
+
+test("ISS-14883 AC-7 when changed files need captures a native critic's findings file passes the visual-QA gate and the managed critic's record is refused with the working route", async t => {
+  const paths = ["apps/app/board.tsx"];
+  const gate = (file, input) => {
+    const git = (...args) => execFileSync("git", ["-C", input.worktree, ...args], { encoding: "utf8" }).trim();
+    return visualQaFindingsProblems(file, git("rev-parse", "HEAD"), git, null, { paths }, input.worktree);
+  };
+  const native = criticFixture(t);
+  const { input } = native;
+  const helpers = (...args) => execFileSync(process.execPath, [helperCli, input.orchDir, ...args], { encoding: "utf8" });
+  helpers("start", input.helper, "--runtime", "codex", "--kind", "critic", "--role", "visual-qa-critic", "--worktree", input.worktree,
+    "--worker-id", "native-critic", "--agent-definition", input.agentDefinition, "--capabilities", input.capabilities, "--brief", input.brief);
+  const [page, output, report, findings] = ["thread.json", "final.txt", "report.json", "findings.json"].map(name => path.join(input.orchDir, name));
+  const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  writeFileSync(findings, JSON.stringify(capturedFindings(input.orchDir, { head, findings: [] }, paths)));
+  writeFileSync(output, findings + "\n" + finalMarker(native.readHelper(), { sessionId: "native-critic", turnId: "critic-turn" }));
+  writeFileSync(page, JSON.stringify({ thread: { id: "native-critic", cwd: input.worktree, turns: [{ id: "critic-turn", status: "completed" }] } }));
+  helpers("final", input.helper, "--deliverable", output, "--session-id", "native-critic", "--turn-id", "critic-turn", "--completion-event", page, "--out", report);
+  assert.match(gate(findings, input).join(" "), /no accepted visual-qa-critic report.*when changed files need captures, use a native visual-qa-critic/, "an unaccepted critic's refusal names the route that passes");
+  helpers("accepted", input.helper, "--report", report);
+  assert.deepEqual(gate(findings, input), []);
+
+  const managed = criticFixture(t);
+  const run = await runManagedReviewer(managed.input, async () => managed.client);
+  execFileSync(process.execPath, [helperCli, managed.input.orchDir, "accepted", managed.input.helper, "--report", run.report]);
+  assert.match(gate(run.visualQa, managed.input).join(" "),
+    /visual QA needs captured rounds: use a native visual-qa-critic whose whole deliverable is the findings file's path, rounds included \(helpers\.mjs start, final, accepted\)/);
+  const fleet = readFileSync(new URL("../../../skills/fleet-orchestrator/SKILL.md", import.meta.url), "utf8");
+  assert.match(fleet, /When changed files need captures, use a native critic whose whole deliverable is the findings file's path; the managed launcher records no captures\./);
 });

@@ -59,8 +59,8 @@ export function resolvePrBase(worktree, base) {
 }
 
 /** Private witness path belonging to the exact worktree, not the repository. */
-export function gatePath(worktree) {
-  const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
+export function gatePath(worktree, gitRead = (args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8" }).trim()) {
+  const gitDir = gitRead(["rev-parse", "--absolute-git-dir"]);
   return path.join(gitDir, GATE_FILE);
 }
 
