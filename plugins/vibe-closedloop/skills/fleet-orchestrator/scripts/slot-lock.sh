@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: slot-lock.sh [--slots N] [--wait-seconds N] [--preflight-node <file>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
-#        slot-lock.sh --status <lockName>
+#        slot-lock.sh --status <lockName> | --waiters <lockName> <program>
 # Runs <command> once one of N slots named <lockName> is free on this machine (default 1), and frees the
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
 # Locks live in absolute SLOT_LOCK_DIR (default ~/.local/state/fleet-orchestrator/locks); SLOT_LOCK_POLL_SECONDS
@@ -21,14 +21,53 @@ preflight_node=
 stack_node=
 stack_ticket=
 admission_note=
+queue_scope=
 
 holders() {
   cat "$lock_root/$1"-*.lock/owner 2>/dev/null | paste -sd ';' -
 }
 
+# Read the start time only. Never inspect the command line or environment of a waiter.
+start_of() {
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'
+}
+
+# Each check compares a real owned waiter with currently free capacity on that same host.
+waiters() {
+  local record pid count started scope since cadence label n free released available now
+  now=$(date +%s)
+  for record in "$lock_root/$1"-*.wait/queue; do
+    [ -f "$record" ] || continue
+    IFS=$'\t' read -r pid count started scope since cadence label <"$record" || continue
+    [ "$scope" = "$2" ] || continue
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$count" =~ ^[1-9][0-9]*$ && -n "$started" ]] || continue
+    [[ "$since" =~ ^[1-9][0-9]*$ && "$cadence" =~ ^[1-9][0-9]*$ ]] || continue
+    [ "$started" = "$(start_of "$pid")" ] || continue
+    free=0
+    for n in $(seq 1 "$count"); do
+      [ ! -e "$lock_root/$1-$n.lock" ] || continue
+      available=$since
+      if [ -f "$lock_root/$1-$n.free" ]; then
+        IFS= read -r released <"$lock_root/$1-$n.free" || continue
+        if [[ "$released" =~ ^[1-9][0-9]*$ ]] && [ "$released" -gt "$available" ]; then available=$released; fi
+      fi
+      # A normal poll delay after a recent release isn't excess serialization.
+      if [ $((now - available)) -gt "$cadence" ]; then free=$((free + 1)); fi
+    done
+    [ "$free" -gt 0 ] && [ -f "$record" ] && printf '%s\t%s\n' "$label" "$free"
+  done
+  return 0
+}
+
 if [ "${1:-}" = "--status" ]; then
   [ $# -eq 2 ] || usage
   printf '%s\n' "$(holders "$2")"
+  exit 0
+fi
+if [ "${1:-}" = "--waiters" ]; then
+  [ $# -eq 3 ] || usage
+  [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || usage
+  waiters "$2" "$3"
   exit 0
 fi
 while :; do
@@ -41,6 +80,7 @@ while :; do
     --disk-node) preflight_node=${2:-}; [ -n "$preflight_node" ] || usage; shift 2 2>/dev/null || usage ;;
     --preflight-node) stack_node=${2:-}; preflight_node=${2:-}; [ -n "$preflight_node" ] || usage; shift 2 2>/dev/null || usage ;;
     --admission-note) admission_note=${2:-}; [ -n "$admission_note" ] || usage; shift 2 2>/dev/null || usage ;;
+    --queue-scope) queue_scope=${2:-}; [ -n "$queue_scope" ] || usage; shift 2 2>/dev/null || usage ;;
     *) break ;;
   esac
 done
@@ -51,18 +91,26 @@ name=$1 owner=$2
 shift 2
 case "$name" in '' | *[!A-Za-z0-9._-]*) usage ;; esac
 case "$admission_note" in *$'\n'*) usage ;; esac
+case "$queue_scope" in *$'\n'* | *$'\t'*) usage ;; esac
 
 mkdir -p "$lock_root"
+slot_born=$(LC_ALL=C ps -o lstart= -p "$$" | sed 's/^ *//;s/ *$//')
+if [ -z "$slot_born" ]; then
+  echo "slot-lock: cannot read its process birth time" >&2
+  exit 2
+fi
 lock=
+wait_dir=
 acquire() {
   local n candidate
   for n in $(seq 1 "$slots"); do
     candidate="$lock_root/$name-$n.lock"
     if [ -f "$candidate/pid" ] && ! kill -0 "$(cat "$candidate/pid")" 2>/dev/null; then rm -rf "$candidate"; fi
     if mkdir "$candidate" 2>/dev/null; then
-      echo $$ >"$candidate/pid"
+      printf '%s\n' "$slot_born" >"$candidate/process-start"
       pwd -P >"$candidate/cwd"
       printf '%s pid %s since %s%s\n' "$owner" $$ "$(date '+%Y-%m-%d %H:%M')" "${admission_note:+; $admission_note}" >"$candidate/owner"
+      echo $$ >"$candidate/pid"
       lock=$candidate
       return 0
     fi
@@ -76,7 +124,16 @@ release() {
   [ -n "$child" ] && kill "$child" 2>/dev/null
   # Fence admission handles the signal and exits promptly; reap it before removing its record.
   [ -n "$child" ] && [ -n "$admitting$draining" ] && wait "$child" 2>/dev/null
-  [ -n "$lock" ] && rm -rf "$lock"
+  if [ -n "$lock" ]; then
+    if [ "$name" = heavy ]; then
+      date +%s >"$lock/released-at" && mv "$lock/released-at" "${lock%.lock}.free"
+    fi
+    rm -rf "$lock"
+  fi
+  if [ -n "$wait_dir" ]; then
+    rm -f "$wait_dir/queue"
+    rmdir "$wait_dir"
+  fi
 }
 trap release EXIT
 trap 'exit 130' INT
@@ -97,9 +154,22 @@ until acquire; do
       *) if [ "$remaining" -lt "$sleep_for" ]; then sleep_for=$remaining; fi ;;
     esac
   fi
+  if [ "$name" = heavy ] && [ -n "$queue_scope" ] && [ -z "$wait_dir" ] && [[ "$owner" != *$'\t'* && "$owner" != *$'\n'* ]]; then
+    wait_dir=$(mktemp -d "$lock_root/$name-$$-XXXXXX") || exit 2
+    # The directory is published only after its identity and capacity are recorded.
+    cadence=$(awk -v poll="$poll" 'BEGIN { n = int(poll); print n >= 1 ? n + (n < poll) : 1 }')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$$" "$slots" "$(start_of "$$")" "$queue_scope" "$(date +%s)" "$cadence" "$owner" >"$wait_dir/queue"
+    mv "$wait_dir" "$wait_dir.wait" || exit 2
+    wait_dir=$wait_dir.wait
+  fi
   echo "slot-lock: $name busy ($(holders "$name")); waiting ${poll}s" >&2
   sleep "$sleep_for"
 done
+if [ -n "$wait_dir" ]; then
+  rm -f "$wait_dir/queue"
+  rmdir "$wait_dir"
+  wait_dir=
+fi
 
 if [ "$name" = heavy ]; then
   here=$(cd "$(dirname "$0")" && pwd)

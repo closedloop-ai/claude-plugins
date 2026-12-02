@@ -21,13 +21,13 @@
 // runs, each exit 4 with one `provider-broken: ...` line: a release carries its provider's text in its own files.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { isEntryPoint, isVibePlugin, ownPluginRoot, pluginManifest, siblingInstalls, VIBE_PLUGIN_NAMES } from "../../../shared/plugin-roots.mjs";
 import { vibeRoot as installedVibeRoot } from "../../../shared/vibe-install.mjs";
 import { harnessActor } from "./harness-identity.mjs";
-import { sessionRecordPath } from "./session-record.mjs";
+import { proofSession, sessionRecordPath } from "./session-record.mjs";
 import { assertIsolatedTestRead } from "./test-state-isolation.mjs";
 import { startupFile } from "./startup-record.mjs";
 
@@ -148,6 +148,7 @@ export function failScript(error, fallback) {
 // A script run with `--worktree <path>` works on that session, so its sessionBinding() reads that worktree first.
 let activeWorktree = worktreeArgument(process.argv);
 let leadBinding = null;
+let proofBinding = null;
 
 /** The contract at a plugin `root`, or null when it is not a provider vibe can speak to. */
 export function readContract(root) {
@@ -445,7 +446,17 @@ function recordBinding(file) {
  * worker launched as its own harness session has no conversation record, so the worktree is what binds it.
  */
 export function sessionBinding(worktree = null, env = process.env) {
-  return recordedBinding({ worktree: worktree ?? activeWorktree, conversation: harnessActor(env)?.id ?? null }) ?? leadBinding;
+  const target = worktree ?? activeWorktree;
+  if (proofBinding && target && existsSync(target) && realpathSync(target) === proofBinding.root) return proofBinding.binding;
+  return recordedBinding({ worktree: target, conversation: harnessActor(env)?.id ?? null }) ?? leadBinding;
+}
+
+/** Bind a provider to a verified proof location for this process. Other worktrees retain their own binding. */
+export function useProofBinding(worktree, identity, binding) {
+  const proof = proofSession(worktree, identity);
+  proofBinding = { root: realpathSync(worktree), binding };
+  useSessionWorktree(worktree);
+  return proof;
 }
 
 /**

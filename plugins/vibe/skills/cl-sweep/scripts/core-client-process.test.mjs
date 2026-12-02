@@ -11,7 +11,7 @@ import {
   readThreadState, sendInput,
 } from './core-client-process.mjs';
 import { fixtureSkillPath, installRegistryFixture, registryFixtureCode } from './core-client-fixture.mjs';
-import { DISCOVERY_STAGE_TIMEOUT_MS, DISCOVERY_TOTAL_TIMEOUT_MS, discoveryRuntime, resolveCoreSkill } from './resolve-core-skill.mjs';
+import { codexSkills, DISCOVERY_TOTAL_TIMEOUT_MS, discoveryRuntime, resolveCoreSkill, skillsTimeoutMs } from './resolve-core-skill.mjs';
 
 function executable(root, name, body) {
   const path = join(root, name);
@@ -146,8 +146,24 @@ test('Claude named discovery honors project precedence, disabled entries, and in
   await assert.rejects(resolveCoreSkill({ runtime: 'claude', claude: old }), /API is unavailable/);
 });
 
+test('AC-13 AC-14 skill discovery uses a cold-host bound and reports the timed-out stage and elapsed time', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'core-resolver-slow-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.equal(skillsTimeoutMs(10), 20_000, 'fast inventory keeps the old bound');
+  assert.equal(skillsTimeoutMs(35_000), 70_000);
+  assert.equal(skillsTimeoutMs(100_000), 120_000);
+  const fixture = registryFixtureCode().replace(
+    "process.stdout.write(JSON.stringify({id:message.id,result})+'\\n');",
+    "if (message.method === 'skills/list' && message.params.forceReload !== true) setTimeout(() => process.stdout.write(JSON.stringify({id:message.id,result})+'\\n'), 250); else if (message.method !== 'skills/list') process.stdout.write(JSON.stringify({id:message.id,result})+'\\n');",
+  );
+  const codex = executable(root, 'codex-slow-skills', fixture + 'process.exitCode=2;\n}\n');
+  await assert.rejects(codexSkills(codex, root, 75), /Codex skills\/list stage timed out after \d+ ms/);
+  const result = await codexSkills(codex, root, 3_000);
+  assert.equal(result.data[0].skills[0].path, fixtureSkillPath());
+});
+
 test('thread-state forwarding preserves three independent RPC budgets and a single shrinking deadline', async t => {
-  assert.equal(DISCOVERY_TOTAL_TIMEOUT_MS, DISCOVERY_STAGE_TIMEOUT_MS * 4 + 2000);
+  assert.equal(DISCOVERY_TOTAL_TIMEOUT_MS, 382_000, 'parent budget covers both inventories, the skills request and the contract');
   const observed = [];
   const client = Object.assign(Object.create(AppServerClient.prototype), {
     operation: async (...args) => { observed.push(args); return { status: 'active' }; },

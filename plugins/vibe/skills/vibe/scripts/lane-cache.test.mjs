@@ -5,7 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { CACHED_RESULT, cachedRecord, findReusable, laneCacheKey, Provenance, scopeHash } from "./lane-cache.mjs";
-import { git, makeHome } from "./test-fixtures.mjs";
+import { git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+
+// A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.
+delete process.env.VIBE_LAUNCHED_AGENT;
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "pre-pr-lanes.mjs");
 const INPUTS = { command: "pnpm test:lane", tree: "t".repeat(40), base: "b".repeat(40), config: ["node 24"], scope: "s".repeat(64) };
@@ -60,12 +63,15 @@ function session(t) {
   const reportB = path.join(root, "lanes-b.txt");
   writeFileSync(reportA, "    pnpm test:lane (1 changed path(s))\n");
   writeFileSync(reportB, "    pnpm test:lane (2 changed path(s))\n");
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const pnpmPath = passingPnpmPath(root);
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: pnpmPath } });
   const head = () => git(worktree, ["rev-parse", "HEAD"], home).trim();
+  // AC-5: a recorded pass needs its run's witness.
+  const witnessed = () => witnessArgs(run, worktree, head(), "pnpm test:lane");
   const records = () => JSON.parse(readFileSync(path.join(worktree, ".git", "vibe-lane-results.json"), "utf8"));
   const check = (report, ...extra) => run("check", "--worktree", worktree, "--report", report, "--base", base, ...extra);
-  const fresh = (...extra) => run("record", "--worktree", worktree, "--head", head(), "--command", "pnpm test:lane", "--result", "pass", "--report", reportA, "--base", base, ...extra);
-  return { worktree, home, base, run, head, records, check, fresh, reportA, reportB };
+  const fresh = (...extra) => run("record", "--worktree", worktree, "--head", head(), "--command", "pnpm test:lane", "--result", "pass", "--report", reportA, "--base", base, ...witnessed(), ...extra);
+  return { worktree, home, base, run, head, records, check, fresh, witnessed, reportA, reportB };
 }
 
 test("a fresh pass records its provenance and key, and --reuse-cache covers a lane main's own selection misses, recorded and printed as cached", (t) => {
@@ -105,7 +111,7 @@ test("a failed run or a run with no resolvable base is never reused", (t) => {
   const s = session(t);
   assert.equal(s.run("record", "--worktree", s.worktree, "--head", s.head(), "--command", "pnpm test:lane", "--result", "fail", "--report", s.reportA, "--base", s.base).status, 1);
   assert.equal(s.check(s.reportB, "--reuse-cache").status, 1);
-  const noBase = s.run("record", "--worktree", s.worktree, "--head", s.head(), "--command", "pnpm test:lane", "--result", "pass", "--report", s.reportA);
+  const noBase = s.run("record", "--worktree", s.worktree, "--head", s.head(), "--command", "pnpm test:lane", "--result", "pass", "--report", s.reportA, ...s.witnessed());
   assert.equal(noBase.status, 0);
   assert.equal(s.records().at(-1).cacheKey, undefined, "no origin/main and no --base: no key is stored");
   assert.equal(s.check(s.reportB, "--reuse-cache").status, 1);

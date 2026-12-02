@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { bindChat, unbindChat } from '../../../lib/fleet-orchestrator/scripts/chat-binding.mjs';
-import { takeSleepNotices } from '../../../lib/codex-fleet-monitor/scripts/watch-gap.mjs';
+import { classifyGap, takeSleepNotices } from '../../../lib/codex-fleet-monitor/scripts/watch-gap.mjs';
 import { readProcessIdentity } from '../../../shared/process-identity.mjs';
 import { recordHookSkill } from '../../../hooks/hook-session-scope.mjs';
 import { watcherState } from './watcher.mjs';
@@ -866,4 +866,40 @@ test('AC-3: the window stays retired when the post-output delivery rename fails'
   assert.equal(first, 'EVENT\n> WATCH-GAP 16h17m\n');
   rmSync(join(home, '.zshenv'));
   assert.match(watch(MORNING, MORNING + 120), /^HEARTBEAT/);
+});
+
+test('AC-15 AC-16: repeated load-explained gaps raise one WATCH-GAP per hour, a low-load gap raises at once, a confirmed sleep raises SLEPT', t => {
+  const dir = workDir(t);
+  const busy = { perCore: 3.2, max: 1.5 };
+  const quiet = { perCore: 0.4, max: 1.5 };
+  const start = BEDTIME;
+  const first = classifyGap(dir, { start, end: start + 300, load: busy });
+  assert.equal(first.event, 'WATCH-GAP 5m (load 3.20/core over 1.5)');
+  for (const offset of [900, 1800, 2700, 3500]) {
+    const held = classifyGap(dir, { start: start + offset, end: start + offset + 300, load: busy });
+    assert.equal(held.event, null, `load gap ${offset}s after the raised one is held`);
+    assert.match(held.note, new RegExp(`^watch-load-gap ${start + offset}-${start + offset + 300} 5m load 3\\.20/core over 1\\.5;`));
+    assert.equal(readFileSync(join(dir, 'watch-load-gap'), 'utf8'), `${held.note}\n`, 'the held gap is noted for the snapshot');
+  }
+  const low = classifyGap(dir, { start: start + 3550, end: start + 3550 + 240, load: quiet });
+  assert.equal(low.event, 'WATCH-GAP 4m', 'a gap the load does not explain raises at once, inside the hour');
+  const unread = classifyGap(dir, { start: start + 3560, end: start + 3560 + 240, load: null });
+  assert.equal(unread.event, 'WATCH-GAP 4m', 'an unreadable load explains nothing');
+  const next = classifyGap(dir, { start: start + 3700, end: start + 4000, load: busy });
+  assert.equal(next.event, 'WATCH-GAP 5m (load 3.20/core over 1.5)', 'an hour after the raised one, the next load gap raises');
+  assert.equal(existsSync(join(dir, 'watch-load-gap')), false, 'a raised event retires the note');
+  const slept = classifyGap(dir, { start: start + 4100, end: MORNING, load: busy, pair: { slept: BEDTIME + 4100, woke: MORNING } });
+  assert.match(slept.event, /^SLEPT /, 'a confirmed sleep raises SLEPT even under load and inside the hour');
+});
+
+test('AC-15: a held load gap leaves the watcher running and appears only in the full snapshot', t => {
+  const { home, program, watch } = gapFixture(t);
+  writeFileSync(join(program, 'last-snapshot.txt'), 'session local active RUN\n');
+  // The fleet's config sets a ceiling any measurable load is over, so both gaps are load-explained: the first raises, the second is held.
+  writeFileSync(join(home, 'config.env'), 'MAX_LOAD_PER_CORE=0.000001\n');
+  assert.match(watch(BEDTIME, BEDTIME + 420), /^EVENT\n> WATCH-GAP 7m \(load [0-9.]+\/core over 0\.000001\)\n$/);
+  const held = watch(BEDTIME + 420, BEDTIME + 840);
+  assert.match(held, /^HEARTBEAT/, 'the held gap does not end the watcher with an event');
+  assert.doesNotMatch(held, /WATCH-GAP|EVENT/);
+  assert.match(readFileSync(join(program, 'last-snapshot.txt'), 'utf8'), /^watch-load-gap \d+-\d+ 7m load /m);
 });

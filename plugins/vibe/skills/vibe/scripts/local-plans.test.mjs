@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { committedLocalPlans, knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix } from "./local-plans.mjs";
-import { copyVibe, PROVIDER_BINDING } from "./test-fixtures.mjs";
+import { copyVibe, isolatedVibeEnvironment, PROVIDER_BINDING } from "./test-fixtures.mjs";
+import { recordWorkerScope } from "../../../lib/vibe/scripts/worker-scope.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "local-plans.mjs");
 
@@ -70,4 +71,94 @@ test("the script stops with exit 4 and the reason and fix when its session's bou
   const run = spawnSync(process.execPath, [SCRIPT, "--worktree", worktree], { encoding: "utf8", env });
   assert.equal(run.status, 4, run.stdout + run.stderr);
   assert.match(JSON.parse(run.stdout).error, /acme-provider this session is bound to is no longer installed.*Fix: reinstall or update the acme-provider plugin/);
+});
+
+test("AC-3 AC-4: the write command stores exactly the session's own table and plan at the reported paths and refuses anything else", (t) => {
+  const { root } = repo(t);
+  const session = path.join(root, ".claude", "worktrees", "vibe-one");
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", "-b", "vibe/one", session]);
+  const source = path.join(root, "draft.md");
+  writeFileSync(source, "# table\n");
+  const write = (...args) => spawnSync(process.execPath, [SCRIPT, "--worktree", session, "write", "--from", source, ...args],
+    { cwd: session, encoding: "utf8", env: isolatedVibeEnvironment(root) });
+  const foreign = spawnSync(process.execPath, [SCRIPT, "--worktree", session, "write", "--from", source, "--kind", "decision-table"],
+    { cwd: root, encoding: "utf8" });
+  assert.match(JSON.parse(foreign.stdout).error, /must name this session's own worktree/);
+  const paths = localPlanPaths(session, { requestId: "req-1", binding: null });
+  const table = write("--kind", "decision-table");
+  assert.equal(table.status, 0, table.stdout + table.stderr);
+  assert.deepEqual(JSON.parse(table.stdout), { ok: true, written: paths.decisionTable });
+  assert.equal(readFileSync(paths.decisionTable, "utf8"), "# table\n");
+  writeFileSync(source, "# plan\n");
+  const plan = write("--kind", "plan", "--request-id", "req-1");
+  assert.equal(plan.status, 0, plan.stdout + plan.stderr);
+  assert.equal(readFileSync(paths.plan, "utf8"), "# plan\n");
+  writeFileSync(source, "# plan v2\n");
+  assert.equal(write("--kind", "plan", "--request-id", "req-1").status, 0, "an existing own plan is replaced");
+  assert.equal(readFileSync(paths.plan, "utf8"), "# plan v2\n");
+  const refused = (args, pattern) => {
+    const result = write(...args);
+    assert.notEqual(result.status, 0, args.join(" "));
+    assert.match(JSON.parse(result.stdout).error, pattern);
+  };
+  refused(["--kind", "config"], /--kind must be decision-table or plan/);
+  refused(["--kind", "plan"], /a plan needs --request-id/);
+  refused(["--kind", "plan", "--request-id", "../hooks/pre-commit"], /is not a request id/);
+  refused(["--kind", "plan", "--request-id", "req-1", "--path", path.join(root, ".git", "config")], /Unknown option/);
+  // A symlink at the plan path never redirects the write outside the session's own files.
+  rmSync(paths.plan);
+  symlinkSync(path.join(root, ".git", "config"), paths.plan);
+  refused(["--kind", "plan", "--request-id", "req-1"], /is not a regular file/);
+  assert.doesNotMatch(readFileSync(path.join(root, ".git", "config"), "utf8"), /plan v2/);
+});
+
+test("AC-4: the write command refuses a recorded conversation of another session, however the script is reached", (t) => {
+  const { root } = repo(t);
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "vibe-local-plans-home-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const session = (slug, record) => {
+    const worktree = path.join(root, ".claude", "worktrees", `vibe-${slug}`);
+    execFileSync("git", ["-C", root, "worktree", "add", "-q", "-b", `vibe/${slug}`, worktree]);
+    const gitDir = path.join(root, ".git", "worktrees", `vibe-${slug}`);
+    writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ slug, ...record }));
+    return { worktree, gitDir, table: localPlanPaths(worktree, { binding: null }).decisionTable };
+  };
+  const own = session("own", { pluginVersion: { conversation: "own-lead" }, codexSessions: { orchestrators: [{ id: "shared-lead" }], subagents: [{ id: "own-subagent" }] } });
+  const other = session("other", { pluginVersion: { conversation: "other-lead" }, codexSessions: { orchestrators: [{ id: "shared-lead" }], subagents: [] },
+    claudeSessions: { orchestrators: [{ id: "other-claude-lead" }] } });
+  writeFileSync(path.join(own.gitDir, "vibe-writer.json"), JSON.stringify({ workerId: "own-native-writer" }));
+  writeFileSync(path.join(other.gitDir, "vibe-writer.json"), JSON.stringify({ workerId: "other-native-writer" }));
+  recordWorkerScope("own-launched", own.worktree, home);
+  recordWorkerScope("other-launched", other.worktree, home);
+  recordWorkerScope("gone-launched", path.join(root, "gone"), home);
+  // A fleet thread starts in the owning checkout, before its session's worktree exists.
+  recordWorkerScope("checkout-launched", root, home);
+  const source = path.join(home, "draft.md");
+  writeFileSync(source, "# table\n");
+  const write = (conversation, { script = SCRIPT, cwd = own.worktree, worktree = own.worktree } = {}) =>
+    spawnSync(process.execPath, [script, "write", "--worktree", worktree, "--kind", "decision-table", "--from", source],
+      { cwd, encoding: "utf8", env: { ...isolatedVibeEnvironment(home), CLAUDE_CODE_SESSION_ID: conversation } });
+  const linked = path.join(home, "linked.mjs");
+  symlinkSync(SCRIPT, linked);
+  const copy = copyVibe(path.join(home, "copy"));
+  const copied = path.join(copy, "skills", "vibe", "scripts", "renamed.mjs");
+  copyFileSync(SCRIPT, copied);
+  const routes = { direct: {}, cd: { worktree: "." }, symlink: { script: linked }, "copied name": { script: copied } };
+  // Only a case-insensitive disk runs the script under another spelling.
+  const spelled = path.join(path.dirname(SCRIPT), "LOCAL-PLANS.mjs");
+  if (existsSync(spelled)) routes.case = { script: spelled };
+  for (const [name, route] of Object.entries(routes)) {
+    for (const conversation of ["other-launched", "other-native-writer", "other-lead", "other-claude-lead", "gone-launched"]) {
+      const refused = write(conversation, route);
+      assert.notEqual(refused.status, 0, `${name} ${conversation}`);
+      assert.match(refused.stdout, /conversation .* belongs to another session/, `${name} ${conversation}`);
+      assert.equal(existsSync(own.table), false, `${name} ${conversation}`);
+    }
+  }
+  for (const conversation of ["own-launched", "own-native-writer", "own-lead", "own-subagent", "shared-lead", "checkout-launched", "unrecorded", ""]) {
+    const admitted = write(conversation);
+    assert.equal(admitted.status, 0, conversation + admitted.stdout + admitted.stderr);
+    rmSync(own.table);
+  }
+  assert.equal(write("", { cwd: root }).status, 1, "with no conversation the working directory still decides");
 });

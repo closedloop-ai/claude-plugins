@@ -92,3 +92,39 @@ test("Sass @import reads every list item, including bare indented URLs, without 
   assert.equal(resolveImport(scss, "local.css", files), "apps/storybook/.storybook/local.css");
   assert.equal(resolveImport(scss, "https://example.com/font.css", files), undefined);
 });
+
+test("AC-13: Unicode type specifiers are erased and a Unicode value specifier survives", () => {
+  const source = `import { type Résumé as État } from "./types.js";
+    export { type Δ } from "./models.js";
+    import { type Résumé, État } from "./mixed.js";`;
+  assert.deepEqual(importSpecifiers("unicode.ts", source, { valueOnly: true }), ["./mixed.js"]);
+});
+
+test("AC-13: value-only specifiers drop type-only imports and re-exports and keep every value or mixed edge", () => {
+  const source = [
+    'import type { Summary } from "./type-named";',
+    'import type Default from "./type-default";',
+    'import type * as Types from "./type-namespace";',
+    'import { type A, type B } from "./type-specifiers";',
+    'import {\n  type C, // a comment\n  /* another */ type D,\n} from "./type-multiline";',
+    'export type { E } from "./type-reexport";',
+    'export type * from "./type-star";',
+    'export { type F } from "./type-export-specifier";',
+    'import { type G, value } from "./mixed";',
+    'import Fallback, { type H } from "./mixed-default";',
+    'import type from "./default-named-type";',
+    'import type, { I } from "./default-type-with-named";',
+    'import { type as Alias } from "./value-named-type";',
+    'import { value as other } from "./value";',
+    'import "./side-effect";',
+    'export * from "./star";',
+    'export { J } from "./reexport";',
+    'const lazy = import("./lazy");',
+  ].join("\n");
+  const file = "packages/api/src/types/agent-session.ts";
+  assert.deepEqual(importSpecifiers(file, source, { valueOnly: true }), [
+    "./mixed", "./mixed-default", "./default-named-type", "./default-type-with-named", "./value-named-type",
+    "./value", "./side-effect", "./star", "./reexport", "./lazy",
+  ]);
+  assert.equal(importSpecifiers(file, source).length, 18, "without the option every edge stays, as other rules expect");
+});

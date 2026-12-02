@@ -56,6 +56,11 @@
 // choice, else the last result. Every new chat runs the check again.
 // `resume` also writes the default context-guard.json when the home has none
 // (vibe's compaction hooks; the operator's 2026-11-09 ruling).
+// `start` and `resume`, run in a Claude Code or Codex chat, schedule the program's recurring worker check
+// themselves (worker-check-schedule.mjs: a vibe-owned background loop, every 15 minutes by default) and print
+// `WORKER-CHECK-SCHEDULED <pid>` or `WORKER-CHECK-LIVE <pid>`; the reading list prints
+// `WORKER-CHECK-MISSING(<why>)` while its heartbeat is missing or older than two intervals,
+// and `WORKER-CHECK-FAILING(<reason>)` while its last pass failed.
 // `check` prints, and exits 1 on, state outside the home or the program:
 // `FLAT <name>` (program state at the home's top), `OUTSIDE <link> -> <target>`
 // (a symlink in the home resolving outside it), `CONFIG <key>` (a per-program
@@ -84,6 +89,7 @@ import { bindChat, canonicalHome, canonicalProgram, chatBinding, chatHome, comma
 import { completeHandoff, HANDOVER_FILE, handoffProblems, recordCronDeleted, recordTold, startHandoff, stopRecordedWatcher, stopWatcher } from "./fleet-handoff.mjs";
 import { migrate } from "./fleet-migrate.mjs";
 import { skillFreshnessProblem } from "./skill-freshness.mjs";
+import { scheduleWorkerCheck, workerCheckHeartbeat } from "./worker-check-schedule.mjs";
 import { vibeScriptPath } from "../../../shared/vibe-install.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -205,6 +211,8 @@ export function resumeLines(home, { env = process.env, chat = commandChat(env) }
   }
   if (!resolved.program) return [...lines, `NO-ACTIVE-PROGRAM: start one with fleet-home.mjs start <slug>; it reads no earlier program's state`];
   lines.push(`ACTIVE ${resolved.program} ${resolved.dir}`, shapeLine(resolved.dir), pluginVersionLine(resolved.dir));
+  const workerCheck = workerCheckHeartbeat(resolved.dir);
+  if (!workerCheck.ok) lines.push(workerCheck.line);
   // Each chat writes its own program's handover (fleet-handoff.mjs); the home's shared one is read only while a program has none.
   const handover = [path.join(resolved.dir, HANDOVER_FILE), path.join(home, HANDOVER_FILE)].find((file) => existsSync(file));
   if (handover) lines.push(`READ ${handover}`);
@@ -491,7 +499,20 @@ export function launcherLines(home, { install = false, bin, env = process.env } 
     ...(onPath ? [] : [`NOT-ON-PATH ${dir}: add it to PATH, or run ${file} by its full path`])];
 }
 
-function main(argv, env = process.env) {
+/** The worker-check schedule line for the program `chat` runs in `home`; none outside a chat, which runs no orchestrator. */
+function scheduleLines(home, chat, env, spawnLoop) {
+  if (!chat) return [];
+  let dir;
+  try {
+    ({ dir } = chatProgramDir(home, chat, env));
+  } catch {
+    return [];
+  }
+  return existsSync(dir) ? [scheduleWorkerCheck(dir, { env, ...(spawnLoop ? { spawnLoop } : {}) })] : [];
+}
+
+/** The command line; `spawnLoop` replaces the worker check's detached start (tests). */
+export function main(argv, env = process.env, { spawnLoop } = {}) {
   const [command, ...rest] = argv;
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
     home: { type: "string" }, from: { type: "string" }, program: { type: "string" }, shape: { type: "string" }, "dry-run": { type: "boolean" }, settled: { type: "boolean" },
@@ -507,7 +528,7 @@ function main(argv, env = process.env) {
     if (!positionals[0]) throw new Error("Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--home <fleetHome>]");
     const { dir, takenFrom } = startProgram(home, positionals[0], values.shape, { env, chat, takeover: values.takeover });
     print([`started ${dir}`, shapeLine(dir), ...takenFrom.map((other) => `TAKEOVER ${other}: that chat ran ${positionals[0]}; if it is still open, stop it there`),
-      ...(chat ? [`BOUND ${positionals[0]} ${chat}`] : [])]);
+      ...(chat ? [`BOUND ${positionals[0]} ${chat}`] : []), ...scheduleLines(home, chat, env, spawnLoop)]);
     return 0;
   }
   if (command === "shape") {
@@ -523,7 +544,7 @@ function main(argv, env = process.env) {
   if (command === "resume") {
     const seeded = seedLines(home);
     const bound = positionals[0] ? resumeProgram(home, positionals[0], chat, env, values.takeover) : bindCurrent(home, chat, env);
-    print([...seeded, ...bound, ...resumeLines(home, { env, chat })]);
+    print([...seeded, ...bound, ...resumeLines(home, { env, chat }), ...scheduleLines(home, chat, env, spawnLoop)]);
     return 0;
   }
   if (command === "check") {

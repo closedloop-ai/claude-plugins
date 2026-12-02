@@ -1,54 +1,14 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import os from "node:os";
+import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { canonicalHome } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { fleetWriterRegistrations, worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { git, readSessionRecord, sessionLiveTicket } from "./session-record.mjs";
 
-function listDir(dir) {
-  try { return readdirSync(dir); } catch { return []; }
-}
-
-/** Writer registrations from known fleet programs, with their program directory. */
-export function fleetWriterRegistrations(env = process.env) {
-  const programs = new Set();
-  if (env.FLEET_HOME) {
-    const dir = path.join(canonicalHome(env.FLEET_HOME), "programs");
-    for (const name of listDir(dir)) programs.add(path.join(dir, name));
-  }
-  const bindings = path.join(env.HOME || os.homedir(), ".vibe-hook-scope", "fleet-binding");
-  for (const name of listDir(bindings).filter((file) => file.endsWith(".json"))) {
-    try {
-      const binding = JSON.parse(readFileSync(path.join(bindings, name), "utf8"));
-      if (typeof binding?.home === "string" && typeof binding.program === "string") {
-        programs.add(path.join(canonicalHome(binding.home), "programs", binding.program));
-      }
-    } catch { /* A broken file is not a fleet binding. */ }
-  }
-  return [...programs].flatMap((program) => {
-    try {
-      const board = JSON.parse(readFileSync(path.join(program, "board.json"), "utf8"));
-      return Object.values(board?.writers ?? {}).map((writer) => ({ program, writer }));
-    } catch { return []; }
-  });
-}
+export { fleetWriterRegistrations, worktreePrograms as fleetProgramsFor };
 
 /** Use a fleet's capture ledger only when exactly one program owns the checkout. */
 export function fleetLedgerFor(worktree, env = process.env) {
-  const programs = fleetProgramsFor(worktree, env);
+  const programs = worktreePrograms(worktree, env);
   return programs.length === 1 ? path.join(programs[0], "captures") : null;
-}
-
-/** Every fleet program whose board registers the checkout. */
-export function fleetProgramsFor(worktree, env = process.env) {
-  let top;
-  try { top = realpathSync(git(worktree, ["rev-parse", "--show-toplevel"])); } catch { return []; }
-  const programs = new Set();
-  for (const { program, writer } of fleetWriterRegistrations(env)) {
-    try {
-      if (realpathSync(writer.worktree) === top) programs.add(program);
-    } catch { /* A missing or remote-only path does not own this checkout. */ }
-  }
-  return [...programs];
 }
 
 /** Fallback for captures made directly in this clone. */

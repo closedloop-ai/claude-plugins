@@ -9,22 +9,30 @@ import test from "node:test";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { captureNativeReviewReceipt, captureReviewReceipt, REVIEW_ROLES, reviewReceiptProblems, verifiedReviewModel } from "./review-receipts.mjs";
 import { finalMarker } from "../../fleet-orchestrator/scripts/helpers.mjs";
+import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { gatePath, handoffGateProblem, memberNameProblems, mergeabilityProblem } from "../../handoff/scripts/handoff-gate-check.mjs";
 import { recordHandoffGate } from "../../../../vibe/skills/handoff/scripts/handoff-gate.mjs";
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 import { seedAlignedDecisionTable } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
+/** A Claude launcher's result and graph-using trace for one review role, written into `dir`. */
+function writeLauncherOutput(dir, prefix, { worktree, source, role, index }) {
+  const sessionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+  const tracePath = path.join(dir, `${prefix}${role}.jsonl`);
+  writeFileSync(tracePath, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__closedloop_graph__code_symbols" }] } })}\n${JSON.stringify({ type: "result", session_id: sessionId })}\n`);
+  const resultFile = path.join(dir, `${prefix}${role}-result.json`);
+  const output = { runtime: "claude", agentName: role, status: "DONE", sessionId, requestId: `${prefix}${index}`, tracePath, worktree: realpathSync(worktree), source,
+    graphToolAliases: ["mcp__closedloop_graph__code_symbols"], data: { findings: [] } };
+  writeFileSync(resultFile, JSON.stringify(output));
+  return { resultFile, output };
+}
+
 function gateReceipts(worktree) {
   const source = sourceIdentity(worktree);
   const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
   return REVIEW_ROLES.map((role, index) => {
-    const sessionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
-    const tracePath = path.join(gitDir, `stack-${role}.jsonl`);
-    writeFileSync(tracePath, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__closedloop_graph__code_symbols" }] } })}\n${JSON.stringify({ type: "result", session_id: sessionId })}\n`);
-    const resultFile = path.join(gitDir, `stack-${role}-result.json`);
-    writeFileSync(resultFile, JSON.stringify({ runtime: "claude", agentName: role, status: "DONE", sessionId,
-      requestId: `stack-${index}`, tracePath, worktree: realpathSync(worktree), source, graphToolAliases: ["mcp__closedloop_graph__code_symbols"], data: { findings: [] } }));
+    const { resultFile } = writeLauncherOutput(gitDir, "stack-", { worktree, source, role, index });
     const outFile = path.join(gitDir, `stack-${role}-receipt.json`);
     captureReviewReceipt({ worktree, resultFile, outFile, role });
     return outFile;
@@ -86,11 +94,84 @@ test("review receipts require all launcher roles, completion identity, graph use
   assert.match(reviewReceiptProblems(saved().slice(1), source).problems.join(), /guardrails.*exactly one/);
   writeFileSync(receipts[0].resultFile, JSON.stringify({ ...receipts[0].output, data: { findings: [{ id: "F1", blocking: true, evidence: "assertion flipped" }] } }));
   assert.throws(() => captureReviewReceipt({ worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] }), /list every material premise/);
+  // Receipts verify the launcher output copies kept beside them, so a change after capture is made to those copies.
+  writeFileSync(saved()[0].result.path, readFileSync(receipts[0].resultFile));
   assert.match(reviewReceiptProblems(saved(), source).problems.join(), /launcher output or trace changed/);
   writeFileSync(receipts[0].resultFile, JSON.stringify(receipts[0].output));
   writeFileSync(receipts[0].tracePath, `${JSON.stringify({ type: "result", session_id: receipts[0].output.sessionId })}\n`);
+  writeFileSync(saved()[0].result.path, readFileSync(receipts[0].resultFile));
+  writeFileSync(saved()[0].trace.path, readFileSync(receipts[0].tracePath));
   assert.throws(() => captureReviewReceipt({ worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] }), /no graph call/);
   assert.match(reviewReceiptProblems(saved(), source).problems.join(), /trace changed|graph calls missing/);
+});
+
+/** A committed worktree and a capture of each review role whose launcher output lives in `scratch`, outside it. */
+function scratchReceipts(prefix) {
+  const worktree = mkdtempSync(path.join(tmpdir(), prefix));
+  execFileSync("git", ["init", "-q", "-b", "vibe/example", worktree]);
+  writeFileSync(path.join(worktree, "app.txt"), "source\n");
+  execFileSync("git", ["-C", worktree, "add", "."]);
+  execFileSync("git", ["-C", worktree, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "base"]);
+  const source = sourceIdentity(worktree);
+  const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
+  const scratch = mkdtempSync(path.join(tmpdir(), `${prefix}scratch-`));
+  const roles = REVIEW_ROLES.map((role, index) => {
+    const { resultFile, output } = writeLauncherOutput(scratch, "s-", { worktree, source, role, index });
+    const outFile = path.join(gitDir, `${role}-receipt.json`);
+    return { role, resultFile, outFile, output, receipt: captureReviewReceipt({ worktree, resultFile, outFile, role }) };
+  });
+  return { worktree, source, gitDir, scratch, roles };
+}
+
+test("AC-1 AC-2 AC-3 an older launcher result without a worktree passes on matching identity; a present, different worktree is still refused", () => {
+  const { worktree, source, gitDir, roles } = scratchReceipts("review-receipts-skew-");
+  const [first, ...rest] = roles;
+  const legacyFile = path.join(gitDir, "legacy-result.json");
+  const withResult = (output) => {
+    writeFileSync(legacyFile, JSON.stringify(output));
+    return [{ ...first.receipt, result: evidenceFingerprint(legacyFile) }, ...rest.map((item) => item.receipt)];
+  };
+  const { worktree: _dropped, ...older } = first.output;
+  assert.deepEqual(reviewReceiptProblems(withResult(older), source).problems, [],
+    "AC-1: a result written before launchers recorded the worktree is accepted on its receipt's worktree when tree, session and request match");
+  assert.match(reviewReceiptProblems(withResult({ ...older, requestId: "another-request" }), source).problems.join(), /completion identity differs/,
+    "an older result that does not match its receipt still fails");
+  const sibling = path.join(gitDir, "sibling-checkout");
+  execFileSync("git", ["-C", worktree, "worktree", "add", "--detach", "-q", sibling, "HEAD"]);
+  assert.match(reviewReceiptProblems(withResult({ ...first.output, worktree: realpathSync(sibling) }), source).problems.join(),
+    /vibe-guardrails-reviewer: launcher worktree differs from receipt/, "AC-2: a present worktree that differs is still refused");
+
+  writeFileSync(first.resultFile, JSON.stringify(older));
+  assert.throws(() => captureReviewReceipt({ worktree, resultFile: first.resultFile, outFile: first.outFile, role: first.role }),
+    /older launcher.*relaunch/, "capturing a new receipt from an older result names the version skew and says to relaunch");
+});
+
+test("AC-7 receipt capture keeps each launcher output in the session's git directory, so a deleted scratch output still verifies", () => {
+  const { worktree, source, gitDir, scratch, roles } = scratchReceipts("review-receipts-kept-");
+  for (const { receipt, outFile } of roles) {
+    for (const kept of [receipt.result, receipt.trace]) {
+      assert.equal(path.dirname(kept.path), realpathSync(path.dirname(outFile)), "the copy sits next to its receipt");
+      assert.ok(kept.path.startsWith(realpathSync(gitDir) + path.sep), "inside the session's git directory");
+    }
+  }
+  // A receipt written outside the git directory (a pull request takeover) keeps its copies in the git directory itself.
+  const outside = mkdtempSync(path.join(tmpdir(), "review-receipts-kept-out-"));
+  const away = captureReviewReceipt({ worktree, resultFile: roles[0].resultFile, outFile: path.join(outside, "receipt.json"), role: roles[0].role });
+  for (const kept of [away.result, away.trace]) assert.equal(path.dirname(kept.path), realpathSync(gitDir), "a receipt outside the git directory keeps its copies there");
+  const sibling = path.join(outside, "sibling", "receipt.json");
+  mkdirSync(path.dirname(sibling));
+  const other = writeLauncherOutput(scratch, "other-", { worktree, source, role: roles[0].role, index: 7 });
+  const second = captureReviewReceipt({ worktree, resultFile: other.resultFile, outFile: sibling, role: roles[0].role });
+  assert.notEqual(second.result.path, away.result.path);
+  assert.notEqual(second.trace.path, away.trace.path);
+  rmSync(scratch, { recursive: true, force: true });
+  const saved = roles.map(({ outFile }) => JSON.parse(readFileSync(outFile, "utf8")));
+  assert.deepEqual(reviewReceiptProblems(saved, source), { problems: [], findings: [] }, "scratch cleanup does not void the recorded reviews");
+  assert.deepEqual(reviewReceiptProblems([JSON.parse(readFileSync(path.join(outside, "receipt.json"), "utf8")), ...saved.slice(1)], source),
+    { problems: [], findings: [] }, "nor an outside receipt after a second one with the same basename was captured");
+  writeFileSync(saved[0].trace.path, `${JSON.stringify({ type: "result", session_id: "changed" })}\n`);
+  assert.match(reviewReceiptProblems(saved, source).problems.join(), /vibe-guardrails-reviewer: launcher output or trace changed/,
+    "the kept copy is still bound to the bytes the receipt recorded");
 });
 
 test("member ticket names fit in the body without consuming the pull request title", () => {
@@ -364,6 +445,6 @@ test("a launcher receipt records the model its trace shows and the gate refuses 
   assert.equal(verifiedReviewModel(forged), null, "a recorded model the trace does not show is not proven");
   assert.match(reviewReceiptProblems([...receipts.slice(0, 3), forged], source).problems.join(), /recorded model differs from its trace/);
   assert.equal(verifiedReviewModel({ ...fable.receipt, runtime: "codex" }), null, "only a Claude launcher receipt proves a model this way");
-  writeFileSync(fable.tracePath, ran("claude-fable-5-2").concat({ type: "result", session_id: fable.receipt.sessionId, extra: true }).map(event => JSON.stringify(event)).join("\n"));
+  writeFileSync(fable.receipt.trace.path, ran("claude-fable-5-2").concat({ type: "result", session_id: fable.receipt.sessionId, extra: true }).map(event => JSON.stringify(event)).join("\n"));
   assert.equal(verifiedReviewModel(fable.receipt), null, "a trace changed after capture proves nothing");
 });

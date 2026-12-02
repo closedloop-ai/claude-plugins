@@ -12,10 +12,17 @@
 // still commits the merge. The session's entry keeps its own contents counts,
 // which the SAME writer updates to the merged tree before the commit.
 //
+// When the version file merged cleanly, the versions come from the merge base,
+// HEAD and MERGE_HEAD instead of the conflict stages. If main moved the version
+// too (both sides bumped to the same number), the session is bumped past main
+// in the merged version file and its entry is renumbered in each Version
+// History file it changed, also when nothing conflicts.
+//
 // Usage: storybook-version-merge.mjs --worktree <path>
 // Prints {"ok":true,"version","main","session","level","files"}; exits 2 when
-// no merge is in progress, a conflict lies outside the release files, or the
-// session did not bump its version (nothing it can settle mechanically).
+// no merge is in progress, a conflict lies outside the release files, there is
+// neither a release-file conflict nor a version collision, or the session did
+// not bump its version (nothing it can settle mechanically).
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
@@ -46,16 +53,43 @@ export function bump(version, level) {
  * them (newest first, above main's), renumbered to `version`. Null when the session did more than insert there.
  */
 export function mergeHistory(base, ours, theirs, sessionVersion, version) {
-  const lines = (text) => text.split(/(?<=\n)/);
-  const [b, o, t] = [base, ours, theirs].map(lines);
+  const insert = sessionInsert(base, ours);
+  if (insert === null) return null;
+  const t = lines(theirs);
+  if (insert.before.some((line, index) => t[index] !== line)) return null;
+  const added = renumber(insert.added, sessionVersion, version);
+  return [...t.slice(0, insert.before.length), added, ...t.slice(insert.before.length)].join("");
+}
+
+/**
+ * A Version History file git already merged cleanly, with the session's own inserted entries renumbered to `version`.
+ * Null when the session did more than insert, or its inserted lines are not in `merged` exactly once.
+ */
+function renumberHistory(base, ours, merged, sessionVersion, version) {
+  const insert = sessionInsert(base, ours);
+  if (insert === null) return null;
+  const at = merged.indexOf(insert.added);
+  if (at < 0 || merged.indexOf(insert.added, at + 1) >= 0) return null;
+  return merged.slice(0, at) + renumber(insert.added, sessionVersion, version) + merged.slice(at + insert.added.length);
+}
+
+function lines(text) {
+  return text ? text.split(/(?<=\n)/) : [];
+}
+
+function renumber(text, sessionVersion, version) {
+  return text.split(`"${sessionVersion}"`).join(`"${version}"`);
+}
+
+/** The lines the session inserted into `base` to make `ours` and the base lines above them; null for any other edit. */
+function sessionInsert(base, ours) {
+  const [b, o] = [base, ours].map(lines);
   let prefix = 0;
   while (prefix < b.length && prefix < o.length && b[prefix] === o[prefix]) prefix += 1;
   let suffix = 0;
   while (suffix < b.length - prefix && suffix < o.length - prefix && b[b.length - 1 - suffix] === o[o.length - 1 - suffix]) suffix += 1;
   if (b.length - prefix - suffix !== 0) return null;
-  if (b.slice(0, prefix).some((line, index) => t[index] !== line)) return null;
-  const added = o.slice(prefix, o.length - suffix).join("").split(`"${sessionVersion}"`).join(`"${version}"`);
-  return [...t.slice(0, prefix), added, ...t.slice(prefix)].join("");
+  return { before: b.slice(0, prefix), added: o.slice(prefix, o.length - suffix).join("") };
 }
 
 /** The version file's text with `field` set to `version`, keeping the rest of main's file. */
@@ -81,24 +115,44 @@ function main(argv) {
   const history = (release.historyFiles ?? []).map(pathMatcher);
   const conflicted = git(worktree, ["diff", "--name-only", "--diff-filter=U"]).split("\n").filter(Boolean);
   const outside = conflicted.filter((file) => file !== release.versionFile && !history.some((matches) => matches(file)));
-  if (conflicted.length === 0 || outside.length) return refuse(`conflicts outside the Storybook release files: ${outside.join(", ") || "none"}`);
+  if (outside.length) return refuse(`conflicts outside the Storybook release files: ${outside.join(", ")}`);
   const field = release.versionField ?? "version";
-  const stage = (number) => capturedJson(git(worktree, ["show", `:${number}:${release.versionFile}`]))[field];
-  const [base, session, mainVersion] = [1, 2, 3].map(stage);
+  // A conflicted version file has its three sides in the index; a clean one is read from the commits themselves.
+  const versionConflicted = conflicted.includes(release.versionFile);
+  const mergeBase = git(worktree, ["merge-base", "HEAD", "MERGE_HEAD"]);
+  const show = (revision, file) => git(worktree, ["show", `${revision}:${file}`]) + "\n";
+  const sides = versionConflicted ? [":1", ":2", ":3"] : [mergeBase, "HEAD", "MERGE_HEAD"];
+  const [base, session, mainVersion] = sides.map((revision) => capturedJson(show(revision, release.versionFile))[field]);
+  // A clean version file that main moved holds the same number on both sides: the session's bump collides with main's.
+  const collides = !versionConflicted && mainVersion === session && mainVersion !== base;
+  if (conflicted.length === 0 && !collides) return refuse("no Storybook release conflict or version collision to settle");
   const level = bumpLevel(base, session);
   if (!["major", "minor", "patch"].includes(level)) return refuse(`the session's version ${session} is not a bump of ${base}`);
-  const version = bump(mainVersion, level);
+  const version = versionConflicted || collides ? bump(mainVersion, level) : session;
   const resolved = new Map();
   for (const file of conflicted.filter((item) => item !== release.versionFile)) {
-    const [base, ours, theirs] = [1, 2, 3].map((number) => git(worktree, ["show", `:${number}:${file}`]) + "\n");
+    const [base, ours, theirs] = [":1", ":2", ":3"].map((stage) => show(stage, file));
     const merged = mergeHistory(base, ours, theirs, session, version);
     if (merged === null) return refuse(`${file}: the session did more than add its release entry; the writer resolves it`);
     resolved.set(file, merged);
   }
-  writeFileSync(path.join(worktree, release.versionFile), setVersion(git(worktree, ["show", `:3:${release.versionFile}`]) + "\n", field, version));
+  if (collides) {
+    const added = new Set(git(worktree, ["diff", "--name-only", "--diff-filter=A", mergeBase, "HEAD"]).split("\n"));
+    const changed = git(worktree, ["diff", "--name-only", mergeBase, "HEAD"]).split("\n")
+      .filter((file) => !conflicted.includes(file) && history.some((matches) => matches(file)));
+    for (const file of changed) {
+      const original = added.has(file) ? "" : show(mergeBase, file);
+      const merged = renumberHistory(original, show("HEAD", file), readFileSync(path.join(worktree, file), "utf8"), session, version);
+      if (merged === null) return refuse(`${file}: the session did more than add its release entry; the writer resolves it`);
+      resolved.set(file, merged);
+    }
+  }
+  const versionText = versionConflicted ? show(":3", release.versionFile) : readFileSync(path.join(worktree, release.versionFile), "utf8");
+  writeFileSync(path.join(worktree, release.versionFile), setVersion(versionText, field, version));
   resolved.forEach((text, file) => writeFileSync(path.join(worktree, file), text));
-  git(worktree, ["add", "--", ...conflicted]);
-  process.stdout.write(`${JSON.stringify({ ok: true, version, main: mainVersion, session, level, files: conflicted })}\n`);
+  const files = [...new Set([...conflicted, release.versionFile, ...resolved.keys()])];
+  git(worktree, ["add", "--", ...files]);
+  process.stdout.write(`${JSON.stringify({ ok: true, version, main: mainVersion, session, level, files })}\n`);
   return 0;
 }
 

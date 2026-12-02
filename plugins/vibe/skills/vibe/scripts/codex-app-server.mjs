@@ -4,6 +4,7 @@
 // check (hooks/list).
 
 import { spawn } from "node:child_process";
+import { performance } from "node:perf_hooks";
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -15,6 +16,7 @@ const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
  */
 export function codexAppServerRequest(executable, cwd, method, params, { timeoutMs = 20_000, label = "Codex App Server", clientName = "closedloop_vibe" } = {}) {
   return new Promise((accept, reject) => {
+    const startedAt = performance.now();
     const child = spawn(executable, ["app-server", "--stdio"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
     let buffer = "";
     let done = false;
@@ -29,7 +31,7 @@ export function codexAppServerRequest(executable, cwd, method, params, { timeout
       child.once("close", () => clearTimeout(force));
       if (error) reject(error); else accept(result);
     };
-    const timer = setTimeout(() => finish(new Error(`${label} timed out`)), timeoutMs);
+    const timer = setTimeout(() => finish(new Error(`${label} timed out after ${Math.round(performance.now() - startedAt)} ms`)), timeoutMs);
     child.stderr.resume();
     child.on("error", () => finish(new Error(`${label} could not start`)));
     child.on("close", () => finish(new Error(`${label} closed before answering`)));

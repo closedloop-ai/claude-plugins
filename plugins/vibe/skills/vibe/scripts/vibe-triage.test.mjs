@@ -743,7 +743,7 @@ test('ISS-14039: a Claude import accepts a Codex or trace-proven Fable 5.2 revie
   refreshImportWitness(worktree, { gate });
   assert.equal(cloudPrProblem(worktree, { gate }), null, 'a Fable 5.2 review proven by its trace clears the PR guard');
   assert.equal(readyForPr(request, { gate }).ready, true);
-  const fableTrace = reviewed[0].path.replace(/-receipt\.json$/, '.jsonl');
+  const fableTrace = JSON.parse(readFileSync(reviewed[0].path, 'utf8')).trace.path;
   writeFileSync(fableTrace, `${readFileSync(fableTrace, 'utf8')}\n`);
   assert.match(cloudPrProblem(worktree, { gate }), /changed|trace|evidence/i, 'a trace changed after capture no longer proves the model');
 });

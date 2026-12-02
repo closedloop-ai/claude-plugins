@@ -10,6 +10,8 @@
 //        --worker-id <managed thread ID> --role <agent name>
 //        --agent-definition <canonical file> --capabilities <recorded JSON> [--runtime claude|codex]
 //        [--owner <writer> --ticket <slug> --repo <owner/repo> --pr <n> --ending pr-terminal]
+//        helpers.mjs <orchDir> proof-session --worktree <session worktree> prints its id, commit and tree.
+//        With --owner <writer> and --ticket <slug>, it also attests the live scratch lease for remote scratch-run.
 //        helpers.mjs <orchDir> pid <name> <pid...> [--group]
 //        helpers.mjs <orchDir> resources <name> [--project <compose>] [--container <id>]...
 //        [--volume <id>]... [--network <id>]...
@@ -74,8 +76,9 @@ import { promptProblems } from "./skill-freshness.mjs";
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 
-import { prepareScratchLease, reconcileExpiredScratchHelpers, registerScratchProgram, runScratchStack,
+import { exportScratchProof, prepareScratchLease, reconcileExpiredScratchHelpers, registerScratchProgram, runScratchStack,
   scratchLeaseTerminal } from './scratch-cleanup.mjs';
+import { exportProofSession } from '../../vibe/scripts/session-record.mjs';
 import { failScript } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -560,7 +563,8 @@ function prepareTransition(action, entry, values, orchDir) {
     } else if (action === "start") {
       const reviewer = FINAL_KINDS.has(values.kind) ? prepareReviewerStart(orchDir, values, readInput, rememberVersion) : {};
       if (values.project && values.worktree) requireEmptyProject(values.project);
-      if (values.kind === "scratch") readLease = prepareScratchLease(orchDir, values.owner, values.worktree);
+      if (values.kind === "scratch") readLease = prepareScratchLease(orchDir, values.owner, values.worktree, values.ticket,
+        values["carried-lease"] === undefined ? undefined : JSON.parse(values["carried-lease"]));
       result = { ...reviewer, ...(values.worktree ? { worktree: path.resolve(values.worktree), source: readSource(values.worktree) } : {}) };
     }
   } catch (error) {
@@ -661,20 +665,30 @@ async function main(argv) {
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
       "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
+      "carried-lease": { type: "string" },
       container: { type: "string", multiple: true }, volume: { type: "string", multiple: true }, network: { type: "string", multiple: true },
     },
   });
-  if (!workDir || !["start", "pid", "resources", "final", "accepted", "abandoned", "stopped", "hand", "unhand", "status", "scratch-run"].includes(action)) {
+  if (!workDir || !["start", "pid", "resources", "final", "accepted", "abandoned", "stopped", "hand", "unhand", "status", "scratch-run", "proof-session"].includes(action)) {
     throw new Error("Usage: helpers.mjs <orchDir> start <name> [--kind reviewer|verifier|critic --brief <file> --worktree <dir> --worker-id <thread> --role <name> --agent-definition <file> --capabilities <file> [--runtime claude|codex]] | final|accepted|stopped|pid|resources|hand|unhand <name> | status");
   }
   const orchDir = resolveWorkDir(workDir).dir;
+  if (action === 'proof-session') {
+    if (!values.worktree) throw new Error('proof-session needs --worktree');
+    const proof = values.owner || values.ticket
+      ? exportScratchProof(orchDir, { owner: values.owner, ticket: values.ticket, worktree: values.worktree })
+      : exportProofSession(values.worktree);
+    process.stdout.write(JSON.stringify(proof) + '\n');
+    return 0;
+  }
   if (action === 'scratch-run') {
     const name = positionals[0];
     if (!name || !values.owner || !values.ticket || !values.worktree || !values["compose-file"]) {
       throw new Error('scratch-run needs name, owner, ticket, worktree, TTL and Compose file');
     }
     const result = runScratchStack({ orchDir, name, owner: values.owner, ticket: values.ticket,
-      worktree: values.worktree, ttlSeconds: Number(values["ttl-seconds"]), composeFile: values["compose-file"] });
+      worktree: values.worktree, ttlSeconds: Number(values["ttl-seconds"]), composeFile: values["compose-file"],
+      carriedLease: values["carried-lease"] });
     process.stdout.write(JSON.stringify(result) + '\n');
     return 0;
   }

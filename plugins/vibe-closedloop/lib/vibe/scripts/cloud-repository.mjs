@@ -78,7 +78,7 @@ export function codexEnvironment(request) {
 }
 
 /** Printed in the cloud before the lanes. A Claude cloud session sets CLAUDE_CODE_REMOTE; a local run leaves it unset. */
-export const PROVENANCE_COMMAND = 'echo "host=$(hostname)"; echo "remote=${CLAUDE_CODE_REMOTE:-}"; echo "origin=$(git remote get-url origin)"; echo "commit=$(git rev-parse HEAD)"';
+export const PROVENANCE_COMMAND = 'echo "host=$(hostname)"; echo "remote=${CLAUDE_CODE_REMOTE:-}"; echo "origin=$(git remote get-url origin)"; echo "commit=$(git rev-parse HEAD)"; echo "gitTree=$(git rev-parse HEAD^{tree})"';
 
 /** Why a reported provenance does not prove a cloud run of this repository and commit, or null. */
 export function provenanceProblem(provenance, { repository, commit }) {

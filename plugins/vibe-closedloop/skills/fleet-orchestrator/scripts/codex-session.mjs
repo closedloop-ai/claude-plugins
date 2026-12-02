@@ -864,8 +864,8 @@ async function main() {
   exitAfterTotalTimeout();
   let options, fleetClaim;
   try {
-    if (process.argv.length === 3 && process.argv[2] === 'verified-plugin-root') {
-      console.log(verifiedPluginRoot());
+    if (process.argv.length <= 4 && process.argv[2] === 'verified-plugin-root') {
+      console.log(verifiedPluginRoot(process.argv[3]));
       process.exit(0);
     }
     options = parseCli(process.argv.slice(2));

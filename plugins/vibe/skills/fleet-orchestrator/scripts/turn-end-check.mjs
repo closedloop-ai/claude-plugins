@@ -72,7 +72,8 @@ export function turnEndProblems({ writer, worktree, holders, jobs, watcher, star
   return { ok: lines.length === 0, lines: lines.length ? lines : [`turn-end ok${handed.length ? `; handed ${handed.map((holder) => `${holder.lock} to ${holder.job}`).join(', ')}` : ''}`] };
 }
 
-function within(cwd, worktree) {
+/** Whether a slot holder's `cwd` is `worktree` or inside it. */
+export function within(cwd, worktree) {
   if (!cwd || !worktree) return false;
   let root;
   try { root = realpathSync(worktree); } catch { root = path.resolve(worktree); }

@@ -25,8 +25,12 @@ source's verifier failures: `{id, blocking, evidence, premises}` entries, or
 clear handoff by reporting only a narrative summary.
 "Read-only" here means no product source, test, or live record mutations.
 The existing `pre-pr` procedure writes its owned private
-`<gitdir>/vibe-pr-evidence.json` and `pre-pr-lanes.mjs` writes
-`<gitdir>/vibe-lane-results.json`; these are required verification receipts.
+`<gitdir>/vibe-pr-evidence.json`, a required verification receipt. Lane
+records in `<gitdir>/vibe-lane-results.json` belong to the session's writer:
+you run `pre-pr-lanes.mjs check` only, which reads them and writes nothing for
+you, and `pre-pr-lanes.mjs run`, `witness` and `record` refuse you with a
+message naming the writer. Report each missing lane to the writer, who runs,
+witnesses and records it.
 Save the repository-declared lane report as `<gitdir>/vibe-lane-report.txt`.
 > Provider `recipes` (block `lane-default` of `agents/vibe-verify-worker.md`)
 The `control` procedure may write only its own gitignored `.control/` runtime
@@ -106,8 +110,8 @@ otherwise record the exact limitation and rely on the checks the repository
 runs on its pull requests. Never trigger CI or reviews manually.
 
 When the repository's root rule permits a targeted local E2E lane,
-`pre-pr-lanes.mjs check` prints `TARGETED-E2E` with how to record it; otherwise
-the full local lane is required. Describe a later full lane only where the
+`pre-pr-lanes.mjs check` prints `TARGETED-E2E` with how the writer records it;
+otherwise the full local lane is required. Describe a later full lane only where the
 repository actually runs it, never as a pull-request check by assumption.
 <!-- end generic: existing-checks -->
 > Provider `recipes` (block `existing-checks` of `agents/vibe-verify-worker.md`)

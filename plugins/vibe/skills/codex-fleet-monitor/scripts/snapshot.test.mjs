@@ -272,3 +272,30 @@ test('board lines are snapshot lines: a scope change the writer has not acknowle
   assert.equal(boardRun('writer', 'w1', '--ready', git('rev-parse', 'HEAD')).status, 0);
   assert.doesNotMatch(f.run('ok'), /^board /m);
 });
+
+test('AC-7 AC-8: each machine prints one docker-disk line: UNREADABLE on a failed probe, ok at 80,000,000,000 free bytes, LOW under it', TIMEOUT, () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote');
+  const dockerRoot = join(f.root, 'docker-root-dir');
+  mkdirSync(remote);
+  mkdirSync(dockerRoot);
+  writeLoopbackSsh(join(f.root, 'bin'), join(f.root, 'ssh-args'));
+  writeRemoteCodexStub(join(f.root, 'bin'), PLUGIN_ROOT);
+  // df answers in 1024-byte blocks, as docker-disk-admission.mjs reads it.
+  writeFileSync(join(f.root, 'bin', 'df'), '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 1 1 $(cat "$FAKE_ROOT/df-available") 1% /"\n', { mode: 0o755 });
+  writeFileSync(join(f.work, 'config.env'), `REMOTE_HOST=loopback\nREMOTE_STATE_DIR=${remote}\nREMOTE_SHELL="bash -c"\nCLAUDE_USAGE=0\n`);
+  writeFileSync(join(f.work, 'prs.txt'), '');
+  const disk = (output) => output.split('\n').filter((line) => line.startsWith('docker-disk '));
+  assert.deepEqual(disk(f.run('ok')), [
+    'docker-disk local UNREADABLE(docker probe is unreadable: no daemon)',
+    'docker-disk remote UNREADABLE(docker probe is unreadable: no daemon)',
+  ]);
+  writeFileSync(join(f.root, 'docker-root'), `${dockerRoot}\n`);
+  writeFileSync(join(f.root, 'df-available'), '78125000');
+  assert.deepEqual(disk(f.run('ok')), ['docker-disk local ok free=80000000000', 'docker-disk remote ok free=80000000000']);
+  writeFileSync(join(f.root, 'df-available'), '78124999');
+  assert.deepEqual(disk(f.run('ok')), [
+    'docker-disk local LOW free=79999998976 threshold=80000000000',
+    'docker-disk remote LOW free=79999998976 threshold=80000000000',
+  ]);
+});

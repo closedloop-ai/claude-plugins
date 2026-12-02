@@ -40,6 +40,9 @@
 // and cache are reconciled in that order; a refusal retains a private pending
 // record. Caller and foreign projects stay.
 //
+// On a machine whose fleet config bars heavy work (LOCAL_HEAVY_BARRED=1, read as fleet.sh reads it), `run` starts
+// nothing and exits 78 naming the remote heavy slot.
+//
 // `run` exits with the command's own code. When the stack stays busy past
 // `--wait-seconds` (default 3600) it runs nothing, prints
 // {"status":"busy","holder":{...}} and exits 75. `status` prints
@@ -68,6 +71,7 @@ import { captureOwnedDockerResources, plannedLocalTags, reconcileGeneratedE2E, r
   removeOwnedDockerResources, reserveGeneratedE2E } from './owned-docker.mjs';
 import { e2eWaitersDir, readE2eWaiters, waitForReloadFence, writeAtomic } from './owned-state.mjs';
 import { failScript } from "./provider.mjs";
+import { fleetHeavyPolicy, HEAVY_BAR_EXIT, HEAVY_BAR_MESSAGE } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export { isContainerizedBuild, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
@@ -329,6 +333,10 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
     throw new Error("Usage: e2e-lock.mjs run --head <sha> [--owner <writer>] [--label <label>] [--ticket <slug>] [--wait-seconds <n>] [--lock-dir <dir>] [--foreign-compose <project>]... <command> [args...]");
   }
   const worktree = worktreeOf(process.cwd());
+  if (fleetHeavyPolicy(process.env, undefined, worktree).barred) {
+    process.stderr.write(`e2e-lock: ${HEAVY_BAR_MESSAGE}; nothing started\n`);
+    return HEAVY_BAR_EXIT;
+  }
   const enteredSource = testedSource(worktree, values.head);
   const tested = enteredSource.head;
   const waitSeconds = values["wait-seconds"] === undefined ? DEFAULT_WAIT_SECONDS : Number(values["wait-seconds"]);

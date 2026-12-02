@@ -4,11 +4,17 @@
 // unhandled. watch.sh writes <workDir>/watcher.json at start, after every
 // tick and on exit; this reads it.
 //
-// Usage: watcher.mjs <workDir> [--now <iso>]
+// Usage: watcher.mjs <workDir> [--now <iso>] [--worker-check]
 //
 // Prints `watcher ok pid=<p> tick=<n>s ago`, or `watcher MISSING(<why>)` and
 // exits 1. A watcher is live when watcher.json has no exitedAt, its pid is
 // alive and its last tick is within twice its interval plus 120 seconds.
+// For a program in a fleet home it also prints `WORKER-CHECK-MISSING(<why>)`
+// while the recurring worker check's heartbeat is missing or older than two
+// intervals (fleet-home.mjs start and resume schedule that check), or
+// `WORKER-CHECK-FAILING(<reason>)` while its last pass failed; the exit
+// status stays the watcher's. `--worker-check` prints only that line, with no
+// age in it, for watch.sh's snapshot, so the armed watcher wakes on it.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -17,6 +23,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
+const { workerCheckHeartbeat } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
 
 const TICK_SLACK_SECONDS = 120;
 
@@ -42,6 +49,12 @@ export function watcherState(workDir, now = Date.now()) {
   return { ok: true, line: `watcher ok pid=${state.pid} tick=${age}s ago` };
 }
 
+/** The worker check's heartbeat for `workDir`: `{ ok, line }`; null for a work dir that is not a program in a fleet home. */
+export function workerCheckState(workDir, now = Date.now()) {
+  const resolved = resolveWorkDir(workDir);
+  return resolved.home ? workerCheckHeartbeat(resolved.dir, now) : null;
+}
+
 function missing(why) {
   return { ok: false, line: `watcher MISSING(${why})` };
 }
@@ -59,14 +72,21 @@ function isAlive(pid) {
 }
 
 function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { now: { type: "string" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { now: { type: "string" }, "worker-check": { type: "boolean" } } });
   const [workDir] = positionals;
   if (!workDir) {
-    process.stderr.write("Usage: watcher.mjs <workDir: a fleet home, program dir or flat work dir> [--now <iso>]\n");
+    process.stderr.write("Usage: watcher.mjs <workDir: a fleet home, program dir or flat work dir> [--now <iso>] [--worker-check]\n");
     return 2;
   }
-  const { ok, line } = watcherState(resolveWorkDir(workDir).dir, values.now ? Date.parse(values.now) : Date.now());
-  process.stdout.write(`${line}\n`);
+  const now = values.now ? Date.parse(values.now) : Date.now();
+  const workerCheck = workerCheckState(workDir, now);
+  const flagged = workerCheck && !workerCheck.ok ? [workerCheck.line] : [];
+  if (values["worker-check"]) {
+    process.stdout.write(flagged.map((line) => `${line}\n`).join(""));
+    return 0;
+  }
+  const { ok, line } = watcherState(resolveWorkDir(workDir).dir, now);
+  process.stdout.write([line, ...flagged].map((entry) => `${entry}\n`).join(""));
   return ok ? 0 : 1;
 }
 

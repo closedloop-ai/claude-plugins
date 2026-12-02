@@ -18,7 +18,7 @@ import { graphCalls, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/
 import { pluginScriptProblems } from "../../../plugins/vibe/lib/vibe/scripts/plugin-script-references.mjs";
 import { assembleProviderText, boundWith, connectionLabel, ProviderBroken, providerProbeProblem, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { briefProviderProblem } from "../../../plugins/vibe/lib/vibe/scripts/provider-brief.mjs";
-import { isModelName, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
+import { isModelName, LAUNCHED_AGENT_ENV, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
 import { recordWorkerScope } from "../../../plugins/vibe/lib/vibe/scripts/worker-scope.mjs";
 import { isHandoverContext, isPublisherContext, MissingSessionError, recordContextSchema, recordModes, resolveRecordContext } from "./record-context.js";
 import { CLAUDE_OPERATION_OWNER } from "./main-sync-state.js";
@@ -338,11 +338,13 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
   const verifyEvidencePolicy = input.agentName === "vibe-verify-worker"
     ? "This is a source read-only verification role. Never edit product source, tests, fixtures, snapshots, catalog or allowlists. "
       + "Bash may write only owned private verification artifacts: <gitdir>/vibe-pr-evidence.json, "
-      + "<gitdir>/vibe-lane-report.txt from the repository-declared lane source, <gitdir>/vibe-lane-results.json "
-      + "through pre-pr-lanes.mjs, typed lane run receipts, verifier-owned Storybook birth records and logs in its private git directory, "
+      + "<gitdir>/vibe-lane-report.txt from the repository-declared lane source, "
+      + "verifier-owned Storybook birth records and logs in its private git directory, "
       + "and .control/ runtime files from "
       + "the repository control command in control mode. Move only this turn's control captures to "
       + "the private git directory before publication. "
+      + "Lane records (<gitdir>/vibe-lane-results.json, the typed lane run receipts) belong to the session's writer: "
+      + "run pre-pr-lanes.mjs check only, never its run, witness or record, and report each missing lane to the writer. "
       + `Never write a ${connectionLabel(binding, "tickets", "tracker") ?? "tracker"} or session record. `
     : "";
   const storybookEvidencePolicy = input.agentName === "vibe-storybook-decomposer"
@@ -522,7 +524,7 @@ export async function runWorker(rawInput: unknown) {
       ...(operationContext ? { operationContext } : {}), ...referenceImagesFor(input.agentName, place.dir),
       input: turnInput }), timeoutMs, trace, input.allowCredits === true, (processGroupId) => {
         if (persistent && lease) attachClaudeProcess(input.worktree, workerId, lease, processGroupId);
-      }, !input.mainSyncValidation);
+      }, !input.mainSyncValidation, input.agentName);
     process.removeListener("SIGTERM", cancelBeforeLaunch);
     process.removeListener("SIGINT", cancelBeforeLaunch);
     const output = await launch;
@@ -592,12 +594,14 @@ export async function runWorker(rawInput: unknown) {
 /** Owns only the spawned child and its streams; bounded failure never falls back to another session. */
 async function launchProcessOnce(args: string[], granted: readonly string[], cwd: string, input: string,
   timeoutMs: number, startupTimeoutMs: number | null, trace: number, allowCredits: boolean,
-  attach: (pid: number) => void, excludeToolWait: boolean) {
+  attach: (pid: number) => void, excludeToolWait: boolean, agentName: string) {
   return await new Promise<{ status: WorkerStatus; summary: string; data?: Record<string, unknown>; sessionId: string;
     rateLimit?: ClaudeRateLimit }>((resolve, reject) => {
     // A caller's own CLAUDE_CODE_MCP_STARTUP_WAIT_MS wins, a budget too short for any wait keeps Claude's default,
     // and an older Claude ignores the unknown name.
-    const env = { ...process.env };
+    // The launched role reaches every script the worker runs (pre-pr-lanes.mjs refuses reviewer and verifier lane writes);
+    // it replaces any role a nested launch inherited.
+    const env: NodeJS.ProcessEnv = { ...process.env, [LAUNCHED_AGENT_ENV]: agentName };
     const mcpWait = childMcpStartupWaitMs(timeoutMs, startupTimeoutMs);
     if (mcpWait > 0) env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS ??= String(mcpWait);
     const child: ChildProcessWithoutNullStreams = spawn("claude", args, { cwd, env, detached: process.platform !== "win32",
@@ -753,7 +757,7 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
 
 /** Retry only a pending MCP init, after owned cleanup, under the same worker identity and deadline. */
 async function launchProcess(args: string[], granted: readonly string[], cwd: string, input: string,
-  timeoutMs: number, trace: number, allowCredits: boolean, attach: (pid: number) => void, excludeToolWait: boolean) {
+  timeoutMs: number, trace: number, allowCredits: boolean, attach: (pid: number) => void, excludeToolWait: boolean, agentName: string) {
   const started = Date.now();
   const turnDeadline = started + timeoutMs;
   let readinessDeadline: number | null = null;
@@ -768,7 +772,7 @@ async function launchProcess(args: string[], granted: readonly string[], cwd: st
     try {
       return await launchProcessOnce(attemptArgs, granted, cwd, input,
         budget.turnTimeoutMs, readinessDeadline === null ? null : budget.startupTimeoutMs,
-        trace, allowCredits, attach, excludeToolWait);
+        trace, allowCredits, attach, excludeToolWait, agentName);
     } catch (error) {
       if (!(error instanceof PendingMcpError)) throw error;
       lastPending = error;

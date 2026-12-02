@@ -6,7 +6,9 @@
 // define: the recipe's formatter on the changed files, each of its checks, the
 // lanes its lane report names (through `pre-pr-lanes.mjs`, which owns their
 // records, the not-run rules and main-preexisting), and the selected tests the
-// verify worker supplies. Every command goes through `run-bounded.mjs`. With no
+// verify worker supplies. A launched reviewer or verifier runs no lane: each
+// missing lane is `not-run`, owned by the session's writer, who runs,
+// witnesses and records it. Every command goes through `run-bounded.mjs`. With no
 // recipe every check is `blocked` with that reason, and the worker runs the
 // repository's documented checks by hand.
 //
@@ -50,12 +52,16 @@
 // default `<gitdir>/vibe-verify-evidence.json`).
 
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RESULT_PREFIX } from "./run-bounded.mjs";
+import { fileReaderTests } from "./graph-pack.mjs";
+import { isE2ePath } from "./test-files.mjs";
 import { reportLanes } from "./pre-pr-lanes.mjs";
+import { launchedReviewerOrVerifier } from "./agent-models.mjs";
 import { budgetDisabled, createBudget, resolveSettings } from "./heavy-budget.mjs";
 import { classifyLane, LaneKind, poolSizeFor, runScheduled } from "./lane-pool.mjs";
 import { readRun, RunExit, startBackground, waitForRun, writeRecord } from "./verify-background.mjs";
@@ -252,6 +258,8 @@ export function createVerifyRun({
       return { done: lanes.map((lane) => required(`lane: ${lane}`, lane, Status.Blocked, { reason, exitCode: checkRun.status, evidenceTail })) };
     }
     const checked = parseLaneCheck(checkRun.stdout);
+    // A launched reviewer or verifier leaves every missing lane to the writer, who owns lane runs and records.
+    const readOnlyAgent = launchedReviewerOrVerifier(env);
     const entries = lanes.map((lane) => {
       const name = `lane: ${lane}`;
       const notRun = checked.notRun.find((item) => item.lane === lane);
@@ -264,6 +272,7 @@ export function createVerifyRun({
       if (!checked.missing.includes(lane)) return { record: required(name, lane, Status.Cached, { reason: "a passing record at this head exists from an earlier run" }) };
       const key = `${head}\u0000${lane}`;
       if (useCache && cache[key]) return { record: required(name, lane, Status.Cached, { cachedFrom: { head: cache[key].head, ranAt: cache[key].at } }) };
+      if (readOnlyAgent) return { record: required(name, lane, Status.NotRun, { reason: `${readOnlyAgent} cannot run or record lanes: the session's writer runs, witnesses and records it`, owner: "writer" }) };
       const schedule = classifyLane(lane, env);
       return { name, lane, key, worktree, head, reportFile, schedule };
     });
@@ -330,8 +339,8 @@ export function createVerifyRun({
     const byCommand = new Map();
     for (const entry of entries) {
       const command = typeof entry?.command === "string" ? entry.command.trim() : "";
-      const key = command || `no-command:${entry?.file}`;
-      const group = byCommand.get(key) ?? { command, files: [], tests: new Set(), selectors: new Set() };
+      const key = entry?.argv ? JSON.stringify(entry.argv) : command || `no-command:${entry?.file}`;
+      const group = byCommand.get(key) ?? { command, argv: entry?.argv, files: [], tests: new Set(), selectors: new Set() };
       group.files.push(entry?.file);
       for (const test of entry?.tests ?? []) group.tests.add(test);
       if (entry?.selector) group.selectors.add(entry.selector);
@@ -340,7 +349,7 @@ export function createVerifyRun({
     return [...byCommand.values()].map((group) => {
       const base = { name: `tests: ${group.command || group.files.join(", ")}`, required: false, files: group.files, tests: [...group.tests], selectors: [...group.selectors] };
       if (!group.command) return { ...base, command: null, status: Status.NotRun, owner: "verify-worker", reason: "the selection named no command to run its tests" };
-      const [command, ...args] = group.command.split(/\s+/);
+      const [command, ...args] = group.argv ?? group.command.split(/\s+/);
       const result = bounded(TIME_LIMITS.tests, command, args, worktree);
       const done = outcome(result, TIME_LIMITS.tests);
       return { ...base, command: group.command, status: done.status, exitCode: result.status, durationMs: result.durationMs, ...(done.reason ? { reason: done.reason } : {}), ...(done.evidenceTail ? { evidenceTail: done.evidenceTail } : {}), ...(result.load ? { load: result.load } : {}) };
@@ -379,11 +388,23 @@ export function createVerifyRun({
         seconds: check.seconds, ...common })),
     );
     onProgress({ stage: "checks", names: evidence.checks.map((check) => `${check.name}: ${check.status}`) });
-    return { evidence, common: { ...common, recipe }, state, cache, cacheFile, useCache };
+    return { evidence, common: { ...common, recipe }, changed, state, cache, cacheFile, useCache };
   }
 
-  function conclude({ evidence, state, cache, cacheFile, useCache }, { worktree, testsFile }) {
-    evidence.checks.push(...selectedTests({ entries: testsFile ? parseJson(read(testsFile), null) : null, worktree }));
+  function conclude({ evidence, changed, state, cache, cacheFile, useCache }, { worktree, testsFile }) {
+    const incoming = testsFile ? parseJson(read(testsFile), null) : null;
+    const entries = Array.isArray(incoming) ? [...incoming] : [];
+    const covered = new Set(entries.filter(entry => entry?.command).flatMap(entry => entry.tests ?? []));
+    const inventory = readGitInventory(worktree, ["ls-files", "-z"], { run });
+    const files = inventory.status === 0 ? inventory.stdout.split("\0").filter(Boolean) : [];
+    for (const [file, readers] of fileReaderTests(worktree, changed, files, read)) {
+      for (const { test, node } of readers) {
+        if (covered.has(test)) continue;
+        entries.push({ file, tests: [test], selector: "file-reader",
+          ...(node && !isE2ePath(test) ? { command: `node --test ${test}`, argv: [process.execPath, "--test", `./${test}`] } : {}) });
+      }
+    }
+    evidence.checks.push(...selectedTests({ entries: entries.length || Array.isArray(incoming) ? entries : null, worktree }));
     evidence.coveredByNoLane = state.coveredByNoLane;
     if (useCache) write(cacheFile, `${JSON.stringify(cache, null, 2)}\n`);
     return finish(evidence);

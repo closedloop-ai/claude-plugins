@@ -47,9 +47,49 @@ export function sessionRecordPath(worktree) {
   return recordPath(worktree);
 }
 
-/** Reads the persisted record without adding surface-specific defaults. */
+/** Reads the persisted record without adding surface-specific defaults. Proof worktrees have no record. */
 export function readSessionRecord(worktree) {
   return readSessionRecordFile(recordPath(worktree));
+}
+
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const SESSION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Verify the lead's session id, commit and tree against a clean proof worktree.
+ * The tuple gives a proof location an identity without granting session-record access.
+ */
+export function proofSession(worktree, identity) {
+  const { sessionId, head, tree } = identity ?? {};
+  if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)
+    || typeof head !== "string" || !COMMIT.test(head) || typeof tree !== "string" || !COMMIT.test(tree)
+    || Object.keys(identity).length !== 3) {
+    throw new Error("proof session requires a session id, exact commit and tree hash");
+  }
+  if (realpathSync(worktree) !== realpathSync(git(worktree, ["rev-parse", "--show-toplevel"]))) {
+    throw new Error("proof session requires the exact proof worktree root");
+  }
+  if (existsSync(recordPath(worktree))) throw new Error(`proof session refused: ${worktree} has its own session record`);
+  const [actual, actualTree] = git(worktree, ["rev-parse", "HEAD", "HEAD^{tree}"]).split("\n");
+  if (actual !== head) throw new Error(`proof worktree ${worktree} is at ${actual}, not the session's exact commit ${head}`);
+  if (actualTree !== tree) throw new Error(`proof worktree ${worktree} does not match the session's exact tree ${tree}`);
+  if (git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
+    throw new Error("proof worktree has changes outside the session's exact tree");
+  }
+  return { sessionId, head, tree, branch: `vibe/${sessionId}` };
+}
+
+/** Capture only the proof identity from the originating session's own clean worktree. */
+export function exportProofSession(worktree) {
+  const record = readSessionRecord(worktree);
+  if (!SESSION_ID.test(record?.slug ?? "") || git(worktree, ["branch", "--show-current"]) !== `vibe/${record.slug}`) {
+    throw new Error("proof session requires the originating vibe worktree");
+  }
+  if (git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
+    throw new Error("proof session requires a clean originating worktree");
+  }
+  const [head, tree] = git(worktree, ["rev-parse", "HEAD", "HEAD^{tree}"]).split("\n");
+  return { sessionId: record.slug, head, tree };
 }
 
 /** Read the current contents of a session record previously resolved for this worktree. */

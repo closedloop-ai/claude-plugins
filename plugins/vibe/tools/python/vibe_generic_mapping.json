@@ -1,4 +1,5 @@
 {
+ "283e81a06acd8fc69f2c": "Skill discovery still calls the core-owned skills/list API with the existing client identity. Its timeout now reflects the measured inventory stage and its diagnostic names skills/list: plugins/vibe/skills/cl-sweep/scripts/resolve-core-skill.mjs",
  "001414250b9d832d49ad": "moved to the provider: plugins/vibe/skills/handoff/scripts/diff-rules.mjs:610 (documents, packages/app/documents/components/document-detail-header.tsx)",
  "005f1bb7343123b148bf": "test or eval rewritten with a bound provider fixture or generic twin: plugins/vibe/skills/handoff/scripts/live-ticket-check.test.mjs",
  "006b12fbf99ae1781a7f": "moved to the provider: plugins/vibe/skills/vibe/scripts/area-paths.mjs:7 (apps/desktop/src/renderer/, desktop, packages/app/)",

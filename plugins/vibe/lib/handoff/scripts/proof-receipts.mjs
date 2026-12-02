@@ -680,8 +680,9 @@ const quotedIn = (entry) => entry.in ?? "ticket";
  * What keeps this source from opening or pushing a pull request: a missing flag-keys record, a bug fix (a recorded kind,
  * or a session plan that classifies the work as one) without a reproduction or accepted reason, an operator command
  * in the body, the ticket or a changed runbook without a matching passing run, and an added or changed test without a
- * mutation proof. With `head` the committed tree of that commit is
- * checked (fleet push-check); otherwise the worktree's current source.
+ * mutation proof. Diff-scoped checks start at the common ancestor with the base
+ * branch. With `head` the committed tree is checked (fleet push-check);
+ * otherwise the worktree's current source is checked.
  */
 export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {} } = {}) {
   const record = readSessionRecord(worktree);
@@ -689,7 +690,9 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
   const ticket = sessionLiveTicket(record ?? {});
   if (suppliedTicket == null && ticket) problems.push(`the live ticket ${ticket}'s body was not supplied (--ticket <file>); its commands and bug-report signal cannot be checked`);
   const ticketText = suppliedTicket ?? "";
-  const fullHead = head ? execFileSync("git", ["-C", worktree, "rev-parse", "--verify", "--end-of-options", `${head}^{commit}`], { encoding: "utf8" }).trim() : null;
+  const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8" }).trim();
+  const fullHead = head ? git("rev-parse", "--verify", "--end-of-options", `${head}^{commit}`) : null;
+  const comparisonBase = git("merge-base", "--", fullHead ?? "HEAD", base);
   const current = fullHead ? committedSourceIdentity(worktree, fullHead) : sourceIdentity(worktree);
   const receipt = readProofReceipt(worktree);
   const signal = BUG_REPORT.test(ticketText) || BUG_SUMMARY.test(record?.summary ?? "");
@@ -699,9 +702,9 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
   if (featureProblem) problems.push(`the work is recorded as a feature over the ticket's bug-report signal: ${featureProblem} (proof-receipts.mjs accept --for feature)`);
   if (kind === "bug-fix") problems.push(...reproductionProblems(receipt, current, ticketText, ticket));
   problems.push(...commandProblems(receipt, [...found(operatorCommands(bodyText), "body"), ...found(operatorCommands(ticketText), "ticket"),
-    ...runbookCommands(worktree, base, fullHead)], current, ticket));
+    ...runbookCommands(worktree, comparisonBase, fullHead)], current, ticket));
   const view = sourceView(worktree, fullHead, current);
-  problems.push(...testProofProblems(worktree, base, fullHead, receipt, current, runs, view), ...mutantInventoryProblems(worktree, receipt, view));
+  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view), ...mutantInventoryProblems(worktree, receipt, view));
   return problems;
 }
 

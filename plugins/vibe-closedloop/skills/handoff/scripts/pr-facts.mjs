@@ -32,6 +32,7 @@ import { surfaceFixProblems } from "./surface-fix-evidence.mjs";
 import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { readTemplate, templateHeadingProblems } from "./pr-template.mjs";
 import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTestSelection, TEST_SELECTORS, treeEquivalentCarryShapeProblems, laneReportShapeProblems } from "./pr-evidence-schema.mjs";
+import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
 import { QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
 import { proofSourceAt, testIntegrityProblems } from "./test-integrity.mjs";
 import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
@@ -444,6 +445,11 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const bindingProblems = binding.problems;
     const files = readDiff(worktree, base).filter((file) => include.has(file.path));
     const changed = files.map((file) => file.path);
+    const bundleInputs = vibeWorkerBundleImpact(worktree, base);
+    const carriedBundleRuns = bundleInputs.length && runs?.treeEquivalentCarry
+      ? recomputedImpact(runs, worktree, testedCommit)?.allowedRuns ?? [] : [];
+    const bundleProblem = bundleBuildEvidenceProblem(bundleInputs, runs, current,
+      row => carriedBundleRuns.some(carried => isDeepStrictEqual(carried, row)));
     const { contracts, refusals } = contractChanges(files, prRules(worktree).refusalPaths);
     const areas = sessionAreas(worktree);
     const facts = {
@@ -451,6 +457,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       frozenStoryMoves,
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
       requiredLanes: requiredLanes(changed, [], areas),
+      bundleInputs,
       assertionChanges: assertionChanges(files, {
         readBase: (file) => committedFile(worktree, base, file).toString("utf8"),
         readHead: (file) => regularTestText(worktree, file),
@@ -475,6 +482,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ] }),
       ...(runs === undefined ? {} : { prEvidenceProblems: [
         ...bindingProblems,
+        ...(bundleProblem ? [bundleProblem] : []),
         ...prEvidenceValidationProblems(runs, testedCommit, { worktree, files, scopeBase: base, scopeInclude: include,
           scopeAuthority: SCOPED_CORPUS_AUTHORITY,
           readSource: file => proofSourceAt(worktree, file), probeCapability, currentCommit: commit,

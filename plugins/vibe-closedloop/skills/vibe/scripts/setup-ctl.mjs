@@ -37,7 +37,7 @@ import { execCommand, parseJson, printedStdout, stdoutOf, tailLines } from "./ws
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { parseLeadBinding, providerDataOr, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { LOCKFILE_INSTALLS } = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
 const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -328,8 +328,13 @@ async function main(argv) {
     options: {
       runtime: { type: "string" }, codex: { type: "string" }, repo: { type: "string" }, prototype: { type: "boolean", default: false },
       apply: { type: "boolean", default: false }, worktree: { type: "string" }, confirmed: { type: "boolean", default: false },
+      "lead-provider": { type: "string" },
     },
   });
+  if (values["lead-provider"] !== undefined) {
+    if (positionals[0] !== "bootstrap") throw new Error("--lead-provider is only supported for bootstrap");
+    useLeadBinding(parseLeadBinding(values["lead-provider"]));
+  }
   const ctl = createSetupCtl();
   const need = () => { if (!values.worktree) throw new Error("--worktree is required."); return { worktree: path.resolve(values.worktree) }; };
   switch (positionals[0]) {

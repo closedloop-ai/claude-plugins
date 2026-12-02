@@ -19,9 +19,9 @@ import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scrip
 import { checkSteps, reportOutputsFor, runLeftoverScope, type MainSyncStep } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
 import { checkoutLocation, readWriterSummary } from "./ledger.js";
-import { bindCheckBudgets, commandSelection } from "./main-sync-budget.js";
-import { verifyReportRecipe, verifyReportExecution } from "./main-sync-report-inputs.js";
-import { ReportExecutionOwner } from "./main-sync-report-execution.js";
+import { bindCheckBudgets } from "./main-sync-budget.js";
+import { verifyReportRecipe } from "./main-sync-report-inputs.js";
+import { checkCwd, checkEnvironment, checkSelection, verifyCheckExecution } from "./main-sync-check-command.js";
 import { recheckSelectedProduction, selectedRecoveryReserve } from "./main-sync-check-production.js";
 import { performance } from "node:perf_hooks";
 import { relative } from "node:path";
@@ -34,7 +34,6 @@ const PRIVATE_ARTIFACT = /\.(?:md|json|log|txt|png|webp)$/;
 const CACHE_SEGMENTS = new Set(["node_modules", ".next", ".turbo", "dist", "storybook-static", ".cache"]);
 /** A person's own agent and editor config: ignored files here are never a validation input. */
 const LOCAL_CONFIG_DIRS = new Set([".codex", ".claude", ".agents", ".vscode", ".idea"]);
-const turboTasksSchema = z.object({ tasks: z.array(z.object({ taskId: z.string(), package: z.string().optional() }).passthrough()) }).passthrough();
 
 /** Every tracked byte/mode and nonprivate executable overlay must match the committed publication tree. */
 export function committedInputs(root: string) {
@@ -319,25 +318,16 @@ export function executeChecks(value: ReturnType<typeof syncContext>, receipt: Ma
    let restart = false;
    for (const [index, command] of recipe.commands.entries()) {
     assertIdentity(value.place.root, before);
-    let selection: z.infer<typeof turboTasksSchema> | undefined;
-    if (command.argv[1] === "turbo" || command.argv.join(" ") === "pnpm typecheck:affected") {
-      const start = performance.now();
-      selection = commandSelection(value.place.root, command, remainingBudget(MAX_CHECK_MS, drySpent[index]!));
-      drySpent[index]! += performance.now() - start;
-      // The affected wrapper's no-op is not coverage; the later deployment-pinned matrix still runs.
-      if (command.argv[1] === "turbo" && !selection?.tasks.length
-        && git(value.place.root, ["diff", "--name-only", receipt.mainSha, "HEAD"])) {
-        throw new MainSyncError("Pinned validation selected no tasks for changed inputs; no executed coverage was established");
-      }
+    const selecting = performance.now();
+    const selection = checkSelection(value.place.root, command, receipt.mainSha, remainingBudget(MAX_CHECK_MS, drySpent[index]!));
+    if (selection) {
+      drySpent[index]! += performance.now() - selecting;
       assertIdentity(value.place.root, before);
     }
-    const env = { ...process.env, TURBO_CONCURRENCY: "2" };
-    Reflect.deleteProperty(env, "AFFECTED_SCRIPT_SUITES");
-    Object.assign(env, command.bindings);
+    const env = checkEnvironment(process.env, command);
     const start = performance.now();
-    verifyReportExecution(value.place.root, value.place.root, ReportExecutionOwner.Check, command.argv,
-      command.cwd ? join(value.place.root, command.cwd) : value.place.root, selection);
-    const result = spawnSync(command.argv[0]!, command.argv.slice(1), { cwd: command.cwd ? join(value.place.root, command.cwd) : value.place.root, encoding: "utf8",
+    verifyCheckExecution(value.place.root, command, selection);
+    const result = spawnSync(command.argv[0]!, command.argv.slice(1), { cwd: checkCwd(value.place.root, command), encoding: "utf8",
       timeout: remainingBudget(command.timeoutMs ?? MAX_CHECK_MS, spent[index]!), maxBuffer: 16 * 1024 * 1024,
       env });
     spent[index]! += performance.now() - start;
@@ -352,9 +342,8 @@ export function executeChecks(value: ReturnType<typeof syncContext>, receipt: Ma
       const failed = { ...evidence, exitCode: result.status ?? 1 };
       const sessionTimedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
       comparison = main.classify(command, selection, failed, prefix, env, (rerunLog) => {
-        verifyReportExecution(value.place.root, value.place.root, ReportExecutionOwner.Check, command.argv,
-          command.cwd ? join(value.place.root, command.cwd) : value.place.root, selection);
-        const again = runBounded(command.argv, command.cwd ? join(value.place.root, command.cwd) : value.place.root, env,
+        verifyCheckExecution(value.place.root, command, selection);
+        const again = runBounded(command.argv, checkCwd(value.place.root, command), env,
           command.timeoutMs ?? MAX_CHECK_MS, rerunLog);
         return { exitCode: again.exitCode, log: again.log, sha256: again.sha256 };
       }, sessionTimedOut);

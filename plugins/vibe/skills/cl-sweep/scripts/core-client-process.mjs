@@ -10,7 +10,7 @@ const bindings = new Map();
 
 /** Resolve the named, enabled core skill through its runtime, never a sibling plugin path. */
 export function coreSkillDirectory(options = {}) {
-  const key = JSON.stringify([options.runtime || '', options.codex || 'codex', options.claude || 'claude', process.cwd()]);
+  const key = JSON.stringify([options.runtime || '', options.codex || 'codex', options.claude || 'claude', resolve(options.cwd ?? process.cwd())]);
   if (!bindings.has(key)) {
     const raw = execFileSync(process.execPath, [resolver], {
       input: JSON.stringify(options), encoding: 'utf8', timeout: DISCOVERY_TOTAL_TIMEOUT_MS, maxBuffer: 1024 * 1024,

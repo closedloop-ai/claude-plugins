@@ -10,7 +10,7 @@ import { checkProtectedWriteSupportAsync } from "./claude-preflight.js";
 import { readDefinition } from "./definition.js";
 import { changeWriter, readWriterSummary, registerWriter } from "./ledger.js";
 import { recordModes } from "./record-context.js";
-import { bundleDirectory, fixture, graph, liveReads, PROVIDER_BINDING, readProof, recordWrite, withReviewCriteria, writeAgent } from "./test-fixtures.js";
+import { bundleDirectory, fixture, graph, launchedModel, liveReads, PROVIDER_BINDING, readProof, recordWrite, runClaudeWorker as run, withReviewCriteria, writeAgent } from "./test-fixtures.js";
 
 const fixtures: ReturnType<typeof fixture>[] = [];
 
@@ -84,21 +84,6 @@ it("environment DONE is bounded by a provider receipt for the exact request", ()
 });
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup() { const value = fixture(); fixtures.push(value); return value; }
-function run(value: ReturnType<typeof fixture>, input: Record<string, unknown>, entry = join(bundleDirectory, "claude-worker.mjs"),
-  extraEnv: Record<string, string> = {}, includeReviewCriteria = true) {
-  return spawnSync(process.execPath, [entry], {
-    input: JSON.stringify({ worktree: value.worktree, agentRoot: value.agentRoot,
-      agentName: "vibe-change-worker", capabilities: graph, mode: "request", requestId: "first",
-      ...(includeReviewCriteria ? withReviewCriteria(input, value.base) : input) }),
-    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...extraEnv }, timeout: 10000,
-  });
-}
-
-/** The model of the last launch: the `--model` argument and the model in the definition handed to `--agents`. */
-function launchedModel(value: ReturnType<typeof fixture>, agent = "vibe:vibe-change-worker") {
-  const proof = readProof(value.metadata).at(-1);
-  return { flag: proof?.args[(proof?.args.indexOf("--model") ?? -1) + 1], definition: proof?.definition[agent]?.model };
-}
 
 describe("production Claude CLI adapter", () => {
   it.each(["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-consolidated-reviewer", "vibe-verify-worker"])(
@@ -252,6 +237,18 @@ describe("production Claude CLI adapter", () => {
       .toEqual({ flag: "sonnet", definition: "sonnet" });
   });
 
+  it("AC-4 launched agent env: the Claude child carries VIBE_LAUNCHED_AGENT for reviewers and the verifier, replacing an inherited one", () => {
+    const value = setup();
+    expect(run(value, { input: "WRITE_ALLOWED" }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-verify-worker" }).status).toBe(0);
+    expect(readProof(value.metadata).at(-1)?.launchedAgent, "a writer launch replaces an inherited role").toBe("vibe-change-worker");
+    for (const agentName of ["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-verify-worker"]) {
+      writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
+      const result = run(value, { agentName, input: "inspect", requestId: agentName }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-change-worker" });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(readProof(value.metadata).at(-1)?.launchedAgent).toBe(agentName);
+    }
+  });
+
   it("takes one launch's model for any role over the chosen one, and still accepts reviewModel (ISS-14109, ISS-14039)", () => {
     const value = setup();
     const env = { VIBE_MODELS_FILE: join(value.base, "models.json") };
@@ -347,7 +344,7 @@ describe("production Claude CLI adapter", () => {
       expect(bound.agent.prompt).toContain("Never start another implementation writer, commit, or push.");
     }
   });
-  it("lets the verify reader write only owned private evidence in pre-pr and control modes", () => {
+  it("AC-4 lets the verify reader write only owned private evidence in pre-pr and control modes, never lane records", () => {
     const value = setup();
     writeAgent(value.agentRoot, "vibe-verify-worker", "Read, Grep, Glob, Bash, Skill");
     writeAgent(value.agentRoot, "vibe-storybook-decomposer", "Read, Grep, Glob, Bash, Skill");
@@ -357,9 +354,9 @@ describe("production Claude CLI adapter", () => {
           requestId: `verify-${mode}`, input: mode, timeoutMs: 1000, capabilities: graph, mode: "request" });
       expect(bound.reader).toBe(true);
       expect(bound.agent.prompt).toContain("vibe-pr-evidence.json");
-      expect(bound.agent.prompt).toContain("vibe-lane-results.json");
+      expect(bound.agent.prompt).toContain("Lane records (<gitdir>/vibe-lane-results.json, the typed lane run receipts) belong to the session's writer");
       expect(bound.agent.prompt).toContain("vibe-lane-report.txt");
-      expect(bound.agent.prompt).toContain("typed lane run receipts");
+      expect(bound.agent.prompt).toContain("run pre-pr-lanes.mjs check only, never its run, witness or record");
       expect(bound.agent.prompt).toContain(".control/");
       expect(bound.agent.prompt).toContain("Never edit product source, tests, fixtures, snapshots, catalog or allowlists");
       expect(bound.agent.prompt).not.toContain("never mutate files or records");

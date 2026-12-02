@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { workerCheckHeartbeat } from '../../../lib/fleet-orchestrator/scripts/worker-check-schedule.mjs';
+import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { acquireLoopLock, foldProblem, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
+
+const SCRIPT = fileURLToPath(new URL('./worker-check.mjs', import.meta.url));
+const NOW = Date.parse('2026-11-30T12:00:00Z');
+const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
+const INTERVAL = 900;
+
+/** A fleet home with program p1 (current unless `current` is false); returns `{ home, dir, env }`. */
+function program(t, { current = true, config = '' } = {}) {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'worker-check-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'programs', 'p1');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(path.join(home, 'user'), { recursive: true });
+  mkdirSync(path.join(home, 'locks'), { recursive: true });
+  if (current) writeFileSync(path.join(home, 'current'), 'p1\n');
+  if (config) writeFileSync(path.join(home, 'config.env'), config);
+  const env = { ...process.env, HOME: path.join(home, 'user'), SLOT_LOCK_DIR: path.join(home, 'locks') };
+  Reflect.deleteProperty(env, 'CLAUDE_CODE_SESSION_ID');
+  Reflect.deleteProperty(env, 'CODEX_THREAD_ID');
+  Reflect.deleteProperty(env, 'FLEET_HOME');
+  return { home, dir, env };
+}
+
+const cli = (env, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env });
+const writeBoard = (dir, board) => writeFileSync(path.join(dir, 'board.json'), JSON.stringify({ writers: {}, units: {}, placements: {}, ...board }));
+const writeState = (dir, state) => writeFileSync(path.join(dir, 'worker-check-state.json'), JSON.stringify(state));
+const board = (board) => ({ writers: {}, units: {}, placements: {}, ...board });
+const state = (state = {}) => ({ tickets: {}, writers: {}, ...state });
+const findings = (input) => workerCheckFindings({ now: NOW, intervalSeconds: INTERVAL, cap: 10, days: 2, state: state(), holders: [], activity: () => NOW, tree: () => ({ clean: true }), ...input });
+/** A local writer working right now, started an hour ago. */
+const working = (extra = {}) => ({ tickets: ['ISS-1'], worktree: '/work/w1', updatedAt: ago(1), startedAt: ago(60), ...extra });
+
+test('AC 18 a live writer with fresh activity, a running step and an ETA ahead has no finding', () => {
+  const result = findings({
+    board: board({ writers: { w1: working() } }),
+    state: state({ writers: { w1: { eta: new Date(NOW + 60 * 60_000).toISOString() } } }),
+    holders: [{ owner: 'w1 lane node', cwd: '/work/w1' }],
+  });
+  assert.deepEqual(result, []);
+});
+
+test('AC 18 liveness: a writer with no board update, head move or worktree change for two intervals is WRITER-QUIET', () => {
+  const quiet = { tickets: ['ISS-1'], worktree: '/work/w1', updatedAt: ago(31), headAt: ago(40), startedAt: ago(60) };
+  const result = findings({ board: board({ writers: { w1: quiet } }), activity: () => NOW - 31 * 60_000 });
+  assert.ok(result.includes('WRITER-QUIET w1: no board update, head move or worktree change for over 30m; check the writer is alive'), result.join('\n'));
+  // Any one recent sign of life clears it: the worktree changed a minute ago.
+  assert.ok(!findings({ board: board({ writers: { w1: quiet } }), activity: () => NOW - 60_000 }).some((line) => line.startsWith('WRITER-QUIET')));
+});
+
+test('AC 18 work running: a local writer with no slot-held step and no worktree change for an interval is NOTHING-RUNNING', () => {
+  const result = findings({ board: board({ writers: { w1: working() } }), activity: () => NOW - 16 * 60_000 });
+  assert.ok(result.includes('NOTHING-RUNNING w1: no slot-held step and no worktree change for over 15m; check work is running for it'), result.join('\n'));
+  const running = findings({ board: board({ writers: { w1: working() } }), activity: () => NOW - 16 * 60_000, holders: [{ owner: 'w1 e2e', cwd: '/elsewhere' }] });
+  assert.ok(!running.some((line) => line.startsWith('NOTHING-RUNNING')), 'a slot step owned by the writer counts as running');
+});
+
+test('AC 18 waste: a slot-held step in a dirty worktree cannot be credited and is WASTE-UNCREDITED', () => {
+  const input = { board: board({ writers: { w1: working() } }), holders: [{ owner: 'lane', cwd: '/work/w1/plugins' }] };
+  assert.ok(findings({ ...input, tree: () => ({ clean: false }) }).some((line) => line.startsWith('WASTE-UNCREDITED w1: a slot-held step runs in its dirty worktree')));
+  assert.ok(!findings({ ...input, tree: () => ({ clean: true }) }).some((line) => line.startsWith('WASTE-UNCREDITED')));
+});
+
+test('AC 18 waste: a lane run again after it was reused is WASTE-RERUN, and repeated refusals on a broken route are WASTE-RETRY', () => {
+  const seen = [];
+  const waste = (worktree) => {
+    seen.push(worktree);
+    return { reruns: [{ command: 'pnpm lint', from: 'a'.repeat(40) }], retries: [{ command: 'pnpm test', code: 78, count: 3 }] };
+  };
+  const result = findings({ board: board({ writers: { w1: working() } }), holders: [{ owner: 'w1 lane', cwd: '/elsewhere' }], waste });
+  assert.deepEqual(seen, ['/work/w1']);
+  assert.ok(result.includes(`WASTE-RERUN w1: pnpm lint ran again although check --reuse-unaffected had reused it from ${'a'.repeat(12)}; reuse unaffected lanes instead of running them again`), result.join('\n'));
+  assert.ok(result.includes('WASTE-RETRY w1: pnpm test was refused 3 times with exit 78 on a route that cannot work until changed; fix or move the route before trying again'), result.join('\n'));
+  const remote = findings({ board: board({ writers: { w1: working({ where: 'remote' }) } }), holders: [{ owner: 'w1 lane', cwd: '/elsewhere' }], waste });
+  assert.ok(!remote.some((line) => line.startsWith('WASTE-RE')), 'a remote writer worktree is read on its own host, never here');
+});
+
+test('AC 18 waste: the default reads the worktree git dir lane records and background logs', (t) => {
+  const worktree = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'worker-check-waste-')));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  assert.equal(spawnSync('git', ['init', '--quiet', worktree]).status, 0);
+  const gitDir = path.join(worktree, '.git');
+  writeFileSync(path.join(gitDir, 'vibe-lane-results.json'), JSON.stringify([
+    { command: 'pnpm lint', result: 'pass', rerunOf: { reusedFrom: 'b'.repeat(40) } },
+    { command: 'pnpm unit', result: 'pass' },
+  ]));
+  mkdirSync(path.join(gitDir, 'vibe-lane-runs'));
+  writeFileSync(path.join(gitDir, 'vibe-lane-runs', '1-1.log'), 'REFUSED-LANE pnpm e2e (fleet slot exit 74: the remote shipment failed to unpack or install)\n');
+  writeFileSync(path.join(gitDir, 'vibe-lane-runs', '2-1.log'), 'REFUSED-LANE pnpm e2e (fleet slot exit 74: the remote shipment failed to unpack or install)\nREFUSED-LANE pnpm unit (fleet slot exit 4: load)\n');
+  const result = findings({ board: board({ writers: { w1: working({ worktree }) } }), holders: [{ owner: 'w1 lane', cwd: '/elsewhere' }], waste: undefined });
+  assert.deepEqual(result.filter((line) => line.startsWith('WASTE-RE')), [
+    `WASTE-RERUN w1: pnpm lint ran again although check --reuse-unaffected had reused it from ${'b'.repeat(12)}; reuse unaffected lanes instead of running them again`,
+    'WASTE-RETRY w1: pnpm e2e was refused 2 times with exit 74 on a route that cannot work until changed; fix or move the route before trying again',
+  ]);
+});
+
+test('AC 18 ETA drift: more than 30 minutes past the recorded ETA without push-ready is ETA-DRIFT', () => {
+  const eta = (minutes) => state({ writers: { w1: { eta: ago(minutes) } } });
+  const input = { board: board({ writers: { w1: working() } }), holders: [{ owner: 'w1', cwd: '' }] };
+  assert.ok(findings({ ...input, state: eta(31) }).includes(`ETA-DRIFT w1: more than 30m past its ETA ${ago(31)}; ask for a new ETA or unblock it`));
+  assert.ok(!findings({ ...input, state: eta(30) }).some((line) => line.startsWith('ETA-DRIFT')), '30 minutes is not over 30');
+  assert.ok(!findings({ board: board({ writers: { w1: working({ ready: 'abc1234' }) } }), state: eta(90) }).some((line) => line.startsWith('ETA-DRIFT')), 'a push-ready writer has met its ETA');
+});
+
+test('AC 18 retired and DONE writers are not checked', () => {
+  const stale = { tickets: ['ISS-1'], worktree: '/work/w1', updatedAt: ago(600), startedAt: ago(9000) };
+  assert.deepEqual(findings({ board: board({ writers: { w1: { ...stale, retiredAt: ago(1) }, w2: { ...stale, status: 'done' } } }), activity: () => 0 }), []);
+});
+
+test('AC 22 a filed ticket with no writer and no start time is flagged UNWORKED; a recorded start is reported to the operator', () => {
+  const filed = (record) => findings({ board: board(), state: state({ tickets: { 'ISS-7': { filed: true, ...record } } }) });
+  assert.deepEqual(filed({}), ['UNWORKED ISS-7: no live writer and no recorded start time; start a writer or record one with worker-check.mjs ticket <orchDir> ISS-7 --start <iso>']);
+  const later = new Date(NOW + 3_600_000).toISOString();
+  assert.deepEqual(filed({ start: later }), [`WAITING ISS-7 starts ${later}: no live writer yet; tell the operator when it starts`]);
+  assert.deepEqual(filed({ start: ago(5) }), [`UNWORKED ISS-7: no live writer and its recorded start ${ago(5)} has passed; start a writer`]);
+  assert.deepEqual(filed({ closed: true }), [], 'a closed ticket is not open');
+});
+
+test('AC 21 a ticket the program holds (placement or open unit) with no live writer is UNWORKED; one a retired writer delivered is finished', () => {
+  const held = board({ placements: { 'ISS-8': { placement: 'local' } }, units: { u: { tickets: ['ISS-9'] } } });
+  assert.deepEqual(findings({ board: held }).map((line) => line.split(':')[0]), ['UNWORKED ISS-8', 'UNWORKED ISS-9']);
+  const delivered = board({ placements: { 'ISS-8': { placement: 'local' } }, writers: { w0: { tickets: ['ISS-8'], retiredAt: ago(10) } } });
+  assert.deepEqual(findings({ board: delivered }), []);
+});
+
+test('AC 22 a ticket at 11 fixes is flagged OVER-CAP, and so is its writer\'s pull request', () => {
+  const result = findings({ board: board({ writers: { w1: working() } }), state: state({ tickets: { 'ISS-1': { fixes: 11 } } }), holders: [{ owner: 'w1', cwd: '' }] });
+  assert.deepEqual(result, [
+    'OVER-CAP-PR w1: its pull request carries 11 fixes (ISS-1), over the cap of 10; freeze it and file the rest as a new ticket',
+    'OVER-CAP ISS-1: 11 fixes, over the cap of 10; freeze it and file the rest as a new ticket',
+  ]);
+});
+
+test('AC 22 a ticket with a writer under the cap is not flagged', () => {
+  const input = { board: board({ writers: { w1: working() }, placements: { 'ISS-2': {} } }), holders: [{ owner: 'w1', cwd: '' }] };
+  const result = findings({ ...input, state: state({ tickets: { 'ISS-1': { fixes: 10 } } }) });
+  // The pass ran: the unworked ISS-2 beside it is flagged.
+  assert.deepEqual(result, ['UNWORKED ISS-2: no live writer and no recorded start time; start a writer or record one with worker-check.mjs ticket <orchDir> ISS-2 --start <iso>']);
+});
+
+test('AC 21 a pull request whose tickets together pass the cap is OVER-CAP-PR', () => {
+  const writer = working({ tickets: ['ISS-1', 'ISS-2'] });
+  const result = findings({ board: board({ writers: { w1: writer } }), state: state({ tickets: { 'ISS-1': { fixes: 6 }, 'ISS-2': { fixes: 5 } } }), holders: [{ owner: 'w1', cwd: '' }] });
+  assert.deepEqual(result, ['OVER-CAP-PR w1: its pull request carries 11 fixes (ISS-1, ISS-2), over the cap of 10; freeze it and file the rest as a new ticket']);
+});
+
+test('AC 21 a writer past the configured days without push-ready is reported for a scope freeze', () => {
+  const input = { holders: [{ owner: 'w1', cwd: '' }] };
+  const old = (extra) => board({ writers: { w1: working({ startedAt: ago(2 * 24 * 60 + 1), ...extra }) } });
+  assert.ok(findings({ ...input, board: old() }).includes('SCOPE-FREEZE w1: over 2 days without a push-ready head; freeze its scope and file the rest as new tickets'));
+  assert.ok(!findings({ ...input, board: old({ ready: 'abc1234' }) }).some((line) => line.startsWith('SCOPE-FREEZE')));
+  assert.ok(!findings({ ...input, board: old(), days: 3 }).some((line) => line.startsWith('SCOPE-FREEZE')), 'the configured days apply');
+  // A row from before startedAt: its open unit's start, else the recorded start, else START-UNKNOWN.
+  const legacy = working({ startedAt: undefined });
+  assert.ok(findings({ ...input, board: board({ writers: { w1: legacy }, units: { u: { tickets: ['ISS-1'], writer: 'w1', at: ago(3 * 24 * 60) } } }) }).some((line) => line.startsWith('SCOPE-FREEZE w1')));
+  assert.ok(findings({ ...input, board: board({ writers: { w1: legacy } }) }).includes('START-UNKNOWN w1: record when it started with worker-check.mjs writer <orchDir> w1 --started <iso>'));
+});
+
+test('AC 22 a fold that would restart final review is refused, and so is one past the cap', () => {
+  const inFlight = board({ writers: { w1: working({ ready: 'abc1234' }) } });
+  assert.equal(foldProblem({ board: inFlight, state: state(), cap: 10, writer: 'w1', tickets: ['ISS-1'], fixes: 1 }),
+    "FOLD-REFUSED ISS-1: writer w1 declared push-ready head abc1234; folding more work restarts that pull request's final review; file it as a new ticket");
+  const open = board({ writers: { w1: working({ tickets: ['ISS-1', 'ISS-2'] }) } });
+  assert.equal(foldProblem({ board: open, state: state({ tickets: { 'ISS-1': { fixes: 9 } } }), cap: 10, writer: 'w1', tickets: ['ISS-1'], fixes: 2 }),
+    'FOLD-REFUSED ISS-1: it would carry 11 fixes, over the cap of 10; file it as a new ticket');
+  assert.equal(foldProblem({ board: open, state: state({ tickets: { 'ISS-1': { fixes: 9 } } }), cap: 10, writer: 'w1', tickets: ['ISS-3'] }),
+    "FOLD-REFUSED ISS-3: writer w1's pull request would carry 11 fixes, over the cap of 10; file it as a new ticket");
+  assert.equal(foldProblem({ board: open, state: state({ tickets: { 'ISS-1': { fixes: 8 } } }), cap: 10, writer: 'w1', tickets: ['ISS-3'] }), null, 'a fold that reaches the cap is allowed');
+});
+
+test('AC 22 worker-check.mjs fold refuses a fold that restarts final review and records nothing; an allowed fold counts the fixes', (t) => {
+  const { dir, env } = program(t);
+  writeBoard(dir, { writers: { w1: working({ ready: 'abc1234' }) } });
+  writeState(dir, { tickets: { 'ISS-1': { fixes: 3 } } });
+  const refused = cli(env, 'fold', dir, 'ISS-1', '--fixes', '1');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stdout, /^FOLD-REFUSED ISS-1: writer w1 declared push-ready head abc1234/);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'worker-check-state.json'), 'utf8')), { tickets: { 'ISS-1': { fixes: 3 } } });
+  writeBoard(dir, { writers: { w1: working() } });
+  const folded = cli(env, 'fold', dir, 'ISS-1', '--fixes', '2');
+  assert.equal(folded.status, 0, folded.stderr);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check-state.json'), 'utf8')).tickets['ISS-1'].fixes, 5);
+  const over = cli(env, 'fold', dir, 'ISS-1', '--fixes', '6');
+  assert.equal(over.status, 1);
+  assert.match(over.stdout, /^FOLD-REFUSED ISS-1: it would carry 11 fixes, over the cap of 10/);
+  // Raising an in-flight ticket's count by hand would skip these checks.
+  assert.match(cli(env, 'ticket', dir, 'ISS-1', '--fixes', '20').stderr, /in flight with w1; add fixes to it with worker-check.mjs fold/);
+  assert.match(cli(env, 'fold', dir, 'ISS-9').stderr, /ISS-9 has no live writer, so it is not in flight/);
+});
+
+test('AC 21 FLEET_FIX_CAP in config.env sets the cap board.mjs unit folds are held to', (t) => {
+  const { dir } = program(t, { config: 'FLEET_FIX_CAP=3\n' });
+  writeState(dir, { tickets: { 'ISS-1': { fixes: 2 } } });
+  const current = board({ writers: { w1: working() } });
+  assert.match(unitFoldProblem(dir, current, 'w1', ['ISS-2', 'ISS-3']), /FOLD-REFUSED ISS-2, ISS-3: writer w1's pull request would carry 4 fixes, over the cap of 3/);
+  assert.equal(unitFoldProblem(dir, current, 'w1', ['ISS-2']), null);
+  assert.equal(unitFoldProblem(dir, current, null, ['ISS-2']), null, 'a unit with no writer is not in flight');
+});
+
+test('AC 18 a pass writes a timestamped heartbeat to the program dir and its findings to events/worker-check.md', (t) => {
+  const { dir } = program(t, { config: 'WORKER_CHECK_SECONDS=600\n' });
+  writeState(dir, { tickets: { 'ISS-7': { filed: true } } });
+  const { findings: found, error } = runWorkerCheck(dir, { now: NOW, holders: [], passes: 3 });
+  assert.equal(error, null);
+  assert.deepEqual(found.map((line) => line.split(':')[0]), ['UNWORKED ISS-7']);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')),
+    { at: '2026-11-30T12:00:00.000Z', pid: process.pid, intervalSeconds: 600, passes: 3, findings: 1, lastError: null });
+  assert.match(readFileSync(path.join(dir, 'events', 'worker-check.md'), 'utf8'), /^# Worker check\n[\s\S]*\n- UNWORKED ISS-7: /);
+  writeState(dir, { tickets: { 'ISS-7': { filed: true, closed: true } } });
+  runWorkerCheck(dir, { now: NOW + 1000, holders: [] });
+  assert.equal(existsSync(path.join(dir, 'events', 'worker-check.md')), false, 'no findings removes the event');
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).at, '2026-11-30T12:00:01.000Z');
+});
+
+test('AC 18 worker-check.mjs run prints the findings and exits 1 on any but WAITING', (t) => {
+  const { dir, env } = program(t);
+  writeState(dir, { tickets: { 'ISS-7': { filed: true, start: '2099-01-01T00:00:00Z' } } });
+  const waiting = cli(env, 'run', dir);
+  assert.equal(waiting.status, 0, waiting.stderr);
+  assert.equal(waiting.stdout, 'WAITING ISS-7 starts 2099-01-01T00:00:00Z: no live writer yet; tell the operator when it starts\nworker-check: 1 finding(s)\n');
+  assert.equal(cli(env, 'ticket', dir, 'ISS-8', '--filed').status, 0);
+  const unworked = cli(env, 'run', dir);
+  assert.equal(unworked.status, 1);
+  assert.match(unworked.stdout, /^UNWORKED ISS-8: /m);
+});
+
+test('AC 18 the loop takes the lock, runs while its program is open and releases the lock when it stops', async (t) => {
+  const { dir, env } = program(t);
+  assert.equal(await workerCheckLoop(dir, { passes: 1, env }), 0);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).passes, 1);
+  assert.equal(existsSync(path.join(dir, 'worker-check.lock')), false);
+});
+
+test('AC 18 the loop stops on its own once its program is closed, and a second loop leaves a live one alone', async (t) => {
+  const closed = program(t, { current: false });
+  assert.equal(await workerCheckLoop(closed.dir, { passes: 1, env: closed.env }), 0);
+  assert.equal(existsSync(path.join(closed.dir, 'worker-check.json')), false, 'a closed program gets no pass');
+  const open = program(t);
+  writeFileSync(path.join(open.dir, 'worker-check.lock'), JSON.stringify({ pid: process.pid, identity: readProcessIdentity(process.pid) }));
+  assert.equal(await workerCheckLoop(open.dir, { passes: 1, env: open.env }), 0);
+  assert.equal(existsSync(path.join(open.dir, 'worker-check.json')), false, 'the live loop keeps the program');
+  assert.equal(JSON.parse(readFileSync(path.join(open.dir, 'worker-check.lock'), 'utf8')).pid, process.pid, 'the live loop keeps its lock');
+});
+
+test('AC 18 the loop exits within a poll once its program dir is removed mid-wait', async (t) => {
+  const { dir, env, home } = program(t, { config: 'WORKER_CHECK_SECONDS=3600\n' });
+  let calls = 0;
+  const clock = () => { calls += 1; if (calls === 3) rmSync(home, { recursive: true, force: true }); return NOW; };
+  assert.equal(await workerCheckLoop(dir, { env, pollMs: 1, clock }), 0);
+});
+
+/** A remote writer's worktree as its host reports it: changed a minute ago, clean, no lane waste, nothing running. */
+const away = (extra = {}) => ({ activity: NOW - 60_000, clean: true, records: [], logs: [], holders: [], ...extra });
+const remoteFindings = (read, input = {}) => findings({ board: board({ writers: { w1: working({ where: 'remote' }) } }), remote: () => read, ...input });
+
+test('AC 18 a remote writer is checked for running work like a local one', () => {
+  const nothing = 'NOTHING-RUNNING w1: no slot-held step and no worktree change for over 15m; check work is running for it';
+  assert.deepEqual(remoteFindings(away({ activity: NOW - 16 * 60_000 })), [nothing]);
+  assert.deepEqual(remoteFindings(away()), []);
+  assert.deepEqual(remoteFindings(away({ activity: NOW - 16 * 60_000, holders: [{ owner: 'w1 lane', inside: false }] })), [], 'a step its own host runs for it counts');
+  assert.deepEqual(remoteFindings(away({ activity: NOW - 16 * 60_000, holders: [{ owner: 'w2 lane', inside: false }] })), [nothing], 'another writer\'s step does not');
+});
+
+test('AC 18 a remote writer is checked for lane waste like a local one', () => {
+  const refusal = 'REFUSED-LANE pnpm e2e (fleet slot exit 74: the remote shipment failed to unpack or install)';
+  const result = remoteFindings(away({ clean: false, holders: [{ owner: 'lane', inside: true }], records: [{ command: 'pnpm lint', rerunOf: { reusedFrom: 'b'.repeat(40) } }],
+    logs: [{ at: Date.now(), text: refusal }, { at: Date.now(), text: refusal }, { at: Date.now() - 25 * 3_600_000, text: refusal }] }));
+  assert.deepEqual(result.map((line) => line.split(':')[0]), ['WASTE-UNCREDITED w1', 'WASTE-RERUN w1', 'WASTE-RETRY w1']);
+  assert.match(result[2], /pnpm e2e was refused 2 times with exit 74/);
+});
+
+test('AC 18 a remote read that fails is REMOTE-UNREADABLE, never silence', () => {
+  const line = (why) => `REMOTE-UNREADABLE w1: its worktree could not be read on its host (${why}), so running work and waste are unchecked; check the host and the recorded worktree`;
+  const refused = () => { throw new Error('ssh\nexit 255'); };
+  assert.deepEqual(remoteFindings(null, { remote: refused }), [line('ssh exit 255')]);
+  assert.deepEqual(remoteFindings(null), [line('unreadable reply')]);
+  for (const broken of [{ activity: null }, { clean: 'yes' }, { records: null }, { logs: {} }, { holders: undefined }]) {
+    assert.deepEqual(remoteFindings(away(broken)), [line('unreadable reply')], JSON.stringify(broken));
+  }
+  // A push-ready writer's lanes are still checked, so its unreadable worktree is still said.
+  assert.deepEqual(findings({ board: board({ writers: { w1: working({ where: 'remote', ready: 'abc1234' }) } }), remote: refused }), [line('ssh exit 255')]);
+});
+
+test('AC 18 a pass reads a remote writer through its configured host', (t) => {
+  const { home, dir, env } = program(t, { config: 'REMOTE_HOST=box\n' });
+  const worktree = path.join(home, 'remote tree');
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', worktree, ...args]).status, 0);
+  mkdirSync(worktree);
+  git('init', '--quiet');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'one');
+  writeFileSync(path.join(worktree, 'dirty.txt'), 'x');
+  mkdirSync(path.join(worktree, '.git', 'vibe-lane-runs'));
+  for (const name of ['1.log', '2.log']) writeFileSync(path.join(worktree, '.git', 'vibe-lane-runs', name), 'noise\nREFUSED-LANE pnpm e2e (fleet slot exit 74: the remote shipment failed)\n');
+  writeFileSync(path.join(worktree, '.git', 'vibe-lane-results.json'), JSON.stringify([{ command: 'pnpm lint', rerunOf: { reusedFrom: 'b'.repeat(40) } }]));
+  const lock = path.join(home, 'remote-locks', 'heavy-1.lock');
+  mkdirSync(lock, { recursive: true });
+  for (const [name, value] of Object.entries({ pid: process.pid, owner: 'lane', cwd: worktree })) writeFileSync(path.join(lock, name), String(value));
+  const bin = path.join(home, 'bin');
+  mkdirSync(bin);
+  // The host's login shell prints a greeting; only the reply after its marker is read.
+  writeFileSync(path.join(bin, 'ssh'), `#!/usr/bin/env bash\necho "welcome {"\nexport SLOT_LOCK_DIR='${path.dirname(lock)}'\ncommand="\${@: -1}"\neval "exec bash -c \${command#zsh -lic }"\n`, { mode: 0o755 });
+  writeBoard(dir, { writers: { w1: { tickets: ['ISS-1'], where: 'remote', worktree, updatedAt: new Date().toISOString(), startedAt: new Date().toISOString() } } });
+  const run = () => cli({ ...env, PATH: `${bin}:${env.PATH}` }, 'run', dir);
+  const found = run();
+  assert.deepEqual(found.stdout.trim().split('\n').map((line) => line.split(':')[0]), ['WASTE-UNCREDITED w1', 'WASTE-RERUN w1', 'WASTE-RETRY w1', 'worker-check'], found.stdout + found.stderr);
+  writeFileSync(path.join(worktree, '.git', 'vibe-lane-results.json'), '{broken');
+  assert.match(run().stdout, /^REMOTE-UNREADABLE w1: /m);
+  writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\nexit 255\n');
+  assert.match(run().stdout, /^REMOTE-UNREADABLE w1: its worktree could not be read on its host \(exit 255\)/m);
+});
+
+test('AC 18, AC 19 a pass that fails keeps the earlier findings, writes an event that names the error and reports it failing', (t) => {
+  const { dir } = program(t);
+  const event = path.join(dir, 'events', 'worker-check.md');
+  const failure = path.join(dir, 'events', 'worker-check-error.md');
+  writeState(dir, { tickets: { 'ISS-7': { filed: true } } });
+  runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
+  const earlier = readFileSync(event, 'utf8');
+  for (const [file, text] of [['board.json', '{"writers": '], ['worker-check-state.json', '{"tickets": '], ['board.json', '{"writers": {"w1": null}}']]) {
+    const kept = existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null;
+    writeFileSync(path.join(dir, file), text);
+    const { error } = runWorkerCheck(dir, { now: NOW + 1000, holders: [], waiters: [] });
+    assert.ok(error, text);
+    assert.equal(readFileSync(event, 'utf8'), earlier, text);
+    assert.ok(readFileSync(failure, 'utf8').includes(error), text);
+    const beat = workerCheckHeartbeat(dir, NOW + 1000);
+    assert.equal(beat.ok, false);
+    assert.ok(beat.line.startsWith('WORKER-CHECK-FAILING('), beat.line);
+    if (kept) writeFileSync(path.join(dir, file), kept); else rmSync(path.join(dir, file));
+  }
+  writeFileSync(path.join(dir, 'board.json'), '{"writers": ');
+  assert.match(runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] }).error, /^board\.json is unreadable: /);
+  rmSync(path.join(dir, 'board.json'));
+  mkdirSync(path.join(dir, 'config.env'));
+  assert.ok(runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] }).error, 'an unreadable config.env fails the pass too');
+  assert.match(workerCheckHeartbeat(dir, NOW).line, /^WORKER-CHECK-FAILING/);
+  rmSync(path.join(dir, 'config.env'), { recursive: true });
+  runWorkerCheck(dir, { now: NOW + 2000, holders: [], waiters: [] });
+  assert.equal(existsSync(failure), false, 'a pass that works again removes the error event');
+  assert.equal(workerCheckHeartbeat(dir, NOW + 2000).line, 'WORKER-CHECK ok');
+});
+
+test('AC 18 a queue that cannot be read keeps the earlier findings and reports this pass\'s with the error', (t) => {
+  // A remote queue is configured with a host that cannot be reached.
+  const { home, dir, env } = program(t, { config: 'REMOTE_HOST=box\nREMOTE_STATE_DIR=/srv/state\n' });
+  mkdirSync(path.join(home, 'bin'));
+  writeFileSync(path.join(home, 'bin', 'ssh'), '#!/bin/sh\nexit 255\n', { mode: 0o755 });
+  mkdirSync(path.join(dir, 'events'));
+  writeFileSync(path.join(dir, 'events', 'worker-check.md'), 'earlier\n');
+  writeState(dir, { tickets: { 'ISS-7': { filed: true } } });
+  const result = cli({ ...env, PATH: `${path.join(home, 'bin')}:${env.PATH}` }, 'run', dir);
+  assert.equal(result.status, 2);
+  assert.equal(readFileSync(path.join(dir, 'events', 'worker-check.md'), 'utf8'), 'earlier\n');
+  assert.match(readFileSync(path.join(dir, 'events', 'worker-check-error.md'), 'utf8'), /could not read remote heavy-slot queue[\s\S]*- UNWORKED ISS-7: /);
+});
+
+test('AC 18 a lock that cannot be read counts as held while it is younger than 30 seconds', (t) => {
+  const { dir } = program(t);
+  const file = path.join(dir, 'worker-check.lock');
+  for (const text of ['', '{"pid": ']) {
+    writeFileSync(file, text);
+    assert.equal(acquireLoopLock(dir), null, 'another loop may be writing it');
+    assert.equal(readFileSync(file, 'utf8'), text, 'it is left alone');
+  }
+  const old = (Date.now() - 31_000) / 1000;
+  utimesSync(file, old, old);
+  const release = acquireLoopLock(dir);
+  assert.equal(typeof release, 'function', 'an old unreadable lock is replaced');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid);
+  release();
+});
+
+/** A `ps` on PATH that logs its arguments and prints one birth time. */
+function fakePs(t) {
+  const bin = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'worker-check-ps-')));
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; rmSync(bin, { recursive: true, force: true }); });
+  writeFileSync(path.join(bin, 'ps'), `#!/bin/sh\necho "$*" >> '${path.join(bin, 'calls')}'\necho 'Mon Nov 30 12:00:00 2026'\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${before}`;
+  return () => (existsSync(path.join(bin, 'calls')) ? readFileSync(path.join(bin, 'calls'), 'utf8') : '');
+}
+
+test('AC 18 the loop lock reads only birth times, never a command line, and a lock in the old form still reads', (t) => {
+  const { dir } = program(t);
+  const calls = fakePs(t);
+  const file = path.join(dir, 'worker-check.lock');
+  const lock = (identity) => writeFileSync(file, JSON.stringify({ pid: process.pid, identity }));
+  lock('Mon Nov 30 12:00:00 2026 node worker-check.mjs loop');
+  assert.equal(acquireLoopLock(dir), null, 'old form, same birth: held');
+  lock('Mon Nov 30 12:00:00 2026');
+  assert.equal(acquireLoopLock(dir), null, 'same birth: held');
+  lock('Mon Nov 30 11:00:00 2026 node worker-check.mjs loop');
+  const release = acquireLoopLock(dir);
+  assert.equal(typeof release, 'function', 'a reused pid is replaced');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).identity, 'Mon Nov 30 12:00:00 2026');
+  release();
+  assert.match(calls(), /lstart=/);
+  assert.doesNotMatch(calls(), /command|args/);
+});
+
+const ERRORS = path.join('events', 'worker-check-error.md');
+const EARLIER = path.join('events', 'worker-check.md');
+/** A program whose last good pass left a finding. */
+function withFinding(t) {
+  const found = program(t);
+  mkdirSync(path.join(found.dir, 'events'));
+  writeFileSync(path.join(found.dir, EARLIER), '- UNWORKED ISS-7\n');
+  writeBoard(found.dir, {});
+  return found;
+}
+
+test('AC 18 an unreadable config.env or current is that pass\'s error event, and the loop goes on with the default interval', async (t) => {
+  for (const file of [['config.env'], ['programs', 'p1', 'config.env'], ['current']]) {
+    const { home, dir, env } = withFinding(t);
+    rmSync(path.join(home, ...file), { force: true });
+    mkdirSync(path.join(home, ...file));
+    let now = NOW;
+    const clock = () => (now += 300_000);
+    assert.equal(await workerCheckLoop(dir, { env, passes: 2, pollMs: 1, clock }), 0, file.join('/'));
+    const beat = JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8'));
+    assert.equal(beat.passes, 2, `${file.join('/')}: the loop goes on`);
+    assert.equal(beat.intervalSeconds, INTERVAL);
+    assert.match(readFileSync(path.join(dir, ERRORS), 'utf8'), /EISDIR/, file.join('/'));
+    assert.ok(existsSync(path.join(dir, EARLIER)), 'the earlier findings stand');
+  }
+});
+
+test('AC 18 a board.json that is no object, or a link to itself, is an error event and keeps the earlier findings', (t) => {
+  for (const text of ['[]', '"x"', '5', 'null', null]) {
+    const { dir } = withFinding(t);
+    rmSync(path.join(dir, 'board.json'));
+    if (text === null) symlinkSync('board.json', path.join(dir, 'board.json'));
+    else writeFileSync(path.join(dir, 'board.json'), text);
+    const { error } = runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
+    assert.match(error ?? '', /board\.json is unreadable/, String(text));
+    assert.match(readFileSync(path.join(dir, ERRORS), 'utf8'), /board\.json is unreadable/, String(text));
+    assert.ok(existsSync(path.join(dir, EARLIER)), String(text));
+  }
+});
+
+test('AC 19 an error that only quotes another time is the same error, so the watcher does not wake again', (t) => {
+  const { dir } = withFinding(t);
+  const pass = (text, at) => {
+    writeFileSync(path.join(dir, 'board.json'), text);
+    runWorkerCheck(dir, { now: at, holders: [], waiters: [] });
+    return [readFileSync(path.join(dir, ERRORS), 'utf8'), workerCheckHeartbeat(dir, at).line];
+  };
+  const first = pass('at 10:59 {', NOW);
+  assert.deepEqual(pass('at 11:00 {', NOW + 900_000), first);
+  assert.notDeepEqual(pass('off 11:00 {', NOW + 1_800_000), first);
+});

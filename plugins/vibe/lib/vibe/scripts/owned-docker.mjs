@@ -1,11 +1,13 @@
 import { buildsComposeImages } from "./docker-disk-admission.mjs";
 import { capturedJson } from "./captured-json.mjs";
 import { spawnSync } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { readProcessIdentity } from '../../../shared/process-identity.mjs';
-import { dockerResult, dockerRun, markPending, OWNERSHIP_VERSION as VERSION, refreshMarker, writeAtomic } from './owned-state.mjs';
-import { pruneOwnedBuilder, recordBuiltTags, removeOwnedRunState, verifiedBuilder, verifyOwnedRunState } from './owned-builder.mjs';
+import { dockerResult, dockerRun, e2eLockDir, markPending, OWNERSHIP_VERSION as VERSION, refreshMarker, regularJson,
+  writeAtomic } from './owned-state.mjs';
+import { assertOwnedRunStateContents, pruneOwnedBuilder, recordBuiltTags, removeOwnedRunState, verifiedBuilder,
+  verifyOwnedRunState } from './owned-builder.mjs';
 
 /** Reserve private service tags; only the child shim's selected waves can create them. */
 export function plannedLocalTags(docker, project, worktree, command, args = [], env = process.env) {
@@ -228,16 +230,31 @@ function inspectContainersForImage(image, project, run) {
   }
 }
 
+/** Give each Docker command no more than the cleanup's remaining time. */
+function deadlineRun(run, deadline, clock) {
+  return (args) => {
+    const remaining = deadline - clock();
+    if (remaining <= 0) throw new Error('cleanup deadline reached before Docker command');
+    return run(args, { timeoutMs: Math.min(30_000, remaining) });
+  };
+}
+
+/** Remove one observed tag only while its ID, creation time and caller's container checks still hold. */
+function removeWitnessedTag(image, run, checkContainers) {
+  const still = imageWitness(image.tag, run);
+  if (!still) return false;
+  if (still.id !== image.id || still.created !== image.created) throw new Error('Image tag changed during cleanup');
+  checkContainers(still);
+  dockerResult(['image', 'rm', image.tag], run);
+  if (imageWitness(image.tag, run)) throw new Error('Owned image tag remains after cleanup');
+  return true;
+}
+
 /** Reconcile only post-reservation project witnesses and exact built tags; partial retries stay idempotent. */
 export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = () => false, childAlive = defaultChildAlive,
   lockHeld = () => false,
   allowCurrentOwner = false, pruneBuilder = true, home, deadline = Infinity, clock = Date.now } = {}) {
-  const rawRun = run;
-  run = (args) => {
-    const remaining = deadline - clock();
-    if (remaining <= 0) throw new Error('cleanup deadline reached before Docker command');
-    return rawRun(args, { timeoutMs: Math.min(30_000, remaining) });
-  };
+  run = deadlineRun(run, deadline, clock);
   if (record?.version !== VERSION || record.kind !== 'e2e' || !/^[a-f0-9]{32}$/i.test(record.token ?? '')
     || record.project !== `vibe-e2e-${record.token}` || record.absentAtReservation !== true
     || !Number.isFinite(Date.parse(record.startedAt ?? '')) || !record.owner?.identity
@@ -322,13 +339,9 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
   record.cleanupStage = 'resources';
   if (record.file) writeAtomic(record.file, record);
   for (const image of images) {
-    const still = imageWitness(image.tag, run);
-    if (!still) continue;
-    if (still.id !== image.id || still.created !== image.created) throw new Error('Image tag changed during cleanup');
-    inspectContainersForImage(still, record.project, run);
-    dockerResult(['image', 'rm', image.tag], run);
-    if (imageWitness(image.tag, run)) throw new Error('Owned image tag remains after cleanup');
-    removed.push({ kind: 'image-tag', id: image.tag });
+    if (removeWitnessedTag(image, run, (still) => inspectContainersForImage(still, record.project, run))) {
+      removed.push({ kind: 'image-tag', id: image.tag });
+    }
   }
   record.cleanupStage = 'tags';
   if (record.file) writeAtomic(record.file, record);
@@ -342,5 +355,73 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
   record.state = 'complete';
   if (record.file) rmSync(record.file, { force: true });
   if (home) refreshMarker(home);
+  return { removed };
+}
+
+/** Whether `file` exists; only ENOENT means it does not, and any other error is thrown. */
+function present(file) {
+  try { lstatSync(file); return true; }
+  catch (error) { if (error?.code === 'ENOENT') return false; throw error; }
+}
+
+/** The image tags an orphan run-state recorded: its build observations and its Compose image overlay. */
+function orphanRecordedTags(root, project) {
+  const tags = new Set();
+  const observations = path.join(root, 'built-tags.jsonl');
+  if (present(observations)) {
+    for (const row of readFileSync(observations, 'utf8').split('\n').filter(Boolean)) tags.add(capturedJson(row)?.tag);
+  }
+  const overlay = path.join(root, 'owned-images.json');
+  if (present(overlay)) {
+    for (const service of Object.values(regularJson(overlay)?.services ?? {})) tags.add(service?.image);
+  }
+  for (const tag of tags) {
+    if (typeof tag !== 'string' || !new RegExp(`^${project}-[a-z0-9][a-z0-9_.-]*(?::latest)?$`).test(tag)) {
+      throw new Error('run-state records a tag outside the run');
+    }
+  }
+  return [...tags];
+}
+
+/**
+ * Reclaim a run-state directory no cleanup record owns: remove only the image tags it recorded, once no lock, command
+ * record, gate or project container keeps the run and no container uses the image, then the directory itself.
+ */
+export function reclaimOrphanRunState({ token, path: root }, { run = dockerRun, home, deadline = Infinity, clock = Date.now } = {}) {
+  run = deadlineRun(run, deadline, clock);
+  if (!/^[a-f0-9]{32}$/.test(token)) throw new Error('run-state name is not a run token');
+  const stat = lstatSync(root);
+  const record = { token, runState: { path: root, dev: stat.dev, ino: stat.ino } };
+  verifyOwnedRunState(record);
+  assertOwnedRunStateContents(root);
+  const project = `vibe-e2e-${token}`;
+  const owner = [token.slice(0, 8), token.slice(8, 12), token.slice(12, 16), token.slice(16, 20), token.slice(20)].join('-');
+  const locks = path.dirname(e2eLockDir(home));
+  let holder = null;
+  try { holder = regularJson(path.join(e2eLockDir(home), 'owner.json')); }
+  catch (error) { if (error?.code !== 'ENOENT') throw new Error(`the e2e lock cannot be read: ${error.message}`); }
+  if (holder?.token === owner || present(path.join(locks, `e2e-command-${owner}.json`))
+    || present(path.join(locks, `e2e-gate-${token}.ready`))) throw new Error('run is still live');
+  const containers = (filter) => dockerResult(['container', 'ls', '-aq', '--no-trunc', '--filter', filter], run);
+  const checkContainers = (image) => {
+    if (containers(`ancestor=${image.id}`)) throw new Error(`Image ${image.tag} is used by a container`);
+  };
+  if (containers(`label=com.docker.compose.project=${project}`)) throw new Error("a container of the run's project remains");
+  const tags = orphanRecordedTags(root, project);
+  // Check every recorded image before removing any, so a refusal leaves the run whole.
+  const images = [];
+  for (const tag of tags) {
+    const image = imageWitness(tag, run);
+    if (!image) continue;
+    if (image.tags.some((other) => !other.startsWith(project + '-'))) throw new Error(`Image ${tag} carries a tag outside the run`);
+    checkContainers(image);
+    images.push(image);
+  }
+  const removed = [];
+  for (const image of images) {
+    if (removeWitnessedTag(image, run, checkContainers)) removed.push(image.tag);
+  }
+  removeOwnedRunState(record);
+  removed.push(root);
   return { removed };
 }

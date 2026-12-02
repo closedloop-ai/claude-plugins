@@ -87,7 +87,10 @@
 // scope while every send reported success.
 // `unit` records related tickets delivered by one writer on one branch as one
 // PR (operator ruling, 2026-11-09; ticket-units.mjs groups them). A second call adds tickets
-// (a fold) and never drops one. Each call also appends the unit and its tickets
+// (a fold) and never drops one. A fold into a unit its live writer already delivers is refused
+// when that pull request would carry more fixes than FLEET_FIX_CAP (default 10) or its writer
+// declared a push-ready head, whose final review it would restart (worker-check.mjs; operator
+// ruling, 2026-11-23: freeze a PR at 10 fixes). Each call also appends the unit and its tickets
 // to resume-log.md, so a new chat resumes the same grouping. `--closed <PR>`
 // finishes the unit once its PR merged and every member is reconciled: later
 // tickets start a new unit instead of folding into a finished writer, and
@@ -117,6 +120,7 @@ import { abandonedWriter, remoteWriterRead, retirementExclusions, writerRetireme
 import { runtimeMixLine } from "./fleet-capacity.mjs";
 import { readThreads } from "../../vibe/scripts/pr-threads.mjs";
 import { freeUnitName, joinReasons, unitMemberProblems, validTickets } from "./ticket-units.mjs";
+import { unitFoldProblem } from "./worker-check.mjs";
 import { separationRuling } from "../../handoff/scripts/rulings-check.mjs";
 import { vibeBriefTicket } from "./writer-launch.mjs";
 import { placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
@@ -151,7 +155,8 @@ function requiredDuties(orchDir) {
   return trackerBound() ? ["green-watch", "status-sweep"] : ["green-watch"];
 }
 
-function read(orchDir) {
+/** board.json with every collection defaulted; the one reader of the board (worker-check.mjs reads through it too). */
+export function readBoard(orchDir) {
   const file = path.join(orchDir, STATE);
   const board = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   return { ...board, writers: board.writers ?? {}, deliveries: board.deliveries ?? {}, duties: board.duties ?? {}, units: board.units ?? {}, placements: board.placements ?? {}, questions: board.questions ?? {}, log: board.log ?? [] };
@@ -246,7 +251,7 @@ function setMergeList(orchDir, board, name, action, reason, at) {
     execFileSync(process.env.BOARD_GH || "gh", ["pr", "ready", String(row.pr), "--repo", row.repo, ...(hold ? ["--undo"] : [])],
       { stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
   }
-  const current = read(orchDir);
+  const current = readBoard(orchDir);
   const verified = managedPull(current, name);
   if (verified.row.repo !== row.repo || String(verified.row.pr) !== String(row.pr)
     || verified.pull.isDraft !== hold || (!hold && (verified.pull.headRefOid !== pull.headRefOid
@@ -533,6 +538,9 @@ function recordUnit(orchDir, board, name, values, at) {
     ...(values.repo ? { repo: values.repo } : {}),
     at: previous?.at ?? at,
   };
+  // A fold into a unit its writer already delivers must not pass the fix cap or restart a final review (worker-check.mjs).
+  const fold = previous?.writer && previous.writer === unit.writer ? unitFoldProblem(orchDir, board, unit.writer, added) : null;
+  if (fold) throw new Error(fold);
   const assigned = unit.writer !== previous?.writer ? unit.tickets : added;
   const changes = previous?.writer && previous.writer !== unit.writer ? [`unit ${name} already has writer ${previous.writer}`] : [];
   if (unit.writer && board.writers[unit.writer] && assigned.length > 0) {
@@ -578,7 +586,7 @@ async function main(argv) {
 }
 
 function boardAction({ workDir, action, values, positionals, orchDir, home }) {
-  const board = read(orchDir);
+  const board = readBoard(orchDir);
   if (values.candidates && ["placement", "unit", "writer"].includes(action)) recordCandidates(board, values.candidates);
   const now = values.now ? Date.parse(values.now) : Date.now();
   const at = new Date(now).toISOString();
@@ -919,7 +927,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     if (replacedPull) releaseTerminalHold(row);
     if (replacedPull && row.mergeListed) delete row.mergeListed;
     const moved = values.head !== undefined && values.head !== row.head;
-    board.writers[name] = { ...row, ...update, ...(values.deps === undefined ? {} : { deps: list(values.deps) }), ...(moved ? { headAt: at } : {}), updatedAt: at };
+    board.writers[name] = { ...row, ...update, ...(values.deps === undefined ? {} : { deps: list(values.deps) }), ...(moved ? { headAt: at } : {}),
+      startedAt: row.startedAt ?? (board.writers[name] ? undefined : at), updatedAt: at };
     const logged = Object.entries(update).map(([key, value]) => {
       if (key === "visualQa") return `visual QA ${value.required ? "covered" : "not required"} (${value.reason})`;
       return key === "scopeLock" ? `scope locked for ${value.ticket}` : `${key} ${value}`;

@@ -10,36 +10,57 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureOwnedDockerResources, removeOwnedDockerResources } from '../../vibe/scripts/owned-docker.mjs';
 import { defaultLockDir, sameWorktreeEntry } from '../../vibe/scripts/e2e-lock.mjs';
-import { git, readSessionRecord, readSessionRecordFile, sessionRecordPath } from '../../vibe/scripts/session-record.mjs';
+import { exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket,
+  sessionRecordPath } from '../../vibe/scripts/session-record.mjs';
 import { acquireLedgerLock, helperEntries, isAlive, pendingRecordedProcess, read, readIdentity, write } from './helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** Capture the exact live vibe or fleet writer lease that authorizes a scratch stack. */
-export function captureScratchLease(orchDir, owner, worktree) {
-  return readScratchLease(orchDir, owner, worktree, sessionRecordPath(worktree));
+export function captureScratchLease(orchDir, owner, worktree, ticket, carried) {
+  return readScratchLease(orchDir, owner, worktree, sessionRecordPath(worktree), ticket, carried);
 }
 
 /** Bind the lease reader to the prepared Git directory, and verify the live directory before reading. */
-export function prepareScratchLease(orchDir, owner, worktree) {
+export function prepareScratchLease(orchDir, owner, worktree, ticket, carried) {
   const sessionFile = sessionRecordPath(worktree);
   return (currentGitDir = git(worktree, ['rev-parse', '--absolute-git-dir'], { timeout: 1000 })) => {
     if (currentGitDir !== path.dirname(sessionFile)) throw new Error('scratch worktree Git directory changed during verification');
-    return readScratchLease(orchDir, owner, worktree, sessionFile);
+    return readScratchLease(orchDir, owner, worktree, sessionFile, ticket, carried);
   };
 }
 
-function readScratchLease(orchDir, owner, worktree, sessionFile) {
+/** Confirm the lead's live scratch lease and export only its routing identity and proof tuple. */
+export function exportScratchProof(orchDir, { owner, ticket, worktree }, { host = os.hostname() } = {}) {
+  if (!owner || !ticket || !worktree) throw new Error('proof-session needs owner, ticket and worktree');
+  if (!/^[a-zA-Z0-9_.-]+$/.test(owner)) throw new Error('proof-session owner is malformed');
+  const record = readSessionRecord(worktree);
+  if (!record || sessionLiveTicket(record) !== ticket) throw new Error('proof-session ticket differs from the originating session');
+  readScratchLease(orchDir, owner, worktree, sessionRecordPath(worktree), ticket, undefined, true);
+  return { binding: exportProofSession(worktree), host, owner, ticket };
+}
+
+function readScratchLease(orchDir, owner, worktree, sessionFile, ticket, carried, exporting = false) {
+  if (carried !== undefined) {
+    const { binding, host, owner: issuerOwner, ticket: issuerTicket } = carried ?? {};
+    if (issuerOwner !== owner || issuerTicket !== ticket || typeof host !== 'string' || !host || host === os.hostname()) {
+      throw new Error(`scratch start refused: the carried lease is not a live ${owner} lease for ${ticket} held on another fleet host`);
+    }
+    const proof = proofSession(worktree, binding);
+    return { kind: 'carried', host, head: proof.head, sessionId: proof.sessionId, owner, ticket };
+  }
   let session;
   try { session = readSessionRecordFile(sessionFile); } catch { /* Fleet state is checked below. */ }
-  if (session?.createdAt && session.status === 'active') return { kind: 'vibe', createdAt: session.createdAt };
+  if (session?.createdAt && session.status === 'active' && (!exporting || session.slug === owner)) {
+    return { kind: 'vibe', createdAt: session.createdAt };
+  }
   const file = path.join(process.env.LOCAL_STATE_DIR || path.join(orchDir, 'sessions'), owner + '.json');
   let state;
   try { state = JSON.parse(readFileSync(file, 'utf8')); } catch { /* Missing proof refuses registration. */ }
   if (state?.cwd === path.resolve(worktree) && state.threadId && !state.ended) {
     return { kind: 'fleet', stateDir: path.dirname(file), name: owner, threadId: state.threadId };
   }
-  throw new Error(`scratch start must run on the machine that holds the live writer lease: checked vibe session record ${sessionFile} and fleet state ${file}; neither contained an active lease for ${path.resolve(worktree)}`);
+  throw new Error(`scratch start must run on the machine that holds the live writer lease: checked vibe session record ${sessionFile} and fleet state ${file}; neither contained an active lease for ${path.resolve(worktree)}; a heavy host takes the lead's lease through fleet.sh <orchDir> remote scratch-run`);
 }
 
 /** Whether the scratch stack's recorded writer lease has reached its terminal handoff. */
@@ -58,10 +79,13 @@ export function scratchLeaseTerminal(helper) {
         && Boolean(current.ended && current.archivedAt);
     } catch { return false; }
   }
+  // A lease carried from another fleet host cannot be read here; the stack's own TTL is the only bound this host
+  // has, so it ends then and the registered program's sweep reclaims the stack.
+  if (lease?.kind === 'carried') return Date.now() >= Date.parse(helper.expiresAt ?? '');
   return false;
 }
 
-/** Reconcile expired, creation-labelled scratch stacks without touching active leases. */
+/** Reconcile creation-labelled stacks after TTL and local lease termination, or at the carried lease's TTL. */
 export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureOwnedDockerResources,
   cleanup = removeOwnedDockerResources, alive = isAlive, identityOf = readIdentity,
   leaseTerminal = scratchLeaseTerminal, explicit = false,
@@ -126,7 +150,7 @@ export function registerScratchProgram(orchDir, home = os.homedir()) {
   renameSync(temp, file);
 }
 
-/** One bounded scratch pass under the helper ledger lock; TTL never replaces terminal writer proof. */
+/** Run a bounded pass under the ledger lock. For carried leases, the recorded TTL is the terminal evidence. */
 export async function sweepScratchHelpers(orchDir, { now = Date.now(), deadline = Date.now() + 30_000,
   clock = Date.now, maxRecords = 20, home = os.homedir(), ...checks } = {}) {
   if (clock() >= deadline || maxRecords <= 0) return { removed: [], leftover: [], visited: 0 };
@@ -217,7 +241,7 @@ export function scratchOverlay(config, ownerToken, project) {
 }
 
 /** Reserve, label, launch and capture one PostgreSQL/perf/seed scratch Compose project. */
-export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSeconds, composeFile },
+export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSeconds, composeFile, carriedLease },
   { run = command, docker = process.env.VIBE_E2E_DOCKER || 'docker' } = {}) {
   if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 86_400 || !existsSync(composeFile)) {
     throw new Error('Scratch stack needs an existing Compose file and TTL of 60 to 86400 seconds.');
@@ -226,7 +250,8 @@ export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSec
   const project = `vibe-scratch-${token}`;
   const helper = path.join(HERE, 'helpers.mjs');
   run(process.execPath, [helper, orchDir, 'start', name, '--kind', 'scratch', '--owner', owner, '--ticket', ticket,
-    '--worktree', worktree, '--project', project, '--ttl-seconds', String(ttlSeconds)]);
+    '--worktree', worktree, '--project', project, '--ttl-seconds', String(ttlSeconds),
+    ...(carriedLease === undefined ? [] : ['--carried-lease', carriedLease])]);
   const ledger = JSON.parse(readFileSync(path.join(orchDir, 'helpers.json'), 'utf8'));
   const ownerToken = ledger[name]?.ownerToken;
   if (!ownerToken || ledger[name]?.project !== project) throw new Error('Scratch owner was not recorded before Docker launch.');

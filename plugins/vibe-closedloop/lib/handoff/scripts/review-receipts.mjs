@@ -2,11 +2,13 @@
 // Capture source-bound review receipts from the owned Claude launcher or a
 // managed Codex App Server thread plus its helper-owned FINAL artifact.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, constants, copyFileSync, existsSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { EVENT_PREFIX, parseGenericCallback } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
-import { evidenceArray, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
+import { evidenceArray, evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
+import { absoluteGitDir } from "../../vibe/scripts/session-record.mjs";
 import { sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
@@ -71,6 +73,9 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   if (!validSourceIdentity(result.source) || result.source.treeSha256 !== current.treeSha256) {
     throw new Error(`${role}: launcher source differs from captured worktree`);
   }
+  if (result.worktree === undefined) {
+    throw new Error(`${role}: launcher result has no worktree field, so an older launcher wrote it (version skew); relaunch the reviewer with the current launcher`);
+  }
   if (result.worktree !== realpathSync(worktree)) throw new Error(`${role}: launcher worktree differs from captured worktree`);
   const takeover = takeoverBinding(role, result, worktree, current, expected);
   const trace = readEvidence(result.tracePath);
@@ -81,11 +86,36 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   const shape = findingShapeProblems(result.data?.findings, worktree);
   if (shape.length) throw new Error(`${role}: ${shape.join("; ")}`);
   const source = result.source;
-  const receipt = { role, runtime: result.runtime, worktree: realpathSync(worktree), source, result: resultEvidence.fingerprint, trace: trace.fingerprint, sessionId: result.sessionId,
+  // Launcher output usually lives in scratch the writer later deletes; the receipt verifies against copies kept with it.
+  const keptDir = keptEvidenceDir(worktree, outFile);
+  // Separate receipts can have the same basename. Recapture must also leave the earlier fingerprint's bytes intact.
+  const receiptKey = createHash("sha256").update(path.resolve(outFile)).digest("hex");
+  const kept = (evidence, suffix) => keepEvidence(evidence,
+    path.join(keptDir, `review-${receiptKey}.${evidence.fingerprint.sha256}.${suffix}`));
+  const receipt = { role, runtime: result.runtime, worktree: realpathSync(worktree), source, result: kept(resultEvidence, "result.json"), trace: kept(trace, "trace.jsonl"), sessionId: result.sessionId,
     requestId: result.requestId, graphStatus: result.graphToolAliases.length === 0 ? "unavailable" : "used",
     graphCalls: usedGraphCalls, findings: result.data.findings, ...(result.data.questions ? { questions: result.data.questions } : {}), model: facts.model, ...(takeover ? { takeover } : {}) };
   writeFileSync(outFile, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
   return receipt;
+}
+
+/** Where a receipt's evidence copies live: beside the receipt inside the worktree's git directory, else in that directory. */
+function keptEvidenceDir(worktree, outFile) {
+  const gitDir = realpathSync(absoluteGitDir(worktree));
+  const receiptDir = realpathSync(path.dirname(path.resolve(outFile)));
+  return receiptDir === gitDir || receiptDir.startsWith(gitDir + path.sep) ? receiptDir : gitDir;
+}
+
+/** A private copy of authenticated evidence at `target`, refused unless its bytes still hash to the fingerprint read. */
+function keepEvidence(evidence, target) {
+  const temp = `${target}.${process.pid}.tmp`;
+  copyFileSync(evidence.fingerprint.path, temp, constants.COPYFILE_EXCL);
+  try {
+    chmodSync(temp, 0o600);
+    if (evidenceFingerprint(temp).sha256 !== evidence.fingerprint.sha256) throw new Error(`Evidence changed: ${evidence.fingerprint.path}`);
+    renameSync(temp, target);
+  } finally { rmSync(temp, { force: true }); }
+  return evidenceFingerprint(target);
 }
 
 /**
@@ -229,7 +259,8 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
     try {
       const result = evidenceObject(readEvidence(receipt.result.path, receipt.result));
       const trace = reviewTraceFacts(readEvidence(receipt.trace.path, receipt.trace).text);
-      if (result.worktree !== receipt.worktree) problems.push(`${role}: launcher worktree differs from receipt`);
+      // A launcher older than the worktree field is held to the receipt's worktree by the identity checks below.
+      if (result.worktree !== undefined && result.worktree !== receipt.worktree) problems.push(`${role}: launcher worktree differs from receipt`);
       if (result.runtime !== receipt.runtime || result.agentName !== role || result.status !== "DONE" || result.source?.treeSha256 !== receipt.source?.treeSha256 || result.sessionId !== receipt.sessionId
         || result.requestId !== receipt.requestId || trace.sessionId !== receipt.sessionId) problems.push(`${role}: completion identity differs`);
       if (receipt.model !== undefined && receipt.model !== trace.model) problems.push(`${role}: recorded model differs from its trace`);

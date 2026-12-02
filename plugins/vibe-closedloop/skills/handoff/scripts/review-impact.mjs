@@ -66,3 +66,12 @@ export function reusableReviewRoles(worktree, receipts, request) {
   }
   return reusable;
 }
+
+/**
+ * The review plan for a delta since a clean reviewed boundary: the roles it affects (each needs a new review) and the
+ * roles whose earlier clean review still holds. A delta that cannot be computed (`impact` null) affects every role.
+ */
+export function reviewRolePlan(impact, importers = null) {
+  const reused = impact ? reusableRolesForImpact(impact, importers) : new Set();
+  return { affected: REVIEW_ROLES.filter((role) => !reused.has(role)), reused: REVIEW_ROLES.filter((role) => reused.has(role)) };
+}

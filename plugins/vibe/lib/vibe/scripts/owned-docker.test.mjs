@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -414,4 +414,69 @@ test('scheduled sweep reports an old reservation without proof and leaves its re
   const result = await sweepOwnedCleanups({ home: f.dir, docker: f.run });
   assert.ok(result.leftover.some((line) => line.includes('ownership proof')), 'legacy record remains visible');
   assert.equal(f.resources.size + f.images.size, 4);
+});
+
+test('an orphan run-state whose lock or records cannot be read is listed as a leftover and keeps its images', async (t) => {
+  const f = fixture(t);
+  const locks = path.join(f.dir, '.codex', 'vibe', 'locks');
+  const root = path.join(f.dir, '.codex', 'vibe', 'cleanup', 'run-state', f.token);
+  const owner = path.join(locks, 'e2e-stack', 'owner.json');
+  const run = [f.token.slice(0, 8), f.token.slice(8, 12), f.token.slice(12, 16), f.token.slice(16, 20), f.token.slice(20)].join('-');
+  mkdirSync(path.dirname(owner), { recursive: true });
+  mkdirSync(root, { recursive: true });
+  const built = path.join(root, 'built-tags.jsonl');
+  const images = path.join(root, 'owned-images.json');
+  const tags = () => writeFileSync(built, JSON.stringify({ phase: 'planned', tag: f.tag }) + '\n');
+  tags();
+  f.images.set(f.tag, { Id: f.imageId, Created: CREATED, RepoTags: [f.tag + ':latest'] });
+  const sweep = () => sweepOwnedCleanups({ home: f.dir, docker: f.run, now: Date.now() + 3_600_000 * ++sweeps,
+    readPr: async () => { throw new Error('no PR read'); } });
+  let sweeps = 0;
+  // A link to itself cannot be read, and existsSync calls it absent.
+  const unreadable = (file) => { rmSync(file, { force: true }); symlinkSync(path.basename(file), file); };
+  const cases = [
+    ['a lock that is not JSON', owner, () => writeFileSync(owner, '{"token":')],
+    ['a lock that is not a file', owner, () => unreadable(owner)],
+    ['a command record', path.join(locks, `e2e-command-${run}.json`), unreadable],
+    ['a gate', path.join(locks, `e2e-gate-${f.token}.ready`), unreadable],
+    ['the recorded tags', built, unreadable],
+    ['the image overlay', images, unreadable],
+  ];
+  for (const [name, file, damage] of cases) {
+    damage(file);
+    const swept = await sweep();
+    assert.ok(swept.leftover.some((line) => line.startsWith(`LEFTOVER run-state/${f.token}: `)), `${name}: ${JSON.stringify(swept)}`);
+    assert.deepEqual(swept.removed, [], name);
+    assert.ok(f.images.has(f.tag) && existsSync(root), name);
+    rmSync(file);
+    tags();
+  }
+  assert.deepEqual((await sweep()).removed, [f.tag, root], 'a free lock is one that does not exist');
+});
+
+test('an orphan run-state whose bin is a link or no directory is refused before any image is removed', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.dir, '.codex', 'vibe', 'cleanup', 'run-state', f.token);
+  const bin = path.join(root, 'bin');
+  const outside = path.join(f.dir, 'outside');
+  mkdirSync(outside);
+  writeFileSync(path.join(outside, 'docker'), 'kept');
+  mkdirSync(root, { recursive: true });
+  writeFileSync(path.join(root, 'built-tags.jsonl'), JSON.stringify({ phase: 'planned', tag: f.tag }) + '\n');
+  f.images.set(f.tag, { Id: f.imageId, Created: CREATED, RepoTags: [f.tag + ':latest'] });
+  let sweeps = 0;
+  const sweep = () => sweepOwnedCleanups({ home: f.dir, docker: f.run, now: Date.now() + 3_600_000 * ++sweeps,
+    readPr: async () => { throw new Error('no PR read'); } });
+  for (const [name, damage] of [['an outside folder', () => symlinkSync(outside, bin)], ['a dangling link', () => symlinkSync(path.join(f.dir, 'gone'), bin)],
+    ['a link to itself', () => symlinkSync('bin', bin)], ['a file', () => writeFileSync(bin, '')]]) {
+    damage();
+    const swept = await sweep();
+    assert.ok(swept.leftover.some((line) => line.startsWith(`LEFTOVER run-state/${f.token}: Run-owned shim is not a directory`)), `${name}: ${JSON.stringify(swept)}`);
+    assert.deepEqual(swept.removed, [], name);
+    assert.ok(f.images.has(f.tag) && existsSync(path.join(outside, 'docker')), name);
+    rmSync(bin);
+  }
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'docker'), '');
+  assert.deepEqual((await sweep()).removed, [f.tag, root], 'a real shim directory is still removed with its root');
 });

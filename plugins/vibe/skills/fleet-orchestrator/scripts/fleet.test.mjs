@@ -43,6 +43,27 @@ function remotePlugin(root, version, withGate) {
   if (withGate) writeFileSync(join(root, 'skills', 'handoff', 'scripts', 'handoff-gate.mjs'), 'export {};\n');
 }
 
+test('remote review runs the target host installation and refuses a stale root before launch', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const installed = join(f.root, 'remote enabled plugin');
+  const stale = join(f.root, 'old cache');
+  const script = join(installed, 'skills/vibe/scripts/dist/codex-reviewer.mjs');
+  mkdirSync(dirname(script), { recursive: true });
+  mkdirSync(stale);
+  writeFileSync(script, '// Fixture launcher: the loopback SSH node shim records its arguments.');
+  const env = { FAKE_REMOTE_PLUGIN_ROOT: installed };
+  const args = ['run', '--orch-dir', '/target program', '--worktree', "/target's worktree", '--brief', '/target brief'];
+  const ran = f.run(['remote', 'review', ...args], env);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(f.argv(ran), [script, ...args]);
+  const refused = f.run(['remote', 'review', '--plugin-root', stale, ...args], env);
+  assert.equal(refused.status, 78, refused.stderr);
+  assert.match(refused.stderr, /differs from the verified installed root/);
+  assert.deepEqual(f.argv(refused), []);
+});
+
 test('a single machine needs no config: local sessions use <orchDir>/sessions', TIMEOUT, () => {
   const f = fixture();
   const result = f.run(['local', 'session', 'last', 'w1']);
@@ -560,7 +581,7 @@ test('slot runs in the given dir with the machine\'s heavy slot count', TIMEOUT,
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `${f.root}\nheavy-1.lock\nheavy-2.lock\nheavy-3.lock\n`);
   const single = f.run(['local', 'slot', 'shared', 'w1 shared', f.root, 'ls', locks]);
-  assert.equal(single.stdout, 'heavy-1.lock\nheavy-2.lock\nshared-1.lock\n');
+  assert.equal(single.stdout, 'heavy-1.lock\nheavy-2.lock\nheavy-3.free\nshared-1.lock\n');
 });
 
 test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => {
@@ -583,18 +604,18 @@ async function admissionRefusals(macBash) {
   const pinned = macBash ? { env: { ...process.env, PATH: `${join(f.root, 'bin')}:${process.env.PATH}` } } : {};
   const versionPart = macBash ? `printf %s "$BASH_VERSION" > ${versionFile}; ` : '';
   const marker = join(f.root, 'first-heavy-started');
-  const first = spawn('bash', [ADMISSION, f.orch, 'same-owner', f.root, 'ordinary', 'bash', '-c', `${versionPart}touch ${marker}; sleep 3`], pinned);
+  const first = spawn('bash', [ADMISSION, f.orch, 'same-owner', 'tree-a', 'ordinary', 'lane-a', 'bash', '-c', `${versionPart}touch ${marker}; sleep 3`], pinned);
   await waitFor(() => existsSync(marker));
   if (macBash) assert.match(readFileSync(versionFile, 'utf8'), /^3\./, 'the admission ran under macOS bash 3.2');
-  const duplicate = spawnSync('bash', [ADMISSION, f.orch, 'same-owner', f.root, 'ordinary', 'true'], { ...pinned, encoding: 'utf8' });
+  const duplicate = spawnSync('bash', [ADMISSION, f.orch, 'same-owner', 'tree-a', 'ordinary', 'lane-a', 'true'], { ...pinned, encoding: 'utf8' });
   assert.equal(duplicate.status, 75);
   assert.match(duplicate.stderr, /duplicate heavy work/);
   assert.equal(await new Promise((resolve) => first.once('exit', resolve)), 0);
 
   const fullMarker = join(f.root, 'full-corpus-started');
-  const full = spawn('bash', [ADMISSION, f.orch, 'eval-a', f.root, 'full-corpus', 'bash', '-c', `touch ${fullMarker}; sleep 3`], pinned);
+  const full = spawn('bash', [ADMISSION, f.orch, 'eval-a', 'tree-a', 'full-corpus', 'lane-a', 'bash', '-c', `touch ${fullMarker}; sleep 3`], pinned);
   await waitFor(() => existsSync(fullMarker));
-  const overlap = spawnSync('bash', [ADMISSION, f.orch, 'eval-b', f.root, 'full-corpus', 'true'], { ...pinned, encoding: 'utf8' });
+  const overlap = spawnSync('bash', [ADMISSION, f.orch, 'eval-b', 'tree-a', 'full-corpus', 'lane-b', 'true'], { ...pinned, encoding: 'utf8' });
   assert.equal(overlap.status, 75);
   assert.match(overlap.stderr, /another full-corpus pass/);
   assert.equal(await new Promise((resolve) => full.once('exit', resolve)), 0);
@@ -607,6 +628,55 @@ test('duplicate heavy work and full-corpus passes are refused fleet-wide before 
 
 test('under macOS /bin/bash 3.2, duplicate heavy work and full-corpus passes are refused fleet-wide before queueing twice',
   { timeout: 30_000, skip: !HAS_MAC_BASH32 && 'needs macOS /bin/bash 3.2' }, () => admissionRefusals(true));
+
+test('different heavy lanes share a tree and local and remote duplicates share an admission key', TIMEOUT, async (t) => {
+  const f = fixture();
+  const local = join(f.root, 'local');
+  const remote = join(f.root, 'remote-checkout');
+  const started = join(f.root, 'lane-started');
+  const release = join(f.root, 'release-lane');
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'HEAVY_SLOTS=2\nREMOTE_HEAVY_SLOTS=2\n'));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '--quiet', local);
+  git('-C', local, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@local', '-c', 'commit.gpgsign=false',
+    'commit', '--quiet', '--allow-empty', '-m', 'source');
+  git('clone', '--quiet', local, remote);
+  const command = ['bash', '-c', 'touch "$1"; while [ ! -f "$2" ]; do sleep 0.1; done', 'lane', started, release];
+  const first = startFleet(f, ['local', 'slot', 'heavy', 'owner', local, ...command], { CODEX_THREAD_ID: '', CLAUDE_CODE_SESSION_ID: '' });
+  t.after(async () => {
+    writeFileSync(release, '');
+    await first.exited;
+    rmSync(f.root, { recursive: true, force: true });
+  });
+  await waitFor(() => existsSync(started));
+  const distinct = f.run(['remote', 'slot', 'heavy', 'owner', remote, 'printf', 'other lane ran\n']);
+  assert.equal(distinct.status, 0, distinct.stderr);
+  assert.equal(distinct.stdout, 'other lane ran\n');
+  const duplicate = f.run(['remote', 'slot', 'heavy', 'owner', remote, ...command]);
+  assert.equal(duplicate.status, 75, duplicate.stdout + duplicate.stderr);
+  assert.match(duplicate.stderr, /duplicate heavy work/);
+});
+
+test('output of the remote login shell never joins the tree a heavy slot is admitted on', TIMEOUT, () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote-checkout');
+  const shell = join(f.root, 'login-shell');
+  writeFileSync(shell, '#!/usr/bin/env bash\nprintf "welcome, no newline"\nbash -c "$1"\nstatus=$?\nprintf "goodbye\\n"\nexit $status\n');
+  chmodSync(shell, 0o755);
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root).replace('"bash -c"', `"${shell}"`));
+  for (const args of [['init', '--quiet', remote], ['-C', remote, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@local',
+    '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'source']]) assert.equal(spawnSync('git', args).status, 0);
+  const ran = f.run(['remote', 'slot', 'heavy', 'owner', remote, 'printf', 'lane ran\n']);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /lane ran/);
+  // Outside a repository the worktree path stands in for the tree.
+  const plain = join(f.root, 'plain');
+  mkdirSync(plain);
+  assert.equal(f.run(['remote', 'slot', 'heavy', 'owner', plain, 'true']).status, 0);
+});
 
 test('remote slot stages and invokes one plugin script with vibe\'s plugin root and nothing from vibe-core', TIMEOUT, () => {
   const f = fixture();
@@ -622,6 +692,16 @@ test('remote slot stages and invokes one plugin script with vibe\'s plugin root 
   const escaped = f.run(['local', 'slot', 'shared', 'writer', f.root, '--shipped-plugin-script', '../handoff/scripts/frozen-render.mjs']);
   assert.equal(escaped.status, 2);
   assert.match(escaped.stderr, /skills-relative mjs path/);
+});
+
+test('AC 11 an installed plugin script must be one lib/ or skills/ mjs path and never comes with a shipped one', TIMEOUT, () => {
+  const f = fixture();
+  for (const args of [['../lib/vibe/scripts/workflow-lane-replay.mjs'], ['lib/../skills/x.mjs'], ['scripts/x.mjs'], ['lib/vibe/scripts/x.sh'],
+    ['lib/vibe/scripts/workflow-lane-replay.mjs', '--shipped-plugin-script', 'handoff/scripts/frozen-render.mjs']]) {
+    const refused = f.run(['local', 'slot', 'shared', 'writer', f.root, '--installed-plugin-script', ...args]);
+    assert.equal(refused.status, 2, args.join(' '));
+    assert.match(refused.stderr, /fleet: installed plugin script must be a lib\/ or skills\/ mjs path, without --shipped-plugin-script/);
+  }
 });
 
 test('two fleet remote commands survive overlapping extraction into separate stages', TIMEOUT, async (t) => {

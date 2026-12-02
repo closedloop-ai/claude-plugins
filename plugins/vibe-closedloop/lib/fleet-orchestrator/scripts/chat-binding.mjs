@@ -30,6 +30,7 @@
 // program wins; else `current` when no other chat holds it, the
 // single-orchestrator behavior from before bindings; else no program.
 
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -93,6 +94,56 @@ export function programWorktrees(chat, env = process.env) {
   } catch {
     return [];
   }
+}
+
+/** Writer registrations from known fleet programs (under FLEET_HOME or bound to a chat), with their program directory. */
+export function fleetWriterRegistrations(env = process.env) {
+  const listDir = (dir) => {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const programs = new Set();
+  // One home, however it is spelled (a symlink or a relative FLEET_HOME), is one set of programs.
+  if (env.FLEET_HOME) {
+    const dir = path.join(canonicalHome(env.FLEET_HOME), "programs");
+    for (const name of listDir(dir)) programs.add(path.join(dir, name));
+  }
+  for (const name of listDir(bindingDir(env)).filter((file) => file.endsWith(".json"))) {
+    try {
+      const binding = JSON.parse(readFileSync(path.join(bindingDir(env), name), "utf8"));
+      if (typeof binding?.home === "string" && typeof binding.program === "string") {
+        programs.add(path.join(canonicalHome(binding.home), "programs", binding.program));
+      }
+    } catch { /* A broken file is not a fleet binding. */ }
+  }
+  return [...programs].flatMap((program) => {
+    try {
+      const board = JSON.parse(readFileSync(path.join(program, "board.json"), "utf8"));
+      return Object.values(board?.writers ?? {}).map((writer) => ({ program, writer }));
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Every fleet program whose board registers the checkout. */
+export function worktreePrograms(worktree, env = process.env) {
+  let top;
+  try {
+    top = realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+  } catch {
+    return [];
+  }
+  const programs = new Set();
+  for (const { program, writer } of fleetWriterRegistrations(env)) {
+    try {
+      if (realpathSync(writer.worktree) === top) programs.add(program);
+    } catch { /* A missing or remote-only path does not own this checkout. */ }
+  }
+  return [...programs];
 }
 
 function takenFile(chat, env) {

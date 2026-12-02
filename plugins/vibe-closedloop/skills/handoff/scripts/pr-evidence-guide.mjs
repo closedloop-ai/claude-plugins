@@ -37,7 +37,7 @@ export const EVIDENCE_GUIDE = [
   "Each result names `proofCommit`; its receipt `source` is that commit with the",
   "published tree hashes. Record each such lane from the clean published head",
   "with `pre-pr-lanes.mjs record --ran-on <host> --proof-commit <sha> --git-tree",
-  "<tree>`. For an E2E carry, run the probe on that host with `--host <ssh name>`",
+  "<tree> --witness <the remote run's witness JSON> --run-log <the remote run's log>`. For an E2E carry, run the probe on that host with `--host <ssh name>`",
   "and also copy its `host`, `gitTree`, `runnerWorktree` and `probeScript`; the",
   "gate then re-probes that host over ssh, never this machine, and not-run spec",
   "and lane rows may name the probe's commit. A targeted test row at the proof",

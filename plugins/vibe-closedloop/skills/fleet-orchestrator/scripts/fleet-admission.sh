@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# One coordinator-side admission spans local and remote heavy queues. It refuses duplicate owner/tree work and
+# One coordinator-side admission spans local and remote heavy queues. It refuses duplicate owner/tree/lane work and
 # permits only one declared full-corpus pass for the fleet program.
 set -euo pipefail
-[ "$#" -ge 5 ] || { echo "usage: fleet-admission.sh <orch> <owner> <dir> <ordinary|full-corpus> <command...>" >&2; exit 2; }
-orch=$1 owner=$2 dir=$3 kind=$4
-shift 4
+[ "$#" -ge 6 ] || { echo "usage: fleet-admission.sh <orch> <owner> <source-tree> <ordinary|full-corpus> <lane-key> <launcher...>" >&2; exit 2; }
+orch=$1 owner=$2 tree=$3 kind=$4 lane_key=$5
+shift 5
 [ "$kind" = ordinary ] || [ "$kind" = full-corpus ] || exit 2
 root=$orch/.fleet-admission
 mkdir -p "$root"
-tree=$(git -C "$dir" rev-parse 'HEAD^{tree}' 2>/dev/null || printf 'remote-or-non-git:%s' "$dir")
-key=$(printf '%s\0%s' "$owner" "$tree" | cksum | awk '{print $1 "-" $2}')
+key=$(printf '%s\0' "$owner" "$tree" "$lane_key" | shasum -a 256 | awk '{print $1}')
 locks=("$root/work-$key.lock")
 [ "$kind" = full-corpus ] && locks+=("$root/full-corpus.lock")
 held=()
@@ -34,7 +33,7 @@ for lock in "${locks[@]}"; do
   if ! mkdir "$lock" 2>/dev/null; then
     case "$lock" in
       */full-corpus.lock) echo "fleet admission: another full-corpus pass is queued or running" >&2 ;;
-      *) echo "fleet admission: duplicate heavy work for owner $owner and source tree $tree" >&2 ;;
+      *) echo "fleet admission: duplicate heavy work for owner $owner, source tree $tree and lane $lane_key" >&2 ;;
     esac
     exit 75
   fi

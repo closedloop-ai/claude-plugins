@@ -808,7 +808,7 @@ export function validationBrief(request, managedHost = null, provedBranch = null
   return [
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
-    `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its four lines.`,
+    `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact ? [] : [installInstruction(request)]),
     compact?.start ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
@@ -866,8 +866,11 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   } else if (result.artifact !== undefined) throw new Error("cloud validation returned an unrequested result artifact");
   if (managedHost) checkStreamDirectories(lanes);
   validatePrerequisiteOutcomes(resolved.lanes, lanes);
-  const { host, remote, origin } = result.provenance;
-  return { commit: request.commit, branch: request.branch, repository: request.repository, provenance: { host, remote, origin, commit: request.commit }, lanes,
+  const { host, remote, origin, gitTree } = result.provenance;
+  const validatedTree = resolved.laneSource ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
+  if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
+  return { commit: request.commit, branch: request.branch, repository: request.repository,
+    provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) }, lanes,
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), passed: lanes.every((lane) => lane.passed), ...(artifact ? { artifact } : {}) };
 }
 

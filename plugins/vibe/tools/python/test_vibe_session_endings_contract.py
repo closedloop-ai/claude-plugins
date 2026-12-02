@@ -46,10 +46,13 @@ NEGATION = re.compile(r"\b(never|not)\b", re.IGNORECASE)
 HANDOFF_WORD = re.compile(r"hand ?off", re.IGNORECASE)
 
 
-def test_remote_main_sync_reports_never_replace_authenticated_local_validation() -> None:
+def test_remote_main_sync_report_replaces_local_validation_only_on_a_barred_host() -> None:
+    # ISS-14882 AC-1 reverses the earlier "diagnostic only" rule: a barred host's exact-tree report is accepted.
     text = skill_split.read(ENVIRONMENT)
-    assert "A fleet remote report is diagnostic only" in text
-    assert "main-sync-record-remote" in text and "refuses it with `NEEDS_CHANGE`" in text
+    assert "A fleet remote report is diagnostic only" not in text
+    assert "`LOCAL_HEAVY_BARRED=1`" in text and "`fleet.sh <orchDir> remote slot heavy`" in text
+    assert "main-sync-record-remote" in text and "`validationWitness`" in text
+    assert "is refused with `NEEDS_CHANGE`" in text
     assert "canonical `main-sync-validate` path in this checkout" in text
 
 

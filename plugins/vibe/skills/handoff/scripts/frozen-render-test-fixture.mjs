@@ -36,10 +36,10 @@ export function fakeBrowser(plays) {
           return {
             clock: { setFixedTime: async (time) => { visit.clock = new Date(time).toISOString(); } },
             addInitScript: async (source) => { visit.recorder = source.includes("__vibePlayEvents"); },
-            goto: async (url) => {
+            goto: async (url, { timeout } = {}) => {
               const [origin, query] = url.split("/iframe.html?");
               const id = decodeURIComponent(new URLSearchParams(query).get("id"));
-              Object.assign(visit, { origin, id });
+              Object.assign(visit, { origin, id, renderTimeout: timeout });
               visits.push(visit);
               const key = `${origin} ${id}`;
               const configured = plays[origin]?.[id] ?? { events: [{ type: "storyMissing", storyId: id }], png: shot([0, 0, 0]) };
@@ -47,7 +47,8 @@ export function fakeBrowser(plays) {
               served.set(key, index + 1);
               play = Array.isArray(configured) ? configured[Math.min(index, configured.length - 1)] : configured;
             },
-            waitForFunction: async () => {
+            waitForFunction: async (_fn, _args, { timeout } = {}) => {
+              visit.playTimeout = timeout;
               if (!play.events.length) throw new Error("Timeout");
             },
             evaluate: async (fn) => (String(fn).includes("fonts") ? undefined : play.events.map((event) => ({ storyId: null, status: null, message: null, ...event }))),

@@ -5,7 +5,7 @@ import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdir
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 
 export const OWNERSHIP_VERSION = 1;
@@ -89,16 +89,16 @@ export function ensureReloadFence(fence, { slotRoot = machineSlotLockDir(), iden
 export function waitsForReloadFence(owner, fence, identityOf = readProcessIdentity) {
   return Boolean(fence && owner?.admission === 'reload-wait' && owner.reloadFence === fence.token
     && owner.worktree === fence.worktree && Number.isSafeInteger(owner.pid) && owner.pid > 1
-    && owner.identity && identityOf(owner.pid) === owner.identity);
+    && owner.identity && (owner.identityKind === 'start' ? readProcessStart(owner.pid) : identityOf(owner.pid)) === owner.identity);
 }
 
 /** Register-before-check admission handshake; finite waits preserve the job's original ownership identity. */
 export async function waitForReloadFence(worktree, { recordFile, owner, slotRoot = machineSlotLockDir(),
-  deadline = Date.now() + 60_000, pollMs = 100, signal, identityOf = readProcessIdentity } = {}) {
+  deadline = Date.now() + 60_000, pollMs = 100, signal, identityOf = readProcessIdentity, ownerIdentityOf = identityOf } = {}) {
   const canonical = canonicalWorktree(worktree);
   const registered = { ...owner, worktree: canonical };
   const verifyOwner = () => {
-    if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 1 || !owner.identity || identityOf(owner.pid) !== owner.identity) {
+    if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 1 || !owner.identity || ownerIdentityOf(owner.pid) !== owner.identity) {
       throw new Error('job admission ownership is unverified');
     }
   };
@@ -175,7 +175,20 @@ export function markPending(home) {
   writeAtomic(pendingMarker(home), { pending: true });
 }
 
-/** Recompute the cheap pending marker from exact owner-recorded ledgers. */
+/**
+ * Run-state directories under the managed cleanup dir that no E2E cleanup record (dashed or bare token, in the
+ * locks or cleanup dir) still owns. A run writes its record before its run-state and removes the run-state first.
+ */
+export function orphanRunStates(home) {
+  const root = path.join(cleanupDir(home), 'run-state');
+  if (!existsSync(root)) return [];
+  const recorded = new Set([path.dirname(e2eLockDir(home)), cleanupDir(home)].flatMap((dir) => existsSync(dir) ? readdirSync(dir) : [])
+    .map((name) => /^e2e-cleanup-([\w-]+)\.json$/i.exec(name)?.[1].replace(/-/g, '').toLowerCase()).filter(Boolean));
+  return readdirSync(root).sort().filter((name) => !recorded.has(name.toLowerCase()))
+    .map((token) => ({ token, path: path.join(root, token) }));
+}
+
+/** Recompute the cheap pending marker from exact owner-recorded ledgers and orphan run-state directories. */
 export function refreshMarker(home) {
   const records = path.join(cleanupDir(home), 'records');
   const worktreePending = existsSync(records) && readdirSync(records).some((name) => {
@@ -188,7 +201,7 @@ export function refreshMarker(home) {
     .some((name) => { try { return regularJson(path.join(e2eDir, name)).state !== 'complete'; } catch { return true; } });
   const scratchDir = path.join(cleanupDir(home), 'scratch-programs');
   const scratchPending = existsSync(scratchDir) && readdirSync(scratchDir).some((name) => name.endsWith('.json'));
-  if (worktreePending || e2ePending || scratchPending) markPending(home);
+  if (worktreePending || e2ePending || scratchPending || orphanRunStates(home).length) markPending(home);
   else rmSync(pendingMarker(home), { force: true });
 }
 
@@ -210,14 +223,16 @@ if (isEntryPoint(import.meta.url)) {
   try {
     const [action, slot, rawPid, name] = process.argv.slice(2);
     if (action !== 'admit-heavy' || !slot || !name || !Number.isSafeInteger(Number(rawPid)) || Number(rawPid) <= 1) throw new Error('Usage: owned-state.mjs admit-heavy <slot> <pid> <owner>');
-    const pid = Number(rawPid); const identity = readProcessIdentity(pid);
-    if (pid !== process.ppid || !identity || Number(readFileSync(path.join(slot, 'pid'), 'utf8')) !== pid) throw new Error('heavy slot ownership is unverified');
+    const pid = Number(rawPid);
+    if (pid !== process.ppid || Number(readFileSync(path.join(slot, 'pid'), 'utf8')) !== pid) throw new Error('heavy slot ownership is unverified');
+    const identity = readFileSync(path.join(slot, 'process-start'), 'utf8').trim();
     const abort = new AbortController();
     const stop = () => abort.abort(new Error('heavy admission interrupted'));
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
     try {
       const result = await waitForReloadFence(process.cwd(), { recordFile: path.join(slot, 'admission.json'),
-        owner: { pid, identity, name, token: randomUUID(), cwd: process.cwd() }, signal: abort.signal });
+        owner: { pid, identity, identityKind: 'start', name, token: randomUUID(), cwd: process.cwd() },
+        ownerIdentityOf: readProcessStart, signal: abort.signal });
       if (!result.ready) { process.stderr.write('slot-lock: reload fence busy; job not started\n'); process.exitCode = 75; }
     } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
   } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 75; }

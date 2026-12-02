@@ -4,6 +4,36 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.118
+
+#### Added
+
+- ISS-14827: a barred host refuses a local heavy lane and names the remote route. A fleet refusal before the lane starts, or a run killed midway, is never recorded as a pass or a failure. Admission refuses only the same owner, tree and lane command, so different lanes of one commit run together.
+- `pre-pr-lanes.mjs run --fleet-where remote` replays a workflow job on the heavy host. Test selection includes tests that read a changed file by path, and a change to a bundled module needs the build and the committed-dist check.
+- `fleet-home.mjs start` and `resume` run a recurring worker check for the program, and a missing, stale or failing heartbeat is flagged.
+- ISS-14882: on a barred host main-sync validation and the frozen render run on the heavy host against the exact committed tree, with the caller's provider binding. A report for another head, tree, recipe or transaction is refused.
+- The session's writer can write its own decision table and local plan. A scratch lease and a proof worktree at the exact commit work on the heavy host, and `fleet.sh remote stop-owned` stops only a process that host's slot records name with the caller's owner.
+- ISS-14881: `fleet.sh remote review` starts the Codex reviewer from the plugin installed on the other host.
+
+#### Changed
+
+- A lane pass needs its run's log and the HEAD and tree captured when it ran, and only the writer records lanes. The web lane requires the browser specs and the Desktop lane the Desktop specs.
+- Proof receipts read the branch's own changes from its merge base with the base, so a base that moved on adds no proofs and hides none.
+- The frozen render retries a base-only play failure with more time, writes evidence for every blocking story and takes a recorded base-broken story. It ignores type-only imports when it selects stories.
+- The watcher reports each machine's free Docker disk and stays up through gaps the host's load explains.
+
+#### Fixed
+
+- A review receipt recorded before launchers wrote their worktree is accepted on its other bindings, and a recorded review keeps its own copy of the launcher output.
+- The orphaned-type-member rule sees conditional spreads and shorthand properties, negated property, containment and call matchers count as absence assertions, and the Storybook version merge bumps past main when both chose the same version.
+- Codex skill discovery skips the forced reload when the cached list is current, and a timeout names its stage.
+- The sweep lists and reclaims an orphaned run-state directory. A sweep of one named record touches nothing else.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 998 words longer than v1.1.117. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.10
+
+- The verifier reference says the writer runs, witnesses and records lanes.
+
 ### vibe v1.1.117
 
 #### Added

@@ -61,7 +61,7 @@ test('runs the command with its stdin, returns its exit status and frees the slo
   const root = lockRoot();
   const ok = runSync(root, ['e2e', 'w1', 'sh', '-c', 'cat; ls "$1"', '_', join(root, 'e2e-1.lock')], 'piped\n');
   assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(ok.stdout, 'piped\ncwd\nowner\npid\n');
+  assert.equal(ok.stdout, 'piped\ncwd\nowner\npid\nprocess-start\n');
   assert.equal(existsSync(join(root, 'e2e-1.lock')), false);
   assert.equal(runSync(root, ['e2e', 'w1', 'sh', '-c', 'exit 7']).status, 7);
   assert.equal(existsSync(join(root, 'e2e-1.lock')), false);

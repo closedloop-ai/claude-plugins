@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { runScratchStack, scratchOverlay } from './scratch-cleanup.mjs';
+import { captureScratchLease, exportScratchProof, runScratchStack, scratchLeaseTerminal, scratchOverlay } from './scratch-cleanup.mjs';
 
 test('scratch overlay labels services, named volumes and networks and refuses local image builds', () => {
   const project = 'vibe-scratch-test';
@@ -113,4 +114,45 @@ test('scratch launch keeps its owner record when post-start resource capture fai
     worktree: dir, ttlSeconds: 600, composeFile }, { run, docker: 'docker' }), /capture unavailable/);
   assert.equal(started, true);
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8')).pg.ownerToken, 'owner-token');
+});
+
+test('AC-17 AC-19: a heavy-host scratch start for a lease on another host succeeds with the carried lease at the exact commit and is refused without it', (t) => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-carried-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const main = path.join(root, 'main');
+  mkdirSync(main);
+  git(main, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(main, 'a.txt'), 'a\n');
+  git(main, 'add', '.');
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'a');
+  const lead = path.join(root, 'lead');
+  const proof = path.join(root, 'proof');
+  git(main, 'worktree', 'add', '-q', '-b', 'vibe/iss-1', lead);
+  git(main, 'worktree', 'add', '-q', '-b', 'proof/abc-1', proof);
+  const createdAt = '2026-11-30T20:00:00.000Z';
+  writeFileSync(path.join(git(lead, 'rev-parse', '--absolute-git-dir'), 'vibe-session.json'),
+    JSON.stringify({ slug: 'iss-1', status: 'active', liveTicket: 'ISS-1', createdAt }));
+  const orchDir = path.join(root, 'program');
+  mkdirSync(orchDir);
+  assert.throws(() => exportScratchProof(orchDir, { owner: 'other', ticket: 'ISS-1', worktree: lead }), /machine that holds the live writer lease/);
+  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: 'lead-host' });
+  assert.deepEqual(carried, { host: 'lead-host', owner: 'iss-1', ticket: 'ISS-1',
+    binding: { sessionId: 'iss-1', head: git(lead, 'rev-parse', 'HEAD'), tree: git(lead, 'rev-parse', 'HEAD^{tree}') } });
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1'), /machine that holds the live writer lease/, 'refused without the route');
+  assert.deepEqual(captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried), { kind: 'carried', host: 'lead-host',
+    head: carried.binding.head, sessionId: 'iss-1', owner: 'iss-1', ticket: 'ISS-1' }, 'the carried lease records the same owner and ticket');
+  assert.throws(() => captureScratchLease(orchDir, 'other', proof, 'ISS-1', carried), /carried lease/, 'another owner');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-2', carried), /carried lease/, 'another ticket');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', { ...carried, host: os.hostname() }),
+    /carried lease/, 'a lease that names this host is not carried');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1',
+    { ...carried, binding: { ...carried.binding, head: '0'.repeat(40) } }), /exact commit/, 'another commit');
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const earlier = new Date(Date.now() - 1_000).toISOString();
+  assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof, expiresAt: later }), false,
+    'a carried lease is live until the stack TTL ends');
+  assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof, expiresAt: earlier }), true,
+    'after its TTL the heavy host sweep may reclaim the stack');
+  assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof }), false, 'no TTL, never ended');
 });

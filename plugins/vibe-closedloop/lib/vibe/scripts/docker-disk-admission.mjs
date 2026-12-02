@@ -7,7 +7,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const MIN_FREE_BYTES = 64_000_000_000n;
+export const MIN_FREE_BYTES = 64_000_000_000n;
 
 function systemRun(binary, args) {
   return spawnSync(binary, args, { encoding: 'utf8', timeout: 30_000 });

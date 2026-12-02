@@ -10,16 +10,23 @@
 // Usage:
 //   local-plans.mjs --worktree <path>                                   the committed-plan check
 //   local-plans.mjs paths --worktree <path> [--request-id <id>]         the session's paths, as JSON
+//   local-plans.mjs write --worktree <path> --kind decision-table|plan [--request-id <id>] --from <file>
+//                                                                       store the session's own table or plan there
 // The check prints {"ok","committedLocalPlans"} and exits 1 when a plan is committed. `paths` prints
 // {"ok","root","plans","plan","decisionTable","inWorktree"}: `plan` is `<plans>/<request-id>.md` (only with
 // --request-id) and `decisionTable` is `<decision tables>/<session slug>.md`.
 
-import { parseArgs } from "node:util";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { localPlanArguments } from "../../../lib/vibe/scripts/local-plan-arguments.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { absoluteGitDir, git, readSessionRecord, readSessionRecordFile } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
+const { launcherWorker } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { sessionBinding, scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableRows, knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog } = await vibeCore("lib/vibe/scripts/session-artifact-paths.mjs");
 export { decisionTableRows, knownLocalPlanPrefixes, localPlanPaths, localPlanPrefix, sessionChangeLog };
@@ -27,6 +34,60 @@ export { decisionTableRows, knownLocalPlanPrefixes, localPlanPaths, localPlanPre
 /** The session at `worktree`'s in-worktree plan folder (localPlanPrefix of its binding), or null. */
 export function sessionLocalPlanPrefix(worktree) {
   return localPlanPrefix(sessionBinding(worktree));
+}
+
+/** Whether the session record or writer ledger in `gitDir` names `conversation` as one of that session's own. */
+function sessionNames(gitDir, conversation) {
+  const read = (name) => { try { return readSessionRecordFile(path.join(gitDir, name)); } catch { return null; } };
+  const record = read("vibe-session.json");
+  const listed = [record?.codexSessions?.orchestrators, record?.codexSessions?.subagents, record?.claudeSessions?.orchestrators];
+  return [record?.pluginVersion?.conversation, read("vibe-writer.json")?.workerId, ...listed.flat().map((entry) => entry?.id)].includes(conversation);
+}
+
+/**
+ * Whether `conversation` is recorded as another session's and not as one of `worktree`'s own. The launcher's record
+ * names the worktree a worker was started in; a checkout there, with no session, leaves the conversation unrecorded.
+ */
+function belongsToAnotherSession(worktree, conversation) {
+  if (sessionNames(absoluteGitDir(worktree), conversation)) return false;
+  if (launcherWorker(conversation)) {
+    try {
+      const launched = JSON.parse(readFileSync(path.join(os.homedir(), ".vibe-hook-scope", "workers", `${conversation}.json`), "utf8")).worktree;
+      if (realpathSync(launched) === realpathSync(worktree)) return false;
+      if (readSessionRecord(launched)) return true;
+    } catch { return true; }
+  }
+  const common = git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const linked = path.join(common, "worktrees");
+  const gitDirs = existsSync(linked) ? readdirSync(linked).map((name) => path.join(linked, name)) : [];
+  return [common, ...gitDirs].some((gitDir) => sessionNames(gitDir, conversation));
+}
+
+/**
+ * Write the session's own decision table or one of its own local plans at exactly the path `localPlanPaths` reports,
+ * creating its private folders. Any other kind, a bad request id, a linked folder or a non-file at the path is refused,
+ * so a writer whose harness guards the git directory can still keep its own records there (AC-3).
+ */
+export function writeLocalPlanFile(worktree, { kind, requestId = null, content }) {
+  if (kind !== "decision-table" && kind !== "plan") throw new Error("--kind must be decision-table or plan.");
+  if (kind === "plan" && !requestId) throw new Error("a plan needs --request-id.");
+  const paths = localPlanPaths(worktree, { requestId: kind === "plan" ? requestId : null });
+  const target = kind === "plan" ? paths.plan : paths.decisionTable;
+  const folder = path.dirname(target);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (realpathSync(folder) !== folder) throw new Error(`${folder} is reached through a link.`);
+  try {
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`${target} is not a regular file.`);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, content, { flag: "wx", mode: 0o600 });
+    renameSync(temp, target);
+  } finally { rmSync(temp, { force: true }); }
+  return target;
 }
 
 /** Whether `filePath` (repo-relative) is in the in-worktree plan folder `prefix`; never with no such folder. */
@@ -45,10 +106,22 @@ export function committedLocalPlans(worktreeOrRunGit, prefix) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    const { values, positionals } = parseArgs({ allowPositionals: true,
-      options: { worktree: { type: "string" }, "request-id": { type: "string" } } });
+    const { values, positionals, tokens } = localPlanArguments(process.argv.slice(2));
     if (!values.worktree) throw new Error("--worktree is required.");
-    if (positionals[0] === "paths") {
+    if (positionals[0] === "write") {
+      const worktreeOptions = tokens.filter((token) => token.kind === "option" && token.name === "worktree");
+      if (worktreeOptions.length !== 1 || realpathSync(values.worktree) !== realpathSync(git(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
+        throw new Error("local-plans.mjs write must name this session's own worktree.");
+      }
+      const conversation = harnessActor()?.id;
+      if (conversation && belongsToAnotherSession(values.worktree, conversation)) {
+        throw new Error(`conversation ${conversation} belongs to another session; local-plans.mjs write is for this session's own.`);
+      }
+      if (!values.from) throw new Error("--from <file> is required.");
+      const written = writeLocalPlanFile(values.worktree, { kind: values.kind, requestId: values["request-id"] ?? null,
+        content: readFileSync(values.from, "utf8") });
+      process.stdout.write(`${JSON.stringify({ ok: true, written })}\n`);
+    } else if (positionals[0] === "paths") {
       process.stdout.write(`${JSON.stringify({ ok: true, ...localPlanPaths(values.worktree, { requestId: values["request-id"] ?? null }) })}\n`);
     } else {
       const plans = knownLocalPlanPrefixes(sessionBinding(values.worktree))

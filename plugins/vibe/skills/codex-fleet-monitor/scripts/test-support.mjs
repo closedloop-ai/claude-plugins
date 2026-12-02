@@ -26,6 +26,8 @@ export function gapFixture(t, { flat = false, unsetFleetHome = flat, defaultFlee
   mkdirSync(program, { recursive: true });
   mkdirSync(bin);
   if (!flat) writeFileSync(join(fleetHome, 'current'), 'active\n');
+  // The program's recurring worker check is running (fleet-home.mjs schedules it), so watch.sh has no heartbeat line to add.
+  if (!flat) writeFileSync(join(program, 'worker-check.json'), JSON.stringify({ at: new Date().toISOString(), pid: 1, intervalSeconds: 900 }));
   const command = (name, body) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   command('date', 'if [ "$1" = "+%s" ]; then cat "$HOME/clock"; else exec /bin/date "$@"; fi');
   command('sleep', 'cp "$HOME/next" "$HOME/clock"');

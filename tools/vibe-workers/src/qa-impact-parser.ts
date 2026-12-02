@@ -110,6 +110,31 @@ export function commentlessEvaluatedAst(file: string, source: string): string | 
   }
 }
 
+/** Whether this source produces the named object member, including shorthand and conditional spreads. */
+export function hasObjectLiteralMember(file: string, source: string, member: string): boolean {
+  const kind = scriptKind(file);
+  if (kind === null || !source.includes(member)) return false;
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+  if (diagnostics.length > 0) return false;
+  function isAssignmentPattern(object: ts.ObjectLiteralExpression): boolean {
+    let current: ts.Node = object;
+    while (ts.isParenthesizedExpression(current.parent) || ts.isArrayLiteralExpression(current.parent) ||
+        ts.isPropertyAssignment(current.parent) || ts.isObjectLiteralExpression(current.parent) ||
+        ts.isSpreadAssignment(current.parent) || ts.isSpreadElement(current.parent)) current = current.parent;
+    const parent = current.parent;
+    return (ts.isBinaryExpression(parent) && parent.left === current && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)
+      || ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === current);
+  }
+  function visit(node: ts.Node): true | undefined {
+    if (ts.isObjectLiteralExpression(node) && !isAssignmentPattern(node) && node.properties.some((property) =>
+      (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))
+        && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === member)) return true;
+    return ts.forEachChild(node, visit);
+  }
+  return Boolean(visit(tree));
+}
+
 function inventoryArray(node: ts.ArrayLiteralExpression): boolean {
   const words = node.elements.map((item) => ts.isStringLiteralLike(item) ? item.text : null);
   const command = words.findIndex((text) => text === "ls-tree" || text === "ls-files");
