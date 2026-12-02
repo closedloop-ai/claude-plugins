@@ -44,6 +44,18 @@ export function readEvidence(file, expected, maxBytes) {
   return expectEvidence(inspectEvidence(file, true, maxBytes), expected, file);
 }
 
+/** Use the same regular-file, size, and digest checks in a read-only query on the evidence's host. */
+export function evidenceReaderSource() {
+  return `
+    const { createHash } = require("node:crypto");
+    const { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } = require("node:fs");
+    const MAX_EVIDENCE_BYTES = ${MAX_EVIDENCE_BYTES};
+    ${inspectEvidence}
+    ${readEvidence}
+    ${expectEvidence}
+  `;
+}
+
 /** Refuse evidence already read from `file` when it differs from an independently saved fingerprint. */
 export function expectEvidence(result, expected, file) {
   if (expected && (expected.path !== result.fingerprint.path || expected.sha256 !== result.fingerprint.sha256)) {

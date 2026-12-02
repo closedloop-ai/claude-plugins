@@ -97,11 +97,11 @@ was seeded.
   type: `test`, `script`, `screenshot`, `api-read` or `source-trace`. An empty `criteria` list is
   valid, at draft and locked: a session started from a plain description has
   none until the person's requests add them, and the card never carries an
-  invented one. `criteria-audit.mjs` numbers the ticket's checklist by
-  position, so the ticket lists the criteria in card order; `audit-skeleton`
-  numbers its rows the same way (see "Audit rows"). Criteria changed in the
-  decision table after seeding are numbered by the ticket's checklist, not by
-  the card.
+  invented one. `criteria-audit.mjs` uses the ticket's numbered list IDs and
+  any explicit checkbox IDs, including lettered IDs such as 6a. An unlabelled
+  checkbox uses its position. Keep the ticket's criteria in card order and
+  rename the positional `audit-skeleton` rows to match explicit IDs (see
+  "Audit rows"). After seeding, use the IDs from the ticket in the decision table.
 - `tag` is `grounded` only with a `basis` that traces to a human statement or
   to code read in this checkout (`quality-loop.md`, "Communication and product
   questions": text the session wrote is never a source). Anything else is

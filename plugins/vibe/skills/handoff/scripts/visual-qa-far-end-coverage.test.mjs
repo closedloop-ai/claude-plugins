@@ -6,6 +6,7 @@ import test from "node:test";
 import { visualQaFindingsProblems } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { farEndCoveragePasses, inspectVisualQaOverflow, validFarEndCoverage } from "../../../lib/vibe/scripts/viewport-overflow.mjs";
 import { makeHome } from "../../vibe/scripts/test-fixtures.mjs";
+import { Box, withDom } from "./visual-qa-overflow-test-fixture.mjs";
 
 const height = 480;
 const bands = 8;
@@ -57,37 +58,6 @@ test("ISS-14476 findings reject a 2,102px track with a blank 390px far end", (t)
   assert.match(validate(coverage([1, 2, 3, 4, 5])).join("\n"), /needs its runtime overflow probe/, "a probe from another viewport does not count");
   capture.overflow = probe;
 });
-
-/** A layout-bearing element: only the DOM surface inspectVisualQaOverflow reads. */
-class Box {
-  constructor(tag, { id = "", classes = [], style = {}, rect = [0, 0, 390, 20], client = [0, 0], scroll = null, parent = null } = {}) {
-    Object.assign(this, { localName: tag, id, classList: classes, children: [], parentElement: parent, scrollLeft: 0, scrollTop: 0, clientLeft: 0, clientTop: 0 });
-    this.style = { overflowX: "visible", overflowY: "visible", position: "static", direction: "ltr", ...style };
-    [this.left, this.top, this.right, this.bottom] = rect;
-    [this.clientWidth, this.clientHeight] = client;
-    [this.scrollWidth, this.scrollHeight] = scroll ?? client;
-    parent?.children.push(this);
-  }
-  getBoundingClientRect() { return { left: this.left, top: this.top, right: this.right, bottom: this.bottom }; }
-  matches(selector) { return selector === `#${this.id}`; }
-  contains(node) { for (let at = node; at; at = at.parentElement) if (at === this) return true; return false; }
-  get offsetParent() { for (let at = this.parentElement; at; at = at.parentElement) if (at.style.position !== "static" || !at.parentElement) return at; return null; }
-  querySelectorAll() { return this.children.flatMap((child) => [child, ...child.querySelectorAll("*")]); }
-}
-
-function withDom(build, run) {
-  const html = new Box("html", { client: [390, 550], scroll: [500, 550] });
-  const body = new Box("body", { parent: html, rect: [0, 0, 390, 550] });
-  build(body);
-  const all = [html, ...html.querySelectorAll("*")];
-  const saved = Object.fromEntries(["document", "getComputedStyle", "CSS", "innerWidth", "innerHeight"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  Object.assign(globalThis, {
-    document: { scrollingElement: html, documentElement: html,
-      querySelectorAll: (selector) => selector === "*" ? all : all.filter((element) => selector === `#${element.id}`) },
-    getComputedStyle: (element) => element.style, CSS: { escape: (value) => value }, innerWidth: 390, innerHeight: 550 });
-  try { return run(); }
-  finally { for (const [key, descriptor] of Object.entries(saved)) descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key]; }
-}
 
 const trackPage = (withEscape) => (body) => {
   new Box("span", { id: "hidden", classes: ["sr-only"], parent: body, rect: [0, 0, 500, 1] });

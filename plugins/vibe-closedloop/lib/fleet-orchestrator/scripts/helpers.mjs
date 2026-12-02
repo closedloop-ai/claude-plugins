@@ -13,7 +13,7 @@
 //        helpers.mjs <orchDir> pid <name> <pid...> [--group]
 //        helpers.mjs <orchDir> resources <name> [--project <compose>] [--container <id>]...
 //        [--volume <id>]... [--network <id>]...
-//        helpers.mjs <orchDir> final <name> --deliverable <file> --session-id <id> --turn-id <id> --out <file>
+//        helpers.mjs <orchDir> final <name> --deliverable <file> --session-id <id> --turn-id <id> --out <file> [--findings <file>]
 //        [--completion-event <saved thread/read JSON>]; deliverable ends with
 //        FINAL <one-time token> <start tree> <worker ID> <session ID> <turn ID> completed
 //        helpers.mjs <orchDir> accepted <name> --report <helper-final.json>
@@ -57,12 +57,13 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { boundReviewContext } from "../../handoff/scripts/review-context.mjs";
+import { boundReviewContext, reviewQuestions, unmatchedQuestionProblems } from "../../handoff/scripts/review-context.mjs";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { captureOwnedDockerResources, defaultLockDir, readHolder, removeOwnedDockerResources, sameWorktreeEntry } from "../../vibe/scripts/e2e-lock.mjs";
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
-import { criticFindings, recordAcceptedCritic } from "../../vibe/scripts/visual-critic-evidence.mjs";
+import { criticFindings, managedFindingsRecord, recordAcceptedCritic } from "../../vibe/scripts/visual-critic-evidence.mjs";
+import { EVENT_PREFIX } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { reclaimStaleLock } from "./chat-binding.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
@@ -107,6 +108,26 @@ export function finalBodyLines(text, helper, completion) {
   if (lines.at(-1) === "") lines.pop();
   if (lines.pop() !== finalMarker(helper, completion)) throw new Error("helper deliverable lacks its exact FINAL marker");
   return lines;
+}
+
+/**
+ * A managed Codex visual-qa-critic returns its result inline, and its launcher writes the head-bound findings file
+ * from that result. Bind the file's fingerprint only when its JSON is exactly the record the inline result gives.
+ */
+function managedCriticFindings(helper, lines, input) {
+  if (helper.kind !== "critic" || helper.role !== "visual-qa-critic" || helper.loadedSkill?.runtime !== "codex") {
+    throw new Error("only a managed Codex visual-qa-critic names its findings file at finalization");
+  }
+  const body = (lines.at(-1)?.startsWith(EVENT_PREFIX) ? lines.slice(0, -1) : lines).join("\n").replace(/^\uFEFF/, "");
+  let result, recorded;
+  try { result = reviewQuestions(capturedJson(body), helper.reviewCriteria); } catch { result = null; }
+  try { recorded = JSON.parse(input.text); } catch { recorded = null; }
+  if (!result || result.head !== helper.source?.head || !isDeepStrictEqual(recorded, managedFindingsRecord(result))) {
+    throw new Error("managed critic findings differ from its finalized result");
+  }
+  const unmatched = unmatchedQuestionProblems(result.questions);
+  if (unmatched.length) throw new Error("Critic review: " + unmatched.join("; "));
+  return input.fingerprint;
 }
 
 /** Relative briefs belong to the orchestration directory and may link to a shared brief. */
@@ -172,7 +193,8 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   }
   const deliverable = readInput(report.deliverable.path, report.deliverable);
   const lines = finalBodyLines(deliverable.text, helper, report.completion);
-  const findings = criticFindings(helper, lines);
+  const findings = criticFindings(helper, lines)
+    ?? (report.findings ? managedCriticFindings(helper, lines, readInput(report.findings.path)) : null);
   if (findings && (findings.path !== report.findings?.path || findings.sha256 !== report.findings?.sha256)) throw new Error("visual critic findings changed since finalization");
   // Read source last: the ledger transition rechecks HEAD after its lock.
   const source = stopping && !existsSync(helper.worktree) ? null : readSource(helper.worktree);
@@ -460,7 +482,7 @@ function prepareReviewerStart(orchDir, values, readInput, rememberVersion) {
   const briefPath = resolveHelperBrief(orchDir, values.brief);
   rememberVersion(briefPath);
   const bytes = readFileSync(briefPath);
-  const reviewCriteria = boundReviewContext(bytes.toString("utf8"), values.worktree, orchDir, values.ticket);
+  const reviewCriteria = boundReviewContext(bytes.toString("utf8"), values.worktree, orchDir, values.ticket, { ticketless: values.kind === "critic" && values.role === "visual-qa-critic" });
   const problems = promptProblems({ loadedSkill }, bytes.toString("utf8"), { reviewSource: true, actorId: workerId, pluginRoot, worktree: values.worktree });
   if (problems.length) throw new Error(problems.join("; "));
   const capabilities = readInput(values.capabilities);
@@ -510,7 +532,12 @@ function prepareTransition(action, entry, values, orchDir) {
       if (entry.loadedSkill?.runtime === "codex" && completion.sessionId !== entry.workerId) throw new Error("runtime did not confirm the registered helper thread");
       const event = values["completion-event"] ? readInput(values["completion-event"]) : null;
       const deliverable = readInput(values.deliverable);
-      const findings = criticFindings(entry, finalBodyLines(deliverable.text, entry, completion));
+      const lines = finalBodyLines(deliverable.text, entry, completion);
+      let findings = criticFindings(entry, lines);
+      if (values.findings) {
+        if (findings) throw new Error("--findings is only for a critic whose deliverable returns its result inline");
+        findings = managedCriticFindings(entry, lines, readInput(values.findings));
+      }
       if (findings) rememberVersion(findings.path);
       // A native critic's findings file is accepted evidence, so its completed turn must be shown.
       if (nativeCritic && findings && !event) throw new Error("native critic needs runtime completion evidence");
@@ -632,7 +659,7 @@ async function main(argv) {
       "worker-id": { type: "string" }, capabilities: { type: "string" },
       role: { type: "string" }, "agent-definition": { type: "string" },
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
-      "completion-event": { type: "string" }, runtime: { type: "string" },
+      "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
       container: { type: "string", multiple: true }, volume: { type: "string", multiple: true }, network: { type: "string", multiple: true },
     },

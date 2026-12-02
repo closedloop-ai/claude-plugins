@@ -250,17 +250,19 @@ function pushedUpstreamBranch(cwd, head) {
 /**
  * Why the PR from `cwd` (head `head`, or the worktree's HEAD) to `base` lacks visual QA, or null: a diff under the
  * repository's UI paths needs the findings file the handoff gate in `witnessWorktree` bound, unchanged since, for
- * this head's tree; with no witness (an override path), the `inlineFindings` file the command names. A diff the
- * guard cannot read is treated as needing it.
+ * this head's tree; with no witness (an override path), the `inlineFindings` file the command names, read only with
+ * `cwd`'s accepted visual-qa-critic record for the head. A diff the guard cannot read is treated as needing it.
  */
 function prVisualQaProblem({ cwd, head = null, base, binding, witnessWorktree = null, inlineFindings = null, bodyFile }) {
   if (!declaresUiPaths(binding)) return null;
   const run = (...args) => git(cwd, args);
   let headCommit;
+  let baseOid;
   let verdict;
   try {
     headCommit = run("rev-parse", "--verify", `${head ? prHeadRef(cwd, head) : "HEAD"}^{commit}`);
-    verdict = visualQaRequired(binding, changedPaths(run, resolvePrBase(cwd, base).oid, headCommit));
+    baseOid = resolvePrBase(cwd, base).oid;
+    verdict = visualQaRequired(binding, changedPaths(run, baseOid, headCommit));
   } catch {
     verdict = { required: true, reason: "the guard cannot read the PR diff, so it is treated as changing UI" };
   }
@@ -284,7 +286,9 @@ function prVisualQaProblem({ cwd, head = null, base, binding, witnessWorktree = 
       : `visual QA is required (${verdict.reason}): no visual QA findings were named; ${VISUAL_QA_STEP}, then rerun as VISUAL_QA_FINDINGS=<findings.json> gh pr create ... with findings for the PR head`;
   }
   const problems = headCommit ? visualQaFindingsProblems(findings, headCommit, run, binding,
-    { paths: verdict.paths, body: bodyFile ? readPrBodyFile(bodyFile) : "" }, witnessWorktree, expected) : ["the PR head cannot be read"];
+    { paths: verdict.paths, body: bodyFile ? readPrBodyFile(bodyFile) : "", base: baseOid,
+      criteriaOnly: true, gateWitness: gatePath(witnessWorktree ?? cwd), gateBranch: head ? pushedUpstreamBranch(cwd, head) ?? head : run("branch", "--show-current") },
+    witnessWorktree ?? cwd, expected) : ["the PR head cannot be read"];
   return problems.length ? `visual QA is required (${verdict.reason}): ${problems.join("; ")}` : null;
 }
 
@@ -386,7 +390,8 @@ export function prCreateGuard(event, home = os.homedir()) {
     if (cloudProblem) return refuse(cloudProblem, CLOUD_RETRY);
     const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
     if (problem && !override(OVERRIDE_CHECKS.HandoffGate)) return refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`);
-    const placementProblem = missingPlacement() ?? missingVisualQa(target.cwd, null, target.cwd);
+    // A named handoff override leaves visual QA active. Without a passing witness, verify the inline findings.
+    const placementProblem = missingPlacement() ?? missingVisualQa(target.cwd, null, problem ? null : target.cwd);
     if (placementProblem) return placementProblem;
   }
   return null;

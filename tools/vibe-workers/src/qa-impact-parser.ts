@@ -42,6 +42,74 @@ export function commentlessAst(file: string, source: string): string | null {
   return ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed }).printFile(tree);
 }
 
+/**
+ * JSX text as JSX evaluates it: tabs are spaces, each line is trimmed at a line break, lines left empty are
+ * dropped and the rest are joined by one space. Text with no line break is kept as written.
+ */
+function evaluatedJsxText(text: string): string {
+  const lines = text.split(/\r\n|\n|\r/);
+  const lastFilled = lines.reduce((last, line, index) => /[^ \t]/.test(line) ? index : last, -1);
+  let value = "";
+  lines.forEach((line, index) => {
+    let trimmed = line.replace(/\t/g, " ");
+    if (index > 0) trimmed = trimmed.replace(/^ +/, "");
+    if (index < lines.length - 1) trimmed = trimmed.replace(/ +$/, "");
+    if (trimmed) value += index === lastFilled ? trimmed : `${trimmed} `;
+  });
+  return value;
+}
+
+/** JSX children without the trivia a comment or reindent leaves: empty `{}` comment holders and the whitespace JSX discards. */
+function evaluatedJsxChildren(children: ts.NodeArray<ts.JsxChild>): ts.JsxChild[] {
+  const kept: ts.JsxChild[] = [];
+  let text: string | null = null;
+  const flush = () => {
+    if (text) kept.push(ts.factory.createJsxText(text));
+    text = null;
+  };
+  for (const child of children) {
+    if (ts.isJsxExpression(child) && !child.expression) continue;
+    // Each text node is evaluated on its own, then adjacent strings render as one, so a comment that splits text is seen.
+    if (ts.isJsxText(child)) text = (text ?? "") + evaluatedJsxText(child.text);
+    else {
+      flush();
+      kept.push(child);
+    }
+  }
+  flush();
+  return kept;
+}
+
+/**
+ * commentlessAst with JSX evaluated too, so an added `{/* comment *\/}` child or a reindent of JSX compares
+ * equal while any token, literal or rendered text change does not. Two sources with the same result differ
+ * only in comments and whitespace. A null result (not JavaScript or TypeScript, or a parse error) is never
+ * evidence of that.
+ */
+export function commentlessEvaluatedAst(file: string, source: string): string | null {
+  const tree = parsedSourceFile(file, source);
+  if (tree === null) return null;
+  const evaluate: ts.TransformerFactory<ts.SourceFile> = (context) => {
+    const visit = (node: ts.Node): ts.Node => {
+      const next = ts.visitEachChild(node, visit, context);
+      if (ts.isJsxElement(next)) {
+        return ts.factory.updateJsxElement(next, next.openingElement, evaluatedJsxChildren(next.children), next.closingElement);
+      }
+      if (ts.isJsxFragment(next)) {
+        return ts.factory.updateJsxFragment(next, next.openingFragment, evaluatedJsxChildren(next.children), next.closingFragment);
+      }
+      return next;
+    };
+    return (root) => ts.visitNode(root, visit) as ts.SourceFile;
+  };
+  const result = ts.transform(tree, [evaluate]);
+  try {
+    return ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed }).printFile(result.transformed[0]!);
+  } finally {
+    result.dispose();
+  }
+}
+
 function inventoryArray(node: ts.ArrayLiteralExpression): boolean {
   const words = node.elements.map((item) => ts.isStringLiteralLike(item) ? item.text : null);
   const command = words.findIndex((text) => text === "ls-tree" || text === "ls-files");

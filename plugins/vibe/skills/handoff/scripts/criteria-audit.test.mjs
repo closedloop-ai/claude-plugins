@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { auditProblems, matrixProblems, ticketCriteria } from "./criteria-audit.mjs";
+import { auditProblems, matrixProblems, memberCriteria, ticketCriteria } from "./criteria-audit.mjs";
 import { EvidenceAt } from "./criterion-surface.mjs";
 import { markLine, NAMES_DESKTOP, NEEDS_APP_RUN, NO_SURFACE_FIXTURES, PROOF_TEST, proofFolder, testRow, TICKET, UNREAD } from "./criteria-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
@@ -105,7 +105,7 @@ test("a fleet unit's member tickets are audited with the session's ticket, as <s
     const cells = (ids) => JSON.stringify({ surfaces: ["web"], inputs: ["*"], flags: [], rows: ids.map((criterion) => ({ criterion, surface: "web", input: "*", evidence: "not input-driven: unit test" })) });
     const run = (...extra) => {
       try {
-        return { status: 0, json: JSON.parse(execFileSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, ...extra], { encoding: "utf8" })) };
+        return { status: 0, json: JSON.parse(execFileSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, ...extra], { encoding: "utf8", env: { ...process.env, FLEET_HOME: dir } })) };
       } catch (error) {
         return { status: error.status, json: JSON.parse(error.stdout) };
       }
@@ -132,6 +132,26 @@ test("a fleet unit's member tickets are audited with the session's ticket, as <s
     const passing = run("--member", `ISS-124=${member}`, "--review", review, "--slug", "ISS-1");
     assert.equal(passing.status, 0);
     assert.deepEqual(passing.json.criteria, ["AC-1", "AC-2", "ISS-124:AC-1"]);
+    const applies = ["AC-1", "AC-2", "ISS-124:AC-1"].map((criterion) => ({ criterion, pages: ["Sessions"], reason: "grouping exists on Sessions only" }));
+    writeFileSync(review, JSON.stringify({ pages: ["Sessions", "Documents"], surfaces: ["Web"], listQueries: [], rows: rows(["AC-1", "AC-2", "ISS-124:AC-1"]), applies }));
+    const declared = run("--member", `ISS-124=${member}`, "--review", review, "--slug", "ISS-1");
+    assert.equal(declared.status, 0, JSON.stringify(declared.json));
+    assert.deepEqual(declared.json.notApplicable, ["N/A ISS-1 AC-1: pages Documents: grouping exists on Sessions only", "N/A ISS-1 AC-2: pages Documents: grouping exists on Sessions only",
+      "N/A ISS-124 AC-1: pages Documents: grouping exists on Sessions only"], "ISS-14694 AC-1: the audit passes the unit review's N/A lines to the operator, as it does its NOT-VISIBLE lines");
+    const program = path.join(dir, "programs", "example");
+    mkdirSync(program, { recursive: true });
+    const rulings = path.join(program, "rulings.md");
+    writeFileSync(rulings, "# Rulings\n- Ruling 2026-11-20 (operator message: chat): \"ISS-124 is checked after merge\"\n");
+    writeFileSync(review, JSON.stringify({ pages: ["Sessions"], surfaces: ["Web"], listQueries: [], rows: rows(["AC-1", "AC-2"]), dispositions: [{ criterion: "ISS-124:AC-1", rulings: "programs/example/rulings.md", line: 2 }] }));
+    for (const extra of [[], ["--rulings", rulings]]) {
+      const unregistered = run("--member", `ISS-124=${member}`, "--review", review, "--slug", "ISS-1", ...extra);
+      assert.match(unregistered.json.problems.join(), /disposition refused: .* \(no program is known/, "with no registered program --rulings names nothing by itself");
+    }
+    writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { w: { worktree: dir } } }));
+    const disposed = run("--member", `ISS-124=${member}`, "--review", review, "--slug", "ISS-1");
+    assert.equal(disposed.status, 0, JSON.stringify(disposed.json));
+    assert.deepEqual(disposed.json.disposed, [`DISPOSED ISS-124 AC-1: ${rulings}:2: - Ruling 2026-11-20 (operator message: chat): "ISS-124 is checked after merge"`],
+      "ISS-14694 AC-5: the audit passes a gap disposed by an operator ruling, and shows it with its citation");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -222,35 +242,144 @@ test("ISS-14136 AC-1 AC-2: the audit script accepts a marked criterion, alone an
   const dir = proofFolder(t);
   const file = (name, content) => { writeFileSync(path.join(dir, name), content); return path.join(dir, name); };
   const ticket = file("ticket.md", `## Acceptance criteria\n\n- [ ] ${NO_SURFACE_FIXTURES[2].text}\n`);
-  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: [{ criterion: "AC-1", surface: "cli", input: "*", evidence: "not input-driven: unit test" }] }));
-  const review = file("review.json", JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: [{ criterion: "AC-1", part: "code", verdict: "MET", ref: `${PROOF_TEST}:2` }] }));
+  const id = "AC-16";
+  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: [{ criterion: id, surface: "cli", input: "*", evidence: "not input-driven: unit test" }] }));
+  const review = file("review.json", JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: [{ criterion: id, part: "code", verdict: "MET", ref: `${PROOF_TEST}:2` }] }));
   const run = (audit, ...extra) => {
     const result = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", file("audit.md", audit), "--matrix", matrix, ...extra], { encoding: "utf8" });
     return { status: result.status, json: JSON.parse(result.stdout) };
   };
-  const marked = markLine("AC-1") + testRow("AC-1");
-  assert.deepEqual(run(marked), { status: 0, json: { ok: true, criteria: ["AC-1"], problems: [], noSurface: ["NO-SURFACE AC-1: Desktop here is the client process, not a screen"] } });
-  const unmarked = run(testRow("AC-1"));
-  assert.deepEqual([unmarked.status, unmarked.json.problems], [1, [`AC-1: ${NEEDS_APP_RUN}`]]);
+  const marked = markLine(id) + testRow(id);
+  assert.deepEqual(run(marked), { status: 0, json: { ok: true, criteria: [id], problems: [], noSurface: [`NO-SURFACE ${id}: Desktop here is the client process, not a screen`] } });
+  const unmarked = run(testRow(id));
+  assert.deepEqual([unmarked.status, unmarked.json.problems], [1, [`${id}: ${NEEDS_APP_RUN}`]]);
   const inUnit = run(marked, "--review", review, "--slug", "ISS-1");
-  assert.deepEqual([inUnit.status, inUnit.json.problems, inUnit.json.noSurface], [0, [], ["NO-SURFACE ISS-1 AC-1: Desktop here is the client process, not a screen"]]);
-  const unmarkedInUnit = run(testRow("AC-1"), "--review", review, "--slug", "ISS-1");
-  assert.deepEqual([unmarkedInUnit.status, unmarkedInUnit.json.problems], [1, [`AC-1: ${NEEDS_APP_RUN}`, `GAP ISS-1 AC-1: ${NAMES_DESKTOP}`]]);
+  assert.deepEqual([inUnit.status, inUnit.json.problems, inUnit.json.noSurface], [0, [], [`NO-SURFACE ISS-1 ${id}: Desktop here is the client process, not a screen`]]);
+  const unmarkedInUnit = run(testRow(id), "--review", review, "--slug", "ISS-1");
+  assert.deepEqual([unmarkedInUnit.status, unmarkedInUnit.json.problems], [1, [`${id}: ${NEEDS_APP_RUN}`, `GAP ISS-1 ${id}: ${NAMES_DESKTOP}`]]);
 });
 
 test("ISS-14136 AC-2: the audit script reports a marked criterion whose test file is missing once, through its row", (t) => {
   const dir = proofFolder(t);
   const file = (name, content) => { writeFileSync(path.join(dir, name), content); return path.join(dir, name); };
   const ticket = file("ticket.md", `## Acceptance criteria\n\n- [ ] ${NO_SURFACE_FIXTURES[2].text}\n`);
-  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: [{ criterion: "AC-1", surface: "cli", input: "*", evidence: "not input-driven: unit test" }] }));
-  const audit = file("audit.md", markLine("AC-1") + testRow("AC-1", "a planned one", "checks/planned.test.mjs"));
+  const id = "AC-16";
+  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: [{ criterion: id, surface: "cli", input: "*", evidence: "not input-driven: unit test" }] }));
+  const audit = file("audit.md", markLine(id) + testRow(id, "a planned one", "checks/planned.test.mjs"));
   const result = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix], { encoding: "utf8" });
   assert.equal(result.status, 1);
-  assert.deepEqual(JSON.parse(result.stdout).problems, ["AC-1: the test checks/planned.test.mjs does not exist in the worktree; a planned test is not evidence"]);
+  assert.deepEqual(JSON.parse(result.stdout).problems, [`${id}: the test checks/planned.test.mjs does not exist in the worktree; a planned test is not evidence`]);
 });
 
 test("ISS-14136 AC-2: an unmarked row whose test ref is a directory passes in the worktree, as before the mark", (t) => {
   const dir = proofFolder(t);
   const criteria = ticketCriteria(TICKET).slice(0, 1);
   assert.deepEqual(auditProblems("| AC-1 | MET | test | checks::drags a row |\n", criteria, dir, EvidenceAt.Worktree), []);
+});
+
+test("ISS-14694 AC-2 D-10 C-01: the audit passes the unit review's DELIVERED-ELSEWHERE lines to the operator as deliveredElsewhere", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "criteria-elsewhere-"));
+  try {
+    execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+    const ticket = path.join(dir, "ticket.md");
+    const audit = path.join(dir, "audit.md");
+    const matrix = path.join(dir, "matrix.json");
+    const prd = path.join(dir, "prd.md");
+    const review = path.join(dir, "review.json");
+    writeFileSync(ticket, TICKET);
+    writeFileSync(audit, "| AC-1 | MET | script | pnpm test |\n| AC-2 | MET | script | pnpm test |\n");
+    writeFileSync(matrix, JSON.stringify({ surfaces: ["web"], inputs: ["*"], flags: [], rows: ["AC-1", "AC-2"].map((criterion) => ({ criterion, surface: "web", input: "*", evidence: "not input-driven: unit test" })) }));
+    writeFileSync(prd, "## Acceptance criteria\n\n- [ ] Group by owner where available.\n");
+    writeFileSync(review, JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: ["AC-1", "AC-2"].map((criterion) => ({ criterion, part: "code", verdict: "MET", ref: "ticket.md:1" })),
+      deliveredElsewhere: [{ criterion: "PRD-7:AC-1", pr: "acme/web#12" }] }));
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "gh"), "#!/bin/sh\n[ \"$*\" = \"pr view 12 --repo acme/web --json state,mergedAt\" ] && echo '{\"state\":\"MERGED\",\"mergedAt\":\"2026-11-20T10:00:00Z\"}' && exit 0\nexit 1\n");
+    chmodSync(path.join(bin, "gh"), 0o755);
+    const result = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--prd", `PRD-7=${prd}`, "--review", review, "--slug", "ISS-1"],
+      { encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).deliveredElsewhere, ["DELIVERED-ELSEWHERE PRD-7 AC-1: acme/web#12 merged 2026-11-20T10:00:00Z"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AC-9 N-06 N-09: the audit script reads a numbered ticket with a lettered criterion, audits each by its own id and refuses an id given twice", (t) => {
+  const dir = proofFolder(t);
+  const file = (name, content) => { writeFileSync(path.join(dir, name), content); return path.join(dir, name); };
+  const ids = ["AC-1", "AC-6", "AC-6a", "AC-7"];
+  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [],
+    rows: ids.map((criterion) => ({ criterion, surface: "cli", input: "*", evidence: "not input-driven: unit test" })) }));
+  const audit = file("audit.md", ids.map((id) => `| ${id} | MET | source-trace | criteria-list.mjs:1 |\n`).join(""));
+  const run = (body) => spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", file("ticket.md", body), "--audit", audit, "--matrix", matrix], { encoding: "utf8" });
+  const read = run("## Acceptance criteria\n\n1. The export runs.\n6. The file is named.\n6a. The name carries the date.\n7. The export finishes.\n\nSource: a note.\n");
+  assert.equal(read.status, 0, read.stdout + read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout).criteria, ids);
+  const twice = run("## Acceptance criteria\n\n1. The export runs.\n6. The file is named.\n6a. The name carries the date.\n6a. The date is local.\n7. The export finishes.\n");
+  assert.equal(twice.status, 1);
+  assert.deepEqual(JSON.parse(twice.stdout).problems, ["the ticket lists criterion AC-6a more than once; give each criterion its own id"]);
+});
+
+test("AC-9 N-10: a member ticket's criteria keep their own ids, and a member's id given twice is reported under that member", () => {
+  const bodies = { "member.md": "## Acceptance criteria\n\n1. One.\n1a. One a.\n", "twice.md": "## Acceptance criteria\n\n1. a\n1. b\n" };
+  assert.deepEqual(memberCriteria(["ISS-124=member.md"], [], (name) => bodies[name]), { criteria: [
+    { id: "ISS-124:AC-1", text: "One." }, { id: "ISS-124:AC-1a", text: "One a." },
+  ], problems: [] });
+  assert.deepEqual(memberCriteria(["ISS-125=twice.md"], [], (name) => bodies[name]).problems,
+    ["member ISS-125: the ticket lists criterion AC-1 more than once; give each criterion its own id"]);
+});
+
+test("AC-9 N-09 N-10: through the unit review, a review.json row naming a lettered criterion counts for that criterion of the ticket", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "criteria-lettered-"));
+  try {
+    execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+    const ticket = path.join(dir, "ticket.md");
+    const audit = path.join(dir, "audit.md");
+    const matrix = path.join(dir, "matrix.json");
+    const review = path.join(dir, "review.json");
+    writeFileSync(ticket, "## Acceptance criteria\n\n6. The audit refuses a review with no code row\n6a. The refusal names the criterion\n");
+    writeFileSync(audit, "| AC-6 | MET | script | pnpm test |\n| AC-6a | MET | script | pnpm test |\n");
+    writeFileSync(matrix, JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: ["AC-6", "AC-6a"].map((criterion) => ({ criterion, surface: "cli", input: "*", evidence: "not input-driven: unit test" })) }));
+    const run = (criteria) => {
+      writeFileSync(review, JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: criteria.map((criterion) => ({ criterion, part: "code", verdict: "MET", ref: "ticket.md:1" })) }));
+      return spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--review", review, "--slug", "ISS-1"], { encoding: "utf8" });
+    };
+    const both = run(["AC-6", "AC-6a"]);
+    assert.equal(both.status, 0, both.stdout + both.stderr);
+    assert.deepEqual(JSON.parse(both.stdout).criteria, ["AC-6", "AC-6a"]);
+    const missing = run(["AC-6"]);
+    assert.equal(missing.status, 1);
+    assert.deepEqual(JSON.parse(missing.stdout).problems.map((problem) => problem.split(":")[0]), ["GAP ISS-1 AC-6a"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AC-9 N-17 GR14-1: an uppercase lettered criterion is audited by its own id as written, alone and through the unit review", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "criteria-upper-"));
+  try {
+    execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+    const ticket = path.join(dir, "ticket.md");
+    const audit = path.join(dir, "audit.md");
+    const matrix = path.join(dir, "matrix.json");
+    const review = path.join(dir, "review.json");
+    writeFileSync(ticket, "## Acceptance criteria\n\n2. The audit refuses a review with no code row\n2A. The refusal names the criterion\n");
+    writeFileSync(audit, "| AC-2 | MET | script | pnpm test |\n| AC-2A | MET | script | pnpm test |\n");
+    writeFileSync(matrix, JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: ["AC-2", "AC-2A"].map((criterion) => ({ criterion, surface: "cli", input: "*", evidence: "not input-driven: unit test" })) }));
+    const alone = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix], { encoding: "utf8" });
+    assert.equal(alone.status, 0, alone.stdout + alone.stderr);
+    assert.deepEqual(JSON.parse(alone.stdout).criteria, ["AC-2", "AC-2A"]);
+    const run = (criteria) => {
+      writeFileSync(review, JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: criteria.map((criterion) => ({ criterion, part: "code", verdict: "MET", ref: "ticket.md:1" })) }));
+      return spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--review", review, "--slug", "ISS-1"], { encoding: "utf8" });
+    };
+    const both = run(["AC-2", "AC-2A"]);
+    assert.equal(both.status, 0, both.stdout + both.stderr);
+    const missing = run(["AC-2"]);
+    assert.equal(missing.status, 1);
+    assert.deepEqual(JSON.parse(missing.stdout).problems.map((problem) => problem.split(":")[0]), ["GAP ISS-1 AC-2A"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

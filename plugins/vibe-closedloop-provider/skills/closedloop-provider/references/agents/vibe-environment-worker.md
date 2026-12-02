@@ -502,7 +502,7 @@ changes and gates fields.
    <ticket body file> --audit <criteria audit file> --matrix <coverage matrix
    file>` (plus `--member <slug>=<body file>` for each `memberTickets` entry and `--title "<title>"`; the body must name every member while the title may name the lead, and add `--rulings <program rulings file>` when the evidence cites a targeted-tests ruling recorded there) immediately before creation. Use the paths step 9 of handoff passed;
    `<findings.json>` is handoff's visual QA findings for this head. When the
-   diff touches the repository's UI paths and there is no such file, create
+   diff needs visual QA (the gate's `--visual-qa` check) and there is no such file, create
    nothing and return `BLOCKED`: run the repository's visual QA skill first.
    when there is no ticket, omit the ticket/audit/matrix arguments. A gate
    that fails on `blocking.prBody` or `blocking.prEvidence` creates nothing

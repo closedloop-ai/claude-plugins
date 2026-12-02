@@ -118,7 +118,7 @@ and the check results.
    `node ../skills/handoff/scripts/handoff-gate.mjs --worktree "<wt>" --base "<fetched base ref>" --body <file> --runs <verifier evidence file> --receipt <guardrails receipt> --receipt <adversarial receipt> --receipt <Storybook receipt> --receipt <verifier receipt> --visual-qa <findings.json>`
    immediately before creation, with the paths step 9 of handoff passed, the
    findings file being handoff's visual QA findings for this head. When the
-   diff touches the repository's UI paths and there is no such file, create
+   diff needs visual QA (the gate's `--visual-qa` check) and there is no such file, create
    nothing and return `BLOCKED`: run the repository's visual QA skill first. A
    gate that fails on `blocking.prBody` or `blocking.prEvidence` creates
    nothing and returns `NEEDS_CHANGE` with those problems; any other failed

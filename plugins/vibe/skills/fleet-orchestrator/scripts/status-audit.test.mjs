@@ -230,3 +230,29 @@ test('--board reads the open units and writer rows, so a merged unit PR flags ev
   const closed = spawnSync(process.execPath, [SCRIPT, '--snapshot', file, '--board', home], { encoding: 'utf8' });
   assert.doesNotMatch(closed.stdout, /UNREAD-MEMBER/, 'a closed unit is no longer read');
 });
+
+test('AC-6 D-09: --board reports a unit whose recorded review holds an undisposed gap, and not one whose gaps are all disposed', (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'status-audit-disposed-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const program = path.join(home, 'programs', 'p1');
+  mkdirSync(path.join(program, 'evidence'), { recursive: true });
+  writeFileSync(path.join(home, 'current'), 'p1\n');
+  writeFileSync(path.join(program, 'board.json'), JSON.stringify({
+    writers: { w1: { pr: '10', repo: 'o/r' } },
+    units: { 'ISS-1': { tickets: ['ISS-1', 'ISS-2'], writer: 'w1' } },
+  }));
+  const file = path.join(home, 'snapshot.json');
+  writeFileSync(file, JSON.stringify({ prds: [{ slug: 'P1', children: [
+    { slug: 'ISS-1', status: 'IN_REVIEW', pullRequests: [{ url: 'https://github.com/o/r/pull/10', state: 'OPEN' }], body },
+    { slug: 'ISS-2', status: 'IN_PROGRESS', body },
+  ] }] }));
+  const disposed = { ticket: 'ISS-1', criterion: 'AC-2', missing: ['no visual QA'], rulings: '/program/rulings.md', line: 3, ruling: '- Ruling 2026-11-25 (operator message: chat): "ISS-1 AC-2 is covered elsewhere".' };
+  const record = (review) => writeFileSync(path.join(program, 'evidence', 'unit-review-ISS-1.json'), JSON.stringify({ tickets: ['ISS-1', 'ISS-2'], problems: [], ...review }));
+  const audit = () => spawnSync(process.execPath, [SCRIPT, '--snapshot', file, '--board', home], { encoding: 'utf8' }).stdout;
+  record({ ok: false, gaps: [{ ticket: 'ISS-2', criterion: 'AC-1', missing: ['no code review'] }], disposedGaps: [disposed] });
+  assert.match(audit(), /^UNIT-UNREVIEWED ISS-1 IN_REVIEW: unit ISS-1's review has 1 gaps and 0 problems; /m);
+  record({ ok: true, gaps: [], disposedGaps: [disposed] });
+  const passed = audit();
+  assert.doesNotMatch(passed, /UNIT-UNREVIEWED/, 'disposed gaps do not hold the unit');
+  assert.match(passed, /^MISMATCH ISS-2 IN_PROGRESS, expected IN_REVIEW /m, 'once the review passes, the open unit PR rules its members');
+});

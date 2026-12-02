@@ -579,8 +579,12 @@ findings file to `finding-brief.mjs --require-disposition`. Their reports feed t
 prototype sessions keep their canonical single design review instead.
 
 Record visual QA rounds with their tested head, runtime and captures. Each capture names
-the surface, story or route, viewport, theme, changed paths and relative PNG. Use
-`finding-brief.mjs --pr-body-section` to insert the complete ledger in the PR body.
+the surface, story or route, viewport, theme, changed paths and relative PNG. Tests,
+`__tests__` folders and Markdown need no capture; any other changed UI path no capture
+covers needs the visual reviewer's `uncaptured` entry (`path`, `reason`, `verdict:
+"accepted"`) in the findings its accepted report binds. Every findings file needs
+that record (`helpers.mjs <orchDir> accepted <name> --report <report>`). Use
+`finding-brief.mjs --pr-body-section --worktree "<wt>"` to insert the complete ledger in the PR body.
 
 Storybook plays run in a real browser, and card or narrow-layout
 interactions with real touch on WebKit iPhone and Chromium Pixel, as the verify

@@ -597,7 +597,8 @@ for a UI change, against the session's acceptance criteria
 it checks"), and any logical or product-contract QA skill its docs name for a
 data surface. A pass the repository does not ship is recorded as unsupported,
 never as passed. The handoff gate refuses a UI diff without visual QA findings
-for its current tree (`scripts/handoff-gate.mjs --visual-qa`,
+for its current tree that an accepted visual critic record for that head
+fingerprints (`scripts/handoff-gate.mjs --visual-qa`,
 vibe's `lib/vibe/scripts/required-visual-qa.mjs`). Confirmed
 findings resume the SAME writer in fix mode for every touched surface, even
 when they predate the branch, already exist on main or were called the
@@ -612,8 +613,12 @@ canonical single design review instead.
 > Provider `recipes` (block `qa-passes` of `handoff-skill.md`)
 
 Record visual QA rounds with their tested head, runtime and captures. Each capture names
-the surface, story or route, viewport, theme, changed paths and relative PNG. Use
-`finding-brief.mjs --pr-body-section` to insert the complete ledger in the PR body.
+the surface, story or route, viewport, theme, changed paths and relative PNG. Tests,
+`__tests__` folders and Markdown need no capture; any other changed UI path no capture
+covers needs the visual reviewer's `uncaptured` entry (`path`, `reason`, `verdict:
+"accepted"`) in the findings its accepted report binds. Every findings file needs
+that record (`helpers.mjs <orchDir> accepted <name> --report <report>`). Use
+`finding-brief.mjs --pr-body-section --worktree "<wt>"` to insert the complete ledger in the PR body.
 
 Storybook plays run in a real browser, and card or narrow-layout
 interactions with real touch on WebKit iPhone and Chromium Pixel, as the verify

@@ -4,6 +4,26 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.116
+
+#### Fixed
+
+- Mutation proofs bind a failure frame that a test runner prints relative to its own package, such as `packages/api` or `apps/api`, when that package root holds a `package.json`, and frame paths keep route groups, catch-all parameters, slots and intercept markers whole. A frame under a root that is neither listed nor a package root is still refused, and the refusal names that root.
+- Mutation proofs read Vitest and Playwright code frames one line at a time, so a blank frame line no longer swallows the next line's text and a failure on the line after a blank one binds. A failing line that really is blank is still refused.
+- The owner test rule skips a UI file whose change is only comments or whitespace, judged by comparing the parsed code without comments, so a comment fix no longer demands a regression spec. Any code change, in that file or another UI file, still triggers it.
+- The visual QA overflow probe lets a designed scroller own width from descendants at any depth, independent of DOM order. An absolute box escaping a nested clip still blocks when it extends beyond the owned width. An intended disposition cites a decision-table row or a criterion of the ticket or member bodies. A pre-existing disposition needs the same blocking entry in the ticket's recorded main baseline, whose head equals or precedes the PR base. The remote fleet board and merge guard, including merges from outside a fleet checkout, can read the gate's verdict for that head. The witness binds both the findings and the disposition record. Missing citations, changed evidence and unverified dispositions still block.
+- ISS-14694: Unit reviews record inapplicable pages with reasons, verify completed work cited from a PRD criterion, and accept a gap disposition when an operator ruling in the program's own rulings file names the gap. Review launchers bind each member ticket. Acceptance-criteria parsing keeps explicit and lettered IDs, assigns positions only to unlabelled items, and refuses duplicates or mixed list shapes. Visual QA captures cover renderable source. An uncaptured renderable file needs a reason the accepted visual critic verified, and publication checks require the critic's fingerprint for the exact findings they read.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 498 words longer than v1.1.115. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.8
+
+#### Added
+- `tickets.statusLookup` provider data: the ClosedLoop documents API read (`https://api.closedloop.ai/documents/{slug}`, key from `CLOSEDLOOP_API_KEY`, status in the `data` envelope, done state `DONE`) that `unit-review.mjs` uses to verify a ticket cited as delivering a PRD criterion elsewhere.
+
+#### Changed
+- The unit-review references (`ticket-units.md` step 4, the `unit-review` block of `fleet/fleet-qa-gate.md`, and `fleet-skill.md` step 4) describe the `applies`, `deliveredElsewhere` and `dispositions` lists of `review.json`, the lines they print, and the exceptions they make to a capture per page and surface, including that a failed row of the unit's own review keeps a cited PRD criterion a gap and that a ruling disposes a gap only when its source is the operator channel, the session's operator, channel words and times.
+- The environment worker reference's pull-request step blocks for missing visual QA findings only when the diff needs visual QA, matching the shared visual QA gate.
+
 ### vibe v1.1.115
 
 #### Added

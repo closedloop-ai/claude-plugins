@@ -495,6 +495,7 @@
  "87a11a601f5f22f8da80": "reference path: the graph reference is the provider's, named `provider:closedloop-graph.md` in provider text: plugins/vibe/agents/vibe-storybook-decomposer.md:70",
  "87e416ded27334080c6d": "moved to the provider: plugins/vibe/skills/vibe/scripts/req-gather.mjs:4 (ClosedLoop, closedloop-graph)",
  "88f9065bb0937774aedd": "moved to the provider: plugins/vibe/skills/handoff/scripts/match-assignee.mjs:2 (ClosedLoop)",
+ "8912794f0cb642a98546": "test or eval rewritten with a shared fixture: plugins/vibe/skills/handoff/scripts/handoff-review-test-fixture.mjs passingReviewReceipts",
  "895eb6eddc593c9ed217": "moved to the provider: plugins/vibe/skills/handoff/scripts/diff-rules.mjs:424 (apps/desktop/src/shared/exponential-backoff.ts, desktop, shared)",
  "8974f204b7e9484b7fe5": "moved to the provider: tools/vibe-workers/src/main-sync-input-catalog.ts:32 (geist, packages/design-system, pure)",
  "897afcc993664a838477": "moved to the provider: plugins/vibe/skills/vibe/scripts/vibe-sessions.test.mjs:757 (--clerk-org-id, --worktree, Acme)",

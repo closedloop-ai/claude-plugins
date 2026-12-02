@@ -1,19 +1,17 @@
-import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { parseRunsEvidence, recordHandoffGate } from "./handoff-gate.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
-const { captureReviewReceipt, REVIEW_ROLES } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { prCreateGuard } = await vibeCore("hooks/pr-create-guard.mjs");
 const { gatePath, handoffGateProblem } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 import { bindProviderInProcess, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
+import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 
 // These read live tracker tickets, so they run bound to the ClosedLoop provider (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -45,6 +43,41 @@ test("AC-14 records the inventory citation in the witness and rechecks its evide
   writeFileSync(sessionFile, JSON.stringify(session));
   writeFileSync(snapshot, "changed ticket");
   assert.match(current(), /path citation evidence changed/);
+});
+
+test("ISS-14694 AC-5: at the gate a review's disposition counts only from the registered program's rulings file, which --rulings must name", (t) => {
+  const { worktree, gitDir, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
+  const ids = ["AC-1", "ISS-124:AC-1"];
+  const words = "# Rulings\n- Ruling 2026-11-20 (operator message: chat): \"ISS-124 is checked after merge\"\n";
+  const [rulings, copy] = ["rulings.md", "copy.md"].map((name) => path.join(gitDir, name));
+  for (const file of [rulings, copy]) writeFileSync(file, words);
+  const reviewed = review(["AC-1"]);
+  writeFileSync(reviewed, JSON.stringify({ ...JSON.parse(readFileSync(reviewed, "utf8")), dispositions: [{ criterion: "ISS-124:AC-1", rulings: "rulings.md", line: 2 }] }));
+  const runScript = (command, args, options) => args[0].endsWith("criteria-audit.mjs") ? spawnSync(command, args, options)
+    : { status: 0, stdout: JSON.stringify(passingInventory), stderr: "" };
+  const program = path.join(gitDir, "fleet", "programs", "example");
+  mkdirSync(program, { recursive: true });
+  const home = process.env.FLEET_HOME;
+  t.after(() => home === undefined ? Reflect.deleteProperty(process.env, "FLEET_HOME") : Object.assign(process.env, { FLEET_HOME: home }));
+  process.env.FLEET_HOME = path.join(gitDir, "fleet");
+  const cite = (file) => writeFileSync(reviewed, JSON.stringify({ ...JSON.parse(readFileSync(reviewed, "utf8")), dispositions: [{ criterion: "ISS-124:AC-1", rulings: file, line: 2 }] }));
+  const run = (named) => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(ids), matrix: matrix(ids),
+    members: [`ISS-124=${member}`], title: TITLE, review: reviewed, rulings: named }, { runScript });
+  for (const named of [undefined, rulings, copy]) {
+    if (named) cite(named);
+    assert.throws(() => run(named), /disposition refused: .*\(no program is known/, "no registered program: --rulings names nothing by itself");
+  }
+  const own = path.join(program, "rulings.md");
+  writeFileSync(own, words);
+  writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { w: { worktree } } }));
+  for (const [cited, named] of [[rulings, rulings], [own, rulings], [rulings, own], [copy, copy]]) {
+    cite(cited);
+    assert.throws(() => run(named), /disposition refused: .*\(.* is not the program's rulings file .*example\/rulings\.md\)/, `${cited} cited, --rulings ${named}`);
+  }
+  cite(own);
+  assert.throws(() => run(undefined), /disposition refused: .*Missing authenticated handoff input/, "the gate binds the program's file as --rulings");
+  run(own);
+  assert.deepEqual(JSON.parse(readFileSync(gatePath(worktree), "utf8")).evidence.rulings, evidenceFingerprint(own));
 });
 
 test("verifier evidence rejects duplicate importer keys before JSON parsing can overwrite them", (t) => {
@@ -81,15 +114,7 @@ function fixture(t) {
     writeFileSync(target, text);
     return target;
   };
-  const receipts = REVIEW_ROLES.map((role, index) => {
-    const sessionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
-    const tracePath = file(`${role}.jsonl`, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__closedloop_graph__code_symbols" }] } })}\n${JSON.stringify({ type: "result", session_id: sessionId })}\n`);
-    const resultFile = file(`${role}-result.json`, JSON.stringify({ runtime: "claude", agentName: role, status: "DONE", sessionId, requestId: `request-${index}`, tracePath, worktree: realpathSync(worktree),
-      source: sourceIdentity(worktree), graphToolAliases: ["mcp__closedloop_graph__code_symbols"], data: { findings: [] } }));
-    const outFile = path.join(gitDir, `${role}-receipt.json`);
-    captureReviewReceipt({ worktree, resultFile, outFile, role });
-    return outFile;
-  });
+  const receipts = passingReviewReceipts(worktree);
   const met = (id) => `| ${id} | MET | script | pnpm test |\n`;
   writeFileSync(path.join(gitDir, "sessions-web.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
   const reviewRows = (ids) => ids.flatMap((criterion) => [

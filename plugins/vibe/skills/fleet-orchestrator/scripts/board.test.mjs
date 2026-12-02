@@ -8,6 +8,9 @@ import { after, test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { capturedFindings } from "../../vibe/scripts/fixtures/visual-qa-capture.mjs";
+import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+import { acceptRemoteCritic } from './writer-placement-test-fixture.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -299,7 +302,7 @@ test('remote writers report NO-HEAD without blocking status or push-check', t =>
   assert.equal(unproven.status, 2);
   assert.match(unproven.stderr, /no local tree to diff[\s\S]*no visual QA findings file/);
   const recorded = run([dir, 'writer', 'remote-w', '--tickets', 'ISS-1', '--where', 'remote', '--worktree', '/srv/remote/worktree', '--branch', 'feat/remote-w', '--head', head,
-    '--ready', head, '--base', base, '--visual-qa', findingsAt(dir, head)]);
+    '--ready', head, '--base', base, '--visual-qa', acceptCritic(dir, '/srv/remote/worktree', head, findingsAt(dir, head))]);
   assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /visual QA covered \(no local tree to diff/);
   assert.equal(recorded.status, 0, recorded.stderr);
   const status = run([dir, 'status', '--pushed', `remote-w=${head}`]);
@@ -554,7 +557,10 @@ test('a head is pushed for a writer only when the writer declared it ready (a pa
   const unproven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready]);
   assert.equal(unproven.status, 2);
   assert.match(unproven.stderr, /no local tree to diff[\s\S]*no visual QA findings file/);
-  const proven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready, '--visual-qa', findingsAt(dir, ready)]);
+  // Rows W-02 and W-04: findings count only through an accepted visual-qa-critic, which the fleet ledger records for a
+  // worktree, so the declaration names the remote worktree the critic reviewed.
+  const proven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready, '--where', 'remote', '--worktree', '/srv/w1',
+    '--base', 'b'.repeat(40), '--visual-qa', acceptCritic(dir, '/srv/w1', ready, findingsAt(dir, ready))]);
   assert.equal(proven.status, 0, proven.stderr);
   assert.equal(run([dir, 'push-check', 'w1', '--head', 'a77421d8fa00']).status, 1, 'the committed head is not the ready one');
   assert.equal(run([dir, 'push-check', 'w1', '--head', '5ec6633da7']).status, 0);
@@ -591,6 +597,15 @@ test('status fails on state outside the fleet home: a flat watched dir, and a se
 const findingsAt = (dir, head, findings = [], name = 'findings.json') => {
   const file = path.join(dir, name);
   writeFileSync(file, JSON.stringify({ head, findings }));
+  return file;
+};
+// Rows W-01 and W-02: the accepted visual-qa-critic record for `file` at `head`, as `helpers.mjs accepted` leaves it: the local
+// checkout's acceptance file, or for a remote row the fleet ledger's accepted helper in `dir`.
+const acceptCritic = (dir, worktree, head, file, { local = false } = {}) => {
+  if (!local) return acceptRemoteCritic(dir, worktree, head, file);
+  const report = path.join(dir, 'critic-report.json');
+  writeFileSync(report, JSON.stringify({ source: { head }, findings: evidenceFingerprint(file) }));
+  recordAcceptedCritic(worktree, head, evidenceFingerprint(report));
   return file;
 };
 
@@ -814,11 +829,11 @@ test('a UI head is called ready only with dispositioned visual QA findings for t
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).writers.w.ready, undefined, 'nothing is recorded');
   assert.match(ready('--visual-qa', findingsAt(dir, heads[0])).stderr, /ran on [0-9a-f]{40}, not the current source/, 'findings for an older head are stale');
   const open = [{ id: 'F1', summary: 'clipped', route: '/', viewport: '1280', selector: 'h1', touchedSurface: true }];
-  assert.match(ready('--visual-qa', findingsAt(dir, head, open)).stderr, /F1: a finding on a touched surface needs disposition/);
+  assert.match(ready('--visual-qa', acceptCritic(dir, wt, head, findingsAt(dir, head, open), { local: true })).stderr, /F1: a finding on a touched surface needs disposition/);
   const findings = path.join(dir, 'findings.json');
   writeFileSync(findings, JSON.stringify(capturedFindings(dir, { head, findings: [{ ...open[0], disposition: `fixed: ${head}` }] },
     ['apps/app/header.tsx', 'apps/app/footer.tsx'])));
-  assert.equal(ready('--visual-qa', findings).status, 0);
+  assert.equal(ready('--visual-qa', acceptCritic(dir, wt, head, findings, { local: true })).status, 0);
   // The first commit is already on the PR branch, so only the ready head is checked for a push-ready declaration.
   const pushed = ['--pushed', `w=${heads[0]}`];
   assert.match(run([dir, 'push-check', 'w', '--head', head, ...pushed]).stdout, /^READY w /);
@@ -969,4 +984,35 @@ test("hold-pr persists its reason and turns the exact fleet PR to draft, and mer
   assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
   const other=run([dir,"hold-pr","w2","--reason","x"],{BOARD_GH:gh});
   assert.notEqual(other.status,0);assert.match(other.stderr,/no active fleet-owned pull request/);
+});
+
+test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps are all disposed and refuses one with an undisposed gap",t=>{
+  const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft");
+  const head="f".repeat(40);
+  assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
+  placeLocal(t,dir,"ISS-2");
+  const unit=run([dir,"unit","ISS-1","--tickets","ISS-1,ISS-2","--writer","w1","--now","2026-11-26T10:00:00Z"]);
+  assert.equal(unit.status,0,unit.stderr);
+  writeFileSync(draft,"false");
+  writeFileSync(gh,["#!/bin/sh",
+    `if [ "$2" = ready ]; then case "$*" in *--undo*) echo true > '${draft}';; *) echo false > '${draft}';; esac; exit 0; fi`,
+    `[ "$3" = 41 ] || exit 1`,
+    `printf '{"number":41,"url":"https://github.com/example/widgets/pull/41","state":"OPEN","isDraft":%s,"headRefOid":"${head}"}\\n' "$(cat '${draft}')"`].join("\n")+"\n");
+  chmodSync(gh,0o700);
+  const board=JSON.parse(readFileSync(file,"utf8"));Object.assign(board.writers.w1,{head,ready:head,visualQa:{head,required:false}});writeFileSync(file,JSON.stringify(board));
+  assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
+  const disposed={ticket:"ISS-1",criterion:"AC-2",missing:["no visual QA"],rulings:"/program/rulings.md",line:3,ruling:"- Ruling 2026-11-25 (operator message: chat): \"ISS-1 AC-2 is covered elsewhere\"."};
+  const undisposed={ticket:"ISS-2",criterion:"AC-1",missing:["no code review"]};
+  mkdirSync(path.join(dir,"evidence"),{recursive:true});
+  const record=(review)=>writeFileSync(path.join(dir,"evidence","unit-review-ISS-1.json"),JSON.stringify({tickets:["ISS-1","ISS-2"],problems:[],...review}));
+  record({ok:false,gaps:[undisposed],disposedGaps:[disposed]});
+  const refused=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.notEqual(refused.status,0);assert.match(refused.stderr,/passing unit review/);
+  assert.equal(readFileSync(draft,"utf8").trim(),"true","an undisposed gap keeps the PR in draft");
+  assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
+  record({ok:true,gaps:[],disposedGaps:[disposed]});
+  const admitted=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(admitted.status,0,admitted.stderr);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","a review whose only gaps are disposed admits the unit");
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
 });

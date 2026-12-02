@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { workflowLaneDefinitions } from "../../handoff/scripts/ci-job-shape.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
-const { fleetCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
+const { fleetCriticFindings, remoteCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
 const { sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+const { gatePath } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { changedPaths, declaresUiPaths, VISUAL_QA_STEP, readVisualQaFindings, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 
 export function ghOid(row, field) {
@@ -71,24 +72,34 @@ export function trustedBaseOid(row, git, published) {
  * naming the visual QA step. The diff is the ready head against the row's trusted base in its local worktree. A
  * remote or worktree-less row has no repository binding to read UI paths from, so an undeclared set counts as UI.
  */
-export function readyVisualQa(row, ready, findings, helpers = {}) {
+export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote } = {}) {
   const local = row.worktree && row.where !== "remote";
   const binding = sessionBinding(local ? row.worktree : null);
   if (local && !declaresUiPaths(binding)) return { head: ready, ...visualQaRequired(binding, []), findings: null };
   let verdict;
   let git = null;
+  let base = null;
   if (local) {
     git = (...args) => repositoryGit(row.worktree, args);
     try {
       let published;
       try { published = git("rev-parse", "@{upstream}"); } catch { published = null; }
-      verdict = visualQaRequired(binding, changedPaths(git, trustedBaseOid(row, git, published), ready));
+      base = trustedBaseOid(row, git, published);
+      verdict = visualQaRequired(binding, changedPaths(git, base, ready));
     } catch { verdict = null; }
   }
   verdict ??= { required: true, reason: "no local tree to diff, so the ready head is treated as user-visible", paths: [] };
   if (!verdict.required) return { head: ready, required: false, reason: verdict.reason, findings: null };
-  const coverage = local ? { paths: verdict.paths.length ? verdict.paths : null } : { paths: [], remoteHeadOnly: true };
-  const expected = local ? undefined : fleetCriticFindings(helpers, row.worktree, ready);
+  const coverage = local ? { paths: verdict.paths.length ? verdict.paths : null, base, criteriaOnly: true, gateWitness: gatePath(row.worktree), gateBranch: git("branch", "--show-current") }
+    : { paths: [], remoteHeadOnly: true };
+  let remoteAcceptance;
+  if (readRemote && row.where === "remote" && row.worktree && row.branch) {
+    const gitDir = () => readRemote(["git", "-C", row.worktree, "rev-parse", "--absolute-git-dir"]);
+    remoteAcceptance = () => remoteCriticFindings(readRemote, gitDir(), ready);
+    coverage.gateWitness = () => readRemote(["cat", gatePath(row.worktree, gitDir)]);
+    coverage.gateBranch = row.branch;
+  }
+  const expected = local ? undefined : fleetCriticFindings(helpers, row.worktree, ready) ?? (findings ? remoteAcceptance?.() : null) ?? null;
   const { problems, fingerprint } = readVisualQaFindings(findings, ready, git, binding, coverage, local ? row.worktree : null, expected);
   if (problems.length) throw new Error(`visual QA is required before this head is called ready (${verdict.reason}): ${problems.join("; ")}`);
   return { head: ready, required: true, reason: verdict.reason, findings: fingerprint };

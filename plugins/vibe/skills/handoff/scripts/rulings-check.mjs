@@ -214,9 +214,13 @@ export function criteriaChangeProblems(before, ticket) {
     .map((criterion) => `${criterion.id} "${criterion.text.slice(0, 120)}" was reworded or dropped with no ticket ruling amending ${criterion.id}; restore it, or add - Ruling <date> (<who>): "<decision>"; amends: ${criterion.id} from a human source`);
 }
 
-/** Whether a ruling's words name one of the slugs it is applied to. */
-export function rulingNamesScope(text, slugs) {
-  return slugs.filter(Boolean).some((slug) => new RegExp(`(?:^|[^A-Za-z0-9-])${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9])`, "i").test(text));
+/**
+ * Whether a ruling's words name one of the slugs it is applied to. With `exact`, only the whole id counts: a following
+ * hyphen or dot segment (`BR-8-01`, `BR-8.1` for `BR-8`) is another id, while a sentence-ending period still matches.
+ */
+export function rulingNamesScope(text, slugs, { exact = false } = {}) {
+  const after = exact ? String.raw`(?![0-9]|[-.][A-Za-z0-9])` : "(?![0-9])";
+  return slugs.filter(Boolean).some((slug) => new RegExp(`(?:^|[^A-Za-z0-9-])${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${after}`, "i").test(text));
 }
 
 /** Verify an exact quoted operator decision whose scoped subject is this work item. */
@@ -238,6 +242,57 @@ export function separationRuling(program, reason, tickets) {
     if (quoted === reason && rulingNamesScope(decision, tickets)) return { date, channel, source, decision };
   }
   return null;
+}
+
+/** A dated operator ruling line: its channel, its optional source after a colon, and its decision. */
+const OPERATOR_RULING = /^\s*[-*]\s*Ruling\s+(\d{4}-\d{2}-\d{2})\s+\((operator message|AskUserQuestion)(?::\s*([^)]*?))?\s*\):\s*(\S.*)$/;
+const LOCATOR_CHANNELS = new Set(["chat", "slack", "dm", "email", "call", "meeting"]);
+const ZONE = String.raw`(?:Z|[+-]\d{2}:?\d{2})?(?:AM|PM)?(?:CT|CST|CDT|UTC)?`;
+const TIME = new RegExp(String.raw`^~?(?:T|\d{4}-\d{2}-\d{2}(?:T\d{1,2}:\d{2}(?::\d{2})?${ZONE})?|T?\d{1,2}:\d{2}(?::\d{2})?${ZONE})$`, "i");
+const TIME_SUFFIX = /^(?:AM|PM|CT|CST|CDT|UTC)$/i;
+const HOUR_WITH_MERIDIEM = /^~?(?:0?[1-9]|1[0-2])(?:AM|PM)(?:CT|CST|CDT|UTC)?$/i;
+const OPERATOR_SOURCE_REFUSAL = "holds words other than the configured operator, a channel word (chat, Slack, DM, email, call, meeting) or a time or date";
+
+/**
+ * Whether a ruling's source is the operator's own: nothing, or the configured operator (the whole name or its first
+ * word), then channel words and time or date tokens separated by commas or spaces. A zone or AM/PM token counts only
+ * right after a time. Any other word (a role, a relay, another name, a ticket) refuses; with no operator configured, so
+ * does any name.
+ */
+function operatorSource(source, operator) {
+  const locator = String(source ?? "").replace(/(^|[\s,])(~?(?:0?[1-9]|1[0-2]))\s+([AP]M)(?=$|[\s,])/gi, "$1$2$3");
+  const words = locator.split(/[\s,]+/).filter(Boolean);
+  const name = String(operator ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const startsWith = (prefix) => prefix.length > 0 && prefix.every((word, index) => words[index]?.toLowerCase() === word);
+  let named = 0;
+  if (startsWith(name)) named = name.length;
+  else if (startsWith(name.slice(0, 1))) named = 1;
+  let afterTime = false;
+  for (const word of words.slice(named)) {
+    if (TIME_SUFFIX.test(word) && afterTime) continue;
+    const dateOrTime = TIME.test(word);
+    afterTime = (dateOrTime && word.includes(":")) || HOUR_WITH_MERIDIEM.test(word);
+    if (!afterTime && !dateOrTime && !LOCATOR_CHANNELS.has(word.toLowerCase())) return false;
+  }
+  return true;
+}
+
+/**
+ * One line of a program's rulings index read as an operator ruling: `{ ruling }` for a dated `- Ruling YYYY-MM-DD
+ * (operator message|AskUserQuestion[: <source>]): <decision>` entry whose source passes operatorSource and whose
+ * decision starts with a nonblank quote, otherwise `{ problem }` naming why it is not one. The first quote mark
+ * after the opener must match its delimiter. A terminal carriage return belongs to the file's line ending.
+ */
+export function readOperatorRuling(line, { operator = null } = {}) {
+  const match = OPERATOR_RULING.exec(String(line ?? "").replace(/\r$/, ""));
+  const quoted = match ? /^(?:"([^"“”\r\n]+)"|“([^"“”\r\n]+)”)/u.exec(match[4]) : null;
+  const quote = quoted?.[1] ?? quoted?.[2];
+  if (!quote?.trim()) {
+    return { problem: "is not an operator ruling (a dated `- Ruling YYYY-MM-DD (operator message|AskUserQuestion[: <the operator>][ <channel and time>]): \"<the operator's words>\"` line)" };
+  }
+  const [, date, channel, source = "", decision] = match;
+  if (!operatorSource(source, operator)) return { problem: `is not an operator ruling: its source "${source}" ${OPERATOR_SOURCE_REFUSAL}` };
+  return { ruling: { date, channel, source, decision, quote } };
 }
 
 /** Whether a ruling's attribution names an agent rather than a person. */

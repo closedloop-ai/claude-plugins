@@ -9,6 +9,7 @@ import { PROGRAM_CHANGE_REMINDER, programChange } from "./program-change.mjs";
 import { USER_PROMPT_SUBMIT_GUARDS } from "./user-prompt-submit.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 import { isolatedVibeEnvironment } from "../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { readOperatorRuling } from "../skills/handoff/scripts/rulings-check.mjs";
 
 const USER_PROMPT_SUBMIT = path.join(path.dirname(fileURLToPath(import.meta.url)), "user-prompt-submit.mjs");
 
@@ -92,4 +93,11 @@ test("a broken bound provider warns the person and the reminder still runs on th
   assert.equal(moved.context, PROGRAM_CHANGE_REMINDER, "the generic GitHub references still match");
   assert.match(moved.systemMessage, /^vibe program-change: provider-broken: the provider acme-provider .*no longer installed.*Fix: reinstall or update/);
   assert.deepEqual(programChange(event("What is the kernel?"), home), { systemMessage: moved.systemMessage }, "it warns even when nothing fires");
+});
+
+test("ISS-14694: a ruling written in the reminder's own suggested format is one the rulings check accepts as an operator ruling", () => {
+  const template = /`(- Ruling [^`]+)`/.exec(PROGRAM_CHANGE_REMINDER)?.[1];
+  assert.ok(template, "the reminder suggests a ruling line");
+  const line = template.replace("YYYY-MM-DD", "2026-11-25").replace(/<([^>]+)>/g, (_, slot) => `${slot} for ISS-1`);
+  assert.ok(readOperatorRuling(line).ruling, `readOperatorRuling refuses the reminder's own format: ${line}`);
 });

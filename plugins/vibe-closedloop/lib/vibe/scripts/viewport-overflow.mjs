@@ -63,31 +63,40 @@ export function inspectVisualQaOverflow({ horizontalScrollers = [], verticalOnly
         y: box.bottom - heightEnd + element.scrollTop };
     };
     const descendants = root ? elements : element.querySelectorAll("*");
-    const furthest = { x: null, y: null };
+    // The furthest unclipped box on each axis, kept apart for boxes that stayed in flow and absolute boxes that
+    // escaped a nested clip, so the verdict does not depend on which of two tied boxes comes first.
+    const inFlow = { x: null, y: null };
+    const escapedOut = { x: null, y: null };
+    const reach = (kept, axis) => kept[axis]?.[axis] ?? 0;
     for (const child of descendants) {
       if (child === element) continue;
       const extent = offset(child);
       for (const axis of ["x", "y"]) {
-        if (!(axis === "x" ? horizontal : vertical) || extent[axis] <= (furthest[axis]?.[axis] ?? 0)) continue;
+        if (!(axis === "x" ? horizontal : vertical) || (extent[axis] <= reach(inFlow, axis) && extent[axis] <= reach(escapedOut, axis))) continue;
         // A nested scroller normally clips its own contents. An absolute descendant whose
         // containing block sits outside that clip can still expand the ancestor's scroll box.
         const absolute = styles.get(child)?.position === "absolute";
         let clipped = false;
+        let escaped = false;
         for (let parent = child.parentElement; parent && parent !== element; parent = parent.parentElement) {
           const overflow = styles.get(parent)?.[axis === "x" ? "overflowX" : "overflowY"];
-          if (overflow && overflow !== "visible" && (!absolute || (child.offsetParent && parent.contains(child.offsetParent)))) {
+          if (!overflow || overflow === "visible") continue;
+          if (!absolute || (child.offsetParent && parent.contains(child.offsetParent))) {
             clipped = true;
             break;
           }
+          escaped = true;
         }
-        if (!clipped) furthest[axis] = extent;
+        const kept = escaped ? escapedOut : inFlow;
+        if (!clipped && extent[axis] > reach(kept, axis)) kept[axis] = extent;
       }
     }
-    const ownWidth = Math.max(0, ...Array.from(element.children, (child) => offset(child).x));
+    const furthest = Object.fromEntries(["x", "y"].map((axis) => [axis, reach(escapedOut, axis) > reach(inFlow, axis) ? escapedOut[axis] : inFlow[axis]]));
     const horizontalLimit = element.scrollWidth - element.clientWidth;
-    // Explicitly intended scrolling only accounts for width its own children provide.
+    // Intended scrolling owns width any in-flow unclipped descendant supplies, at any depth. An absolute box that
+    // escaped a nested clip on its way out blocks when it reaches more than 1px past that.
     const intended = !root && !applies(element, verticalOnly) && applies(element, horizontalScrollers);
-    const ownsWidth = ownWidth + 1 >= horizontalLimit && (furthest.x?.x ?? 0) <= ownWidth + 1;
+    const ownsWidth = reach(inFlow, "x") + 1 >= horizontalLimit && reach(escapedOut, "x") <= reach(inFlow, "x") + 1;
     const described = (extent) => extent ? {
       path: selectorPath(extent.child),
       absolute: styles.get(extent.child)?.position === "absolute",

@@ -23,12 +23,19 @@
 
 import { capturedJson } from "../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
-import { recordedBinding } from "../lib/vibe/scripts/provider.mjs";
-import { declaresUiPaths, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { isProviderBroken, parseLeadBinding, ProviderState, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
+import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
+import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
+import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
+import { fleetCriticFindings, remoteCriticFindings } from "../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { read as readHelpers } from "../lib/fleet-orchestrator/scripts/helpers.mjs";
+import { readConfig, resolveWorkDir } from "../lib/codex-fleet-monitor/scripts/work-dir.mjs";
+import { remoteWriterRead } from "../skills/fleet-orchestrator/scripts/writer-retirement.mjs";
 
 const VALUE_FLAGS = new Set(["-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "--match-head-commit", "-A", "--author-email"]);
 const PULL_REQUEST_URL = /^https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+(?:[/?#]|$)/;
@@ -72,7 +79,7 @@ export function mergeCalls(command, { cwd = process.cwd(), environment = process
  * for a lookup run in `cwd`; `environment` is the session's; `binding` is the session's provider binding,
  * whose UI paths decide whether the pull request needs visual QA.
  */
-export function mergeProblem(command, gh, { cwd, environment = process.env, binding = null }) {
+export function mergeProblem(command, gh, { cwd, environment = process.env, binding = null, readRemote = readWriterHost }) {
   const calls = mergeCalls(command, { cwd, environment });
   if (calls.length === 0) return null;
   for (const call of calls) {
@@ -89,7 +96,7 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
       return `pull request ${call.target ?? "for this branch"} is ${author.login}'s (branch ${headRefName}), not ${me}'s: never merge, enqueue or arm auto-merge on another author's pull request without asking the operator; once they approve, rerun as MERGE_AUTHOR_OK=${author.login} gh pr merge ...`;
     }
     // `--disable-auto` only turns auto-merge off, so it never needs visual QA findings; the author check still applies.
-    const visual = call.disableAuto ? null : mergeVisualQaProblem(call, gh, binding);
+    const visual = call.disableAuto ? null : mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
     if (visual) return visual;
   }
   return null;
@@ -99,25 +106,136 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
  * Why `call` would merge a pull request that changes the repository's UI paths without visual QA findings for its
  * current head, or null. A file list GitHub cut short is treated as changing UI.
  */
-function mergeVisualQaProblem(call, gh, binding) {
-  if (!declaresUiPaths(binding)) return null;
-  const args = ["pr", "view", ...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : []), "--json", "files,changedFiles,headRefOid,body"];
+function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRemote) {
+  const { checkout, unresolved, remote } = headBranchCheckout(call, headBranch, environment);
   const name = `gh pr merge ${call.target ?? "for this branch"}`;
+  if (unresolved) return `${name} refused: cannot resolve the registered checkout for the repository and head branch; retire the stale or duplicate writer row (board.mjs <orchDir> retire <writer> --reason <why>), or run the merge from the checkout that holds the head`;
+  // Either side's UI paths require visual QA, whether the head's record is in a local checkout or on the writer's host.
+  let { declaring, refusal } = declaringSides(name, binding, () => (checkout ? recordedBinding({ worktree: checkout }) : null));
+  if (refusal || (!remote && declaring.length === 0)) return refusal ?? null;
+  const args = ["pr", "view", ...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : []), "--json", "files,changedFiles,headRefOid,body"];
   let view;
   // Unlike the author check, a lookup failure refuses: a UI pull request must never merge unseen.
   try { view = capturedJson(gh(args, { cwd: call.cwd })); }
   catch (error) { return `${name} refused: visual QA cannot be checked because gh could not list the pull request's files (${String(error?.message ?? error).split("\n")[0]}); rerun when gh can answer`; }
   const { files, changedFiles, headRefOid, body } = view ?? {};
   const paths = Array.isArray(files) ? files.map((file) => file?.path).filter((file) => typeof file === "string") : [];
-  const verdict = Number.isInteger(changedFiles) && paths.length >= changedFiles ? visualQaRequired(binding, paths)
-    : { required: true, reason: "GitHub listed only part of its changed files, so it is treated as changing UI" };
-  if (!verdict.required) return null;
-  if (!call.findings) {
-    return `${name} refused: visual QA is required (${verdict.reason}); ${VISUAL_QA_STEP}, then rerun as VISUAL_QA_FINDINGS=<findings.json> gh pr merge ... with findings for head ${headRefOid}`;
+  const complete = Array.isArray(files) && Number.isInteger(changedFiles) && paths.length >= changedFiles;
+  let gateWitness = checkout ? () => readFileSync(gatePath(checkout), "utf8") : null;
+  let expected = checkout ? undefined : null;
+  if (remote) {
+    if (complete && paths.every(neverRendered)) return null;
+    let recorded;
+    try {
+      ({ binding: recorded, expected, gateWitness } = remoteMergeEvidence(remote, headBranch, headRefOid, readRemote));
+    } catch {
+      return `${name} refused: visual QA cannot be checked from outside the remote writer checkout; run from its checkout`;
+    }
+    // A record that is no binding settles nothing.
+    const settled = isBinding(recorded);
+    ({ declaring, refusal } = declaringSides(name, binding, () => (settled || recorded?.state === ProviderState.Unprobed ? recorded : null)));
+    if (refusal) return refusal;
+    if (!settled && declaring.length === 0) {
+      return `${name} refused: the remote writer's session record names no provider, so visual QA cannot be ruled out; run from its checkout`;
+    }
   }
-  const problems = visualQaFindingsProblems(path.resolve(call.cwd, call.findings), String(headRefOid ?? ""), null, binding,
-    { paths: verdict.paths, body: body ?? "" });
-  return problems.length ? `${name} refused: visual QA is required (${verdict.reason}): ${problems.join("; ")}` : null;
+  for (const side of declaring.length ? declaring : [binding]) {
+    const verdict = complete ? visualQaRequired(side, paths)
+      : { required: true, reason: "GitHub listed only part of its changed files, so it is treated as changing UI" };
+    if (!verdict.required) continue;
+    if (!call.findings) {
+      return `${name} refused: visual QA is required (${verdict.reason}); ${VISUAL_QA_STEP}, then rerun as VISUAL_QA_FINDINGS=<findings.json> gh pr merge ... with findings for head ${headRefOid}`;
+    }
+    // Only the selected checkout's private gate witness can attest to its verified dispositions.
+    const problems = visualQaFindingsProblems(path.resolve(call.cwd, call.findings), String(headRefOid ?? ""), null, side,
+      { paths: verdict.paths, body: body ?? "", gateWitness, gateBranch: headBranch, decisionTableWorktree: null },
+      checkout, expected);
+    if (problems.length) return `${name} refused: visual QA is required (${verdict.reason}): ${problems.join("; ")}`;
+  }
+  return null;
+}
+
+/** Whichever of the session's binding and the head's recorded one declare UI paths, or the refusal when either cannot be read. */
+function declaringSides(name, binding, recorded) {
+  try { return { declaring: [binding, recorded()].filter(declaresUiPaths) }; } catch (error) {
+    if (!isProviderBroken(error)) throw error;
+    return { refusal: `${name} refused: visual QA cannot be checked because a provider cannot be read (${error.message})` };
+  }
+}
+
+/** Whether a session record's provider names a bound provider or none. */
+function isBinding(recorded) {
+  try { return Boolean(parseLeadBinding(JSON.stringify(recorded))); } catch { return false; }
+}
+
+/** Read only from the fleet program's configured writer host. */
+function readWriterHost(program, args) {
+  return remoteWriterRead(readConfig(resolveWorkDir(program)).REMOTE_HOST, args);
+}
+
+function matchesRemote(config, repo) {
+  return config.trim().split("\n").some((line) =>
+    githubRepository(line.slice(line.indexOf(" ") + 1))?.toLowerCase() === repo.toLowerCase());
+}
+
+/** Resolve the same remote acceptance and writer checkout that an on-host merge would use. */
+function remoteMergeEvidence({ program, writer }, branch, head, readRemote) {
+  const read = (args) => readRemote(program, args);
+  const git = (...args) => read(["git", "-C", writer.worktree, ...args]);
+  if (git("branch", "--show-current") !== branch || git("rev-parse", "--verify", "HEAD") !== head
+    || !matchesRemote(git("config", "--get-regexp", "^remote\\..*\\.url$"), writer.repo)) {
+    throw new Error("registered checkout changed repository, branch or head");
+  }
+  const gitDir = git("rev-parse", "--absolute-git-dir");
+  return {
+    binding: JSON.parse(read(["jq", "-c", ".provider // null", path.join(gitDir, "vibe-session.json")])),
+    expected: fleetCriticFindings(readHelpers(program), writer.worktree, head) ?? remoteCriticFindings(read, gitDir, head) ?? null,
+    gateWitness: () => read(["cat", gatePath(writer.worktree, () => gitDir)]),
+  };
+}
+
+/**
+ * The checkout holding the PR head branch. Outside Git, recover it from an unambiguous registration for the
+ * explicit repository and branch. The shared findings reader verifies its witness against the PR head.
+ */
+function headBranchCheckout(call, branch, environment) {
+  if (!branch) return {};
+  const repo = String(call.repo ?? githubRepository(String(call.target ?? "").split("/pull/")[0]) ?? "")
+    .replace(/^github\.com\//i, "").toLowerCase();
+  const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+  const matchesRepo = (cwd) => {
+    if (!repo) return true;
+    try {
+      return matchesRemote(git(cwd, "config", "--get-regexp", "^remote\\..*\\.url$"), repo);
+    } catch { return false; }
+  };
+  try {
+    const listed = git(call.cwd, "worktree", "list", "--porcelain");
+    const holder = listed.split(/\n\n+/).map((block) => ({ dir: /^worktree (.+)$/m.exec(block)?.[1], ref: /^branch (.+)$/m.exec(block)?.[1] }))
+      .find((entry) => entry.dir && entry.ref === `refs/heads/${branch}`);
+    if (holder && matchesRepo(holder.dir)) return { checkout: holder.dir };
+  } catch { /* The merge command can name the repository from outside Git. */ }
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return {};
+  const candidates = new Set();
+  const remote = new Map();
+  let localRegistrations = 0;
+  for (const { program, writer } of fleetWriterRegistrations(environment)) {
+    if (writer.retiredAt || writer.branch !== branch
+      || String(writer.repo ?? "").toLowerCase() !== repo || !path.isAbsolute(writer.worktree ?? "")) continue;
+    if (writer.where === "remote") {
+      remote.set(`${program}\0${writer.worktree}`, { program, writer });
+      continue;
+    }
+    localRegistrations += 1;
+    try {
+      const checkout = realpathSync(writer.worktree);
+      if (git(checkout, "branch", "--show-current").trim() === branch && matchesRepo(checkout)) candidates.add(checkout);
+    } catch { /* A stale registration cannot supply the witness. */ }
+  }
+  if (candidates.size === 1 && remote.size === 0) return { checkout: [...candidates][0] };
+  if (remote.size === 1 && localRegistrations === 0) return { remote: remote.values().next().value };
+  return { unresolved: localRegistrations > 0 || remote.size > 0 };
 }
 
 /** The PreToolUse result for a Bash call: a deny for `gh pr merge` on another author's pull request, or null. Throws when gh cannot answer. */

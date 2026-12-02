@@ -6,6 +6,12 @@
 //
 // Usage: finding-brief.mjs <orchDir> --findings <findings.json> --prompt <prompt .md> [--where local|remote]
 //        finding-brief.mjs <orchDir> --findings <findings.json> --require-disposition
+//        finding-brief.mjs <orchDir> --findings <findings.json> --pr-body-section [--worktree <session worktree> [--base <PR base>]]
+//          [--ticket <body> [--member <slug>=<body> ...]]
+//
+// --pr-body-section renders the PR body's Visual QA section. It runs before the handoff gate, so an overflow
+// disposition verifies only against the session worktree's repository, PR base and decision table, and the ticket and
+// member bodies given.
 //
 // findings.json: {"head": "<sha>", "findings": [{"id", "summary", "story" or "route",
 //   "viewport", "selector" and/or "screenshots": [paths], "touchedSurface": true|false,
@@ -18,11 +24,13 @@
 // .fleet-orchestrator/ for `--where remote` (from <orchDir>/config.env),
 // otherwise the local copy.
 
+import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { bodyCriteriaIds } from "../../handoff/scripts/criteria-list.mjs";
 
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -74,16 +82,22 @@ function remoteDir(orchDir) {
   return path.join(value, ".fleet-orchestrator");
 }
 
-function main(argv) {
+async function main(argv) {
   const [orchDir, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
     findings: { type: "string" }, prompt: { type: "string" }, where: { type: "string" }, "require-disposition": { type: "boolean" }, "pr-body-section": { type: "boolean" },
+    worktree: { type: "string" }, base: { type: "string" }, ticket: { type: "string" }, member: { type: "string", multiple: true },
   } });
   if (!orchDir || !values.findings || (!values.prompt && !values["require-disposition"] && !values["pr-body-section"])) {
-    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition | --pr-body-section)");
+    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition | --pr-body-section [--worktree <session worktree> [--base <PR base>]] [--ticket <body> [--member <slug>=<body> ...]])");
   }
   if (values["pr-body-section"]) {
-    const { problems, record } = readVisualQaFindings(values.findings, undefined, null, undefined, { paths: [], renderSection: true });
+    const git = values.worktree ? (...args) => execFileSync("git", ["-C", values.worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim() : null;
+    // Loaded here: the gate check's import chain reaches this module, so a top-level load would never settle.
+    const { resolvePrBase, sessionMembers } = values.worktree ? await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs") : {};
+    const session = values.worktree ? { base: resolvePrBase(values.worktree, values.base ?? "main").oid, decisionTableWorktree: values.worktree } : {};
+    const { problems, record } = readVisualQaFindings(values.findings, undefined, git, undefined, { paths: [], renderSection: true, ...session,
+      criteria: () => bodyCriteriaIds(values.ticket, values.member ?? [], values.worktree ? sessionMembers(values.worktree) : [], (file) => readFileSync(file, "utf8")) });
     if (problems.length) throw new Error(problems.join("\n"));
     process.stdout.write(`${visualQaBodySection(record)}\n`);
     return 0;
@@ -111,9 +125,5 @@ function main(argv) {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  try {
-    process.exit(main(process.argv.slice(2)));
-  } catch (error) {
-    process.exit(failScript(error, 2));
-  }
+  main(process.argv.slice(2)).then((code) => process.exit(code), (error) => process.exit(failScript(error, 2)));
 }

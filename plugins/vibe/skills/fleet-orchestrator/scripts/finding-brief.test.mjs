@@ -97,3 +97,18 @@ test('a clean QA pass with no findings clears the disposition gate, never needin
   assert.deepEqual(JSON.parse(run.stdout), { ok: true, problems: [] });
   assert.deepEqual(findingProblems([]), ['no findings'], 'the brief path still refuses an empty brief');
 });
+
+test('V-08 VER-R13-4: --pr-body-section renders the Visual QA section for a ledger whose every required file has an accepted reason and no capture round', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'finding-brief-reasons-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const findings = join(root, 'findings.json');
+  const record = { head: 'a'.repeat(40), findings: [], uncaptured: [{ path: 'apps/app/header.types.ts', reason: 'type-only module; no screen renders it', verdict: 'accepted' }] };
+  writeFileSync(findings, JSON.stringify(record));
+  const run = spawnSync(process.execPath, [SCRIPT, root, '--findings', findings, '--pr-body-section'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, '## Visual QA\n\n\nFindings\n- None\n', 'the section the handoff gate compares with the PR body');
+  writeFileSync(findings, JSON.stringify({ head: 'a'.repeat(40), findings: [] }));
+  const empty = spawnSync(process.execPath, [SCRIPT, root, '--findings', findings, '--pr-body-section'], { encoding: 'utf8' });
+  assert.notEqual(empty.status, 0, 'a ledger with neither rounds nor reasons still needs captured rounds');
+  assert.match(empty.stderr, /visual QA needs captured rounds/);
+});

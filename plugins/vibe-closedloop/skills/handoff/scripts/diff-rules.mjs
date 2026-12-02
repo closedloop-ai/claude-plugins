@@ -12,7 +12,7 @@
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isLocalPlanPath, localPlanPaths, localPlanPrefix, sessionChangeLog } from "../../vibe/scripts/local-plans.mjs";
+import { decisionTableRows, isLocalPlanPath, localPlanPaths, localPlanPrefix, sessionChangeLog } from "../../vibe/scripts/local-plans.mjs";
 import { lineIndex } from "./line-index.mjs";
 import { migrationId, migrationProblems } from "../../vibe/scripts/migration-publish.mjs";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
@@ -39,6 +39,7 @@ import { checkStorybookRules, isStorySupportFile, readStorybookRules, storybookR
 import { isUnversionedStory, storyExportNames, storyMetaTitle } from "./storybook-taxonomy.mjs";
 import { isVisualBaseline, visualBaselineLedgerProblems } from "./visual-baseline-ledger.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { commentlessEvaluatedAst } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { providerDataOr, sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -285,10 +286,30 @@ function checkHighRiskBatchChanges(files, changeLog, repo, add, requiredTests) {
   }
 }
 
-/** Repository-owned UI bug rules must stay source-bound and cover every mounted shell. */
+/**
+ * Whether every hunk of a modified file is comment-only or whitespace-only: base and head parse to the same
+ * tree once comments and the whitespace JSX discards are gone. An added, deleted, renamed, unreadable,
+ * unparsable or non-JavaScript file is not.
+ */
+function commentOnlyChange(file, repo) {
+  if (file.status !== "M") return false;
+  const before = repo.base(file.path);
+  const after = repo.head(file.path);
+  if (typeof before !== "string" || typeof after !== "string") return false;
+  try {
+    const tree = commentlessEvaluatedAst(file.path, before);
+    return tree !== null && tree === commentlessEvaluatedAst(file.path, after);
+  } catch {
+    return false;
+  }
+}
+
+/** Repository-owned UI bug rules must stay source-bound and cover every mounted shell a behavior change reaches. */
 function checkOwnerTestRules(files, changeLog, repo, add, requiredTests) {
   const rules = repo.rules?.ownerTestRules;
-  if (!rules || !rules.bugSignal.test(changeLog) || !files.some((file) => rules.paths.test(file.path))) return;
+  if (!rules || !rules.bugSignal.test(changeLog)) return;
+  const uiChanges = files.filter((file) => rules.paths.test(file.path) && !commentOnlyChange(file, repo));
+  if (uiChanges.length === 0) return;
   for (const requirement of rules.requirements) {
     const source = repo.base(requirement.owner) ?? "";
     if (!source.includes(requirement.sentence)) {
@@ -304,7 +325,7 @@ function checkOwnerTestRules(files, changeLog, repo, add, requiredTests) {
     else if (recordedTest && requirement.tests.test(recordedTest) && repo.head(recordedTest) !== null) {
       requiredTests.push({ path: recordedTest, reason: requirement.sentence });
     } else if (!record || !/:\s*missing tests\b/i.test(record)) {
-      add("owner-test-rule", files.find((file) => rules.paths.test(file.path))?.path ?? requirement.owner, 1,
+      add("owner-test-rule", uiChanges[0].path, 1,
         `UI bug fix has no ${requirement.tests.source} regression E2E or Missing tests record; source: ${requirement.owner}: ${requirement.sentence}`,
         `add the required spec, or record \`Owner test: ${requirement.owner}: missing tests <shell and behavior>\``);
     }
@@ -843,10 +864,8 @@ function sessionTableRows(worktree) {
   const directory = path.dirname(localPlanPaths(worktree).decisionTable);
   try {
     return readdirSync(directory).filter((entry) => entry.endsWith(".md")).flatMap((name) =>
-      readFileSync(path.join(directory, name), "utf8").split("\n").flatMap((line) => {
-        const id = /^\|\s*((?:DT|ROW|DEC)-[A-Za-z0-9.-]+)\s*\|/.exec(line)?.[1];
-        return id ? [{ id, text: line }] : [];
-      }));
+      decisionTableRows(readFileSync(path.join(directory, name), "utf8"))
+        .filter((row) => /^(?:DT|ROW|DEC)-[A-Za-z0-9.-]+$/.test(row.id)).map(({ id, text }) => ({ id, text })));
   } catch { return []; }
 }
 

@@ -91,3 +91,23 @@ export function sessionDecisionTable(worktree, binding = sessionBinding(worktree
   if (inWorktree) return decisionTable;
   return worktreeCopy(worktree, `decision-tables/${path.basename(decisionTable)}`, binding) ?? decisionTable;
 }
+
+/**
+ * Each decision-table row includes its first cell, nearest heading, all enclosing headings and full line.
+ * Callers filter: the copy rules keep DT, ROW and DEC ids, and an overflow
+ * disposition never cites a Current Code row.
+ */
+export function decisionTableRows(text) {
+  const headings = [];
+  return String(text).split(/\r?\n/).flatMap((line) => {
+    const heading = /^(#{1,6})[ \t]+(.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      while (headings.at(-1)?.level >= level) headings.pop();
+      headings.push({ level, title: heading[2].trim() });
+      return [];
+    }
+    const id = /^\|[ \t]*([^|\s]+)[ \t]*\|/.exec(line)?.[1];
+    return id ? [{ id, section: headings.at(-1)?.title ?? "", sections: headings.map(({ title }) => title), text: line }] : [];
+  });
+}

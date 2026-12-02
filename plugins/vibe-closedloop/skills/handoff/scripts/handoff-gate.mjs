@@ -19,7 +19,8 @@
 // every touched-surface finding disposed of (lib/vibe/scripts/required-visual-qa.mjs); the witness records the verdict and the
 // findings fingerprint, which vibe's PR-create hook checks.
 // Evidence that cites a targeted-tests ruling from the program's rulings file
-// (targeted-tests-ruling.mjs) needs that file as `--rulings`; it is bound too.
+// (targeted-tests-ruling.mjs), or a unit review whose `dispositions` cite it,
+// needs that file as `--rulings`; it is bound too.
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
@@ -30,6 +31,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { bodyCriteriaIds } from "./criteria-list.mjs";
 import { reusableReviewRoles } from "./review-impact.mjs";
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
@@ -37,7 +39,7 @@ const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/script
 const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { changedPaths, readVisualQaFindings, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
+const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { proofGateProblems, proofTicketText } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
@@ -144,9 +146,10 @@ function onlyDiffRulesBlocked(inventory) {
 /**
  * The visual QA verdict for the source at `head` against `baseOid` ({ required, reason, problems }): a diff
  * under the repository's UI paths needs `findings` for this source's tree (lib/vibe/scripts/required-visual-qa.mjs). Uncommitted
- * UI files cannot be covered, because visual QA runs on a commit.
+ * UI files cannot be covered, because visual QA runs on a commit. `criteria` returns the ids an intended overflow may
+ * cite from the ticket and member bodies.
  */
-export function visualQaGate(worktree, baseOid, head, findings, binding = sessionBinding(worktree), body) {
+export function visualQaGate(worktree, baseOid, head, findings, binding = sessionBinding(worktree), body, criteria = () => new Set()) {
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
   const listed = (...args) => git(...args, "-z").split("\0").filter(Boolean);
   const uncommitted = [...listed("diff", "--name-only", "--no-renames", "HEAD"), ...readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).trim().split("\0").filter(Boolean)];
@@ -154,8 +157,11 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   if (!verdict.required) return { ...verdict, problems: [] };
   const open = visualQaRequired(binding, uncommitted).paths;
   const problems = open.length ? [`uncommitted UI changes (${open.join(", ")}) have no visual QA: commit them, then run visual QA on that head`] : [];
-  const checked = readVisualQaFindings(findings, head, git, binding, { paths: verdict.paths, body }, worktree);
-  return { ...verdict, fingerprint: checked.fingerprint, problems: [...problems, ...checked.problems] };
+  const checked = readVisualQaFindings(findings, head, git, binding, { paths: verdict.paths, body, base: baseOid, criteria }, worktree);
+  // Later checks without the repository or the decision table read this gate's verdict on the dispositions, bound
+  // into the witness (recordHandoffGate); a run that does not pass withdraws it.
+  const dispositions = recordVerifiedDispositions(findings, { ...checked, problems: [...problems, ...checked.problems] });
+  return { ...verdict, fingerprint: checked.fingerprint, dispositions, problems: [...problems, ...checked.problems] };
 }
 
 /** Run the canonical inventory with PR body and verifier evidence before recording readiness. */
@@ -181,10 +187,18 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const verified = reviewReceiptProblems(parsedReceipts, source, { reusableRoles, worktree });
   const reviewProblems = [...verified.problems, ...reviewFindingProblems({ source, findings: verified.findings }, source)];
   if (reviewProblems.length) throw new Error(reviewProblems.join("; "));
-  const visual = visualQaGate(worktree, targets.base.oid, source.head, visualQa, binding, bodyText);
+  // A body that verified a citation is bound below by the fingerprint of the bytes read here.
+  const cited = new Map();
+  const memberTickets = sessionMembers(worktree);
+  const criteria = () => bodyCriteriaIds(ticket, members, memberTickets, (file) => {
+    const { text, fingerprint } = readEvidence(file);
+    cited.set(path.resolve(file), fingerprint);
+    return text;
+  });
+  const bind = (file) => cited.get(path.resolve(file)) ?? evidenceFingerprint(file);
+  const visual = visualQaGate(worktree, targets.base.oid, source.head, visualQa, binding, bodyText, criteria);
   if (visual.problems.length) throw new Error(`visual QA is required (${visual.reason}): ${visual.problems.join("; ")}`);
   if (ticket && (!audit || !matrix)) throw new Error("criteria audit and matrix are required with a ticket");
-  const memberTickets = sessionMembers(worktree);
   const naming = memberNameProblems(memberTickets, title, bodyText);
   if (naming.length) throw new Error(naming.join("; "));
   // The PR-create hook refuses an active session's PR without one placement line; checking it here keeps the gated body final.
@@ -199,14 +213,14 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   for (const key of EVIDENCE_KEYS) {
     const file = evidenceInputs[key];
     if (!file) continue;
-    evidence[key] ??= evidenceFingerprint(file);
+    evidence[key] ??= bind(file);
     manifest.set(path.resolve(file), evidence[key]);
   }
   for (const [key, entries] of [["members", members], ["prds", prds], ["plans", plans]]) {
     if (!entries.length) continue;
     evidence[key] = entries.map(entry => {
       const file = entry.slice(entry.indexOf("=") + 1);
-      const saved = evidenceFingerprint(file);
+      const saved = bind(file);
       manifest.set(path.resolve(file), saved);
       return saved;
     });
@@ -215,7 +229,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (ticket) {
     const criteria = runScript(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "criteria-audit.mjs"),
       "--bound-inputs", "--worktree", worktree, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--at", "head",
-      ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans })], childOptions);
+      ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans }), ...(rulings ? ["--rulings", rulings] : [])], childOptions);
     if (criteria.status !== 0) throw new Error(`acceptance criteria audit failed: ${criteria.stdout || criteria.stderr}`);
   }
   const args = [path.join(path.dirname(fileURLToPath(import.meta.url)), "handoff-inventory.mjs"),
@@ -244,7 +258,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
-    visualQa: { required: visual.required, reason: visual.reason, findings: visual.required ? visual.fingerprint : null }, inventoryPassed: true,
+    visualQa: { required: visual.required, reason: visual.reason, findings: visual.required ? visual.fingerprint : null, ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
     prBodyPassed: true, prEvidencePassed: true, reviewPassed: true, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
   return { branch, source };
 }

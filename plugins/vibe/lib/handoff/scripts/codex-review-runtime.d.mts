@@ -11,7 +11,7 @@ interface LaunchReview extends ReviewOwner {
   brief: string;
 }
 
-export function runManagedReviewer(input: LaunchReview): Promise<{ threadId: string; report: string; deliverable: string } | { threadId: string; visualQa: string }>;
+export function runManagedReviewer(input: LaunchReview): Promise<{ threadId: string; report: string; deliverable: string } | { threadId: string; visualQa: string; report: string }>;
 export function acceptManagedReviewer(input: ReviewOwner & { report: string }): Promise<{ threadId: string; receipt: string }>;
 
 /** Begin an independent QA guide and return its operator-resumable thread and durable state. */
