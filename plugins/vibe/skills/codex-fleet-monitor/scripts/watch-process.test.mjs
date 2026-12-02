@@ -117,6 +117,28 @@ test('new usage read times do not emit an event when the usage band is unchanged
   assert.match(readFileSync(join(dir, 'last-snapshot.txt'), 'utf8'), /read=\d{4}-\d{2}-\d{2}T/);
 });
 
+test('AC-7 AC-8: changing Docker free bytes alone is no event; a machine dropping to LOW or UNREADABLE is', { timeout: 30_000 }, (t) => {
+  const dir = workDir(t);
+  const snapshot = join(dir, 'fake-disk-snapshot.sh');
+  // Each read reports one more free byte, so only the comparison key can keep the line quiet.
+  writeFileSync(snapshot, 'n=$(( $(cat ${0:h}/reads 2>/dev/null || print 0) + 1 )); print $n > ${0:h}/reads\n'
+    + 'print "docker-disk local $(cat ${0:h}/state) free=$(( 90000000000 + n ))"\n');
+  writeFileSync(join(dir, 'state'), 'ok');
+  writeFileSync(join(dir, 'config.env'), 'HEARTBEAT_SECONDS=2\n');
+  const env = { ...process.env, WATCH_SNAPSHOT: snapshot };
+  const quiet = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 20_000, env });
+  assert.equal(quiet.status, 0, quiet.stderr);
+  assert.match(quiet.stdout, /^HEARTBEAT no change for 2s:/m);
+  assert.doesNotMatch(quiet.stdout, /^EVENT$/m);
+  for (const state of ['LOW', 'UNREADABLE(no daemon)']) {
+    writeFileSync(join(dir, 'state'), state);
+    const changed = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 20_000, env });
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.match(changed.stdout, /^EVENT$/m);
+    assert.ok(changed.stdout.split('\n').some((line) => line.startsWith(`> docker-disk local ${state} free=`)), changed.stdout);
+  }
+});
+
 test('a watcher without SendMessage surfaces a new event file', { timeout: 30_000 }, async (t) => {
   const dir = workDir(t);
   const snapshot = join(dir, 'fake-snapshot.sh');

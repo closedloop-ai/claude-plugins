@@ -606,6 +606,76 @@ test("AC-10 AC-6 a new test without a mutation proof is refused, a proof for dif
   assert.deepEqual(gate(f, { ticketText: "" }), [], "refresh reruns the recorded mutation on the current code");
 });
 
+/** A branch that changes a test and a runbook, on a base that moved on: `baseEdit` writes the base's own later change. */
+function diverged(t, baseEdit) {
+  const f = fixture(t, { summary: "Add a Sessions filter" });
+  const write = (file, text) => writeFileSync(path.join(f.worktree, "src", file), text);
+  const inherited = ADD_TEST.replace("adds two numbers", "existing test");
+  const branch = { test: `${inherited}\ntest('branch test', () => {\n  assert.equal(add(2, 3), 5);\n});\n`, runbook: "Run `pnpm seed:branch` first.\n" };
+  write("add.test.mjs", inherited);
+  write("runbook.md", "Steps.\n");
+  const common = f.commit();
+  write("add.test.mjs", branch.test);
+  write("runbook.md", branch.runbook);
+  const head = f.commit();
+  f.git("switch", "-qc", "advanced-base", common);
+  baseEdit({ write, inherited, branch });
+  const base = f.commit();
+  f.git("switch", "-q", "vibe/fix");
+  const branchOnly = ["operator command `pnpm seed:branch` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)",
+    'test src/add.test.mjs case "branch test" has no mutation proof (proof-receipts.mjs mutation)'];
+  return { f, write, common, head, base, branchOnly };
+}
+
+test("ISS-14881 AC-10 the proof gate reads only the branch's test and runbook changes when the base advanced", (t) => {
+  const { f, head, base, branchOnly } = diverged(t, ({ write, inherited }) => {
+    write("add.test.mjs", inherited.replace("add(1, 2), 3", "add(1, 4), 5"));
+    write("runbook.md", "Run `pnpm seed:main` first.\n");
+  });
+  assert.deepEqual(gate(f, { base, head, ticketText: "" }), branchOnly, "the explicit head's ancestry");
+  assert.deepEqual(gate(f, { base, ticketText: "" }), branchOnly, "the checkout head's ancestry");
+});
+
+test("ISS-14881 AC-10 a base that already holds the branch's bytes hides neither its test nor its runbook", (t) => {
+  const { f, head, base, branchOnly } = diverged(t, ({ write, branch }) => {
+    write("add.test.mjs", branch.test);
+    write("runbook.md", branch.runbook);
+    write("other.mjs", "export const other = 1;\n");
+  });
+  assert.deepEqual(gate(f, { base, head, ticketText: "" }), branchOnly, "the explicit head's ancestry");
+  assert.deepEqual(gate(f, { base, ticketText: "" }), branchOnly, "the checkout head's ancestry");
+});
+
+test("ISS-14881 AC-10 a checkout behind its base still has its uncommitted test checked", (t) => {
+  const { f, write, common, branchOnly } = diverged(t, ({ write: edit }) => edit("other.mjs", "export const other = 1;\n"));
+  const ahead = f.git("rev-parse", "vibe/fix");
+  f.git("switch", "-q", "--detach", common);
+  write("add.test.mjs", f.git("show", `${ahead}:src/add.test.mjs`) + "\n");
+  write("runbook.md", f.git("show", `${ahead}:src/runbook.md`) + "\n");
+  assert.deepEqual(gate(f, { base: ahead, ticketText: "" }), branchOnly);
+});
+
+test("ISS-14881 AC-10 a verifier substitute is read from the branch's own lines when the base advanced", (t) => {
+  const f = fixture(t, { summary: "Add a Sessions filter" });
+  proveAddTest(f);
+  const common = f.commit();
+  const card = path.join(f.worktree, "src", "card.test.mjs");
+  writeFileSync(card, CARD_TEST);
+  const head = f.commit();
+  f.git("switch", "-qc", "advanced-base", common);
+  writeFileSync(card, CARD_TEST);
+  writeFileSync(path.join(f.worktree, "src", "other.mjs"), "export const other = 1;\n");
+  const base = f.commit();
+  f.git("switch", "-q", "vibe/fix");
+  const layout = { candidate: "layout:src/card.test.mjs:5", path: "src/card.test.mjs", case: "renders one summary card", class: "layout", commit: head,
+    restoredPass: true, mutation: "render two cards", command: "pnpm exec vitest run src/card.test.mjs", observedFailure: "expected length 1, got 2",
+    baseline: "one card in the summary grid", layoutAssertion: "expect(cards).toHaveLength(1)" };
+  for (const at of [undefined, head]) {
+    assert.deepEqual(gate(f, { base, head: at, ticketText: "" }), ['test src/card.test.mjs case "renders one summary card" has no mutation proof (proof-receipts.mjs mutation)']);
+    assert.deepEqual(gate(f, { base, head: at, ticketText: "", runs: { testIntegrityProofs: [layout] } }), []);
+  }
+});
+
 test("AC-6 a mutation the test survives is not a proof", (t) => {
   const f = fixture(t, { summary: "Add a Sessions filter" });
   assert.throws(() => recordMutationProof(f.worktree, { path: "src/add.test.mjs", case: "adds two numbers", target: "src/add.mjs",

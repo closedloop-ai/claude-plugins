@@ -5,7 +5,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { lanesTouchedSince } from "./pre-pr-lanes.mjs";
-import { git, makeHome } from "./test-fixtures.mjs";
+import { git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+
+// A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.
+delete process.env.VIBE_LAUNCHED_AGENT;
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "pre-pr-lanes.mjs");
 const UNIT = "pnpm --filter @repo/api test";
@@ -28,13 +31,16 @@ function fixture(t) {
   };
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, REPORT);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const pnpmPath = passingPnpmPath(root);
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: pnpmPath } });
+  // AC-5: a recorded pass needs its run's witness, so each pass is witnessed first.
+  const pass = (head, lane) => run("record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report, ...witnessArgs(run, worktree, head, lane));
   const request = (boundary, files) => {
     const file = path.join(root, "impact.json");
     writeFileSync(file, JSON.stringify({ lastQa: { boundary }, evidence: { screens: [] }, laneSelections: { files } }));
     return file;
   };
-  return { root, home, worktree, commit, report, run, request };
+  return { root, home, worktree, commit, report, run, pass, request };
 }
 
 function mkdirpSync(dir) {
@@ -42,9 +48,9 @@ function mkdirpSync(dir) {
 }
 
 test("a lane the changes since an earlier fresh pass do not touch is reused as cached, never as a pass", (t) => {
-  const { worktree, commit, report, run, request } = fixture(t);
+  const { worktree, commit, report, run, pass, request } = fixture(t);
   const first = commit("base", { "README.md": "docs\n", "apps/api/a.ts": "export const a = 1;\n", "apps/web/b.ts": "export const b = 1;\n" });
-  for (const lane of [UNIT, LINT]) assert.equal(run("record", "--worktree", worktree, "--head", first, "--command", lane, "--result", "pass", "--report", report).status, 0);
+  for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
   commit("docs only", { "README.md": "more docs\n" });
   const selections = { "README.md": [LINT], "apps/api/a.ts": [UNIT], "apps/web/b.ts": [LINT] };
 
@@ -64,9 +70,9 @@ test("a lane the changes since an earlier fresh pass do not touch is reused as c
 });
 
 test("a lane a changed file names is not reused, and neither is any lane when a changed file names none", (t) => {
-  const { worktree, commit, report, run, request } = fixture(t);
+  const { worktree, commit, report, run, pass, request } = fixture(t);
   const first = commit("base", { "README.md": "docs\n", "apps/api/a.ts": "export const a = 1;\n", "apps/web/b.ts": "export const b = 1;\n" });
-  for (const lane of [UNIT, LINT]) run("record", "--worktree", worktree, "--head", first, "--command", lane, "--result", "pass", "--report", report);
+  for (const lane of [UNIT, LINT]) pass(first, lane);
   commit("api change", { "apps/api/a.ts": "export const a = 2;\n" });
   const selections = { "README.md": [LINT], "apps/api/a.ts": [UNIT], "apps/web/b.ts": [LINT] };
   const partial = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
@@ -76,11 +82,11 @@ test("a lane a changed file names is not reused, and neither is any lane when a 
 });
 
 test("only a pass recorded at the boundary commit is reused, not one recorded at another head", (t) => {
-  const { worktree, commit, report, run, request } = fixture(t);
+  const { worktree, commit, report, run, pass, request } = fixture(t);
   const first = commit("base", { "README.md": "docs\n", "apps/api/a.ts": "export const a = 1;\n" });
   const second = commit("docs", { "README.md": "docs 2\n" });
   const selections = { "README.md": [LINT], "apps/api/a.ts": [UNIT] };
-  for (const lane of [UNIT, LINT]) run("record", "--worktree", worktree, "--head", second, "--command", lane, "--result", "pass", "--report", report);
+  for (const lane of [UNIT, LINT]) pass(second, lane);
   commit("docs 3", { "README.md": "docs 3\n" });
   const atOtherHead = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
   assert.equal(atOtherHead.status, 1, "the pass was at the second commit, not the boundary");
@@ -96,9 +102,9 @@ test("lanesTouchedSince: outcome None touches nothing, a changed file without a 
 });
 
 test("an amend keeps the lanes the amended delta does not reach, and a dirty tree keeps none", (t) => {
-  const { home, worktree, commit, report, run, request } = fixture(t);
+  const { home, worktree, commit, report, run, pass, request } = fixture(t);
   const first = commit("base", { "CHANGELOG.md": "- one\n", "apps/api/a.ts": "export const a = 1;\n", "apps/web/b.ts": "export const b = 1;\n" });
-  for (const lane of [UNIT, LINT]) assert.equal(run("record", "--worktree", worktree, "--head", first, "--command", lane, "--result", "pass", "--report", report).status, 0);
+  for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
   const selections = { "CHANGELOG.md": [LINT], "apps/api/a.ts": [UNIT], "apps/web/b.ts": [LINT] };
   const amend = (file, text) => {
     writeFileSync(path.join(worktree, file), text);
@@ -116,4 +122,51 @@ test("an amend keeps the lanes the amended delta does not reach, and a dirty tre
   writeFileSync(path.join(worktree, "apps/api/a.ts"), "export const a = 2;\n");
   const dirty = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
   assert.doesNotMatch(dirty.stdout, /^CACHED-LANE /m, "uncommitted inputs are outside a direct delta, so nothing is carried");
+});
+
+const escaped = (text) => text.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+
+test("AC-14 AC-15 a test-file-only fix after review reports the reused lanes as cached and asks only for the affected lanes and roles", (t) => {
+  const { root, worktree, commit, report, run, pass } = fixture(t);
+  const first = commit("reviewed", { "apps/api/a.ts": "export const a = 1;\n", "apps/api/a.test.ts": "test('a', () => {});\n", "apps/web/b.ts": "export const b = 1;\n" });
+  for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
+  commit("test fix", { "apps/api/a.test.ts": "test('a', () => { expect(1).toBe(1); });\n" });
+  const request = path.join(root, "impact.json");
+  writeFileSync(request, JSON.stringify({ lastQa: { boundary: first }, evidence: { screens: [] },
+    laneSelections: { files: { "apps/api/a.ts": [UNIT], "apps/api/a.test.ts": [UNIT], "apps/web/b.ts": [LINT] } },
+    graphImporters: { importers: [{ file: "apps/api/a.test.ts", importers: [] }] } }));
+  const plan = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request);
+  assert.equal(plan.status, 1, plan.stdout + plan.stderr);
+  assert.match(plan.stdout, new RegExp(`^CACHED-LANE ${escaped(LINT)} \\(reused from ${first.slice(0, 12)}: nothing changed since touches this lane; not a fresh run\\)$`, "m"));
+  assert.deepEqual([...plan.stdout.matchAll(/^MISSING-LANE (.*?): /gm)].map((match) => match[1]), [UNIT], "only the lane the test file selects runs again");
+  assert.match(plan.stdout, new RegExp(`^REVIEW-ROLES vibe-guardrails-reviewer, vibe-adversarial-reviewer, vibe-verify-worker \\(the delta since ${first.slice(0, 12)} affects these; earlier clean reviews still hold for vibe-storybook-decomposer\\)$`, "m"));
+  assert.match(plan.stdout, /pre-pr lanes: 2 lanes, 1 missing, 1 cached/);
+});
+
+test("AC-15 a change outside any lane's selections still reruns every lane and every reviewer role", (t) => {
+  const { worktree, commit, report, run, request, pass } = fixture(t);
+  const first = commit("reviewed", { "apps/api/a.ts": "export const a = 1;\n", "apps/web/b.ts": "export const b = 1;\n" });
+  for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
+  commit("outside", { "apps/other/c.ts": "export const c = 1;\n" });
+  const plan = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, { "apps/api/a.ts": [UNIT], "apps/web/b.ts": [LINT] }));
+  assert.equal(plan.status, 1, plan.stdout + plan.stderr);
+  assert.deepEqual([...plan.stdout.matchAll(/^MISSING-LANE (.*?): /gm)].map((match) => match[1]), [UNIT, LINT]);
+  assert.doesNotMatch(plan.stdout, /^CACHED-LANE /m);
+  assert.match(plan.stdout, /^REUSE-NONE \(laneSelections must name at least one lane for changed non-safe files: apps\/other\/c\.ts\): every lane and every reviewer role runs again$/m);
+  assert.match(plan.stdout, /^REVIEW-ROLES vibe-guardrails-reviewer, vibe-adversarial-reviewer, vibe-storybook-decomposer, vibe-verify-worker \(.*no earlier review still holds\)$/m);
+});
+
+test("AC-18 a lane recorded again after check --reuse-unaffected reused it carries rerunOf with the boundary it was reused from", (t) => {
+  const { worktree, commit, report, run, request, pass } = fixture(t);
+  const first = commit("reviewed", { "apps/api/a.ts": "export const a = 1;\n", "apps/web/b.ts": "export const b = 1;\n" });
+  for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
+  const second = commit("api fix", { "apps/api/a.ts": "export const a = 2;\n" });
+  assert.equal(run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, { "apps/api/a.ts": [UNIT], "apps/web/b.ts": [LINT] })).status, 1);
+  const records = () => JSON.parse(readFileSync(path.join(worktree, ".git", "vibe-lane-results.json"), "utf8")).filter((record) => record.head === second);
+  assert.deepEqual(records().map((record) => [record.command, record.result]), [[LINT, "cached"]]);
+  for (const lane of [UNIT, LINT]) assert.equal(pass(second, lane).status, 0);
+  const byLane = Object.fromEntries(records().map((record) => [record.command, record]));
+  assert.deepEqual(byLane[LINT].rerunOf, { reusedFrom: first }, "the reused lane ran again");
+  assert.equal(byLane[LINT].result, "pass");
+  assert.equal(byLane[UNIT].rerunOf, undefined, "a lane the delta touches is not a rerun");
 });

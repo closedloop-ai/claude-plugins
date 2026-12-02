@@ -1016,3 +1016,40 @@ test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps ar
   assert.equal(readFileSync(draft,"utf8").trim(),"false","a review whose only gaps are disposed admits the unit");
   assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
 });
+
+test("AC 22 board.mjs unit refuses a fold that would restart its writer's final review, and records nothing", (t) => {
+  const dir = tempDir(t);
+  for (const ticket of ['ISS-2', 'ISS-3']) placeLocal(t, dir, ticket);
+  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'o/r']).status, 0);
+  assert.equal(run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-1,ISS-2', '--writer', 'w1', '--repo', 'o/r']).status, 0);
+  const file = path.join(dir, 'board.json');
+  const declared = JSON.parse(readFileSync(file, 'utf8'));
+  declared.writers.w1.ready = 'abc1234';
+  writeFileSync(file, JSON.stringify(declared));
+  const refused = run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']);
+  assert.equal(refused.status, 2);
+  assert.ok(refused.stderr.includes("FOLD-REFUSED ISS-3: writer w1 declared push-ready head abc1234; folding more work restarts that pull request's final review"), refused.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).units['ISS-1'].tickets, ['ISS-1', 'ISS-2']);
+});
+
+test("AC 21 board.mjs unit refuses a fold that would take its writer's pull request past the fix cap", (t) => {
+  const dir = tempDir(t);
+  for (const ticket of ['ISS-2', 'ISS-3']) placeLocal(t, dir, ticket);
+  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'o/r']).status, 0);
+  assert.equal(run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-1,ISS-2', '--writer', 'w1', '--repo', 'o/r']).status, 0);
+  writeFileSync(path.join(dir, 'worker-check-state.json'), JSON.stringify({ tickets: { 'ISS-1': { fixes: 9 } } }));
+  const refused = run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']);
+  assert.equal(refused.status, 2);
+  assert.ok(refused.stderr.includes("FOLD-REFUSED ISS-3: writer w1's pull request would carry 11 fixes, over the cap of 10"), refused.stderr);
+  writeFileSync(path.join(dir, 'worker-check-state.json'), JSON.stringify({ tickets: { 'ISS-1': { fixes: 8 } } }));
+  assert.equal(run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']).status, 0, 'a fold that reaches the cap is allowed');
+});
+
+test('AC 21 a new board writer row records when it started, which the worker check reads for a scope freeze', (t) => {
+  const dir = tempDir(t);
+  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--now', '2026-11-28T09:00:00Z']).status, 0);
+  assert.equal(run([dir, 'writer', 'w1', '--status', 'lanes', '--now', '2026-11-29T09:00:00Z']).status, 0);
+  const row = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).writers.w1;
+  assert.equal(row.startedAt, '2026-11-28T09:00:00.000Z');
+  assert.equal(row.updatedAt, '2026-11-29T09:00:00.000Z');
+});

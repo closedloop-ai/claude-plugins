@@ -78,6 +78,22 @@ export function makeHome(prefix) {
   return { root, home, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/** A PATH whose `pnpm` exits 0, so a fixture's lane commands run and pass under `pre-pr-lanes.mjs witness`. */
+export function passingPnpmPath(root) {
+  const bin = path.join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return `${bin}${path.delimiter}${process.env.PATH}`;
+}
+
+/** The `--witness` arguments for `lane` run under `pre-pr-lanes.mjs witness`, through `run` (a recorded pass needs its run's witness). */
+export function witnessArgs(run, worktree, head, lane) {
+  const witnessed = run("witness", "--worktree", worktree, "--head", head, "--command", lane);
+  const file = /^witness (\S+)$/m.exec(witnessed.stdout)?.[1];
+  if (witnessed.status !== 0 || !file) throw new Error(`witness failed: ${witnessed.stdout}${witnessed.stderr}`);
+  return ["--witness", file];
+}
+
 /** Give a test and its children a fixture home and no inherited harness conversation. */
 export function isolatedVibeEnvironment(home, env = process.env) {
   return { ...env, HOME: home, CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude"),

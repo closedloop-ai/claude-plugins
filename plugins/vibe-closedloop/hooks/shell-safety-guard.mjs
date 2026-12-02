@@ -25,6 +25,7 @@ import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { scriptOperands, ScriptUse } from "./script-operands.mjs";
 import { providerGuardRule, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { launcherWorker } from "../lib/vibe/scripts/worker-scope.mjs";
+import { LAUNCHED_AGENT_ENV, launchedReviewerOrVerifier } from "../skills/vibe/scripts/agent-models.mjs";
 
 const E2E_SCRIPT = /e2e/i;
 
@@ -67,6 +68,10 @@ const DELETERS = new Set(["rm", "unlink"]);
 const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 const FIND_MATCH = new Set(["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex"]);
 const FIND_PATTERN = /[*?[]/;
+
+const QUOTING = /\\\n|["'\\]/g;
+// The spellings of `env -i` commandPrefix does not parse (`-`, a short cluster, an abbreviation); it leaves them as the first words.
+const CLEARS_ENVIRONMENT = /^-(?:$|[A-Za-z]*i|-i)/;
 
 /** The credential-safety refusal for a shell command, or null. */
 export function credentialProblem(command) {
@@ -178,6 +183,15 @@ function findDeletesByPattern(args, globWords) {
 function workerDeleteProblem(event, command) {
   const problem = globDeleteProblem(command);
   return problem && launcherWorker(event?.session_id) ? problem : null;
+}
+
+/** In a process the launcher started as a reviewer or verifier, the refusal for naming the variable that says so or running `env -i`, or null. */
+function launchedAgentProblem(command) {
+  const agent = launchedReviewerOrVerifier();
+  if (!agent) return null;
+  const clears = ({ words, clearEnv }) => clearEnv || (words[0]?.startsWith("-") && words.some((word) => CLEARS_ENVIRONMENT.test(word)));
+  if (!command.replace(QUOTING, "").includes(LAUNCHED_AGENT_ENV) && !commandSegments(command, { expandShellPayloads: true }).some(clears)) return null;
+  return `launched agent ${agent} is a reviewer or verifier, so a command that names ${LAUNCHED_AGENT_ENV} or runs env -i is refused: run it without them; the session's writer keeps its records`;
 }
 
 /** The refusal for a fleet watcher launch that is not its own background tool call, or null. */
@@ -365,7 +379,7 @@ export function shellSafetyGuard(event) {
   const rule = providerRules(event);
   const problem = credentialProblem(command) ?? forcePushProblem(command) ?? noVerifyProblem(command)
     ?? watcherLaunchProblem(event.tool_input) ?? wordSplitProblem(command) ?? equalsWordProblem(command)
-    ?? workerDeleteProblem(event, command) ?? e2eSlotProblem(command, rule("e2eSlot"), { cwd: eventCwd(event) }) ?? heavySlotProblem(command, rule("heavySlot"));
+    ?? workerDeleteProblem(event, command) ?? launchedAgentProblem(command) ?? e2eSlotProblem(command, rule("e2eSlot"), { cwd: eventCwd(event) }) ?? heavySlotProblem(command, rule("heavySlot"));
   return problem ? deny(problem) : null;
 }
 

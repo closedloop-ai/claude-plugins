@@ -76,23 +76,23 @@ import { parseArgs } from "node:util";
 import { PLAY_EVENT_RECORDER, playVerdicts } from "../../vibe/scripts/story-play-verdict.mjs";
 import { withVerifyStorybook } from "../../vibe/scripts/verify-storybook-process.mjs";
 import { storyId } from "./diff-rules.mjs";
-import { cropDiffPng, decodePng, pixelHash, pngHash } from "./png-diff.mjs";
+import { decodePng, pixelHash, pngHash } from "./png-diff.mjs";
 import { semanticSourceText } from "./qa-impact.mjs";
 import { createImportClosure, SOURCE_FILE } from "./source-imports.mjs";
 import { lockfileChangesImporterResolution } from "./lockfile-manifest.mjs";
 import { gitBaseReader, PNPM_LOCKFILE, renderRelevantManifest, renderRelevantPackageFields, SELECTION_MAX_BUFFER, storybookImporters } from "./frozen-render-base.mjs";
 import { baseRenderCache, defaultCacheDir, environmentDigest } from "./frozen-render-cache.mjs";
-import { confirmParallelFrozenBlocks, describePlay, FrozenOutcome, playChange, playOutcome, repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
+import { confirmParallelFrozenBlocks, describePlay, FrozenOutcome, playOutcome, repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
+import { classifyStory, frozenStoryEvidence, reportCleanBasePlays, saveScreenshot } from "./frozen-story-verdict.mjs";
 import { attachFrozenPlay, captureSettledFrozenScreenshot, frozenPixelBlock, recordFrozenPixelBlock } from "./frozen-render-settlement.mjs";
 import { isUnversionedStory, keepsStoryIdentity, storyExportNames, storyGroupOrderPath, storybookSchemeOf, storyMetaTitle } from "./storybook-taxonomy.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-const { chatBinding, commandChat } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
+const { fleetHeavyPolicy } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 
 const SLOT_LOCK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/slot-lock.sh", import.meta.url));
 const RUN_BOUNDED = fileURLToPath(new URL("../../vibe/scripts/run-bounded.mjs", import.meta.url));
@@ -115,7 +115,7 @@ const SLOT_WAIT_SECONDS = "1800";
 const DIAGNOSTIC_TAIL = 2000;
 const STORYBOOK_CONFIG_FILE = /\.(?:[cm]?[jt]sx?)$/;
 
-export { FrozenOutcome };
+export { classifyStory, FrozenOutcome };
 /** Software rasterizing on one thread with fixed color and font handling, as the frozen capture launches Chromium. */
 export const DETERMINISTIC_CHROMIUM_ARGS = Object.freeze([
   "--disable-gpu", "--disable-gpu-rasterization", "--disable-partial-raster", "--num-raster-threads=1",
@@ -127,7 +127,7 @@ const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 const DEFAULT_TIMEOUT_MS = 20_000;
 const VIEWPORT = /^(\d{2,5})x(\d{2,5})$/;
 const FINISH_EVENTS = Object.freeze(["storyFinished", "storyThrewException", "storyErrored", "playFunctionThrewException", "storyMissing", "unhandledErrorsWhilePlaying"]);
-const Side = Object.freeze({ Base: "base", BaseAgain: "base-again", Head: "head", BaseConfirm: "base-confirm", HeadConfirm: "head-confirm" });
+const Side = Object.freeze({ Base: "base", BaseAgain: "base-again", Head: "head", BaseConfirm: "base-confirm", HeadConfirm: "head-confirm", BaseExtended: "base-extended" });
 /** Extra base renders a blocking story gets before its verdict is reported. */
 export const CONFIRM_RENDERS = 2;
 const MAX_DEFAULT_WORKERS = 8;
@@ -206,11 +206,13 @@ export function rebuildStatic(worktree, options = {}) {
 }
 
 /** The frozen-render callers share the fleet program's host-local slot and heavy-work policy. */
-export function frozenHeavySlots(env = process.env, fleetDir = env.FLEET_HOME) {
-  fleetDir ??= chatBinding(commandChat(env), env)?.home;
-  const config = fleetDir ? readConfig(resolveWorkDir(fleetDir, { env })) : {};
-  if ((config.LOCAL_HEAVY_BARRED ?? env.LOCAL_HEAVY_BARRED) === "1") {
-    throw new Error("the fleet config bars heavy work on this host; run frozen rendering on the heavy host");
+export function frozenHeavySlots(env = process.env, fleetDir = env.FLEET_HOME, worktree = null) {
+  const { barred, config } = fleetHeavyPolicy(env, fleetDir, worktree);
+  if (barred) {
+    throw new Error("the fleet config bars heavy work on this host; run frozen rendering on the heavy host: "
+      + "fleet.sh <orchDir> remote slot frozen <owner> <proof worktree> --shipped-plugin-script handoff/scripts/frozen-render-gate.mjs "
+      + "--repo <proof worktree> --lead-provider '<provider binding JSON>' --remote-selection '<export JSON>' --emit-remote-result. "
+      + "Use --export-remote-selection here first, then --remote-result <file> --base <same pinned SHA> to import the pass.");
   }
   const slots = config.HEAVY_SLOTS || env.HEAVY_SLOTS || "1";
   if (!/^[1-9][0-9]*$/.test(slots)) throw new Error("HEAVY_SLOTS must be a positive decimal integer");
@@ -226,8 +228,8 @@ export class FrozenSlotBusy extends Error {}
  * worktree has, through a generated config directory beside `.storybook` that reuses its main and preview
  * (`writeSubsetConfig`); story IDs come from the files' own titles, so they match a full build's.
  */
-export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, storyFiles = null, fleetDir } = {}) {
-  const slots = frozenHeavySlots(env, fleetDir);
+export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, storyFiles = null, fleetDir, worktree = worktrees.at(-1) } = {}) {
+  const slots = frozenHeavySlots(env, fleetDir, worktree);
   const jobs = worktrees.map((worktree) => {
     const storybook = path.join(worktree, "apps", "storybook");
     const output = path.join(storybook, "storybook-static");
@@ -339,7 +341,7 @@ function resolveCommit(worktree, ref) {
 }
 
 /** Own both comparison servers and the `workers` browsers for the whole render, including failures. */
-export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles, out, viewport, timeoutMs, now, workers = 1, staticBuild = false, cacheDir = null, fleetDir },
+export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles, out, viewport, timeoutMs, now, workers = 1, staticBuild = false, cacheDir = null, fleetDir, baseBroken, withCleanBase },
   { withServer = withVerifyStorybook, nextPort = freePort, launch, compare = frozenStoryFiles,
     headOf = currentHead, resolveCommit: resolve = resolveCommit, buildStatic = rebuildStatics } = {}) {
   const basePort = await nextPort();
@@ -356,7 +358,7 @@ export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles
     const baseHead = headOf(baseDir);
     const head = headOf(repo);
     if (baseHead !== comparisonBase) throw new Error("Prepared base checkout does not match the named base commit.");
-    await buildStatic([baseDir, repo], { storyFiles, ...(fleetDir ? { fleetDir } : {}) });
+    await buildStatic([baseDir, repo], { storyFiles, worktree: repo, ...(fleetDir ? { fleetDir } : {}) });
     if (headOf(baseDir) !== baseHead || headOf(repo) !== head) {
       throw new Error("Storybook checkout head moved during its static build; comparison refused.");
     }
@@ -365,7 +367,22 @@ export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles
     const browsers = [];
     try {
       for (let n = 0; n < workers; n++) browsers.push(await launch());
-      return await compare({ repo, base: comparisonBase, storyFiles, out, viewport, timeoutMs, now, baseUrl, headUrl, browser: browsers[0], browsers, cacheDir });
+      const renderMain = withCleanBase && ((stories) => withCleanBase(async (clean) => {
+        if (headOf(clean) !== comparisonBase) throw new Error("Clean Storybook checkout does not match the comparison commit");
+        await buildStatic([clean], { storyFiles: stories.map((story) => story.overlay), worktree: repo, ...(fleetDir ? { fleetDir } : {}) });
+        return withServer(clean, await nextPort(headPort), async (mainUrl) => {
+          const outcomes = new Map();
+          for (const story of stories) {
+            try {
+              const render = await renderStory(browsers[0], mainUrl, story.storyId, { viewport, now, timeoutMs: story.timeoutMs, extended: true });
+              outcomes.set(story.storyId, { verdict: render.verdict, play: describePlay(render) });
+            } catch (error) { outcomes.set(story.storyId, { verdict: "UNAVAILABLE", play: error.message }); }
+          }
+          return outcomes;
+        }, { staticDir: path.join(clean, "apps", "storybook", "storybook-static") });
+      }));
+      return await compare({ repo, base: comparisonBase, storyFiles, out, viewport, timeoutMs, now, baseUrl, headUrl, browser: browsers[0], browsers, cacheDir,
+        ...(baseBroken ? { baseBroken } : {}), ...(renderMain ? { renderMain } : {}) });
     } finally {
       await Promise.all(browsers.map((browser) => browser.close()));
     }
@@ -399,7 +416,7 @@ async function measurePhase(timings, phase, action) {
  * Renders one story in a fresh browser context and returns its play result, screenshot and phase timings.
  * Direct callers get the exact pixel hash. Deferred and referenced results keep the encoded-PNG short circuit.
  */
-export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPORT, timeoutMs = DEFAULT_TIMEOUT_MS, now = DEFAULT_NOW } = {}, dependencies = {}) {
+export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPORT, timeoutMs = DEFAULT_TIMEOUT_MS, now = DEFAULT_NOW, extended = false } = {}, dependencies = {}) {
   const timingsMs = { contextCreation: 0, pageLoad: 0, playWait: 0, fonts: 0, screenshot: 0, decode: 0, hash: 0 };
   const decode = dependencies.decodePng ?? decodePng;
   const hashPixels = dependencies.pixelHash ?? pixelHash;
@@ -426,7 +443,7 @@ export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPOR
       : { storyId: id, verdict: "FAIL", reason: `the play did not finish within ${timeoutMs} ms` };
     const cause = events.find((event) => event.storyId === id && FINISH_EVENTS.includes(event.type) && event.type !== "storyFinished");
     const failure = cause ? { type: cause.type, message: cause.message ?? null } : null;
-    const screenshot = await measurePhase(timingsMs, "screenshot", () => captureSettledFrozenScreenshot(page, timeoutMs))
+    const screenshot = await measurePhase(timingsMs, "screenshot", () => captureSettledFrozenScreenshot(page, timeoutMs, { extended }))
       .catch((error) => attachFrozenPlay(error, { verdict: verdict.verdict, reason: verdict.reason, failure, events, timingsMs }));
     const hash = async (action) => {
       const before = timingsMs.hash;
@@ -476,47 +493,11 @@ async function resolvePixelHashes(renders, { exact = false } = {}) {
   }
 }
 
-/**
- * The outcome for one story from its base renders (two, or more after a confirmation) and its branch render. `diff`
- * names the two renders whose cropped diff is owed.
- */
-export function classifyStory(bases, head) {
-  const [base] = bases;
-  const basePlays = new Set(bases.map(playOutcome));
-  const renders = bases.length === 2 ? "the two base renders" : `the ${bases.length} base renders`;
-  const repetition = repeatedFailureState(bases, [head]);
-  if (repetition.unstable && !basePlays.has(playOutcome(head))) {
-    return { outcome: FrozenOutcome.UnstableOnBase, reason: "every base repetition failed with varying errors and the branch passed" };
-  }
-  if (!basePlays.has(playOutcome(head))) {
-    return { outcome: FrozenOutcome.Blocking, reason: playChange(bases, head, renders), diff: [base, head] };
-  }
-  if (repetition.basePassed) {
-    return { outcome: FrozenOutcome.Blocking, reason: `a base repetition passed and the branch failed: ${describePlay(head)}`,
-      diff: [bases.find((render) => render.verdict === "PASS"), head] };
-  }
-  if (basePlays.size > 1) {
-    return { outcome: FrozenOutcome.UnstableOnBase, reason: `the play's outcome differs between ${renders}; the branch matches one of them`,
-      diff: [base, bases.find((render) => playOutcome(render) !== playOutcome(base))] };
-  }
-  if (base.verdict === "FAIL") {
-    return { outcome: FrozenOutcome.SameFailure, reason: `fails the same way on the base: ${describePlay(base)}` };
-  }
-  const varied = bases.find((render) => render.pixels !== base.pixels);
-  if (varied) {
-    return { outcome: FrozenOutcome.UnstableOnBase, reason: `${renders} differ`, diff: [base, varied] };
-  }
-  if (base.pixels !== head.pixels) {
-    return { outcome: FrozenOutcome.Blocking, reason: "the render changed", diff: [base, head] };
-  }
-  return { outcome: FrozenOutcome.Identical };
-}
-
 /** Compare stories in parallel, then isolate blocking candidates after every worker drains. Results keep ID order. */
-export async function frozenRenders({ ids, fileCount, baseUrl, headUrl, browser, browsers = [browser], out, viewport, timeoutMs, now, command, base, head, inputs, repairedIds = new Map(), refused = [], baseCache = null }, renderDependencies = {}) {
+export async function frozenRenders({ ids, fileCount, baseUrl, headUrl, browser, browsers = [browser], out, viewport, timeoutMs, now, command, base, head, inputs, repairedIds = new Map(), refused = [], baseCache = null, baseBroken = new Map(), renderMain }, renderDependencies = {}) {
   const options = { viewport, timeoutMs, now };
   const storyVerdict = (worker, id) => frozenStory(worker, id,
-    { baseUrl, headUrl, out, options, repairedIds, renderDependencies, baseCache, parallelPrimary: browsers.length > 1 }).catch(frozenPixelBlock);
+    { baseUrl, headUrl, out, options, repairedIds, renderDependencies, baseCache, base, parallelPrimary: browsers.length > 1 }).catch(frozenPixelBlock);
   const stories = new Array(ids.length);
   const assignedBrowsers = new Array(ids.length);
   let next = 0;
@@ -542,15 +523,23 @@ export async function frozenRenders({ ids, fileCount, baseUrl, headUrl, browser,
     { base, head, inputs, now: now ?? DEFAULT_NOW, viewport: viewport ?? DEFAULT_VIEWPORT });
   }
   stories.push(...refused.map((story) => ({ ...story, outcome: FrozenOutcome.Blocking })));
+  await reportCleanBasePlays(stories, renderMain);
+  for (const [id, reason] of baseBroken) {
+    const story = stories.find((entry) => entry.storyId === id);
+    if (!story?.baseBrokenCandidate) throw new Error(`${id} does not have a confirmed base-only failure with unchanged pixels`);
+    story.outcome = FrozenOutcome.BaseBroken;
+    story.baseBrokenReason = reason;
+  }
   return summarize(stories, { fileCount, out, command, head, inputs });
 }
 
 /** One story's renders and outcome, as `frozenRenders` records it. */
-async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repairedIds, renderDependencies, baseCache, pairOnly = false, parallelPrimary = false }) {
+async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repairedIds, renderDependencies, baseCache, base, pairOnly = false, parallelPrimary = false }) {
   const renders = {};
-  const render = async (side, url) => {
-    renders[side] = await renderStory(browser, url, id, options, { ...renderDependencies, deferPixels: true })
-      .catch((error) => recordFrozenPixelBlock(error, { id, side, renders, save: (frame) => saveScreenshot(out, side, id, frame) }));
+  const render = async (side, url, settings = options) => {
+    renders[side] = await renderStory(browser, url, id, settings, { ...renderDependencies, deferPixels: true })
+      .catch((error) => recordFrozenPixelBlock(error, { id, side, renders, save: (frame) => saveScreenshot(out, side, id, frame),
+        evidence: () => frozenStoryEvidence(out, id, renders) }));
     saveScreenshot(out, side, id, renders[side]);
   };
   const baseRenders = () => Object.entries(renders).filter(([side]) => side.startsWith(Side.Base)).map(([, rendered]) => rendered);
@@ -610,11 +599,34 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
       result.reason = `${result.reason ? `${result.reason}; ` : ""}the branch's first play (${first.verdict}: ${describePlay(first)}) did not reproduce in ${CONFIRM_RENDERS} more branch renders`;
     }
   }
+  let baseRetry;
+  let baseBrokenCandidate;
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && renders[Side.Head].verdict === "PASS" &&
+      baseRenders().every((frame) => frame.verdict === "FAIL")) {
+    const timeoutMs = (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) * 2;
+    const originalFailure = playOutcome(renders[Side.Base]);
+    await render(Side.BaseExtended, baseUrl, { ...options, timeoutMs, extended: true });
+    await resolvePixelHashes(Object.values(renders));
+    const retried = renders[Side.BaseExtended];
+    baseRetry = { commit: base, timeoutMs, verdict: retried.verdict, play: describePlay(retried),
+      ...(repairedIds.has(id) ? { overlay: repairedIds.get(id) } : {}) };
+    if (retried.verdict === "PASS") {
+      const revised = classifyStory([retried], renders[Side.Head]);
+      ({ diff, ...result } = { confirmRenders: result.confirmRenders, ...revised });
+    } else {
+      diff = [retried, renders[Side.Head]];
+      const confirmingHead = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm));
+      baseBrokenCandidate = !baseRetry.overlay && baseRenders().every((frame) => playOutcome(frame) === originalFailure && frame.pixels === renders[Side.Head].pixels) &&
+        confirmingHead.length === CONFIRM_RENDERS && confirmingHead.every(([, frame]) => frame.verdict === "PASS" && frame.pixels === retried.pixels);
+    }
+  }
   const failedHead = parallelPrimary && result.outcome === FrozenOutcome.Blocking && renders[Side.Head].failure?.message;
   const parallelFailurePixels = failedHead ? await renders[Side.Head].decodePixels() : null;
-  const crop = diff ? writeCrop(out, id, diff[0].screenshot, diff[1].screenshot) : null;
-  const order = [Side.Base, Side.BaseAgain, Side.Head, ...Object.keys(renders).filter((side) => side.startsWith(Side.BaseConfirm) || side.startsWith(Side.HeadConfirm))];
-  return { storyId: id, ...result, ...(parallelFailurePixels ? { parallelFailurePixels } : {}), ...(crop ? { crop } : {}), ...(repairedIds.has(id) ? { headStoryFile: repairedIds.get(id) } : {}),
+  const evidence = diff || result.outcome === FrozenOutcome.Blocking ? frozenStoryEvidence(out, id, renders, diff) : {};
+  const order = [Side.Base, Side.BaseAgain, Side.Head, ...Object.keys(renders).filter((side) =>
+    side.startsWith(Side.BaseConfirm) || side.startsWith(Side.HeadConfirm) || side === Side.BaseExtended)];
+  return { storyId: id, ...result, ...evidence, ...(baseRetry ? { baseRetry } : {}), ...(baseBrokenCandidate ? { baseBrokenCandidate } : {}),
+    ...(parallelFailurePixels ? { parallelFailurePixels } : {}), ...(repairedIds.has(id) ? { headStoryFile: repairedIds.get(id) } : {}),
     renders: Object.fromEntries(order.filter((side) => renders[side]).map((side) => {
       const { screenshot, rawPngHash, decodePixels, pixelsDecoded, ...rest } = renders[side];
       return [side, rest];
@@ -755,7 +767,8 @@ export function frozenInputs(repo, base, storyFiles = []) {
 
 /**
  * The frozen story files whose rendered dependency closure the diff changed: all of them when a global render input
- * changed, otherwise each whose base or head import closure holds a changed file other than itself. `changed` holds
+ * changed, otherwise each whose base or head import closure holds a changed file other than itself. The closures
+ * follow value imports only: a type-only edge cannot change what a story renders. `changed` holds
  * `{ path, oldPath }` entries; `baseText` and `headText` read one file (null when absent); `baseBlobs` optionally reads
  * many base files at once.
  */
@@ -764,8 +777,9 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
   const paths = (entry) => [entry.path, entry.oldPath].filter(Boolean);
   const changedFiles = new Set(changed.flatMap(paths));
   const readAll = (read) => (files) => new Map(files.map((file) => [file, read(file)]));
-  const baseClosure = createImportClosure(baseFiles, baseBlobs ?? readAll(baseText));
-  const headClosure = createImportClosure(headFiles, readAll(headText));
+  const valueOnly = { valueOnly: true };
+  const baseClosure = createImportClosure(baseFiles, baseBlobs ?? readAll(baseText), undefined, valueOnly);
+  const headClosure = createImportClosure(headFiles, readAll(headText), undefined, valueOnly);
   const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
   const globalChanged = changed.some((entry) => paths(entry).some((candidate) =>
     frozenGlobalInputAffectsRender(candidate, previewClosure, baseText(entry.oldPath ?? entry.path), headText(entry.path))));
@@ -858,7 +872,9 @@ export function prepareBase({ repo, base, storyFiles, dir }) {
 /** One line per story, as the CLI prints it. */
 export function storyLine(story) {
   const repaired = story.headStoryFile ? `; head story file on both sides (compile-only repair of ${story.headStoryFile})` : "";
-  return `${story.outcome} ${story.storyId}${story.reason ? `: ${story.reason}` : ""}${repaired}${story.crop ? `; diff ${story.crop}` : ""}`;
+  const retry = story.baseRetry ? `; ${story.baseRetry.overlay ? "overlaid" : "base"} Storybook play ${story.baseRetry.verdict} with ${story.baseRetry.timeoutMs} ms` : "";
+  const main = story.baseRetry?.main ? `; clean main Storybook play ${story.baseRetry.main.verdict} with ${story.baseRetry.timeoutMs} ms` : "";
+  return `${story.outcome} ${story.storyId}${story.reason ? `: ${story.reason}` : ""}${repaired}${retry}${main}${story.crop ? `; diff ${story.crop}` : ""}`;
 }
 
 /** Playwright's chromium from the session repo, so the plugin ships no browser dependency. */
@@ -878,40 +894,27 @@ function baseText(repo, base, file) {
   return execFileSync("git", ["-C", repo, "show", `${base}:${file}`], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function saveScreenshot(out, side, id, render) {
-  mkdirSync(path.join(out, side), { recursive: true });
-  writeFileSync(path.join(out, side, `${id}.png`), render.screenshot);
-}
-
-/** The cropped side-by-side diff of two screenshots under `out/diffs`, or null when their pixels match. */
-function writeCrop(out, id, before, after) {
-  const cropped = cropDiffPng(before, after);
-  if (!cropped) {
-    return null;
-  }
-  const file = path.join(out, "diffs", `${id}.png`);
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, cropped.png);
-  return file;
-}
-
 function summarize(stories, { fileCount, out, command, inputs }) {
   const pick = (outcome) => stories.filter((story) => story.outcome === outcome);
-  const entry = ({ storyId: id, reason, crop }) => ({ storyId: id, reason, ...(crop ? { crop } : {}) });
+  const entry = ({ storyId: id, reason, crop, evidence, baseRetry, baseBrokenCandidate, baseBrokenReason }) =>
+    ({ storyId: id, reason, ...(crop ? { crop } : {}), ...(evidence ? { evidence } : {}), ...(baseRetry ? { baseRetry } : {}),
+      ...(baseBrokenCandidate ? { baseBrokenCandidate } : {}), ...(baseBrokenReason ? { baseBrokenReason } : {}) });
   const identical = pick(FrozenOutcome.Identical).length;
   const unstableOnBase = pick(FrozenOutcome.UnstableOnBase).map(entry);
   const sameFailure = pick(FrozenOutcome.SameFailure).map(entry);
+  const baseBroken = pick(FrozenOutcome.BaseBroken).map(entry);
   const blocking = pick(FrozenOutcome.Blocking).map(entry);
   const results = path.join(out, "results.json");
   const named = (list) => (list.length ? ` (${list.map((story) => story.storyId).join(", ")})` : "");
-  const counts = `${identical} identical, ${unstableOnBase.length} unstable on base${named(unstableOnBase)}, ${sameFailure.length} same failure${named(sameFailure)}, ${blocking.length} blocking`;
+  const counts = `${identical} identical, ${unstableOnBase.length} unstable on base${named(unstableOnBase)}, ${sameFailure.length} same failure${named(sameFailure)}, ${blocking.length} blocking${baseBroken.length ? `, ${baseBroken.length} base-broken${named(baseBroken)}` : ""}`;
   const ok = blocking.length === 0 && stories.length > 0;
   const headFiles = [...new Set(stories.map((story) => story.headStoryFile).filter(Boolean))];
   const repaired = headFiles.length ? `; head story file on both sides for ${headFiles.length} compile-only repaired story files (${headFiles.join(", ")})` : "";
   const states = stories.map((story) => story.storyId).join(",");
   const repetitionReport = stories.flatMap(repeatedFailureLines);
   const summary = {
-    ok, storyFiles: fileCount, stories: stories.length, identical, unstableOnBase, sameFailure, blocking, ...(inputs ? { inputs } : {}),
+    ok, storyFiles: fileCount, stories: stories.length, identical, unstableOnBase, sameFailure, blocking,
+    ...(baseBroken.length ? { baseBroken } : {}), ...(inputs ? { inputs } : {}),
     ...(repetitionReport.length ? { repetitionReport } : {}),
     lines: [...stories.map(storyLine), ...repetitionReport, `summary: ${stories.length} stories in ${fileCount} story files: ${counts}${repaired}; results ${results}`],
     ...(ok ? { changeLogLine: `Frozen render unchanged: all ${fileCount} story files (${stories.length} stories): ${command}: ${counts}${repaired}; states ${states}${inputs ? `; inputs ${inputs}` : ""}; ${results}` } : {}),

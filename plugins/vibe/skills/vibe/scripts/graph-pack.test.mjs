@@ -43,6 +43,10 @@ const FILES = {
   "packages/app/sessions/session-row.tsx": "import { BranchCard } from \"../branches/branch-card\";\nexport const SessionRow = BranchCard;\n",
   "apps/api/lib/branch-service.ts": "import { BranchCard } from \"@repo/app/branches/branch-card\";\nexport const x = BranchCard;\n",
   "apps/api/lib/unrelated.ts": "// mentions branch-card only in a comment\nexport const y = 1;\n",
+  "scripts/checks/fixture.test.mjs": "const fixture = new URL('./sample.txt', import.meta.url); readFileSync(fixture);",
+  "scripts/checks/generic.test.mjs": "const root = new URL('.', import.meta.url); for (const entry of readdirSync(root)) readFileSync(entry);",
+  "scripts/checks/sample.txt": "fixture",
+  "scripts/elsewhere.txt": "unrelated",
 };
 
 function fixture(t) {
@@ -91,6 +95,14 @@ test("an importer found only by a comment mentioning the name is not an importer
   const checkout = fixture(t);
   const entry = createGraphPack({ binding: PROVIDER_BINDING }).pack({ worktree: checkout, paths: ["packages/app/branches/branch-card.tsx"] }).paths[0];
   assert.ok(!entry.importers.other.includes("apps/api/lib/unrelated.ts"));
+});
+
+test("a changed fixture selects the tests that read it and scan its directory", (t) => {
+  const worktree = fixture(t);
+  const paths = ["scripts/checks/sample.txt", "scripts/elsewhere.txt"];
+  const [fixtureFile, elsewhere] = createGraphPack({ binding: PROVIDER_BINDING }).pack({ worktree, paths }).paths;
+  assert.deepEqual(fixtureFile.tests, ["scripts/checks/fixture.test.mjs", "scripts/checks/generic.test.mjs"]);
+  assert.deepEqual(elsewhere.tests, []);
 });
 
 test("a test beside a host in __tests__ counts as that host's test", (t) => {

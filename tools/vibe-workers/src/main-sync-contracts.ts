@@ -92,13 +92,21 @@ export const mainSyncReceiptSchema = z.object({
   deferredMain: z.object({ mainSha: commitSchema, reason: z.string().min(1).max(500) }).strict().optional(),
 }).strict();
 export type MainSyncReceipt = z.infer<typeof mainSyncReceiptSchema>;
-/** The validation the fleet's remote slot recorded for its own commit of a tree, plus the host it ran on. */
+/**
+ * The validation the fleet's remote slot recorded for its own commit of a tree, plus the host it ran on. A barred host's
+ * report also names the validation witness it ran under and carries each command's log text (AC-1).
+ */
+/** The largest remote report `main-sync-record-remote --report` reads: its logs together, and the file holding them. */
+export const REMOTE_REPORT_MAX_BYTES = 128 * 1024 * 1024;
 export const remoteCheckReportSchema = z.object({ host: z.string().trim().min(1).max(255),
+  witness: validationWitnessSchema.optional(),
   validation: z.object({ headSha: commitSchema, treeSha: commitSchema, inputSha256: digestSchema,
     commands: z.array(z.object({ argv: z.array(z.string()).min(1).max(256), bindings: z.record(z.string()).optional(),
       cwd: z.string().optional(), timeoutMs: z.number().int().optional(), exitCode: z.number().int(),
-      log: z.string().min(1).max(4096), sha256: digestSchema }).strict()).min(1).max(128),
-    checkedAt: z.string().datetime(), e2eLimitations: z.array(e2eLimitationSchema).max(128).default([]) }).strict() }).strict();
+      log: z.string().min(1).max(4096), sha256: digestSchema, logText: z.string().max(16 * 1024 * 1024).optional() }).strict()).min(1).max(128),
+    checkedAt: z.string().datetime(), e2eLimitations: z.array(e2eLimitationSchema).max(128).default([]) }).strict() }).strict()
+  .refine((report) => report.validation.commands.reduce((total, command) => total + (command.logText?.length ?? 0), 0) <= REMOTE_REPORT_MAX_BYTES,
+    "Remote report logs together exceed the report limit");
 export const mainSyncRemoteInputSchema = mainSyncInputSchema.extend({ report: remoteCheckReportSchema }).strict();
 export const readinessStateSchema = z.object({ version: z.literal(1), phase: z.literal("input-readiness"),
   transactionId: z.string().uuid(), worktree: z.string(), branch: z.string(),

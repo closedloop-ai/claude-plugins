@@ -1,7 +1,9 @@
 // The watcher publishes a gap in its snapshot; only a complete, in-window pmset pair can queue a sleep notice.
+// A gap the host's load explains raises at most one WATCH-GAP an hour; the others are noted in the snapshot only.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { canonicalHome, commandChat, programChats, validChat } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
@@ -13,6 +15,9 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { processIdentityStatus, readProcessIdentity } from "../../../shared/process-identity.mjs";
 
 const DISPLAY_TIME = /^([01]\d|2[0-3]):[0-5]\d [A-Za-z0-9+:-]+$/;
+// One WATCH-GAP an hour for a run of load-explained gaps (AC-15); the fleet's load ceiling defaults as load-check.sh does.
+const LOAD_GAP_HOLD_SECONDS = 3600;
+const DEFAULT_MAX_LOAD_PER_CORE = 1.5;
 const NOTICE_ID = /^(\d{1,10})-(\d{1,10})-[a-f0-9-]{36}$/;
 
 /** Bound owners use their program queue. Launching chats find their queue in private hook state. */
@@ -94,15 +99,63 @@ function publishGap(dir, line, pending) {
   }
 }
 
+/**
+ * The host's load per core across a stalled tick, read at its end: the lower of the 5- and 15-minute averages, so a
+ * short spike cannot explain a long gap. Null when the reading is unusable.
+ */
+function hostLoad(env = process.env) {
+  const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  const [, five, fifteen] = os.loadavg();
+  const configured = Number(env.MAX_LOAD_PER_CORE);
+  const max = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_MAX_LOAD_PER_CORE;
+  if (!(cores > 0) || !Number.isFinite(five) || !Number.isFinite(fifteen)) return null;
+  return { perCore: Math.min(five, fifteen) / cores, max };
+}
+
+function readLoadState(dir) {
+  try { return regularJson(path.join(dir, "watch-gap-load.json")); } catch { return null; }
+}
+
+/**
+ * Classify one late tick. A confirmed sleep pair is SLEPT; a gap whose load per core is over the fleet's ceiling
+ * raises `WATCH-GAP <d> (load ...)` once an hour and is otherwise held as a note line for the snapshot; any other
+ * gap raises `WATCH-GAP <d>` at once. Returns `{ event, note }`: a null event is a held gap.
+ */
+export function classifyGap(dir, { start, end, pair = null, load = null }) {
+  if (pair) {
+    return { event: `SLEPT ${duration(pair.woke - pair.slept)} (sleep ${clock(pair.slept)}, wake ${clock(pair.woke)})`, note: null };
+  }
+  const span = duration(end - start);
+  const notePath = path.join(dir, "watch-load-gap");
+  if (!load || !(load.perCore > load.max)) {
+    rmSync(notePath, { force: true });
+    return { event: `WATCH-GAP ${span}`, note: null };
+  }
+  const shown = `${load.perCore.toFixed(2)}/core over ${load.max}`;
+  const last = Number(readLoadState(dir)?.lastEventAt);
+  if (Number.isSafeInteger(last) && end >= last && end - last < LOAD_GAP_HOLD_SECONDS) {
+    const note = `watch-load-gap ${start}-${end} ${span} load ${shown}; held, the next load event can raise after ${clock(last + LOAD_GAP_HOLD_SECONDS)}`;
+    writeFileSync(notePath, `${note}\n`, { mode: 0o600 });
+    return { event: null, note };
+  }
+  writeAtomic(path.join(dir, "watch-gap-load.json"), { lastEventAt: end });
+  rmSync(notePath, { force: true });
+  return { event: `WATCH-GAP ${span} (load ${shown})`, note: null };
+}
+
 /** Capture the original owner together with confirmed endpoints before publishing the tick. */
 async function recordGap(dir, start, end, platform, oldest, reported) {
   const pair = platform === "Darwin" ? await confirmedSleep(start, end) : null;
+  const { event } = classifyGap(dir, { start, end, pair, load: pair ? null : hostLoad() });
+  if (event === null) {
+    // A held gap publishes nothing new, so the watcher keeps running; an older queued window still gets its retry.
+    if (oldest) retryWindow(dir, oldest, reported);
+    return;
+  }
   let notice = null;
-  let event = `WATCH-GAP ${duration(end - start)}`;
   if (pair) {
     const slept = clock(pair.slept);
     const woke = clock(pair.woke);
-    event = `SLEPT ${duration(pair.woke - pair.slept)} (sleep ${slept}, wake ${woke})`;
     const { home, program } = resolveWorkDir(canonicalHome(dir));
     const holder = program && programChats(home, program)[0];
     const owner = holder || commandChat();

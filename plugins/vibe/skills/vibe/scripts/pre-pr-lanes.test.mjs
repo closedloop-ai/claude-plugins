@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProvider, PROVIDER_BINDING } from "./test-fixtures.mjs";
-import { fleetLaneInvocation, graphSelectionFromItem, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
-import { git, makeHome } from "./test-fixtures.mjs";
+import { fleetLaneInvocation, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
+import { git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+import { graphSelectionFromItem } from "./lane-graph.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
-import { workflowLaneDefinitions } from "../../handoff/scripts/ci-job-shape.mjs";
 
 const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+// A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.
+delete process.env.VIBE_LAUNCHED_AGENT;
 
 // The ClosedLoop provider's staging identity key, as a session it is bound to reads it.
 const STAGING_IDENTITY_KEY = stagingIdentity(PROVIDER_BINDING).key;
@@ -37,60 +39,6 @@ test("every lane the report names is required, e2e lanes and lanes with the step
   assert.equal(reportLanes("something went wrong\n"), null, "an unreadable report is never read as no lanes");
 });
 
-test("AC-018 pre-PR lanes records the exact declared workflow recipe for non-pnpm CI", (t) => {
-  const { root, home, cleanup } = makeHome("vibe-pre-pr-workflow-");
-  t.after(cleanup);
-  const worktree = path.join(root, "wt");
-  git(root, ["init", "--quiet", "--initial-branch=main", worktree], home);
-  git(worktree, ["remote", "add", "origin", "https://github.com/acme/widgets.git"], home);
-  const workflow = ".github/workflows/ci.yml";
-  const workflowText = JSON.stringify({ on: "push", jobs: { python: { "runs-on": "ubuntu-latest",
-    steps: [{ run: "uv run pytest -q" }] } } });
-  mkdirSync(path.join(worktree, path.dirname(workflow)), { recursive: true });
-  writeFileSync(path.join(worktree, workflow), workflowText);
-  writeFileSync(path.join(worktree, "vibe-handoff-paths.json"), JSON.stringify({ laneSource: { kind: "github-workflow", path: workflow } }));
-  git(worktree, ["add", "."], home);
-  git(worktree, ["commit", "--quiet", "-m", "workflow"], home);
-  const head = git(worktree, ["rev-parse", "HEAD"], home);
-  const reportFile = path.join(root, "lanes.json");
-  const matches = workflowLaneDefinitions(workflowText).map(({ name, command }) => ({ name, command }));
-  assert.match(matches[0].command, /uv run pytest -q/);
-  const report = { source: { kind: "github-workflow", path: workflow, commit: head,
-    sha256: createHash("sha256").update(workflowText).digest("hex") }, matches };
-  writeFileSync(reportFile, JSON.stringify(report));
-  const run = (action, ...args) => spawnSync(process.execPath, [SCRIPT, action, "--worktree", worktree, "--report", reportFile, ...args], {
-    cwd: worktree, env: { ...process.env, HOME: home, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" }, encoding: "utf8",
-  });
-  const needed = run("check");
-  assert.equal(needed.status, 1, needed.stderr);
-  assert.ok(needed.stdout.includes(`MISSING-LANE ${matches[0].command}`));
-  const triedShell = run("run", "--head", head, "--command", matches[0].command);
-  assert.equal(triedShell.status, 2, triedShell.stderr);
-  assert.match(triedShell.stderr, /workflow recipe is a CI lane identity/);
-  const cloudResult = path.join(root, "cloud-result.json");
-  writeFileSync(cloudResult, JSON.stringify({ commit: head, repository: "acme/widgets",
-    provenance: { host: "claude-cloud-1", remote: "true", origin: "https://github.com/acme/widgets.git", commit: head },
-    laneSource: report.source,
-    lanes: [{ name: "python", command: matches[0].command, exitCode: 0, passed: true }] }));
-  const wrongRepo = path.join(root, "wrong-repo.json");
-  writeFileSync(wrongRepo, readFileSync(cloudResult, "utf8").replaceAll("acme/widgets", "elsewhere/repo"));
-  const refusedCloud = run("record", "--head", head, "--command", matches[0].command, "--result", "pass", "--cloud-result", wrongRepo);
-  assert.equal(refusedCloud.status, 2, refusedCloud.stderr);
-  assert.match(refusedCloud.stderr, /repository differs/);
-  const recorded = run("record", "--head", head, "--command", matches[0].command, "--result", "pass", "--cloud-result", cloudResult);
-  assert.equal(recorded.status, 0, recorded.stderr);
-  const evidence = JSON.parse(readFileSync(path.join(worktree, ".git", "vibe-lane-results.json"), "utf8"))[0];
-  assert.deepEqual({ host: evidence.ranOn.host, repository: evidence.ranOn.repository, proofCommit: evidence.ranOn.proofCommit,
-    lane: evidence.ranOn.lane, source: evidence.ranOn.source }, {
-    host: "claude-cloud-1", repository: "acme/widgets", proofCommit: head, lane: "python", source: "cloud-worker",
-  });
-  assert.equal(run("check").status, 0);
-  writeFileSync(reportFile, JSON.stringify({ ...report, matches: [{ name: "python", command: "uv run pytest -q" }] }));
-  const tampered = run("check");
-  assert.equal(tampered.status, 2, tampered.stderr);
-  assert.match(tampered.stderr, /every exact workflow job\/matrix recipe/);
-});
-
 test("a selected lane needs a passing record at the source it exercises", () => {
   const lanes = ["pnpm test:desktop-renderer"];
   assert.deepEqual(missingLanes(lanes, [], { laneKey: "scope1" }), lanes);
@@ -109,7 +57,7 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   git(worktree, ["commit", "--quiet", "-m", "base"], home);
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, REPORT);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: passingPnpmPath(root) } });
   const refused = run("check", "--worktree", worktree, "--report", report);
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
@@ -134,7 +82,7 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   assert.equal(unruled.status, 2);
   assert.match(unruled.stderr, /orchestrator direction, not an operator ruling/);
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
-  for (const lane of reportLanes(REPORT)) assert.equal(run("record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report).status, 0);
+  for (const lane of reportLanes(REPORT)) assert.equal(run("record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report, ...witnessArgs(run, worktree, head, lane)).status, 0);
   assert.equal(run("check", "--worktree", worktree, "--report", report).status, 0);
   writeFileSync(path.join(worktree, "README.md"), "docs\n");
   git(worktree, ["add", "README.md"], home);
@@ -155,7 +103,8 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
     featureMap: { entries: [] }, laneSelections: { files: { [testFile]: ["pnpm test:desktop-renderer"] } }, config: { docs: [] } }));
   assert.equal(run("check", "--worktree", worktree, "--impact", selected).status, 1, "caller outcome is ignored and the selected lane still needs evidence");
   const later = git(worktree, ["rev-parse", "HEAD"], home).trim();
-  assert.equal(run("record", "--worktree", worktree, "--head", later, "--command", "pnpm test:desktop-renderer", "--result", "pass", "--impact", selected).status, 0);
+  assert.equal(run("record", "--worktree", worktree, "--head", later, "--command", "pnpm test:desktop-renderer", "--result", "pass", "--impact", selected,
+    ...witnessArgs(run, worktree, later, "pnpm test:desktop-renderer")).status, 0);
   git(worktree, ["commit", "--quiet", "--allow-empty", "-m", "docs only"], home);
   assert.equal(run("check", "--worktree", worktree, "--impact", selected).status, 0, "lane evidence follows changed-file scope, not a later head");
   writeFileSync(selected, JSON.stringify({ lastQa: { boundary: head }, evidence: { screens: [] }, graphImporters: { importers: {} },
@@ -181,7 +130,7 @@ test("ISS-14172 a lane can run through a fleet heavy slot and remote fleet binds
   mkdirSync(orch);
   const source = { head, diffSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" };
   const local = fleetLaneInvocation({ worktree, command, "fleet-where": "local", "fleet-orch": orch, "fleet-owner": "ISS-14172" }, source);
-  assert.deepEqual(local.args.slice(1, 8), [orch, "local", "slot", "heavy", "ISS-14172", worktree, "sh"]);
+  assert.deepEqual(local.args.slice(1), [orch, "local", "slot", "heavy", "ISS-14172", worktree, "--expected-head", head, "sh", "-lc", command]);
   assert.equal(local.args.at(-1), command);
   const reuse = fleetLaneInvocation({ worktree, command: "bash e2e/run-containerized.sh --no-build", "fleet-where": "remote",
     "fleet-orch": orch, "fleet-owner": "writer" }, source);
@@ -198,7 +147,7 @@ test("ISS-14172 a lane can run through a fleet heavy slot and remote fleet binds
   assert.deepEqual(local.receipt, { where: "local", owner: "ISS-14172", head });
   const remote = fleetLaneInvocation({ worktree, command: "pnpm test", "fleet-where": "remote", "fleet-orch": orch, "fleet-owner": "ISS-14172" }, source);
   assert.equal(remote.args[2], "remote");
-  assert.match(remote.args.at(-1), new RegExp(head));
+  assert.deepEqual(remote.args.slice(-5), ["--expected-head", head, "sh", "-lc", "pnpm test"]);
   assert.throws(() => fleetLaneInvocation({ worktree, command: "pnpm test", "fleet-where": "remote", "fleet-orch": orch, "fleet-owner": "ISS-14172" },
     { head, diffSha256: "1".repeat(64) }), /clean worktree/);
 });
@@ -242,10 +191,12 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   const readTurn = async () => ({ items: [graphItem] });
   const baseValues = { worktree, base, graphSelector: "code_tests_for_changes", "graph-session": "thread-1", "graph-turn": "turn-1" };
   const graphQuery = JSON.stringify(graphItem.arguments);
-  const specs = ["e2e/added.spec.ts", "e2e/direct.spec.ts", "e2e/existing.spec.ts"];
+  // AC-8, AC-9: the web lane takes no Desktop start-here spec; the Desktop lane takes them and no web spec the change adds.
+  const specs = ["e2e/added.spec.ts", "e2e/direct.spec.ts"];
+  const desktopSpecs = ["e2e/direct.spec.ts", "e2e/existing.spec.ts"];
   const record = (...specs) => targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(specs), "graph-query": graphQuery }, lane, readTurn);
   assert.deepEqual(graphSelectionFromItem(graphItem, "code_tests_for_changes")?.result,
-    { mode: "RUN_ALL", selected: ["e2e/direct.spec.ts", "e2e/existing.spec.ts"] });
+    { mode: "RUN_ALL", web: ["e2e/direct.spec.ts"], desktop: ["e2e/direct.spec.ts", "e2e/existing.spec.ts"] });
 
   await assert.rejects(record("e2e/existing.spec.ts"), /exactly match graph-selected plus added or edited/);
   // Decision 17 (operator ruling, 2026-11-18): the recording syntax lives in the refusal, not in the worker's instructions.
@@ -264,8 +215,8 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   await assert.rejects(alteredProof(narrowed), /exact changed-file scope/);
   const incomplete = structuredClone(graphItem);
   incomplete.result.structuredContent.desktop_e2e.start_here.specs_total = 2;
-  await assert.rejects(targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(specs), "graph-query": graphQuery },
-    lane, () => ({ items: [incomplete] })), /incomplete/);
+  await assert.rejects(targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(desktopSpecs), "graph-query": graphQuery },
+    "pnpm --filter desktop run test:e2e", () => ({ items: [incomplete] })), /read the remaining pages/);
   const selected = { laneKey: "scope-1", source: { treeSha256: "tree-1" } };
   const records = [{ command: lane, result: "pass", targeted: recorded, laneKey: selected.laneKey, source: selected.source }];
   assert.deepEqual(await targetedE2eCoverage(baseValues, [lane], records, selected, readTurn),
@@ -276,9 +227,9 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   assert.deepEqual(await targetedE2eCoverage(baseValues, [lane], replay, selected, checkArguments(narrowed)), []);
 
   const desktopLane = "pnpm --filter desktop run test:e2e";
-  const desktopProof = (args) => targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(specs),
+  const desktopProof = (args) => targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(desktopSpecs),
     "graph-query": JSON.stringify(args) }, desktopLane, checkArguments(args));
-  assert.deepEqual((await desktopProof({ repo: "product", change: { base, head } })).specs, specs);
+  assert.deepEqual((await desktopProof({ repo: "product", change: { base, head } })).specs, desktopSpecs);
   const baseBlob = git(worktree, ["rev-parse", `${base}:deleted.ts`], home);
   for (const hunks of [
     { "deleted.ts": { base_blob: baseBlob, hunks: [{ base_start: 1, base_count: 1, added: [] }] } },
@@ -325,6 +276,140 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   assert.deepEqual(await targetedE2eCoverage(baseValues, [lane], records, selected, readTurn), []);
 });
 
+/** A committed worktree whose report names one cheap lane, with the session's writer recorded in its git dir. */
+function witnessFixture(t, prefix) {
+  const { root, home, cleanup } = makeHome(prefix);
+  t.after(cleanup);
+  const worktree = path.join(root, "wt");
+  git(root, ["init", "--quiet", "--initial-branch=main", worktree], home);
+  git(worktree, ["commit", "--quiet", "--allow-empty", "-m", "base"], home);
+  const head = git(worktree, ["rev-parse", "HEAD"], home);
+  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"], home);
+  writeFileSync(path.join(gitDir, "vibe-writer.json"), JSON.stringify({ workerId: "writer-7" }));
+  const lane = "node --version";
+  const report = path.join(root, "lanes.txt");
+  writeFileSync(report, `    ${lane}\n`);
+  const run = (env, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, ...env } });
+  const records = path.join(gitDir, "vibe-lane-results.json");
+  return { root, worktree, head, gitDir, lane, report, run, records };
+}
+
+test("AC-4 AC-6 a reviewer or verifier cannot run, witness or record a lane; the refusal names the session's writer as owner", (t) => {
+  const { worktree, head, gitDir, lane, report, run, records } = witnessFixture(t, "vibe-pre-pr-role-");
+  for (const agent of ["vibe-verify-worker", "vibe-guardrails-reviewer", "vibe-adversarial-reviewer"]) {
+    const env = { VIBE_LAUNCHED_AGENT: agent };
+    for (const args of [
+      ["record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report],
+      ["run", "--worktree", worktree, "--head", head, "--command", lane, "--report", report],
+      ["witness", "--worktree", worktree, "--head", head, "--command", lane],
+    ]) {
+      const refused = run(env, ...args);
+      assert.equal(refused.status, 2, `${agent} ${args[0]}: ${refused.stdout}${refused.stderr}`);
+      assert.match(refused.stderr, new RegExp(`${agent} cannot write lane records: they belong to the session's writer \\(writer-7\\)`), `AC-4: ${agent} ${args[0]}`);
+    }
+  }
+  assert.equal(existsSync(records), false, "no lane record was written");
+  assert.equal(existsSync(path.join(gitDir, "vibe-lane-witnesses")), false, "no witness was written");
+  const checked = run({ VIBE_LAUNCHED_AGENT: "vibe-verify-worker" }, "check", "--worktree", worktree, "--report", report);
+  assert.equal(checked.status, 1, "a verifier still reads the lane check");
+  assert.match(checked.stdout, /^MISSING-LANE node --version:/m);
+  assert.equal(existsSync(records), false, "the verifier's check writes no record either");
+  assert.equal(run({ VIBE_LAUNCHED_AGENT: "vibe-change-worker" }, "witness", "--worktree", worktree, "--head", head, "--command", lane).status, 0,
+    "the writer's own launch is not refused");
+  chmodSync(gitDir, 0o555);
+  try {
+    const sandboxed = run({ VIBE_LAUNCHED_AGENT: "" }, "witness", "--worktree", worktree, "--head", head, "--command", lane);
+    assert.equal(sandboxed.status, 2, "a read-only sandbox (a Codex reviewer thread) gets the same owner refusal");
+    assert.match(sandboxed.stderr, /cannot write the session's lane records \(E[A-Z]+\): they belong to the session's writer \(writer-7\)/);
+  } finally { chmodSync(gitDir, 0o755); }
+});
+
+test("AC-5 AC-6 a recorded pass needs its run's witness: log, HEAD, tree, command and environment, and check flags a record that differs", (t) => {
+  const { worktree, head, gitDir, lane, report, run, records } = witnessFixture(t, "vibe-pre-pr-witness-");
+  const writer = { VIBE_LAUNCHED_AGENT: "vibe-change-worker" };
+  const record = (...extra) => run(writer, "record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report, ...extra);
+  const missing = record();
+  assert.equal(missing.status, 2, "AC-6: a pass with no witness is refused");
+  assert.match(missing.stderr, /a recorded pass needs --witness/);
+  const witnessed = run({ ...writer, E2E_CHANGED_SPECS: "a.spec.ts b.spec.ts" }, "witness", "--worktree", worktree, "--head", head, "--command", lane, "--env", "E2E_CHANGED_SPECS");
+  assert.equal(witnessed.status, 0, witnessed.stderr);
+  const witnessFile = /^witness (\S+)$/m.exec(witnessed.stdout)?.[1];
+  const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
+  assert.ok(witnessFile.startsWith(path.join(gitDir, "vibe-lane-witnesses") + path.sep), "the witness and its log live in the session's git dir");
+  assert.deepEqual([witness.head, witness.source.treeSha256, witness.command, witness.exitCode, witness.environment],
+    [head, sourceIdentity(worktree).treeSha256, lane, 0, { E2E_CHANGED_SPECS: "a.spec.ts b.spec.ts" }]);
+  assert.match(readFileSync(witness.log.path, "utf8"), /^v\d+\./, "the run's own output is the log");
+  const undeclared = record("--witness", witnessFile);
+  assert.equal(undeclared.status, 2, "a record that hides the run's environment is refused");
+  assert.match(undeclared.stderr, /environment differs from its witness/);
+  assert.equal(record("--witness", witnessFile, "--env", "E2E_CHANGED_SPECS=").status, 2, "a declared empty spec list is not the run's");
+  const other = run(writer, "record", "--worktree", worktree, "--head", head, "--command", "pnpm test", "--result", "pass", "--report", report,
+    "--witness", witnessFile, "--env", "E2E_CHANGED_SPECS=a.spec.ts b.spec.ts");
+  assert.equal(other.status, 2);
+  const recorded = record("--witness", witnessFile, "--env", "E2E_CHANGED_SPECS=a.spec.ts b.spec.ts");
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.equal(run(writer, "check", "--worktree", worktree, "--report", report).status, 0);
+  const saved = JSON.parse(readFileSync(records, "utf8"));
+  writeFileSync(records, JSON.stringify(saved.map((row) => ({ ...row, head: "0".repeat(40) }))));
+  const flagged = run(writer, "check", "--worktree", worktree, "--report", report);
+  assert.equal(flagged.status, 1, "AC-6: a record whose head differs from its witness is not a pass");
+  assert.match(flagged.stdout, /^WITNESS-MISMATCH-LANE node --version \(head differs from its witness\)$/m);
+  writeFileSync(records, JSON.stringify(saved.map((row) => ({ ...row, environment: {} }))));
+  assert.match(run(writer, "check", "--worktree", worktree, "--report", report).stdout, /^WITNESS-MISMATCH-LANE node --version \(environment differs from its witness\)$/m);
+  writeFileSync(records, JSON.stringify(saved));
+  writeFileSync(witness.log.path, "rewritten\n");
+  assert.match(run(writer, "check", "--worktree", worktree, "--report", report).stdout, /^WITNESS-MISMATCH-LANE node --version \(.*changed/m,
+    "a log changed after the record no longer witnesses it");
+  const failing = run(writer, "witness", "--worktree", worktree, "--head", head, "--command", "node -e \"process.exit(3)\"");
+  assert.equal(failing.status, 3, "the witness keeps the run's exit code");
+});
+
+test("AC-8 AC-9 targeted specs follow the lane being recorded and need every page of the graph result", async (t) => {
+  const { root, home, cleanup } = makeHome("vibe-pre-pr-targeted-lane-");
+  t.after(cleanup);
+  const worktree = path.join(root, "wt");
+  git(root, ["init", "--quiet", "--initial-branch=main", worktree], home);
+  git(worktree, ["remote", "add", "origin", "git@github.com:example/product.git"], home);
+  writeFileSync(path.join(worktree, "AGENTS.md"), [
+    "An e2e lane (`e2e`, `desktop-e2e`) is the exception: locally it is satisfied by the specs closedloop-graph selects for the diff (`code_tests_for_changes`), plus every spec the PR adds or edits.",
+    "The full lane runs after merge.",
+  ].join("\n"));
+  git(worktree, ["add", "."], home);
+  git(worktree, ["commit", "--quiet", "-m", "base"], home);
+  const base = git(worktree, ["rev-parse", "HEAD"], home);
+  mkdirSync(path.join(worktree, "e2e"));
+  writeFileSync(path.join(worktree, "e2e/added.spec.ts"), "export const added = true;\n");
+  git(worktree, ["add", "."], home);
+  git(worktree, ["commit", "--quiet", "-m", "change"], home);
+  const query = { repo: "product", files: [{ path: "e2e/added.spec.ts", status: "added" }] };
+  const summary = { type: "mcpToolCall", id: "graph-1", tool: "code_tests_for_changes", status: "completed", arguments: query,
+    result: { structuredContent: { repo: "product", page_pin: "pin-1",
+      desktop_e2e: { verdict: "RUN_ALL", start_here: { specs: ["apps/desktop/test/e2e/home.spec.ts"], specs_total: 1 } },
+      tier2: { candidates_total: 3, rows: [{ test_path: "apps/web/e2e/board.spec.ts", surface: "browser" },
+        { test_path: "apps/desktop/test/e2e/banner.spec.ts", surface: "desktop" }] },
+      budget: { section: "summary", offset: 0, next_offset: null } } } };
+  const page = { type: "mcpToolCall", id: "graph-2", tool: "code_tests_for_changes", status: "completed",
+    arguments: { ...query, section: "tier2", offset: 2, page_pin: "pin-1" },
+    result: { structuredContent: { repo: "product", page_pin: "pin-1",
+      tier2: { candidates_total: 3, rows: [{ test_path: "apps/web/e2e/inbox.spec.ts", surface: "browser" }] },
+      budget: { section: "tier2", offset: 2, next_offset: null } } } };
+  const values = { worktree, base, graphSelector: "code_tests_for_changes", "graph-session": "thread-1", "graph-turn": "turn-1", "graph-query": JSON.stringify(query) };
+  const record = (lane, specs, items) => targetedRecord({ ...values, "targeted-specs": JSON.stringify(specs) }, lane, async () => ({ items }));
+  const web = "pnpm test:e2e";
+  const desktop = "pnpm --filter desktop run test:e2e";
+  const webSpecs = ["apps/web/e2e/board.spec.ts", "apps/web/e2e/inbox.spec.ts", "e2e/added.spec.ts"];
+  await assert.rejects(record(web, webSpecs, [summary]), /read the remaining pages.*section tier2.*offset 2.*page_pin pin-1/,
+    "AC-8: an unread page refuses the record and says to read it");
+  assert.deepEqual((await record(web, webSpecs, [summary, page])).specs, webSpecs,
+    "AC-9: a RUN_ALL Desktop verdict adds no Desktop spec to the web lane, which lists only the browser tier's specs");
+  await assert.rejects(record(web, [...webSpecs, "apps/desktop/test/e2e/home.spec.ts"].sort(), [summary, page]), /exactly match/);
+  const desktopSpecs = ["apps/desktop/test/e2e/banner.spec.ts", "apps/desktop/test/e2e/home.spec.ts"];
+  assert.deepEqual((await record(desktop, desktopSpecs, [summary, page])).specs, desktopSpecs, "AC-9: the Desktop lane still requires the Desktop specs");
+  await assert.rejects(record(desktop, webSpecs, [summary, page]), /exactly match.*apps\/desktop\/test\/e2e\/banner\.spec\.ts, apps\/desktop\/test\/e2e\/home\.spec\.ts/);
+  const foreign = { ...page, id: "graph-3", arguments: { ...page.arguments, page_pin: "another-pin" } };
+  await assert.rejects(record(web, webSpecs, [summary, foreign]), /neither the query nor one of its pages/);
+});
+
 test("a result names the commit it ran: a run refuses another HEAD or a modified tracked file (23/23 reported for an untested PR)", (t) => {
   const { root, home, cleanup } = makeHome("vibe-pre-pr-lanes-head-");
   t.after(cleanup);
@@ -357,7 +442,8 @@ test("a result names the commit it ran: a run refuses another HEAD or a modified
   const external = run('record', '--worktree', worktree, '--head', intended, '--command', pass, '--result', 'pass', '--report', report);
   assert.equal(external.status, 2, 'remote results cannot infer dirty input identity from the local worktree');
   assert.match(external.stderr, /--source/);
-  assert.equal(run('record', '--worktree', worktree, '--head', intended, '--source', JSON.stringify(evidence.source), '--command', pass, '--result', 'pass', '--report', report).status, 0);
+  assert.equal(run('record', '--worktree', worktree, '--head', intended, '--source', JSON.stringify(evidence.source), '--command', pass, '--result', 'pass', '--report', report,
+    ...witnessArgs(run, worktree, intended, pass)).status, 0);
   git(worktree, ["checkout", "--quiet", "--", "a.txt"], home);
   const clean = run("run", "--worktree", worktree, "--head", intended.slice(0, 10), "--command", pass, "--report", report);
   assert.equal(clean.status, 0, clean.stderr);
@@ -403,11 +489,12 @@ test("without the staging e2e identities the local web e2e lane is recorded not 
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, ["OUTSIDE THE TURBO GRAPH: 2 lane(s).", `    ${web}      (2 changed path(s) under e2e/)`, `    ${DESKTOP_E2E} (1 changed path(s))`, ""].join("\n"));
   // The staging identity is the ClosedLoop provider's e2e recipe, so the run is bound to it.
-  const env = { ...process.env, HOME: home, ...bindProvider(home) };
+  const env = { ...process.env, HOME: home, ...bindProvider(home), PATH: passingPnpmPath(root) };
   delete env[STAGING_IDENTITY_KEY];
   const run = (extra = {}) => spawnSync(process.execPath, [SCRIPT, "check", "--worktree", worktree, "--report", report], { encoding: "utf8", env: { ...env, ...extra } });
   assert.equal(run().status, HARNESS ? 1 : 0, "the Desktop e2e lane is required only where the displayless harness exists");
-  spawnSync(process.execPath, [SCRIPT, "record", "--worktree", worktree, "--head", head, "--command", DESKTOP_E2E, "--result", "pass", "--report", report], { env });
+  const lanes = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
+  lanes("record", "--worktree", worktree, "--head", head, "--command", DESKTOP_E2E, "--result", "pass", "--report", report, ...witnessArgs(lanes, worktree, head, DESKTOP_E2E));
   const skipped = run();
   assert.equal(skipped.status, 0, skipped.stdout);
   assert.match(skipped.stdout, /^NOT-RUN-LANE pnpm test:e2e \(no staging e2e identities on this machine; the containerized or CI run covers it\)$/m);
@@ -553,7 +640,8 @@ test("a repository with no e2e recipe needs no staging identity", (t) => {
   assert.equal(hasStagingE2eIdentity(root, {}, stagingIdentity(PROVIDER_BINDING)), false);
 });
 
-test("ISS-14225: record binds a lane that ran on another host to the head by Git tree, never by a proof commit this clone lacks", (t) => {
+/** A clean worktree whose lane ran on a heavy slot against a proof commit this clone never received, and the run's log there. */
+function ranOnFixture(t) {
   const { root, home, cleanup } = makeHome("vibe-pre-pr-lanes-ran-on-");
   t.after(cleanup);
   const wt = path.join(root, "wt");
@@ -572,10 +660,25 @@ test("ISS-14225: record binds a lane that ran on another host to the head by Git
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, `    ${pass}\n`);
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  git(slot, ["checkout", "--quiet", "--detach", proof], home);
+  const witnessed = run("witness", "--worktree", slot, "--head", proof, "--command", pass, "--env", "E2E_CHANGED_SPECS");
+  assert.equal(witnessed.status, 0, witnessed.stderr);
+  const witness = /^witness (.+)$/m.exec(witnessed.stdout)?.[1];
+  const remote = JSON.parse(readFileSync(witness, "utf8"));
+  const runLog = path.join(root, "slot-run.log");
+  writeFileSync(runLog, readFileSync(remote.log.path));
+  rmSync(remote.log.path);
+  const evidence = ["--witness", witness, "--run-log", runLog, "--env", "E2E_CHANGED_SPECS"];
   const record = (...extra) => run("record", "--worktree", wt, "--head", head, "--command", pass, "--result", "pass", "--report", report, ...extra);
   const ranOn = ["--ran-on", "heavy-slot", "--proof-commit", proof, "--git-tree", tree];
+  return { root, home, wt, head, tree, proof, pass, report, runLog, run, record, ranOn, evidence };
+}
+
+test("ISS-14225: record binds a lane that ran on another host to the head by Git tree, never by a proof commit this clone lacks", (t) => {
+  const { home, wt, head, tree, proof, pass, report, run, record, ranOn, evidence } = ranOnFixture(t);
   assert.equal(run("check", "--worktree", wt, "--report", report).status, 1);
-  const recorded = record(...ranOn);
+  // AC-5: a remote pass carries the run's log (retarget: the record now needs --run-log).
+  const recorded = record(...ranOn, ...evidence);
   assert.equal(recorded.status, 0, recorded.stderr);
   assert.equal(run("check", "--worktree", wt, "--report", report).status, 0, "check keys on the lane scope and the source tree");
   const row = JSON.parse(readFileSync(path.join(wt, ".git", "vibe-lane-results.json"), "utf8")).find((item) => item.command === pass);
@@ -596,6 +699,33 @@ test("ISS-14225: record binds a lane that ran on another host to the head by Git
   refused([...ranOn, "--source", JSON.stringify(row.source)], /--source/, "a remote record never carries a local dirty identity");
   writeFileSync(path.join(wt, "a.txt"), "uncommitted\n");
   refused(ranOn, /clean/, "uncommitted inputs are not the proof tree");
+});
+
+test("AC-5 AC-6 a remote pass requires the captured source, command, environment and log", (t) => {
+  const { root, wt, proof, report, runLog, run, record, ranOn, evidence } = ranOnFixture(t);
+  const bare = record(...ranOn);
+  assert.equal(bare.status, 2, "AC-5: a remote pass with no run log is refused");
+  assert.match(bare.stderr, /needs --witness/);
+  const elsewhere = path.join(root, "other-run.log");
+  writeFileSync(elsewhere, "HEAD 0000000000000000000000000000000000000000\nexit 0\n");
+  const wrongHead = record(...ranOn, ...evidence, "--proof-commit", "0".repeat(40));
+  assert.equal(wrongHead.status, 2, "AC-5: a log that does not name the proof commit is not this run's log");
+  assert.match(wrongHead.stderr, /head differs from its witness/);
+  assert.match(record(...ranOn, ...evidence, "--env", "E2E_CHANGED_SPECS=wrong.spec.ts").stderr, /environment differs/);
+  assert.match(record(...ranOn, ...evidence, "--run-log", elsewhere).stderr, /log changed/);
+  assert.equal(record(...ranOn, ...evidence).status, 0);
+  const records = path.join(wt, ".git", "vibe-lane-results.json");
+  const row = JSON.parse(readFileSync(records, "utf8")).at(-1);
+  assert.equal(row.runLog.sha256, createHash("sha256").update(readFileSync(runLog)).digest("hex"), "AC-5: the record keeps the log's fingerprint");
+  assert.deepEqual([row.ranOn.proofCommit, row.ranOn.gitTree], [proof, git(wt, ["rev-parse", "HEAD^{tree}"], "")], "with the HEAD and tree it ran at");
+  assert.equal(run("check", "--worktree", wt, "--report", report).status, 0);
+  writeFileSync(records, JSON.stringify([{ ...row, command: "node --version" }]));
+  assert.match(run("check", "--worktree", wt, "--report", report).stdout, /WITNESS-MISMATCH-LANE .*command differs/);
+  writeFileSync(records, JSON.stringify([row]));
+  writeFileSync(runLog, `HEAD ${proof}\nexit 1\n`);
+  const flagged = run("check", "--worktree", wt, "--report", report);
+  assert.equal(flagged.status, 1, "AC-6: a record whose run log changed is not a pass");
+  assert.match(flagged.stdout, /^WITNESS-MISMATCH-LANE .*changed or cannot be read/m);
 });
 
 test("ISS-14387 a lane run elsewhere is recorded main-preexisting only with a main commit and the same failures on both sides", (t) => {

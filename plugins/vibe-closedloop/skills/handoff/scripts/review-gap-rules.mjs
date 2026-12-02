@@ -6,7 +6,7 @@ import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { escapeRegExp, SOURCE_FILE } from "./source-imports.mjs";
 import { isGeneratedFile } from "./generated-files.mjs";
-import { awaitedLocalCompareLines } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { awaitedLocalCompareLines, hasObjectLiteralMember } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const INLINE_COMPARATOR = /\.(?:sort|toSorted)\(/;
 const COMPARATOR = /\.(?:sort|toSorted)\(\s*(?:\(\s*[\w$]+\s*,\s*[\w$]+\s*\)\s*=>|function\b)|\bconst\s+compare[A-Z]?\w*\s*=\s*\(\s*[\w$]+\s*,\s*[\w$]+\s*\)|\bfunction\s+compare[A-Z]?\w*\s*\(\s*(?:[\w$]+\s*(?::[^,()]+)?\s*,\s*[\w$]+\s*(?::[^,()]+)?\s*,?\s*\)|(?:[\w$]+\s*(?::[^,()]+)?\s*,?\s*)?$)/;
@@ -161,12 +161,9 @@ export function checkOrphanedTypeMembers(files, repo, add) {
           if (!declared || !linked) continue;
           const identity = owner + ":" + match[1] + "." + member;
           if (acted.has(identity)) continue;
-          const assignment = new RegExp("(?:^|[{,])\\s*" + member + "\\s*:\\s*(?:[^;\\n,}]+,|[<{\\[\"'\\x60])", "m");
           const linkedFiles = new Set([owner, file.path, ...repo.wordFiles(match[1])]);
-          const stillProduced = [...linkedFiles].filter((related) => !isTestFile(related)).some((related) => {
-            const text = repo.head(related) ?? "";
-            return assignment.test(related === owner ? text.replace(match[0], "") : text);
-          });
+          const stillProduced = [...linkedFiles].filter((related) => !isTestFile(related))
+            .some((related) => hasObjectLiteralMember(related, repo.head(related) ?? "", member));
           if (stillProduced) continue;
           acted.add(identity);
           const line = source.slice(0, match.index).split("\n").length;

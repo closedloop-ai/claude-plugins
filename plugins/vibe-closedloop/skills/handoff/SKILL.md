@@ -285,14 +285,29 @@ only by one shell step that launches no agent:
 `node scripts/frozen-render-gate.mjs --repo <worktree>` fetches GitHub main. Run it
 as its own step, never inside `fleet.sh … slot heavy`: its builds take the
 heavy lock themselves. `FROZEN PASS` has already recorded the `Frozen render
-unchanged` line; on `FROZEN BLOCK`, read only the cropped diffs that
-results.json's blocking entries name (a blocking story's changed render held
-over the base confirmation renders, or its branch play failure reproduced);
+unchanged` line. On `FROZEN BLOCK`, read the cropped diff or the screenshots
+and play errors named in the blocking entries in `results.json`. A base-only
+play failure gets a longer render and play retry on the comparison base.
+For an entry marked `baseBrokenCandidate`, check the story and its dependencies
+against the branch diff. If the branch did not cause the failure, rerun the same
+gate with `--base-broken <story-id> --base-broken-reason "<code and evidence>"`.
+The gate accepts it only when the fresh run reproduces the base-only failure
+with identical pixels and records it as `base-broken`. Include that evidence
+in Engineering review. This path needs no operator override.
 `FROZEN BUSY` waits for available capacity on retry. `FROZEN ERROR` needs a setup fix. Nobody captures
 frozen stories any other way. The line names the session files it rendered
 and counts only while their story states and dependency inputs are
 unchanged. A later commit or main merge reruns it only when `qa-impact.mjs`
 names one of those states or the frozen-render dependency digest changes.
+On a host barred from heavy work, pin the comparison base and run
+`frozen-render-gate.mjs --repo <worktree> --base <sha> --export-remote-selection`.
+Run the shipped `handoff/scripts/frozen-render-gate.mjs` through
+`fleet.sh <program> remote slot frozen <owner> <proof-worktree> --shipped-plugin-script`
+with `--repo <proof-worktree> --remote-selection '<export JSON>' --lead-provider '<binding JSON>' --emit-remote-result`.
+Use only the provider state, name and capabilities from `provider.mjs show --worktree <worktree>`.
+Save the JSON after `FROZEN-REMOTE-RESULT` and import it on the lead with
+`--repo <worktree> --base <same SHA> --remote-result <file>`. The gate verifies the tree,
+selection and results digest before it records the pass.
 When one clause of a live-ticket criterion (split only at sentence ends and
 semicolons) is an affirmative instruction for a frozen v1.0 story, the writer
 records it with
@@ -635,6 +650,13 @@ Before declaring push-ready, read the repository CI workflow and run **all CI
 lanes** locally in their exact job shapes: checkout depth, runtime/toolchain,
 install, lint/typecheck/test commands, matrix jobs, builds, and generated-dist
 checks. Focused subsets never substitute for this full pre-PR verification.
+Each lane runs as a coordinator background job (`pre-pr-lanes.mjs run
+--background`), never inside a worker turn; an `INTERRUPTED-LANE` is run again
+and never counts as a pass or a failure, and a `REFUSED-LANE` recorded nothing.
+Classify the affected checks with `pre-pr-lanes.mjs check --reuse-unaffected
+<qa-impact request JSON>` and the last fresh boundary as `lastQa.boundary`.
+Run the jobs listed under `MISSING-LANE` and request reviews from the roles
+on its `REVIEW-ROLES` line.
 
 On a requested pull request, skip assign mode: the ticket stays with the
 person, In Progress. Before dispatch, require the refreshed pinned-base

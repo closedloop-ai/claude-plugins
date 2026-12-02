@@ -130,9 +130,9 @@ test("ISS-14476 catches text tests whose oracle changes with the rendering helpe
 });
 
 test("AC-47 ISS-14476 catches a linked unused type member without removing another production producer", () => {
-  const provider = "packages/app/row.ts";
+  const provider = "packages/app/row.tsx";
   const type = "packages/app/row-types.ts";
-  const other = "packages/app/alternate.ts";
+  const other = "packages/app/alternate.tsx";
   const before = "import type { Row } from './row-types';\nexport const row: Row = {\n  content: <Empty />,\n};";
   const after = "import type { Row } from './row-types';\nexport const row: Row = {};";
   const shape = "export interface Row {\n  content?: ReactNode;\n}";
@@ -141,6 +141,42 @@ test("AC-47 ISS-14476 catches a linked unused type member without removing anoth
 
   assert.equal(check({ [provider]: after, [type]: shape })[0]?.file, type);
   assert.deepEqual(check({ [provider]: after, [type]: shape, [other]: before }), []);
+});
+
+test("AC-11 AC-12 a member produced by a value ending at } or a shorthand property is not orphaned; a read-only file still is", () => {
+  const provider = "packages/app/session.ts";
+  const type = "packages/app/session-types.ts";
+  const shape = "export interface Session {\n  claude?: string;\n  claudeWake?: boolean;\n}";
+  const before = "import type { Session } from './session-types';\nexport function build(x, claudeWake): Session {\n  return {\n    claude: x,\n    claudeWake: claudeWake,\n  };\n}";
+  const body = (text) => "import type { Session } from './session-types';\nexport function build(x, claudeWake): Session {\n" + text + "\n}";
+  const flagged = (after) => findings(checkOrphanedTypeMembers, [changed(provider, before, after)],
+    repo({ [provider]: before, [type]: shape }, { [provider]: after, [type]: shape })).map(({ rule, file }) => rule + " " + file);
+
+  const produced = {
+    "legacy comma-terminated producers": "  return { claude: x, claudeWake: claudeWake, };",
+    "conditional spread and shorthand last": "  return { ...(x === undefined ? {} : { claude: x }), claudeWake };",
+    "value ending at } and shorthand first": "  return { claudeWake, claude: x };",
+    "shorthand middle": "  const claude = x;\n  return { a: 1, claude, claudeWake, b: 2 };",
+    "multi-line, no trailing comma": "  const claude = x;\n  return {\n    claudeWake,\n    claude: x\n  };",
+    "multi-line shorthand": "  const claude = x;\n  return {\n    claude,\n    claudeWake,\n  };",
+  };
+  for (const [layout, text] of Object.entries(produced)) assert.deepEqual(flagged(body(text)), [], layout);
+
+  const orphan = "orphaned-type-member " + type;
+  const readOnly = {
+    "destructuring declaration": body("  const { claude, claudeWake } = x;\n  return [claude, claudeWake];"),
+    "arrow parameter destructuring": body("  const read = ({ claude }) => claude;\n  const wake = ({ claudeWake }: Session) => claudeWake;\n  return [read(x), wake(x)];"),
+    "function parameter destructuring": body("  function read({ claude, claudeWake }) { return [claude, claudeWake]; }\n  return read(x);"),
+    "destructured parameter before another parameter": body("  return xs.map(({ claude, claudeWake }, i) => [claude, claudeWake, i]);"),
+    "call arguments": body("  return read(x, claude, 1) + read(x, claudeWake, 1);"),
+    "array elements": body("  return [x, claude, 1].concat([x, claudeWake, 1]);"),
+    "import specifiers": "import { claude, claudeWake } from './wake';\n" + body("  return [claude(), claudeWake()];"),
+    "type literal": body("  const input: { claude: string, claudeWake: boolean } = x;\n  return input;"),
+    "assignment destructuring": body("  let claude;\n  ({ claude, claudeWake } = x);\n  return {};"),
+    "for-of destructuring": body("  for (const { claude, claudeWake } of x) use(claude, claudeWake);\n  return {};"),
+    "no producer at all": body("  return {};"),
+  };
+  for (const [layout, text] of Object.entries(readOnly)) assert.deepEqual(flagged(text), [orphan, orphan], layout);
 });
 
 test("AC-48 ISS-14476 detects copied storage prefixes and query keys while allowing owner imports and unrelated copy", () => {

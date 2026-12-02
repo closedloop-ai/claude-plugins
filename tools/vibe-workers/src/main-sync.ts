@@ -1,11 +1,14 @@
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
+import { heavyWorkBarred } from "../../../plugins/vibe/lib/vibe/scripts/heavy-bar.mjs";
+import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
 import { readInput } from "./contracts.js";
 import { verifyExternalCi } from "./main-sync-ci.js";
@@ -14,9 +17,11 @@ import { mainSyncRecipe, uncheckedReason } from "./main-sync-recipe.js";
 import { isPublisherContext } from "./record-context.js";
 import { committedInputs, executeChecks, checkRecipe, inspectInputInventory } from "./main-sync-checks.js";
 import { prepareInputOrigins, reusableInputOrigin } from "./main-sync-input-origin.js";
-import { storedRecipe, verifyRecipeWitness, recipeIdentity } from "./main-sync-validation-recipe.js";
+import { storedRecipe, verifyRecipeWitness, recipeIdentity, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
+import type { ValidationWitness } from "./main-sync-validation-contracts.js";
+import { REPORT_PREFIX, portableLeadProvider, requestArgument } from "./main-sync-exact-tree.js";
 import { importedFileFacts } from "./main-sync-preparation.js";
-import { MainSyncError, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncRemoteInputSchema, mainSyncStateSchema, type MainSyncReceipt, type MainSyncSession } from "./main-sync-contracts.js";
+import { MainSyncError, REMOTE_REPORT_MAX_BYTES, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncRemoteInputSchema, mainSyncStateSchema, type MainSyncReceipt, type MainSyncSession } from "./main-sync-contracts.js";
 import { comparisonLogs } from "./main-sync-main-comparison.js";
 import { digest, requireSyncReceipt, saveSyncReceipt, syncContext, syncLocation, ownedSyncCheckout, readPrivateJson, MAIN_SYNC_FILE } from "./main-sync-state.js";
 
@@ -30,6 +35,7 @@ export { workflowLaneDefinitions } from "./main-sync-ci.js";
 export { pathFilteredPullRequestWorkflows } from "./pull-request-workflows.js";
 export { mainSyncFailure } from "./main-sync-failure.js";
 export { runLeftovers } from "./main-sync-checks.js";
+export { exactTreeLeadProvider, exactTreeReport, exactTreeRequest, gitLines, reportLine, requestArgument } from "./main-sync-exact-tree.js";
 
 /** Reuses bounded stdin input rather than source authority or success claims supplied in argv/task text. */
 export async function readMainSyncInput(worktree: string, stream: NodeJS.ReadableStream = process.stdin) {
@@ -39,11 +45,52 @@ export async function readMainSyncInput(worktree: string, stream: NodeJS.Readabl
   return input;
 }
 
-/** The same bounded input, carrying the remote slot's check report beside the owned operation context. */
-export async function readMainSyncRemoteInput(worktree: string) {
-  const input = mainSyncRemoteInputSchema.parse(await readInput());
-  if (realpathSync(input.context.worktree) !== realpathSync(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
-  return input;
+/** Read the one report from the owned fleet child's file, independently of the private stdin limit. */
+export function readFleetMainSyncReport(file: string) {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) throw new MainSyncError("The remote check report must be a regular file");
+  if (stat.size > REMOTE_REPORT_MAX_BYTES) throw new MainSyncError("The remote check report is larger than its limit");
+  const lines = readFileSync(file, "utf8").split("\n").filter(line => line.startsWith(REPORT_PREFIX + " "));
+  if (lines.length !== 1) throw new MainSyncError("The fleet check returned no unique exact-tree report", "NEEDS_CHANGE");
+  return mainSyncRemoteInputSchema.shape.report.parse(JSON.parse(lines[0]!.slice(REPORT_PREFIX.length + 1)));
+}
+
+/**
+ * The publication route owns both ends of the fleet call. Only the report from the
+ * authenticated SSH child can reach the recorder; a detached caller file is diagnostic.
+ */
+export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree }: {
+  fleetDir: string; owner: string; proofWorktree: string;
+}) {
+  if (!isAbsolute(fleetDir) || !isAbsolute(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
+    throw new MainSyncError("Main-sync fleet validation needs an absolute program and proof path and a fleet owner");
+  }
+  const input = mainSyncInputSchema.parse(raw);
+  const value = syncContext(input, "validate");
+  const receipt = requireSyncReceipt(value);
+  if (!heavyWorkBarred(process.env, value.place.root)) throw new MainSyncError("Run canonical validation in this checkout", "NEEDS_CHANGE");
+  if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
+  const identity = committedInputs(value.place.root);
+  const recipe = selectedRecipe(value, receipt, identity);
+  const witness: ValidationWitness = { operation: "main-sync-validate", transactionId: receipt.transactionId,
+    ...identity, recipeSha256: recipeIdentity(recipe) };
+  const request = requestArgument({ mainSha: receipt.mainSha, witness, commands: recipe.commands, e2eLimitations: recipe.e2eLimitations,
+    leadProvider: portableLeadProvider(sessionBinding(value.place.root)) });
+  const fleet = fileURLToPath(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
+  const temporary = mkdtempSync(join(tmpdir(), "vibe-main-sync-remote-"));
+  try {
+    const report = join(temporary, "report");
+    const fd = openSync(report, "wx", 0o600);
+    try {
+      const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", "heavy", owner, proofWorktree,
+        "--shipped-plugin-script", "fleet-orchestrator/scripts/exact-tree-check.mjs", "main-sync", "--request-base64", request],
+      { cwd: value.place.root, stdio: ["ignore", fd, "inherit"], timeout: validationEnvelopeMs(storedRecipe(identity, recipe)) });
+      if (execution.error || execution.status !== 0) {
+        throw new MainSyncError(`Fleet main-sync validation did not finish (${execution.error?.message ?? execution.status})`, "NEEDS_CHANGE");
+      }
+    } finally { closeSync(fd); }
+    return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) });
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
 
 /** The same source turn prepares input evidence without inventing a main capture or validation result. */
@@ -189,7 +236,12 @@ export function validateMainSync(raw: unknown) {
   return validationResult(value, receipt, validation, ciEvidence);
 }
 
-/** Validate a remote report's claimed scope, then refuse it until command artifacts have an authenticated verifier. */
+/**
+ * Validate a remote report's claimed scope. Only on a host whose heavy work is barred (heavy-bar.mjs: the fleet config's
+ * LOCAL_HEAVY_BARRED, else the environment's), a report
+ * that ran this exact commit under this transaction's validation witness, with each command's log matching its digest,
+ * becomes the validation receipt (AC-1); anywhere else it is refused as before (AC-2).
+ */
 export function recordRemoteMainSync(raw: unknown) {
   const { report, ...input } = mainSyncRemoteInputSchema.parse(raw);
   const remote = report.validation;
@@ -207,10 +259,37 @@ export function recordRemoteMainSync(raw: unknown) {
     || JSON.stringify(recipe.e2eLimitations) !== JSON.stringify(remote.e2eLimitations)) {
     throw new MainSyncError("Remote check report ran another matrix than this session's recipe", "NEEDS_CHANGE");
   }
-  throw new MainSyncError(
-    "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
-    "NEEDS_CHANGE",
-  );
+  if (!heavyWorkBarred(process.env, value.place.root)) {
+    throw new MainSyncError(
+      "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
+      "NEEDS_CHANGE",
+    );
+  }
+  if (remote.headSha !== identity.headSha) throw new MainSyncError("Remote check report ran another commit than committed HEAD", "NEEDS_CHANGE");
+  const expected = { operation: "main-sync-validate", transactionId: receipt.transactionId, headSha: identity.headSha,
+    treeSha: identity.treeSha, inputSha256: identity.inputSha256, recipeSha256: recipeIdentity(recipe) };
+  const witness = report.witness;
+  if (!witness || (Object.keys(expected) as (keyof typeof expected)[]).some((key) => witness[key] !== expected[key])) {
+    throw new MainSyncError("Remote check report is bound to another validation witness", "NEEDS_CHANGE");
+  }
+  if (remote.commands.some((command) => command.logText === undefined || digest(Buffer.from(command.logText)) !== command.sha256)) {
+    throw new MainSyncError("Remote command log does not match its digest", "NEEDS_CHANGE");
+  }
+  // Recheck the current source owner before the receipt changes, as canonical validation does.
+  syncContext(input, "validate");
+  const commands = remote.commands.map(({ logText, ...command }, index) => {
+    const log = join(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
+    writeFileSync(log, logText!, { mode: 0o600 });
+    return { ...command, log, remote: { host: report.host, commit: remote.headSha, logSha256: command.sha256 } };
+  });
+  const validation = { headSha: identity.headSha, treeSha: identity.treeSha, inputSha256: identity.inputSha256, commands,
+    checkedAt: remote.checkedAt, e2eLimitations: remote.e2eLimitations };
+  const next = { ...requireSyncReceipt(value), validation };
+  delete next.failedChecks;
+  delete next.ciEvidence;
+  if (receipt.pushedHead !== identity.headSha) delete next.pushedHead;
+  saveSyncReceipt(value.place.dir, next);
+  return validationResult(value, receipt, validation);
 }
 
 /** Claude's Root-bound witness pins the recipe selected for exactly these committed inputs. */
@@ -333,16 +412,17 @@ function validationMatches(value: ReturnType<typeof syncContext>, receipt: MainS
     return false;
   }
   const expected = checkRecipe(value, receipt);
+  // A barred host's remote receipt counts only when every command ran remotely on this exact commit (AC-1).
   const remote = proof.commands.filter((command) => command.remote).length;
-  if (remote) return false;
+  if (remote && (remote !== proof.commands.length || proof.commands.some((command) => command.remote!.commit !== identity.headSha))) return false;
   if (JSON.stringify(expected.commands.map(commandIdentity)) !== JSON.stringify(proof.commands.map(commandIdentity))
     || JSON.stringify(expected.e2eLimitations) !== JSON.stringify(proof.e2eLimitations)) {
     return false;
   }
   for (const [index, command] of proof.commands.entries()) {
     const prefix = `vibe-main-sync-${receipt.transactionId}-`;
-    // Only canonical local validation logs are admissible until remote command artifacts have their own verifier.
-    const permitted = [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"]
+    // Canonical local validation logs, or the remote logs a barred host's receipt stored, are admissible.
+    const permitted = command.remote ? [join(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"]
       .map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`]
       .map((name) => join(value.place.dir, name));
     const evidence = [{ log: command.log, sha256: command.sha256 }, ...(command.comparison ? comparisonLogs(command.comparison) : [])];

@@ -6,6 +6,9 @@ import { createVerifyRun, strictlySerial, evidenceOk, parseLaneCheck, Status, su
 // The ClosedLoop provider's verify recipe, as a session in the repository it serves reads it.
 const RECIPE = JSON.parse(readFileSync(new URL("../../../../vibe-closedloop-provider/provider.json", import.meta.url), "utf8")).data.recipes.verify;
 
+// A launched role in the environment running these tests would change what verify-run does with a missing lane.
+delete process.env.VIBE_LAUNCHED_AGENT;
+
 const HEAD = "a".repeat(40);
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
 const fail = (stderr = "boom", status = 1) => ({ status, stdout: "", stderr });
@@ -438,4 +441,22 @@ test("with no verify recipe nothing runs and every check is blocked with the rea
   assert.match(evidence.checks[0].reason, /no verify recipe/);
   assert.equal(evidence.ok, false);
   assert.ok(!calls.some((call) => call.line.includes("run-bounded.mjs")), "no repository command ran");
+});
+
+test("AC-4 a launched verifier runs no lane and records none: each missing lane is not run, owned by the session's writer", async () => {
+  const files = { "/wt/package.json": PACKAGE, "/wt/apps/app/a.tsx": "x" };
+  const env = { VIBE_LAUNCHED_AGENT: "vibe-verify-worker" };
+  const serial = harness({ files, controllerOptions: { env } });
+  const evidence = serial.controller.verify({ worktree: "/wt", head: HEAD, useCache: false });
+  const lane = find(evidence, LANE);
+  assert.equal(lane.status, Status.NotRun, "AC-4: the verifier does not run the lane");
+  assert.equal(lane.owner, "writer");
+  assert.match(lane.reason, /vibe-verify-worker cannot run or record lanes.*writer/);
+  assert.ok(!serial.calls.some((call) => call.line.includes("pre-pr-lanes.mjs run")), "AC-4: no pre-pr-lanes run was started");
+  const pooled = harness({ files, controllerOptions: { env, budget: { snapshot: () => ({ available: 8 }) } } });
+  const pooledEvidence = await pooled.controller.verifyPooled({ worktree: "/wt", head: HEAD, useCache: false });
+  assert.equal(find(pooledEvidence, LANE).status, Status.NotRun, "AC-4: the pooled path leaves it to the writer too");
+  assert.ok(!pooled.calls.some((call) => call.line.includes("pre-pr-lanes.mjs run")), "AC-4: no pooled lane run was started");
+  const writer = harness({ files, controllerOptions: { env: { VIBE_LAUNCHED_AGENT: "vibe-change-worker" } } });
+  assert.equal(find(writer.controller.verify({ worktree: "/wt", head: HEAD, useCache: false }), LANE).status, Status.Passed, "the writer still runs it");
 });

@@ -119,7 +119,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { readWriterSummary } from "./dist/writer-state.mjs";
 import { admitMainSyncRequest, admitMainSyncShare, MainSyncError, mainSyncFailure, pushMainSync,
-  readMainSyncInput, readMainSyncProvenance, readMainSyncRemoteInput, prepareMainSyncInputs, recordRemoteMainSync, validateMainSync } from "./dist/main-sync.mjs";
+  readMainSyncInput, readMainSyncProvenance, prepareMainSyncInputs, runFleetMainSync, validateMainSync } from "./dist/main-sync.mjs";
 import { migrationOrderProblems } from "./migration-order.mjs";
 import { pageLink, storyLink } from "./person-links.mjs";
 import { savePrototypePublication } from "./prototype-session.mjs";
@@ -175,6 +175,10 @@ const { positionals, values } = parseArgs({
     "pr-number": { type: "string" },
     "pr-head": { type: "string" },
     file: { type: "string" },
+    report: { type: "string" },
+    "fleet-dir": { type: "string" },
+    "fleet-owner": { type: "string" },
+    "proof-worktree": { type: "string" },
     thread: { type: "string" },
     transcript: { type: "string" },
     out: { type: "string" },
@@ -250,7 +254,9 @@ async function run(command) {
     case "main-sync-inputs":
       return { mainSync: prepareMainSyncInputs(await readMainSyncInput(requireOption("worktree"))) };
     case "main-sync-record-remote":
-      return { mainSync: recordRemoteMainSync(await readMainSyncRemoteInput(requireOption("worktree"))) };
+      if (values.report !== undefined) throw new MainSyncError("A standalone report cannot establish fleet transport provenance", "NEEDS_CHANGE");
+      return { mainSync: runFleetMainSync(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),
+        owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") }) };
     case "main-sync-push":
       refuseLateMigrations(requireOption("worktree"));
       return { mainSync: pushMainSync(await readMainSyncInput(requireOption("worktree"))) };

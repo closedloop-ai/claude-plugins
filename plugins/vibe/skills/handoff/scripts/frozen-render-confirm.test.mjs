@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { CONFIRM_RENDERS, FrozenOutcome, frozenRenders } from "./frozen-render.mjs";
@@ -50,4 +50,33 @@ test("a changed render with the base's own play outcome gets no branch confirmat
   assert.equal(summary.ok, false);
   assert.equal(story.headConfirmRenders, undefined);
   assert.deepEqual(sides, ["base", "head", "base", "base", "base"]);
+});
+test("AC-16 AC-17 AC-19 a base-only failure is retried with longer bounds and retains same-pixel evidence", async (t) => {
+  const id = "a--story";
+  const fail = throws("dialog did not become visible", shot(GREY));
+  const pass = passes(shot(GREY));
+  const run = async (basePlays, baseBroken) => {
+    const { out } = sandbox(t);
+    const browser = fakeBrowser({ [BASE]: { [id]: basePlays }, [HEAD]: { [id]: pass } });
+    const summary = await frozenRenders({ ids: [id], fileCount: 1, baseUrl: BASE, headUrl: HEAD,
+      browser, out, timeoutMs: 1000, command: "frozen-render.mjs", baseBroken });
+    assert.ok(browser.visits.some((visit) => visit.origin === BASE && visit.renderTimeout > 1000 && visit.playTimeout > 1000));
+    return summary;
+  };
+  const recovered = await run([...Array(2 + CONFIRM_RENDERS).fill(fail), pass]);
+  assert.equal(recovered.ok, true);
+  assert.match(recovered.lines.join("\n"), /base Storybook play PASS/);
+  const blocked = await run(fail);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.lines.join("\n"), /base Storybook play FAIL/);
+  const [story] = blocked.blocking;
+  assert.equal(story.evidence.base.play.error, "dialog did not become visible");
+  assert.equal(story.evidence.head.play.verdict, "PASS");
+  assert.ok(existsSync(story.evidence.base.screenshot));
+  assert.ok(existsSync(story.evidence.head.screenshot));
+  const accepted = await run(fail, new Map([[id, "The branch changes only diagnostic text outside the story."]]));
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.baseBroken[0].storyId, id);
+  assert.match(accepted.changeLogLine, /1 base-broken/);
+  await assert.rejects(run(fail, new Map([["unrelated--story", "wrong story"]])), /does not have a confirmed base-only failure/);
 });

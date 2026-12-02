@@ -13,8 +13,8 @@ import { expectArgumentSpan, literalTextSpans, moduleExportReturnsOnlyNull, modu
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
-const ABSENCE_ASSERTION = /toHaveCount\(\s*0\s*\)|\.not\s*\.\s*(?:toBeInTheDocument|toBeVisible|toBeAttached|toExist)\s*\(|\.\s*(?:toBeNull|toBeHidden)\s*\(/;
-const ABSENCE_MATCHER = /^\s*(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden)\s*\(/;
+const ABSENCE_ASSERTION = /toHaveCount\(\s*0\s*\)|\.not\s*\.\s*(?:toBeInTheDocument|toBeVisible|toBeAttached|toExist|toHaveProperty|toContain|toHaveBeenCalled)\s*\(|\.\s*(?:toBeNull|toBeHidden)\s*\(/;
+const ABSENCE_MATCHER = /^\s*(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden|toHaveProperty|toContain|toHaveBeenCalled)\s*\(/;
 const ASSERTION_FAILURE = /\bAssertionError\b|\bexpect\s*\(|\bExpected(?: count)?:|\bReceived(?: count)?:/i;
 // Keep route groups, parameters, slots and intercept markers whole. A stack frame's wrapping parenthesis
 // has neither a group closer before the next separator nor the spelling of an intercept marker.

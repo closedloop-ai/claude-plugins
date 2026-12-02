@@ -430,6 +430,28 @@ Throughout:
   `code_tests_for` is one-file only. Empty results add related tests; E2E uses
   lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
   test <path>` or `Owner test: <AGENTS.md>: missing tests <shell and behavior>`.
+- Run each lane as a coordinator background job, never inside a worker
+  turn: `pre-pr-lanes.mjs run --background` starts it detached and it records
+  its own result. `pre-pr-lanes.mjs check` reports `RUNNING-LANE` until then,
+  and `INTERRUPTED-LANE` for a run killed mid-run, which is neither a pass nor
+  a failure: run it again. `REFUSED-LANE` is a fleet slot that refused before
+  the lane started; nothing was recorded. An environmental skip names the
+  exact timed-out test ids of a run under `pre-pr-lanes.mjs witness --outcomes`
+  (`record --result env-skip`), and every other test in that run passed.
+- Classify the affected checks with
+  `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` whose
+  `lastQa.boundary` identifies the source the passing lanes and clean reviews
+  covered. Run only its `MISSING-LANE`s
+  and ask for a new review only from the roles its `REVIEW-ROLES` line names;
+  a `CACHED-LANE` is reported as cached, never as a fresh pass.
+- A workflow-recipe lane (a JSON lane report's job) can replay on the heavy
+  host: `pre-pr-lanes.mjs run --fleet-where remote` runs the job's steps
+  with its Node, `CI`, Python and `env` and records the result.
+- Run `vibe-worker-bundle-impact.mjs --worktree <worktree> --base <base>`
+  from the handoff skill's scripts when checking a change in a repository
+  that contains `tools/vibe-workers`. If it reports affected inputs, include
+  the repository's vibe-workers workflow job. Its `npm run build` and
+  committed-dist verification need a passing result on the tested source.
 - Never spawn unsafe browser/Electron automation: unsupported required
   scenarios remain named incomplete evidence. Publication-ready preview is
   not E2E PASS.

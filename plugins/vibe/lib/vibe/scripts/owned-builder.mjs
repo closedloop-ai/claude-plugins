@@ -283,14 +283,24 @@ export function verifyOwnedRunState(record, { bootedAt = Date.now() - os.uptime(
   return true;
 }
 
+/** Refuse a run-state root holding anything the owned build did not write. */
+export function assertOwnedRunStateContents(root) {
+  const allowed = new Set(['bin', 'built-tags.jsonl', 'owned-images.json']);
+  if (readdirSync(root).some((name) => !allowed.has(name))) throw new Error('Run-owned state contains unknown files');
+  const bin = path.join(root, 'bin');
+  const stat = lstatSync(bin, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) throw new Error('Run-owned shim is not a directory');
+  if (stat && readdirSync(bin).some((name) => name !== 'docker')) {
+    throw new Error('Run-owned shim directory contains unknown files');
+  }
+}
+
 export function removeOwnedRunState(record, boot) {
   if (!record.runState) return;
   if (!verifyOwnedRunState(record, boot)) { record.runState = null; return; }
   const root = record.runState.path;
-  const allowed = new Set(['bin', 'built-tags.jsonl', 'owned-images.json']);
-  if (readdirSync(root).some((name) => !allowed.has(name))) throw new Error('Run-owned state contains unknown files');
+  assertOwnedRunStateContents(root);
   if (existsSync(path.join(root, 'bin'))) {
-    if (readdirSync(path.join(root, 'bin')).some((name) => name !== 'docker')) throw new Error('Run-owned shim directory contains unknown files');
     rmSync(path.join(root, 'bin', 'docker'), { force: true });
     rmdirSync(path.join(root, 'bin'));
   }

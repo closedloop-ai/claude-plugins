@@ -19,7 +19,7 @@ sample_tick() {
   windows=( "$W"/watch-window.*.pending(N^/n) )
   if [[ -n $start && -n $end ]] && (( end - start > I + 120 )); then
     # Retire the window only after the helper commits it or saves it for retry.
-    node "$gap_script" "$W" "$start" "$end" "$(uname -s)" "$windows[1]" "$base_gap" || return 1
+    MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} node "$gap_script" "$W" "$start" "$end" "$(uname -s)" "$windows[1]" "$base_gap" || return 1
     sampled_gap=1
   elif (( ${#windows} )); then
     node "$gap_script" publish "$W" "$windows[1]" "$base_gap"
@@ -27,23 +27,29 @@ sample_tick() {
   tick_start=$end
 }
 snapshot() {
-  local recover=${1:-0} event digest current read_status
+  local recover=${1:-0} event digest current read_status worker_check
   if (( recover )); then
     current=$(RECOVER=1 zsh $S $W)
     read_status=$?
     read_clock
     sample_tick "$tick_start" "$timestamp"
     if (( read_status )) && [[ -z $current && -n $base_fleet ]]; then
-      current=$(print -r -- "$base_fleet" | sed '/^event /d')
+      current=$(print -r -- "$base_fleet" | sed -e '/^event /d' -e '/^watch-load-gap /d' -e '/^WORKER-CHECK-/d')
     fi
   else
     current=$(zsh $S $W)
   fi
   fleet=$current
+  # A gap the host's load explains is held as a note: shown in the full snapshot, never an EVENT by itself.
+  if [[ -s $W/watch-load-gap ]]; then fleet+=${fleet:+$'\n'}$(<"$W/watch-load-gap"); fi
   for event in $W/events/*(.N); do
     digest=$(cksum < "$event")
     fleet+=$'\n'"event ${event:t} ${digest%% *}"
   done
+  # A program's recurring worker check (fleet-home.mjs schedules it) whose heartbeat is missing, stale or failing is a line
+  # too; watcher.mjs prints it with no age, so it changes only with the state.
+  worker_check=$(node "$K/watcher.mjs" "$W" --worker-check 2>/dev/null)
+  if [[ -n $worker_check ]]; then fleet+=$'\n'"$worker_check"; fi
   read_gap "$recover"
 }
 read_gap() {
@@ -71,9 +77,11 @@ sample_final_gap() {
   sample_tick "$start" "$end" || return 2
   read_gap 1
 }
-# Read times and sources belong in the full snapshot, outside the comparison key.
+# Read times, sources, Docker free bytes and held load-gap notes belong in the full snapshot, outside the comparison
+# key: a docker-disk line raises an event only when its ok, LOW or UNREADABLE state changes.
 snapshot_key() {
-  print -r -- "$1" | sed -E '/^codex-usage /s/ read=[^ ]+ source=[^ ]+//'
+  print -r -- "$1" | sed -E -e '/^codex-usage /s/ read=[^ ]+ source=[^ ]+//' -e '/^docker-disk /s/ free=[^ ]+//' \
+    -e '/^watch-load-gap /d'
 }
 without_claude_usage() {
   print -r -- "$1" | sed -E '/^(claude-usage|usage claude)( |$)/d'

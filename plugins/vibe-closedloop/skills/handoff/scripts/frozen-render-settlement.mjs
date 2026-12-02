@@ -31,11 +31,12 @@ export function attachFrozenPlay(error, result) {
 }
 
 /** Keep the last available image and both rendered facts, but never use an unstable image as comparison input. */
-export function recordFrozenPixelBlock(error, { id, side, renders, save }) {
+export function recordFrozenPixelBlock(error, { id, side, renders, save, evidence }) {
   if (error instanceof FrozenPixelsUnsettled) {
     renders[side] = error.render;
     if (error.render?.screenshot) save(error.render);
     error.block = { storyId: id, outcome: "blocking", pixelStabilityBlocked: true, reason: side + ": " + error.message,
+      ...evidence?.(),
       renders: Object.fromEntries(Object.entries(renders).map(([name, { screenshot, decodePixels, ...rest }]) => [name, rest])) };
   }
   throw error;
@@ -48,8 +49,8 @@ export function frozenPixelBlock(error) {
 }
 
 // Re-sample distinctly painted screenshots. PNG identity implies exact pixel identity; different encodings use RGBA.
-async function stableScreenshot(page, timeoutMs) {
-  const limit = Math.min(timeoutMs, MAX_STABILITY_MS);
+async function stableScreenshot(page, timeoutMs, extended) {
+  const limit = Math.min(timeoutMs, extended ? 2 * MAX_STABILITY_MS : MAX_STABILITY_MS);
   let previous, timer, expired = false;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => {
@@ -88,7 +89,7 @@ const EMPTY_ROOT_WAIT_MS = 650;
  * Wait for a first foreground commit only when Storybook is still empty, cross a
  * paint boundary, then use the first strictly stable sequence of exact PNG pixels.
  */
-export async function captureSettledFrozenScreenshot(page, timeoutMs) {
+export async function captureSettledFrozenScreenshot(page, timeoutMs, { extended = false } = {}) {
   await page.evaluate(async ({ limit, emptyRootWait }) => {
     const root = document.getElementById("storybook-root");
     const visible = (owner) => {
@@ -128,5 +129,5 @@ export async function captureSettledFrozenScreenshot(page, timeoutMs) {
       }));
     });
   }, { limit: timeoutMs, emptyRootWait: EMPTY_ROOT_WAIT_MS });
-  return stableScreenshot(page, timeoutMs);
+  return stableScreenshot(page, timeoutMs, extended);
 }

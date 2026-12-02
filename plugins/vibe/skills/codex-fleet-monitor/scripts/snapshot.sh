@@ -19,6 +19,7 @@ remote_node() {
   local invoke="env $e node $m/$*"
   local ship=(skills/codex-fleet-monitor/scripts/{liveness,ratelimit,recover,usage-state,work-dir}.mjs)
   [ "$1" = hook-approval.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/hook-approval.mjs)
+  [ "$1" = docker-disk.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/docker-disk.mjs)
   if [ "$1" = skill-freshness.mjs ]; then
     ship+=(skills/fleet-orchestrator/scripts/skill-freshness.mjs)
     shift
@@ -87,6 +88,11 @@ record_usage_readfail() {
 # each machine's line appears once per installed version change and only when a hook needs approval.
 node $K/hook-approval.mjs local $W 2>/dev/null
 [ -n "${REMOTE_HOST:-}" ] && remote_node hook-approval.mjs remote $REMOTE_STATE_DIR/.fleet-monitor
+# Docker backing-disk free bytes per machine (docker-disk.mjs); a probe that answers nothing is still a line.
+out=$(node $K/docker-disk.mjs local 2>/dev/null); echo "${out:-docker-disk local UNREADABLE(probe failed)}"
+if [ -n "${REMOTE_HOST:-}" ]; then
+  out=$(remote_node docker-disk.mjs remote); echo "${out:-docker-disk remote UNREADABLE(no answer from $REMOTE_HOST)}"
+fi
 codex_json=$(USAGE_HIGH_PERCENT=$HIGH node $K/ratelimit.mjs local --json --source snapshot --work-dir $W 2>/dev/null)
 if [ -n "$codex_json" ]; then echo "$codex_json" | jq -r .line; else record_usage_readfail codex local snapshot; fi
 [ "${CLAUDE_USAGE:-1}" = 0 ] || USAGE_HIGH_PERCENT=$HIGH CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} node $K/claude-usage.mjs $W local --source snapshot 2>/dev/null

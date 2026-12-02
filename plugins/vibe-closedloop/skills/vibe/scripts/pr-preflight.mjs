@@ -18,7 +18,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { currentPrTreeFacts, prTreeClaimProblems } from "../../handoff/scripts/pr-body-claims.mjs";
 import { isVisualBaseline, visualBaselineLedgerProblems } from "../../handoff/scripts/visual-baseline-ledger.mjs";
-import { isDesktopE2eLane, isWebE2eLane, readRecords } from "./pre-pr-lanes.mjs";
+import { isDesktopE2eLane, isWebE2eLane, readRecords, witnessProblem } from "./pre-pr-lanes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -153,7 +153,7 @@ export function followUpTicketProblems(body) {
 /** The E2E kinds with a passing and with a not-run receipt at the worktree's current source. */
 export function laneReceipts(worktree) {
   const source = sourceIdentity(worktree);
-  const atSource = readRecords(worktree).filter((record) => record?.source?.treeSha256 === source.treeSha256 && record.source.head === source.head);
+  const atSource = readRecords(worktree).filter((record) => record?.source?.treeSha256 === source.treeSha256 && record.source.head === source.head && !witnessProblem(record));
   const kinds = (result) => new Set(atSource.filter((record) => record.result === result).map((record) => e2eKind(record.command)).filter(Boolean));
   return { passed: kinds("pass"), notRun: kinds("not-run") };
 }

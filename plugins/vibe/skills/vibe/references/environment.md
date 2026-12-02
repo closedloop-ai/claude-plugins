@@ -156,7 +156,9 @@ not silently included or discarded. A clean result needs no extra local commit.
    earlier behavior/interactions against the merged result. All conflicts,
    generated source and fixes stay with that writer. A merge that conflicts
    only on the Storybook version file and Version History (main ships a
-   Storybook release several times a day) is settled with
+   Storybook release several times a day), or that merges cleanly after the
+   session and main both bumped the Storybook version to the same number, is
+   settled with
    `node <plugin-root>/skills/vibe/scripts/storybook-version-merge.mjs --worktree "<wt>"`:
    main's version bumped by the session's own level, both entries kept, the
    session's on top; the writer then updates its entry's counts to the
@@ -199,11 +201,16 @@ not silently included or discarded. A clean result needs no extra local commit.
    its 15-minute default and 30-minute maximum of model time, and only the Root-owned
    witness derives a finite Claude envelope. Missing, tampered, stale or
    canceled proof blocks, never an enlarged caller timeout.
-   A fleet remote report is diagnostic only until it carries authenticated
-   command artifacts. `main-sync-record-remote` validates its claimed scope
-   but refuses it with `NEEDS_CHANGE`; it never replaces validation. Run the
-   canonical `main-sync-validate` path in this checkout so every command log
-   is executed, bounded and bound to committed inputs before publication.
+   On a host with `LOCAL_HEAVY_BARRED=1` in fleet config, push the exact committed merge to
+   a fresh proof ref and check it out on the heavy host. From the owned
+   validation turn run `vibe-sessions.mjs main-sync-record-remote --worktree
+   <worktree> --fleet-dir <program> --fleet-owner <owner> --proof-worktree
+   <heavy-checkout>`. The command starts `fleet.sh <orchDir> remote slot heavy`
+   itself with the shipped exact-tree checker. It records only the report from
+   that SSH call. The report must match the transaction's `validationWitness`,
+   commit, tree, measured inputs, recipe and command log digests. A standalone report is refused with `NEEDS_CHANGE`. The proof host must
+   reproduce the witness's validation inputs. On an unbarred host use the
+   canonical `main-sync-validate` path in this checkout.
 4. Validation checks every tracked/index byte/mode and scoped executable
    overlay against committed input before/between/after checks and again at
    consumption. Managed `localFixes` remain commit exclusions, NEVER check

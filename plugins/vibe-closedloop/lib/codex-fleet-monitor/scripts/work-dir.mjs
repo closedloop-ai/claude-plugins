@@ -30,7 +30,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { ambiguousHome, canonicalHome, chatBinding, commandChat, takenOver } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { ambiguousHome, canonicalHome, chatBinding, commandChat, takenOver, worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export const PER_PROGRAM_KEYS = ["LOCAL_STATE_DIR", "REQUESTS_DIR", "REMOTE_STATE_DIR", "REMOTE_REQUESTS_DIR"];
@@ -94,6 +94,24 @@ function derivedKeys(resolved, remoteHome) {
 function configFiles(resolved) {
   return [resolved.home && path.join(resolved.home, "config.env"), path.join(resolved.dir, "config.env")]
     .filter((file) => file && existsSync(file));
+}
+
+/** fleet.sh's exit, and the route it names, for heavy work on a machine whose fleet config bars it. */
+export const HEAVY_BAR_EXIT = 78;
+export const HEAVY_BAR_MESSAGE = "LOCAL_HEAVY_BARRED=1 in config.env bars heavy work on this machine; run it with fleet.sh <orchDir> remote slot heavy <owner> <dir> <command...>";
+
+/**
+ * This machine's heavy-work policy, read the way fleet.sh reads it: the fleet dir's config.env (FLEET_HOME, else the
+ * home this chat is bound to, else a program whose board registers `worktree` as a writer's) sourced over the
+ * environment, so a config value wins and the environment fills a key the config leaves out. `{ barred, config }`; barred only for exactly LOCAL_HEAVY_BARRED=1. A home that resolves to no
+ * single program throws, as fleet.sh stops there (`work-dir.mjs sh` exits 2).
+ */
+export function fleetHeavyPolicy(env = process.env, fleetDir = env.FLEET_HOME, worktree = null) {
+  fleetDir ??= chatBinding(commandChat(env), env)?.home;
+  const dirs = fleetDir ? [fleetDir] : worktree ? worktreePrograms(worktree, env) : [];
+  const configs = dirs.map((dir) => readConfig(resolveWorkDir(dir, { env })));
+  const config = configs.find((found) => found.LOCAL_HEAVY_BARRED === "1") ?? configs[0] ?? {};
+  return { barred: (config.LOCAL_HEAVY_BARRED ?? env.LOCAL_HEAVY_BARRED) === "1", config };
 }
 
 /** The shell lines that set W, the home and program, source the config files and set the derived keys. */

@@ -35,8 +35,8 @@ function inspectEvidence(file, retain, maxBytes = MAX_EVIDENCE_BYTES) {
 }
 
 /** Fingerprint a bounded regular file without retaining its contents. */
-export function evidenceFingerprint(file) {
-  return inspectEvidence(file, false).fingerprint;
+export function evidenceFingerprint(file, maxBytes) {
+  return inspectEvidence(file, false, maxBytes).fingerprint;
 }
 
 /** Read the authenticated bytes once, optionally checking an independently saved fingerprint. */

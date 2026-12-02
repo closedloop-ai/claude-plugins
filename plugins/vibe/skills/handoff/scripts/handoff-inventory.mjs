@@ -134,7 +134,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 const { boundEvidenceReader, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord, sessionRecordPath } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { parseLeadBinding, sessionBinding, useProofBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 
@@ -160,6 +160,8 @@ const PHASES = ["policy", "build", "handoff", "pull-request"];
 const { values } = parseArgs({
   options: {
     worktree: { type: "string" },
+    "proof-session": { type: "string" },
+    "lead-provider": { type: "string" },
     phase: { type: "string", default: "build" },
     ticket: { type: "string", multiple: true },
     "live-ticket": { type: "boolean" },
@@ -188,10 +190,16 @@ if (values["body-only"] && !values.body) {
   fail("--body-only needs --phase pull-request and --body.");
 }
 const worktree = path.resolve(values.worktree);
+const proof = values["proof-session"];
+const lead = values["lead-provider"];
+if ((proof === undefined) !== (lead === undefined)) fail("--proof-session and --lead-provider must be used together.");
+const verifiedProof = proof === undefined ? null : useProofBinding(worktree, JSON.parse(proof), parseLeadBinding(lead));
 const inputs = readInputs();
 
 const result = withStableSource(worktree, (source) => {
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  // A heavy-host proof worktree at the session's exact commit stands for the session's branch (session-record.mjs proofSession).
+  const branch = verifiedProof?.branch ?? git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (verifiedProof && source.head !== verifiedProof.head) fail("The proof worktree's commit changed before inventory.");
   const record = readSessionRecord(worktree);
   let verifiedDefault;
   const prototype = isOwnedPrototypeSession(record, branch);
@@ -210,7 +218,7 @@ const result = withStableSource(worktree, (source) => {
     source: pathPolicySource } = readPathPolicy();
   const authority = pathCitationAuthority(worktree, record, { primaryBody: inputs.tickets[0] });
   if (values.phase === "policy") {
-    return { ok: !pathPolicyProblem, phase: "policy", worktree, branch, ownedPrototype: prototype, sessionSlug: record?.slug ?? null, baseCommit,
+    return { ok: !pathPolicyProblem, phase: "policy", worktree, branch, ownedPrototype: prototype, sessionSlug: record?.slug ?? verifiedProof?.sessionId ?? null, baseCommit,
       pathCitations: authority.citations, pathPolicyFile, ...(pathPolicySource ? { pathPolicySource } : {}), ...(pathPolicyProblem ? { pathPolicyProblem } : {}) };
   }
   const localFixTickets = localFixPaths(record);
@@ -330,7 +338,7 @@ const result = withStableSource(worktree, (source) => {
     worktree,
     branch,
     ownedPrototype: prototype,
-    sessionSlug: record?.slug ?? null,
+    sessionSlug: record?.slug ?? verifiedProof?.sessionId ?? null,
     mode: record?.mode ?? null,
     liveTicket: record?.liveTicket ?? record?.handoffTicket ?? null,
     vercel: record?.vercel ?? null,

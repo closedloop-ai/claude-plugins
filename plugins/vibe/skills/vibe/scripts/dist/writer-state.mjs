@@ -4141,7 +4141,7 @@ function vibeCore(relative) {
 
 // vibe-core:lib/vibe/scripts/provider.mjs
 var module = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useSessionWorktree } = module;
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module;
 
 // ../shared/cli.ts
 import { pathToFileURL as pathToFileURL2 } from "node:url";
@@ -4368,7 +4368,7 @@ import { join, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module2 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, git, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
+var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -5493,8 +5493,10 @@ var mainSyncReceiptSchema = external_exports.object({
   recipe: storedValidationRecipeSchema.optional(),
   deferredMain: external_exports.object({ mainSha: commitSchema, reason: external_exports.string().min(1).max(500) }).strict().optional()
 }).strict();
+var REMOTE_REPORT_MAX_BYTES = 128 * 1024 * 1024;
 var remoteCheckReportSchema = external_exports.object({
   host: external_exports.string().trim().min(1).max(255),
+  witness: validationWitnessSchema.optional(),
   validation: external_exports.object({
     headSha: commitSchema,
     treeSha: commitSchema,
@@ -5506,12 +5508,16 @@ var remoteCheckReportSchema = external_exports.object({
       timeoutMs: external_exports.number().int().optional(),
       exitCode: external_exports.number().int(),
       log: external_exports.string().min(1).max(4096),
-      sha256: digestSchema
+      sha256: digestSchema,
+      logText: external_exports.string().max(16 * 1024 * 1024).optional()
     }).strict()).min(1).max(128),
     checkedAt: external_exports.string().datetime(),
     e2eLimitations: external_exports.array(e2eLimitationSchema).max(128).default([])
   }).strict()
-}).strict();
+}).strict().refine(
+  (report) => report.validation.commands.reduce((total, command) => total + (command.logText?.length ?? 0), 0) <= REMOTE_REPORT_MAX_BYTES,
+  "Remote report logs together exceed the report limit"
+);
 var mainSyncRemoteInputSchema = mainSyncInputSchema.extend({ report: remoteCheckReportSchema }).strict();
 var readinessStateSchema = external_exports.object({
   version: external_exports.literal(1),

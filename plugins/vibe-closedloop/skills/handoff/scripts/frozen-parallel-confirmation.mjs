@@ -1,7 +1,7 @@
 import path from "node:path";
 
 export const FrozenOutcome = Object.freeze({
-  Identical: "identical", UnstableOnBase: "unstable-on-base", SameFailure: "same-failure", Blocking: "blocking",
+  Identical: "identical", UnstableOnBase: "unstable-on-base", SameFailure: "same-failure", Blocking: "blocking", BaseBroken: "base-broken",
 });
 
 const MAX_FRESH_PAIRS = 20;

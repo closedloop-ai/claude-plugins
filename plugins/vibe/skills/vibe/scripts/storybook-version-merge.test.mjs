@@ -55,6 +55,108 @@ test("a main sync that conflicts only on the Storybook release files settles its
   assert.equal(run(["diff", "--name-only", "--diff-filter=U"]), "", "both files are resolved and staged");
 });
 
+/** A staged main merge where the session and main each committed `session` and `main` over `base`. */
+function stagedMerge(t, prefix, { base, session, main }) {
+  const home = makeHome(prefix);
+  t.after(home.cleanup);
+  const checkout = path.join(home.root, "wt");
+  const run = (args) => git(checkout, args, home.home);
+  const put = (files) => Object.entries(files).forEach(([file, text]) => {
+    mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
+    writeFileSync(path.join(checkout, file), text);
+  });
+  git(home.root, ["init", "--quiet", "--initial-branch=main", checkout], home.home);
+  put({ ".vibe/storybook-rules.json": JSON.stringify(RULES), ...base });
+  run(["add", "-A"]); run(["commit", "--quiet", "-m", "base"]);
+  run(["checkout", "--quiet", "-b", "vibe/session"]);
+  put(session); run(["add", "-A"]); run(["commit", "--quiet", "-m", "session release"]);
+  run(["checkout", "--quiet", "main"]);
+  put(main); run(["commit", "--quiet", "-am", "main release"]);
+  run(["checkout", "--quiet", "vibe/session"]);
+  try { run(["merge", "--no-commit", "--no-ff", "main"]); } catch { /* a conflict, when the case has one */ }
+  return { checkout, run, result: () => runNode(SCRIPT, ["--worktree", checkout], home.home) };
+}
+
+test("AC-21 a same-version clean merge of the version file bumps past main from the merge base, HEAD and MERGE_HEAD", (t) => {
+  const merge = stagedMerge(t, "vibe-storybook-version-merge-same-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(entry("20.0.0", "base")) },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "session"), entry("20.0.0", "base")) },
+    main: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "main"), entry("20.0.0", "base")) },
+  });
+  assert.deepEqual(merge.run(["diff", "--name-only", "--diff-filter=U"]).split("\n"), [HISTORY], "only the Version History conflicts");
+  const result = merge.result();
+  assert.equal(result.status, 0, JSON.stringify(result.json) + result.stderr);
+  assert.deepEqual([result.json.version, result.json.main, result.json.session, result.json.level], ["20.2.0", "20.1.0", "20.1.0", "minor"]);
+  assert.equal(JSON.parse(readFileSync(path.join(merge.checkout, VERSION_FILE), "utf8")).version, "20.2.0");
+  assert.equal(readFileSync(path.join(merge.checkout, HISTORY), "utf8"), history(entry("20.2.0", "session"), entry("20.1.0", "main"), entry("20.0.0", "base")));
+  assert.equal(merge.run(["diff", "--name-only", "--diff-filter=U"]), "", "the release files are resolved and staged");
+  assert.equal(merge.run(["diff", "--name-only"]), "", "nothing is left unstaged");
+});
+
+test("AC-21 a merge where nothing conflicts still bumps the session past a colliding main version", (t) => {
+  const merge = stagedMerge(t, "vibe-storybook-version-merge-clean-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(entry("20.0.0", "base")) },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "session"), entry("20.0.0", "base")) },
+    main: { [VERSION_FILE]: pkg("20.1.0") },
+  });
+  assert.equal(merge.run(["diff", "--name-only", "--diff-filter=U"]), "", "the merge has no conflict");
+  const result = merge.result();
+  assert.equal(result.status, 0, JSON.stringify(result.json) + result.stderr);
+  assert.deepEqual([result.json.version, result.json.main, result.json.session], ["20.2.0", "20.1.0", "20.1.0"]);
+  assert.equal(JSON.parse(readFileSync(path.join(merge.checkout, VERSION_FILE), "utf8")).version, "20.2.0");
+  assert.equal(readFileSync(path.join(merge.checkout, HISTORY), "utf8"), history(entry("20.2.0", "session"), entry("20.0.0", "base")));
+  assert.equal(merge.run(["diff", "--name-only"]), "", "the renumbered files are staged");
+  const again = merge.result();
+  assert.equal(again.status, 2, "a second run on the settled merge does not bump again");
+  assert.match(again.json.reason, /the session did more than add its release entry/);
+  assert.equal(JSON.parse(readFileSync(path.join(merge.checkout, VERSION_FILE), "utf8")).version, "20.2.0");
+
+  const unmoved = stagedMerge(t, "vibe-storybook-version-merge-unmoved-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(entry("20.0.0", "base")), "apps/app/page.tsx": "base\n" },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "session"), entry("20.0.0", "base")) },
+    main: { "apps/app/page.tsx": "main\n" },
+  });
+  const refused = unmoved.result();
+  assert.equal(refused.status, 2, "a clean merge where main never moved the version has nothing to settle");
+  assert.equal(refused.json.reason, "no Storybook release conflict or version collision to settle");
+  assert.equal(JSON.parse(readFileSync(path.join(unmoved.checkout, VERSION_FILE), "utf8")).version, "20.1.0");
+});
+
+test("AC-21 a clean collision also renumbers a history file first added by the session", (t) => {
+  const merge = stagedMerge(t, "vibe-storybook-version-merge-new-history-", {
+    base: { [VERSION_FILE]: pkg("20.0.0") },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "session")) },
+    main: { [VERSION_FILE]: pkg("20.1.0") },
+  });
+  assert.equal(merge.run(["diff", "--name-only", "--diff-filter=U"]), "");
+  const result = merge.result();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(path.join(merge.checkout, HISTORY), "utf8"), history(entry("20.2.0", "session")));
+});
+
+test("AC-21 a clean version file keeps the session's version when main did not move it, and a non-insert history edit is refused", (t) => {
+  const kept = stagedMerge(t, "vibe-storybook-version-merge-kept-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(entry("20.0.0", "base")) },
+    session: { [VERSION_FILE]: pkg("20.2.0"), [HISTORY]: history(entry("20.2.0", "session"), entry("20.0.0", "base")) },
+    main: { [HISTORY]: history(entry("19.9.9", "main note"), entry("20.0.0", "base")) },
+  });
+  assert.deepEqual(kept.run(["diff", "--name-only", "--diff-filter=U"]).split("\n"), [HISTORY], "only the Version History conflicts");
+  const result = kept.result();
+  assert.equal(result.status, 0, JSON.stringify(result.json) + result.stderr);
+  assert.deepEqual([result.json.version, result.json.main, result.json.session], ["20.2.0", "20.0.0", "20.2.0"]);
+  assert.equal(readFileSync(path.join(kept.checkout, HISTORY), "utf8"), history(entry("20.2.0", "session"), entry("19.9.9", "main note"), entry("20.0.0", "base")));
+
+  const edited = stagedMerge(t, "vibe-storybook-version-merge-edited-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(entry("20.0.0", "base")) },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(entry("20.1.0", "session"), entry("20.0.0", "base, edited")) },
+    main: { [VERSION_FILE]: pkg("20.1.0") },
+  });
+  const refused = edited.result();
+  assert.equal(refused.status, 2);
+  assert.match(refused.json.reason, /start-here-version-history\.stories\.tsx: the session did more than add its release entry/);
+  assert.equal(JSON.parse(readFileSync(path.join(edited.checkout, VERSION_FILE), "utf8")).version, "20.1.0", "nothing is written before the refusal");
+});
+
 test("a conflict anywhere else is left to the writer", (t) => {
   const home = makeHome("vibe-storybook-version-merge-other-");
   t.after(home.cleanup);

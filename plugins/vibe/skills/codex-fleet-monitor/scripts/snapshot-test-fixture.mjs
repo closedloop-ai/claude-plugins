@@ -24,6 +24,16 @@ case "$*" in
 esac
 `;
 
+// A fake docker: no daemon until <root>/docker-root names a Docker root, so the disk line is fixed per case.
+const FAKE_DOCKER = `#!/bin/sh
+[ -f "$FAKE_ROOT/docker-root" ] || { echo 'no daemon' >&2; exit 1; }
+case "$1" in
+  info) cat "$FAKE_ROOT/docker-root" ;;
+  context) echo "unix://$FAKE_ROOT/docker.sock" ;;
+  *) exit 1 ;;
+esac
+`;
+
 /** Provide fake host tools and an isolated fleet for the real snapshot shell tests. */
 export function snapshotFixture({ fleetHome = false, inspect } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-snapshot-'));
@@ -33,11 +43,14 @@ export function snapshotFixture({ fleetHome = false, inspect } = {}) {
   mkdirSync(bin);
   mkdirSync(work, { recursive: true });
   if (fleetHome) writeFileSync(join(root, 'home', 'current'), 'p1\n');
+  // The program's recurring worker check is running (fleet-home.mjs schedules it), so watch.sh has no heartbeat line to add.
+  if (fleetHome) writeFileSync(join(work, 'worker-check.json'), JSON.stringify({ at: new Date().toISOString(), pid: 1, intervalSeconds: 900 }));
   writeFileSync(join(bin, 'gh'), FAKE_GH);
   // No App Server here: codex fails, so the usage line reads READFAIL on every run.
   writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 1\n');
   writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat "${root}/claude-usage" 2>/dev/null || exit 1\n`);
-  for (const name of ['gh', 'codex', 'claude']) chmodSync(join(bin, name), 0o755);
+  writeFileSync(join(bin, 'docker'), FAKE_DOCKER);
+  for (const name of ['gh', 'codex', 'claude', 'docker']) chmodSync(join(bin, name), 0o755);
   writeFileSync(join(work, 'config.env'), 'WATCH_NEW_PR_REPOS="acme/app"\n');
   writeFileSync(join(work, 'prs.txt'), 'acme/app 42\n');
   const env = { ...process.env, FAKE_ROOT: root, PATH: `${bin}:${process.env.PATH}`, FLEET_SUPERVISOR_LOCK: join(root, 'supervisor.lock') };

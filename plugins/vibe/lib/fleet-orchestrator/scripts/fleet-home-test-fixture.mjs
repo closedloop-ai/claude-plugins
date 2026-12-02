@@ -19,7 +19,8 @@ export const outsideChat = (env) => {
 export const run = (args, env = {}) => spawnSync(process.execPath, [path.join(HERE, 'fleet-home.mjs'), ...args], { encoding: 'utf8', env: outsideChat(env) });
 export const tempRoot = (t) => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'fleet-home-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A start or resume run in a chat starts the program's worker-check loop, which may be writing its heartbeat here.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return root;
 };
 

@@ -8,8 +8,8 @@ import path from 'node:path';
 import { readProcessIdentity } from '../../../shared/process-identity.mjs';
 import { readSessionRecord } from './session-record.mjs';
 import { providerDataOr, sessionBinding } from './provider.mjs';
-import { reconcileGeneratedE2E } from './owned-docker.mjs';
-import { cleanupDir, dockerRun, e2eLockDir as defaultLockDir, markPending, OWNERSHIP_VERSION as VERSION,
+import { reclaimOrphanRunState, reconcileGeneratedE2E } from './owned-docker.mjs';
+import { cleanupDir, dockerRun, e2eLockDir as defaultLockDir, markPending, orphanRunStates, OWNERSHIP_VERSION as VERSION,
   refreshMarker, regularJson, writeAtomic } from './owned-state.mjs';
 import { sameWorktreeEntry } from './e2e-lock.mjs';
 
@@ -92,9 +92,9 @@ function recordPath(home, worktree) {
   return path.join(recordsDir(home), `${digest}.json`);
 }
 
-/** Cheap marker used by the always-on supervisor before any ledger or PR read. */
+/** Cheap marker used by the always-on supervisor before any ledger or PR read; an orphan run-state needs no marker. */
 export function hasPendingOwnedCleanups({ home = os.homedir() } = {}) {
-  return existsSync(marker(home));
+  return existsSync(marker(home)) || orphanRunStates(home).length > 0;
 }
 
 /** Register a verified published checkout without trusting branch-name patterns. */
@@ -391,7 +391,7 @@ function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = de
   return ignored;
 }
 
-/** List pending, malformed and legacy records without promoting any to ownership. */
+/** List pending, malformed and legacy records, and run-state directories no record owns, without promoting any to ownership. */
 export function pendingOwnedCleanups({ home = os.homedir() } = {}) {
   const root = cleanupDir(home);
   const metadata = new Set(['board-checks.json', 'e2e-backoff.json', 'vibe-builder.json']);
@@ -406,7 +406,8 @@ export function pendingOwnedCleanups({ home = os.homedir() } = {}) {
     catch { return true; }
   }).map((name) => `LEFTOVER ${name}`).concat(legacy.filter((file) => {
     try { return regularJson(file).state !== 'complete'; } catch { return true; }
-  }).map((file) => `LEFTOVER ${path.basename(file)}`));
+  }).map((file) => `LEFTOVER ${path.basename(file)}`))
+    .concat(orphanRunStates(home).map(({ token }) => `LEFTOVER run-state/${token}: no cleanup record`));
 }
 
 /**
@@ -534,7 +535,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     } catch { /* Unreadable records stay visible. */ }
     return only ? only === path.basename(file) : !e2eBackoff[key] || now >= Date.parse(e2eBackoff[key]);
   });
-  if (only && names.length + e2eCandidates.length === 0) throw new Error(`No cleanup record ${only}; "cleanup-sweep status" lists them`);
+  if (only && names.length + e2eCandidates.length === 0 && !orphanRunStates(home).some(({ token }) => only === 'run-state/' + token)) throw new Error(`No cleanup record ${only}; "cleanup-sweep status" lists them`);
   let e2eOffset = 0;
   try { e2eOffset = Number(regularJson(path.join(cleanupDir(home), 'e2e.cursor')).next) || 0; } catch { /* First pass. */ }
   const e2eSelected = Array.from({ length: Math.min(e2eCandidates.length, 6, Math.max(0, maxRecords - worktreeVisits - scratchVisits)) },
@@ -563,9 +564,37 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       e2eBackoff[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
     }
   }
-  if (Object.keys(e2eBackoff).length) writeAtomic(backoffFile, e2eBackoff); else rmSync(backoffFile, { force: true });
   if (e2eCandidates.length) writeAtomic(path.join(cleanupDir(home), 'e2e.cursor'),
     { next: (e2eOffset + e2eVisits) % e2eCandidates.length });
+  // Orphan run-state directories take what is left of the same bounded budget and the same refusal backoff,
+  // rotating so a refused one cannot starve the rest.
+  const orphanKeys = new Set();
+  const orphans = orphanRunStates(home).filter(({ token }) => {
+    const key = 'run-state/' + token;
+    orphanKeys.add(key);
+    return only ? only === key : !e2eBackoff[key] || now >= Date.parse(e2eBackoff[key]);
+  });
+  for (const key of Object.keys(e2eBackoff)) if (key.startsWith('run-state/') && !orphanKeys.has(key)) delete e2eBackoff[key];
+  let orphanOffset = 0;
+  try { orphanOffset = Number(regularJson(path.join(cleanupDir(home), 'run-state.cursor')).next) || 0; } catch { /* First pass. */ }
+  const orphanSelected = Array.from({ length: Math.min(orphans.length, 6, Math.max(0, maxRecords - worktreeVisits - scratchVisits - e2eVisits)) },
+    (_, index) => orphans[(orphanOffset + index) % orphans.length]);
+  let orphanVisits = 0;
+  for (const orphan of orphanSelected) {
+    if (clock() >= deadline) break;
+    orphanVisits += 1;
+    const key = 'run-state/' + orphan.token;
+    try {
+      result.removed.push(...reclaimOrphanRunState(orphan, { run: docker, home, deadline, clock }).removed);
+      delete e2eBackoff[key];
+    } catch (error) {
+      result.leftover.push(`LEFTOVER ${key}: ` + String(error instanceof Error ? error.message : error).slice(0, 160));
+      e2eBackoff[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
+    }
+  }
+  if (orphans.length) writeAtomic(path.join(cleanupDir(home), 'run-state.cursor'), { next: (orphanOffset + orphanVisits) % orphans.length });
+  else rmSync(path.join(cleanupDir(home), 'run-state.cursor'), { force: true });
+  if (Object.keys(e2eBackoff).length) writeAtomic(backoffFile, e2eBackoff); else rmSync(backoffFile, { force: true });
   refreshMarker(home);
   return result;
   } finally { release(); }

@@ -26,7 +26,9 @@ When `../skills/vibe/scripts/verify-run.mjs` exists, run
 once at the final head instead of running the bounded checks below by hand. It
 wraps the repository's own Biome, `pnpm check:source-gates`,
 `pnpm typecheck:affected`, the lanes `pnpm test:lanes` names (through
-`pre-pr-lanes.mjs`) and the commands in your `--tests-file`, which is the
+`pre-pr-lanes.mjs`; as the verifier it runs none, and each missing lane comes
+back `not-run`, owned by the writer, who runs, witnesses and records it) and
+the commands in your `--tests-file`, which is the
 `code_tests_for_changes` selection you make (it is an MCP tool the script cannot call).
 It writes one evidence JSON that keeps `passed`, `failed`, `blocked`, `cached`,
 `main-preexisting`, `no-op`, `skipped` and `not-run` apart: a skipped, no-op,
@@ -99,9 +101,10 @@ script or workflow reruns in its job's shape from
 failure, refresh the inventory and rerun only that failed case and any target
 the fix newly reaches, never the whole set. `qa-impact.mjs` decides reuse and
 names any lanes or screens. A selected failure runs once more on captured main (the main-sync
-`mainSha`; for a lane, `../skills/vibe/scripts/pre-pr-lanes.mjs run
+`mainSha`; for a lane, the writer runs `../skills/vibe/scripts/pre-pr-lanes.mjs run
 --main-worktree <that checkout> --main-sha <mainSha>` with the same `--report`
-or `--impact` selection file). When it fails there
+or `--impact` selection file, since lane records are the writer's and that
+command refuses you). When it fails there
 too, record it `status: "main-preexisting"` with that `mainSha`: it does not
 block the pull request, and the body lists it under Known main failures.
 One that passes on main stays a failure for the writer. A
@@ -211,8 +214,8 @@ Three more rules:
   limitation, never a pass.
 - Graph-selected local E2E: on `RUN_ALL`, use `code_tests_for_changes`'s
   `start_here` and direct-evidence specs plus every E2E spec the pull request
-  adds or edits, and record them as `pre-pr-lanes.mjs check`'s `TARGETED-E2E`
-  line says. In symphony-alpha the full lane runs after merge, not on the pull request.
+  adds or edits, and give them to the writer, who runs, witnesses and
+  records them as `pre-pr-lanes.mjs check`'s `TARGETED-E2E` line says. In symphony-alpha the full lane runs after merge, not on the pull request.
 - Before you claim that CI runs, or ran, a check or test, read
   `.github/pr-test-event-tiers.md` and cite the tier of the job that runs
   it. A `batch-only` job does not run on the pull request, and its `skipped`

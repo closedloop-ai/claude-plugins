@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { absoluteGitDir, sessionRecordPath } from "./session-record.mjs";
+import { absoluteGitDir, exportProofSession, proofSession, readSessionRecord, sessionRecordPath } from "./session-record.mjs";
 
 function countGitDirLookups(t) {
   const original = childProcess.execFileSync;
@@ -75,4 +75,28 @@ test("ISS-14116: the reused git directory follows each checkout layout", (t) => 
   // A path that stops being a checkout is never answered from the cache.
   rmSync(path.join(linked, ".git"));
   assert.throws(() => sessionRecordPath(linked));
+});
+
+test("AC-18 AC-19: a proof location accepts the exact commit and tree without a copied session record", (t) => {
+  const { root, main, git } = checkout(t);
+  const lead = path.join(root, "lead");
+  const proof = path.join(root, "proof");
+  git(main, "worktree", "add", "-q", "-b", "vibe/iss-1", lead);
+  git(main, "worktree", "add", "-q", "--detach", proof);
+  const head = git(proof, "rev-parse", "HEAD");
+  const tree = git(proof, "rev-parse", "HEAD^{tree}");
+  writeFileSync(sessionRecordPath(lead), JSON.stringify({ slug: "iss-1", privateField: "local-only" }));
+  const identity = exportProofSession(lead);
+  assert.deepEqual(identity, { sessionId: "iss-1", head, tree });
+  assert.deepEqual(proofSession(proof, identity), { ...identity, branch: "vibe/iss-1" });
+  assert.equal(existsSync(sessionRecordPath(proof)), false);
+  assert.equal(readSessionRecord(proof), null);
+  assert.throws(() => proofSession(proof, { ...identity, head: "0".repeat(40) }), /not the session's exact commit/);
+  assert.throws(() => proofSession(proof, { ...identity, tree: "0".repeat(40) }), /does not match the session's exact tree/);
+  assert.throws(() => proofSession(proof, { ...identity, record: {} }), /proof session requires/);
+  writeFileSync(path.join(proof, "a.txt"), "dirty");
+  assert.throws(() => proofSession(proof, identity), /changes outside the session's exact tree/);
+  writeFileSync(sessionRecordPath(proof), JSON.stringify({ slug: "own" }));
+  assert.throws(() => proofSession(proof, identity), /has its own session record/);
+  assert.deepEqual(readSessionRecord(proof), { slug: "own" });
 });

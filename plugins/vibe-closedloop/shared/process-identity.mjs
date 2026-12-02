@@ -27,3 +27,9 @@ export function processIdentityStatus(pid, identity, { identityOf = readProcessI
   if (!actual) return 'unknown';
   return actual === identity ? 'live' : 'dead';
 }
+
+/** Like processIdentityStatus, reading only the birth time; an old record's identity is that time, a space and the command. */
+export function processStartStatus(pid, identity, { startOf = readProcessStart, signal = process.kill } = {}) {
+  const identityOf = (id) => { const start = startOf(id); return start && identity.startsWith(`${start} `) ? identity : start; };
+  return processIdentityStatus(pid, identity, { identityOf, signal });
+}

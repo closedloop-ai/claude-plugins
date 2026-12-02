@@ -11,6 +11,8 @@ import { credentialProblem, e2eSlotProblem, equalsWordProblem, forcePushProblem,
 import { activatedChat } from "./activation-test-support.mjs";
 import { recordWorkerScope } from "../lib/vibe/scripts/worker-scope.mjs";
 
+delete process.env.VIBE_LAUNCHED_AGENT;
+
 // The ClosedLoop provider's slot rule, as a chat it is bound to reads it.
 const SLOT_RULE = JSON.parse(readFileSync(new URL("../../vibe-closedloop-provider/provider.json", import.meta.url), "utf8")).data.guards.e2eSlot;
 const slotProblem = (command) => e2eSlotProblem(command, SLOT_RULE);
@@ -359,6 +361,24 @@ function launcherWorkerHome(t) {
   process.env.HOME = home;
   recordWorkerScope("vibe-launcher-worker", "/w", home);
 }
+
+test("a launched reviewer or verifier cannot name or clear the variable that says so; any other process can", (t) => {
+  const refused = ["env -u VIBE_LAUNCHED_AGENT node a.mjs", "unset VIBE_LAUNCHED_AGENT; node a.mjs", "VIBE_LAUNCHED_AGENT= node a.mjs",
+    "export VIBE_LAUNCHED_AGENT=vibe-change-worker", "bash -c 'unset VIBE_LAUNCHED_AGENT; node a.mjs'", "unset VIBE_\"LAUNCHED\"_AGENT; node a.mjs",
+    "unset VIBE_LAUNCHED\\\n_AGENT", "env -i node a.mjs", "/usr/bin/env -i PATH=/bin node a.mjs", "env --ignore-environment node a.mjs", "env - node a.mjs",
+    "env -iv node a.mjs", "env -v -i node a.mjs", "cd wt && env -i node a.mjs", "bash -c 'env -i node a.mjs'", "env -S '-i node a.mjs'"];
+  const allowed = ["node a.mjs", "env FOO=1 node a.mjs", "env -u FOO node a.mjs", "echo 'env -i'", "grep -i env a.mjs", "printenv PATH"];
+  const chats = (agent) => activatedChat(t, { ...process.env, VIBE_LAUNCHED_AGENT: agent });
+  for (const agent of ["vibe-verify-worker", "vibe-adversarial-reviewer"]) {
+    const chat = chats(agent);
+    for (const command of refused) assert.match(runHook(chat, command)?.permissionDecisionReason ?? "", /launched .*reviewer or verifier/, `${agent}: ${command}`);
+    for (const command of allowed) assert.notEqual(runHook(chat, command)?.permissionDecision, "deny", `${agent}: ${command}`);
+  }
+  for (const agent of ["", "vibe-change-worker"]) {
+    const chat = chats(agent);
+    for (const command of [refused[0], "env -i node a.mjs"]) assert.notEqual(runHook(chat, command)?.permissionDecision, "deny", `${agent}: ${command}`);
+  }
+});
 
 test("git hook bypasses are refused: a failing hook means the commit is not ready (proof commit with --no-verify, ISS-14227)", () => {
   const refused = [

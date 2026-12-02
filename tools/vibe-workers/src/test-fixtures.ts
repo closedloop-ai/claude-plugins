@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -116,7 +116,7 @@ process.stdin.on('data', chunk => input += chunk);
 process.stdin.on('end', () => {
   const payload = JSON.parse(input);
   const definition = JSON.parse(fs.readFileSync(option('--agents'), 'utf8'));
-  const proof = { args, payload, definition, pid: process.pid };
+  const proof = { args, payload, definition, pid: process.pid, launchedAgent: process.env.VIBE_LAUNCHED_AGENT ?? null };
   fs.appendFileSync(path.join(process.cwd(), '.git', 'fake-proof.jsonl'), JSON.stringify(proof) + '\n');
   if (payload.input === 'PUBLISHER_FOOTER_CONTROL'
     && definition[option('--agent')].prompt.includes('Never start another implementation writer, commit, or push.')) {
@@ -256,7 +256,7 @@ export function writeAgent(root: string, name: string, tools: string) {
 export function readProof(metadata: string) {
   return readFileSync(join(metadata, "fake-proof.jsonl"), "utf8").trim().split("\n")
     .map((line) => JSON.parse(line) as { args: string[]; payload: { input: string; mode: string;
-      authority: { testAuthoringAuthorized: boolean; testRepairAuthorized: boolean } }; pid: number;
+      authority: { testAuthoringAuthorized: boolean; testRepairAuthorized: boolean } }; pid: number; launchedAgent: string | null;
       definition: Record<string, { model: string; tools: string[]; prompt: string }> });
 }
 
@@ -269,4 +269,21 @@ export function keepFixtureMaintenanceForeground(directory: string): void {
   for (const key of ["maintenance.autoDetach", "gc.autoDetach"]) {
     execFileSync("git", ["config", key, "false"], { cwd: directory, stdio: "ignore" });
   }
+}
+
+/** One production Claude launcher run on `value`'s fixture, through the bundled entry, with the fake `claude` first on PATH. */
+export function runClaudeWorker(value: ReturnType<typeof fixture>, input: Record<string, unknown>, entry = join(bundleDirectory, "claude-worker.mjs"),
+  extraEnv: Record<string, string> = {}, includeReviewCriteria = true) {
+  return spawnSync(process.execPath, [entry], {
+    input: JSON.stringify({ worktree: value.worktree, agentRoot: value.agentRoot,
+      agentName: "vibe-change-worker", capabilities: graph, mode: "request", requestId: "first",
+      ...(includeReviewCriteria ? withReviewCriteria(input, value.base) : input) }),
+    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...extraEnv }, timeout: 10000,
+  });
+}
+
+/** The model of the last launch: the `--model` argument and the model in the definition handed to `--agents`. */
+export function launchedModel(value: ReturnType<typeof fixture>, agent = "vibe:vibe-change-worker") {
+  const proof = readProof(value.metadata).at(-1);
+  return { flag: proof?.args[(proof?.args.indexOf("--model") ?? -1) + 1], definition: proof?.definition[agent]?.model };
 }

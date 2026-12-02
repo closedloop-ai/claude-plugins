@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -618,4 +618,173 @@ test('cleanup-sweep takes one record from the command line and refuses one that 
     { encoding: 'utf8', env: { ...process.env, HOME: home } });
   assert.equal(result.status, 2);
   assert.match(result.stderr, /No cleanup record e2e-cleanup-gone\.json/);
+});
+
+// A run token as e2e-lock writes it: the owner token's UUID without dashes, and the dashed form the records carry.
+const runToken = (digit) => digit.repeat(32);
+const dashed = (token) => [token.slice(0, 8), token.slice(8, 12), token.slice(12, 16), token.slice(16, 20), token.slice(20)].join('-');
+
+/** A home with orphan run-state directories and a fake Docker holding images and containers. */
+function orphanFixture(t) {
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-orphan-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cleanup = path.join(home, '.codex', 'vibe', 'cleanup');
+  const locks = path.join(home, '.codex', 'vibe', 'locks');
+  mkdirSync(locks, { recursive: true });
+  const images = new Map();
+  const containers = [];
+  const calls = [];
+  const image = (id, ...tags) => images.set(id, { Id: 'sha256:' + id.repeat(64).slice(0, 64), Created: '2026-11-01T00:00:00Z', RepoTags: tags.map((tag) => tag + ':latest') });
+  const find = (tag) => [...images.values()].find((value) => value.RepoTags.includes(tag.includes(':') ? tag : tag + ':latest'));
+  const docker = (args) => {
+    calls.push(args.join(' '));
+    const filter = args[args.indexOf('--filter') + 1] ?? '';
+    if (args[0] === 'container' && args[1] === 'ls') {
+      const ids = containers.filter((container) => filter === 'label=com.docker.compose.project=' + container.project
+        || filter === 'ancestor=' + container.image).map((container) => container.id);
+      return { status: 0, stdout: ids.join('\n') };
+    }
+    if (args[0] === 'image' && args[1] === 'inspect') {
+      const found = find(args[2]);
+      return found ? { status: 0, stdout: JSON.stringify([found]) }
+        : { status: 1, stderr: 'Error response from daemon: No such image: ' + args[2] };
+    }
+    if (args[0] === 'image' && args[1] === 'rm') {
+      const found = find(args[2]);
+      if (!found) return { status: 1, stderr: 'No such image' };
+      found.RepoTags = found.RepoTags.filter((tag) => tag !== args[2] + ':latest' && tag !== args[2]);
+      return { status: 0, stdout: 'Untagged: ' + args[2] };
+    }
+    return { status: 1, stderr: 'unexpected docker ' + args.join(' ') };
+  };
+  const runState = (token, tags = []) => {
+    const root = path.join(cleanup, 'run-state', token);
+    mkdirSync(path.join(root, 'bin'), { recursive: true });
+    writeFileSync(path.join(root, 'bin', 'docker'), '#!/bin/sh\n');
+    const [first, ...rest] = tags;
+    writeFileSync(path.join(root, 'built-tags.jsonl'), first ? [
+      JSON.stringify({ phase: 'planned', service: first.split('-').at(-1), tag: first }),
+      JSON.stringify({ phase: 'observed', service: first.split('-').at(-1), tag: first, id: 'sha256:' + 'a'.repeat(64), created: '2026-11-01T00:00:00Z', success: true }),
+    ].join('\n') + '\n' : '');
+    writeFileSync(path.join(root, 'owned-images.json'), JSON.stringify({ services: Object.fromEntries(rest.map((tag) => [tag.split('-').at(-1), { image: tag }])) }));
+    return root;
+  };
+  // The supervisor's entry: no forced discovery, and no pending marker was ever written for an orphan.
+  const sweep = (options = {}) => sweepOwnedCleanups({ home, docker, readPr: async () => { throw new Error('no PR read'); }, ...options });
+  return { home, cleanup, locks, images, containers, calls, image, runState, sweep };
+}
+
+test('AC-5 AC-6: an orphan run-state with tagged images and no container is listed, then reclaimed through the owned sweep', async (t) => {
+  const f = orphanFixture(t);
+  const token = runToken('a');
+  const root = f.runState(token, [`vibe-e2e-${token}-web`, `vibe-e2e-${token}-api`]);
+  f.image('1', `vibe-e2e-${token}-web`);
+  f.image('2', `vibe-e2e-${token}-api`);
+  // A run-state whose cleanup record still exists belongs to that record's own cleanup, never to the orphan path.
+  const recorded = runToken('f');
+  const recordedRoot = f.runState(recorded);
+  writeFileSync(path.join(f.locks, `e2e-cleanup-${dashed(recorded)}.json`), JSON.stringify({ version: 99 }));
+  const listed = pendingOwnedCleanups({ home: f.home });
+  assert.ok(listed.includes(`LEFTOVER run-state/${token}: no cleanup record`), listed.join('\n'));
+  assert.equal(existsSync(path.join(f.cleanup, 'pending')), false);
+  assert.equal(hasPendingOwnedCleanups({ home: f.home }), true, 'an orphan alone schedules the sweep');
+  assert.equal(listed.some((line) => line.includes(`run-state/${recorded}`)), false, 'a recorded run is not an orphan');
+  const swept = await f.sweep();
+  assert.ok(swept.removed.includes(`vibe-e2e-${token}-web`) && swept.removed.includes(`vibe-e2e-${token}-api`), JSON.stringify(swept));
+  assert.ok(swept.removed.includes(root));
+  assert.equal(existsSync(root), false);
+  assert.equal(existsSync(recordedRoot), true);
+  assert.deepEqual([...f.images.values()].flatMap((value) => value.RepoTags), []);
+  assert.equal(pendingOwnedCleanups({ home: f.home }).some((line) => line.includes(`run-state/${token}`)), false);
+  const removals = f.calls.filter((call) => call.startsWith('image rm')).length;
+  const again = await f.sweep();
+  assert.equal(again.removed.length, 0, 'a second sweep finds nothing to reclaim');
+  assert.equal(f.calls.filter((call) => call.startsWith('image rm')).length, removals);
+});
+
+test('a sweep of one named record leaves every orphan run-state alone, and reclaims the orphan it names', async (t) => {
+  const f = orphanFixture(t);
+  const [named, other] = [runToken('a'), runToken('b')];
+  const roots = [named, other].map((token) => f.runState(token, [`vibe-e2e-${token}-web`]));
+  f.image('1', `vibe-e2e-${named}-web`);
+  f.image('2', `vibe-e2e-${other}-web`);
+  const record = `e2e-cleanup-${dashed(runToken('f'))}.json`;
+  writeFileSync(path.join(f.locks, record), JSON.stringify({ version: 99 }));
+  assert.deepEqual((await f.sweep({ record })).removed, []);
+  assert.deepEqual(roots.map((root) => existsSync(root)), [true, true]);
+  assert.deepEqual(f.calls, [], 'no Docker call for an orphan the sweep did not name');
+  // The name is the one status lists, and naming it goes ahead of the refusal backoff, as for a record.
+  writeFileSync(path.join(f.cleanup, 'e2e-backoff.json'), JSON.stringify({ ['run-state/' + named]: new Date(Date.now() + 3_600_000).toISOString() }));
+  const swept = await f.sweep({ record: 'run-state/' + named });
+  assert.ok(swept.removed.includes(roots[0]), JSON.stringify(swept));
+  assert.deepEqual(roots.map((root) => existsSync(root)), [false, true]);
+  await assert.rejects(f.sweep({ record: 'run-state/' + named }), /No cleanup record/);
+});
+
+test('AC-5 AC-6: an orphan whose image a container uses, whose run is live, or that records a foreign tag is listed and left alone', async (t) => {
+  const f = orphanFixture(t);
+  const inUse = runToken('b');
+  const locked = runToken('c');
+  const commanding = runToken('d');
+  const projectLeft = runToken('e');
+  const foreign = runToken('7');
+  const retagged = runToken('8');
+  const roots = [
+    f.runState(inUse, [`vibe-e2e-${inUse}-web`]),
+    f.runState(locked, [`vibe-e2e-${locked}-web`]),
+    f.runState(commanding, [`vibe-e2e-${commanding}-web`]),
+    f.runState(projectLeft, [`vibe-e2e-${projectLeft}-web`]),
+    f.runState(foreign, ['postgres']),
+    f.runState(retagged, [`vibe-e2e-${retagged}-web`]),
+  ];
+  f.image('3', `vibe-e2e-${inUse}-web`);
+  f.containers.push({ id: 'used', project: 'someone-else', image: 'sha256:' + '3'.repeat(64) });
+  f.image('4', `vibe-e2e-${locked}-web`);
+  mkdirSync(path.join(f.locks, 'e2e-stack'));
+  writeFileSync(path.join(f.locks, 'e2e-stack', 'owner.json'), JSON.stringify({ pid: process.pid, token: dashed(locked) }));
+  f.image('5', `vibe-e2e-${commanding}-web`);
+  writeFileSync(path.join(f.locks, `e2e-command-${dashed(commanding)}.json`), '{}');
+  f.image('6', `vibe-e2e-${projectLeft}-web`);
+  f.containers.push({ id: 'stopped', project: `vibe-e2e-${projectLeft}`, image: 'sha256:' + 'f'.repeat(64) });
+  f.image('7', 'postgres');
+  f.image('9', `vibe-e2e-${retagged}-web`, 'shared/web');
+  // A run-state holding a file the owned build never writes keeps its images too: the contents are checked first.
+  const unknown = runToken('6');
+  roots.push(f.runState(unknown, [`vibe-e2e-${unknown}-web`]));
+  writeFileSync(path.join(f.cleanup, 'run-state', unknown, 'notes.txt'), 'kept');
+  f.image('a', `vibe-e2e-${unknown}-web`);
+  const linked = runToken('5');
+  symlinkSync(roots[0], path.join(f.cleanup, 'run-state', linked));
+  const misnamed = path.join(f.cleanup, 'run-state', 'not-a-run');
+  mkdirSync(misnamed);
+  // Nine orphans exceed one pass's budget of six; the rotating cursor reaches the rest on the next pass.
+  const first = await f.sweep();
+  const second = await f.sweep();
+  const swept = { leftover: [...first.leftover, ...second.leftover] };
+  assert.deepEqual(f.calls.filter((call) => call.startsWith('image rm')), [], 'nothing is removed');
+  for (const root of roots) assert.equal(existsSync(root), true, root);
+  const reasons = Object.fromEntries(swept.leftover.filter((line) => line.startsWith('LEFTOVER run-state/'))
+    .map((line) => [line.slice('LEFTOVER run-state/'.length, 'LEFTOVER run-state/'.length + 32), line]));
+  assert.match(reasons[inUse], /used by a container/);
+  assert.match(reasons[locked], /run is still live/);
+  assert.match(reasons[commanding], /run is still live/);
+  assert.match(reasons[projectLeft], /container of the run's project remains/);
+  assert.match(reasons[foreign], /tag outside the run/);
+  assert.match(reasons[retagged], /tag outside the run/);
+  assert.match(reasons[unknown], /unknown files/);
+  assert.match(reasons[linked], /changed identity/);
+  assert.ok(swept.leftover.includes('LEFTOVER run-state/not-a-run: run-state name is not a run token'), swept.leftover.join('\n'));
+  assert.equal(existsSync(misnamed), true);
+  assert.equal(f.images.get('a').RepoTags.length, 1, 'the unknown-file orphan keeps its image');
+  // A refused orphan backs off like a refused E2E record: no Docker probe until the window passes.
+  const probes = f.calls.length;
+  const quiet = await f.sweep();
+  assert.equal(quiet.leftover.some((line) => line.startsWith('LEFTOVER run-state/')), false, quiet.leftover.join('\n'));
+  assert.equal(f.calls.length, probes);
+  const later = await f.sweep({ now: Date.now() + 31 * 60_000 });
+  assert.ok(later.leftover.some((line) => line.startsWith(`LEFTOVER run-state/${inUse}:`)), later.leftover.join('\n'));
+  assert.equal(hasPendingOwnedCleanups({ home: f.home }), true, 'a left-alone orphan keeps the sweep scheduled');
+  for (const token of [inUse, locked, commanding, projectLeft, foreign, retagged]) {
+    assert.ok(pendingOwnedCleanups({ home: f.home }).includes(`LEFTOVER run-state/${token}: no cleanup record`));
+  }
 });

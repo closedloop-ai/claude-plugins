@@ -22,7 +22,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { escapeRegExp, IMPORT_SPECIFIER, resolveImport, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
-import { isTestFile } from "./test-files.mjs";
+import { isCollectedTestFile, isTestFile } from "./test-files.mjs";
 import { execCommand } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -39,6 +39,52 @@ const MAX_LIST = 25;
 const MAX_PRECEDENTS = 10;
 const MIN_TERM = 3;
 const MIN_TOKEN = 8;
+
+const FILE_READ = /\b(?:readFileSync|readFile)\s*\(/;
+const DIRECTORY_SCAN = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
+const MODULE_URL = /\bnew URL\(\s*['"]([^'"\n]+)['"]\s*,\s*import\.meta\.url\s*\)/g;
+const READ_LITERAL = /\b(?:readFileSync|readFile|readdirSync|readdir|opendirSync|opendir)\s*\(\s*['"]([^'"\n]+)['"]/g;
+
+/** A file reader can declare a dynamic dependency with a repo-relative
+ * `@vibe-test-reads path/` comment. Use a trailing slash for a directory. */
+export function fileReadDependencies(test, text) {
+  const scans = DIRECTORY_SCAN.test(text);
+  const dependencies = [...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
+    .map(([, target]) => ({ target, directory: target.endsWith("/") }));
+  if (scans || FILE_READ.test(text)) {
+    for (const [, target] of text.matchAll(MODULE_URL)) {
+      if (target.startsWith(".")) dependencies.push({
+        target: path.posix.join(path.posix.dirname(test), target),
+        directory: scans,
+      });
+    }
+    for (const [call, target] of text.matchAll(READ_LITERAL)) {
+      dependencies.push({ target, directory: DIRECTORY_SCAN.test(call) });
+    }
+  }
+  return dependencies.flatMap(({ target, directory }) => {
+    const resolved = path.posix.normalize(target).replace(/\/$/, "");
+    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
+      ? [] : [{ target: resolved, directory }];
+  });
+}
+
+/** Map changed paths to collected tests that read them without importing them. */
+export function fileReaderTests(worktree, files, tracked, read = (file) => readFileSync(file, "utf8")) {
+  const byFile = new Map(files.map(file => [file, []]));
+  for (const test of [...tracked].filter(isCollectedTestFile).sort()) {
+    let text;
+    try { text = read(path.join(worktree, test)); } catch { continue; }
+    const dependencies = fileReadDependencies(test, text);
+    for (const [file, matches] of byFile) {
+      if (test !== file && dependencies.some(({ target, directory }) =>
+        file === target || (directory && (target === "." || file.startsWith(`${target}/`))))) {
+        matches.push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
+      }
+    }
+  }
+  return byFile;
+}
 
 /** The CODEOWNERS pattern as a RegExp, or null for one it cannot express. */
 export function ownersPattern(pattern) {
@@ -138,7 +184,7 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     return [...tracked].filter((candidate) => path.posix.dirname(candidate) === directory && path.posix.basename(candidate).startsWith(`${stem}.stories.`)).sort();
   }
 
-  function describePath(worktree, file, tracked, texts) {
+  function describePath(worktree, file, tracked, texts, readers) {
     const normalized = file.replace(/^\.\//, "").replace(/\/$/, "");
     const isFile = tracked.has(normalized);
     const entry = { path: normalized, tracked: isFile || [...tracked].some((candidate) => candidate.startsWith(`${normalized}/`)), kind: isFile ? "file" : "directory" };
@@ -148,6 +194,7 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     entry.featureMap = texts.featureMap ? featureMapIds(texts.featureMap, normalized) : [];
     if (!isFile) return { ...entry, importers: null, tests: null, stories: null };
     const all = importers(worktree, normalized, tracked);
+    const fileReaders = (readers.get(normalized) ?? []).map(({ test }) => test);
     const tests = [...new Set([...all.filter((item) => isTestFile(item)), ...siblingTests(normalized, tracked)])].sort();
     const stories = [...new Set([...all.filter((item) => STORY.test(item)), ...siblingStories(normalized, tracked)])].sort();
     const hosts = all.filter((item) => !isTestFile(item) && !STORY.test(item));
@@ -158,7 +205,7 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
         other: hosts.filter((item) => !COMPONENT.test(item)).slice(0, MAX_LIST),
         total: hosts.length,
       },
-      tests: tests.slice(0, MAX_LIST),
+      tests: [...new Set([...tests.slice(0, MAX_LIST), ...fileReaders])].sort(),
       stories: stories.slice(0, MAX_LIST),
     };
   }
@@ -181,11 +228,12 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
       codeowners: readIf(CODEOWNERS_PATHS),
       featureMap: featureMap ? readIf([...tracked].filter((file) => new RegExp(featureMap).test(file)).slice(0, 1)) : null,
     };
+    const readers = fileReaderTests(worktree, paths.map(file => file.replace(/^\.\//, "")), tracked, read);
     return {
       schema: PACK_SCHEMA,
       head: git(worktree, ["rev-parse", "HEAD"]).stdout.trim(),
       source: providerDataOr(bound, "graph", "packSource", WORKTREE_SOURCE),
-      paths: paths.map((file) => describePath(worktree, file, tracked, texts)),
+      paths: paths.map((file) => describePath(worktree, file, tracked, texts, readers)),
       precedents: terms.filter((term) => term.length >= MIN_TERM).map((term) => precedents(worktree, term)),
       graphCallsStillOwed: graphCallsStillOwed(bound),
     };

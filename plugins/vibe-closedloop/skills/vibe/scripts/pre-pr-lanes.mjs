@@ -5,11 +5,13 @@
 // main broke four times in one day in suites PR CI does not run.
 //
 // Usage:
-//   pre-pr-lanes.mjs run    --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>) [--main-worktree <checkout of captured main> --main-sha <sha>]
-//   pre-pr-lanes.mjs record [--source <external source JSON; required for uncommitted inputs>] --worktree <path> --head <sha the run tested> --command "<lane command>" --result pass|fail (--report <initial lane report> | --impact <qa-impact JSON>) [--targeted-specs '<JSON list>' --graph-query '<exact tool arguments JSON>' --graph-session <native thread> --graph-turn <completed turn>]
+//   pre-pr-lanes.mjs run    [--background] --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>) [--main-worktree <checkout of captured main> --main-sha <sha>]
+//   pre-pr-lanes.mjs witness --worktree <path> --head <sha> --command "<lane command>" [--env KEY]... [--outcomes <file the run writes>]
+//   pre-pr-lanes.mjs record [--source <external source JSON; required for uncommitted inputs>] --worktree <path> --head <sha the run tested> --command "<lane command>" --result pass|fail [--witness <witness JSON> [--env KEY=VALUE]...] (--report <initial lane report> | --impact <qa-impact JSON>) [--targeted-specs '<JSON list>' --graph-query '<exact tool arguments JSON>' --graph-session <native thread> --graph-turn <completed turn>]
 //   pre-pr-lanes.mjs record --result main-preexisting --main-sha <origin/main commit it also fails on> --failures <JSON {branch, main}: [{id, assertion}] each> --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>)
-//   pre-pr-lanes.mjs record --ran-on <host> --proof-commit <sha the remote run tested> --git-tree <its Git tree> --worktree <path> --head <clean local HEAD> --command "<lane command>" --result pass|fail (--report <initial lane report> | --impact <qa-impact JSON>)
-//   pre-pr-lanes.mjs record --cloud-result <cloud-worker validation JSON> --worktree <path> --head <clean local HEAD> --command "<exact lane recipe>" --result pass (--report <workflow lane report> | --impact <qa-impact JSON>)
+//   pre-pr-lanes.mjs record --ran-on <host> --proof-commit <remote HEAD> --git-tree <remote Git tree> [--witness <remote witness JSON> --run-log <remote log>; required for a pass] --worktree <path> --head <clean local HEAD> --command "<lane command>" --result pass|fail (--report <initial lane report> | --impact <qa-impact JSON>)
+//   pre-pr-lanes.mjs record --cloud-result <cloud-worker validation JSON> --run-log <the lane's retained output> --worktree <path> --head <clean local HEAD> --command "<exact lane recipe>" --result pass (--report <workflow lane report> | --impact <qa-impact JSON>)
+//   pre-pr-lanes.mjs record --result env-skip --timed-out '<JSON list of test ids>' --outcomes <the run's Playwright JSON report or [{id, status}] JSON> --witness <witness JSON> [--env KEY=VALUE]... --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>)
 //   pre-pr-lanes.mjs check  --worktree <path> (--report <initial lane report> | --impact <qa-impact JSON>) [--skip <regex> --skip-ruling "<who, when, where>"]
 //
 // The report's lane commands are its 4-space-indented lines that start with a
@@ -17,7 +19,9 @@
 // assignments the lane's CI step binds; a trailing ` (<detail>)` is not part of
 // the command. A JSON report with a github-workflow source binds the exact
 // job/matrix recipes to the declared workflow at HEAD. These recipes identify
-// CI jobs and are recorded after execution by their owning CI/harness.
+// CI jobs and are recorded after execution by their owning CI/harness, or replayed on the
+// heavy host with `run --fleet-where remote` (workflow-lane-replay.mjs: the job's steps with its
+// Node, `CI`, Python and env, none of the agent's variables) and recorded by that run.
 // A text report that says nothing changed needs no lane. `check`
 // prints `MISSING-LANE <command>` for each lane with no passing record for that scope
 // and exits 1; a report it cannot read exits 2. After automated QA, `--impact`
@@ -32,14 +36,16 @@
 // `CACHED-LANE <command> (reused from <sha>: not a fresh run)`; a cached record
 // is never a `pass`, and without the flag it counts as missing.
 //
-// `check --reuse-unaffected <qa-impact request JSON>` (off by default) also
+// `check --reuse-unaffected <qa-impact request JSON>` (the writer's required check after a commit on reviewed and laned
+// evidence, with the last fresh boundary as `lastQa.boundary`; without the flag nothing is reused) also
 // accepts a lane with no passing record for the scope when an earlier FRESH pass recorded at
 // the request's `lastQa.boundary` commit (committed inputs only) is untouched by what changed
 // since: qa-impact.mjs is recomputed in this worktree, and a lane counts as untouched when
 // the outcome is None, or when every changed file names its lanes in `laneSelections` and
 // this lane is not among them. A changed file with no lane entry, or a lane that is not
 // named, is never reused. It records the lane `cached` and prints `CACHED-LANE <command>
-// (reused from <sha>: ...; not a fresh run)`; a cached record is never a `pass`.
+// (reused from <sha>: ...; not a fresh run)`; a cached record is never a `pass`. It also prints `REVIEW-ROLES <roles>`:
+// the reviewer roles the same delta affects (review-impact.mjs reviewRolePlan), every role when it cannot be computed.
 //
 // Every lane the report names is required, e2e lanes included: a pull request
 // once merged with two Desktop E2E reds because this check skipped e2e lanes
@@ -79,26 +85,55 @@
 // this clone may never receive: it needs a clean worktree whose
 // HEAD's Git tree is `--git-tree`, records this HEAD's source, and adds
 // `ranOn: { host, proofCommit, gitTree, command }`; the proof commit is never resolved here.
+// Lane runs are coordinator background jobs, never a worker turn's foreground: `run --background` starts the
+// run detached (log under <gitdir>/vibe-lane-runs/) and returns; the run records its own result. While it runs its
+// record is `running`; a run whose process died first is reported `INTERRUPTED-LANE` and counts as neither a pass nor a
+// failure, as does one killed by a signal. A fleet heavy slot that refuses before the command starts (lane-outcomes.mjs
+// FLEET_REFUSALS) prints `REFUSED-LANE`, records nothing and exits with the slot's code. On a machine whose fleet config
+// bars heavy work (LOCAL_HEAVY_BARRED=1, read as fleet.sh reads it) `run` refuses every local lane with exit 78,
+// as `witness` does; it takes no fleet option.
+// `record --result env-skip` is an environmental skip: it names the exact timed-out test ids, and the run's outcomes
+// must show every other test passed, or it is refused. It needs a `witness` run whose own `--outcomes` file that is; `check` then prints `ENV-SKIPPED-LANE` for it.
 // `record --cloud-result` instead verifies cloud-worker's host, GitHub repository,
 // exact commit and passing recipe against clean HEAD, then records that complete provenance.
+//
+// A plain `record --result pass` needs `--witness`: `witness` runs the lane command in the
+// worktree and keeps its log, the HEAD and tree it ran at, the command, its exit code and the
+// values of each `--env KEY` it was given, in the session's git dir (`vibe-lane-witnesses/`). The
+// record declares that environment with `--env KEY=VALUE` and is refused unless its head, tree,
+// command and environment match the witness; `check` re-reads the witness and its log and reports
+// `WITNESS-MISMATCH-LANE` for a record that no longer matches, which then counts as missing. A
+// A remote slot pass carries the runner's `--witness` plus its copied `--run-log`. A cloud pass
+// uses the cloud result and the retained lane stream. Both compare the log hash against the runner's
+// copy, as well as comparing the witnessed proof HEAD, Git tree, command and lane environment.
+//
+// Lane records belong to the session's writer. A launched reviewer or verifier
+// (agent-models.mjs LAUNCHED_AGENT_ENV), or a process that cannot write the session's git dir
+// (a read-only reviewer sandbox), is refused `run`, `witness` and `record` with a message naming
+// the writer; its `check` writes nothing and prints `RECORDS-LEFT-TO-WRITER`.
 
 import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
-import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parseArgs } from "node:util";
 import { credentialLimitation } from "./engineering-limitation.mjs";
 import { fileURLToPath } from "node:url";
 import { qaImpactDirectCommitScope, qaImpactRequest } from "../../handoff/scripts/qa-impact.mjs";
 import { repositoryLaneReportProblems } from "../../handoff/scripts/ci-job-shape.mjs";
-import { containerizedE2eIdentityProblem, RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
+import { containerizedE2eIdentityProblem } from "../../handoff/scripts/e2e-tier.mjs";
 import { targetedTestsRuling } from "../../handoff/scripts/targeted-tests-ruling.mjs";
+import { reviewRolePlan } from "../../handoff/scripts/review-impact.mjs";
 import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } from "./lane-cache.mjs";
 import { storyTypecheckLane } from "./story-typecheck.mjs";
+import { launchedReviewerOrVerifier } from "./agent-models.mjs";
+import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
+import { declaredEnvironment, remoteRun, remoteRunLog, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
+export { witnessProblem };
+import { environmentalSkipProblem, interruptedRuns, LANE_RECORDS_FILE, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -106,9 +141,9 @@ const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { testedHead, testedSource, sourceIdentity, sameSource, withStableSource, committedSourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { readCodexTurnItems } = await vibeCore("lib/handoff/scripts/codex-review-runtime.mjs");
-const { readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
+const { fleetHeavyPolicy, HEAVY_BAR_EXIT, HEAVY_BAR_MESSAGE } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const FLEET_SCRIPT = fileURLToPath(new URL("../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
 
 const LANE_LINE = /^ {4}((?:[A-Za-z_][A-Za-z0-9_]*=(?:'(?:[^']|'\\'')*'|\S+)\s+)*(?:pnpm|npm|npx|yarn|node)\s.*?)(?:\s+\(.*\))?\s*$/;
@@ -116,7 +151,6 @@ const NOTHING = /nothing to cover|No paths changed/i;
 // The repo's web Playwright lanes (`pnpm test:e2e`, `pnpm test:web-smoke`); a lane naming desktop is the Electron one.
 const WEB_E2E = /\b(?:test:e2e|test:web-smoke)\b/;
 const DESKTOP = /\bdesktop\b/i;
-const E2E_SPEC = /(?:^|\/)e2e(?:\/|.*\/)[^/]+\.(?:spec|test)\.[cm]?[jt]sx?$/i;
 const TARGETED_POLICY = [
   /An e2e lane \(`e2e`, `desktop-e2e`\) is the exception/i,
   /test[^\n]*changes/i,
@@ -205,12 +239,16 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
   if (values["fleet-where"] === "remote" && source.diffSha256 !== NO_DIFF) {
     throw new Error("remote fleet lane needs a clean worktree so the target can prove the same HEAD");
   }
-  const command = values["fleet-where"] === "remote"
-    ? `test "$(git rev-parse HEAD)" = ${source.head} || { echo "fleet lane HEAD does not match ${source.head}" >&2; exit 78; }; ${values.command}`
-    : values.command;
+  if (values.recipe) {
+    // The job's recipe, base64url JSON, goes to workflow-lane-replay.mjs in the vibe plugin installed on the heavy host.
+    return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], "remote", "slot", "heavy", values["fleet-owner"], tree,
+      "--installed-plugin-script", "lib/vibe/scripts/workflow-lane-replay.mjs", source.head, Buffer.from(values.command.trim()).toString("base64url")],
+    receipt: { where: "remote", owner: values["fleet-owner"], head: source.head, replay: "workflow-job" } };
+  }
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
+  admission.push("--expected-head", source.head);
   return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
-    values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []), "sh", "-lc", command], receipt: { where: values["fleet-where"], owner: values["fleet-owner"], head: source.head } };
+    values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []), "sh", "-lc", values.command], receipt: { where: values["fleet-where"], owner: values["fleet-owner"], head: source.head } };
 }
 
 function sameSelection(record, selection) {
@@ -221,7 +259,8 @@ function sameSelection(record, selection) {
 export function missingLanes(lanes, records, selection) {
   return lanes.filter((lane) => !records.some((record) => record.command === lane && sameSelection(record, selection)
     && ((record.result === "pass" && record.targeted === undefined)
-      || (record.result === "main-preexisting" && verifiedMainFailureEvidence(record)))));
+      || (record.result === "main-preexisting" && verifiedMainFailureEvidence(record))
+      || (record.result === "env-skip" && record.envSkip?.timedOut?.length > 0))));
 }
 
 /** The lanes left for CI on this machine: web e2e without the staging identities, Desktop e2e without the harness. */
@@ -238,7 +277,7 @@ export function notRunLanes(lanes, records, selection, { identity, harness, work
 }
 
 function recordsFile(worktree) {
-  return path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "vibe-lane-results.json");
+  return path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), LANE_RECORDS_FILE);
 }
 
 const LOCK_STALE_MS = 30_000;
@@ -278,6 +317,45 @@ function withRecordsLock(worktree, change) {
   }
 }
 
+/** Who owns the session's lane records, for a refusal: the writer recorded in the git dir, by worker id when known. */
+function laneRecordOwner(worktree) {
+  try {
+    const ledger = JSON.parse(readFileSync(path.join(path.dirname(recordsFile(worktree)), "vibe-writer.json"), "utf8"));
+    if (typeof ledger?.workerId === "string" && ledger.workerId) return `the session's writer (${ledger.workerId})`;
+  } catch {
+    // No writer is recorded for this worktree.
+  }
+  return "the session's writer";
+}
+
+/**
+ * Why this process may not write lane records, or null: a launched reviewer or verifier, or a git dir it cannot
+ * write (a read-only sandbox, such as a Codex reviewer thread's).
+ */
+export function laneWriteRefusal(worktree, env = process.env) {
+  const tell = "; report the lane to the writer, who runs, witnesses and records it";
+  const agent = launchedReviewerOrVerifier(env);
+  if (agent) return `${agent} cannot write lane records: they belong to ${laneRecordOwner(worktree)}${tell}`;
+  const probe = `${recordsFile(worktree)}.probe-${process.pid}`;
+  try {
+    mkdirSync(probe);
+    rmSync(probe, { recursive: true, force: true });
+    return null;
+  } catch (error) {
+    if (!["EACCES", "EPERM", "EROFS"].includes(error?.code)) throw error;
+    return `this process cannot write the session's lane records (${error.code}): they belong to ${laneRecordOwner(worktree)}${tell}`;
+  }
+}
+
+/** Writes `check`'s records, or leaves them to the writer when this process may not write them. */
+function storeRecords(values, records) {
+  if (values.recordsRefusal) {
+    values.recordsLeft = true;
+    return;
+  }
+  writeRecords(values.worktree, records);
+}
+
 /** The session's recorded lane results (`vibe-lane-results.json` in the worktree's git dir), or [] when none exist. */
 export function readRecords(worktree) {
   const file = recordsFile(worktree);
@@ -289,11 +367,12 @@ function reuseCachedLanes(values, lanes, records, selected) {
   const covered = [];
   const written = [];
   const head = selected.source.head;
+  const verified = records.filter((record) => !witnessProblem(record));
   for (const lane of missingLanes(lanes, records, selected)) {
     const key = laneKeyFor(values.worktree, { command: lane, base: values.base, config: values.config });
     const existing = records.find((record) => record.command === lane && sameSelection(record, selected) && record.result === CACHED_RESULT);
-    const earlier = findReusable(records, key);
-    if (existing && key && existing.cacheKey === key) {
+    const earlier = findReusable(verified, key);
+    if (existing && key && existing.cacheKey === key && earlier) {
       covered.push({ lane, from: existing.reusedFrom.head });
     } else if (earlier) {
       written.push({ ...cachedRecord({ command: lane, head, key, source: earlier }), source: selected.source, laneKey: selected.laneKey });
@@ -304,7 +383,7 @@ function reuseCachedLanes(values, lanes, records, selected) {
   const stale = (record) => isCached(record) && !covered.some((item) => item.lane === record.command && item.from === record.reusedFrom?.head);
   if (written.length || records.some(stale)) {
     const kept = records.filter((record) => !stale(record));
-    writeFileSync(recordsFile(values.worktree), `${JSON.stringify([...kept, ...written], null, 2)}\n`);
+    storeRecords(values, [...kept, ...written]);
   }
   return covered;
 }
@@ -325,17 +404,22 @@ export function lanesTouchedSince(request, impact) {
   return touched;
 }
 
-/** The lanes an earlier fresh pass covers because nothing since touched them; new matches are recorded and cached records that no longer hold are dropped. */
+/**
+ * The lanes an earlier fresh pass covers because nothing since touched them, with the delta's impact (null when it
+ * cannot be computed); new matches are recorded and cached records that no longer hold are dropped.
+ */
 function reuseUnaffectedLanes(values, lanes, records, selected, already) {
   const request = JSON.parse(readFileSync(values["reuse-unaffected"], "utf8"));
   const boundary = git(values.worktree, ["rev-parse", "--verify", `${request.lastQa.boundary}^{commit}`]);
-  const impact = unaffectedImpact(values.worktree, request, boundary);
+  // A delta qa-impact cannot classify (a changed file no lane selection names) reuses nothing: every lane runs again.
+  let impact = null, why = null;
+  try { impact = unaffectedImpact(values.worktree, request, boundary); } catch (error) { why = error.message; }
   const touched = impact && lanesTouchedSince(request, impact);
   const covered = [];
   const written = [];
   for (const lane of missingLanes(lanes, records, selected).filter((name) => !already.some((item) => item.lane === name))) {
     const earlier = touched && !touched.has(lane)
-      ? records.find((record) => record.command === lane && record.result === "pass" && record.provenance !== Provenance.Cached && record.head === boundary && record.source?.diffSha256 === NO_DIFF)
+      ? records.find((record) => record.command === lane && record.result === "pass" && record.provenance !== Provenance.Cached && record.head === boundary && record.source?.diffSha256 === NO_DIFF && !witnessProblem(record))
       : undefined;
     if (!earlier) continue;
     const key = createHash("sha256").update(JSON.stringify({ unaffectedSince: boundary, impact: impact.laneKey ?? null, command: lane })).digest("hex");
@@ -346,9 +430,9 @@ function reuseUnaffectedLanes(values, lanes, records, selected, already) {
   const holds = (record) => covered.some((item) => item.lane === record.command && item.from === record.reusedFrom?.head);
   const stale = (record) => record.unaffectedSince && record.result === CACHED_RESULT && lanes.includes(record.command) && sameSelection(record, selected) && !holds(record);
   if (written.length || records.some(stale)) {
-    writeFileSync(recordsFile(values.worktree), `${JSON.stringify([...records.filter((record) => !stale(record)), ...written], null, 2)}\n`);
+    storeRecords(values, [...records.filter((record) => !stale(record)), ...written]);
   }
-  return covered;
+  return { covered, impact, request, boundary, why };
 }
 
 function selectedScope(values, command) {
@@ -398,9 +482,10 @@ function targetedScope(values) {
 }
 
 /** How to record a targeted E2E lane, printed where the lane is missing or its record is refused. */
-const TARGETED_RECORD = "after the graph-selected specs and every E2E spec the change adds or edits pass, record the owning lane with "
-  + "pre-pr-lanes.mjs record --targeted-specs '<JSON list of those specs>' --graph-query '<the graph test lookup's exact arguments JSON: "
-  + "the checkout's repository and the whole changed-file set, deletions included>' and one graph proof: --graph-session <native thread> "
+const TARGETED_RECORD = "run the graph-selected specs for this lane and every E2E spec the change adds or edits under pre-pr-lanes.mjs witness, "
+  + "then record the owning lane with pre-pr-lanes.mjs record --witness <its witness JSON> --env <KEY=VALUE it ran with> "
+  + "--targeted-specs '<JSON list of those specs>' --graph-query '<the graph test lookup's exact arguments JSON: "
+  + "the checkout's repository and the whole changed-file set, deletions included; read every page it names in the same turn>' and one graph proof: --graph-session <native thread> "
   + "--graph-turn <completed turn> in Codex, or --graph-launcher-result <owned Claude launcher result> in Claude; check then prints TARGETED-LANE";
 
 /** Whether the target repository explicitly permits graph-selected local E2E instead of the full lane. */
@@ -418,41 +503,6 @@ function parseTargetedSpecs(raw) {
     throw new Error("--targeted-specs must be a non-empty JSON list or comma-separated list of repository-relative spec paths");
   }
   return [...new Set(value.map((item) => item.trim()))].sort();
-}
-
-function parsedToolResult(item) {
-  if (item?.result?.structuredContent && typeof item.result.structuredContent === "object") return item.result.structuredContent;
-  const text = (item?.result?.content ?? []).filter((block) => block?.type === "text" && typeof block.text === "string");
-  if (!text.length) throw new Error("the graph tool call has no structured result");
-  return capturedJson(text.map((block) => block.text).join("\n"));
-}
-
-function relativePath(file) {
-  return typeof file === "string" && !file.includes("\\") && !file.startsWith("...")
-    && file.split("/").every((part) => part && part !== "." && part !== "..");
-}
-
-/** Reject capped results and read only the graph's spec records, never incidental paths in its prose. */
-function graphSpecs(entries, total = entries?.length) {
-  if (!Array.isArray(entries) || entries.length !== total) throw new Error("the graph E2E spec result is incomplete");
-  const paths = entries.map((entry) => typeof entry === "string" ? entry : entry?.spec ?? entry?.path ?? entry?.test ?? entry?.file);
-  if (paths.some((file) => !relativePath(file) || !E2E_SPEC.test(file))) throw new Error("the graph E2E spec result is incomplete or contains an invalid path");
-  return paths;
-}
-
-function graphResult(result) {
-  const desktop = result?.desktop_e2e;
-  const tier = result?.tier2;
-  const mode = desktop?.verdict ?? result?.mode ?? (tier ? "SELECTED" : null);
-  if (mode !== "RUN_ALL" && mode !== "SELECTED") throw new Error("the graph tool has no usable E2E verdict");
-  const direct = tier ? graphSpecs(tier.rows ?? [], tier.candidates_total) : graphSpecs(result.direct_evidence ?? []);
-  const start = desktop?.start_here;
-  const ruled = mode === "RUN_ALL"
-    ? (desktop ? graphSpecs(start?.specs, start?.specs_total) : graphSpecs(result.start_here))
-    : (desktop?.verdict === "SELECTED" ? graphSpecs(desktop.specs, desktop.specs_total) : graphSpecs(result.selected ?? []));
-  const selected = [...new Set([...ruled, ...direct])].sort();
-  if (mode === "RUN_ALL" && selected.length === 0) throw new Error("RUN_ALL has no start-here or direct-evidence specs for targeted validation");
-  return { mode, selected };
 }
 
 function assertGraphScope(values, graph, scope) {
@@ -478,60 +528,19 @@ function assertGraphScope(values, graph, scope) {
   throw new Error("the observed graph query must cover the exact changed-file scope of this worktree");
 }
 
-function requiredTargetedSpecs(graph, scope) {
-  return [...new Set([...graph.result.selected, ...scope.changedSpecs])].sort();
+/** The specs a targeted record of `lane` must list: its graph selection plus each changed spec on its surface. */
+function requiredTargetedSpecs(graph, scope, lane) {
+  const desktop = isDesktopE2eLane(lane);
+  const selected = graph.result[desktop ? "desktop" : "web"];
+  if (!Array.isArray(selected)) {
+    throw new Error(`the graph result has unread pages: read the remaining pages (${selected?.unread ?? "every page"}) in the same turn, then record again`);
+  }
+  const changed = scope.changedSpecs.filter((file) => DESKTOP.test(file) === desktop);
+  return [...new Set([...selected, ...changed])].sort();
 }
 
-/** A successful native graph tool item normalized into the exact spec selection it returned. */
-export function graphSelectionFromItem(item, selector) {
-  if (item?.type !== "mcpToolCall" || item.status !== "completed" || item.tool !== selector || typeof item.id !== "string") return null;
-  const result = parsedToolResult(item);
-  return { toolCallId: item.id, query: JSON.stringify(item.arguments ?? {}),
-    repository: typeof result?.repo === "string" ? result.repo : null, result: graphResult(result) };
-}
 
-async function nativeGraphSelection(values, readTurn = readCodexTurnItems) {
-  const selector = values.graphSelector ?? providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null);
-  if (typeof selector !== "string" || !selector) throw new Error("the bound provider does not name a graph selector for targeted E2E");
-  const native = await readTurn(values["graph-session"], values["graph-turn"]);
-  const calls = native.items.map((item) => graphSelectionFromItem(item, selector)).filter(Boolean);
-  if (calls.length !== 1) throw new Error(`the completed native turn needs exactly one successful ${selector} graph call`);
-  return { ...calls[0], runtime: "codex", sessionId: values["graph-session"], turnId: values["graph-turn"] };
-}
-
-function claudeToolResult(block) {
-  const text = typeof block?.content === "string" ? block.content
-    : (block?.content ?? []).filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("\n");
-  try { return capturedJson(text); } catch { throw new Error("the Claude graph tool result is not JSON"); }
-}
-
-function claudeGraphSelection(values, selector) {
-  const {text: resultText, fingerprint: resultEvidence} = readEvidence(values["graph-launcher-result"]);
-  const launcher = JSON.parse(resultText);
-  const currentSource = sourceIdentity(values.worktree);
-  if (launcher.runtime !== "claude" || launcher.status !== "DONE" || !launcher.sessionId || !launcher.tracePath
-    || !sameSource(launcher.source, currentSource)) throw new Error("the Claude graph launcher result is not DONE on the current source");
-  const {text: traceText, fingerprint: traceEvidence} = readEvidence(launcher.tracePath);
-  const events = traceText.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const blocks = events.flatMap((event) => event?.message?.content ?? []);
-  const tools = blocks.filter((block) => block?.type === "tool_use" && typeof block.name === "string"
-    && block.name.slice(block.name.lastIndexOf("__") + 2).replaceAll("-", "_") === selector);
-  if (tools.length !== 1 || typeof tools[0].id !== "string") throw new Error(`the Claude trace needs exactly one ${selector} graph call`);
-  const result = blocks.find((block) => block?.type === "tool_result" && block.tool_use_id === tools[0].id && !block.is_error);
-  if (!result) throw new Error("the Claude graph call has no successful tool result");
-  const selected = graphSelectionFromItem({ type: "mcpToolCall", id: tools[0].id, tool: selector, status: "completed",
-    arguments: tools[0].input ?? {}, result: { structuredContent: claudeToolResult(result) } }, selector);
-  return { ...selected, runtime: "claude", sessionId: launcher.sessionId, evidence: { result: resultEvidence, trace: traceEvidence } };
-}
-
-async function observedGraphSelection(values, readTurn = readCodexTurnItems) {
-  const selector = values.graphSelector ?? providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null);
-  if (typeof selector !== "string" || !selector) throw new Error("the bound provider does not name a graph selector for targeted E2E");
-  if (values["graph-launcher-result"]) return claudeGraphSelection(values, selector);
-  return nativeGraphSelection({ ...values, graphSelector: selector }, readTurn);
-}
-
-export async function targetedRecord(values, lane, readTurn = readCodexTurnItems) {
+export async function targetedRecord(values, lane, readTurn) {
   const baseSupplied = [values["targeted-specs"], values["graph-query"]];
   const nativeSupplied = [values["graph-session"], values["graph-turn"]];
   const launcherSupplied = values["graph-launcher-result"] !== undefined;
@@ -550,7 +559,7 @@ export async function targetedRecord(values, lane, readTurn = readCodexTurnItems
   if (graph.query !== graphQuery) throw new Error("--graph-query must exactly match the observed graph tool arguments JSON");
   const scope = targetedScope(values);
   assertGraphScope(values, graph, scope);
-  const required = requiredTargetedSpecs(graph, scope);
+  const required = requiredTargetedSpecs(graph, scope, lane);
   if (!sameStringList(specs, required)) throw new Error(`--targeted-specs must exactly match graph-selected plus added or edited E2E specs: ${required.join(", ")}`);
   return { specs, graphQuery, graph, changedFiles: scope.changedFiles };
 }
@@ -560,13 +569,13 @@ function sameStringList(left, right) {
 }
 
 /** Valid targeted E2E receipts for the current source and changed-file scope. */
-export async function targetedE2eCoverage(values, lanes, records, selected, readTurn = readCodexTurnItems) {
+export async function targetedE2eCoverage(values, lanes, records, selected, readTurn) {
   if (!allowsTargetedE2e(values.worktree)) return [];
   const scope = targetedScope(values);
   const covered = [];
   for (const lane of lanes) {
     if (!isWebE2eLane(lane) && !isDesktopE2eLane(lane)) continue;
-    const record = records.find((item) => item.command === lane && item.result === "pass" && item.targeted
+    const record = records.find((item) => item.command === lane && item.result === "pass" && item.targeted && !witnessProblem(item)
       && typeof item.targeted.graphQuery === "string" && item.targeted.graphQuery.trim()
       && sameSelection(item, selected) && sameStringList(item.targeted.changedFiles, scope.changedFiles));
     if (!record) continue;
@@ -581,7 +590,8 @@ export async function targetedE2eCoverage(values, lanes, records, selected, read
     if (current.toolCallId !== record.targeted.graph?.toolCallId || current.query !== record.targeted.graphQuery
       || current.runtime !== record.targeted.graph?.runtime || JSON.stringify(current.result) !== JSON.stringify(record.targeted.graph?.result)
       || (current.runtime === "claude" && JSON.stringify(current.evidence) !== JSON.stringify(record.targeted.graph?.evidence))) continue;
-    const required = requiredTargetedSpecs(current, scope);
+    let required;
+    try { required = requiredTargetedSpecs(current, scope, lane); } catch { continue; }
     if (sameStringList(record.targeted.specs, required)) covered.push({ lane, specs: record.targeted.specs });
   }
   return covered;
@@ -609,21 +619,46 @@ async function main(argv) {
     "main-worktree": { type: "string" }, "main-sha": { type: "string" }, failures: { type: "string" },
     "reuse-cache": { type: "boolean" }, "reuse-unaffected": { type: "string" }, base: { type: "string" }, config: { type: "string", multiple: true },
     "ran-on": { type: "string" }, "proof-commit": { type: "string" }, "git-tree": { type: "string" },
-    "cloud-result": { type: "string" },
+    "cloud-result": { type: "string" }, "run-log": { type: "string" },
     "fleet-where": { type: "string" }, "fleet-orch": { type: "string" }, "fleet-owner": { type: "string" },
     targeted: { type: "string" }, "targeted-ruling-id": { type: "string" }, "targeted-ruling-source": { type: "string" },
     "targeted-specs": { type: "string" }, "graph-query": { type: "string" }, "graph-session": { type: "string" }, "graph-turn": { type: "string" }, "graph-launcher-result": { type: "string" },
-    ticket: { type: "string" }, rulings: { type: "string" },
+    ticket: { type: "string" }, rulings: { type: "string" }, witness: { type: "string" }, env: { type: "string", multiple: true },
+    background: { type: "boolean" }, "timed-out": { type: "string" }, outcomes: { type: "string" },
   } });
   if (!values.worktree) throw new Error("--worktree is required");
+  if (["run", "record", "witness"].includes(command)) {
+    const refusal = laneWriteRefusal(values.worktree);
+    if (refusal) throw new Error(refusal);
+  }
+  const fleetFlag = command === "witness" && ["fleet-where", "fleet-orch", "fleet-owner"].find((key) => values[key] !== undefined);
+  if (fleetFlag) throw new Error(`witness runs here and takes no --${fleetFlag}`);
+  if ((command === "witness" || (command === "run" && values["fleet-where"] !== "remote")) && values.command?.trim() && fleetHeavyPolicy(process.env, values["fleet-orch"], values.worktree).barred) {
+    process.stderr.write(`REFUSED-LANE ${values.command.trim()}: ${HEAVY_BAR_MESSAGE}; nothing recorded\n`);
+    return HEAVY_BAR_EXIT;
+  }
+  if (command === "witness") {
+    if (!values.command?.trim()) throw new Error("witness needs --head and --command");
+    return witnessRun(values, testedSource(values.worktree, values.head));
+  }
   if (command === "run" || command === "record") {
-    if (!values.command?.trim() || (command === "record" && !["pass", "fail", "main-preexisting"].includes(values.result))) throw new Error(`${command} needs --head, --command${command === "record" ? " and --result pass|fail|main-preexisting" : ""}`);
+    if (!values.command?.trim() || (command === "record" && !["pass", "fail", "main-preexisting", "env-skip"].includes(values.result))) throw new Error(`${command} needs --head, --command${command === "record" ? " and --result pass|fail|main-preexisting|env-skip" : ""}`);
     if ((values.result === "main-preexisting") !== Boolean(command === "record" && values.failures)) {
       throw new Error("record --result main-preexisting needs --main-sha and --failures, and --failures goes only with it");
     }
+    if ((values.result === "env-skip") !== Boolean(command === "record" && values["timed-out"] !== undefined && values.outcomes)) {
+      throw new Error("record --result env-skip needs --timed-out <JSON list of test ids> and --outcomes <the run's test results>, and they go only with it");
+    }
+    if (command === "run" && values.background) {
+      const started = startLaneInBackground(git(values.worktree, ["rev-parse", "--absolute-git-dir"]), argv.slice(1).filter((word) => word !== "--background"));
+      process.stdout.write(`LANE-STARTED ${values.command.trim()} pid=${started.pid} log=${started.log}: it records its own result; pre-pr-lanes.mjs check reports it RUNNING-LANE until then\n`);
+      return 0;
+    }
     const source = testedSource(values.worktree, values.head);
     const tested = source.head;
-    const ranOn = command === "record" ? remoteRun(values, source) : null;
+    const cloudEvidence = command === "record" && values["cloud-result"] !== undefined
+      ? evidenceFingerprint(values["cloud-result"]) : null;
+    const ranOn = command === "record" ? remoteRun(values, source, cloudEvidence) : null;
     if (command === "record") {
       if (!ranOn && !values.source && source.diffSha256 !== createHash('sha256').digest('hex')) {
         throw new Error('record of uncommitted inputs needs --source <JSON identity captured by the external runner>');
@@ -631,10 +666,36 @@ async function main(argv) {
       if (values.source && !sameSource(JSON.parse(values.source), source)) throw new Error('record --source does not match the current inputs');
     }
     const selected = { ...selectedScope(values, values.command.trim()), source };
-    if (command === "run" && selected.workflowCommands?.includes(values.command.trim())) {
-      throw new Error("a workflow recipe is a CI lane identity. Run its job or matrix entry in the owning harness, then use record with its exact recipe and source evidence");
+    values.recipe = command === "run" && selected.workflowCommands?.includes(values.command.trim());
+    if (values.recipe && values["fleet-where"] !== "remote") {
+      throw new Error("a workflow recipe is a CI lane identity. Replay its job on the heavy host with run --fleet-where remote, or run its job or matrix entry in the owning harness, then use record with its exact recipe and source evidence");
     }
     const targetedReceipt = command === "record" ? await targetedRecord(values, values.command.trim()) : null;
+    if (command === "run" && (values.witness || values.env)) throw new Error("run is its own witness; --witness and --env go with record");
+    const witnessable = command === "record" && ["pass", "env-skip"].includes(values.result);
+    if (witnessable && ranOn?.source !== "cloud-worker" && !values.witness) {
+      throw new Error(`${values.result === "pass" ? "a recorded pass" : "record --result env-skip"} needs --witness <witness JSON>: run the lane under pre-pr-lanes.mjs witness --worktree <path> --head <sha> `
+        + "--command \"<lane command>\" [--env KEY]... [--outcomes <file the run writes, for an env-skip>] so its log, HEAD and tree are captured when it runs, then record it with --env KEY=VALUE for each key");
+    }
+    if (command === "record" && values["run-log"] !== undefined && !ranOn) throw new Error("--run-log is a remote run's log; it goes with --ran-on or --cloud-result");
+    const runLog = ranOn && witnessable ? remoteRunLog(values) : null;
+    let envSkip;
+    if (values.result === "env-skip") {
+      let timedOut;
+      try { timedOut = JSON.parse(values["timed-out"]); } catch { timedOut = null; }
+      const tests = readLaneOutcomes(values.outcomes);
+      const problem = environmentalSkipProblem(timedOut, tests);
+      if (problem) throw new Error(`ENV-SKIP-REFUSED ${values.command.trim()}: ${problem}`);
+      envSkip = { timedOut, passed: tests.filter((item) => item.status === "pass").length, outcomes: evidenceFingerprint(values.outcomes) };
+    }
+    let witnessed = command === "record" && values.witness
+      ? { witness: readEvidence(values.witness).fingerprint, environment: declaredEnvironment(values.env ?? []) } : null;
+    if (cloudEvidence && witnessed) throw new Error("--cloud-result is the cloud runner's witness; do not combine it with --witness");
+    if (command === "record" && !witnessed && values.env) throw new Error("--env declares a witnessed run's environment; it goes with --witness");
+    if (witnessed || cloudEvidence) {
+      const problem = witnessProblem({ command: values.command.trim(), head: tested, source, result: values.result, ranOn, runLog, cloudEvidence, envSkip, ...witnessed });
+      if (problem) throw new Error(`record refused: the ${problem}`);
+    }
     if (command === "run" && ["targeted-specs", "graph-query", "graph-session", "graph-turn", "graph-launcher-result"].some((key) => values[key] !== undefined)) {
       throw new Error(`targeted E2E evidence is recorded, never run: ${TARGETED_RECORD}`);
     }
@@ -665,27 +726,48 @@ async function main(argv) {
     if (mainSource && mainSource.diffSha256 !== createHash('sha256').digest('hex')) throw new Error('captured main must be clean to establish a main-preexisting failure');
     if (command === "run") {
       const ticket = containerizedIntent("sh", ["-c", values.command],values.worktree) ? originatingStackTicket(values.worktree) : null;
-      const execute = (tree, expected) => withStableSource(tree, current => {
+      const execute = (tree, expected) => withStableSource(tree, async (current) => {
         if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
         const preflight = lanePreflightProblem(values.command);
         if (preflight) throw new Error(preflight);
         const fleet = fleetLaneInvocation(values, expected, tree, ticket);
-        return fleet
-          ? { status: spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' }).status, fleet: fleet.receipt }
-          : { status: spawnSync(values.command, { cwd: tree, shell: true, stdio: 'inherit' }).status };
+        const run = values.recipe ? await witnessWorkflowRun(fleet, tree, expected, values.command.trim())
+          : fleet ? spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' })
+          : spawnSync(values.command, { cwd: tree, shell: true, stdio: 'inherit' });
+        return { status: run.status, recorded: run.recorded, outcome: laneRunOutcome(run, { fleet: Boolean(fleet?.receipt) && !run.recorded }), fleet: fleet?.receipt };
       }, { head: expected.head });
+      const lane = { command: values.command.trim(), head: tested, source, laneKey: selected.laneKey };
+      // A run killed with its process leaves this record, which check reports as interrupted.
+      withRecordsLock(values.worktree, () => writeRecords(values.worktree, [...readRecords(values.worktree), runningRecord(lane)]));
+      const ours = (record) => record.result === "running" && record.pid === process.pid;
       let unchanged = true;
       let fleetReceipt;
-      try { const execution = execute(values.worktree, source); result = execution.status === 0 ? 'pass' : 'fail'; fleetReceipt = execution.fleet; }
+      try {
+        const execution = await execute(values.worktree, source);
+        const { outcome } = execution;
+        if (outcome.result === "refused" || outcome.result === "interrupted") {
+          withRecordsLock(values.worktree, () => writeRecords(values.worktree, [...readRecords(values.worktree).filter((record) => !ours(record)),
+            ...(outcome.result === "interrupted" ? [{ ...lane, result: "interrupted", reason: outcome.reason, at: new Date().toISOString() }] : [])]));
+          const label = outcome.result === "refused" ? "REFUSED-LANE" : "INTERRUPTED-LANE";
+          process.stdout.write(`${label} ${lane.command} (${outcome.reason}; ${outcome.result === "refused" ? "the lane never started, nothing recorded" : "neither a pass nor a failure; run it again"})\n`);
+          return outcome.result === "refused" ? execution.status : (execution.status ?? 130);
+        }
+        result = outcome.result;
+        fleetReceipt = execution.fleet;
+        witnessed = execution.recorded;
+      }
       catch (error) {
-        if (!error.message.startsWith('SOURCE-MOVED')) throw error;
+        if (!error.message.startsWith('SOURCE-MOVED')) {
+          withRecordsLock(values.worktree, () => writeRecords(values.worktree, readRecords(values.worktree).filter((record) => !ours(record))));
+          throw error;
+        }
         unchanged = false;
         result = 'fail';
         process.stdout.write(`${error.message} during the run\n`);
         const after = git(values.worktree, ['rev-parse', 'HEAD']);
         if (after !== tested) process.stdout.write(`HEAD-MOVED from ${tested.slice(0, 12)} to ${after.slice(0, 12)} during the run\n`);
       }
-      if (result === 'fail' && unchanged && mainTested && execute(values['main-worktree'], mainSource).status !== 0) {
+      if (result === 'fail' && unchanged && mainTested && (await execute(values['main-worktree'], mainSource)).status !== 0) {
         process.stderr.write(`Both runs failed at ${tested} and main ${mainTested}. Record matching test ids and assertions with record --result main-preexisting --main-sha <sha> --failures <file>.\n`);
       }
       values.fleetReceipt = fleetReceipt;
@@ -693,12 +775,15 @@ async function main(argv) {
     const cacheKey = source.diffSha256 === createHash("sha256").digest("hex") ? laneKeyFor(values.worktree, { command: values.command, base: values.base, config: values.config }) : null;
     // Two lanes of one pool finish close together: the read, the change and the write happen under one lock so neither record is lost.
     withRecordsLock(values.worktree, () => {
-      const records = readRecords(values.worktree).filter((record) => !(record.command === values.command.trim() && sameSelection(record, selected)));
-      records.push({ command: values.command.trim(), head: tested, source, laneKey: selected.laneKey, result, provenance: Provenance.Fresh, ...(cacheKey ? { cacheKey } : {}), ...(mainSha ? { mainSha, mainSource } : {}), ...(failures ? { failures, mainFailures } : {}), ...(ranOn ? { ranOn } : {}), ...(values.fleetReceipt ? { fleet: values.fleetReceipt } : {}), ...(targetedReceipt ? { targeted: targetedReceipt } : {}), at: new Date().toISOString() });
+      const all = readRecords(values.worktree);
+      const replaced = (record) => record.command === values.command.trim() && sameSelection(record, selected);
+      const records = all.filter((record) => !replaced(record));
+      const rerun = rerunOf(all.filter(replaced));
+      records.push({ ...(rerun ? { rerunOf: rerun } : {}), command: values.command.trim(), head: tested, source, laneKey: selected.laneKey, result, provenance: Provenance.Fresh, recordedBy: command, ...(witnessed ?? {}), ...(cacheKey ? { cacheKey } : {}), ...(mainSha ? { mainSha, mainSource } : {}), ...(failures ? { failures, mainFailures } : {}), ...(ranOn ? { ranOn } : {}), ...(runLog ? { runLog } : {}), ...(cloudEvidence ? { cloudEvidence } : {}), ...(values.fleetReceipt ? { fleet: values.fleetReceipt } : {}), ...(targetedReceipt ? { targeted: targetedReceipt } : {}), ...(envSkip ? { envSkip } : {}), at: new Date().toISOString() });
       writeRecords(values.worktree, records);
     });
     process.stdout.write(`recorded ${result} for ${values.command.trim()} at ${JSON.stringify(source)}${mainSha ? ` (fails on captured main ${mainSha} too)` : ""}${ranOn ? ` (ran on ${ranOn.host} at ${ranOn.proofCommit})` : ""}\n`);
-    return result === "pass" || result === "main-preexisting" ? 0 : 1;
+    return ["pass", "main-preexisting", "env-skip"].includes(result) ? 0 : 1;
   }
   if (command === "check") {
     const source = sourceIdentity(values.worktree);
@@ -710,24 +795,43 @@ async function main(argv) {
       const impact = selected.impact;
       if (impact && !["None", "Lanes only", "Visual QA"].includes(impact.outcome)) throw new Error("the impact file has no valid qa-impact outcome");
       const skip = values.skip ? new RegExp(values.skip, "i") : null;
+      values.recordsRefusal = laneWriteRefusal(values.worktree);
       const records = readRecords(values.worktree);
+      // A record that no longer matches its run witness is kept on file but never counts as a pass.
+      const unwitnessed = new Set();
+      for (const record of records.filter((item) => item.laneKey === selected.laneKey)) {
+        const problem = witnessProblem(record);
+        if (!problem) continue;
+        unwitnessed.add(record);
+        process.stdout.write(`WITNESS-MISMATCH-LANE ${record.command} (${problem})\n`);
+      }
+      const witnessedRecords = records.filter((record) => !unwitnessed.has(record));
       const targeted = targetedLaneDecision(values, named);
-      const targetedRuns = await targetedE2eCoverage(values, named, records, selected);
+      const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected);
       const targetedRunLanes = targetedRuns.map((item) => item.lane);
-      const left = notRunLanes(named.filter((lane) => !skip?.test(lane) && !targeted.left.includes(lane) && !targetedRunLanes.includes(lane)), records, selected,
+      const left = notRunLanes(named.filter((lane) => !skip?.test(lane) && !targeted.left.includes(lane) && !targetedRunLanes.includes(lane)), witnessedRecords, selected,
         { identity: hasStagingE2eIdentity(values.worktree), harness: hasDisplaylessElectronHarness(), worktree: values.worktree });
       const notRun = left.map((item) => item.lane);
       const lanes = named.filter((lane) => !skip?.test(lane) && !targeted.left.includes(lane) && !targetedRunLanes.includes(lane) && !notRun.includes(lane));
       for (const lane of named.filter((lane) => skip?.test(lane))) process.stdout.write(`SKIPPED-LANE ${lane} (${values["skip-ruling"].trim()})\n`);
       for (const lane of targeted.left) process.stdout.write(`RULED-LANE ${lane} (${targeted.id}, ${targeted.source}: outside the diff-targeted lane set)\n`);
       for (const { lane, specs } of targetedRuns) process.stdout.write(`TARGETED-LANE ${lane} (${specs.length} specs)\n`);
+      const ofScope = records.filter((record) => named.includes(record.command) && sameSelection(record, selected));
+      for (const record of ofScope.filter((item) => !unwitnessed.has(item) && item.result === "env-skip" && item.envSkip?.timedOut?.length > 0)) {
+        process.stdout.write(`ENV-SKIPPED-LANE ${record.command} (timed out: ${record.envSkip.timedOut.join(", ")}; the other ${record.envSkip.passed} tests passed at ${record.head.slice(0, 12)})\n`);
+      }
+      const interrupted = interruptedRuns(ofScope);
+      for (const record of interrupted) process.stdout.write(`INTERRUPTED-LANE ${record.command} (killed mid-run, started ${record.at}; neither a pass nor a failure: run it again as a background job)\n`);
+      for (const record of ofScope.filter((item) => item.result === "running" && !interrupted.includes(item))) {
+        process.stdout.write(`RUNNING-LANE ${record.command} (pid ${record.pid}, started ${record.at}; it records its own result)\n`);
+      }
       if (notRun.length || targeted.left.length) {
         const replaced = [...notRun, ...targeted.left];
         const kept = records.filter((record) => !(replaced.includes(record.command) && sameSelection(record, selected)));
         const at = new Date().toISOString();
         const ruled = targeted.left.map((lane) => ({ command: lane, head, source: selected.source, laneKey: selected.laneKey,
           result: "not-run", ruling: targeted.id, rulingSource: targeted.source, reason: "outside the diff-targeted lane set", at }));
-        writeRecords(values.worktree, [...kept, ...left.map(({ lane, ...limitation }) => ({ command: lane, head, source: selected.source,
+        storeRecords(values, [...kept, ...left.map(({ lane, ...limitation }) => ({ command: lane, head, source: selected.source,
           laneKey: selected.laneKey, result: "not-run", ...limitation, at })), ...ruled]);
         for (const { lane, reason, engineeringCredential } of left) {
           process.stdout.write(`NOT-RUN-LANE ${lane} (${reason})\n`);
@@ -737,20 +841,27 @@ async function main(argv) {
           }
         }
       }
-      for (const record of records.filter((item) => lanes.includes(item.command) && sameSelection(item, selected) && item.result === "main-preexisting" && verifiedMainFailureEvidence(item))) {
+      for (const record of witnessedRecords.filter((item) => lanes.includes(item.command) && sameSelection(item, selected) && item.result === "main-preexisting" && verifiedMainFailureEvidence(item))) {
         process.stdout.write(`MAIN-PREEXISTING-LANE ${record.command} (fails on captured main ${record.mainSha} too; list it under Known main failures)\n`);
       }
       const covered = values["reuse-cache"] ? reuseCachedLanes(values, lanes, records, selected) : [];
       for (const { lane, from } of covered) process.stdout.write(`CACHED-LANE ${lane} (reused from ${from.slice(0, 12)}: same tree, base, config and scope; not a fresh run)\n`);
-      const unaffected = values["reuse-unaffected"] ? reuseUnaffectedLanes(values, lanes, records, selected, covered) : [];
+      const reuse = values["reuse-unaffected"] ? reuseUnaffectedLanes(values, lanes, records, selected, covered) : null;
+      const unaffected = reuse?.covered ?? [];
       for (const { lane, from } of unaffected) process.stdout.write(`CACHED-LANE ${lane} (reused from ${from.slice(0, 12)}: nothing changed since touches this lane; not a fresh run)\n`);
-      const missing = missingLanes(lanes, records, selected).filter((lane) => ![...covered, ...unaffected].some((item) => item.lane === lane));
+      const missing = missingLanes(lanes, witnessedRecords, selected).filter((lane) => ![...covered, ...unaffected].some((item) => item.lane === lane));
       for (const lane of missing) {
         if (selected.workflowCommands?.includes(lane)) {
-          process.stdout.write(`MISSING-LANE ${lane}: run the owning workflow job and record its exact recipe with pre-pr-lanes.mjs record --report <lane report>\n`);
+          process.stdout.write(`MISSING-LANE ${lane}: run the owning workflow job and record its exact recipe with pre-pr-lanes.mjs record --witness <its witness JSON> --report <lane report>, or replay the job on the heavy host with pre-pr-lanes.mjs run --background --fleet-where remote --fleet-orch <orchDir> --fleet-owner <owner> --head <HEAD> --command <this recipe> --report <lane report>\n`);
         } else {
-          process.stdout.write(`MISSING-LANE ${lane}: run it with pre-pr-lanes.mjs run --head <HEAD> --command "${lane}" ${impact ? "--impact <qa-impact JSON>" : "--report <lane report>"}\n`);
+          process.stdout.write(`MISSING-LANE ${lane}: run it with pre-pr-lanes.mjs run --background --head <HEAD> --command "${lane}" ${impact ? "--impact <qa-impact JSON>" : "--report <lane report>"} (a coordinator background job, never inside a worker turn)\n`);
         }
+      }
+      if (values.recordsLeft) process.stdout.write(`RECORDS-LEFT-TO-WRITER (${values.recordsRefusal})\n`);
+      if (reuse?.why) process.stdout.write(`REUSE-NONE (${reuse.why}): every lane and every reviewer role runs again\n`);
+      if (reuse) {
+        const roles = reviewRolePlan(reuse.impact, reuse.request.graphImporters ?? null);
+        process.stdout.write(`REVIEW-ROLES ${roles.affected.join(", ") || "none"} (the delta since ${reuse.boundary.slice(0, 12)} affects these; ${roles.reused.length ? `earlier clean reviews still hold for ${roles.reused.join(", ")}` : "no earlier review still holds"})\n`);
       }
       if (missing.length > 0 && allowsTargetedE2e(values.worktree)) process.stdout.write(`TARGETED-E2E: this repository allows a targeted E2E lane in place of the full one; ${TARGETED_RECORD}\n`);
       process.stdout.write(`pre-pr lanes: ${lanes.length} lanes, ${missing.length} missing${notRun.length ? `, ${notRun.length} not run locally` : ""}${values["reuse-cache"] || values["reuse-unaffected"] ? `, ${covered.length + unaffected.length} cached` : ""} for changed-file scope ${selected.laneKey ?? "none"}\n`);
@@ -759,7 +870,7 @@ async function main(argv) {
     if (!sameSource(source, sourceIdentity(values.worktree))) throw new Error("worktree source changed while targeted graph evidence was checked");
     return checked.exitCode;
   }
-  throw new Error("Usage: pre-pr-lanes.mjs record|check ...");
+  throw new Error("Usage: pre-pr-lanes.mjs run|witness|record|check ...");
 }
 
 function targetedLaneDecision(values, lanes) {
@@ -777,52 +888,6 @@ function targetedLaneDecision(values, lanes) {
   const kept = lanes.filter((lane) => pattern.test(lane));
   if (kept.length === 0) throw new Error("--targeted must retain at least one lane named by the diff");
   return { left: lanes.filter((lane) => !kept.includes(lane)), id: verified.id, source };
-}
-
-/**
- * The remote run a `record --ran-on` names, or null without it. Its proof commit is provenance only: the
- * binding is the clean local HEAD's Git tree, so the row's source identity is this content's.
- */
-function remoteRun(values, source) {
-  if (values["cloud-result"] !== undefined) {
-    if (["ran-on", "proof-commit", "git-tree"].some((key) => values[key] !== undefined) || values.source) {
-      throw new Error("--cloud-result is the complete remote identity and cannot be combined with --ran-on or --source");
-    }
-    if (source.diffSha256 !== NO_DIFF) throw new Error("a cloud lane result needs a clean worktree so the validated commit is the recorded source");
-    let result;
-    try { result = JSON.parse(readFileSync(values["cloud-result"], "utf8")); }
-    catch (error) { throw new Error(`cloud lane result is not readable JSON: ${error.message}`); }
-    let report;
-    try { report = JSON.parse(readFileSync(values.report, "utf8")); }
-    catch { throw new Error("a cloud lane result needs the verified JSON workflow --report"); }
-    const expected = report?.matches?.filter((item) => item?.command === values.command.trim()) ?? [];
-    const repository = githubRepository(git(values.worktree, ["config", "--get", "remote.origin.url"]));
-    const lane = Array.isArray(result?.lanes) ? result.lanes.find((item) => item?.command === values.command.trim()) : null;
-    if (!repository || result?.repository !== repository || githubRepository(result?.provenance?.origin ?? "") !== repository) {
-      throw new Error("cloud lane result repository differs from this worktree's GitHub origin");
-    }
-    if (result?.commit !== source.head || result?.provenance?.commit !== source.head || result?.provenance?.remote !== "true") {
-      throw new Error("cloud lane result commit/provenance differs from the clean recorded source");
-    }
-    if (expected.length !== 1 || lane?.name !== expected[0].name || !isDeepStrictEqual(result?.laneSource, report.source)) {
-      throw new Error("cloud lane result differs from the verified workflow lane name/source");
-    }
-    if (!RUNNER_HOST.test(result?.provenance?.host ?? "") || lane?.passed !== true || lane?.exitCode !== 0 || values.result !== "pass") {
-      throw new Error("cloud lane result needs a named passing lane and a valid remote host");
-    }
-    const tree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
-    return { host: result.provenance.host, repository, proofCommit: source.head, gitTree: tree,
-      command: values.command.trim(), lane: lane.name, source: "cloud-worker" };
-  }
-  if (["ran-on", "proof-commit", "git-tree"].every((key) => values[key] === undefined)) return null;
-  if (values.source) throw new Error("record --ran-on binds by Git tree; it never takes --source");
-  if (!RUNNER_HOST.test(values["ran-on"] ?? "") || !COMMIT.test(values["proof-commit"] ?? "") || !COMMIT.test(values["git-tree"] ?? "")) {
-    throw new Error("record of a remote run needs --ran-on <host name>, --proof-commit <full sha> and --git-tree <full Git tree hash>");
-  }
-  if (source.diffSha256 !== NO_DIFF) throw new Error("record --ran-on needs a clean worktree: uncommitted inputs are not the proof's Git tree");
-  const tree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
-  if (tree !== values["git-tree"]) throw new Error(`record --git-tree ${values["git-tree"]} is not HEAD's Git tree ${tree}`);
-  return { host: values["ran-on"], proofCommit: values["proof-commit"], gitTree: tree, command: values.command.trim() };
 }
 
 if (isEntryPoint(import.meta.url)) {

@@ -57,6 +57,22 @@ export const VIBE_AGENT_ROLES = Object.freeze({
   "vibe-verify-worker": CodexWorkerRole.Verifier,
 });
 
+/**
+ * The environment variable a vibe launcher sets on every worker process it starts to the launched agent's name, so a
+ * script the worker runs knows its role. A launch always overwrites the value a nested launch inherited; an unset
+ * variable means no launcher role applies.
+ */
+export const LAUNCHED_AGENT_ENV = "VIBE_LAUNCHED_AGENT";
+
+/** The roles that review or verify a writer's change and never write its records. */
+const READ_ONLY_RECORD_ROLES = new Set([CodexWorkerRole.Reviewer, CodexWorkerRole.Verifier]);
+
+/** The launched reviewer or verifier agent named in `env`, or null for a writer, another role or no launcher role. */
+export function launchedReviewerOrVerifier(env = process.env) {
+  const agent = env[LAUNCHED_AGENT_ENV];
+  return typeof agent === "string" && READ_ONLY_RECORD_ROLES.has(VIBE_AGENT_ROLES[agent]) ? agent : null;
+}
+
 export const ModelRuntime = Object.freeze({ Claude: "claude", Codex: "codex" });
 export const ModelSource = Object.freeze({ Launch: "launch", Agent: "agent", Role: "role", Default: "default" });
 export const MODELS_FILE_ENV = "VIBE_MODELS_FILE";

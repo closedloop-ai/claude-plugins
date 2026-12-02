@@ -1,0 +1,256 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { captureMain, remoteSlotReport, syncFixture } from "./main-sync-test-fixtures.js";
+import { bundleDirectory } from "./test-fixtures.js";
+import { checkRecipe } from "./main-sync-checks.js";
+import { requireSyncReceipt, syncContext } from "./main-sync-state.js";
+import { recipeIdentity } from "./main-sync-validation-recipe.js";
+import { admitMainSyncRequest, readFleetMainSyncReport, recordRemoteMainSync, runFleetMainSync } from "./main-sync.js";
+import { REPORT_PREFIX } from "./main-sync-exact-tree.js";
+
+const scratch: string[] = [];
+afterAll(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+// A flat fleet work dir whose config.env holds `config`; FLEET_HOME pointing here keeps the ambient chat's program out.
+function fleetHome(config: string) {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-home-"));
+  scratch.push(dir);
+  writeFileSync(join(dir, "config.env"), config);
+  return dir;
+}
+const LONG_LOG = "x".repeat(200 * 1024);
+const fileReport = { host: "fleet-remote", validation: { headSha: "a".repeat(40), treeSha: "b".repeat(40), inputSha256: "c".repeat(64),
+  checkedAt: "2026-11-30T20:00:00.000Z", e2eLimitations: [], commands: [{ argv: ["pnpm", "check"], exitCode: 0, log: "remote-0.log",
+    sha256: createHash("sha256").update(LONG_LOG).digest("hex"), logText: LONG_LOG }] } };
+
+describe("the remote report file", () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+  function place() {
+    const worktree = mkdtempSync(join(tmpdir(), "remote-report-"));
+    dirs.push(worktree);
+    return worktree;
+  }
+  const line = (report: unknown) => `EXACT-TREE-REPORT ${JSON.stringify(report)}\n`;
+  it("AC-1: the owned fleet output carries a report larger than the private stdin cap", () => {
+    const file = join(place(), "report");
+    writeFileSync(file, "Fleet startup notice\n" + line(fileReport));
+    expect(readFleetMainSyncReport(file).validation.commands[0]!.logText).toBe(LONG_LOG);
+  });
+  it("AC-2: refuses missing, duplicate, linked or non-regular fleet output", () => {
+    const worktree = place();
+    const file = join(worktree, "report");
+    writeFileSync(file, line(fileReport).repeat(2));
+    symlinkSync(file, join(worktree, "linked"));
+    mkdirSync(join(worktree, "folder"));
+    for (const name of ["missing", "linked", "folder"]) {
+      expect(() => readFleetMainSyncReport(join(worktree, name))).toThrow(/regular file/);
+    }
+    expect(() => readFleetMainSyncReport(file)).toThrow(/no unique exact-tree report/);
+    writeFileSync(file, "No report from this call\n");
+    expect(() => readFleetMainSyncReport(file)).toThrow(/no unique exact-tree report/);
+  });
+});
+
+// The remote-slot report cases, moved whole from main-sync.test.ts (ISS-14882: that file stays under its line count).
+describe("production main-sync publication CLIs", () => {
+  // One captured, pushed session serves every case: no refusal writes, the tamper case restores what it recorded, the
+  // unbarred admission case runs before the barred-host cases, and the barred acceptance, which records the proof, runs last.
+  describe("a captured session with a remote-slot report", () => {
+    let shared: { value: ReturnType<typeof syncFixture>; report: ReturnType<typeof remoteSlotReport> };
+    const ambientFleetHome = process.env.FLEET_HOME;
+    beforeAll(() => {
+      process.env.FLEET_HOME = fleetHome("");
+      const value = syncFixture();
+      value.git(["push", "origin", "HEAD:refs/heads/vibe/test"]);
+      captureMain(value);
+      const source = value.sourceTurn();
+      try { shared = { value, report: remoteSlotReport(value, source.context) }; } finally { source.finish(); }
+    });
+    afterAll(() => {
+      if (ambientFleetHome === undefined) delete process.env.FLEET_HOME; else process.env.FLEET_HOME = ambientFleetHome;
+      shared?.value.cleanup();
+    });
+    const receiptFile = () => join(shared.value.metadata, "vibe-main-sync.json");
+    type Context = ReturnType<typeof shared.value.sourceTurn>["context"];
+    const refusesAll = (cases: [((context: Context) => Context) | undefined, unknown, RegExp, Record<string, unknown>?][]) => {
+      const source = shared.value.sourceTurn();
+      try {
+        for (const [change, report, refusal, extra] of cases) {
+          expect(() => recordRemoteMainSync({ context: change ? change(source.context) : source.context, report, ...extra })).toThrow(refusal);
+        }
+      } finally { source.finish(); }
+      expect(JSON.parse(readFileSync(receiptFile(), "utf8")).validation).toBeUndefined();
+    };
+    it("refuses another tree, other inputs, a failing check, no host or a blank host", () => {
+      const { report } = shared;
+      const [first, ...rest] = report.validation.commands;
+      refusesAll([
+        [undefined, { ...report, validation: { ...report.validation, treeSha: shared.value.baseCommit } }, /another tree/],
+        [undefined, { ...report, validation: { ...report.validation, inputSha256: "0".repeat(64) } }, /other committed inputs/],
+        [undefined, { ...report, validation: { ...report.validation, commands: [{ ...first!, exitCode: 1 }, ...rest] } }, /failing check/],
+        [undefined, { ...report, host: "" }, /too_small|at least/i],
+        [undefined, { ...report, host: "   " }, /too_small|at least/i],
+      ]);
+    });
+    it("refuses an extra check, another argv or another E2E limitation list", () => {
+      const { report } = shared;
+      const [first, ...rest] = report.validation.commands;
+      refusesAll([
+        [undefined, { ...report, validation: { ...report.validation, commands: [...report.validation.commands, first!] } }, /another matrix/],
+        [undefined, { ...report, validation: { ...report.validation, commands: [{ ...first!, argv: ["pnpm", "other"] }, ...rest] } }, /another matrix/],
+        [undefined, { ...report, validation: { ...report.validation, e2eLimitations: [{ argv: ["pnpm", "e2e"], reason: "remote" }] } }, /another matrix/],
+      ]);
+    });
+    it("refuses a context or input naming another transaction", () => {
+      refusesAll([
+        [(context) => ({ ...context, mainSyncTransactionId: "22222222-2222-4222-8222-222222222222" }), shared.report, /differs: mainSyncTransactionId/],
+        [undefined, shared.report, /transaction context changed/, { transactionId: "11111111-1111-4111-8111-111111111111" }],
+      ]);
+      const publisher = shared.value.start("create");
+      try { expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/validation proof is missing or stale/); }
+      finally { publisher.finish(); }
+    });
+    it("refuses a well-shaped remote report without authenticated command artifacts", () => {
+      const source = shared.value.sourceTurn();
+      try {
+        expect(() => recordRemoteMainSync({ context: source.context, report: shared.report })).toThrow(/no authenticated command artifacts/);
+      }
+      finally { source.finish(); }
+      const proof = JSON.parse(readFileSync(receiptFile(), "utf8"));
+      expect(proof.validation).toBeUndefined();
+      const publisher = shared.value.start("create");
+      try {
+        expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/validation proof is missing or stale/);
+      } finally { publisher.finish(); }
+    });
+    it("refuses a legacy stored remote receipt until canonical local validation replaces it", () => {
+      const receipt = JSON.parse(readFileSync(receiptFile(), "utf8"));
+      const reportFile = join(shared.value.metadata, `vibe-main-sync-${receipt.transactionId}-remote.json`);
+      const bytes = JSON.stringify(shared.report);
+      writeFileSync(reportFile, bytes);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      receipt.validation = { headSha: shared.value.git(["rev-parse", "HEAD"]), treeSha: shared.report.validation.treeSha,
+        inputSha256: shared.report.validation.inputSha256, checkedAt: shared.report.validation.checkedAt,
+        e2eLimitations: shared.report.validation.e2eLimitations,
+        commands: shared.report.validation.commands.map((command) => ({ ...command, log: reportFile, sha256,
+          remote: { host: shared.report.host, commit: shared.report.validation.headSha, logSha256: command.sha256 } })) };
+      writeFileSync(receiptFile(), JSON.stringify(receipt));
+      const publisher = shared.value.start("create");
+      try { expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/validation proof is missing or stale/); }
+      finally { publisher.finish(); }
+    });
+    // A barred host ran the recipe through the fleet's heavy slot on a proof ref of this exact commit (AC-1).
+    const barredReport = (context: Context) => {
+      const sync = syncContext({ context }, "validate");
+      const receipt = requireSyncReceipt(sync);
+      const head = shared.value.git(["rev-parse", "HEAD"]);
+      const remote = shared.report.validation;
+      return { ...shared.report, witness: { operation: "main-sync-validate", transactionId: receipt.transactionId, headSha: head,
+        treeSha: remote.treeSha, inputSha256: remote.inputSha256, recipeSha256: recipeIdentity(checkRecipe(sync, receipt)) },
+        validation: { ...remote, headSha: head, commands: remote.commands.map((command, index) => ({ ...command, logText: `remote log ${index}` })) } };
+    };
+    const barred = <T>(work: () => T) => {
+      process.env.LOCAL_HEAVY_BARRED = "1";
+      try { return work(); } finally { delete process.env.LOCAL_HEAVY_BARRED; }
+    };
+    it("AC-2: on a barred host a report for another HEAD, tree, recipe, transaction or log is refused", () => {
+      const before = readFileSync(receiptFile(), "utf8");
+      const source = shared.value.sourceTurn();
+      try {
+        const report = barredReport(source.context);
+        const [first, ...rest] = report.validation.commands;
+        const cases: [unknown, RegExp][] = [
+          [{ ...report, validation: { ...report.validation, headSha: shared.report.validation.headSha } }, /another commit than committed HEAD/],
+          [{ ...report, validation: { ...report.validation, treeSha: shared.value.baseCommit } }, /another tree/],
+          [{ ...report, witness: { ...report.witness, recipeSha256: "0".repeat(64) } }, /another validation witness/],
+          [{ ...report, witness: { ...report.witness, transactionId: "11111111-1111-4111-8111-111111111111" } }, /another validation witness/],
+          [{ ...report, witness: undefined }, /another validation witness/],
+          [{ ...report, validation: { ...report.validation, commands: [{ ...first!, logText: "edited" }, ...rest] } }, /log does not match its digest/],
+        ];
+        barred(() => { for (const [bad, refusal] of cases) expect(() => recordRemoteMainSync({ context: source.context, report: bad })).toThrow(refusal); });
+      } finally { source.finish(); }
+      expect(readFileSync(receiptFile(), "utf8"), "a refused report leaves the receipt as it was").toBe(before);
+    });
+    it("AC-2: a fleet config that does not bar this host decides before LOCAL_HEAVY_BARRED=1 in the environment", () => {
+      const before = readFileSync(receiptFile(), "utf8");
+      const home = process.env.FLEET_HOME;
+      process.env.FLEET_HOME = fleetHome("LOCAL_HEAVY_BARRED=0\n");
+      const source = shared.value.sourceTurn();
+      try {
+        const report = barredReport(source.context);
+        barred(() => expect(() => recordRemoteMainSync({ context: source.context, report })).toThrow(/no authenticated command artifacts/));
+      } finally { source.finish(); process.env.FLEET_HOME = home; }
+      expect(readFileSync(receiptFile(), "utf8")).toBe(before);
+    });
+    it("AC-1: a writer whose chat is bound to nothing is barred by the program whose board registers its worktree, at the record and at the remote route", () => {
+      const before = readFileSync(receiptFile(), "utf8");
+      const home = process.env.FLEET_HOME;
+      const bindings = join(process.env.HOME!, ".vibe-hook-scope", "fleet-binding");
+      const fleet = fleetHome("LOCAL_HEAVY_BARRED=1\n");
+      mkdirSync(join(fleet, "programs", "p"), { recursive: true });
+      mkdirSync(bindings, { recursive: true });
+      writeFileSync(join(bindings, "orchestrator.json"), JSON.stringify({ chat: "orchestrator", home: fleet, program: "p" }));
+      const register = (worktree: string) => writeFileSync(join(fleet, "programs", "p", "board.json"), JSON.stringify({ writers: { w: { worktree } } }));
+      delete process.env.FLEET_HOME;
+      const source = shared.value.sourceTurn();
+      try {
+        const report = barredReport(source.context);
+        const otherHead = { ...report, validation: { ...report.validation, headSha: shared.report.validation.headSha } };
+        const remote = { fleetDir: fleet, owner: "w", proofWorktree: join(fleet, "proof") };
+        register(join(fleet, "elsewhere"));
+        expect(() => recordRemoteMainSync({ context: source.context, report: otherHead })).toThrow(/no authenticated command artifacts/);
+        expect(() => runFleetMainSync({ context: source.context }, remote)).toThrow(/Run canonical validation in this checkout/);
+        register(shared.value.worktree);
+        expect(() => recordRemoteMainSync({ context: source.context, report: otherHead })).toThrow(/another commit than committed HEAD/);
+        expect(() => runFleetMainSync({ context: source.context }, remote)).toThrow(/^(?!.*Run canonical validation)/);
+      } finally {
+        source.finish();
+        process.env.FLEET_HOME = home;
+        rmSync(join(bindings, "orchestrator.json"));
+      }
+      expect(readFileSync(receiptFile(), "utf8")).toBe(before);
+    });
+    it("AC-1: the fleet output reader accepts long logs and the public CLI refuses detached reports", () => {
+      const before = readFileSync(receiptFile(), "utf8");
+      const source = shared.value.sourceTurn();
+      try {
+        const report = barredReport(source.context);
+        const big = { ...report, validation: { ...report.validation, commands: report.validation.commands.map((command, index) =>
+          (index === 0 ? { ...command, logText: LONG_LOG, sha256: createHash("sha256").update(LONG_LOG).digest("hex") } : command)) } };
+        const file = join(fleetHome(""), "report.json");
+        writeFileSync(file, REPORT_PREFIX + " " + JSON.stringify(big) + "\n");
+        expect(readFleetMainSyncReport(file).validation.commands[0]?.logText).toBe(LONG_LOG);
+        const result = spawnSync(process.execPath, [join(bundleDirectory, "../vibe-sessions.mjs"), "main-sync-record-remote",
+          "--worktree", shared.value.worktree, "--report", file], { input: JSON.stringify({ context: source.context }),
+          cwd: shared.value.worktree, encoding: "utf8", timeout: 20000,
+          env: { ...process.env, PATH: `${shared.value.bin}:${process.env.PATH}`, LOCAL_HEAVY_BARRED: "0" } });
+        expect(result.status, result.stdout).toBe(1);
+        expect(String(JSON.parse(result.stdout).error)).toMatch(/standalone report cannot establish fleet transport provenance/i);
+      } finally { source.finish(); }
+      expect(readFileSync(receiptFile(), "utf8")).toBe(before);
+    });
+    it("AC-1 AC-2: on a barred host a report bound to the witness, the exact HEAD and its logs is accepted and admits publication; unbarred it is still refused", () => {
+      const source = shared.value.sourceTurn();
+      try {
+        const report = barredReport(source.context);
+        expect(() => recordRemoteMainSync({ context: source.context, report })).toThrow(/no authenticated command artifacts/);
+        expect(JSON.parse(readFileSync(receiptFile(), "utf8")).validation?.commands?.[0]?.log).not.toMatch(/-remote-0\.log$/);
+        const accepted = barred(() => recordRemoteMainSync({ context: source.context, report }));
+        expect(accepted).toBeTruthy();
+      } finally { source.finish(); }
+      const proof = JSON.parse(readFileSync(receiptFile(), "utf8"));
+      expect(proof.validation.headSha).toBe(shared.value.git(["rev-parse", "HEAD"]));
+      expect(proof.validation.commands[0].remote).toEqual({ host: "fleet-remote", commit: proof.validation.headSha,
+        logSha256: createHash("sha256").update("remote log 0").digest("hex") });
+      expect(readFileSync(proof.validation.commands[0].log, "utf8")).toBe("remote log 0");
+      // Admission now passes the validation proof and stops only at the later publication gate.
+      const publisher = shared.value.start("create");
+      try { expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/validated result is not published/); }
+      finally { publisher.finish(); }
+    });
+  });
+});

@@ -195,14 +195,14 @@ function git(cwd, args) {
 
 /**
  * The actor's private copy of the exact commit, with the checkout's remote branches so a base-branch step finds them,
- * its origin set to the checkout's own (laneOrigin), and whether it is shallow. The objects still come from the local
+ * its `origin` the checkout's own unless the caller names one (laneOrigin), and whether it is shallow. The objects still come from the local
  * checkout. Every read happens here, while the runner still owns the copy: once the actor owns it, Git refuses a root
  * caller there as dubious ownership (the r11 kit, as root).
  */
-export function laneCheckout(checkout, commit, target) {
+export function laneCheckout(checkout, commit, target, origin = laneOrigin(checkout)) {
   git(checkout, ["clone", "--quiet", "--no-hardlinks", "--no-checkout", checkout, target]);
   git(target, ["fetch", "--quiet", "--no-tags", checkout, "+refs/remotes/origin/*:refs/remotes/origin/*"]);
-  git(target, ["remote", "set-url", "origin", laneOrigin(checkout)]);
+  git(target, ["remote", "set-url", "origin", origin]);
   git(target, ["checkout", "--quiet", "--detach", commit]);
   if (git(target, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the lane checkout is not the validation commit");
   return { shallow: git(target, ["rev-parse", "--is-shallow-repository"]).trim() !== "false" };
@@ -248,6 +248,11 @@ export function cloudLaneLimit(job) {
   return { minutes: Math.min(CLOUD_LANE_MAX_MINUTES, Math.max(JOB_MINUTES, budget * CLOUD_SLOWDOWN)), routed: null };
 }
 
+/** The limit on a host with no per-lane cap of its own, as the heavy host: the job's own budget. */
+export function jobLaneLimit(job) {
+  return { minutes: job["timeout-minutes"] ?? JOB_MINUTES, routed: null };
+}
+
 /** The cloud limit for a resolved workflow lane's canonical command (its `{workflow, job}` JSON). */
 export function workflowLaneLimit(command) {
   return cloudLaneLimit(JSON.parse(command).job);
@@ -257,11 +262,13 @@ export function workflowLaneLimit(command) {
  * Git trust for every step: a step may run Git in the lane's clone or in the root-owned checkout, and Git refuses a
  * repository another uid owns as dubious ownership (2026-11-30: two tooling lanes exited 1 with "detected dubious
  * ownership in repository"). GitHub's runner runs every step as the checkout's owner, so no step there meets that
- * refusal. The runner marks those two repositories safe, and no other, after the existing Git settings: each as given
- * and by realpath, and with its .git, the path an older Git's upload-pack checks (measured on Ubuntu 24.04's 2.43.0).
- * Git drops these GIT_CONFIG_* variables for the upload-pack it starts in a local remote, the root-owned checkout
- * (2026-11-30, cloud run 1: tools-ts vibe-workers' release fetch), so runLane also writes the same trust into the lane
- * home's .gitconfig (laneGitTrust).
+ * refusal. The runner marks those two repositories safe, and no other: each as given and by realpath, and with its
+ * .git, the path an older Git's upload-pack checks (measured on Ubuntu 24.04's 2.43.0). Git drops these GIT_CONFIG_*
+ * variables for the upload-pack it starts in a local remote, the root-owned checkout (2026-11-30, cloud run 1: tools-ts
+ * vibe-workers' release fetch), so runLane also writes the same trust into the lane home's .gitconfig (laneGitTrust).
+ * That file starts with an empty safe.directory, which clears every entry the system config added before it: GitHub's
+ * Ubuntu runner image sets `safe.directory = *` in /etc/gitconfig, and with it every step trusted every directory
+ * (2026-12-02, main's Node Tests run 46925693587). The variables come after the lane's .gitconfig, so they only add.
  */
 export function stepGitEnvironment(env, trusted) {
   return trusted.reduce((settings, directory) => rootSetupGitEnvironment(settings, directory), env);
@@ -270,7 +277,7 @@ export function stepGitEnvironment(env, trusted) {
 const trustedDirectories = (...repositories) => repositories.flatMap((directory) => [directory, realpathSync(directory)])
   .flatMap((directory) => [directory, path.join(directory, ".git")]);
 
-const laneGitTrust = (trusted) => `[safe]\n${trusted.map((directory) => `\tdirectory = ${JSON.stringify(directory)}\n`).join("")}`;
+const laneGitTrust = (trusted) => `[safe]\n\tdirectory =\n${trusted.map((directory) => `\tdirectory = ${JSON.stringify(directory)}\n`).join("")}`;
 
 /**
  * Run one lane's job in declared order. Step output goes to `stdio`; each step's line names the identity it ran as. The
@@ -286,11 +293,15 @@ export function runWorkflowLane(options) {
   try { return runLane(options); } finally { process.umask(previous); }
 }
 
-function runLane({ checkout, commit, definition, work, base = null, uid, gid, environment = process.env, repaired = [],
+/** Workflow and job environment inherited by every workflow step before its step-specific overrides. */
+export function workflowLaneEnvironment({ workflow, job }) {
+  return { ...strings(workflow?.env), ...strings(job?.env) };
+}
+
+function runLane({ checkout, commit, definition, work, base = null, uid, gid, environment = process.env, repaired = [], origin, limit = cloudLaneLimit(definition.job),
   run = runLaneGroup, provision = ownTree, sudo = grantActorSudo, stdio = ["ignore", "inherit", "inherit"], log = (line) => process.stdout.write(line + "\n"), now = Date.now }) {
   const { workflow = {}, job } = definition;
   const plan = workflowLanePlan(definition);
-  const limit = cloudLaneLimit(job);
   if (limit.routed) refuse(`${CLOUD_LANE_ROUTED}: ${limit.routed}; run it on another machine`);
   if (!conditionHolds(job.if, false)) refuse(`the job condition ${job.if} is false for a pull request`);
   if (!base && plan.some(({ step }) => step.run?.includes(BASE_REF))) refuse("a step names the pull request base branch, which the cloud checkout does not record");
@@ -304,7 +315,7 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   // Explicit modes: a umask can narrow the ones given at creation, and the actor reads every step script.
   mkdirSync(scripts);
   chmodSync(scripts, 0o755);
-  const { shallow } = laneCheckout(checkout, commit, clone);
+  const { shallow } = laneCheckout(checkout, commit, clone, origin);
   const trusted = trustedDirectories(checkout, clone);
   writeFileSync(path.join(home, ".gitconfig"), laneGitTrust(trusted));
   const own = () => { if (asRoot) { provision(clone, actor); provision(home, actor); } };
@@ -315,7 +326,7 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   // settings, as GitHub's runner user does, its sudo keeps them, and a proxy URL's userinfo never reaches a step. A root
   // runner gives the actor a readable copy of each host CA path it cannot read (cloud-validation-host.mjs actorNetworkEnvironment).
   const host = stepGitEnvironment({ ...cloudHostEnvironment(environment, home, home), ...actorNetworkEnvironment(environment, path.join(work, "ca"), actor, asRoot) }, trusted);
-  const env = { ...strings(workflow.env), ...strings(job.env) };
+  const env = workflowLaneEnvironment({ workflow, job });
   const bins = [];
   const deadline = now() + limit.minutes * 60_000;
   const steps = [];

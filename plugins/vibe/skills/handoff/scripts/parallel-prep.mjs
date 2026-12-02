@@ -12,7 +12,8 @@ const PREP = Object.freeze([
     purpose: "inventory the current diff now and add only its committed delta later" },
   { id: "prepare-e2e-runner", agent: "vibe-setup-worker", timing: "now", kind: "operational",
     purpose: "transport a fresh ref, install, bootstrap and prebuild without running final-SHA E2E" },
-  { id: "run-stable-test-lanes", agent: "vibe-verify-worker", timing: "now", kind: "read-only",
+  // A reviewer or verifier may not run or record lanes (pre-pr-lanes.mjs refuses it), so an operational worker runs them.
+  { id: "run-stable-test-lanes", agent: "vibe-setup-worker", timing: "now", kind: "operational",
     purpose: "run finished lanes and bind results to their SHA and covered-file hashes" },
   // The command is the provider recipe's (`recipes.localQa`): an isolated control stack signed in the e2e org,
   // so its org lookup refused and the org picker hung for the person.

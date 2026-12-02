@@ -10,13 +10,15 @@
 // and vibe's manifests, one stage-relative path per line.
 // Archive them with `tar -h -C <dir> $(cat <dir>/files)`, then remove <dir>.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { importSpecifiers } from "../skills/handoff/scripts/source-imports.mjs";
 import { isEntryPoint, MANIFESTS, ownPluginRoot } from "./plugin-roots.mjs";
 
-const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'](\.{1,2}\/[^"']+)["']/gm;
+const RELATIVE_FILE_URL = /\bnew URL\(\s*["'](\.{1,2}\/[^"']+)["']\s*,\s*import\.meta\.url\s*\)/g;
 const VIBE_CORE_LOAD = /\b(?:vibeCore|runVibeCoreMain|vibeCorePath)\(\s*["']([^"']+)["']\s*\)/g;
+const SHIP_METADATA = [...MANIFESTS, "provider/provider.json"];
 
 /** Every file `entries` (paths inside vibe) need, as `plugins/vibe/...` paths. */
 export function shippedFiles(entries, root = ownPluginRoot(import.meta.url).root) {
@@ -24,7 +26,7 @@ export function shippedFiles(entries, root = ownPluginRoot(import.meta.url).root
     if (file.startsWith(`${root}${path.sep}`)) return `plugins/vibe/${path.relative(root, file)}`;
     throw new Error(`${file} is not in vibe`);
   };
-  const files = new Set(MANIFESTS.map((manifest) => path.join(root, manifest)).filter((file) => existsSync(file)));
+  const files = new Set(SHIP_METADATA.map((relative) => path.join(root, relative)).filter((file) => existsSync(file)));
   const pending = entries.map((entry) => path.join(root, entry));
   while (pending.length > 0) {
     const file = pending.pop();
@@ -33,9 +35,18 @@ export function shippedFiles(entries, root = ownPluginRoot(import.meta.url).root
     files.add(file);
     if (!file.endsWith(".mjs")) continue;
     const source = readFileSync(file, "utf8");
-    for (const [, spec] of source.matchAll(RELATIVE_IMPORT)) {
+    // Bundles can hold generated source as strings. Follow executable imports only.
+    for (const spec of importSpecifiers(file, source)) {
+      if (!/^\.{1,2}\//.test(spec)) continue;
       const target = path.resolve(path.dirname(file), spec);
       if (!files.has(target)) pending.push(target);
+    }
+    // Runtime-loaded files (for example a subprocess entry point) need the
+    // same transitive shipment as imports. Never archive a directory URL.
+    for (const [, spec] of source.matchAll(RELATIVE_FILE_URL)) {
+      const target = path.resolve(path.dirname(file), spec);
+      if (target.startsWith(`${root}${path.sep}`) && statSync(target, { throwIfNoEntry: false })?.isFile()
+        && !files.has(target)) pending.push(target);
     }
     for (const [, relative] of source.matchAll(VIBE_CORE_LOAD)) {
       const target = path.join(root, relative);

@@ -7,8 +7,9 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDiffRules, storyId } from "./diff-rules.mjs";
-import { frozenHeavySlots, frozenInputs, frozenRenders, frozenStoryFiles, selectFrozenStoryFiles } from "./frozen-render.mjs";
-import { frozenGate, GateExit } from "./frozen-render-gate.mjs";
+import { frozenHeavySlots, frozenInputs, frozenRenders, frozenStoryFiles, rebuildStatics, selectFrozenStoryFiles } from "./frozen-render.mjs";
+import { acceptRemoteResult, frozenGate, GateExit } from "./frozen-render-gate.mjs";
+import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot } from "./frozen-render-test-fixture.mjs";
 import { isFrozenStory, run } from "./diff-rules-test-fixture.mjs";
 import { bindProviderInProcess, git, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
@@ -16,6 +17,8 @@ import { bindProviderInProcess, git, makeHome } from "../../vibe/scripts/test-fi
 const fixture = bindProviderInProcess(after);
 const GATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "frozen-render-gate.mjs");
 
+const UNBOUND_REFUSAL = "no vibe provider layout is bound; selection cannot be computed; on a heavy host with no session record, "
+  + "pass the lead's binding with --lead-provider '<provider.mjs show JSON>'";
 const FIRST = "apps/storybook/stories/first.stories.tsx";
 const SECOND = "apps/storybook/stories/second.stories.tsx";
 const COMPONENT = "packages/design-system/components/first.tsx";
@@ -148,7 +151,8 @@ test("the gate CLI prints exactly one line: PASS for a diff no frozen story rend
   const unboundEnv = { ...process.env, HOME: home.home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
   const unbound = spawnSync(process.execPath, [GATE, "--repo", checkout, "--base", base], { encoding: "utf8", env: unboundEnv });
   assert.equal(unbound.status, 2, unbound.stdout + unbound.stderr);
-  assert.equal(unbound.stdout, "FROZEN ERROR no vibe provider layout is bound; selection cannot be computed\n");
+  // ISS-14882 AC-12: the refusal names the route that carries a binding.
+  assert.equal(unbound.stdout, `FROZEN ERROR ${UNBOUND_REFUSAL}\n`);
   const usage = spawnSync(process.execPath, [GATE, "--base", base], { encoding: "utf8", env });
   assert.equal(usage.status, 2);
   assert.equal(usage.stdout.split("\n").length, 2);
@@ -180,6 +184,93 @@ test("the change-log line the gate appends clears handoff's frozen-render rule f
   assert.equal(finding(), undefined, "the appended line is the one the rule accepts");
 });
 
+test("AC-9 AC-10: a heavy-host pass for the caller's exact tree reaches the caller's frozen-render rule; another tree or digest is refused", async (t) => {
+  const selected = run(t, { base: BASE_FILES, head: { [COMPONENT]: "export const First = 2;\n" } });
+  const finding = () => runDiffRules({ worktree: selected.checkout, base: selected.baseSha, isFrozenStory }).blocking.find((entry) => entry.rule === "frozen-render");
+  const plays = { [BASE]: {}, [HEAD]: {} };
+  for (const id of ["Default", "Open"].map((name) => storyId("Composites v1.0/First", name))) {
+    plays[BASE][id] = passes(shot(GREY));
+    plays[HEAD][id] = passes(shot(GREY));
+  }
+  // The heavy host renders the same tree into its own change log; the caller's change log is untouched by that run.
+  const { out } = sandbox(t);
+  const heavyLog = path.join(out, "heavy-changes.md");
+  const heavy = await frozenGate({ repo: selected.checkout, base: selected.baseSha, baseDir: "/prepared-base", out, changeLog: heavyLog,
+    emitRemoteResult: true, host: "heavy-1" }, {
+    launch: () => "launcher", compare: (args) => frozenStoryFiles({ ...args, baseUrl: BASE, headUrl: HEAD, browser: fakeBrowser(plays) }),
+  });
+  assert.equal(heavy.exitCode, GateExit.Pass, heavy.line);
+  const remote = heavy.remoteResult;
+  const tree = git(selected.checkout, ["rev-parse", "HEAD^{tree}"], fixture.home);
+  assert.equal(remote.treeSha, tree);
+  assert.equal(remote.host, "heavy-1");
+  const callerLog = path.join(git(selected.checkout, ["rev-parse", "--absolute-git-dir"], fixture.home), "vibe-changes.md");
+  assert.ok(finding(), "the caller's rule still asks for the render");
+
+  const refused = [
+    ["another tree", { ...remote, treeSha: "0".repeat(40) }, /another tree/],
+    ["a changed results file", { ...remote, results: `${remote.results} ` }, /digest/],
+    ["no pass", { ...remote, line: "FROZEN BLOCK 1 stories: results.json" }, /no FROZEN PASS/],
+  ];
+  for (const [name, result, reason] of refused) {
+    const verdict = acceptRemoteResult({ repo: selected.checkout, changeLog: callerLog, result });
+    assert.equal(verdict.exitCode, GateExit.Error, name);
+    assert.match(verdict.line, reason, name);
+    assert.ok(finding(), `${name}: nothing reaches the caller's rule`);
+  }
+  const accepted = acceptRemoteResult({ repo: selected.checkout, changeLog: callerLog, result: remote });
+  assert.deepEqual(accepted, { exitCode: GateExit.Pass, line: heavy.line });
+  assert.equal(finding(), undefined, "the copied pass line clears the caller's rule");
+  assert.match(readFileSync(callerLog, "utf8"),
+    new RegExp(`Frozen render remote: host heavy-1 tree ${tree} results sha256 ${remote.resultsSha256}\\n$`));
+});
+
+test("AC-11 AC-12: with no session record and no conversation the gate selects with the carried --lead-provider binding; without it the refusal names the route", (t) => {
+  const home = makeHome("vibe-frozen-gate-lead-");
+  t.after(home.cleanup);
+  const checkout = path.join(home.root, "wt");
+  git(home.root, ["init", "--quiet", "--initial-branch=main", checkout], home.home);
+  for (const [file, text] of Object.entries(BASE_FILES)) {
+    mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
+    writeFileSync(path.join(checkout, file), text);
+  }
+  git(checkout, ["add", "-A"], home.home);
+  git(checkout, ["commit", "--quiet", "-m", "base"], home.home);
+  const base = git(checkout, ["rev-parse", "HEAD"], home.home);
+  const lead = JSON.stringify(sessionBinding());
+  // A heavy host: another HOME, no conversation, and no session record in the checkout.
+  const heavyEnv = { ...process.env, HOME: home.home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
+  const identity = { sessionId: "iss-1", head: base, tree: git(checkout, ["rev-parse", "HEAD^{tree}"], home.home) };
+  const remote = { identity, base, storyFiles: [] };
+  const carried = spawnSync(process.execPath, [GATE, "--repo", checkout, "--lead-provider", lead,
+    "--remote-selection", JSON.stringify(remote), "--emit-remote-result"], { encoding: "utf8", env: heavyEnv });
+  assert.equal(carried.status, 0, carried.stdout + carried.stderr);
+  const [line, report] = carried.stdout.trim().split("\n");
+  assert.equal(line, `FROZEN PASS 0 files 0 stories inputs ${frozenInputs(checkout, base, [])}`);
+  assert.equal(JSON.parse(report.slice("FROZEN-REMOTE-RESULT ".length)).treeSha, identity.tree);
+  const bare = spawnSync(process.execPath, [GATE, "--repo", checkout, "--base", base], { encoding: "utf8", env: heavyEnv });
+  assert.equal(bare.status, 2, bare.stdout + bare.stderr);
+  assert.match(bare.stdout, /^FROZEN ERROR no vibe provider layout is bound; .*--lead-provider/);
+  const bad = spawnSync(process.execPath, [GATE, "--repo", checkout, "--base", base, "--lead-provider", "not json"], { encoding: "utf8", env: heavyEnv });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stdout, /^FROZEN ERROR --lead-provider takes the JSON/);
+});
+
+test("AC-9: the detached render uses the lead selection without reading its story-move record", async (t) => {
+  const selected = run(t, { base: BASE_FILES, head: { [COMPONENT]: "export const First = 2;\n" } });
+  const { out } = sandbox(t);
+  const selection = [];
+  const result = await frozenGate({ repo: selected.checkout, base: selected.baseSha, out, remoteSelection: selection }, {
+    select: () => [FIRST], record: () => assert.fail("proof host must not read the session record"),
+    launch: () => assert.fail("the authorized move left no stories to render"),
+  });
+  assert.match(result.line, /^FROZEN PASS 0 files 0 stories/);
+  const refused = await frozenGate({ repo: selected.checkout, base: selected.baseSha, out, remoteSelection: [SECOND] }, {
+    select: () => [FIRST], record: () => assert.fail("proof host must not read the session record"),
+  });
+  assert.match(refused.line, /^FROZEN ERROR the lead's selection does not match/);
+});
+
 test("a story selected only through a session local fix is left out, as the inventory leaves it out of the frozen-render rule (ISS-14395)", async (t) => {
   const selected = run(t, { base: BASE_FILES, head: { [COMPONENT]: "export const First = 2;\n" } });
   assert.deepEqual(selectFrozenStoryFiles(selected.checkout, selected.baseSha), [FIRST]);
@@ -198,7 +289,7 @@ test("with no provider layout bound the gate refuses with exit 2 instead of pass
   const result = await frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, {
     layout: () => ({}), record: () => null, select: () => { throw new Error("selection must not run"); },
   });
-  assert.deepEqual(result, { exitCode: GateExit.Error, line: "FROZEN ERROR no vibe provider layout is bound; selection cannot be computed" });
+  assert.deepEqual(result, { exitCode: GateExit.Error, line: `FROZEN ERROR ${UNBOUND_REFUSAL}` });
   const unbound = await frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, { layout: () => undefined, select: () => [] });
   assert.equal(unbound.exitCode, GateExit.Error);
 });
@@ -212,6 +303,31 @@ test("standalone frozen rendering reads the slots of the current chat's bound pr
   bindChat("frozen-chat", home, "p", env);
   writeFileSync(path.join(home, "config.env"), "HEAVY_SLOTS=2\n");
   assert.equal(frozenHeavySlots(env), "2");
+});
+
+test("AC-9 AC-12: a host whose fleet config bars heavy work refuses frozen rendering and names the remote frozen route", t => {
+  const home = mkdtempSync(path.join(tmpdir(), "frozen-barred-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(path.join(home, "config.env"), "LOCAL_HEAVY_BARRED=1\n");
+  assert.throws(() => frozenHeavySlots({ HOME: home, FLEET_HOME: home, LOCAL_HEAVY_BARRED: "0" }),
+    /bars heavy work on this host.*remote slot frozen .*--shipped-plugin-script handoff\/scripts\/frozen-render-gate\.mjs.*--emit-remote-result.*--remote-result <file>/);
+});
+
+test("AC-1: frozen rendering in a writer's chat is barred by the program whose board registers the rendered worktree", t => {
+  const root = mkdtempSync(path.join(tmpdir(), "frozen-writer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "fleet"), program = path.join(home, "programs", "p"), repo = path.join(root, "repo"), base = path.join(root, "base");
+  mkdirSync(program, { recursive: true });
+  for (const dir of [repo, base]) spawnSync("git", ["init", "-q", dir]);
+  bindChat("orchestrator-chat", home, "p", { HOME: root });
+  writeFileSync(path.join(home, "config.env"), "LOCAL_HEAVY_BARRED=1\n");
+  const board = path.join(program, "board.json");
+  const env = { HOME: root, CODEX_THREAD_ID: "writer-chat" };
+  writeFileSync(board, JSON.stringify({ writers: { w: { worktree: repo } } }));
+  assert.throws(() => rebuildStatics([base, repo], { env, run: () => assert.fail("started a build") }), /bars heavy work on this host/);
+  assert.throws(() => rebuildStatics([base], { env, worktree: repo, run: () => assert.fail("started a build") }), /bars heavy work on this host/);
+  writeFileSync(board, JSON.stringify({ writers: {} }));
+  assert.throws(() => rebuildStatics([base, repo], { env, run: () => ({ status: 1, stdout: "", stderr: "ran" }) }), /Storybook static build failed/);
 });
 
 test("ISS-14682 AC1: the gate records an authorized frozen story move with its ticket and criterion and does not select it", async (t) => {

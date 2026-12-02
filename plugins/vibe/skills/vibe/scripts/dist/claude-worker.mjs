@@ -4153,7 +4153,7 @@ import { join } from "node:path";
 
 // vibe-core:lib/vibe/scripts/provider.mjs
 var module2 = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useSessionWorktree } = module2;
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module2;
 
 // src/contracts.ts
 function capabilityOperations(binding = sessionBinding()) {
@@ -4647,7 +4647,7 @@ import { join as join4, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module4 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, git, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
+var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -5378,6 +5378,8 @@ var VIBE_AGENT_ROLES = Object.freeze({
   "vibe-ticket-worker": CodexWorkerRole.Operational,
   "vibe-verify-worker": CodexWorkerRole.Verifier
 });
+var LAUNCHED_AGENT_ENV = "VIBE_LAUNCHED_AGENT";
+var READ_ONLY_RECORD_ROLES = /* @__PURE__ */ new Set([CodexWorkerRole.Reviewer, CodexWorkerRole.Verifier]);
 var ModelRuntime = Object.freeze({ Claude: "claude", Codex: "codex" });
 var ModelSource = Object.freeze({ Launch: "launch", Agent: "agent", Role: "role", Default: "default" });
 var MODELS_FILE_ENV = "VIBE_MODELS_FILE";
@@ -5635,8 +5637,10 @@ var mainSyncReceiptSchema = external_exports.object({
   recipe: storedValidationRecipeSchema.optional(),
   deferredMain: external_exports.object({ mainSha: commitSchema, reason: external_exports.string().min(1).max(500) }).strict().optional()
 }).strict();
+var REMOTE_REPORT_MAX_BYTES = 128 * 1024 * 1024;
 var remoteCheckReportSchema = external_exports.object({
   host: external_exports.string().trim().min(1).max(255),
+  witness: validationWitnessSchema.optional(),
   validation: external_exports.object({
     headSha: commitSchema,
     treeSha: commitSchema,
@@ -5648,12 +5652,16 @@ var remoteCheckReportSchema = external_exports.object({
       timeoutMs: external_exports.number().int().optional(),
       exitCode: external_exports.number().int(),
       log: external_exports.string().min(1).max(4096),
-      sha256: digestSchema
+      sha256: digestSchema,
+      logText: external_exports.string().max(16 * 1024 * 1024).optional()
     }).strict()).min(1).max(128),
     checkedAt: external_exports.string().datetime(),
     e2eLimitations: external_exports.array(e2eLimitationSchema).max(128).default([])
   }).strict()
-}).strict();
+}).strict().refine(
+  (report) => report.validation.commands.reduce((total, command) => total + (command.logText?.length ?? 0), 0) <= REMOTE_REPORT_MAX_BYTES,
+  "Remote report logs together exceed the report limit"
+);
 var mainSyncRemoteInputSchema = mainSyncInputSchema.extend({ report: remoteCheckReportSchema }).strict();
 var readinessStateSchema = external_exports.object({
   version: external_exports.literal(1),
@@ -6375,7 +6383,7 @@ function boundDefinition(definition, input) {
   const tools = [.../* @__PURE__ */ new Set([...roleTools, "ToolSearch", structuredOutputTool, ...input.capabilities.filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation)).flatMap((capability) => mcpToolAliases(capability.name))])];
   const persistent = input.agentName === "vibe-change-worker";
   const phasePolicy = persistent ? "Current phase, test-authoring and test-repair authority come only from the orchestrator's top-level turn envelope, separate from raw input text. Only an explicit pull-request turn or an explicit top-level testsRequired grant may author tests. Never author tests in plan or record turns, or in request, fix or handoff turns without that grant; never infer authority from the person's words. A request, fix or handoff turn with test-repair authority but without a test-authoring grant may only repair existing tests and fixtures your own change broke (imports, renamed or retired symbols, setup, type errors) without changing what any test asserts; never add a test file. Delete a test file or case only when it covers nothing but code the request retires, recorded with retired-tests.mjs and the ticket or PRD that retires it; a test of live behavior is only repaired. " : `This is mode ${input.mode}. Never write or edit tests. `;
-  const verifyEvidencePolicy = input.agentName === "vibe-verify-worker" ? `This is a source read-only verification role. Never edit product source, tests, fixtures, snapshots, catalog or allowlists. Bash may write only owned private verification artifacts: <gitdir>/vibe-pr-evidence.json, <gitdir>/vibe-lane-report.txt from the repository-declared lane source, <gitdir>/vibe-lane-results.json through pre-pr-lanes.mjs, typed lane run receipts, verifier-owned Storybook birth records and logs in its private git directory, and .control/ runtime files from the repository control command in control mode. Move only this turn's control captures to the private git directory before publication. Never write a ${connectionLabel(binding, "tickets", "tracker") ?? "tracker"} or session record. ` : "";
+  const verifyEvidencePolicy = input.agentName === "vibe-verify-worker" ? `This is a source read-only verification role. Never edit product source, tests, fixtures, snapshots, catalog or allowlists. Bash may write only owned private verification artifacts: <gitdir>/vibe-pr-evidence.json, <gitdir>/vibe-lane-report.txt from the repository-declared lane source, verifier-owned Storybook birth records and logs in its private git directory, and .control/ runtime files from the repository control command in control mode. Move only this turn's control captures to the private git directory before publication. Lane records (<gitdir>/vibe-lane-results.json, the typed lane run receipts) belong to the session's writer: run pre-pr-lanes.mjs check only, never its run, witness or record, and report each missing lane to the writer. Never write a ${connectionLabel(binding, "tickets", "tracker") ?? "tracker"} or session record. ` : "";
   const storybookEvidencePolicy = input.agentName === "vibe-storybook-decomposer" ? "This advisor may write only verifier-owned Storybook birth records and logs in the private git directory through verify-storybook-process.mjs. Stop each new process before returning. Never edit product source, tests or live records, and never adopt an unrecorded process. " : "";
   const prompt = `${assembleProviderText(definition.prompt, binding)}
 
@@ -6588,7 +6596,7 @@ async function runWorker(rawInput) {
       input: turnInput
     }), timeoutMs, trace, input.allowCredits === true, (processGroupId) => {
       if (persistent && lease) attachClaudeProcess(input.worktree, workerId, lease, processGroupId);
-    }, !input.mainSyncValidation);
+    }, !input.mainSyncValidation, input.agentName);
     process.removeListener("SIGTERM", cancelBeforeLaunch);
     process.removeListener("SIGINT", cancelBeforeLaunch);
     const output = await launch;
@@ -6680,9 +6688,9 @@ async function runWorker(rawInput) {
     if (discardLock && !cleanupBlocked && discardPlace) rmSync3(join11(discardPlace.dir, "vibe-record-turn.lock"), { recursive: true, force: true });
   }
 }
-async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTimeoutMs, trace, allowCredits, attach, excludeToolWait) {
+async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTimeoutMs, trace, allowCredits, attach, excludeToolWait, agentName) {
   return await new Promise((resolve3, reject) => {
-    const env = { ...process.env };
+    const env = { ...process.env, [LAUNCHED_AGENT_ENV]: agentName };
     const mcpWait = childMcpStartupWaitMs(timeoutMs, startupTimeoutMs);
     if (mcpWait > 0) env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS ??= String(mcpWait);
     const child = spawn("claude", args, {
@@ -6885,7 +6893,7 @@ async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTi
 `);
   });
 }
-async function launchProcess(args, granted, cwd, input, timeoutMs, trace, allowCredits, attach, excludeToolWait) {
+async function launchProcess(args, granted, cwd, input, timeoutMs, trace, allowCredits, attach, excludeToolWait, agentName) {
   const started = Date.now();
   const turnDeadline = started + timeoutMs;
   let readinessDeadline = null;
@@ -6911,7 +6919,8 @@ async function launchProcess(args, granted, cwd, input, timeoutMs, trace, allowC
         trace,
         allowCredits,
         attach,
-        excludeToolWait
+        excludeToolWait,
+        agentName
       );
     } catch (error) {
       if (!(error instanceof PendingMcpError)) throw error;
