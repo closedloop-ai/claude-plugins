@@ -611,8 +611,8 @@ test("ISS-14874 AC-7 a fetch from the root-owned checkout keeps that trust in th
   const reported = ran.stderr.split("\n").filter((line) => line.startsWith("UPLOAD_PACK_SAFE ")).map((line) => line.slice("UPLOAD_PACK_SAFE ".length));
   // The clone is gone by now, so both lists are compared without macOS's /private prefix, which is all realpath adds here.
   assert.deepEqual([...new Set(reported.map((directory) => directory.replace(/^\/private\//, "/")))],
-    [checkout, clone].map((directory) => directory.replace(/^\/private\//, "/")).flatMap((directory) => [directory, `${directory}/.git`]),
-    "the upload-pack trusts the checkout and the lane's clone, and nothing else");
+    ["", ...[checkout, clone].map((directory) => directory.replace(/^\/private\//, "/")).flatMap((directory) => [directory, `${directory}/.git`])],
+    "the upload-pack clears the host's trust, then trusts the checkout and the lane's clone, and nothing else");
 });
 
 test("ISS-14874 AC-7 a step fetches a commit the shallow cloud checkout lacks from the checkout's own origin, as GitHub's runner fetches from GitHub", (t) => {

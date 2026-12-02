@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
+- ISS-14874: a cloud workflow lane step trusts only the checkout and the lane's clone for Git, even on a host whose system Git config trusts every directory, as GitHub's Ubuntu runner image does.
 - A review receipt recorded before launchers wrote their worktree is accepted on its other bindings, and a recorded review keeps its own copy of the launcher output.
 - The orphaned-type-member rule sees conditional spreads and shorthand properties, negated property, containment and call matchers count as absence assertions, and the Storybook version merge bumps past main when both chose the same version.
 - Codex skill discovery skips the forced reload when the cached list is current, and a timeout names its stage.
