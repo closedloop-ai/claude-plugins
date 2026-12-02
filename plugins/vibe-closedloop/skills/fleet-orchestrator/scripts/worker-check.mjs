@@ -37,6 +37,8 @@
 // A pass that fails keeps that file and writes events/worker-check-error.md with the error and what the pass found;
 // the heartbeat carries the error, so `resume` and the watcher print WORKER-CHECK-FAILING until a pass works.
 // Exits 1 when any finding other than WAITING.
+// `loop` also runs the worktree and Docker cleanup sweep after each pass on every configured host (cleanup-pass.mjs,
+// events/worktree-cleanup.md).
 // `loop` holds worker-check.lock (pid and process birth time) and runs a pass every interval until its program
 // is closed (no chat bound and not current) or its dir is gone; a second loop for the program exits at once.
 // `ticket` and `writer` record what the board does not hold, in worker-check-state.json. A fix count on a
@@ -56,6 +58,7 @@ import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
 import { readBoard } from "./board.mjs";
 import { remoteWriterRead } from "./writer-retirement.mjs";
+import { runCleanupPass } from "./cleanup-pass.mjs";
 import { LANE_RECORDS_FILE, LANE_RUNS_DIR, laneWaste } from "../../vibe/scripts/lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -393,8 +396,12 @@ export function acquireLoopLock(programDir, { pid = process.pid, identity = read
   return null;
 }
 
-/** The loop: a pass every interval until the program closes (or `passes` passes), polling every 5 seconds. */
-export async function workerCheckLoop(programDir, { passes = 0, env = process.env, pollMs = POLL_MS, clock = Date.now } = {}) {
+/**
+ * The loop: a pass every interval until the program closes (or `passes` passes), polling every 5 seconds. After each
+ * pass it runs `cleanup`, the worktree and Docker sweep (cleanup-pass.mjs), which only the `loop` command passes: a
+ * caller that names none, a test included, sweeps nothing. A failed sweep never fails the pass.
+ */
+export async function workerCheckLoop(programDir, { passes = 0, env = process.env, pollMs = POLL_MS, clock = Date.now, cleanup = null } = {}) {
   const release = acquireLoopLock(programDir);
   if (!release) {
     process.stdout.write(`worker-check: another loop holds ${path.join(programDir, WORKER_CHECK_LOCK)}\n`);
@@ -416,6 +423,10 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
         error = failure instanceof Error ? failure.message : String(failure);
       }
       if (error) process.stdout.write(`${new Date(clock()).toISOString()} worker-check pass ${count} failed: ${error}\n`);
+      if (cleanup && existsSync(programDir)) {
+        try { cleanup(programDir); }
+        catch (failure) { process.stdout.write(`${new Date(clock()).toISOString()} cleanup sweep failed: ${oneLine(failure)}\n`); }
+      }
       if (passes && count >= passes) break;
       let seconds = DEFAULT_WORKER_CHECK_SECONDS;
       try { seconds = workerCheckSeconds(programDir); } catch { /* The next pass reports it. */ }
@@ -478,7 +489,7 @@ async function main(argv) {
     closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
   } });
   if (!target) throw new Error("Usage: worker-check.mjs run|loop|ticket|writer|fold <orchDir> ...");
-  if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0 });
+  if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0, cleanup: runCleanupPass });
   const { dir } = resolveWorkDir(target);
   if (command === "run") {
     const { findings, error } = runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });

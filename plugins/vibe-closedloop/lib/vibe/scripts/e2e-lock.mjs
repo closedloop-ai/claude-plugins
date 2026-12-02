@@ -7,7 +7,7 @@
 // stack to be free, runs the command, and releases the lock when the command
 // ends. A lock left by a process that no longer exists is taken over.
 //
-// Usage: e2e-lock.mjs run --head <sha> [--source-hash <treeSha256>] [--owner <writer>] [--label <label>] [--ticket <slug>] [--wait-seconds <n>] [--lock-dir <dir>] [--foreign-compose <project>]... <command> [args...]
+// Usage: e2e-lock.mjs run --head <sha> [--source-hash <treeSha256>] [--owner <writer>] [--label <label>] [--ticket <slug>] [--wait-seconds <n>] [--lock-dir <dir>] [--foreign-compose <project>]... [--helper <name> --helper-orch <orchDir>] <command> [args...]
 //        e2e-lock.mjs status [--lock-dir <dir>]
 //
 // The lock's own options come first; the first other word starts the command,
@@ -65,6 +65,7 @@ import { testedSource, sameSource, withStableSource } from "./tested-head.mjs";
 
 import { buildsComposeImages, certifiesComposeImages, explicitComposeProject, isContainerizedBuild, isContainerizedStack, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
 import { installOwnedBuildShim, ownedBuildEnvironment, prepareRunOwnedBuild, recordBuiltTags } from './owned-builder.mjs';
+import { boardRepos, discoverWorktreeRetirements, primaryVerdicts, recordCreatedWorktree, verdictReaders } from './worktree-sweep.mjs';
 import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetirements,
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
 import { captureOwnedDockerResources, plannedLocalTags, reconcileGeneratedE2E, recordE2EChild,
@@ -73,6 +74,7 @@ import { e2eWaitersDir, readE2eWaiters, waitForReloadFence, writeAtomic } from '
 import { failScript } from "./provider.mjs";
 import { fleetHeavyPolicy, HEAVY_BAR_EXIT, HEAVY_BAR_MESSAGE } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { fileURLToPath } from "node:url";
 
 export { isContainerizedBuild, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
 export { installOwnedBuildShim, ownedBuildEnvironment, prepareRunOwnedBuild, recordBuiltTags } from './owned-builder.mjs';
@@ -91,6 +93,7 @@ const POLL_MS = 5_000;
 const OWNER_FILE = "owner.json";
 const OWNERLESS_GRACE_MS = 60_000;
 const COMPOSE_PREFIX = "vibe-e2e-";
+const HELPERS_SCRIPT = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
 
 /** The machine-wide lock folder, shared by every worktree and both harnesses. */
 export function defaultLockDir(home = os.homedir()) {
@@ -208,7 +211,7 @@ function isAlive(pid) {
   }
 }
 
-const OWN_OPTIONS = new Set(["--source-hash", "--head", "--owner", "--label", "--ticket", "--wait-seconds", "--lock-dir", "--foreign-compose"]);
+const OWN_OPTIONS = new Set(["--source-hash", "--head", "--owner", "--label", "--ticket", "--wait-seconds", "--lock-dir", "--foreign-compose", "--helper", "--helper-orch"]);
 const REPEATED_OPTIONS = new Set(["--foreign-compose"]);
 const COMMAND_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -349,7 +352,8 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   if (!name || !label) throw new Error('E2E slot owner and label must be nonempty');
   const ticket = values.ticket ?? originatingStackTicket(worktree);
   if (!ticket?.trim()) throw new Error("E2E admission needs --ticket, a recorded ticket or a ticket-bearing branch");
-  const selectedProject = explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME;
+  const helper = runHelper(values, explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME);
+  const selectedProject = helper?.project ?? explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME;
   const composeProject = composeProjectFor({COMPOSE_PROJECT_NAME:selectedProject}, token);
   const owner = {
     pid: process.pid,
@@ -493,6 +497,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
     return 1;
   } finally {
     try {
+      if (helper) recordHelperResources(helper, composeProject);
       if (dockerReady) {
         try { reconcileGeneratedE2E(cleanupRecord, { allowCurrentOwner: true, home: managedHome }); }
         catch (error) {
@@ -512,6 +517,32 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
       }
       releaseRun();
     }
+  }
+}
+
+/**
+ * The fleet helper a run belongs to (`--helper <name> --helper-orch <orchDir>`), or null. The run uses the Compose
+ * project the helper was started with, which this lock never removes, so the helper records it to be reconciled.
+ */
+function runHelper(values, requestedProject) {
+  if (!values.helper && !values["helper-orch"]) return null;
+  if (!values.helper || !values["helper-orch"]) throw new Error("--helper and --helper-orch go together");
+  const orchDir = path.resolve(values["helper-orch"]);
+  let project;
+  try { project = JSON.parse(readFileSync(path.join(orchDir, "helpers.json"), "utf8"))[values.helper]?.project; }
+  catch (error) { throw new Error(`Helper ${values.helper} cannot be read: ${error instanceof Error ? error.message : String(error)}`); }
+  if (typeof project !== "string" || !project) throw new Error(`Helper ${values.helper} was started without --project, so its stack cannot be recorded`);
+  if (requestedProject && requestedProject !== project) throw new Error(`Helper ${values.helper} owns Compose project ${project}, not ${requestedProject}`);
+  return { name: values.helper, orchDir, project };
+}
+
+/** Records the run's Compose resources on its helper, so the helper's PR-terminal reconcile removes them. Says when it cannot. */
+function recordHelperResources(helper, project) {
+  const result = spawnSync(process.execPath, [HELPERS_SCRIPT, helper.orchDir, "resources", helper.name, "--project", project],
+    { encoding: "utf8", timeout: 60_000 });
+  if (result.status !== 0) {
+    const reason = String(result.error?.message ?? result.stderr ?? "").trim().replace(/\s+/g, " ").slice(0, 300);
+    process.stderr.write(`HELPER-RESOURCES-NOT-RECORDED ${helper.name} ${project}: ${reason || `exit ${result.status}`}\n`);
   }
 }
 
@@ -559,21 +590,52 @@ async function runChildGate([gate, command, ...args]) {
   }
 }
 
-/** Bounded cleanup CLI entry shared by root handoff and fleet terminal events. */
+/**
+ * Bounded cleanup CLI entry shared by root handoff and fleet terminal events. With --orch-dir it also finds, through
+ * `git worktree list`, finished worktrees no board row names (worktree-sweep.mjs). `record` saves a worktree an
+ * orchestrator or worker created; `verdicts` prints the primary host's PR verdicts that `sweep --verdicts` reads on a
+ * host whose `gh` cannot.
+ */
 async function runCleanupSweep(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true,
-    options: { 'orch-dir': { type: 'string' }, where: { type: 'string' }, 'state-dir': { type: 'string' }, record: { type: 'string' } } });
+    options: { 'orch-dir': { type: 'string' }, where: { type: 'string' }, 'state-dir': { type: 'string' }, record: { type: 'string' },
+      verdicts: { type: 'string' }, worktree: { type: 'string' }, repo: { type: 'string' }, kind: { type: 'string' },
+      ticket: { type: 'string' }, pr: { type: 'string' } } });
   const [action] = positionals;
   if (action === 'status') return { pending: pendingOwnedCleanups() };
-  if (action !== 'sweep') throw new Error('Usage: e2e-lock.mjs cleanup-sweep status|sweep [--orch-dir <fleet directory>] [--record <name status lists>]');
+  if (action === 'record') {
+    if (!values.worktree || !values.repo || !values.kind) throw new Error('cleanup-sweep record needs --worktree, --repo, --kind and --ticket or --pr');
+    return recordCreatedWorktree({ worktree: values.worktree, repo: values.repo, kind: values.kind, ticket: values.ticket ?? null, pr: values.pr ?? null });
+  }
   if (values.where && !['local', 'remote'].includes(values.where)) throw new Error('--where must be local or remote');
+  if (action === 'verdicts') {
+    if (!values['orch-dir']) throw new Error('cleanup-sweep verdicts needs --orch-dir');
+    return primaryVerdicts(readJsonIfPresent(path.join(values['orch-dir'], 'board.json')) ?? {}, { where: values.where ?? 'remote' });
+  }
+  if (action !== 'sweep') throw new Error('Usage: e2e-lock.mjs cleanup-sweep status|sweep|record|verdicts [--orch-dir <fleet directory>] [--record <name status lists>] [--verdicts <file>]');
   const deadline = Date.now() + 30_000;
+  const where = values.where ?? 'local';
+  // A missing or unreadable verdicts file is no verdict: every lookup through it fails, so every tree is kept.
+  const readers = values.verdicts ? verdictReaders(readJsonIfPresent(values.verdicts, { quiet: true })) : {};
   const fleet = values['orch-dir'] ? await registerFleetWriterRetirements(values['orch-dir'],
-    { deadline, where: values.where ?? 'local', ...(values['state-dir'] ? { stateDir: values['state-dir'] } : {}) })
+    { deadline, where, ...(values['state-dir'] ? { stateDir: values['state-dir'] } : {}), ...(readers.readPr ? { readPr: readers.readPr } : {}) })
     : { registered: [], leftover: [], visited: 0 };
-  const result = await sweepOwnedCleanups({ forceDiscovery: true, deadline, maxRecords: remainingCleanupBudget(fleet.visited),
-    record: values.record ?? null });
-  return { ...result, registered: fleet.registered, leftover: [...fleet.leftover, ...result.leftover] };
+  const found = values['orch-dir'] ? await discoverWorktreeRetirements({ deadline, ...readers,
+    repos: boardRepos(readJsonIfPresent(path.join(values['orch-dir'], 'board.json')) ?? {}, where) })
+    : { registered: [], kept: [], visited: 0 };
+  const result = await sweepOwnedCleanups({ forceDiscovery: true, deadline,
+    maxRecords: Math.max(0, remainingCleanupBudget(fleet.visited) - found.visited),
+    record: values.record ?? null, ...(readers.readPr ? { readPr: readers.readPr } : {}) });
+  return { ...result, registered: [...fleet.registered, ...found.registered], leftover: [...fleet.leftover, ...found.kept, ...result.leftover] };
+}
+
+/** A JSON file's value, or null when it does not exist (or, with `quiet`, cannot be read). */
+function readJsonIfPresent(file, { quiet = false } = {}) {
+  try { return JSON.parse(readFileSync(file, 'utf8')); }
+  catch (error) {
+    if (quiet || error?.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 async function diskCommand([action, command, ...args]) {

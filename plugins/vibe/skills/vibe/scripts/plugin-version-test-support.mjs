@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { copyVibe, makeHome } from "./test-fixtures.mjs";
+import { contextLines, sessionContext } from "./session-context.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 
@@ -139,3 +140,5 @@ export function run(home, args, env = {}, script = BUNDLED_SCRIPT, cwd = undefin
 
 export const startup = (home) => JSON.parse(readFileSync(path.join(home, ".codex", "vibe", "plugin-version", `${CONVERSATION}.json`), "utf8"));
 export const both = (claude, codex, url) => ["--claude", claude.file, "--codex", codex.file, "--latest-base", url];
+// The setup check's context lines (ISS-15023) for a Claude Code session whose fixture sets no window or model.
+export const CLAUDE_CONTEXT_UNSET = contextLines(sessionContext("claude", { env: {}, home: "/nonexistent", cwd: "/nonexistent" }));

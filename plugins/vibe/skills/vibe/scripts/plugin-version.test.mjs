@@ -13,7 +13,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 
-import { BUNDLED_ROOT, CONVERSATION, PLUGIN_ROOT, SCRIPT, SYSTEM_PATH, UNREACHABLE, both, copiedVibe, fakeCli, loaded, mainFiles, marketplace, run, sandbox, startup } from "./plugin-version-test-support.mjs";
+import { BUNDLED_ROOT, CLAUDE_CONTEXT_UNSET, CONVERSATION, PLUGIN_ROOT, SCRIPT, SYSTEM_PATH, UNREACHABLE, both, copiedVibe, fakeCli, loaded, mainFiles, marketplace, run, sandbox, startup } from "./plugin-version-test-support.mjs";
 test("a same-conversation check preserves the release the skill loaded and detects an installed update", () => {
   const previous = { conversation: CONVERSATION, checkedAt: "then", loadedSkill: { ...loaded(CONVERSATION, "codex"), version: "1.0.85" }, harnesses: [{ harness: "codex", plugins: [{ name: "vibe", version: "1.0.85" }] }] };
   const current = { conversation: CONVERSATION, runtime: "codex", harnesses: [{ harness: "codex", plugins: [{ name: "vibe", version: "1.1.21" }] }] };
@@ -256,6 +256,7 @@ test("the first setup check in Codex asks for approval only when a vibe-core hoo
 test("Claude Code with vibe-core installed adds nothing to the setup check, and asks Codex nothing it lacks", async (t) => {
   const block = await firstBlock(t, { installed: [] });
   assert.deepEqual(block, ["Setup check", "- Claude Code: closedloop-core 1.6.2 (latest), vibe 1.1.71 (latest), vibe-core 1.0.0 (latest)",
+    ...CLAUDE_CONTEXT_UNSET,
     "- ClosedLoop connection: connected", "- closedloop-graph connection: connected"]);
 });
 
@@ -472,6 +473,7 @@ test("the setup check block lists closedloop-core and vibe per installed harness
     "Setup check",
     "- Claude Code: closedloop-core 1.5.3 (latest), vibe 1.1.2 (latest), vibe-core not installed",
     "- Codex: closedloop-core not installed, vibe 1.1.1 (1.1.2 available), vibe-core not installed",
+    ...CLAUDE_CONTEXT_UNSET,
     "- ClosedLoop connection: connected",
     "- closedloop-graph connection: not connected",
   ].join("\n"));
@@ -616,6 +618,7 @@ test("with no check of this conversation, the setup check still lists the versio
   assert.equal(result.block, [
     "Setup check",
     "- Codex: closedloop-core 1.5.3 (couldn't check for a newer version), vibe 1.1.12 (couldn't check for a newer version), vibe-core not installed",
+    ...CLAUDE_CONTEXT_UNSET,
     "- ClosedLoop connection: connected",
     "- closedloop-graph connection: connected",
   ].join("\n"));

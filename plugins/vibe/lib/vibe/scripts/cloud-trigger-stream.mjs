@@ -2,6 +2,7 @@ import { readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { capturedJson } from "./captured-json.mjs";
+import { redactUserinfo } from "./cloud-validation-host.mjs";
 import { writeAtomic } from "./owned-state.mjs";
 
 /** The newest saved create streams kept; older ones are deleted when a new one is saved. */
@@ -15,10 +16,10 @@ const SAVED_NAME = /^\d{8}T\d{6}\d{3}Z-[\w-]+\.json$/;
  */
 export const TOOL_NOT_EXECUTED = "CLOUD_TOOL_NOT_EXECUTED";
 
-/** One line of reported text with credential strings removed, or "" for a non-string. */
+/** One line of reported text with credential strings (URL and proxy userinfo included) removed, or "" for a non-string. */
 export function redactedLine(value, preserveFormatting = false) {
   if (typeof value !== "string") return "";
-  const clean = value.replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+|\bBearer\s+[A-Za-z0-9._~+-]+/gi, "[redacted]");
+  const clean = redactUserinfo(value).replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+|\bBearer\s+[A-Za-z0-9._~+-]+/gi, "[redacted]");
   return preserveFormatting ? clean.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "") : clean.replace(/[\x00-\x20\x7f]+/g, " ").trim();
 }
 

@@ -710,11 +710,20 @@ cleanup() {
   if [ "$where" = local ]; then
     exec node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep sweep --orch-dir "$orch" --where local --state-dir "${LOCAL_STATE_DIR:-$orch/sessions}"
   fi
-  extra+=("-C" "$orch" "board.json")
+  # The far host's gh cannot read PRs, so this host reads them and ships its verdicts with the board;
+  # verdicts that cannot be made ship as none, and the far sweep then keeps every tree that needs one.
+  local verdict_dir status=0
+  verdict_dir=$(mktemp -d "${TMPDIR:-/tmp}/fleet-cleanup.XXXXXX")
+  node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep verdicts --orch-dir "$orch" --where remote > "$verdict_dir/cleanup-verdicts.json" || printf '{}\n' > "$verdict_dir/cleanup-verdicts.json"
+  extra+=("-C" "$orch" "board.json" "-C" "$verdict_dir" "cleanup-verdicts.json")
   local expected_version remote_root
   expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
   remote_root=$remote_vibe_root
-  run_remote "command -v codex >/dev/null 2>&1 && remote_root=$remote_root && test -n \"\$remote_root\" && test \"\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\")\" = $(printf %q "$expected_version") && node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR")"
+  # A version or install mismatch says so in one line instead of ending the sweep silently.
+  run_remote "command -v codex >/dev/null 2>&1 && remote_root=$remote_root; if test -z \"\$remote_root\"; then echo \"fleet: remote cleanup skipped: $(printf %q "$REMOTE_HOST") has no installed vibe plugin\" >&2; exit 1; fi; remote_version=\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\" 2>/dev/null); if test \"\$remote_version\" != $(printf %q "$expected_version"); then echo \"fleet: remote cleanup skipped: $(printf %q "$REMOTE_HOST") has vibe \${remote_version:-unknown}, this host has $(printf %q "$expected_version")\" >&2; exit 1; fi; node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" || status=$?
+  rm -f "$verdict_dir/cleanup-verdicts.json"
+  rmdir "$verdict_dir"
+  return "$status"
 }
 
 # The review runs with the target host's installed plugin and receives target-host paths.

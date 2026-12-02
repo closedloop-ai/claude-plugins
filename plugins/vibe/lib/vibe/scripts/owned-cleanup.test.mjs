@@ -1,53 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { fixture, git } from './owned-cleanup-test-fixture.mjs';
 import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetirements,
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
-
-function git(cwd, ...args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
-      GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' } }).trim();
-}
-
-function fixture(t) {
-  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-retirement-')));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const bare = path.join(home, 'origin.git');
-  const seed = path.join(home, 'seed');
-  const repo = path.join(home, 'repo');
-  git(home, 'init', '-q', '--bare', '--initial-branch=main', bare);
-  git(home, 'init', '-q', '--initial-branch=main', seed);
-  writeFileSync(path.join(seed, 'README.md'), 'base\n');
-  mkdirSync(path.join(seed, 'scripts'));
-  writeFileSync(path.join(seed, 'scripts', 'setup-local-env.sh'), '#!/bin/sh\nTARGETS=(\n  "apps/app/.env.local"\n)\n');
-  writeFileSync(path.join(seed, '.gitignore'), [
-    'node_modules/', '**/node_modules/', '.husky/_/', 'apps/app/.env.local', '.closedloop-ai/.env.setup',
-    '.closedloop-ai/vibe-plans/', '.biome-noscan.jsonc', 'tsconfig.tsbuildinfo', '',
-  ].join('\n'));
-  git(seed, 'add', '.');
-  git(seed, 'commit', '-qm', 'base');
-  git(seed, 'push', '-q', bare, 'main');
-  git(home, 'clone', '-q', bare, repo);
-  const worktree = path.join(repo, '.claude', 'worktrees', 'vibe-test');
-  mkdirSync(path.dirname(worktree), { recursive: true });
-  git(repo, 'worktree', 'add', '-q', '-b', 'vibe/test', worktree, 'origin/main');
-  git(worktree, 'push', '-q', '-u', 'origin', 'HEAD');
-  const head = git(worktree, 'rev-parse', 'HEAD');
-  const pr = { repo: 'closedloop-ai/symphony-alpha', number: 42, head, branch: 'vibe/test', state: 'OPEN' };
-  const sessionFile = path.join(git(worktree, 'rev-parse', '--absolute-git-dir'), 'vibe-session.json');
-  writeFileSync(sessionFile, JSON.stringify({ status: 'handed-off', pullRequest: { repo: pr.repo, number: pr.number, head } }));
-  const register = (overrides = {}) => registerWorktreeRetirement({ worktree, repo, pr: { ...pr, ...overrides },
-    proof: { kind: 'vibe' }, ticket: 'ISS-13658' }, { home });
-  const sweep = (overrides = {}, options = {}) => sweepOwnedCleanups({ home, readPr: async () => ({ ...pr, state: 'MERGED', ...overrides }),
-    processAlive: () => false, lockHeld: () => false, ...options });
-  return { home, bare, repo, worktree, head, pr, sessionFile, register, sweep };
-}
 
 test('stale ownerless sweep lock is reclaimed after its grace period', (t) => {
   const f = fixture(t);
@@ -182,22 +143,22 @@ test('fleet board writer PR evidence registers only a verified terminal worktree
   mkdirSync(path.join(orchDir, 'sessions'));
   writeFileSync(path.join(orchDir, 'sessions', 'writer.json'), JSON.stringify({ cwd: f.worktree }));
   const liveWriter = await registerFleetWriterRetirements(orchDir, { home: f.home, now: 0,
-    readPr: async () => ({ ...f.pr, state: 'MERGED' }) });
-  assert.deepEqual(liveWriter.registered, [], 'a live fleet writer is never registered for retirement');
+    readPr: async () => ({ ...f.pr, state: 'OPEN' }) });
+  assert.deepEqual(liveWriter.registered, [], 'a live fleet writer with an open PR is never registered for retirement');
   writeFileSync(path.join(orchDir, 'sessions', 'writer.json'), JSON.stringify({ cwd: f.worktree,
     ended: { reason: 'merged', at: new Date().toISOString() }, archivedAt: new Date().toISOString() }));
   let reads = 0;
-  const open = await registerFleetWriterRetirements(orchDir, { home: f.home, now: 31 * 60_000, readPr: async () => {
+  const open = await registerFleetWriterRetirements(orchDir, { home: f.home, now: 62 * 60_000, readPr: async () => {
     reads += 1;
     return { ...f.pr, state: 'OPEN' };
   } });
   assert.deepEqual(open.registered, []);
-  await registerFleetWriterRetirements(orchDir, { home: f.home, now: 31 * 60_000 + 1, readPr: async () => {
+  await registerFleetWriterRetirements(orchDir, { home: f.home, now: 62 * 60_000 + 1, readPr: async () => {
     reads += 1;
     return { ...f.pr, state: 'OPEN' };
   } });
   assert.equal(reads, 1, 'open PR checks back off');
-  const terminal = await registerFleetWriterRetirements(orchDir, { home: f.home, now: 62 * 60_000,
+  const terminal = await registerFleetWriterRetirements(orchDir, { home: f.home, now: 93 * 60_000,
     readPr: async () => ({ ...f.pr, state: 'MERGED' }) });
   assert.deepEqual(terminal.registered, [f.worktree]);
   assert.deepEqual((await f.sweep()).removed, [f.worktree]);

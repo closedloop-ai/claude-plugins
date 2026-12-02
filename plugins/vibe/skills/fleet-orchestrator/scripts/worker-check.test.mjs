@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { workerCheckHeartbeat } from '../../../lib/fleet-orchestrator/scripts/worker-check-schedule.mjs';
 import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 import { acquireLoopLock, foldProblem, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./worker-check.mjs', import.meta.url));
@@ -457,4 +458,47 @@ test('AC 19 an error that only quotes another time is the same error, so the wat
   const first = pass('at 10:59 {', NOW);
   assert.deepEqual(pass('at 11:00 {', NOW + 900_000), first);
   assert.notDeepEqual(pass('off 11:00 {', NOW + 1_800_000), first);
+});
+
+test('ISS-15026 AC-1 the loop runs the cleanup sweep on every configured host and reports removed and kept trees once', async (t) => {
+  const { dir, env } = program(t, { config: 'REMOTE_HOST=box\nREMOTE_STATE_DIR=/remote/sessions\n' });
+  writeBoard(dir, {});
+  const hosts = [];
+  let pass = 0;
+  const run = (orchDir, host) => {
+    hosts.push(host);
+    if (host === 'remote') return { status: 1, stdout: '', stderr: 'fleet: remote cleanup skipped: box has vibe 1.0.0, this host has 1.1.120\n' };
+    return { status: 0, stderr: '', stdout: `e2e-lock: noise\n${JSON.stringify({ removed: pass === 1 ? ['/w/done'] : [],
+      leftover: ['KEPT /w/dirty: Git worktree has changes'], registered: [] })}\n` };
+  };
+  const cleanup = (orchDir) => { pass += 1; return runCleanupPass(orchDir, { run }); };
+  assert.equal(await workerCheckLoop(dir, { passes: 1, env, cleanup }), 0);
+  assert.deepEqual(hosts, ['local', 'remote']);
+  const event = path.join(dir, CLEANUP_EVENT);
+  const first = readFileSync(event, 'utf8');
+  assert.match(first, /^- local: REMOVED \/w\/done$/m);
+  assert.match(first, /^- local: KEPT \/w\/dirty: Git worktree has changes$/m);
+  assert.match(first, /^- remote: CLEANUP-FAILED fleet: remote cleanup skipped: box has vibe 1\.0\.0, this host has 1\.1\.120$/m);
+  const old = new Date(NOW - 3_600_000);
+  utimesSync(event, old, old);
+  runCleanupPass(dir, { run });
+  assert.equal(readFileSync(event, 'utf8'), first, 'an unchanged result keeps the announced text');
+  assert.equal(statSync(event).mtimeMs, old.getTime(), 'so the watcher is not woken again for the same kept trees');
+});
+
+test('ISS-15026 AC-1 a failing sweep never fails the pass, and only the loop command sweeps', async (t) => {
+  const { dir, env } = program(t);
+  writeBoard(dir, {});
+  assert.equal(await workerCheckLoop(dir, { passes: 1, env, cleanup: () => { throw new Error('sweep broke'); } }), 0);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).passes, 1, 'the pass and its heartbeat stand');
+  assert.deepEqual(runCleanupPass(dir, { run: () => { throw new Error('ssh refused'); } }).kept, ['local: CLEANUP-FAILED ssh refused']);
+
+  const quiet = program(t);
+  writeBoard(quiet.dir, { writers: { gone: { where: 'local', runtime: 'claude', repo: 'o/r', pr: '1', worktree: path.join(quiet.home, 'gone') } } });
+  assert.equal(await workerCheckLoop(quiet.dir, { passes: 1, env: quiet.env }), 0);
+  assert.equal(existsSync(path.join(quiet.dir, CLEANUP_EVENT)), false, 'a caller that passes no cleanup sweeps nothing');
+  const looped = cli(quiet.env, 'loop', quiet.dir, '--passes', '1');
+  assert.equal(looped.status, 0, looped.stdout + looped.stderr);
+  assert.match(readFileSync(path.join(quiet.dir, CLEANUP_EVENT), 'utf8'), /^- local: RETIRED gone: worktree .*gone no longer exists/m,
+    'the loop command runs the real local sweep');
 });
