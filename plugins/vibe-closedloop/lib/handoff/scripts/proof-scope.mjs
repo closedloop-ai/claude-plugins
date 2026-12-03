@@ -68,7 +68,7 @@ export function proofExemptions(worktree, { snapshots, head, tests }) {
   const tracked = tests.filter((entry) => !entry.untracked).map((entry) => entry.file);
   const since = snapshots.map(({ exemption, tree }) => {
     const diff = tracked.length ? execFileSync("git", ["-C", worktree, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
-      tree, ...(head ? [head] : []), "--", ...tracked], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }) : "";
+      tree, ...(head ? [head] : []), "--", ...tracked.map((file) => `:(literal)${file}`)], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }) : "";
     return { exemption, lines: addedLineNumbers(diff) };
   });
   const untracked = new Set(tests.filter((entry) => entry.untracked).map((entry) => entry.file));

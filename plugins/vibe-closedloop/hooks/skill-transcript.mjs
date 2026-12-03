@@ -94,6 +94,27 @@ export function* transcriptLines(file, position) {
   }
 }
 
+/** Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context. */
+export function* userReplies(file, position, chat, runtime) {
+  for (const line of transcriptLines(file, position)) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (runtime === "codex") {
+      if (row?.type === "event_msg" && row.payload?.type === "user_message" && typeof row.payload.message === "string") {
+        yield row.payload.message.trim();
+      }
+      continue;
+    }
+    if (row?.sessionId !== chat || row.type !== "user" || row.isSidechain === true || row.isMeta === true ||
+        row.toolUseResult !== undefined || row.message?.role !== "user") continue;
+    const { content } = row.message;
+    if (typeof content === "string") yield content.trim();
+    else if (Array.isArray(content) && content.length === 1 && content[0]?.type === "text" && typeof content[0].text === "string") {
+      yield content[0].text.trim();
+    }
+  }
+}
+
 function readRange(fd, position, length) {
   const buffer = Buffer.alloc(length);
   let read = 0;

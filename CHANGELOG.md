@@ -4,6 +4,17 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.124
+
+#### Changed
+
+- When CI jobs or package checks lack results, opening a pull request asks the user whether to run them or proceed without them for that head (ISS-15124).
+
+#### Fixed
+
+- Push-check applies the December 1 mutation-proof cutoff to missing decision-table inventory runs (ISS-15125).
+- Across all plugin Markdown, including eval prompts and graders, the release is about 80 words longer than v1.1.123. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.123
 
 #### Fixed

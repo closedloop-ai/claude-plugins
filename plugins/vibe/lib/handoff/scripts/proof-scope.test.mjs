@@ -7,6 +7,7 @@ import test from "node:test";
 import { passedGateHeads, proofGateProblems, pushReadyProofProblems, readProofReceipt, recordGatePass, recordMutationProof } from "./proof-receipts.mjs";
 import { dayFromRuling, LONG_LIVED_SHAPE, longLivedBranch } from "./long-lived-branch-fixture.mjs";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
 
 const NO_PROOF = /has no mutation proof/;
 const BEFORE = dayFromRuling(-3);
@@ -57,6 +58,25 @@ test("AC-1 a line deleted after the ruling inside a case committed before it bri
   r.write("src/add.test.mjs", testFile([["old one", "  assert.equal(add(1, 2), 3);"]]));
   const head = r.commit("weaken the old case", AFTER);
   assert.deepEqual(cases(gate(r, { head })), ["old one"]);
+});
+
+test("push-check only asks for missing inventory runs for cases added or edited after the ruling", (t) => {
+  const r = repo(t);
+  const original = [["old unchanged", "  assert.equal(add(1, 2), 3);"], ["old edited", "  assert.equal(add(2, 2), 4);"]];
+  r.write("src/add.test.mjs", testFile(original));
+  r.commit("old cases", BEFORE);
+  r.write("src/add.test.mjs", testFile([original[0], ["old edited", "  assert.equal(add(2, 3), 5);"],
+    ["added later", "  assert.equal(add(0, 0), 0);"]]));
+  const head = r.commit("edit and add cases", AFTER);
+  const table = sessionDecisionTable(r.worktree);
+  mkdirSync(path.dirname(table), { recursive: true });
+  const names = ["old unchanged", "old edited", "added later", "invalid case name"];
+  writeFileSync(table, "## Mutant Inventory\n\n| Test file | Case | Mutation | Outcome |\n| --- | --- | --- | --- |\n"
+    + names.map((name) => `| src/add.test.mjs | ${name} | change add | killed |\n`).join(""));
+  const fromInventory = (problems) => cases(problems.filter((problem) => problem.includes("mutant inventory lists")));
+  assert.deepEqual(fromInventory(pushReadyProofProblems(r.worktree, { base: r.main, head, pushed: [head] })),
+    ["added later", "invalid case name", "old edited"]);
+  assert.deepEqual(fromInventory(gate(r, { head })), [...names].sort(), "handoff keeps its inventory check");
 });
 
 test("AC-2 a long-lived branch with many inherited cases, a main sync and one new case gets exactly one refusal", (t) => {

@@ -1,4 +1,4 @@
-// A new pull request needs a head that contains fetched origin/main and records from that head for the whole lanes.
+// Surface the whole lanes owed for a pull request head containing fetched origin/main.
 // Workflow repositories declare their jobs in vibe-handoff-paths.json. pnpm/Turbo workspaces declare package tests
 // and compatibility scripts in their manifests. Focused tests remain useful for development and push checks warn.
 //
@@ -160,13 +160,28 @@ export function unrunCiLanes(worktree, head, { exactCommit = false, declared = d
     && record.targeted === undefined && record.source?.treeSha256 === tree && !witnessProblem(record)));
 }
 
-/** Why `head` may not be raised as a pull request yet, or null. `bodyText` may be a function, read only when a job is unrun. */
-export function fullCiProblem(worktree, head, { bodyText = "", binding = null } = {}) {
+function workflowLaneStatus(worktree, head) {
   const declared = declaredWorkflowLanes(worktree, head);
   const main = declared ? fetchedMain(worktree) : null;
-  const mainNotice = mainAncestryNotice(worktree, head, main);
-  if (mainNotice) return mainNotice;
-  const unrun = unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared });
+  const problem = mainAncestryNotice(worktree, head, main);
+  return { declared, problem, missing: problem ? [] : unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared }) };
+}
+
+/** The CI and package lanes for the new-PR decision. Only missing witnesses are waivable. */
+export function prCiLaneStatus(worktree, head) {
+  const workflow = workflowLaneStatus(worktree, head);
+  const packages = packageLaneStatus(worktree, head);
+  return {
+    problem: workflow.problem ?? packages?.problem,
+    missing: [...workflow.missing.map((lane) => ({ ...lane, kind: "workflow" })),
+      ...(packages?.missing ?? []).map((lane) => ({ ...lane, kind: "package" }))],
+  };
+}
+
+/** The existing push-check advisory. `bodyText` may be a function, read only when a workflow job is unrun. */
+export function fullCiProblem(worktree, head, { bodyText = "", binding = null } = {}) {
+  const { problem, missing: unrun } = workflowLaneStatus(worktree, head);
+  if (problem) return problem;
   if (!unrun.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) {
     return packageLaneNotice(worktree, head);
   }
@@ -192,10 +207,8 @@ function main(argv) {
   const head = git(values.worktree, ["rev-parse", "HEAD"]).trim();
   const packages = packageLaneStatus(values.worktree, head);
   if (packages?.problem) throw new Error(packages.problem);
-  const declared = declaredWorkflowLanes(values.worktree, head);
-  const main = declared ? fetchedMain(values.worktree) : null;
-  const mainNotice = mainAncestryNotice(values.worktree, head, main);
-  if (mainNotice) throw new Error(mainNotice);
+  const { declared, problem, missing: unrun } = workflowLaneStatus(values.worktree, head);
+  if (problem) throw new Error(problem);
   if (packages?.lanes.length) {
     const file = path.join(git(values.worktree, ["rev-parse", "--absolute-git-dir"]).trim(), "vibe-package-lane-report.txt");
     writeFileSync(file, packages.lanes.map(({ command }) => `    ${command}\n`).join(""));
@@ -204,7 +217,6 @@ function main(argv) {
   }
   if (!declared && packages) return packages.missing.length ? 1 : 0;
   process.stdout.write(`REPORT ${writeWorkflowLaneReport(values.worktree, head)}\n`);
-  const unrun = unrunCiLanes(values.worktree, head, { exactCommit: Boolean(main), declared });
   for (const { name } of unrun) process.stdout.write(`UNRUN ${name}\n`);
   return unrun.length || packages?.missing.length ? 1 : 0;
 }
