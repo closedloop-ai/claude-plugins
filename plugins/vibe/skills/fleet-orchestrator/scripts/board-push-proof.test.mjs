@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { bindProvider, bindProviderInProcess, SYMPHONY_REMOTE } from '../../vibe/scripts/test-fixtures.mjs';
+import { bindProvider, bindProviderInProcess, PROVIDER_REPO_REMOTE } from '../../vibe/scripts/test-fixtures.mjs';
 import { acceptRemoteCritic, fixture, NEEDS_APP } from './writer-placement-test-fixture.mjs';
 import { ciRepository } from '../../../lib/handoff/scripts/full-ci-fixture.mjs';
 import { FULL_CI_GATE_SINCE } from '../../../lib/handoff/scripts/full-ci-check.mjs';
@@ -235,7 +235,7 @@ test('9(b) push-check asks a row for its e2e runs only once its pull request was
     return result.stdout.trim();
   };
   git('init', '--quiet', '-b', 'main');
-  git('remote', 'add', 'origin', SYMPHONY_REMOTE);
+  git('remote', 'add', 'origin', PROVIDER_REPO_REMOTE);
   git('commit', '--quiet', '--allow-empty', '-m', 'base');
   const main = git('rev-parse', 'HEAD');
   git('update-ref', 'refs/remotes/origin/main', main);
