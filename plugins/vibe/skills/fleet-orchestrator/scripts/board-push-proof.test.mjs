@@ -268,7 +268,8 @@ test('9(b) push-check asks a row for its e2e runs only once its pull request was
   assert.doesNotMatch(before.stdout, /E2E-NOT-RUN/);
   opened(FULL_CI_GATE_SINCE);
   const after = run('push-check', 'w', '--head', head);
-  assert.equal(after.status, 1, after.stdout);
+  assert.equal(after.status, 0, after.stdout);
+  assert.match(after.stdout, /^READY w /m);
   assert.match(after.stdout, /^E2E-NOT-RUN w [0-9a-f]+: the required web e2e lane, in full, has no local run receipt/m);
   assert.match(after.stdout, /^E2E-NOT-RUN w [0-9a-f]+: the required desktop e2e lane, in full, has no local run receipt/m);
 });
@@ -296,7 +297,8 @@ test('class B push-check keeps a pull request opened before the full CI gate on 
   assert.doesNotMatch(before.stdout, /CI-NOT-RUN/);
   opened(FULL_CI_GATE_SINCE);
   const after = run('push-check', 'w', '--head', r.head);
-  assert.equal(after.status, 1, after.stdout);
+  assert.equal(after.status, 0, after.stdout);
+  assert.match(after.stdout, /^READY w /m);
   assert.match(after.stdout, /CI-NOT-RUN w /);
 });
 

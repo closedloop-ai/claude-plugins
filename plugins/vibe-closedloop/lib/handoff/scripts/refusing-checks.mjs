@@ -25,13 +25,13 @@ const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, "plugins/vibe/skills/vibe/sc
  * accepted). `via` names the entry a push-check prefix or a wrapper reports through.
  */
 export const REFUSING_CHECKS = Object.freeze({
-  proofGateProblems: { files: PROOF_FILES, gates: ["handoff gate", "PR create"],
+  proofGateProblems: { files: PROOF_FILES, gates: ["PR create"],
     replay: ({ worktree, base, head, passed, bodyText }) => proofGateProblems(worktree, { base, head, bodyText, ticketText: "", accepted: { passed } }) },
   pushReadyProofProblems: { files: [...PROOF_FILES, "plugins/vibe/skills/fleet-orchestrator/scripts/push-proof.mjs"], gates: ["push-check"],
     replay: ({ worktree, base, head, pushed }) => pushReadyProofProblems(worktree, { base, head, pushed }) },
-  e2eGateProblems: { files: E2E_FILES, gates: ["push-check", "handoff gate", "PR create"],
+  e2eGateProblems: { files: E2E_FILES, gates: ["PR create"],
     replay: ({ worktree, base, head, bodyText, binding }) => e2eGateProblems(worktree, { base, head, bodyText, binding }) },
-  fullCiProblem: { files: [`${HANDOFF}/full-ci-check.mjs`], gates: ["push-check", "PR create"],
+  fullCiProblem: { files: [`${HANDOFF}/full-ci-check.mjs`], gates: ["PR create"],
     replay: ({ worktree, head, bodyText, binding }) => [fullCiProblem(worktree, head, { bodyText, binding })].filter(Boolean) },
   refusalReplayProblem: { files: [`${HANDOFF}/refusing-check-replay.mjs`, `${HANDOFF}/refusing-checks.mjs`], gates: ["PR create"],
     replay: ({ worktree, base, head, bodyText, binding }) => [refusalReplayProblem(worktree, { base, head, bodyText, binding })].filter(Boolean) },

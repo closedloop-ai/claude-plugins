@@ -1,5 +1,5 @@
 // A pull request to a repository whose vibe-handoff-paths.json declares a github-workflow lane source is refused at PR
-// create and the fleet push-check until every job and matrix entry of that workflow, read at the PR head, has a passing
+// create until every job and matrix entry of that workflow, read at the PR head, has a passing
 // run of the head's exact tree recorded by pre-pr-lanes.mjs with its run witness, unless a ticketed gate override for
 // "ci lanes" quotes the ruling that allows the skip (operator ruling, 2026-12-02 about 9:10 PM CST: "stop allowing
 // things like this to even make it to a PR without adequate testing"). A pull request once opened after only its
@@ -23,13 +23,8 @@ import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mj
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-// Push-check asks the pre-PR checks (this one and the e2e gate) only of a row whose pull request was opened at or after
-// the operator's ruling, decided by its creation time. A row with no pull request yet is asked at PR create instead,
-// before the pull request exists, and one opened before the ruling keeps the push-check it had, since GitHub runs its
-// full CI on every push. Operator ruling, 2026-12-02 9:10 PM CST (03:10 UTC): a push guard that refused 551 tests
-// "should have been caught before a PR was even raised", and no work should "make it to a PR without adequate
-// testing"; orchestrator rulings the same night: the cutoff is that ruling's time, and a check may not refuse at
-// push-check in-flight work already accepted there, since the ruling is about what reaches a pull request.
+// The operator's 2026-12-02 9:10 PM CST ruling requires adequate testing before PR create.
+// The 11:58 PM CST ruling makes full CI and e2e checks advisory on existing PRs.
 export const FULL_CI_GATE_SINCE = "2026-12-03T03:10:00Z";
 
 /** Whether push-check asks the pre-PR checks of a row whose pull request was created at `createdAt` (null: none yet). */

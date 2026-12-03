@@ -25,7 +25,7 @@ import { isProviderBroken, recordedBinding } from "../lib/vibe/scripts/provider.
 import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { changedPaths, declaresUiPaths, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
-import { deliveryPlacementProblem, deliveryRepository } from "../lib/fleet-orchestrator/scripts/delivery-placement.mjs";
+import { deliveryPlacementProblem, deliveryRepository, fleetRowHasPullRequest } from "../lib/fleet-orchestrator/scripts/delivery-placement.mjs";
 import { validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import os from "node:os";
 import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from "../lib/handoff/scripts/gate-override.mjs";
@@ -316,7 +316,7 @@ function prReadinessProblem(call, target, binding) {
   try {
     const bodyText = () => call.bodyFile ? readPrBodyFile(call.bodyFile) : "";
     const base = () => resolvePrBase(call.cwd, call.base).oid;
-    const e2e = () => e2eGateProblems(worktree, { base, head: headCommit, bodyText: bodyText(), binding });
+    const e2e = () => e2eGateProblems(worktree, { base, head: headCommit, bodyText, binding });
     return fullCiProblem(worktree, headCommit, { bodyText, binding })
       ?? (e2e().join("; ") || null)
       ?? refusalReplayProblem(worktree, { base, head: headCommit, bodyText, binding });
@@ -381,7 +381,11 @@ export function prCreateGuard(event, home = os.homedir()) {
       if (inVibeSession(call.cwd)) target = { cwd: call.cwd };
       else if (vibeWorktree(call.cwd) === false) continue;
     }
-    const readiness = prReadinessProblem(call, target, recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home }));
+    const chat = validChat(event?.session_id);
+    const creatingPullRequest = !fleetRowHasPullRequest({ cwd: target?.cwd ?? call.cwd, branch: call.head, chat });
+    const readiness = creatingPullRequest
+      ? prReadinessProblem(call, target, recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home }))
+      : null;
     if (readiness) return refuse(readiness);
     if (target?.nonVibe) continue;
     let covered;
@@ -424,7 +428,7 @@ export function prCreateGuard(event, home = os.homedir()) {
     // Cloud import readiness, its own rerun of the handoff gate included, is a separate protection the override does not clear.
     const cloudProblem = cloudPrProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
     if (cloudProblem) return refuse(cloudProblem, CLOUD_RETRY);
-    const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
+    const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title, creatingPullRequest });
     if (problem && !override(OVERRIDE_CHECKS.HandoffGate)) return refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`);
     // A named handoff override leaves visual QA active. Without a passing witness, verify the inline findings.
     const placementProblem = missingPlacement() ?? missingVisualQa(target.cwd, null, problem ? null : target.cwd);

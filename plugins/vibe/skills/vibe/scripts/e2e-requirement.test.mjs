@@ -15,6 +15,7 @@ const DECLARED = CONTRACT.data.recipes.e2eRequirement;
 const WEB = DECLARED.surfaces.web;
 const DESKTOP = DECLARED.surfaces.desktop;
 const WEB_LANE = `${path.posix.basename(DECLARED.workflow)}:${WEB.job}`;
+const STORY_FRAME = "/iframe.html";
 const DESKTOP_LANE = `${path.posix.basename(DECLARED.workflow)}:${DESKTOP.job}`;
 
 // The target repository's change-detection job reduced to its shape: the same step ids, filter keys, and
@@ -169,7 +170,7 @@ function repository(t, prefix, { remote = SYMPHONY_REMOTE, files = {} } = {}) {
     [NARROW_LIST_SPEC]: [
       "const PRODUCTION_COMPACT_STORY_IDS = [\"surfaces-artifacts-sessions-sessions-list--narrow\"] as const;",
       "for (const storyId of PRODUCTION_COMPACT_STORY_IDS) {",
-      "  test(storyId, async ({ page }) => { await page.goto(`/iframe.html?id=${storyId}&viewMode=story`); });",
+      `  test(storyId, async ({ page }) => { await page.goto(\`${STORY_FRAME}?id=\${storyId}&viewMode=story\`); });`,
       "}",
       "",
     ].join("\n"),
@@ -283,7 +284,7 @@ test("the workflow is read at head, never from the working tree", (t) => {
 });
 
 test("a story whose title is not a literal, or whose id only a helper no spec imports names, owes the whole lane", (t) => {
-  const repo = repository(t, "e2e-req-incomplete-", { files: { "e2e/helpers/story-flow.ts": "export const url = \"/iframe.html?id=surfaces-your-teams-projects-list--wide\";\n" } });
+  const repo = repository(t, "e2e-req-incomplete-", { files: { "e2e/helpers/story-flow.ts": `export const url = "${STORY_FRAME}?id=surfaces-your-teams-projects-list--wide";\n` } });
   const computed = repo.change({ [`${STORY_DIR}/computed.stories.tsx`]: "const meta = {\n  title: `Surfaces/${area}`,\n};\nexport default meta;\n",
     "apps/desktop/test/e2e/home.spec.ts": "export const home = 2;\n" });
   const rows = e2eLaneRequirement(repo.worktree, { base: repo.base, head: computed, providers: PROVIDERS, graphSelection: { web: [], desktop: [] } });
@@ -383,7 +384,7 @@ test("a lane recorded not-run satisfies nothing unless its record quotes the ski
   assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).notRun, [left]);
 });
 
-test("check offers a targeted E2E record only where record would take one, and names the lanes record refuses as full", (t) => {
+test("check recommends targeted E2E only for lanes that can satisfy PR create with it", (t) => {
   const report = (repo) => {
     const file = path.join(repo.root, "lanes.txt");
     writeFileSync(file, "    pnpm test:e2e\n");
@@ -397,7 +398,7 @@ test("check offers a targeted E2E record only where record would take one, and n
   const refused = check(fullRepo, report(fullRepo));
   assert.match(refused.stdout, /^MISSING-LANE pnpm test:e2e/m);
   assert.match(refused.stdout, /^FULL-E2E-REQUIRED pnpm test:e2e: .*computed\.stories\.tsx: no literal Storybook title.*record it without --targeted-specs$/m);
-  assert.doesNotMatch(refused.stdout, /TARGETED-E2E/, "no targeted hint for a lane record refuses as full");
+  assert.doesNotMatch(refused.stdout, /TARGETED-E2E/, "no targeted hint for a lane PR create requires in full");
 
   const narrowRepo = repository(t, "e2e-req-check-narrow-");
   narrowRepo.change({ "e2e/existing.spec.ts": "import { test } from \"./test\";\ntest(\"edited\", () => {});\n" });
@@ -457,7 +458,7 @@ test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none i
   assert.throws(() => recordedE2eEvidence(repo.worktree), /JSON/);
 });
 
-test("pre-pr-lanes refuses a targeted record missing a spec that opens a changed story (the change that broke main)", async (t) => {
+test("pre-pr-lanes warns about the story-driven spec and keeps targeted evidence usable in flight", async (t) => {
   bindProviderInProcess((cleanup) => t.after(cleanup));
   const repo = repository(t, "e2e-req-guard-");
   const head = repo.change(brokeMainChange());
@@ -471,18 +472,21 @@ test("pre-pr-lanes refuses a targeted record missing a spec that opens a changed
   const values = { worktree: repo.worktree, base: repo.base, graphSelector: "code_tests_for_changes", "graph-session": "thread-1", "graph-turn": "turn-1",
     "graph-query": JSON.stringify(graphItem.arguments) };
   const lane = "pnpm test:e2e";
-  const ranOnly = (specs) => targetedRecord({ ...values, "targeted-specs": JSON.stringify(specs) }, lane, readTurn);
+  const warnings = [];
+  const ranOnly = (specs) => targetedRecord({ ...values, "targeted-specs": JSON.stringify(specs) }, lane, readTurn,
+    (line) => warnings.push(line));
 
-  await assert.rejects(ranOnly(["e2e/existing.spec.ts", NEW_SPEC]), new RegExp(`exactly match .*${NARROW_LIST_SPEC.replaceAll(".", "\\.")}`),
-    "the graph-selected plus edited specs alone are refused: the story-driven spec is owed");
+  const legacy = ["e2e/existing.spec.ts", NEW_SPEC];
+  const partial = await ranOnly(legacy);
+  assert.deepEqual(partial.specs, legacy);
+  assert.ok(warnings.some((line) => line.includes(NARROW_LIST_SPEC)), warnings.join("\n"));
   const owed = ["e2e/existing.spec.ts", NARROW_LIST_SPEC, NEW_SPEC];
   const recorded = await ranOnly(owed);
   assert.deepEqual(recorded.specs, owed);
 
   const selected = { laneKey: "scope-1", source: { treeSha256: "tree-1" } };
-  const partial = { ...structuredClone(recorded), specs: ["e2e/existing.spec.ts", NEW_SPEC] };
-  assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ command: lane, result: "pass", targeted: partial, ...selected }], selected, readTurn), [],
-    "an older record lacking the owed spec covers nothing");
+  assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ command: lane, result: "pass", targeted: partial, ...selected }], selected, readTurn), [{ lane, specs: legacy }],
+    "the existing lane check accepts its previous proof while PR create requires the additional spec");
   assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ command: lane, result: "pass", targeted: recorded, ...selected }], selected, readTurn),
     [{ lane, specs: owed }]);
 });

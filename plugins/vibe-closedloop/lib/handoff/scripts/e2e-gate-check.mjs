@@ -1,11 +1,9 @@
-// A pull request is refused at the handoff gate, PR create and the fleet push-check, a row that is not a vibe session
-// included, when a required e2e spec has no local run receipt or its body lists a required e2e lane as not run, unless a
-// ticketed gate override for "e2e lane" quotes the skip ruling (operator rulings, 2026-12-02). Which specs a change
-// requires, and which of them have no receipt, is e2e-requirement.mjs's: a targeted set, or the full lane only when that
-// set cannot be computed. So "full web e2e not run" in a body is refused only where the full lane is required; a not-run
-// line that does not say "full" says the required specs were not run.
+// PR create requires passing receipts for the repository's required E2E specs and checks not-run claims in the PR
+// body. The handoff gate and push-check report the same findings as warnings. A ticketed e2e lane override can quote a
+// skip ruling. e2e-requirement.mjs determines when the full lane is owed (operator rulings, 2026-12-02).
 
 import { execFileSync } from "node:child_process";
+import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
 import { e2eLaneRequirement, e2eRequirementDeclared, FULL_LANE, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 
@@ -66,11 +64,13 @@ export function missingSpecProblems(missing) {
 
 /**
  * Both halves against this change: missing spec receipts and the body's not-run lines. The change runs from the merge
- * base of `base` (a commit, or a function returning one, read only for a repository a provider declares e2e lanes for)
- * and `head`; without `head`, to the worktree as it is now, uncommitted and untracked files included.
+ * base of `base` and `head`; without `head`, to the worktree as it is now, uncommitted and untracked files included.
+ * `base` and `bodyText` may each be a function returning it, read only for a repository a provider declares e2e lanes for.
  */
-export function e2eGateProblems(worktree, { base, head = null, bodyText = "", binding = null }) {
-  if (!e2eRequirementDeclared(worktree, binding) || quotedSkipRuling(bodyText, binding)) return [];
+export function e2eGateProblems(worktree, { base, head = null, bodyText: body = "", binding = null }) {
+  if (!e2eRequirementDeclared(worktree, binding)) return [];
+  const bodyText = typeof body === "function" ? body() : body;
+  if (quotedSkipRuling(bodyText, binding)) return [];
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
   // The change is what the pull request shows, as CI's paths filter reads it: from the merge base, never main's tip.
   const since = git(worktree, ["merge-base", typeof base === "function" ? base() : base, at]);
@@ -86,5 +86,8 @@ const git = (worktree, args) => execFileSync("git", ["-C", worktree, ...args], {
 
 /** The files the worktree changes against `since`, committed, uncommitted and untracked. */
 function worktreeChanges(worktree, since) {
-  return [...git(worktree, ["diff", "--name-only", since]).split("\n"), ...git(worktree, ["ls-files", "--others", "--exclude-standard"]).split("\n")].filter(Boolean);
+  const changed = execFileSync("git", ["-C", worktree, "diff", "--name-only", "--no-renames", "-z", since, "--"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  const untracked = readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  return [...changed.split("\0"), ...untracked.split("\0")].filter(Boolean);
 }

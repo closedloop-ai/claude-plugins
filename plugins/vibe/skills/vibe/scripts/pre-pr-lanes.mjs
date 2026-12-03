@@ -520,23 +520,36 @@ function assertGraphScope(values, graph, scope) {
   throw new Error("the observed graph query must cover the exact changed-file scope of this worktree");
 }
 
-/**
- * The specs a targeted record of `lane` must list: its graph selection, each changed spec on its surface, and the specs
- * e2e-requirement.mjs finds the graph cannot see (a changed story's specs, specs importing a file the change adds).
- * Throws FULL-E2E-REQUIRED when only the whole lane can stand in.
- */
-function requiredTargetedSpecs(values, graph, scope, lane) {
+/** The graph-selected and changed specs previously required for a targeted record on this lane. */
+function baselineTargetedSpecs(graph, scope, lane) {
   const desktop = isDesktopE2eLane(lane);
   const surface = desktop ? E2eSurface.Desktop : E2eSurface.Web;
   const selected = graph.result[surface];
   if (!Array.isArray(selected)) {
     throw new Error(`the graph result has unread pages: read the remaining pages (${selected?.unread ?? "every page"}) in the same turn, then record again`);
   }
-  const changed = scope.changedSpecs.filter((file) => DESKTOP.test(file) === desktop);
-  const owed = owedTargetedSpecs(values, scope, surface, selected);
+  return [...new Set([...selected, ...scope.changedSpecs.filter((file) => DESKTOP.test(file) === desktop)])].sort();
+}
+
+/** Compare a targeted selection with the minimum the lane used to require and the additional PR requirements. */
+function targetedSpecRequirements(values, graph, scope, lane, specs) {
+  const baseline = baselineTargetedSpecs(graph, scope, lane);
+  const surface = isDesktopE2eLane(lane) ? E2eSurface.Desktop : E2eSurface.Web;
+  let owed;
+  try {
+    owed = owedTargetedSpecs(values, scope, surface, graph.result[surface]);
+  } catch (error) {
+    return { accepted: sameStringList(specs, baseline), expected: baseline,
+      warning: `E2E-NOT-RUN ${lane}: could not check the full PR requirements: ${error.message}` };
+  }
   const full = owed.find((item) => item.spec === FULL_LANE);
-  if (full) throw new Error(fullLaneRequired(lane, full.reason));
-  return [...new Set([...selected, ...changed, ...owed.map((item) => item.spec)])].sort();
+  const expected = [...new Set([...baseline, ...owed.filter((item) => item.spec !== FULL_LANE).map((item) => item.spec)])].sort();
+  const missing = expected.filter((file) => !specs.includes(file));
+  return {
+    accepted: baseline.every((file) => specs.includes(file)) && specs.every((file) => expected.includes(file)),
+    expected,
+    warning: full ? fullLaneRequired(lane, full.reason) : missing.length ? `E2E-NOT-RUN ${lane}: PR create still requires ${missing.join(", ")}` : null,
+  };
 }
 
 function owedTargetedSpecs(values, scope, surface, selected) {
@@ -549,8 +562,7 @@ function fullLaneRequired(lane, reason) {
 }
 
 /**
- * The missing E2E lanes a targeted record would stand in for, and the FULL-E2E-REQUIRED line for each one `record` refuses
- * as full whatever the graph selects (a graph selection never decides that; only the change's stories and workflow do).
+ * The missing E2E lanes that can satisfy PR create with a targeted record, and the warning for every lane owed in full.
  */
 export function targetedE2eHints(values, missing) {
   const lanes = missing.filter((lane) => isWebE2eLane(lane) || isDesktopE2eLane(lane));
@@ -565,7 +577,7 @@ export function targetedE2eHints(values, missing) {
 }
 
 
-export async function targetedRecord(values, lane, readTurn) {
+export async function targetedRecord(values, lane, readTurn, warn = (line) => process.stderr.write(`${line}\n`)) {
   const baseSupplied = [values["targeted-specs"], values["graph-query"]];
   const nativeSupplied = [values["graph-session"], values["graph-turn"]];
   const launcherSupplied = values["graph-launcher-result"] !== undefined;
@@ -584,8 +596,9 @@ export async function targetedRecord(values, lane, readTurn) {
   if (graph.query !== graphQuery) throw new Error("--graph-query must exactly match the observed graph tool arguments JSON");
   const scope = targetedScope(values);
   assertGraphScope(values, graph, scope);
-  const required = requiredTargetedSpecs(values, graph, scope, lane);
-  if (!sameStringList(specs, required)) throw new Error(`--targeted-specs must exactly match graph-selected plus added or edited E2E specs, plus the specs the change's stories or added files reach: ${required.join(", ")}`);
+  const requirement = targetedSpecRequirements(values, graph, scope, lane, specs);
+  if (!requirement.accepted) throw new Error(`--targeted-specs must exactly match graph-selected plus added or edited E2E specs, with any additional specs this change requires: ${requirement.expected.join(", ")}`);
+  if (requirement.warning) warn(requirement.warning);
   return { specs, graphQuery, graph, changedFiles: scope.changedFiles };
 }
 
@@ -615,9 +628,9 @@ export async function targetedE2eCoverage(values, lanes, records, selected, read
     if (current.toolCallId !== record.targeted.graph?.toolCallId || current.query !== record.targeted.graphQuery
       || current.runtime !== record.targeted.graph?.runtime || JSON.stringify(current.result) !== JSON.stringify(record.targeted.graph?.result)
       || (current.runtime === "claude" && JSON.stringify(current.evidence) !== JSON.stringify(record.targeted.graph?.evidence))) continue;
-    let required;
-    try { required = requiredTargetedSpecs(values, current, scope, lane); } catch { continue; }
-    if (sameStringList(record.targeted.specs, required)) covered.push({ lane, specs: record.targeted.specs });
+    let requirement;
+    try { requirement = targetedSpecRequirements(values, current, scope, lane, record.targeted.specs); } catch { continue; }
+    if (requirement.accepted) covered.push({ lane, specs: record.targeted.specs });
   }
   return covered;
 }

@@ -35,10 +35,10 @@ function fixture(t) {
   const body = path.join(gitDir, "body.md");
   writeFileSync(body, "PR body\n");
   const commit = (file, text) => { writeFileSync(path.join(worktree, file), text); git("add", "."); git("commit", "-qm", file); return git("rev-parse", "HEAD"); };
-  const mark = () => {
+  const mark = (warn) => {
     const receipts = passingReviewReceipts(worktree);
     return recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts }, {
-      runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
+      warn, runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
   };
   return { worktree, gitDir, git, body, commit, mark };
 }
@@ -52,8 +52,14 @@ test("the handoff gate asks about a case pushed by a redeploy after its last pas
   const redeployed = f.commit("redeployed.test.mjs", unproved("redeployed case"));
   f.git("update-ref", "refs/remotes/origin/vibe/example", redeployed);
   f.git("branch", "--set-upstream-to=origin/vibe/example");
-  assert.throws(() => f.mark(), (error) => /case "redeployed case" has no mutation proof/.test(error.message) && !/passed case/.test(error.message),
-    "a redeploy push never passed the gate, so its case is still asked");
+  const warnings = [];
+  f.mark((line) => warnings.push(line));
+  assert.match(warnings.join("\n"), /case "redeployed case" has no mutation proof/);
+  assert.doesNotMatch(warnings.join("\n"), /passed case/);
+  assert.equal(readProofReceipt(f.worktree).gatePassed.head, passed, "an advisory handoff cannot accept an unproved case");
+  assert.equal(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body }), null);
+  assert.match(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body, creatingPullRequest: true }),
+    /case "redeployed case" has no mutation proof/);
   f.git("rm", "-q", "redeployed.test.mjs");
   f.git("commit", "-qm", "drop the redeployed case");
   const head = f.git("rev-parse", "HEAD");
@@ -63,6 +69,6 @@ test("the handoff gate asks about a case pushed by a redeploy after its last pas
   assert.equal(readProofReceipt(f.worktree).gatePassed.head, head, "the gate records the head it passed");
   assert.equal(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body }), null);
   writeFileSync(gatePath(f.worktree), JSON.stringify({ ...witness, proofAccepted: undefined }));
-  assert.match(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body }) ?? "", /handoff proof receipts: test passed\.test\.mjs case "passed case" has no mutation proof/,
+  assert.match(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body, creatingPullRequest: true }) ?? "", /handoff proof receipts: test passed\.test\.mjs case "passed case" has no mutation proof/,
     "PR create counts only the passed heads the witness recorded");
 });

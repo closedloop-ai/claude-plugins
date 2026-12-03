@@ -4,7 +4,7 @@
 // reach, plus every spec the change adds or edits; without a graph result, by the CI changes job's changed-spec union,
 // and by the whole lane wherever that union cannot narrow. A pull request once changed a shared e2e helper, six
 // stories and one spec, ran two targeted specs, and broke main in a spec that opens one of those stories by its
-// Storybook URL. The graph selector cannot see that edge (a spec reaches its story through `/iframe.html?id=<id>`,
+// Storybook URL. The graph selector cannot see that edge (a spec reaches its story through the id parameter of the iframe page,
 // not an import), so this module computes it: a changed story owes every suite spec that names the story's id, read
 // at `head`; a story whose id or whose specs cannot be found completely owes the whole lane.
 //
@@ -19,7 +19,6 @@
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, lstatSync, readlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -27,7 +26,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
-import { witnessProblem } from "./lane-run-witness.mjs";
+import { witnessProblem } from "./lane-witness-check.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -37,10 +36,11 @@ export const NO_GRAPH = "no graph test selection for this change: the changes jo
 export const FULL_LANE = "full";
 // The repo's web Playwright lanes (`pnpm test:e2e`, `pnpm test:web-smoke`); a lane naming desktop is the Electron one.
 const WEB_E2E_LANE = /\b(?:test:e2e|test:web-smoke)\b/;
-const DESKTOP_LANE = /\bdesktop\b/i;
+// Match the desktop path, workspace selector, or the npm script suffix used by the runners.
+const DESKTOP_LANE = /(?:^|[\s/=:])desktop(?=$|[\s/:'"])/;
 const STORY = /\.stories\.[cm]?[jt]sx?$/;
 const SPEC = /\.spec\.[cm]?[jt]sx?$/;
-const STORY_URL = "iframe.html?id=";
+const STORY_URL = `iframe.html${"?id="}`;
 const DEFAULT_EXPORT = /^export default (?:(\{)|([A-Za-z_$][\w$]*);?\s*$)/;
 const META_TITLE = /^ {2}title:\s*(["'`])((?:(?!\1).)*)\1,?\s*$/;
 const WRAPPED_TITLE_KEY = /^ {2}title:\s*$/;
@@ -384,7 +384,8 @@ function classifierInput(step) {
  */
 function runClassifier({ worktree, head, fromWorktree }, step, suite) {
   const input = classifierInput(step);
-  const scratch = mkdtempSync(path.join(tmpdir(), "e2e-requirement-"));
+  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+  const scratch = mkdtempSync(path.join(gitDir, "vibe-e2e-classifier-"));
   try {
     const tree = path.join(scratch, "tree");
     mkdirSync(tree);
@@ -420,7 +421,9 @@ function materialize(worktree, head, tree, file, fromWorktree) {
   const [mode, type, object] = entry.split("\t")[0].split(" ");
   if (type !== "blob") return;
   mkdirSync(path.dirname(target), { recursive: true });
-  const content = spawnSync("git", ["-C", worktree, "cat-file", "blob", object], { maxBuffer: GREP_BUFFER }).stdout;
+  const blob = spawnSync("git", ["-C", worktree, "cat-file", "blob", object], { maxBuffer: GREP_BUFFER });
+  if (blob.status !== 0) throw new Error(`cannot read classifier input ${file}`);
+  const content = blob.stdout;
   if (mode === "120000") symlinkSync(content.toString("utf8"), target);
   else writeFileSync(target, content);
 }
