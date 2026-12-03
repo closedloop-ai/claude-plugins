@@ -157,7 +157,7 @@ until acquire; do
   if [ "$name" = heavy ] && [ -n "$queue_scope" ] && [ -z "$wait_dir" ] && [[ "$owner" != *$'\t'* && "$owner" != *$'\n'* ]]; then
     wait_dir=$(mktemp -d "$lock_root/$name-$$-XXXXXX") || exit 2
     # The directory is published only after its identity and capacity are recorded.
-    cadence=$(awk -v poll="$poll" 'BEGIN { n = int(poll); print n >= 1 ? n + (n < poll) : 1 }')
+    cadence=$(awk -v poll="$poll" 'BEGIN { n = int(poll); print (n >= 1 ? n + (n < poll) : 1) }')
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$$" "$slots" "$(start_of "$$")" "$queue_scope" "$(date +%s)" "$cadence" "$owner" >"$wait_dir/queue"
     mv "$wait_dir" "$wait_dir.wait" || exit 2
     wait_dir=$wait_dir.wait

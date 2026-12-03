@@ -85,6 +85,38 @@ test("ISS-14874 AC-4 a Desktop E2E lane stays off the managed host so its commit
   assert.throws(() => admitCloudEnvironment([desktop, LANES[0]], inputs), /separately from non-root application lanes/);
 });
 
+test("ISS-15068 refuses only dependent lanes and carries the measured namespace failure", (t) => {
+  const f = makeHome("vibe-runtime-namespace-");
+  t.after(f.cleanup);
+  const inputs = { home: f.home, pin: PIN, tool: TOOL, environmentId: ENV, now: NOW, currentAccount: PIN.accountUuid };
+  const control = { name: "control", command: "pnpm --filter @repo/control test" };
+  const docker = { name: "docker", command: "pnpm docker:ensure", containerPnpm: true };
+  const unit = { name: "unit", command: "node --test simple.test.mjs" };
+  const check = (overrides) => admitCloudEnvironment([control, docker, unit], { ...inputs, ...overrides });
+  const proofCommand = /node \S+\/cloud-worker\.mjs validate --request cloud-capabilities-request\.json/;
+  assert.throws(check, proofCommand);
+  assert.throws(() => check({ tool: undefined }), (error) => /runtimeTool/.test(error.message) && proofCommand.test(error.message));
+  const runtime = (controlNamespace) => `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit,
+    checks: { ...CHECKS, controlNamespace, docker: false, dockerBootstrap: true } })}`;
+  const record = (stdoutTail) => confirmCloudEnvironment({ ...inputs, completed: true, sessionId: "session-probe",
+    outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail } });
+  assert.equal(record(runtime(false) + '\nCLOUD_CAPABILITY_FAILURES {"controlNamespace":{"reason":"future shape"}}'), true);
+  assert.throws(check, /control \(controlNamespace\).*did not return command details/);
+  assert.equal(record(runtime(false) + '\nCLOUD_CAPABILITY_FAILURES ' + JSON.stringify({ controlNamespace: {
+    exitCode: 1, reason: "unshare --user --map-current-user --net", tail: ["unshare: Operation not permitted", "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123"],
+  } })), true);
+  assert.throws(check, (error) => {
+    assert.match(error.message, /control \(controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted.*run on L2/);
+    assert.doesNotMatch(error.message, /ghp_|docker|unit/);
+    return true;
+  });
+  assert.throws(() => check({ now: NOW + 31 * 60_000 }), proofCommand);
+  assert.equal(admitCloudEnvironment([docker], inputs), null);
+  assert.equal(admitCloudEnvironment([unit], inputs), null);
+  assert.equal(record(runtime(true)), true);
+  assert.equal(admitCloudEnvironment([control, unit], inputs).affected[0].name, "control");
+});
+
 test("ISS-14476 validate names unsupported lanes before any cloud create, update, run or test command", async (t) => {
   const f = makeHome("vibe-runtime-pre-mutation-");
   t.after(f.cleanup);
@@ -100,7 +132,7 @@ test("ISS-14476 validate names unsupported lanes before any cloud create, update
   const { runtimeTool: _tool, ...untooled } = request;
   const clients = { home: f.home, remote: (action) => { calls.push(action); } };
   await assert.rejects(() => validateCommit(untooled, clients),
-    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*the request names no runtimeTool; add the tooling commit and ref the capability probe measured and submit it again, or run on L2 \(remote slot heavy\)/);
+    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*The request names no runtimeTool.*validate --request cloud-capabilities-request\.json.*run on L2 \(remote slot heavy\)/);
   await assert.rejects(() => validateCommit(request, clients), (error) => !/runtimeTool/.test(error.message),
     "a request that names its tool is told about the proof it lacks");
   assert.deepEqual(calls, []);

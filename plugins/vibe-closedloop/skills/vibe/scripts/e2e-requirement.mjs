@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The e2e specs a change owes locally before its pull request opens, beyond what the graph test selector chose. The
 // repository's rule: an e2e lane is satisfied by the graph-selected specs, plus specs the branch's own changes newly
-// reach, plus every spec the change adds or edits; without a graph result, by the CI changes job's changed-spec union,
-// and by the whole lane wherever that union cannot narrow. A pull request once changed a shared e2e helper, six
+// reach, plus every spec the change adds or edits; without a graph result, by the CI changes job's changed-spec union.
+// Changes to shared suite inputs that the workflow cannot narrow require the whole lane even with a graph result.
+// A pull request once changed a shared e2e helper, six
 // stories and one spec, ran two targeted specs, and broke main in a spec that opens one of those stories by its
 // Storybook URL. The graph selector cannot see that edge (a spec reaches its story through the id parameter of the iframe page,
 // not an import), so this module computes it: a changed story owes every suite spec that names the story's id, read
@@ -26,9 +27,10 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
+import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
 
-const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const E2eSurface = Object.freeze({ Web: "web", Desktop: "desktop" });
@@ -63,8 +65,8 @@ const RAN_RESULTS = new Set(["pass", "env-skip", "main-preexisting"]);
  * What the change from `base` to `head` owes each e2e lane the provider declares:
  * `[{ surface, required, full, reasons, lane, specs }]`. `specs` are the specs owed beyond the graph selection (those a
  * changed story's id reaches, those that import a file the change adds, and the surface's changed specs). `full` is true
- * only for a fallback: a changed story whose specs cannot be found completely, or, with no graph result for the surface
- * (`graphSelection[surface]` not a list), a change the changes job's union cannot narrow. `reasons` name the story ids that
+ * for a changed story whose specs cannot be found completely, a shared input the workflow cannot narrow,
+ * or a change the changes job's union cannot narrow when there is no graph result. `reasons` name the story ids that
  * added specs, the incomplete story, or the missing graph and the paths the union could not narrow.
  * `binding` is the session's provider binding; with none (a row outside a vibe session) the installed provider serving
  * this repository's origin is read. `files` replaces the committed diff with the caller's changed-file set, read from
@@ -132,10 +134,21 @@ export function laneSurface(command) {
   return null;
 }
 
+/** A plain full-lane name is insufficient when the command or its witnessed environment filters the run. */
+function ranWholeE2e({ command, environment, targeted }) {
+  if (targeted || /\btest:web-smoke\b/.test(command)) return false;
+  const args = /(?:^|\s)(?:--(?:grep(?:-invert)?|project|shard|last-failed|only-changed|list)|-g)(?=\s|=|$)/;
+  if (args.test(command) || /\btest:e2e\b.*\s[^\s]*\.spec\.[cm]?[jt]sx?/.test(command)) return false;
+  return !E2E_SELECTION_KEYS.some((key) => {
+    const assignment = new RegExp(`(?:^|\\s)${key}=(?:"([^"]*)"|'([^']*)'|([^\\s]*))`).exec(command);
+    return Boolean(assignment ? (assignment[1] ?? assignment[2] ?? assignment[3]) : environment?.[key]);
+  });
+}
+
 /**
  * The e2e evidence pre-pr-lanes.mjs recorded for `head` (default: the worktree's HEAD) in the session's lane records.
  * `receipts`: one per witnessed e2e lane run that `check` accepts as run (`pass`, `env-skip`, `main-preexisting`), `full`
- * unless it was a targeted run, with the specs it ran. `notRun`: the e2e lanes recorded not-run, with the record's reason
+ * when it ran without a spec, tag, shard or project filter, with the known specs otherwise. `notRun`: the e2e lanes recorded not-run, with the record's reason
  * and the skip ruling it quotes (`{ id, source }`, else null); only a quoted ruling lets one stand in for a run. `graphSelection`: the union of the graph selections the targeted records carry,
  * null when none does. No records (a worktree outside a vibe session) is empty evidence; an unparseable file throws.
  */
@@ -149,9 +162,9 @@ export function recordedE2eEvidence(worktree, { head } = {}) {
   if (!Array.isArray(records)) throw new Error(`${file} is not a list of lane records`);
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
   const current = records.filter((record) => record?.head === at && typeof record.command === "string" && laneSurface(record.command));
-  const ran = current.filter((record) => RAN_RESULTS.has(record.result) && !witnessProblem(record));
+  const ran = current.filter((record) => RAN_RESULTS.has(record.result) && laneRunCommit(record) === at && !witnessProblem(record));
   const receipts = ran.map((record) => ({ surface: laneSurface(record.command), lane: record.command, result: record.result,
-    full: !record.targeted, specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [] }));
+    full: ranWholeE2e(record), specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [] }));
   const notRun = current.filter((record) => record.result === "not-run").map((record) => ({ surface: laneSurface(record.command),
     lane: record.command, reason: record.reason ?? null, ruling: quotedRuling(record) }));
   let graphSelection = null;
@@ -224,8 +237,18 @@ function surfaceRequirement(context, surface, spec, graphSelection) {
   }
   const owed = (extra) => [...new Set([...stories.specs, ...reached, ...extra])].sort();
   if (stories.incomplete.length) return row({ full: true, reasons: stories.incomplete, specs: owed(changedSpecs) });
-  if (Array.isArray(graphSelection)) return row({ reasons: stories.ids, specs: owed(changedSpecs) });
   const suite = changed.filter(inSuite);
+  if (Array.isArray(graphSelection)) {
+    const shared = suite.filter((file) => !SPEC.test(file));
+    try {
+      if (shared.length && runClassifier(context, classifier, shared).length === 0) {
+        return row({ full: true, reasons: shared, specs: owed(changedSpecs) });
+      }
+    } catch (error) {
+      return row({ full: true, reasons: [`${spec.classifier} could not check shared inputs (${error.message})`], specs: owed(changedSpecs) });
+    }
+    return row({ reasons: stories.ids, specs: owed(changedSpecs) });
+  }
   if (suite.length === 0) return row({ reasons: [NO_GRAPH, ...stories.ids], specs: owed([]) });
   try {
     // The whole set decides, as in CI; each path is then asked alone so the reasons name only those it cannot narrow.
@@ -379,13 +402,13 @@ function classifierInput(step) {
 }
 
 /**
- * Runs the classifier step's own shell, as the changes job runs it on a pull request, in a scratch folder holding the
- * changed suite files and every repository file its script names, as they are at `head`. Returns the specs it names.
+ * Runs the classifier step's own shell, as the changes job runs it on a pull request, in the worktree's private Git
+ * directory. Its scratch folder holds the changed suite files and every repository file its script names, as they are
+ * at `head`. Returns the specs it names and removes the scratch folder after execution.
  */
 function runClassifier({ worktree, head, fromWorktree }, step, suite) {
   const input = classifierInput(step);
-  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
-  const scratch = mkdtempSync(path.join(gitDir, "vibe-e2e-classifier-"));
+  const scratch = mkdtempSync(path.join(absoluteGitDir(worktree), "vibe-e2e-classifier-"));
   try {
     const tree = path.join(scratch, "tree");
     mkdirSync(tree);

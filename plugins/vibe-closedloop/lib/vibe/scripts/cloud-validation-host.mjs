@@ -4,6 +4,8 @@ import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSy
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
+export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
 const UNPRIVILEGED_FALLBACK = 65534;
@@ -104,47 +106,6 @@ export function hostNetworkEnvironment(current) {
 /** The environment of a root setup command: the actor's standard environment plus the host's own network settings. */
 export function rootSetupEnvironment(env, current, checkout) {
   return rootSetupGitEnvironment({ ...env, ...hostNetworkEnvironment(current) }, checkout);
-}
-
-/**
- * `text` with each URL's userinfo (a credential) replaced by `<redacted>`, through the authority's last `@`, and the
- * same for a schemeless `user:password@host` such as a proxy set without a scheme. A password may hold `#`, `?`, `@`
- * or a slash, so a path with an `@` after a port may go too.
- */
-export function redactUserinfo(text) {
-  return String(text).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)(?:[^/:@]+:.*|[^/]+)@/gis))
-    .replace(/[^\s"']+/g, (part) => throughLastAt(part, /(^|[=(<,;])[^/@=(<,;:]+:(?!\/\/).*@/s, /[/?#@]/));
-}
-
-/** `word` with what `pattern` finds up to its last `@` (one not followed by a `not` character) redacted, in time linear in the word. */
-function throughLastAt(word, pattern, not = /[]/) {
-  let end = word.length + 1;
-  do end = word.lastIndexOf("@", end - 2) + 1; while (end > 1 && not.test(word[end] ?? ""));
-  return word.slice(0, end).replace(pattern, "$1<redacted>@") + word.slice(end);
-}
-
-const SECRET_VALUE = /(?<![\w-])((?=[\w-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|(?:API|PRIVATE|ACCESS)[_-]?KEY|CREDENTIAL|AUTH))[\w-]+\\*["']?)(\s*[=:]\s*)(\\+"[^"]*"|"[^"]*"|'[^']*'|\S+)/gi;
-
-/** What a delimiter after the value's first `@` starts, if it can be another secret's name; else nothing. */
-function afterAt(value) {
-  const rest = value.slice(value.indexOf("@")).replace(/^[^;,&"'{}]*/, "");
-  return /[=:]|bearer|cookie/i.test(rest) ? rest : "";
-}
-
-/**
- * `text` with userinfo (redactUserinfo, and a URL's through its word's last `@`), bearer tokens, cookies, known token
- * shapes, secret-named assignments and options replaced by `<redacted>`. A secret-named value that holds an `@` goes
- * first and keeps one, so no part of it is left as a host and a URL around it is still read as one; `afterAt` leaves an
- * unquoted one's rest to the rules below. A URL's own user name is left to the URL rule. Other values wait for the
- * bearer pass, which needs the word before the token.
- */
-export function redactSecrets(text) {
-  return redactUserinfo(String(text ?? "").replace(SECRET_VALUE, (all, key, sep, value, at, whole) => value.includes("@") && whole.slice(at - 3, at) !== "://" ? `${key}${sep}<redacted>@<redacted>${/^\\*["']/.test(value) ? "" : afterAt(value)}` : all).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)[^/:@]+:.*@/is)))
-    .replace(/\b((?:set-)?cookie["']?\s*[:=]).*/gi, "$1 <redacted>")
-    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{8,}|glpat-[\w-]{8,}|AKIA[A-Z0-9]{16})\b|(?<![\w-])(?=[\w-]*eyJ)[\w-]+\.[\w-]+\.[\w-]*/g, "<redacted>")
-    .replace(/(?<![\w-])((?=([\w-]*?--))\2(?=[\w-]*(?:TOKEN|PASSWORD))[\w-]+\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1<redacted>")
-    .replace(SECRET_VALUE, "$1$2<redacted>");
 }
 
 /**
@@ -364,9 +325,41 @@ function runLane(command, args, options, directory, index, limits) {
   }
 }
 
-function inControlNamespace(binary,args) {
-  return ["unshare",["--user","--map-current-user","--net","--","sh","-ec",
-    'ip link set lo up || exit 78; exec "$@"',"control-lane",binary,...args]];
+const CONTROL_PYTHON_MISSING = "control-lane: python3 not found for loopback fallback";
+const CONTROL_PYTHON_FAILED = "control-lane: python3 loopback fallback failed";
+const CONTROL_BIND_FAILED = "control-lane: loopback bind failed";
+
+// Linux ifreq holds the 16-byte interface name followed by a union whose flags member is a short. Reserve the
+// full 64-bit struct size and preserve every flag except the IFF_UP bit we set.
+const CONTROL_LOOPBACK_IOCTL = `import fcntl, socket, struct, sys
+
+sys.tracebacklimit = 0
+SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
+request = bytearray(40)
+struct.pack_into("16s", request, 0, b"lo")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    fcntl.ioctl(sock, SIOCGIFFLAGS, request)
+    flags, = struct.unpack_from("H", request, 16)
+    struct.pack_into("H", request, 16, flags | IFF_UP)
+    fcntl.ioctl(sock, SIOCSIFFLAGS, request)`;
+
+const CONTROL_LAUNCH = `if ! ip link set lo up; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo '${CONTROL_PYTHON_MISSING}' >&2
+    exit 78
+  fi
+  if ! python3 -IS -c '${CONTROL_LOOPBACK_IOCTL}'; then
+    echo '${CONTROL_PYTHON_FAILED}' >&2
+    exit 78
+  fi
+fi
+exec setpriv --inh-caps=-all --ambient-caps=-all -- "$@"`;
+
+/** Keep the actor UID and both namespaces. Across exec, only loopback setup inherits namespace CAP_NET_ADMIN. */
+function inControlNamespace(binary, args) {
+  return ["unshare", ["--user", "--map-current-user", "--net", "--keep-caps", "--",
+    "setpriv", "--inh-caps=-all,+net_admin", "--ambient-caps=-all,+net_admin", "--",
+    "sh", "-ec", CONTROL_LAUNCH, "control-lane", binary, ...args]];
 }
 
 /**
@@ -699,8 +692,7 @@ const TOOL_ROOT = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
 /**
  * The writer's outcome identity, built from the plan the runner already holds. The plan carries only the plain fields
  * the lanes do not give: a long opaque copy of them was mis-transcribed by the cloud agent (cse_01H58iad1kG6cfaiG3mSZnoM
- * cut the plan's last brace). Its shape is outcomeSpec's in cloud-outcome-instruction.mjs, which this single shipped
- * file cannot import; a test holds the two equal.
+ * cut the plan's last brace). Its shape is outcomeSpec's in cloud-outcome-instruction.mjs, which the host runner does not import; a test holds the two equal.
  */
 export function hostOutcomeSpec(plan) {
   const { key, repository, probe, frozen, artifact } = plan.reporter;
@@ -756,6 +748,7 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
   const actor = validationHostActor();
   const runtime = { workspace: false, nonRoot: false, ports: false, chromium: false, gitUtc: false };
   const details = {};
+  const measure = (name, step, binary, args, options) => details[name] = { ...run(binary, args, options), step };
   try {
     const marker = path.join(sandbox, "restricted");
     const child = path.join(sandbox, "probe.cjs");
@@ -766,15 +759,26 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     const options = { cwd: sandbox, env: environment, ...actor, timeout: 120_000 };
     // The actor finds node on its PATH, as every lane does: the runner's own binary can sit in root's closed home
     // (the cloud setup puts Node 24 in $HOME/.node24), which the actor cannot execute.
-    details.nonRoot = run("node", [child, marker], options);
+    measure("nonRoot", "node probe.cjs (actor UID and file permissions)", "node", [child, marker], options);
     runtime.nonRoot = details.nonRoot.exitCode === 0;
-    const [binary,argv] = inControlNamespace("node",["-e","const net=require('node:net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>s.close());"]);
-    details.controlNamespace = run(binary,argv,options);
+    const [binary, argv] = inControlNamespace("node", ["-e", `const net = require('node:net');
+      const server = net.createServer();
+      server.on('error', error => { console.error('${CONTROL_BIND_FAILED}:', error.message); process.exitCode = 1; });
+      server.listen(0, '127.0.0.1', () => server.close());`]);
+    const namespace = measure("controlNamespace", [binary, ...argv.slice(0, argv.indexOf("--"))].join(" "), binary, argv, options);
+    const namespaceError = (namespace.stderrTail ?? "").trimEnd();
+    if (namespaceError.endsWith(CONTROL_PYTHON_MISSING)) namespace.step = "command -v python3 (inside unshare)";
+    else if (namespaceError.endsWith(CONTROL_PYTHON_FAILED)) namespace.step = "python3 loopback fallback (inside unshare)";
+    else if (/^setpriv:/m.test(namespaceError)) namespace.step = "setpriv (inside unshare)";
+    else if (namespaceError.includes(CONTROL_BIND_FAILED)) namespace.step = "node bind to 127.0.0.1 (inside unshare)";
     runtime.controlNamespace = runtime.nonRoot && details.controlNamespace.exitCode === 0;
     const leases = [];
     try {
       for (let index = 0; index < 10; index++) leases.push(reserveCloudPorts(path.join(directory, "capability-ports")));
       runtime.ports = leases.every((lease, index) => index === 0 || lease.first > leases[index - 1].last);
+      if (!runtime.ports) details.ports = { step: "reserveCloudPorts", exitCode: null, diagnosis: "port reservations overlapped" };
+    } catch (error) {
+      details.ports = { step: "reserveCloudPorts", exitCode: null, diagnosis: error.message };
     } finally { for (const lease of leases) lease.release(); }
     const sample = path.join(sandbox, "packages/check");
     mkdirSync(sample, { recursive: true });
@@ -783,10 +787,11 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     writeFileSync(path.join(sample, "package.json"), '{"name":"vibe-runtime-workspace","scripts":{"build":"node build.cjs"}}');
     writeFileSync(path.join(sample, "build.cjs"), 'require("node:fs").writeFileSync("dist.js", "workspace build ran")');
     if (process.getuid() === 0) ownTree(sandbox, actor);
-    details.workspace = run("pnpm", ["--filter", "vibe-runtime-workspace", "build"], options);
+    measure("workspace", "pnpm --filter vibe-runtime-workspace build", "pnpm", ["--filter", "vibe-runtime-workspace", "build"], options);
     runtime.workspace = details.workspace.exitCode === 0 && existsSync(path.join(sample, "dist.js"));
+    if (details.workspace.exitCode === 0 && !runtime.workspace) details.workspace.diagnosis = "build did not produce dist.js";
     // chromium1254 is the setup's browser revision alone; chromium is the actor's headless launch of it.
-    details.chromiumInstall = run("test", ["-x", HEADLESS_SHELL], options);
+    measure("chromiumInstall", `test -x ${HEADLESS_SHELL}`, "test", ["-x", HEADLESS_SHELL], options);
     runtime.chromium1254 = details.chromiumInstall.exitCode === 0;
     if (runtime.chromium1254) {
       // Root fetches the pinned Playwright with the host's network settings, as root setup installs a lane's
@@ -796,18 +801,18 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
       const browser = path.join(sandbox, "browser");
       mkdirSync(browser);
       writeFileSync(path.join(browser, "package.json"), '{"name":"vibe-runtime-browser","private":true}');
-      details.chromiumFetch = run("pnpm", ["add", "--ignore-workspace", "playwright@" + BROWSER_VERSION],
+      measure("chromiumFetch", `pnpm add --ignore-workspace playwright@${BROWSER_VERSION}`, "pnpm", ["add", "--ignore-workspace", "playwright@" + BROWSER_VERSION],
         { cwd: browser, env: rootSetupEnvironment(environment, process.env, browser), timeout: 120_000 });
       if (process.getuid() === 0) ownTree(sandbox, actor);
       if (details.chromiumFetch.exitCode === 0) {
-        details.chromiumLaunch = run("pnpm", ["exec", "playwright", "screenshot", "--browser=chromium", "data:text/html,probe", path.join(sandbox, "probe.png")],
+        measure("chromiumLaunch", "pnpm exec playwright screenshot --browser=chromium", "pnpm", ["exec", "playwright", "screenshot", "--browser=chromium", "data:text/html,probe", path.join(sandbox, "probe.png")],
           { ...options, cwd: browser });
         runtime.chromium = details.chromiumLaunch.exitCode === 0;
       }
     }
-    details.gitUtc = run("git", ["log", "-1", "--format=%ad", "--date=iso-strict-local"], { cwd: checkout, env: environment });
+    measure("gitUtc", "git log -1 --format=%ad --date=iso-strict-local", "git", ["log", "-1", "--format=%ad", "--date=iso-strict-local"], { cwd: checkout, env: environment });
     try { runtime.gitUtc = details.gitUtc.exitCode === 0 && Boolean(canonicalGitTimestamp(details.gitUtc.stdoutTail.trim())); }
-    catch { /* Preserve the failed exact UTC probe. */ }
+    catch { details.gitUtc.diagnosis = "git log did not emit a valid UTC timestamp"; }
     return { checks: runtime, details };
   } finally { rmSync(sandbox, { recursive: true }); }
 }

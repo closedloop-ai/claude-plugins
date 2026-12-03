@@ -8,93 +8,138 @@ import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/script
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { acquire, release as releaseLock } from "./e2e-lock.mjs";
-import { ledgerPath, NO_EXECUTOR, readLedger } from "./cloud-routines.mjs";
+import { ledgerPath, NO_EXECUTOR, readLedger, runOnStanding } from "./cloud-routines.mjs";
 import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
-import { abandonValidation, pollTask, remoteTrigger, sha256, validateCommit } from "./cloud-worker.mjs";
+import { abandonValidation, pollTask, remoteTrigger, retryValidationLaunch, sha256, validateCommit } from "./cloud-worker.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { markerlessProvider, queueFile, queueState, unreadableProvider } from "./cloud-validation-queue-test-fixture.mjs";
 
-// One slot fills the account, so these cases exercise a full account; the slot cases pass their own capacity.
 function fixture(t) {
   const f = makeHome("vibe-cloud-validation-admission-");
   t.after(f.cleanup);
   const receipt = (key) => path.join(f.root, `${key}.json`);
-  const lines = [];
   const execute = (key, action, options = {}) => withCloudValidationAdmission({
-    home: f.home, account: "verified-fixture-account", key, receipt: receipt(key), timeoutMs: 3000, sleepMs: 5,
-    identityOf: () => "mock-process-start", recover: () => "terminal", report: (line) => lines.push(line), capacity: 1, ...options,
+    home: f.home, key, receipt: receipt(key), timeoutMs: 3000, sleepMs: 5,
+    identityOf: () => "mock-process-start", recover: () => "terminal", ...options,
   }, action);
-  return { home: f.home, receipt, lines, execute };
+  return { home: f.home, receipt, execute };
 }
 
 /** A validation request for a fresh fixture checkout, with the routine service the tests drive. */
-function adoptionFixture(t) {
+function adoptionFixture(t, files = {}) {
   const f = makeHome("vibe-cloud-validation-adopt-");
   t.after(f.cleanup);
   const repository = "closedloop-ai/claude-plugins";
   const worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`, files });
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
   const request = { commit, worktree, repository, provider: "claude", model: "claude-sonnet-5-5", branch: "proof",
     claudeEnvironment: "env_01QueueFixture", pollMs: 1000, lanes: [{ name: "unit-1", command: "node --test selected.test.mjs" }] };
   return { ...f, request };
 }
 
-test("ISS-14476 ten concurrent cloud requests each fire once at declared one-run capacity", async (t) => {
+function providerRunLimit(payload, message) {
+  return remoteTrigger("run", payload, { run: () => ({
+    status: 0, stderr: "", stdout: [
+      { message: { content: [{ type: "tool_use", name: "RemoteTrigger", id: "one", input: { action: "run", ...payload } }] } },
+      { message: { content: [{ type: "tool_result", tool_use_id: "one", content: "HTTP 503\n" + JSON.stringify({ error: { message } }) }] } },
+    ].map((row) => JSON.stringify(row)).join("\n"),
+  }) });
+}
+
+test("ten different validations reach an accepting launcher without waiting for another to finish", async (t) => {
   const f = fixture(t);
-  let active = 0;
-  const started = [];
-  await Promise.all(Array.from({ length: 10 }, (_, index) => f.execute(String(index), async ({ launching }) => {
+  const finished = Promise.withResolvers();
+  const launched = [];
+  const requests = Array.from({ length: 10 }, (_, index) => f.execute(String(index), async ({ launching }) => {
     await launching();
-    active++;
-    assert.equal(active, 1);
-    started.push(index);
-    await sleep(8);
-    active--;
-  })));
-  assert.equal(new Set(started).size, 10);
-  assert.equal(f.lines.length, 10);
-  assert.ok(f.lines.every((line) => line.startsWith("CLOUD_VALIDATION_CAPACITY 1")));
+    launched.push(index);
+    if (launched.length === 10) finished.resolve();
+    await finished.promise;
+  }, { wait: () => assert.fail("an independent request waited for admission") }));
+  try {
+    await Promise.all(requests);
+    assert.equal(new Set(launched).size, 10);
+  } finally {
+    finished.resolve();
+    await Promise.allSettled(requests);
+  }
 });
 
-test("ISS-15038 ten concurrent requests run at most the measured capacity at once, each once", async (t) => {
-  const { CLOUD_VALIDATION_CAPACITY } = await import("./cloud-validation-admission.mjs");
+test("a provider launch limit is reported and only the refused request is retried", async (t) => {
+  const f = adoptionFixture(t, { ".github/workflows/ci.yml":
+    "on: push\njobs:\n  unit-1:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test ci.test.mjs\n" });
+  const report = [];
+  let attempted = 0;
+  const refusal = "Server is temporarily limiting requests";
+  const remote = (action, payload) => {
+    if (["create", "update"].includes(action)) return { trigger: { id: "standing", mcp_connections: [] } };
+    if (action === "run") {
+      if (++attempted === 1) return providerRunLimit(payload, refusal);
+      return { run_id: "run", session_id: "session" };
+    }
+    if (action === "list_runs") return { data: [{ id: "run", session_id: "session", status: "completed" }] };
+    if (action === "get_run_log") return { log: machineTestReport(f.request, [0]) };
+    assert.fail(action);
+  };
+  const clock = Date.parse("2026-12-03T12:00:00Z");
+  const waits = [];
+  const result = await validateCommit(f.request, { remote, home: f.home, executor: NO_EXECUTOR,
+    now: () => clock, sleep: async (ms) => { waits.push(ms); }, stderr: (line) => report.push(line) });
+  assert.equal(result.passed, true);
+  assert.equal(attempted, 2);
+  assert.equal(waits.length, 1);
+  assert.ok(waits[0] > 0);
+  assert.match(report.join("\n"), /2026-12-03T12:00:00.000Z.*Server is temporarily limiting requests/);
+  const receipt = regularJson(result.receipt);
+  assert.deepEqual(receipt.launchRefusals, [{ time: new Date(clock).toISOString(), message: refusal }]);
+  assert.match(receipt.warnings[0], /unit-1.*ci\.yml.*recipe/);
+  assert.match(report[0], /CLOUD_VALIDATION_WORKFLOW_MISMATCH/);
+});
+
+test("a proven limit releases its launch nonce, waits, and records the redacted retry", async (t) => {
+  const f = makeHome("vibe-cloud-launch-limit-");
+  t.after(f.cleanup);
+  const events = [];
+  let clock = 0;
+  const report = [];
+  const remote = (action, payload) => {
+    if (["create", "update"].includes(action)) return { trigger: { id: "standing", mcp_connections: [] } };
+    assert.equal(action, "run");
+    events.push("start");
+    if (clock === 0) return providerRunLimit(payload, "Server is temporarily limiting requests. API_TOKEN=private-fixture");
+    return { run_id: "accepted", session_id: "cse_accepted" };
+  };
+  const result = await retryValidationLaunch(() => runOnStanding({
+    home: f.home, remote, environment: { id: "env_fixture" }, ccr: {}, brief: "fixture", waitMs: 1000,
+  }), { timeoutMs: 60_000, now: () => clock, report: (line) => report.push(line),
+    launchRefused: () => events.push("release nonce"), sleep: async (ms) => { events.push("wait"); clock += ms; } });
+  assert.deepEqual(events, ["start", "release nonce", "wait", "start"]);
+  assert.equal(result.runId, "accepted");
+  assert.deepEqual(readLedger(f.home).runs.map(({ runId }) => runId), ["accepted"]);
+  assert.deepEqual(result.launchRefusals, [{ time: "1970-01-01T00:00:00.000Z",
+    message: "Server is temporarily limiting requests. API_TOKEN=<redacted>" }]);
+  assert.doesNotMatch(report[0], /private-fixture/);
+});
+
+test("the exact request can still recover its interrupted reservation from a previous release", async (t) => {
   const f = fixture(t);
-  let active = 0, peak = 0;
-  const started = [];
-  await Promise.all(Array.from({ length: 10 }, (_, index) => f.execute(String(index), async ({ launching }) => {
-    await launching();
-    peak = Math.max(peak, ++active);
-    started.push(index);
-    await sleep(40);
-    active--;
-  }, { capacity: CLOUD_VALIDATION_CAPACITY })));
-  assert.equal(CLOUD_VALIDATION_CAPACITY, 7);
-  assert.equal(new Set(started).size, 10);
-  assert.equal(peak, CLOUD_VALIDATION_CAPACITY, "the slots fill before anyone waits, and never overfill");
-  assert.ok(f.lines.every((line) => line.startsWith("CLOUD_VALIDATION_CAPACITY 7: at most 7 active validations per account")));
+  const key = "legacy";
+  const receipt = f.receipt(key);
+  const legacy = path.join(f.home, ".codex", "vibe", "cloud", "validation-queues", "legacy-account-slot", "queue.json");
+  mkdirSync(path.dirname(legacy), { recursive: true });
+  writeAtomic(receipt, { status: "running", runId: "existing" });
+  writeAtomic(legacy, { version: 1, active: { key, receipt, token: "old-owner", phase: "launching", pid: null },
+    queued: [], abandoned: [] });
+  const result = await f.execute(key, () => {
+    assert.notEqual(regularJson(legacy).active.token, "old-owner");
+    return regularJson(receipt);
+  }, { recover: () => "active" });
+  assert.equal(result.runId, "existing");
+  assert.equal(queueFile(f.home), legacy);
 });
 
-test("ISS-15038 a request queued behind a long run moves to a slot that frees", async (t) => {
-  const f = fixture(t);
-  let finishLong, finishShort;
-  const long = new Promise((resolve) => { finishLong = resolve; });
-  const short = new Promise((resolve) => { finishShort = resolve; });
-  const running = [];
-  const first = f.execute("long", async ({ launching }) => { await launching(); running.push("long"); await long; }, { capacity: 2 });
-  const second = f.execute("short", async ({ launching }) => { await launching(); running.push("short"); await short; }, { capacity: 2 });
-  while (running.length < 2) await sleep(5);
-  // Both slots are taken; the third waits in one of them, then the short run in the other ends.
-  const third = f.execute("third", () => "admitted", { capacity: 2 });
-  await sleep(30);
-  finishShort();
-  await second;
-  assert.equal(await third, "admitted", "admitted while the long run still holds its slot");
-  finishLong();
-  await first;
-});
-
-test("ISS-14476 queued cancellation and timeout do not launch or overtake a live reservation", async (t) => {
+test("ISS-14476 cancellation and timeout do not overtake a live reservation for the same request", async (t) => {
   const f = fixture(t);
   let begin;
   let finish;
@@ -103,10 +148,10 @@ test("ISS-14476 queued cancellation and timeout do not launch or overtake a live
   const active = f.execute("first", async () => { begin(); await hold; });
   await entered;
   const abort = new AbortController();
-  const second = f.execute("cancelled", () => assert.fail("cancelled request launched"), { signal: abort.signal });
+  const second = f.execute("first", () => assert.fail("cancelled request launched"), { signal: abort.signal });
   abort.abort();
   await assert.rejects(second, /aborted/i);
-  await assert.rejects(f.execute("timed-out", () => assert.fail("timed-out request launched"), { timeoutMs: 25 }), /did not launch/);
+  await assert.rejects(f.execute("first", () => assert.fail("timed-out request launched"), { timeoutMs: 25 }), /did not launch/);
   finish();
   await active;
   assert.equal(await f.execute("next", () => "running"), "running");
@@ -142,7 +187,6 @@ test("ISS-14476 ten validate calls wait for routine visibility and start exactly
   const request = { commit, worktree, repository, provider: "claude", model: "claude-sonnet-5-5", branch: "proof",
     claudeEnvironment: "env_01QueueFixture", pollMs: 1000 };
   let currentLane;
-  let outstanding;
   let creations = 0;
   const launched = [];
   const runs = new Map();
@@ -153,20 +197,19 @@ test("ISS-14476 ten validate calls wait for routine visibility and start exactly
       return { trigger: { id: "standing", mcp_connections: [] } };
     }
     if (action === "run") {
-      assert.equal(outstanding, undefined);
-      outstanding = currentLane;
-      assert.ok(!runs.has(outstanding), "never dispatch the same request twice");
-      const id = `run-${outstanding}`;
-      runs.set(outstanding, { id, reads: 0 });
-      launched.push(outstanding);
-      return { run_id: id, session_id: outstanding };
+      assert.ok(!runs.has(currentLane), "never dispatch the same request twice");
+      const id = `run-${currentLane}`;
+      runs.set(currentLane, { id, reads: 0 });
+      launched.push(currentLane);
+      return { run_id: id, session_id: currentLane };
     }
     if (action === "list_runs") {
-      const run = runs.get(outstanding);
-      if (!run || run.reads++ === 0) return { data: [] };
-      const name = outstanding;
-      outstanding = undefined;
-      return { data: [{ id: run.id, status: "active", worker_status: "idle", session_id: name }] };
+      const data = [];
+      for (const [name, run] of runs) {
+        if (run.reads < 2) run.reads++;
+        if (run.reads === 2) data.push({ id: run.id, status: "active", worker_status: "idle", session_id: name });
+      }
+      return { data };
     }
     if (action === "get_run_log") return {log:machineTestReport({...request,lanes:[{name:payload.session_id,command:"node --test selected.test.mjs"}]},[0])};
     assert.fail(action);
@@ -204,7 +247,7 @@ test("ordinary captured JSON documents reject trailing input",()=>{
   assert.deepEqual(capturedJson('{\n"data":[]\n}'),{data:[]});
 });
 
-test("a lost provider acknowledgement releases the next queued request through its exact launch marker", async t => {
+test("a lost provider acknowledgement is found by retrying the exact request with its launch marker", async t => {
   const f=fixture(t), identity={routineId:"standing",launchToken:"123e4567-e89b-42d3-a456-426614174000",startedAt:new Date().toISOString()};
   await assert.rejects(f.execute("lost",async ({launching})=>{
     await launching(identity);
@@ -218,7 +261,7 @@ test("a lost provider acknowledgement releases the next queued request through i
     if(action==="get_run_log") return {log:input.session_id==="owned" ? "[2026-11-23T12:00:00Z] assistant: VIBE_VALIDATION_LAUNCH "+identity.launchToken : "VIBE_VALIDATION_LAUNCH another"};
     assert.fail(action);
   };
-  assert.equal(await f.execute("next",()=> "admitted",{recover:entry=>recoverValidationReservation(entry,{ledger:{runs:[]},remote}),timeoutMs:80}),"admitted");
+  assert.equal(await f.execute("lost",()=> "admitted",{recover:entry=>recoverValidationReservation(entry,{ledger:{runs:[]},remote}),timeoutMs:80}),"admitted");
   assert.equal(regularJson(f.receipt("lost")).runId,"launched");
 });
 
@@ -232,7 +275,7 @@ test("ISS-14476 DT-162R recovery of a locally abandoned receipt whose reservatio
   }
 });
 
-test("ISS-14476 DT-162R another request waits behind a locally abandoned run whose reservation no abandon released until the provider confirms termination",async t=>{
+test("ISS-14476 DT-162R the same request waits for a locally abandoned run until the provider confirms termination",async t=>{
   const f=fixture(t);
   await f.execute("active",async ({launching})=>{
     await launching();
@@ -243,9 +286,9 @@ test("ISS-14476 DT-162R another request waits behind a locally abandoned run who
     now:()=>clock,wait:async delay=>{clock+=delay;}, timeoutMs:20,
     recover:entry=>recoverValidationReservation(entry,{ledger:{runs:[]},remote:()=>({data:[{id:"owned",status}]})}),
   };
-  await assert.rejects(f.execute("next",()=>assert.fail("released before provider termination"),observed),/did not launch/);
+  await assert.rejects(f.execute("active",()=>assert.fail("released before provider termination"),observed),/did not launch/);
   status="completed";
-  assert.equal(await f.execute("next",()=>"admitted",observed),"admitted");
+  assert.equal(await f.execute("active",()=>"admitted",observed),"admitted");
   assert.equal(regularJson(f.receipt("active")).status,"abandoned");
 });
 
@@ -301,47 +344,6 @@ test("an unknown inventory at the deadline cannot become a missing run",async()=
   assert.equal(result.status,"overdue");assert.equal(result.remoteStatus,"unknown");assert.equal(result.runId,"owned");
 });
 
-test("queued validations launch in the order they arrived once the active one releases", async (t) => {
-  const f = fixture(t);
-  const started = [];
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
-  const first = f.execute("first", async ({ launching }) => { await launching(); started.push("first"); await held; });
-  while (!started.length) await sleep(5);
-  const waiters = [];
-  for (const key of ["b", "c", "d", "e", "f"]) {
-    waiters.push(f.execute(key, async ({ launching }) => { await launching(); started.push(key); await sleep(2); }));
-    await sleep(25);
-  }
-  release();
-  await Promise.all([first, ...waiters]);
-  assert.deepEqual(started, ["first", "b", "c", "d", "e", "f"]);
-});
-
-test("ISS-15038 fifty queued validations wait out queue-lock contention and each launch once before their own deadline", async (t) => {
-  const f = fixture(t);
-  const started = [];
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
-  const first = f.execute("first", async ({ launching }) => { await launching(); started.push("first"); await held; }, { timeoutMs: 60_000 });
-  while (!started.length) await sleep(5);
-  const keys = Array.from({ length: 50 }, (_, index) => `waiter-${index}`);
-  const waiters = keys.map((key) => f.execute(key, async ({ launching }) => { await launching(); started.push(key); }, { timeoutMs: 60_000 }));
-  while (queueState(f.home).queued.length < keys.length) await sleep(5);
-  // A peer holds the queue lock longer than any fixed lock wait shorter than the requests' own deadline.
-  const lock = path.join(path.dirname(queueFile(f.home)), "queue.lock");
-  const peer = { pid: process.pid, token: "peer-holding-the-queue-lock", purpose: "cloud-validation-queue" };
-  assert.equal((await acquire(lock, peer, { waitSeconds: 5, pollMs: 1 })).acquired, true);
-  await sleep(6_000);
-  releaseLock(lock, peer);
-  release();
-  const settled = await Promise.allSettled([first, ...waiters]);
-  assert.deepEqual(settled.filter(({ status }) => status === "rejected").map(({ reason }) => reason.message), []);
-  assert.deepEqual([...started].sort(), ["first", ...keys].sort());
-  const { active, queued } = queueState(f.home);
-  assert.deepEqual({ active, queued }, { active: null, queued: [] });
-});
-
 test("ISS-15038 a queued request checks launcher liveness outside the queue lock", async (t) => {
   const f = fixture(t);
   const lock = () => path.join(path.dirname(queueFile(f.home)), "queue.lock");
@@ -359,7 +361,7 @@ test("ISS-15038 a queued request checks launcher liveness outside the queue lock
   let running = false;
   const first = f.execute("first", async () => { running = true; await held; }, { identityOf });
   while (!running) await sleep(5);
-  const waiter = f.execute("waiter", () => "launched", { identityOf });
+  const waiter = f.execute("first", () => "launched", { identityOf });
   while (queueState(f.home).queued.length < 1) await sleep(5);
   // A second live queued launcher behind the waiter, so every poll checks one entry besides its own.
   const peer = { pid: process.pid, token: "test-seeding-the-queue", purpose: "cloud-validation-queue" };
@@ -376,7 +378,7 @@ test("ISS-15038 a queued request checks launcher liveness outside the queue lock
   assert.equal(underLock, 0);
 });
 
-test("ISS-15038 a launched request past its queue deadline still releases the account through queue-lock contention", async (t) => {
+test("ISS-15038 a launched request past its queue deadline still releases its reservation through queue-lock contention", async (t) => {
   const f = fixture(t);
   const lock = () => path.join(path.dirname(queueFile(f.home)), "queue.lock");
   const peer = { pid: process.pid, token: "peer-holding-the-queue-lock", purpose: "cloud-validation-queue" };
@@ -406,15 +408,15 @@ test("ISS-14476 DT-149R a launching reservation whose launcher is gone is reclai
   const stuck = queueState(f.home).active;
   assert.deepEqual([stuck.key, stuck.phase, stuck.pid, stuck.identity], ["lost", "launching", null, null]);
   const waiting = { ...timed, timeoutMs: 30_000, recover: () => "unknown" };
-  await assert.rejects(f.execute("next", () => assert.fail("admitted inside the launch window"), waiting), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
-  assert.equal(queueState(f.home).active.token, stuck.token, "inside the window the gone launcher's reservation still holds the account");
+  await assert.rejects(f.execute("lost", () => assert.fail("admitted inside the launch window"), waiting), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
+  assert.equal(queueState(f.home).active.token, stuck.token, "inside the window the gone launcher's reservation still holds the request");
   clock += 60_000;
-  assert.equal(await f.execute("next", () => "admitted", waiting), "admitted");
+  assert.equal(await f.execute("lost", () => "admitted", waiting), "admitted");
   assert.deepEqual(queueState(f.home).abandoned.at(-1), { key: "lost", reason: "launcher exited during launch; no provider run was proven" });
   // A recorded launcher pid whose start time no longer matches is gone the same way.
-  writeAtomic(queueFile(f.home), { ...queueState(f.home), active: { ...stuck, token: "crashed", key: "crashed", pid: process.pid, identity: "an earlier process start" } });
-  assert.equal(await f.execute("after-crash", () => "admitted", waiting), "admitted");
-  assert.equal(queueState(f.home).abandoned.at(-1).key, "crashed");
+  writeAtomic(queueFile(f.home), { ...queueState(f.home), active: { ...stuck, token: "crashed", pid: process.pid, identity: "an earlier process start" } });
+  assert.equal(await f.execute("lost", () => "admitted", waiting), "admitted");
+  assert.equal(queueState(f.home).abandoned.length, 2);
   assert.equal(queueState(f.home).active, null);
 });
 
@@ -436,14 +438,14 @@ test("ISS-14476 DT-153R a launching reservation whose launcher is alive is waite
   clock += 10 * 60_000;
   let recovered = 0;
   const waiting = { ...timed, timeoutMs: 30_000, recover: () => { recovered++; return "unknown"; } };
-  await assert.rejects(f.execute("next", () => assert.fail("a live launcher's reservation was reclaimed"), waiting), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
+  await assert.rejects(f.execute("live", () => assert.fail("a live launcher's reservation was reclaimed"), waiting), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
   assert.equal(recovered, 0, "a live launcher is never reconciled");
   assert.equal(queueState(f.home).active.key, "live");
   finish();
   assert.equal(await live, "live launcher finished");
 });
 
-test("ISS-14476 DT-157R another request never marks a gone launcher's acknowledged run abandoned and holds the account at any age until the provider ends it", async (t) => {
+test("ISS-14476 DT-157R the same request adopts an acknowledged run at any age without marking it abandoned", async (t) => {
   const f = fixture(t);
   let clock = 0;
   const timed = { now: () => clock, wait: async (ms) => { clock += ms; }, launchWindowMs: 60_000, sleepMs: 10_000, timeoutMs: 20_000 };
@@ -461,14 +463,14 @@ test("ISS-14476 DT-157R another request never marks a gone launcher's acknowledg
   for (const [name, answer] of [["reports it running", () => ({ data: [{ id: "run-lost", session_id: "cse_lost", status: "running" }] })],
     ["does not list it", () => ({ data: [] })], ["cannot be read", () => unreadableProvider("list_runs")]]) {
     provider = answer;
-    await assert.rejects(f.execute("next", () => assert.fail(`admitted while the provider ${name}`), { ...timed, recover }), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" }, name);
-    assert.equal(queueState(f.home).active.token, stuck.token, `the gone launcher's reservation holds while the provider ${name}`);
-    const receipt = regularJson(f.receipt("lost"));
+    writeAtomic(queueFile(f.home), { ...queueState(f.home), active: stuck });
+    const receipt = await f.execute("lost", () => regularJson(f.receipt("lost")), { ...timed, recover });
+    assert.equal(queueState(f.home).active.key, stuck.key, `the same request holds its reservation while the provider ${name}`);
     assert.deepEqual([receipt.status, receipt.runId, receipt.sessionId, receipt.requestDigest], ["running", "run-lost", "cse_lost", "lost"], `its receipt stays running while the provider ${name}`);
   }
   assert.deepEqual(queueState(f.home).abandoned, [], "an acknowledged run is never reclaimed");
   provider = () => ({ data: [{ id: "run-lost", session_id: "cse_lost", status: "completed" }] });
-  assert.equal(await f.execute("next", () => "admitted", { ...timed, recover }), "admitted");
+  assert.equal(await f.execute("lost", () => "admitted", { ...timed, recover }), "admitted");
 });
 
 test("ISS-14476 DT-156R GR6-2 a launch whose reservation recorded a run id is never reclaimed as unproven, even when recovery writes no receipt", async (t) => {
@@ -482,7 +484,7 @@ test("ISS-14476 DT-156R GR6-2 a launch whose reservation recorded a run id is ne
     throw Object.assign(new Error("routine ledger write failed"), { launchUncertain: true });
   }, timed), /ledger write failed/);
   clock += 60 * 60_000;
-  await assert.rejects(f.execute("next", () => assert.fail("a recorded run id was reclaimed"), { ...timed, recover: () => "unknown" }), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
+  await assert.rejects(f.execute("lost", () => assert.fail("a recorded run id was reclaimed"), { ...timed, recover: () => "unknown" }), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
   assert.deepEqual([queueState(f.home).active.launch.runId, existsSync(f.receipt("lost")), queueState(f.home).abandoned], ["run-lost", false, []],
     "no abandoned record says no provider run was proven for a reservation that recorded one");
 });
@@ -498,11 +500,10 @@ test("ISS-14476 DT-156R a gone launcher's unacknowledged launch holds at any age
   clock += 60 * 60_000;
   let readable = false;
   const recover = (entry) => recoverValidationReservation(entry, { ledger: { runs: [] }, remote: (action) => (readable ? markerlessProvider : unreadableProvider)(action) });
-  await assert.rejects(f.execute("next", () => assert.fail("admitted while the provider could not be read"), { ...timed, recover }), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
   await assert.rejects(f.execute("lost", () => assert.fail("the identical request launched again while the provider could not be read"), { ...timed, recover }), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
   assert.deepEqual([queueState(f.home).active.key, queueState(f.home).abandoned], ["lost", []]);
   readable = true;
-  assert.equal(await f.execute("next", () => "admitted", { ...timed, recover }), "admitted");
+  assert.equal(await f.execute("lost", () => "admitted", { ...timed, recover }), "admitted");
   assert.deepEqual(queueState(f.home).abandoned, [{ key: "lost", reason: "launcher exited during launch; no provider run was proven" }], "a reclaimed launch carries no run or session id");
   assert.equal(existsSync(f.receipt("lost")), false);
 });
@@ -522,7 +523,7 @@ test("ISS-14476 DT-160R a gone launcher's unacknowledged launch is reclaimed pas
     pages++;
     return { data: [{ id: `run-${pages}`, session_id: `cse_${pages}`, status: "completed" }], next_cursor: `page-${pages + 1}` };
   };
-  assert.equal(await f.execute("next", () => "admitted", { ...timed, recover: (entry) => recoverValidationReservation(entry, { ledger: { runs: [] }, remote }) }), "admitted");
+  assert.equal(await f.execute("lost", () => "admitted", { ...timed, recover: (entry) => recoverValidationReservation(entry, { ledger: { runs: [] }, remote }) }), "admitted");
   assert.equal(pages, 10, "the inventory was read to its page limit");
   assert.deepEqual(queueState(f.home).abandoned, [{ key: "lost", reason: "launcher exited during launch; no provider run was proven" }]);
 });
@@ -646,8 +647,8 @@ test("ISS-14476 DT-152R DT-159R abandon releases the queue reservation of a requ
   const f = adoptionFixture(t);
   const key = sha256(JSON.stringify(f.request));
   const receipt = gitDirReceipt(f.request, key);
-  const admit = (action) => withCloudValidationAdmission({ home: f.home, account: "verified-fixture-account", key, receipt,
-    timeoutMs: 3000, sleepMs: 5, recover: () => "unknown", report: () => {} }, action);
+  const admit = (action) => withCloudValidationAdmission({ home: f.home, key, receipt,
+    timeoutMs: 3000, sleepMs: 5, recover: () => "unknown" }, action);
   await assert.rejects(admit(async ({ launching }) => {
     await launching({ ...LAUNCH, startedAt: new Date().toISOString() });
     throw lostLaunch("Claude RemoteTrigger run timed out on this machine after 90 s");
@@ -677,8 +678,8 @@ test("ISS-14476 DT-152R DT-158R abandon releases a receipt-less reservation that
   const key = sha256(JSON.stringify(f.request));
   const receipt = gitDirReceipt(f.request, key);
   const launch = { ...LAUNCH, startedAt: new Date().toISOString() };
-  await assert.rejects(withCloudValidationAdmission({ home: f.home, account: "verified-fixture-account", key, receipt,
-    timeoutMs: 3000, sleepMs: 5, recover: () => "unknown", report: () => {} }, async ({ launching }) => {
+  await assert.rejects(withCloudValidationAdmission({ home: f.home, key, receipt,
+    timeoutMs: 3000, sleepMs: 5, recover: () => "unknown" }, async ({ launching }) => {
     await launching(launch);
     await launching({ ...launch, runId: "run-acknowledged", sessionId: "cse_acknowledged" });
     throw Object.assign(new Error("routine ledger write failed"), { launchUncertain: true });
@@ -698,15 +699,15 @@ test("ISS-14476 DT-152R DT-158R abandon releases a receipt-less reservation that
 
 /**
  * A validation request whose acknowledged run lost its launcher (the reservation holds runId, pid null), with its routine
- * ledger row, after another request's real recovery wrote the run's receipt and timed out while the provider listed nothing.
+ * ledger row, after real recovery wrote the run's receipt while the provider listed nothing.
  */
 async function recoveredLostRun(t) {
   const f = adoptionFixture(t);
   const key = sha256(JSON.stringify(f.request));
   const receipt = gitDirReceipt(f.request, key);
   let clock = 0;
-  const admit = (requestKey, file, action, options = {}) => withCloudValidationAdmission({ home: f.home, account: "unbound-validation", key: requestKey,
-    receipt: file, report: () => {}, now: () => clock, wait: async (ms) => { clock += ms; }, launchWindowMs: 60_000, sleepMs: 10_000, timeoutMs: 20_000, ...options }, action);
+  const admit = (requestKey, file, action, options = {}) => withCloudValidationAdmission({ home: f.home, key: requestKey,
+    receipt: file, now: () => clock, wait: async (ms) => { clock += ms; }, launchWindowMs: 60_000, sleepMs: 10_000, timeoutMs: 20_000, ...options }, action);
   const launch = { ...LAUNCH, startedAt: new Date(0).toISOString() };
   await assert.rejects(admit(key, receipt, async ({ launching }) => {
     await launching(launch);
@@ -715,13 +716,12 @@ async function recoveredLostRun(t) {
   }), /ledger write failed/);
   writeAtomic(ledgerPath(f.home), { ...readLedger(f.home), runs: [{ ...launch, runId: "run-lost", sessionId: "cse_lost", requestKey: key, status: "started" }] });
   clock += 60 * 60_000;
-  const other = path.join(f.root, "other-request.json");
   const recover = (entry) => recoverValidationReservation(entry, { ledger: readLedger(f.home), remote: () => ({ data: [] }) });
-  const next = (action) => admit("other-request", other, action, { recover });
-  await assert.rejects(next(() => assert.fail("admitted while the gone launcher's reservation holds")), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
+  const next = (action) => admit(key, receipt, action, { recover });
+  await next(() => regularJson(receipt));
   const stuck = queueState(f.home).active;
   assert.deepEqual([stuck.key, stuck.pid, stuck.launch.runId, regularJson(receipt).status, regularJson(receipt).runId], [key, null, "run-lost", "running", "run-lost"],
-    "another request's recovery wrote the acknowledged run's receipt and the reservation still holds the account");
+    "recovery wrote the acknowledged run's receipt and the reservation still holds the exact request");
   const options = (confirm) => ({ confirm, home: f.home, remote: () => ({ data: [] }), executor: NO_EXECUTOR, stderr: () => {} });
   return { f, key, receipt, stuck, next, abandon: (confirm = false) => abandonValidation(f.request, options(confirm)) };
 }
@@ -748,7 +748,7 @@ test("ISS-14476 DT-162R abandon with a receipt marks it while a live launcher ke
   const marked = await abandon(true);
   assert.deepEqual([marked.status, marked.released, queueState(f.home).active.token], ["abandoned", undefined, stuck.token], "a live launcher keeps its reservation");
   assert.deepEqual([regularJson(receipt).status, readLedger(f.home).runs[0].status, queueState(f.home).abandoned], ["abandoned", "abandoned", []]);
-  // That launcher exits with its receipt abandoned: another request holds behind the run until the provider ends it.
+  // That launcher exits with its receipt abandoned: the same request still holds until the provider ends it.
   writeAtomic(queueFile(f.home), { ...queueState(f.home), active: stuck });
   await assert.rejects(next(() => assert.fail("admitted behind a locally abandoned run")), { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" });
   const done = await abandon(true);
@@ -774,23 +774,25 @@ test("ISS-14476 DT-165R abandon, then an identical rerun, leaves the queue activ
   assert.equal(queueState(f.home).active, null);
   const remote = (action) => action === "list_runs" ? { data: [] } : assert.fail(`the identical rerun called ${action}`);
   await assert.rejects(validateCommit(f.request, { remote, home: f.home, executor: NO_EXECUTOR, sleep: async () => {} }), /cloud validation already ended: abandoned/);
-  assert.equal(queueState(f.home).active, null, "the identical rerun refused as already ended and left the account free");
+  assert.equal(queueState(f.home).active, null, "the identical rerun refused as already ended and released its own reservation");
   assert.equal(regularJson(receipt).status, "abandoned");
-  assert.equal(await next(() => "admitted"), "admitted", "another request is admitted after the rerun while the provider still lists nothing");
+  assert.equal(await next(() => "admitted"), "admitted", "the same request reservation can be reacquired after the rerun while the provider still lists nothing");
 });
 
-test("ISS-14476 DT-165R a request that launched, polled a receipt abandoned during its poll, or finds its abandoned receipt running again at exit, still holds the account on exit", async (t) => {
+test("ISS-14476 DT-165R a request that launched, polled a receipt abandoned during its poll, or finds its abandoned receipt running again at exit, still holds its request reservation on exit", async (t) => {
   const f = fixture(t);
   writeAtomic(f.receipt("polled"), { status: "running", routineId: "standing", runId: "run-polled" });
   await f.execute("polled", async () => { writeAtomic(f.receipt("polled"), { ...regularJson(f.receipt("polled")), status: "abandoned" }); });
   assert.deepEqual([queueState(f.home).active?.key, queueState(f.home).active?.phase, queueState(f.home).active?.pid], ["polled", "running", null],
     "a poll whose receipt was abandoned during it holds until the provider ends the run");
-  writeAtomic(f.receipt("relaunched"), { status: "abandoned", routineId: "standing", runId: "run-old" });
-  await f.execute("relaunched", async ({ launching }) => { await launching(); });
-  assert.deepEqual([queueState(f.home).active?.key, queueState(f.home).active?.phase, queueState(f.home).active?.pid], ["relaunched", "running", null],
+  writeAtomic(queueFile(f.home), { ...queueState(f.home), active: null });
+  writeAtomic(f.receipt("polled"), { status: "abandoned", routineId: "standing", runId: "run-old" });
+  await f.execute("polled", async ({ launching }) => { await launching(); });
+  assert.deepEqual([queueState(f.home).active?.key, queueState(f.home).active?.phase, queueState(f.home).active?.pid], ["polled", "running", null],
     "a request that launched holds although its receipt still says abandoned");
-  writeAtomic(f.receipt("rewritten"), { status: "abandoned", routineId: "standing", runId: "run-old" });
-  await f.execute("rewritten", async () => { writeAtomic(f.receipt("rewritten"), { ...regularJson(f.receipt("rewritten")), status: "running", runId: "run-new" }); });
-  assert.deepEqual([queueState(f.home).active?.key, queueState(f.home).active?.phase, queueState(f.home).active?.pid], ["rewritten", "running", null],
+  writeAtomic(queueFile(f.home), { ...queueState(f.home), active: null });
+  writeAtomic(f.receipt("polled"), { status: "abandoned", routineId: "standing", runId: "run-old" });
+  await f.execute("polled", async () => { writeAtomic(f.receipt("polled"), { ...regularJson(f.receipt("polled")), status: "running", runId: "run-new" }); });
+  assert.deepEqual([queueState(f.home).active?.key, queueState(f.home).active?.phase, queueState(f.home).active?.pid], ["polled", "running", null],
     "a request admitted onto an abandoned receipt that names a running run at exit holds until the provider ends it");
 });

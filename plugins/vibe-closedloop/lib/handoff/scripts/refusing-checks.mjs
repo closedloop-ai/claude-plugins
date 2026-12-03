@@ -16,8 +16,14 @@ import { proofGateProblems, pushReadyProofProblems } from "./proof-receipts.mjs"
 import { refusalReplayProblem } from "./refusing-check-replay.mjs";
 
 const HANDOFF = "plugins/vibe/lib/handoff/scripts";
+const LANE_SCRIPTS = "plugins/vibe/skills/vibe/scripts";
+const PR_CREATE = "plugins/vibe/hooks/pr-create-guard.mjs";
 const PROOF_FILES = [`${HANDOFF}/proof-receipts.mjs`, `${HANDOFF}/proof-scope.mjs`, `${HANDOFF}/proof-parsers.mjs`];
-const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, "plugins/vibe/skills/vibe/scripts/e2e-requirement.mjs"];
+const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-run-witness.mjs`];
+const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, ...LANE_RECORDERS];
+
+// These receipts gate a new PR. Replay accepted work as an in-flight update, for which findings are advisory.
+const alreadyAccepted = (head, pushed = [], passed = []) => pushed.includes(head) || passed.includes(head);
 
 /**
  * Each replayed check: the source files that define it and `replay(input)`, its refusals for a branch at `head`, given
@@ -30,9 +36,11 @@ export const REFUSING_CHECKS = Object.freeze({
   pushReadyProofProblems: { files: [...PROOF_FILES, "plugins/vibe/skills/fleet-orchestrator/scripts/push-proof.mjs"], gates: ["push-check"],
     replay: ({ worktree, base, head, pushed }) => pushReadyProofProblems(worktree, { base, head, pushed }) },
   e2eGateProblems: { files: E2E_FILES, gates: ["PR create"],
-    replay: ({ worktree, base, head, bodyText, binding }) => e2eGateProblems(worktree, { base, head, bodyText, binding }) },
-  fullCiProblem: { files: [`${HANDOFF}/full-ci-check.mjs`], gates: ["PR create"],
-    replay: ({ worktree, head, bodyText, binding }) => [fullCiProblem(worktree, head, { bodyText, binding })].filter(Boolean) },
+    replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
+      ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
+  fullCiProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, ...LANE_RECORDERS, PR_CREATE], gates: ["PR create"],
+    replay: ({ worktree, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
+      ? [] : [fullCiProblem(worktree, head, { bodyText, binding })].filter(Boolean) },
   refusalReplayProblem: { files: [`${HANDOFF}/refusing-check-replay.mjs`, `${HANDOFF}/refusing-checks.mjs`], gates: ["PR create"],
     replay: ({ worktree, base, head, bodyText, binding }) => [refusalReplayProblem(worktree, { base, head, bodyText, binding })].filter(Boolean) },
   "PROOF-MISSING": { via: "pushReadyProofProblems" },

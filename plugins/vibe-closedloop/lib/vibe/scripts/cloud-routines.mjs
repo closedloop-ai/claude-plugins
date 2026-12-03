@@ -48,6 +48,18 @@ const KEEP_RUNS = 200;
  */
 const ROUTINE_RUNS_PER_HOUR = 30;
 const RATE_LIMITED = 429;
+const LAUNCH_LIMIT = /temporarily limiting requests|rate[ _-]?limit(?:ed| exceeded)?|(?:concurren\w*|capacity) (?:limit|full|reached|exceeded)|too many (?:requests|(?:concurrent |active )?(?:runs|sessions|tasks))/i;
+
+function isLaunchLimit(error) {
+  return !error.launchUncertain && !["CLOUD_CALL_TIMEOUT", "CLOUD_RUN_NOT_CREATED"].includes(error.code)
+    && (error.httpStatus === undefined || [400, 403, 409, 429, 503, 529].includes(error.httpStatus))
+    && LAUNCH_LIMIT.test(error.providerMessage || error.message);
+}
+
+function noteLaunchRefusal(error) {
+  if (error.httpStatus === RATE_LIMITED || isLaunchLimit(error)) error.validationLaunchRefusal = error.providerMessage || error.message;
+  return error;
+}
 const ROUTINE_ID = /^[\w-]+$/;
 const RECEIPT_BYTES = 1024 * 1024;
 const LOCK_POLL_MS = 1000;
@@ -196,6 +208,7 @@ function createStanding(ledger, { home, remote, ccr, environment, refusal }) {
         writeLedger(home, ledger);
       }
       if (notSent && attempt < CREATE_ATTEMPTS) continue;
+      if (error.httpStatus === RATE_LIMITED) throw noteLaunchRefusal(error);
       throw refusal ? refusal(error) : error;
     }
   }
@@ -270,15 +283,20 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
     const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(),...binding} : null;
     if (launch) brief = brief.replace(/^[^\n]*/, opening =>
       opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
+    const updateStanding = () => {
+      const body = updateBody(ccr, brief, connectorsFor(standing));
+      try { return remote("update", { trigger_id: standing.id, body }); }
+      catch (error) { throw noteLaunchRefusal(error); }
+    };
     let updated;
-    try { updated = remote("update", { trigger_id: standing.id, body: updateBody(ccr, brief, connectorsFor(standing)) }); }
+    try { updated = updateStanding(); }
     catch (error) {
       if (error?.httpStatus !== 404) throw error;
       // The standing routine is gone from the account: that is its proof of removal; make a new one.
       ledger.removed.push({ id: standing.id, provedAt: new Date().toISOString() });
       ledger.standing = null;
       standing = createStanding(ledger, { home, remote, ccr, environment, refusal });
-      updated = remote("update", { trigger_id: standing.id, body: updateBody(ccr, brief, connectorsFor(standing)) });
+      updated = updateStanding();
     }
     confirmConnectors(updated, allowlist);
     await beforeRun?.({...launch,routineId:standing.id});
@@ -286,6 +304,8 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
     try { started = remote("run", { trigger_id: standing.id }); }
     catch (error) {
       if (error.httpStatus === RATE_LIMITED) throw hourlyLimit(error);
+      // A recognizable provider refusal proves no run was accepted. An ambiguous transport failure still needs recovery.
+      if (isLaunchLimit(error)) throw noteLaunchRefusal(error);
       if (![400,401,403,404].includes(error.httpStatus)) error.launchUncertain = true;
       throw error;
     }
@@ -580,5 +600,5 @@ export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 
 
 /** Claude refused the run as rate-limited, so no run started: name the documented cap and when to retry. */
 function hourlyLimit(cause) {
-  return Object.assign(new Error(`CLOUD_ROUTINE_HOURLY_LIMIT: Claude refused the run as rate-limited (HTTP ${RATE_LIMITED}). A routine may start ${ROUTINE_RUNS_PER_HOUR} runs an hour (https://code.claude.com/docs/en/routines, "Usage and limits"); no run started. Retry the same request after the hour's oldest run ages out`), { code: "CLOUD_ROUTINE_HOURLY_LIMIT", cause });
+  return Object.assign(new Error(`CLOUD_ROUTINE_HOURLY_LIMIT: Claude refused the run as rate-limited (HTTP ${RATE_LIMITED}). A routine may start ${ROUTINE_RUNS_PER_HOUR} runs an hour (https://code.claude.com/docs/en/routines, "Usage and limits"); no run started. Retry the same request after the hour's oldest run ages out`), { code: "CLOUD_ROUTINE_HOURLY_LIMIT", validationLaunchRefusal: cause.providerMessage || cause.message, cause });
 }

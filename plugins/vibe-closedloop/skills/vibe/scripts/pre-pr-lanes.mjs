@@ -132,8 +132,9 @@ import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } fro
 import { storyTypecheckLane } from "./story-typecheck.mjs";
 import { launchedReviewerOrVerifier } from "./agent-models.mjs";
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
-import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
-import { declaredEnvironment, remoteRun, remoteRunLog, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
+import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, laneSurface, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
+import { declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessEnvironment, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
+import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 export { witnessProblem };
 import { environmentalSkipProblem, interruptedRuns, LANE_RECORDS_FILE, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -607,7 +608,7 @@ function sameStringList(left, right) {
 }
 
 /** Valid targeted E2E receipts for the current source and changed-file scope. */
-export async function targetedE2eCoverage(values, lanes, records, selected, readTurn) {
+export async function targetedE2eCoverage(values, lanes, records, selected, readTurn, warn = () => {}) {
   if (!allowsTargetedE2e(values.worktree)) return [];
   const scope = targetedScope(values);
   const covered = [];
@@ -630,7 +631,10 @@ export async function targetedE2eCoverage(values, lanes, records, selected, read
       || (current.runtime === "claude" && JSON.stringify(current.evidence) !== JSON.stringify(record.targeted.graph?.evidence))) continue;
     let requirement;
     try { requirement = targetedSpecRequirements(values, current, scope, lane, record.targeted.specs); } catch { continue; }
-    if (requirement.accepted) covered.push({ lane, specs: record.targeted.specs });
+    if (requirement.accepted) {
+      if (requirement.warning) warn(requirement.warning);
+      covered.push({ lane, specs: record.targeted.specs });
+    }
   }
   return covered;
 }
@@ -764,16 +768,22 @@ async function main(argv) {
     if (mainSource && mainSource.diffSha256 !== createHash('sha256').digest('hex')) throw new Error('captured main must be clean to establish a main-preexisting failure');
     if (command === "run") {
       const ticket = containerizedIntent("sh", ["-c", values.command],values.worktree) ? originatingStackTicket(values.worktree) : null;
-      const execute = (tree, expected) => withStableSource(tree, async (current) => {
-        if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
+      const wholePackage = fullPackageLaneCommand(values.command.trim());
+      const execute = async (tree, expected) => {
         const preflight = lanePreflightProblem(values.command);
         if (preflight) throw new Error(preflight);
         const fleet = fleetLaneInvocation(values, expected, tree, ticket);
-        const run = values.recipe ? await witnessWorkflowRun(fleet, tree, expected, values.command.trim())
-          : fleet ? spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' })
-          : spawnSync(values.command, { cwd: tree, shell: true, stdio: 'inherit' });
-        return { status: run.status, recorded: run.recorded, outcome: laneRunOutcome(run, { fleet: Boolean(fleet?.receipt) && !run.recorded }), fleet: fleet?.receipt };
-      }, { head: expected.head });
+        const run = !fleet && wholePackage ? witnessedLaneRun({ ...values, worktree: tree }, expected)
+          : await withStableSource(tree, (current) => {
+            if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
+            if (values.recipe) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());
+            if (fleet) return spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' });
+            return spawnSync(values.command, { cwd: tree, shell: true, stdio: 'inherit' });
+          }, { head: expected.head });
+        const environment = !fleet && !run.recorded && laneSurface(values.command) ? witnessEnvironment([]) : null;
+        return { status: run.status, recorded: run.recorded ?? (environment && { environment }),
+          outcome: laneRunOutcome(run, { fleet: Boolean(fleet?.receipt) && !run.recorded }), fleet: fleet?.receipt };
+      };
       const lane = { command: values.command.trim(), head: tested, source, laneKey: selected.laneKey };
       // A run killed with its process leaves this record, which check reports as interrupted.
       withRecordsLock(values.worktree, () => writeRecords(values.worktree, [...readRecords(values.worktree), runningRecord(lane)]));
@@ -809,6 +819,9 @@ async function main(argv) {
         process.stderr.write(`Both runs failed at ${tested} and main ${mainTested}. Record matching test ids and assertions with record --result main-preexisting --main-sha <sha> --failures <file>.\n`);
       }
       values.fleetReceipt = fleetReceipt;
+      if (result === "pass" && wholePackage && !witnessed) {
+        process.stderr.write("CI-NOT-RUN: this full package lane needs a run witness at PR create. Use witness on the runner and record its evidence.\n");
+      }
     }
     const cacheKey = source.diffSha256 === createHash("sha256").digest("hex") ? laneKeyFor(values.worktree, { command: values.command, base: values.base, config: values.config }) : null;
     // Two lanes of one pool finish close together: the read, the change and the write happen under one lock so neither record is lost.
@@ -845,7 +858,8 @@ async function main(argv) {
       }
       const witnessedRecords = records.filter((record) => !unwitnessed.has(record));
       const targeted = targetedLaneDecision(values, named);
-      const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected);
+      const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected, undefined,
+        (warning) => process.stdout.write(`${warning}\n`));
       const targetedRunLanes = targetedRuns.map((item) => item.lane);
       const left = notRunLanes(named.filter((lane) => !skip?.test(lane) && !targeted.left.includes(lane) && !targetedRunLanes.includes(lane)), witnessedRecords, selected,
         { identity: hasStagingE2eIdentity(values.worktree), harness: hasDisplaylessElectronHarness(), worktree: values.worktree });
@@ -905,6 +919,13 @@ async function main(argv) {
         const hints = targetedE2eHints(values, missing);
         for (const line of hints.full) process.stdout.write(`${line}\n`);
         if (hints.targetable.length > 0) process.stdout.write(`TARGETED-E2E: this repository allows a targeted E2E lane in place of the full one for ${hints.targetable.join(", ")}; ${TARGETED_RECORD}\n`);
+      }
+      // An impact report can still drive focused work. The new whole-package policy applies at PR create.
+      try {
+        const notice = packageLaneNotice(values.worktree, head);
+        if (notice) process.stdout.write(`CI-NOT-RUN ${notice}\n`);
+      } catch (error) {
+        process.stdout.write(`CI-NOT-RUN could not check full package lanes: ${error.message}\n`);
       }
       process.stdout.write(`pre-pr lanes: ${lanes.length} lanes, ${missing.length} missing${notRun.length ? `, ${notRun.length} not run locally` : ""}${values["reuse-cache"] || values["reuse-unaffected"] ? `, ${covered.length + unaffected.length} cached` : ""} for changed-file scope ${selected.laneKey ?? "none"}\n`);
       return { exitCode: missing.length === 0 ? 0 : 1 };

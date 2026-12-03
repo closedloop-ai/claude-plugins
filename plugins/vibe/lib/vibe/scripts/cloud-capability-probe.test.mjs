@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, startDockerProbe } from "./cloud-capability-probe.mjs";
-import { redactSecrets, redactUserinfo } from "./cloud-validation-host.mjs";
+import { probeCloudHostRuntime, redactSecrets, redactUserinfo } from "./cloud-validation-host.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 
 const COMMIT = "a".repeat(40);
@@ -321,6 +321,23 @@ test("ISS-14874 AC-2 a passed probe's failed checks reach the validate lane resu
   assert.match(returned.electronVersion.tail.at(-1), /Electron failed to install correctly/);
   assert.equal(returned.electronVersion.tail[0], "GITHUB_TOKEN=<redacted>");
   assert.doesNotMatch(failed.lane.stdoutTail, /ghp_abcdefghijklmnop/);
+  const measureNamespace = (exitCode, stderrTail) => {
+    const host = probeCloudHostRuntime(path.join(f.root, "probe-state"), worktree, (command) => command === "unshare"
+      ? { exitCode, stderrTail } : { exitCode: 0, stdoutTail: "2026-12-03T12:00:00Z" });
+    return report(capabilityFailureLine({}, {}, { checks: { controlNamespace: host.checks.controlNamespace }, details: host.details })).lane.stdoutTail;
+  };
+  const denied = measureNamespace(1, "unshare: unshare failed: Operation not permitted\nTOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123");
+  assert.match(denied, /"controlNamespace":\{"exitCode":1,"reason":"unshare --user --map-current-user --net --keep-caps".*Operation not permitted/);
+  assert.doesNotMatch(denied, /ghp_|"docker":\{"exitCode"/);
+  const ipDenied = "control-lane: 1: ip: Permission denied";
+  const noPython = measureNamespace(78, `${ipDenied}\ncontrol-lane: python3 not found for loopback fallback`);
+  assert.match(noPython, /"controlNamespace":\{"exitCode":78,"reason":"command -v python3 \(inside unshare\)".*ip: Permission denied.*python3 not found/);
+  const loopback = measureNamespace(78, `${ipDenied}\nPermissionError: [Errno 1] Operation not permitted\ncontrol-lane: python3 loopback fallback failed`);
+  assert.match(loopback, /"controlNamespace":\{"exitCode":78,"reason":"python3 loopback fallback \(inside unshare\)".*ip: Permission denied.*Operation not permitted/);
+  const capabilities = measureNamespace(127, "setpriv: apply capabilities: Operation not permitted");
+  assert.match(capabilities, /"controlNamespace":\{"exitCode":127,"reason":"setpriv \(inside unshare\)".*apply capabilities/);
+  const bind = measureNamespace(1, "control-lane: loopback bind failed: listen EADDRNOTAVAIL");
+  assert.match(bind, /"controlNamespace":\{"exitCode":1,"reason":"node bind to 127\.0\.0\.1 \(inside unshare\)".*EADDRNOTAVAIL/);
   const copied = failed.output.trim().split("\n");
   for (const [how, message] of [["in backticks", copied.map((line) => "`" + line + "`").join("\n")], ["on the record's line", copied.join(" ")]]) {
     assert.equal(parse(failed.output, message).stdoutTail, failed.lane.stdoutTail, "the agent's copy " + how + " is read");

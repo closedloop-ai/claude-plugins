@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
@@ -159,6 +160,50 @@ test("the nested control test gets its own loopback namespace and reports produc
   assert.notEqual(calls[0].options.env.CONTROL_REGISTRY_DIR,calls[1].options.env.CONTROL_REGISTRY_DIR);
   assert.ok(observed.every(result=>result.diagnosis.includes("CLOUD_PORT_RANGE_UNAVAILABLE")));
 });
+
+for (const scenario of [
+  { name: "ip works", ipMode: 0o755, pythonExit: 1, exitCode: 0, trace: ["ip", "drop", "lane"] },
+  { name: "ip cannot execute and python3 succeeds", ipMode: 0o644, pythonExit: 0, exitCode: 0, trace: ["python3", "drop", "lane"] },
+  { name: "ip cannot execute and the ioctl fails", ipMode: 0o644, pythonExit: 1, exitCode: 78, trace: ["python3"], error: /python3 loopback fallback failed/ },
+  { name: "ip cannot execute and python3 is missing", ipMode: 0o644, exitCode: 78, trace: [], error: /python3 not found/ },
+]) {
+  test(`ISS-15068 control namespace setup when ${scenario.name}`, t => {
+    const f = fixture(t);
+    const bin = path.join(f.checkout, "bin");
+    mkdirSync(bin);
+    symlinkSync("/bin/sh", path.join(bin, "sh"));
+    const script = (name, body, mode = 0o755) => writeFileSync(path.join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode });
+    script("setpriv", `case "$1 $2 $3" in
+      '--inh-caps=-all,+net_admin --ambient-caps=-all,+net_admin --') echo scope ;;
+      '--inh-caps=-all --ambient-caps=-all --') echo drop ;;
+      *) exit 99 ;;
+    esac
+    shift 3
+    exec "$@"`);
+    script("ip", '[ "$*" = "link set lo up" ] && echo ip', scenario.ipMode);
+    if (scenario.pythonExit !== undefined) {
+      script("python3", `[ "$1 $2" = "-IS -c" ]
+      echo python3
+      if [ ${scenario.pythonExit} = 1 ]; then echo "ioctl: Operation not permitted" >&2; fi
+      exit ${scenario.pythonExit}`);
+    }
+    script("node", '[ "$*" = "check.mjs" ] && echo lane');
+    const [outcome] = runCloudHostPlan({ ...f, lanes: [{ name: "control", command: "node check.mjs", isolateControlPorts: true }],
+      uid: 0, gid: 0, provision: () => {}, environment: { PATH: bin }, run: (command, args, options) => {
+        assert.equal(command, "unshare");
+        assert.deepEqual([options.uid, options.gid], [65534, 65534]);
+        assert.deepEqual(args.slice(0, 5), ["--user", "--map-current-user", "--net", "--keep-caps", "--"]);
+        // Execute the real launcher shell with fixture tools. macOS has no Linux namespaces.
+        const child = spawnSync(args[5], args.slice(6), { cwd: options.cwd, env: options.env, encoding: "utf8" });
+        assert.ifError(child.error);
+        return { exitCode: child.status, stdoutTail: child.stdout, stderrTail: child.stderr, diagnosis: "" };
+      } });
+    assert.equal(outcome.exitCode, scenario.exitCode, outcome.stderrTail);
+    assert.deepEqual(outcome.stdoutTail.trim().split("\n"), ["scope", ...scenario.trace]);
+    if (scenario.ipMode === 0o644) assert.match(outcome.stderrTail, /ip: Permission denied/i);
+    if (scenario.error) assert.match(outcome.stderrTail, scenario.error);
+  });
+}
 
 test("host executes quoted literal filters and the root typecheck with cloud concurrency", t=>{
   const calls=[];

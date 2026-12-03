@@ -20,7 +20,12 @@ import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { githubRepository } from "./github-remote.mjs";
 import {
+  boundedDiagnostic,
+  boundedDiagnostics,
   checkOutcomeArtifact,
+  diagnosticSecrets,
+  diagnosticLine,
+  DIAGNOSTIC_BYTES,
   encodeOutcomes,
   FAILURES_LABEL,
   laneFailureLine,
@@ -29,6 +34,8 @@ import {
   outcomeLine,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
+  OUTCOME_LOG_LIMIT,
+  PUBLICATION_MARKER,
 } from "./cloud-outcome-artifact.mjs";
 
 const deny = (message) => {
@@ -47,11 +54,35 @@ function gitOutput(args, input, cwd) {
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       timeout: 30000,
     });
-  } catch {
+  } catch (error) {
+    if (args[0] === "push") {
+      // Classify the push without returning Git output, which can contain credential-bearing URLs.
+      const denied = /permission.*denied|access denied|not (?:authorized|allowed)|authentication failed|write access.*not granted|error: (?:403|401)\b|returned error: (?:403|401)\b/i
+        .test(error.stderr ?? "");
+      throw Object.assign(new Error("cloud outcome writer: git push failed; inspect the provider session privately"),
+        { publication: denied ? "push-denied" : "push-failed" });
+    }
     deny("git " + args.find((arg) => !arg.includes("=") && arg !== "-c") + " failed; inspect the provider session privately");
   }
 }
-function checkedStream(file, probe, commit, frozenLane) {
+// Keep runner failure names and pytest's count summary even when workflow steps print a postamble.
+const NAMED_FAILURE = /^(?:not ok \d+ - |[✖×]\s+(?!\d+\b)|FAIL(?:ED)?\s+|ERROR\s+)/u;
+const PYTEST_SUMMARY = /^=+\s+.*\b\d+\s+(?:failed|errors?)\b.*\s+=+$/u;
+const WORKFLOW_STATUS = /^CLOUD_WORKFLOW_(?:STEP|LANE) /u;
+
+/** Prefer recognized failures. Otherwise keep as many of the latest output lines as the channel can hold. */
+function streamDiagnostic(named, summary, tail) {
+  if (named.length || summary) return boundedDiagnostic([summary, ...named].filter(Boolean).join("\n"));
+  let excerpt = "";
+  for (const line of tail.reverse()) {
+    const candidate = excerpt ? `${line}\n${excerpt}` : line;
+    if (Buffer.byteLength(candidate) > DIAGNOSTIC_BYTES) break;
+    excerpt = candidate;
+  }
+  return excerpt;
+}
+
+function checkedStream(file, probe, commit, frozenLane, secrets = null) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW),
     sum = createHash("sha256"),
     buffer = Buffer.alloc(65536);
@@ -60,8 +91,18 @@ function checkedStream(file, probe, commit, frozenLane) {
     discard = false,
     frozen;
   const evidence={};
-  let failures = "";
+  let failures = "", summary = "";
+  const named = [], tail = [];
   function consume(final) {
+    if (secrets) {
+      const clean = discard ? "[output line exceeded the diagnostic limit]" : boundedDiagnostic(Buffer.from(final, "latin1").toString("utf8"), secrets).trim();
+      if (PYTEST_SUMMARY.test(clean)) summary = clean;
+      else if (clean && !WORKFLOW_STATUS.test(clean)) {
+        const kept = NAMED_FAILURE.test(clean) ? named : tail;
+        kept.push(clean);
+        if (kept.length > 4) kept.shift();
+      }
+    }
     if (discard) return;
     if (frozenLane) {
       const match = /^FROZEN PASS (\d+) files (\d+) stories inputs ([0-9a-f]{16})$/.exec(final);
@@ -94,7 +135,7 @@ function checkedStream(file, probe, commit, frozenLane) {
       const data = buffer.subarray(0, n);
       sum.update(data);
       bytes += n;
-      if (probe || frozenLane)
+      if (probe || frozenLane || secrets)
         for (const part of data.toString("latin1").split(/(\n)/)) {
           if (part === "\n") {
             consume(line);
@@ -108,7 +149,7 @@ function checkedStream(file, probe, commit, frozenLane) {
           }
         }
     }
-    if (probe || frozenLane) consume(line);
+    if (probe || frozenLane || secrets) consume(line);
   } finally {
     closeSync(fd);
   }
@@ -116,11 +157,16 @@ function checkedStream(file, probe, commit, frozenLane) {
     stream: { file, bytes, sha256: sum.digest("hex") },
     ...(frozen ? { frozen } : {}),
     ...(failures ? { failures } : {}),
+    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail) } : {}),
     ...evidence,
   };
 }
 /** Pin the pnpm wrapper's combined output with an owned hard link before hashing the actual bytes. */
 export function retainedContainerStream(directory,index,status) {
+  return retainedContainerOutput(directory, index, status).stream;
+}
+
+function retainedContainerOutput(directory,index,status,secrets) {
   const fd=openSync(path.join(directory,index+".stdout"),constants.O_RDONLY|constants.O_NOFOLLOW);
   let summary;
   try{
@@ -137,14 +183,10 @@ export function retainedContainerStream(directory,index,status) {
   try{linkSync(file,target)}catch(error){if(error.code!=="EEXIST")throw error}
   const linked=lstatSync(target);
   if(!linked.isFile() || linked.dev!==source.dev || linked.ino!==source.ino) deny("combined output identity changed");
-  return checkedStream(target,false).stream;
+  return checkedStream(target,false,undefined,false,secrets);
 }
 
-/**
- * Consume only fixed private stream filenames. Raw bytes and diagnostics never enter the publication document: the
- * record is fixed-width, and the probe's own bounded failures line, or a failed Chromium preflight's redacted last
- * lines, is returned beside it for the reporter's output only.
- */
+/** Read only fixed private stream files and carry bounded, redacted diagnostics from failed lanes. */
 export function machineOutcomes(spec, directory) {
   let failures = "";
   if (
@@ -165,6 +207,8 @@ export function machineOutcomes(spec, directory) {
     deny("stream directory permissions or owner differ");
   requireOutcomeCapacity(spec.names.length, spec.artifact);
   const records = [];
+  const diagnostics = {};
+  const secrets = diagnosticSecrets();
   const lanes = spec.names.map((name, index) => {
     const file = path.join(directory, index + ".json"),
       fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -180,27 +224,35 @@ export function machineOutcomes(spec, directory) {
       deny("actual lane name or missing status differs");
     records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
+    const capture = Number.isInteger(rec.exitCode) && rec.exitCode !== 0 && index !== spec.probe ? secrets : null;
+    const tails = {};
     for (const ch of ["stdout", "stderr"]) {
       const read = checkedStream(
         path.join(directory, index + "." + ch),
         ch === "stdout" && index === spec.probe,
         spec.commit,
         spec.frozen?.includes(index),
+        capture,
       );
       if (read.frozen) evidence.frozen = read.frozen;
-      if (read.failures) failures = probeFailureLine(read.failures);
+      if (read.failures) failures = probeFailureLine(read.failures, { redact: (value) => boundedDiagnostic(value, secrets) });
       evidence.privateStreams[ch] = read.stream;
+      tails[ch] = read.diagnostic ?? "";
       if (read.checks) evidence.checks = read.checks;
       if (read.capabilities) evidence.capabilities = read.capabilities;
     }
-    if(spec.combined?.includes(index) && rec.exitCode!==null) evidence.privateStreams.stdout=retainedContainerStream(directory,index,rec.exitCode);
+    if (spec.combined?.includes(index) && rec.exitCode !== null) {
+      const retained = retainedContainerOutput(directory, index, rec.exitCode, capture);
+      evidence.privateStreams.stdout = retained.stream;
+      tails.stdout = retained.diagnostic ?? "";
+    }
+    if (tails.stdout || tails.stderr) diagnostics["lane" + index] = [tails.stdout, tails.stderr];
     if (spec.frozen?.includes(index) && rec.exitCode === 0 && evidence.frozen?.verdict !== 1)
       deny("missing successful frozen verdict");
     return evidence;
   });
-  // One line follows the record, within the final message's 1,800 characters: the probe runs alone, never on the
-  // managed host that writes a failed Chromium preflight.
-  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }), failures: failures || laneFailureLine(records) };
+  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }),
+    failures: failures || laneFailureLine(records), diagnostics: boundedDiagnostics(diagnostics) };
 }
 /**
  * A new bare repository with no hooks installed (`--template=` copies none) that reads the checkout's objects through
@@ -230,13 +282,14 @@ function hookFreeRepository() {
  * the checkout's own push URL, so no hook of the checkout runs and none is bypassed. The checkout's HEAD, index,
  * working tree and object store stay as they were.
  */
-export function publishOutcomes(artifact, parent, encoded) {
+export function publishOutcomes(artifact, parent, encoded, diagnostics) {
   if(artifact?.kind !== "validation-outcomes") deny("expected typed result artifact");
   checkOutcomeArtifact({ resultArtifact: artifact });
   const ref = "refs/heads/" + artifact.branch;
   if (git("ls-remote", "--refs", "origin", ref))
     deny("result reference already exists; authorize a new proof ref");
-  const bytes = JSON.stringify({ version: 1, encoded }) + "\n",
+  const safe = boundedDiagnostics(diagnostics);
+  const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}) }) + "\n",
     hash = createHash("sha256").update(bytes).digest("hex");
   const url = git("remote", "get-url", "--push", "origin");
   const publisher = hookFreeRepository();
@@ -255,9 +308,9 @@ export function publishOutcomes(artifact, parent, encoded) {
       git("status", "--porcelain")
     )
       deny("unexpected outcome parent, tree or status");
-    const push = at("push", "--porcelain", url, child + ":" + ref);
-    if (!push.includes("[new branch]") || git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
-      deny("result reference was not newly published at the outcome commit");
+    at("push", "--porcelain", "--force-with-lease=" + ref + ":", url, child + ":" + ref);
+    if (git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
+      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit"), { publication: "push-failed" });
     return ARTIFACT_MARKER + " " + child + ":" + hash;
   } finally {
     rmSync(publisher, { recursive: true, force: true });
@@ -267,10 +320,25 @@ export function publishOutcomes(artifact, parent, encoded) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
-    const { encoded, failures } = machineOutcomes(spec, process.argv[3]);
-    const line = spec.artifact ? publishOutcomes(spec.artifact, spec.commit, encoded) : outcomeLine(encoded);
-    // The record first: the condensed run log keeps only the start of a tool result.
-    process.stdout.write(line + "\n" + (failures ? failures + "\n" : ""));
+    const { encoded, failures, diagnostics } = machineOutcomes(spec, process.argv[3]);
+    let line = outcomeLine(encoded);
+    let publication = "";
+    if (spec.artifact) {
+      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics); }
+      catch (error) {
+        publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
+      }
+    }
+    if (publication && line.length > OUTCOME_LOG_LIMIT) {
+      process.stdout.write(publication + "\n");
+      process.exitCode = 1;
+    } else {
+      const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
+      const detail = (!spec.artifact || publication) && diagnosticLine(diagnostics, budget, { attached: true });
+      // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
+      const record = [line, detail, publication].filter(Boolean).join(" ");
+      process.stdout.write([record, failures].filter(Boolean).join("\n") + "\n");
+    }
   } catch (e) {
     process.stderr.write(
       (String(e.message).startsWith("cloud outcome writer:") ||
