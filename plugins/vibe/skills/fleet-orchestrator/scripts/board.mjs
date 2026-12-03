@@ -64,6 +64,12 @@
 // the recorded findings, and `status` prints `VISUAL-QA-MISSING <writer> ...`
 // for a ready head without them. A user-visible PR was reported ready to merge
 // with no visual QA on any head.
+// A local row in a repository that declares a github-workflow lane source, with
+// no pull request yet or one opened after that gate shipped, also needs every
+// job of that workflow run in full on the head (`CI-NOT-RUN`,
+// lib/handoff/scripts/full-ci-check.mjs, which cites the rulings). A pull
+// request once opened after only its focused test files ran, and CI failed on
+// tests outside them.
 // A writer records each question it sends you under an id (`question`), your
 // answer echoes that id (`answered`), and the writer acknowledges it in its next
 // status (`ack`). `status` prints `QUESTION-UNANSWERED <writer> <id> <m>m:
@@ -139,7 +145,8 @@ const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/s
 const { homeProblems, programShape, Shape } = await vibeCore("lib/fleet-orchestrator/scripts/fleet-home.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
-const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { fullCiProblem, pushCheckAsksFullCi } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
+const { failScript, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const STATE = "board.json";
 const PAGE = "board.md";
@@ -729,18 +736,25 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
         const problem = !base ? "missing trusted release base" : releaseSuiteProblem(git, base, head, report);
         if (problem) { process.stdout.write(`NOT-READY ${name}: ${problem}\n`); return 1; }
       }
+      // A row registered with a PR but no repository predates the gate: its PR's creation time cannot be read.
+      const created = row.where !== "remote" && row.pr ? (row.repo ? ghOid(row, "createdAt") : "1970-01-01T00:00:00Z") : null;
+      if (row.where !== "remote" && row.pr && !created) {
+        process.stdout.write(`NOT-READY ${name}: cannot read when pull request ${row.pr} was opened, so whether its head needs full CI runs is unknown\n`);
+        return 1;
+      }
+      if (row.where !== "remote" && pushCheckAsksFullCi(created)) {
+        const ci = fullCiProblem(row.worktree, head, { bodyText: values.body ? readFileSync(values.body, "utf8") : "", binding: sessionBinding(row.worktree) });
+        if (ci) { process.stdout.write(`CI-NOT-RUN ${name} ${values.head}: ${ci}\n`); return 1; }
+      }
     }
     const visual = readyVisualQaProblem(row);
     if (visual) {
       process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
       return 1;
     }
-    const trustedBase = () => {
-      const git = (...args) => repositoryGit(row.worktree, args);
-      let published; try { published = git("rev-parse", "@{upstream}"); } catch { published = null; }
-      return trustedBaseOid(row, git, published);
-    };
-    const proof = pushProofLines(name, row, { ...values, trustedBase });
+    const published = () => { try { return repositoryGit(row.worktree, ["rev-parse", "@{upstream}"]); } catch { return null; } };
+    const trustedBase = () => trustedBaseOid(row, (...args) => repositoryGit(row.worktree, args), published());
+    const proof = pushProofLines(name, row, { ...values, trustedBase, published });
     if (proof.refuse.length) {
       for (const line of proof.refuse) process.stdout.write(`${line}\n`);
       return 1;

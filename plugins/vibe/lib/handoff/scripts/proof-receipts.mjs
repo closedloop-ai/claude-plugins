@@ -9,7 +9,8 @@
 // cite a program decision line (proof-acceptance.mjs). A reproduction and a command
 // run bind to the source they ran on by tree, the way review receipts do, so
 // committing that tree keeps them. A mutation proof holds until its own test or
-// the code it tests changes (operator ruling, 2026-12-01). The handoff gate, its PR-create read side and the fleet push-check
+// the code it tests changes (operator ruling, 2026-12-01). Which changed cases need one is proof-scope.mjs's rule
+// (operator rulings, 2026-12-01 and 2026-12-02). The handoff gate, its PR-create read side and the fleet push-check
 // refuse through proofGateProblems (a non-vibe row: bodyCommandProblems); the
 // review launch refuses a session with no flag-keys record through
 // flag-keys.mjs's flagKeysBeforeReviewProblem.
@@ -32,7 +33,7 @@
 //   proof-receipts.mjs refresh   --worktree <wt>   (reruns every recorded command and expired mutant on the current source)
 //   proof-receipts.mjs inventory --worktree <wt>   (writes the decision table's Mutant Inventory from the mutation log)
 //   proof-receipts.mjs show      --worktree <wt>
-//   proof-receipts.mjs check     --worktree <wt> --base <sha> --body <file> --ticket <file> [--member <file> ...] [--runs <file>] [--head <sha>]
+//   proof-receipts.mjs check     --worktree <wt> --base <sha> --body <file> --ticket <file> [--member <file> ...] [--runs <file>] [--head <sha>] [--pushed <sha> (push-check only)]
 // Every command prints one JSON object; a refusal exits 1.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -50,6 +51,7 @@ import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/te
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { acceptedSnapshots, ProofExemption, proofExemptions, skipsCase } from "./proof-scope.mjs";
 
 const RECEIPT_FILE = "vibe-proof-receipt.json";
 const KINDS = new Set(["bug-fix", "feature"]);
@@ -512,7 +514,7 @@ function changedTests(worktree, base, head) {
   return tests.map((file) => {
     const source = read(file);
     const all = { added: source.split("\n").map((_, index) => index + 1), deleted: [] };
-    return { file, source, ...(untracked.includes(file) ? all : hunks.get(file) ?? { added: [], deleted: [] }) };
+    return { file, source, untracked: untracked.includes(file), ...(untracked.includes(file) ? all : hunks.get(file) ?? { added: [], deleted: [] }) };
   });
 }
 
@@ -564,30 +566,41 @@ function integritySubstitute(worktree, head, changed, runs, current) {
   });
 }
 
-function testProofProblems(worktree, base, head, receipt, current, runs, view) {
+function testProofProblems(worktree, base, head, receipt, current, runs, view, accepted) {
   const changed = changedTests(worktree, base, head);
+  const exempt = proofExemptions(worktree, { snapshots: acceptedSnapshots(worktree, { comparisonBase: base, head, ...accepted }), head, tests: changed });
   const substitutes = integritySubstitute(worktree, head, changed, runs, current);
   const holds = (proof) => stillHolds(proof, view) && proof.mutatedExit !== 0 && proof.restoredPass === true;
   const authored = (proof) => proof.authoring?.requestId && GRANTS.has(proof.authoring.grant);
+  const expired = (label, proof) => `${label}: its mutation proof no longer holds: its test file's shared code or ${proof.target} changed, or it has no hashes of them (proof-receipts.mjs refresh)`;
   const problems = [];
   for (const { file, source, added, deleted } of changed) {
     const changes = changedTestCases(file, source, added, deleted);
     if (!changes) {
-      problems.push(unreadableTest(file));
+      if (!exempt.file(file)) problems.push(unreadableTest(file));
       continue;
     }
     const { cases, fileLevel } = changes;
     for (const name of cases) {
-      if (substitutes(file, name)) continue;
+      const exemption = exempt.testCase(file, source, name);
+      if (skipsCase(exemption) || substitutes(file, name)) continue;
       const proof = receipt.mutations.find((entry) => entry.path === file && entry.case === name);
       const label = `test ${file} case "${name}"`;
+      if (exemption === ProofExemption.Passed) {
+        if (proof && !holds(proof)) problems.push(expired(label, proof));
+        continue;
+      }
       if (proof && proof.caseSha256 !== caseHash(file, source, name)) problems.push(`${label} changed since its mutation proof; record a new one (proof-receipts.mjs mutation)`);
       else if (!proof) problems.push(`${label} has no mutation proof (proof-receipts.mjs mutation)`);
-      else if (!holds(proof)) problems.push(`${label}: its mutation proof no longer holds: its test file's shared code or ${proof.target} changed, or it has no hashes of them (proof-receipts.mjs refresh)`);
+      else if (!holds(proof)) problems.push(expired(label, proof));
       else if (!authored(proof)) problems.push(`${label}: its mutation proof has no test-authoring record (turn and grant)`);
       else if (!loggedProof(receipt, proof, view)) problems.push(`${label}: its proof (mutant "${proof.mutation}") does not match the mutation log; record it again (proof-receipts.mjs mutation)`);
     }
-    if (fileLevel && !cases.length && !receipt.mutations.some((proof) => proof.path === file && holds(proof) && authored(proof) && loggedProof(receipt, proof, view))) {
+    if (!fileLevel || cases.length) continue;
+    const exemption = exempt.fileLevel(file, source);
+    const fileProofs = receipt.mutations.filter((proof) => proof.path === file);
+    if (skipsCase(exemption) || (exemption === ProofExemption.Passed && !fileProofs.length)) continue;
+    if (exemption === ProofExemption.Passed ? !fileProofs.some(holds) : !fileProofs.some((proof) => holds(proof) && authored(proof) && loggedProof(receipt, proof, view))) {
       problems.push(`test ${file} changed outside any case and has no mutation proof that still holds with its test-authoring record (proof-receipts.mjs mutation)`);
     }
   }
@@ -682,9 +695,11 @@ const quotedIn = (entry) => entry.in ?? "ticket";
  * in the body, the ticket or a changed runbook without a matching passing run, and an added or changed test without a
  * mutation proof. Diff-scoped checks start at the common ancestor with the base
  * branch. With `head` the committed tree is checked (fleet push-check);
- * otherwise the worktree's current source is checked.
+ * otherwise the worktree's current source is checked. `accepted` names the heads
+ * whose cases the gate already accepted ({ pushed, passed }: proof-scope.mjs);
+ * only push-check passes a pushed head.
  */
-export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {} } = {}) {
+export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {}, accepted = {} } = {}) {
   const record = readSessionRecord(worktree);
   const problems = flagKeyProblems(record).map((problem) => `flag keys: ${problem}`);
   const ticket = sessionLiveTicket(record ?? {});
@@ -704,7 +719,7 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
   problems.push(...commandProblems(receipt, [...found(operatorCommands(bodyText), "body"), ...found(operatorCommands(ticketText), "ticket"),
     ...runbookCommands(worktree, comparisonBase, fullHead)], current, ticket));
   const view = sourceView(worktree, fullHead, current);
-  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view), ...mutantInventoryProblems(worktree, receipt, view));
+  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view, accepted), ...mutantInventoryProblems(worktree, receipt, view));
   return problems;
 }
 
@@ -739,19 +754,35 @@ export function proofTicketText(ticketFile, memberFiles = []) {
 }
 
 /** The push-check form: the head's committed tree, with the body, tickets and runs the handoff gate witness bound when no body is given. */
-export function pushReadyProofProblems(worktree, { base, head, bodyFile, witness }) {
+export function pushReadyProofProblems(worktree, { base, head, bodyFile, witness, pushed = [] }) {
   const evidence = witness && existsSync(witness) ? JSON.parse(readFileSync(witness, "utf8")).evidence ?? {} : {};
   const read = (file) => file && existsSync(file) ? readFileSync(file, "utf8") : "";
   const ticketFile = evidence.ticket?.path && existsSync(evidence.ticket.path) ? evidence.ticket.path : null;
   return proofGateProblems(worktree, { base, head, bodyText: read(bodyFile ?? evidence.body?.path),
-    ticketText: proofTicketText(ticketFile, (evidence.members ?? []).map((saved) => saved.path)), runs: JSON.parse(read(evidence.runs?.path) || "{}") });
+    ticketText: proofTicketText(ticketFile, (evidence.members ?? []).map((saved) => saved.path)), runs: JSON.parse(read(evidence.runs?.path) || "{}"),
+    accepted: { pushed, passed: passedGateHeads(worktree) } });
+}
+
+/** The last head that passed the handoff gate, as a list for `accepted.passed`; empty when none is recorded. */
+export function passedGateHeads(worktree) {
+  const head = readProofReceipt(worktree).gatePassed?.head;
+  return typeof head === "string" && /^[a-f0-9]{40}$/.test(head) ? [head] : [];
+}
+
+/** Record a passing handoff gate's head, when the source it passed is exactly that commit; otherwise keep the last one. */
+export function recordGatePass(worktree, source) {
+  let committed = null;
+  try { committed = committedSourceIdentity(worktree, source?.head).treeSha256; } catch { return null; }
+  if (committed !== source.treeSha256) return null;
+  return update(worktree, (receipt) => { receipt.gatePassed = { head: source.head, at: new Date().toISOString() }; }).gatePassed;
 }
 
 if (isEntryPoint(import.meta.url)) {
   const [action] = process.argv.slice(2);
   const { values } = parseArgs({ args: process.argv.slice(3), options: { ...Object.fromEntries(["worktree", "kind", "source", "parent", "surface", "data", "steps",
     "parent-evidence", "fix-evidence", "parent-command", "fix-command", "missing", "reason", "by", "run", "timeout", "path", "case", "target", "mutation",
-    "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "for", "in"].map((name) => [name, { type: "string" }])), member: { type: "string", multiple: true } } });
+    "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "for", "in"].map((name) => [name, { type: "string" }])),
+    member: { type: "string", multiple: true }, pushed: { type: "string", multiple: true } } });
   try {
     const worktree = required(values.worktree, "--worktree");
     const timeoutSeconds = values.timeout ? Number(values.timeout) : undefined;
@@ -772,7 +803,8 @@ if (isEntryPoint(import.meta.url)) {
       inventory: () => writeMutantInventory(worktree),
       check: () => {
         const problems = proofGateProblems(worktree, { base: required(values.base, "--base"), head: values.head, bodyText: read(values.body),
-          ticketText: proofTicketText(values.ticket, values.member ?? []), runs: values.runs ? JSON.parse(read(values.runs)) : {} });
+          ticketText: proofTicketText(values.ticket, values.member ?? []), runs: values.runs ? JSON.parse(read(values.runs)) : {},
+          accepted: { pushed: values.pushed ?? [], passed: passedGateHeads(worktree) } });
         return { ok: problems.length === 0, problems };
       },
     };

@@ -663,6 +663,23 @@
         },
         "testHistory": "^apps/desktop/test/"
       },
+      "e2eRequirement": {
+        "workflow": ".github/workflows/e2e-test.yml",
+        "changesJob": "changes",
+        "filterStep": "filter",
+        "surfaces": {
+          "web": {
+            "job": "e2e",
+            "runs": "e2e",
+            "classifier": "changed-specs"
+          },
+          "desktop": {
+            "job": "desktop-e2e",
+            "runs": "desktop_e2e",
+            "classifier": "desktop-changed-specs"
+          }
+        }
+      },
       "cloudValidation": {
         "toolRoot": "plugins/vibe-closedloop",
         "desktopRoot": "apps/desktop",

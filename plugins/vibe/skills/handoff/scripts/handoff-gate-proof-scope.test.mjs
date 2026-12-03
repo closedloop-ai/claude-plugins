@@ -1,0 +1,68 @@
+// The handoff gate and its PR-create read side scope mutation proofs by the last head that passed the gate, never by a pushed head (proof-scope.mjs).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { gatePath, handoffGateProblem } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
+import { readProofReceipt } from "../../../lib/handoff/scripts/proof-receipts.mjs";
+import { recordHandoffGate } from "./handoff-gate.mjs";
+import { seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
+import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
+
+const AFTER_RULING = "2026-12-02T12:00:00Z";
+
+/** A vibe worktree with a fetched origin main, a session record and a PR body. */
+function fixture(t) {
+  const worktree = mkdtempSync(path.join(tmpdir(), "vibe-gate-scope-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", worktree, "-c", "user.email=test@example.com", "-c", "user.name=Test", ...args],
+    { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: AFTER_RULING, GIT_COMMITTER_DATE: AFTER_RULING } }).trim();
+  execFileSync("git", ["init", "-q", "-b", "vibe/example", worktree]);
+  writeFileSync(path.join(worktree, "file.txt"), "base\n");
+  git("add", ".");
+  git("commit", "-qm", "base");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const gitDir = git("rev-parse", "--absolute-git-dir");
+  const origin = path.join(gitDir, "origin.git");
+  execFileSync("git", ["init", "--bare", "-q", origin]);
+  git("remote", "add", "origin", origin);
+  git("push", "-q", "origin", "HEAD:refs/heads/main");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), `${JSON.stringify({ flagKeys: { surfaces: [] } })}\n`);
+  seedAlignedDecisionTable(worktree);
+  const body = path.join(gitDir, "body.md");
+  writeFileSync(body, "PR body\n");
+  const commit = (file, text) => { writeFileSync(path.join(worktree, file), text); git("add", "."); git("commit", "-qm", file); return git("rev-parse", "HEAD"); };
+  const mark = () => {
+    const receipts = passingReviewReceipts(worktree);
+    return recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts }, {
+      runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
+  };
+  return { worktree, gitDir, git, body, commit, mark };
+}
+
+const unproved = (name) => `import test from "node:test";\n\ntest("${name}", () => {});\n`;
+
+test("the handoff gate asks about a case pushed by a redeploy after its last pass; PR create reads the passed heads the gate counted", (t) => {
+  const f = fixture(t);
+  const passed = f.commit("passed.test.mjs", unproved("passed case"));
+  writeFileSync(path.join(f.gitDir, "vibe-proof-receipt.json"), JSON.stringify({ gatePassed: { head: passed, at: AFTER_RULING } }));
+  const redeployed = f.commit("redeployed.test.mjs", unproved("redeployed case"));
+  f.git("update-ref", "refs/remotes/origin/vibe/example", redeployed);
+  f.git("branch", "--set-upstream-to=origin/vibe/example");
+  assert.throws(() => f.mark(), (error) => /case "redeployed case" has no mutation proof/.test(error.message) && !/passed case/.test(error.message),
+    "a redeploy push never passed the gate, so its case is still asked");
+  f.git("rm", "-q", "redeployed.test.mjs");
+  f.git("commit", "-qm", "drop the redeployed case");
+  const head = f.git("rev-parse", "HEAD");
+  f.mark();
+  const witness = JSON.parse(readFileSync(gatePath(f.worktree), "utf8"));
+  assert.deepEqual(witness.proofAccepted, { passed: [passed] });
+  assert.equal(readProofReceipt(f.worktree).gatePassed.head, head, "the gate records the head it passed");
+  assert.equal(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body }), null);
+  writeFileSync(gatePath(f.worktree), JSON.stringify({ ...witness, proofAccepted: undefined }));
+  assert.match(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body }) ?? "", /handoff proof receipts: test passed\.test\.mjs case "passed case" has no mutation proof/,
+    "PR create counts only the passed heads the witness recorded");
+});

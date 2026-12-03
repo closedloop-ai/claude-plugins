@@ -876,8 +876,9 @@ export function ciCheckProblems(runsFile, changed, commit) {
 /**
  * The Desktop Electron lane cannot run on a machine without the displayless
  * Linux harness, and vibe never launches Electron natively; there
- * `pre-pr-lanes.mjs check` records it `not-run` and the post-merge
- * `desktop-e2e/validated` run covers it.
+ * `pre-pr-lanes.mjs check` records it `not-run`, and the facts carry that
+ * record. The e2e gate (e2e-gate-check.mjs) still owes the lane until it runs
+ * in cloud validation or on the heavy host.
  */
 function desktopLeftForCi(run) {
   return run?.status === "not-run" && isDesktopE2eLane(run.command ?? "") && text(run.reason);

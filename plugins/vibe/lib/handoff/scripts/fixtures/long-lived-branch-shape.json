@@ -1,0 +1,13 @@
+{
+  "about": "A three-week branch the push-check refused on 2026-12-02, reduced to its shape: counts, and days relative to the 2026-12-01 mutation-proof ruling. Its tests were pushed before the check existed.",
+  "inherited": {
+    "caseFiles": 225,
+    "cases": 495,
+    "fileLevelFiles": 56,
+    "commitsByDay": { "-6": 5, "-5": 10, "-1": 9 }
+  },
+  "syncWithMainDay": 1,
+  "pushedAfterSync": true,
+  "newCasesDay": 2,
+  "newCases": 1
+}

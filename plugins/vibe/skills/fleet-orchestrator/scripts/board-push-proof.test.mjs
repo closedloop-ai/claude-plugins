@@ -1,11 +1,13 @@
 // push-check proof lines (push-proof.mjs) through the real board CLI; split from board.test.mjs by responsibility.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { bindProviderInProcess } from '../../vibe/scripts/test-fixtures.mjs';
 import { acceptRemoteCritic, fixture, NEEDS_APP } from './writer-placement-test-fixture.mjs';
+import { ciRepository } from '../../../lib/handoff/scripts/full-ci-fixture.mjs';
+import { FULL_CI_GATE_SINCE } from '../../../lib/handoff/scripts/full-ci-check.mjs';
 
 bindProviderInProcess(after);
 
@@ -58,6 +60,38 @@ test('AC-9 push-check refuses a vibe head whose new test has no mutation proof o
   const bugFix = run('push-check', 'w', '--head', head);
   assert.equal(bugFix.status, 1);
   assert.match(bugFix.stdout, /PROOF-MISSING w [0-9a-f]+: bug fix: no reproduction receipt and no accepted cannot-reproduce reason for this head/);
+});
+
+test('AC-9 push-check asks only about test cases changed since the pushed upstream head', t => {
+  const { dir, run } = program(t, ['ISS-1']);
+  const wt = path.join(dir, 'scope-wt');
+  mkdirSync(path.join(wt, 'src'), { recursive: true });
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=test', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '--quiet');
+  git('commit', '--quiet', '--allow-empty', '-m', 'base');
+  git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+  git('branch', 'pushed', git('rev-parse', 'HEAD'));
+  git('branch', '--set-upstream-to=pushed');
+  writeFileSync(path.join(git('rev-parse', '--absolute-git-dir'), 'vibe-session.json'), JSON.stringify({ status: 'active', summary: 'Add a filter', flagKeys: { surfaces: [] } }));
+  run('writer', 'w', '--tickets', 'ISS-1', '--head', git('rev-parse', 'HEAD'), '--worktree', wt);
+  writeFileSync(path.join(wt, 'src', 'pins.test.mjs'), "import test from 'node:test';\ntest('pushed case', () => {});\n");
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'pushed case');
+  const pushedHead = git('rev-parse', 'HEAD');
+  git('branch', '-f', 'pushed', pushedHead);
+  writeFileSync(path.join(wt, 'src', 'pins.test.mjs'), "import test from 'node:test';\ntest('pushed case', () => {});\ntest('new case', () => {});\n");
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'new case');
+  const head = git('rev-parse', 'HEAD');
+  run('writer', 'w', '--tickets', 'ISS-1', '--ready', head);
+  const check = run('push-check', 'w', '--head', head);
+  assert.equal(check.status, 1, check.stdout);
+  assert.match(check.stdout, /PROOF-MISSING w [0-9a-f]+: test src\/pins\.test\.mjs case "new case" has no mutation proof/);
+  assert.doesNotMatch(check.stdout, /pushed case/, 'a case unchanged since the pushed head is not asked at push-check');
 });
 
 /** A committed repository registered as a local writer, with a ready head that adds one test case. */
@@ -167,4 +201,48 @@ test('AC-9 a row refused for an unreadable kind is checked once re-registered wi
     assert.equal(checked.status, 0, checked.stdout);
     assert.match(checked.stdout, new RegExp(`^READY ${name} f+\\nPROOF-UNCHECKED ${name} f+: not a vibe row; reproduction, mutation proofs and ticket commands are not checked$`, 'm'));
   }
+});
+
+test('class B push-check holds a local row, vibe or not, until every declared CI workflow job ran in full on its head', t => {
+  const { dir, run } = program(t, ['ISS-1']);
+  const r = ciRepository(t, { worktree: path.join(dir, 'ci-wt') });
+  r.git('update-ref', 'refs/remotes/origin/main', r.git('rev-parse', 'main'));
+  r.git('branch', '--set-upstream-to=main');
+  run('writer', 'w', '--tickets', 'ISS-1', '--head', r.head, '--worktree', r.worktree);
+  run('writer', 'w', '--tickets', 'ISS-1', '--ready', r.head);
+  r.record(['node --test plugins/vibe/lib/vibe/scripts/cloud-worker.test.mjs']);
+  const focused = run('push-check', 'w', '--head', r.head);
+  assert.equal(focused.status, 1, focused.stdout);
+  assert.match(focused.stdout, /CI-NOT-RUN w [0-9a-f]+: every CI workflow job runs in full on the exact head before a pull request, and 2 have no witnessed passing run of [0-9a-f]{12}: plugin-version-bump, node-tests/);
+  r.record(r.lanes.map(({ command }) => command));
+  const full = run('push-check', 'w', '--head', r.head);
+  assert.equal(full.status, 0, full.stdout);
+  assert.match(full.stdout, /^READY w /m);
+});
+
+test('class B push-check keeps a pull request opened before the full CI gate on its old check and asks one opened after it', t => {
+  const { dir, run } = program(t, ['ISS-1']);
+  const r = ciRepository(t, { worktree: path.join(dir, 'ci-wt') });
+  r.git('update-ref', 'refs/remotes/origin/main', r.git('rev-parse', 'main'));
+  r.git('branch', '--set-upstream-to=main');
+  r.record(['node --test plugins/vibe/lib/vibe/scripts/cloud-worker.test.mjs']);
+  const main = r.git('rev-parse', 'main');
+  const gh = path.join(dir, 'gh');
+  const opened = (at) => { writeFileSync(gh, `#!/bin/sh\ncase "$*" in *createdAt*) echo "${at}";; *baseRefOid*) echo ${main};; *) echo ${r.head};; esac\n`); chmodSync(gh, 0o755); };
+  const saved = process.env.BOARD_GH;
+  process.env.BOARD_GH = gh;
+  t.after(() => { if (saved === undefined) delete process.env.BOARD_GH; else process.env.BOARD_GH = saved; });
+  opened('2026-12-01T00:00:00Z');
+  for (const args of [['--head', r.head, '--worktree', r.worktree, '--pr', '7', '--repo', 'acme/app'], ['--ready', r.head]]) {
+    const registered = run('writer', 'w', '--tickets', 'ISS-1', ...args);
+    assert.equal(registered.status, 0, registered.stderr + registered.stdout);
+  }
+  opened('2026-12-01T00:00:00Z');
+  const before = run('push-check', 'w', '--head', r.head);
+  assert.equal(before.status, 0, before.stdout);
+  assert.doesNotMatch(before.stdout, /CI-NOT-RUN/);
+  opened(FULL_CI_GATE_SINCE);
+  const after = run('push-check', 'w', '--head', r.head);
+  assert.equal(after.status, 1, after.stdout);
+  assert.match(after.stdout, /CI-NOT-RUN w /);
 });
