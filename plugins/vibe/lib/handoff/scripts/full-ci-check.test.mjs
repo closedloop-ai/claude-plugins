@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { repositoryLaneReportProblems } from "../../../skills/handoff/scripts/ci-job-shape.mjs";
-import { CI_LANES_OVERRIDE, fullCiProblem, unrunCiLanes } from "./full-ci-check.mjs";
-import { ciRepository } from "./full-ci-fixture.mjs";
+import { CI_LANES_OVERRIDE, fullCiProblem, packageLaneRequirements, unrunCiLanes } from "./full-ci-check.mjs";
+import { ciRepository, recordLanes } from "./full-ci-fixture.mjs";
 
 test("class B: a head whose only recorded run is its focused test files has every CI job unrun, the version bump check included", (t) => {
   const r = ciRepository(t);
@@ -48,4 +49,49 @@ test("class B: the report command writes the lane report pre-pr-lanes.mjs verifi
   assert.doesNotMatch(run.stdout, /UNRUN plugin-version-bump/);
   const report = JSON.parse(readFileSync(/^REPORT (.+)$/m.exec(run.stdout)[1], "utf8"));
   assert.deepEqual(repositoryLaneReportProblems(report, r.worktree, r.head), []);
+});
+
+test("whole workflow jobs on a pre-main commit cannot be carried across a same-tree merge", (t) => {
+  const r = ciRepository(t);
+  const commands = r.lanes.map(({ command }) => command);
+  r.record(commands);
+  const base = r.git("rev-parse", "main");
+  const upstream = r.git("commit-tree", r.git("rev-parse", "main^{tree}"), "-p", base, "-m", "later main");
+  r.git("update-ref", "refs/remotes/origin/main", upstream);
+  assert.match(fullCiProblem(r.worktree, r.head) ?? "", /does not contain fetched origin\/main/);
+  r.git("merge", "--no-edit", upstream);
+  const merged = r.git("rev-parse", "HEAD");
+  assert.equal(r.git("rev-parse", "HEAD^{tree}"), r.git("rev-parse", `${r.head}^{tree}`));
+  assert.match(fullCiProblem(r.worktree, merged) ?? "", /2 have no witnessed passing run/);
+  recordLanes(r.worktree, merged, commands);
+  assert.equal(fullCiProblem(r.worktree, merged), null);
+});
+
+test("the committed workspace maps the diff to every touched package and its declared tiers", (t) => {
+  const r = ciRepository(t, { declared: false });
+  const write = (file, text) => {
+    const dest = path.join(r.worktree, file);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileSync(dest, text);
+  };
+  write("pnpm-workspace.yaml", "packages: ['apps/*', '!apps/excluded', 'tools']\n");
+  write("turbo.json", '{"tasks":{"test":{}}}\n');
+  for (const name of ["api", "app", "excluded", "unaffected"]) {
+    write(`apps/${name}/package.json`, JSON.stringify({ name, scripts: { test: "vitest run", "test:compatibility": "vitest run --config compat.mts" } }));
+  }
+  write("tools/package.json", JSON.stringify({ name: "@repo/tools", scripts: { test: "node --test" } }));
+  r.git("add", ".");
+  r.git("commit", "-qm", "declare workspace packages");
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "HEAD"));
+  for (const file of ["apps/api/source.ts", "apps/app/source.ts", "apps/excluded/source.ts", "tools/source.ts"]) write(file, "export {};\n");
+  r.git("add", ".");
+  r.git("commit", "-qm", "change multiple packages");
+  const requirements = packageLaneRequirements(r.worktree, r.git("rev-parse", "HEAD"));
+  assert.deepEqual(requirements.lanes.map(({ command }) => command), [
+    "pnpm turbo run test --filter=api --force",
+    "pnpm --filter=api test:compatibility",
+    "pnpm turbo run test --filter=app --force",
+    "pnpm --filter=app test:compatibility",
+    "pnpm turbo run test --filter=@repo/tools --force",
+  ]);
 });

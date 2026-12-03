@@ -29,7 +29,7 @@ import { deliveryPlacementProblem, deliveryRepository, fleetRowHasPullRequest } 
 import { validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import os from "node:os";
 import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from "../lib/handoff/scripts/gate-override.mjs";
-import { declaredWorkflowLanes, fullCiProblem } from "../lib/handoff/scripts/full-ci-check.mjs";
+import { declaresPackageLanes, declaredWorkflowLanes, fullCiProblem } from "../lib/handoff/scripts/full-ci-check.mjs";
 import { refusalReplayProblem } from "../lib/handoff/scripts/refusing-check-replay.mjs";
 import { e2eGateProblems } from "../lib/handoff/scripts/e2e-gate-check.mjs";
 
@@ -219,7 +219,12 @@ function prHeadTarget(cwd, head, repositoryOverrides) {
     // `--head` may name the remote branch the worktree's branch is pushed to under another name (#438); it stands for
     // that local branch, so its owner and handoff gate are the local branch's.
     const local = localBranchExists(cwd, head) ? head : pushedUpstreamBranch(cwd, head) ?? head;
-    headCommit = git(cwd, ["rev-parse", "--verify", `refs/heads/${local}^{commit}`]);
+    try { headCommit = git(cwd, ["rev-parse", "--verify", `refs/heads/${local}^{commit}`]); }
+    catch {
+      if (head.startsWith(VIBE_BRANCH)) return null;
+      const remoteHead = git(cwd, ["rev-parse", "--verify", `refs/remotes/origin/${head}^{commit}`]);
+      return sessionCwd && carriesSessionWork(cwd, remoteHead) ? { cwd } : { nonVibe: true };
+    }
     for (const entry of git(cwd, ["worktree", "list", "--porcelain"]).split(/\n\s*\n/)) {
       const worktree = /^worktree (.+)$/m.exec(entry)?.[1];
       if (!worktree) continue;
@@ -308,7 +313,10 @@ function prReadinessProblem(call, target, binding) {
   let headCommit;
   try { headCommit = git(call.cwd, ["rev-parse", "--verify", `${call.head ? prHeadRef(call.cwd, call.head) : "HEAD"}^{commit}`]); }
   catch {
-    try { return declaredWorkflowLanes(call.cwd, "HEAD") ? "the PR head cannot be read to check its CI workflow runs" : null; }
+    try {
+      return declaresPackageLanes(call.cwd, "HEAD") || declaredWorkflowLanes(call.cwd, "HEAD")
+        ? "the PR head cannot be read to check its test lanes" : null;
+    }
     catch { return null; }
   }
   const worktree = git(call.cwd, ["worktree", "list", "--porcelain"]).split(/\n\s*\n/)

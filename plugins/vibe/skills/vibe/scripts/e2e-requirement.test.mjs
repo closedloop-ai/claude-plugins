@@ -201,26 +201,28 @@ function commit(worktree, home, message) {
 
 const surface = (rows, name) => rows.find((row) => row.surface === name);
 
-/** The pull request that broke main: a shared e2e helper, six stories and one new spec. */
-function brokeMainChange() {
+/** The stories and spec alone exercise selection by Storybook id. */
+function storyChange() {
   return {
-    [HELPER]: "export const pinnedNameStrip = () => 1;\n",
     [NEW_SPEC]: "import { pinnedNameStrip } from \"./helpers/pinned-name-strip\";\ntest(\"cap\", () => pinnedNameStrip());\n",
     ...Object.fromEntries(Object.entries(STORIES).map(([file, title]) => [file, story(title, "Narrower")])),
   };
 }
 
+/** The pull request that broke main also edited an existing shared E2E helper. */
+const brokeMainChange = () => ({ ...storyChange(), [HELPER]: "export const pinnedNameStrip = () => 1;\n" });
+
 test("a changed story owes every spec that opens it by its Storybook id, which the graph cannot select", (t) => {
   const repo = repository(t, "e2e-req-story-");
-  const head = repo.change(brokeMainChange());
+  const head = repo.change(storyChange());
   const rows = e2eLaneRequirement(repo.worktree, { base: repo.base, head, providers: PROVIDERS, graphSelection: { web: [], desktop: [] } });
   const web = surface(rows, "web");
   assert.equal(web.required, true);
-  assert.equal(web.full, false, "with a graph result the change is narrowed, never forced to the whole lane");
+  assert.equal(web.full, false, "the graph can narrow when the suite inputs are unchanged");
   assert.deepEqual(web.specs, [NARROW_LIST_SPEC, NEW_SPEC].sort());
   assert.deepEqual(web.reasons, ["surfaces-artifacts-sessions-sessions-list"]);
   assert.equal(web.lane, WEB_LANE);
-  assert.deepEqual(surface(rows, "desktop"), { surface: "desktop", required: true, full: false, reasons: [], lane: DESKTOP_LANE, specs: [] });
+  assert.deepEqual(surface(rows, "desktop"), { surface: "desktop", required: false, full: false, reasons: [], lane: DESKTOP_LANE, specs: [] });
 });
 
 test("without a graph result the changes job's own classifier decides: a helper forces the whole lane, a spec narrows", (t) => {
@@ -308,8 +310,8 @@ test("a story whose title is not a literal, or whose id only a helper no spec im
 
 test("a spec importing a file the change adds is owed, since the trunk graph cannot have seen it", (t) => {
   const repo = repository(t, "e2e-req-added-");
-  const head = repo.change({ "e2e/helpers/new-flow.ts": "export const flow = 1;\n",
-    "e2e/existing.spec.ts": "import { flow } from \"./helpers/new-flow\";\ntest(\"existing\", () => flow);\n" });
+  const head = repo.change({ "apps/web/new-flow.ts": "export const flow = 1;\n",
+    "e2e/existing.spec.ts": "import { flow } from \"../apps/web/new-flow\";\ntest(\"existing\", () => flow);\n" });
   const web = surface(e2eLaneRequirement(repo.worktree, { base: repo.base, head, providers: PROVIDERS, graphSelection: { web: [] } }), "web");
   assert.deepEqual([web.full, web.specs], [false, ["e2e/existing.spec.ts"]]);
 });
@@ -340,7 +342,7 @@ test("uncommitted changes are read from the worktree when the caller passes its 
 
 test("missingE2eSpecs names each owed spec or the whole lane, and a passing run covers it", (t) => {
   const repo = repository(t, "e2e-req-missing-");
-  const head = repo.change(brokeMainChange());
+  const head = repo.change(storyChange());
   const options = { base: repo.base, head, providers: PROVIDERS, graphSelection: { web: ["e2e/existing.spec.ts"], desktop: [] } };
   assert.deepEqual(missingE2eSpecs(repo.worktree, { ...options, receipts: [{ surface: "web", full: false, specs: [NEW_SPEC, "e2e/existing.spec.ts"] }] }),
     [{ surface: "web", spec: NARROW_LIST_SPEC, reason: "changed, reached by an added file, or naming a changed story (surfaces-artifacts-sessions-sessions-list)" }]);
@@ -349,10 +351,11 @@ test("missingE2eSpecs names each owed spec or the whole lane, and a passing run 
   assert.deepEqual(missingE2eSpecs(repo.worktree, { ...options, receipts: [{ surface: "web", full: true, specs: [] }] }), []);
 
   // A row outside a vibe session: a provider serves the repository and no graph result exists.
-  const fallback = missingE2eSpecs(repo.worktree, { base: repo.base, head, providers: PROVIDERS });
+  const sharedHead = repo.change(brokeMainChange());
+  const fallback = missingE2eSpecs(repo.worktree, { base: repo.base, head: sharedHead, providers: PROVIDERS });
   assert.deepEqual(fallback.map(({ surface: name, spec }) => [name, spec]), [["web", "full"], ["desktop", "full"]]);
   assert.match(fallback[0].reason, new RegExp(`${NO_GRAPH}; ${HELPER}$`));
-  assert.deepEqual(missingE2eSpecs(repo.worktree, { base: repo.base, head, providers: PROVIDERS,
+  assert.deepEqual(missingE2eSpecs(repo.worktree, { base: repo.base, head: sharedHead, providers: PROVIDERS,
     receipts: [{ surface: "web", full: true }, { surface: "desktop", full: true }] }), []);
 });
 
@@ -363,7 +366,7 @@ test("a lane recorded not-run satisfies nothing unless its record quotes the ski
   const desktopLane = "DESKTOP_E2E_SMOKE_TAG='' DESKTOP_E2E_CHANGED_SPECS='' pnpm --dir apps/desktop test:e2e";
   const left = { surface: "desktop", lane: desktopLane, reason: "no displayless Linux Electron harness on this machine", ruling: null };
   const owed = missingE2eSpecs(repo.worktree, { ...options, notRun: [left] }).filter((item) => item.surface === "desktop");
-  assert.deepEqual(owed.map((item) => item.spec), ["apps/desktop/test/e2e/home.spec.ts"], "a not-run lane is still owed");
+  assert.deepEqual(owed.map((item) => item.spec), ["full"], "a not-run lane is still owed");
   assert.match(owed[0].reason, /recorded not-run here, which satisfies nothing: run it in cloud validation, which runs the whole Desktop suite, or on the heavy host/);
   assert.doesNotMatch(owed[0].reason, /harness/, "the reason names where the lane runs, not what this machine lacks");
   const full = missingE2eSpecs(repo.worktree, { base: repo.base, head, providers: PROVIDERS, notRun: [left] }).find((item) => item.surface === "desktop");
@@ -409,7 +412,7 @@ test("check recommends targeted E2E only for lanes that can satisfy PR create wi
 
 test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none is empty evidence", async (t) => {
   const repo = repository(t, "e2e-req-evidence-");
-  const head = repo.change(brokeMainChange());
+  const head = repo.change(storyChange());
   assert.deepEqual(recordedE2eEvidence(repo.worktree), { graphSelection: null, receipts: [], notRun: [] });
 
   // Witnessed passes recorded through the script itself, for the web lane and the Desktop lane.
@@ -461,7 +464,7 @@ test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none i
 test("pre-pr-lanes warns about the story-driven spec and keeps targeted evidence usable in flight", async (t) => {
   bindProviderInProcess((cleanup) => t.after(cleanup));
   const repo = repository(t, "e2e-req-guard-");
-  const head = repo.change(brokeMainChange());
+  const head = repo.change(storyChange());
   const changed = git(repo.worktree, ["diff", "--name-only", repo.base, head], repo.home).split("\n").sort();
   const repoName = SYMPHONY_REMOTE.replace(/\.git$/, "").split("/").at(-1);
   const graphItem = { type: "mcpToolCall", id: "graph-call-1", server: "graph", tool: "code_tests_for_changes", status: "completed",
@@ -506,4 +509,40 @@ test("ids, titles and globs follow Storybook and the paths-filter action", () =>
   assert.equal(globMatcher(".github/actions/setup/**").test(".github/actions/setup/action.yml"), true, "dotted paths match");
   assert.equal(globMatcher("apps/*").test("apps/web/x.ts"), false);
   assert.throws(() => globMatcher("e2e/{a,b}.ts"), /unsupported glob/);
+});
+
+test("the graph cannot replace the whole browser lane when an existing shared helper changes", (t) => {
+  const repo = repository(t, "e2e-req-graph-helper-");
+  const head = repo.change(brokeMainChange());
+  const options = { base: repo.base, head, providers: PROVIDERS, graphSelection: { web: [NARROW_LIST_SPEC, NEW_SPEC] } };
+  const receipt = { surface: "web", full: false, specs: [NARROW_LIST_SPEC, NEW_SPEC] };
+  const web = missingE2eSpecs(repo.worktree, { ...options, receipts: [receipt] }).find((item) => item.surface === "web");
+  assert.equal(web?.spec, "full");
+  assert.match(web.reason, /pinned-name-strip\.ts/);
+  assert.equal(missingE2eSpecs(repo.worktree, { ...options, receipts: [{ ...receipt, full: true }] })
+    .some((item) => item.surface === "web"), false);
+});
+
+test("a smoke E2E run does not count as a whole surface even without targeted metadata", (t) => {
+  const repo = repository(t, "e2e-req-smoke-");
+  const head = repo.change(brokeMainChange());
+  const dir = git(repo.worktree, ["rev-parse", "--absolute-git-dir"], repo.home);
+  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([
+    { command: "E2E_SMOKE_TAG='@smoke' E2E_CHANGED_SPECS='' e2e/run-containerized.sh", head, result: "pass" },
+    { command: "pnpm test:e2e", head, result: "pass", environment: { E2E_CHANGED_SPECS: NEW_SPEC } },
+    { command: "pnpm test:e2e --grep narrow", head, result: "pass" },
+    { command: "E2E_SMOKE_TAG='' E2E_CHANGED_SPECS='' e2e/run-containerized.sh", head, result: "pass" },
+  ]));
+  assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts.map(({ full }) => full), [false, false, false, true]);
+});
+
+test("an E2E receipt cannot relabel an older remote proof commit as the PR head", (t) => {
+  const repo = repository(t, "e2e-req-old-proof-");
+  const head = repo.change(storyChange());
+  const dir = git(repo.worktree, ["rev-parse", "--absolute-git-dir"], repo.home);
+  const receipt = { command: "pnpm test:e2e", head, result: "pass" };
+  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { proofCommit: repo.base } }]));
+  assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts, []);
+  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { proofCommit: head } }]));
+  assert.equal(recordedE2eEvidence(repo.worktree, { head }).receipts[0]?.full, true);
 });

@@ -1,25 +1,21 @@
-// A pull request to a repository whose vibe-handoff-paths.json declares a github-workflow lane source is refused at PR
-// create until every job and matrix entry of that workflow, read at the PR head, has a passing
-// run of the head's exact tree recorded by pre-pr-lanes.mjs with its run witness, unless a ticketed gate override for
-// "ci lanes" quotes the ruling that allows the skip (operator ruling, 2026-12-02 about 9:10 PM CST: "stop allowing
-// things like this to even make it to a PR without adequate testing"). A pull request once opened after only its
-// focused test files ran, and CI failed on tests outside them and on a missed plugin version bump.
+// A new pull request needs a head that contains fetched origin/main and records from that head for the whole lanes.
+// Workflow repositories declare their jobs in vibe-handoff-paths.json. pnpm/Turbo workspaces declare package tests
+// and compatibility scripts in their manifests. Focused tests remain useful for development and push checks warn.
 //
-// Usage: full-ci-check.mjs report --worktree <path>   writes the workflow lane report for HEAD into the git dir and
-//        prints `REPORT <file>` and one `UNRUN <job>` line per job still to run with
-//        pre-pr-lanes.mjs run --fleet-where remote --fleet-orch <orchestrator dir> --fleet-owner <name> --worktree <path>
-//        --head <HEAD> --command '<recipe>' --report <file> (the recipe is the job's `command` in the report; the heavy
-//        host needs a worktree at the same path and HEAD). Exits 1 while any job is unrun.
+// Usage: full-ci-check.mjs report --worktree <path> writes the reports pre-pr-lanes.mjs takes with --report and prints
+//        one UNRUN line per missing lane. Run package lanes on an allowed host with pre-pr-lanes.mjs run, or use
+//        witness on the runner and record its evidence. Replay workflow jobs with run --fleet-where remote.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
-import { workflowLaneDefinitions } from "../../vibe/scripts/workflow-lane-definitions.mjs";
+import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
-import { witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
+import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
+import { laneRunCommit, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -37,6 +33,103 @@ export function pushCheckAsksPrePrChecks(createdAt) {
 export const CI_LANES_OVERRIDE = "ci lanes";
 
 const git = (worktree, args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+const PNPM_WORKSPACE = "pnpm-workspace.yaml";
+const COMPATIBILITY_TASK = "test:compatibility";
+const NAMES = /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i;
+const fullTest = (name) => `pnpm turbo run test --filter=${name} --force`;
+const compatibilityTest = (name) => `pnpm --filter=${name} ${COMPATIBILITY_TASK}`;
+
+/** Identify the exact full-task commands so local lane runs capture their own witness. */
+export function fullPackageLaneCommand(command) {
+  const name = /(?:^|\s)--filter=([^\s]+)/.exec(command)?.[1];
+  return Boolean(name && NAMES.test(name) && [fullTest(name), compatibilityTest(name)].includes(command));
+}
+
+function gitStatus(worktree, args) {
+  const result = spawnSync("git", ["-C", worktree, ...args], { stdio: "ignore" });
+  if (result.error) throw result.error;
+  return result.status;
+}
+
+function fetchedMain(worktree) {
+  try { return git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]).trim(); }
+  catch { return null; }
+}
+
+function mainAncestryNotice(worktree, head, main) {
+  if (!main || gitStatus(worktree, ["merge-base", "--is-ancestor", main, head]) === 0) return null;
+  return `PR head ${head.slice(0, 12)} does not contain fetched origin/main ${main.slice(0, 12)}. Merge or rebase onto it and rerun the lanes`;
+}
+
+/** Whether the committed source uses pnpm and Turbo to define package test lanes. */
+export function declaresPackageLanes(worktree, head) {
+  const has = (file) => gitStatus(worktree, ["cat-file", "-e", `${head}:${file}`]) === 0;
+  return has(PNPM_WORKSPACE) && (has("turbo.json") || has("turbo.jsonc"));
+}
+
+/** Derive whole tasks from committed workspace manifests and the diff against fetched origin/main. */
+export function packageLaneRequirements(worktree, head) {
+  if (!declaresPackageLanes(worktree, head)) return null;
+  const main = fetchedMain(worktree);
+  const problem = main ? mainAncestryNotice(worktree, head, main) : "fetch origin/main before checking package test lanes";
+  if (problem) return { problem, lanes: [] };
+
+  const patterns = (workspacePackages(git(worktree, ["show", `${head}:${PNPM_WORKSPACE}`])) ?? ["**"])
+    .map((pattern) => ({ exclude: pattern.startsWith("!"), glob: globMatcher(pattern.replace(/^!/, "").replace(/^\.\//, "").replace(/\/$/, "")) }));
+  const matches = (directory) => patterns.some(({ exclude, glob }) => !exclude && glob.test(directory))
+    && !patterns.some(({ exclude, glob }) => exclude && glob.test(directory));
+  const changed = git(worktree, ["diff", "--name-only", "--no-renames", "-z", main, head, "--"]).split("\0").filter(Boolean);
+  if (!changed.length) return { lanes: [] };
+  const directories = git(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
+    .split("\0").filter((file) => file.endsWith("/package.json")).map((file) => path.posix.dirname(file)).filter(matches);
+  const workspace = new Set(directories);
+  const touched = new Set();
+  for (const file of changed) {
+    // A nested workspace package owns its own paths.
+    for (let directory = path.posix.dirname(file); directory !== "."; directory = path.posix.dirname(directory)) {
+      if (!workspace.has(directory)) continue;
+      touched.add(directory);
+      break;
+    }
+  }
+  const lanes = [];
+  for (const directory of [...touched].sort()) {
+    const { name, scripts } = capturedJson(git(worktree, ["show", `${head}:${directory}/package.json`]));
+    const test = typeof scripts?.test === "string" && scripts.test.trim();
+    const compatibility = typeof scripts?.[COMPATIBILITY_TASK] === "string" && scripts[COMPATIBILITY_TASK].trim();
+    if (!test && !compatibility) continue;
+    if (!NAMES.test(name ?? "")) throw new Error(`invalid workspace package name in ${directory}/package.json`);
+    if (test) lanes.push({ name: `${name}#test`, command: fullTest(name) });
+    if (compatibility) lanes.push({ name: `${name}#${COMPATIBILITY_TASK}`, command: compatibilityTest(name) });
+  }
+  return { lanes };
+}
+
+function missingPackageLanes(worktree, head, lanes) {
+  if (!lanes.length) return [];
+  const records = laneRecords(worktree).filter((record) => record?.head === head && laneRunCommit(record) === head
+    && record.result === "pass" && record.targeted === undefined);
+  if (!records.length) return lanes;
+  const source = committedSourceIdentity(worktree, head);
+  return lanes.filter(({ command }) => !records.some((record) => record.command === command
+    && record.source?.head === head && record.source.treeSha256 === source.treeSha256
+    && record.source.diffSha256 === source.diffSha256 && record.witness && !witnessProblem(record)));
+}
+
+/** The package requirements and remaining work. This computation never runs a test or writes a record. */
+export function packageLaneStatus(worktree, head) {
+  const requirements = packageLaneRequirements(worktree, head);
+  return requirements && { ...requirements, missing: missingPackageLanes(worktree, head, requirements.lanes) };
+}
+
+/** Readiness text for the same package lanes at PR create and in advisory checks. */
+export function packageLaneNotice(worktree, head) {
+  const status = packageLaneStatus(worktree, head);
+  if (status?.problem) return status.problem;
+  if (!status?.missing.length) return null;
+  return `PR head ${head.slice(0, 12)} needs witnessed whole package lanes: ${status.missing.map(({ command }) => command).join(", ")}. `
+    + `Run full-ci-check.mjs report --worktree ${worktree} for the required commands`;
+}
 
 /** The declared workflow's path and lanes at `head`, or null when the repository declares no github-workflow lane source there. */
 export function declaredWorkflowLanes(worktree, head) {
@@ -56,19 +149,26 @@ function laneRecords(worktree) {
 }
 
 /** The declared workflow lanes with no witnessed passing run of `head`'s tree, as `[{ name, command }]`; [] when none are declared. */
-export function unrunCiLanes(worktree, head) {
-  const declared = declaredWorkflowLanes(worktree, head);
+export function unrunCiLanes(worktree, head, { exactCommit = false, declared = declaredWorkflowLanes(worktree, head) } = {}) {
   if (!declared) return [];
-  const tree = committedSourceIdentity(worktree, head).treeSha256;
   const records = laneRecords(worktree);
+  if (!records.length) return declared.lanes;
+  const tree = committedSourceIdentity(worktree, head).treeSha256;
   return declared.lanes.filter(({ command }) => !records.some((record) => record?.command === command && record.result === "pass"
+    && (!exactCommit || (record.head === head && record.source?.head === head && laneRunCommit(record) === head))
     && record.targeted === undefined && record.source?.treeSha256 === tree && !witnessProblem(record)));
 }
 
 /** Why `head` may not be raised as a pull request yet, or null. `bodyText` may be a function, read only when a job is unrun. */
 export function fullCiProblem(worktree, head, { bodyText = "", binding = null } = {}) {
-  const unrun = unrunCiLanes(worktree, head);
-  if (!unrun.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) return null;
+  const declared = declaredWorkflowLanes(worktree, head);
+  const main = declared ? fetchedMain(worktree) : null;
+  const mainNotice = mainAncestryNotice(worktree, head, main);
+  if (mainNotice) return mainNotice;
+  const unrun = unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared });
+  if (!unrun.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) {
+    return packageLaneNotice(worktree, head);
+  }
   return `every CI workflow job runs in full on the exact head before a pull request, and ${unrun.length} have no witnessed passing run of ${head.slice(0, 12)}: `
     + `${unrun.map(({ name }) => name).join(", ")}; full-ci-check.mjs report --worktree ${worktree} names each job's run, `
     + `or add "Vibe gate override: <ticket>: ${CI_LANES_OVERRIDE}: <the quoted ruling>"`;
@@ -89,10 +189,23 @@ function main(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { worktree: { type: "string" } } });
   if (positionals[0] !== "report" || !values.worktree) throw new Error("usage: full-ci-check.mjs report --worktree <path>");
   const head = git(values.worktree, ["rev-parse", "HEAD"]).trim();
+  const packages = packageLaneStatus(values.worktree, head);
+  if (packages?.problem) throw new Error(packages.problem);
+  const declared = declaredWorkflowLanes(values.worktree, head);
+  const main = declared ? fetchedMain(values.worktree) : null;
+  const mainNotice = mainAncestryNotice(values.worktree, head, main);
+  if (mainNotice) throw new Error(mainNotice);
+  if (packages?.lanes.length) {
+    const file = path.join(git(values.worktree, ["rev-parse", "--absolute-git-dir"]).trim(), "vibe-package-lane-report.txt");
+    writeFileSync(file, packages.lanes.map(({ command }) => `    ${command}\n`).join(""));
+    process.stdout.write(`REPORT ${file}\n`);
+    for (const { name, command } of packages.missing) process.stdout.write(`UNRUN ${name}: ${command}\n`);
+  }
+  if (!declared && packages) return packages.missing.length ? 1 : 0;
   process.stdout.write(`REPORT ${writeWorkflowLaneReport(values.worktree, head)}\n`);
-  const unrun = unrunCiLanes(values.worktree, head);
+  const unrun = unrunCiLanes(values.worktree, head, { exactCommit: Boolean(main), declared });
   for (const { name } of unrun) process.stdout.write(`UNRUN ${name}\n`);
-  return unrun.length ? 1 : 0;
+  return unrun.length || packages?.missing.length ? 1 : 0;
 }
 
 if (isEntryPoint(import.meta.url)) {
