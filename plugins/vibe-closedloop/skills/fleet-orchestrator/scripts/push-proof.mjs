@@ -15,11 +15,12 @@ const { sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
  * cannot be read; any other row has only its PR body's commands checked and a note for the rest (orchestrator rulings,
  * 2026-11-25 and 2026-11-26). `trustedBase` returns the base a local vibe row's receipts are checked against, and
  * `published` its upstream head: a test case unchanged since that pushed head needs no mutation proof here, though the
- * handoff gate and PR create still ask (proof-scope.mjs). Any local row is also refused while a required e2e spec has
- * no run receipt, or its PR body (for a vibe row, the one its handoff gate bound when none is given) lists a required
- * e2e lane as not run (e2e-gate-check.mjs). `refuse` lines hold READY; `notes` print after it.
+ * handoff gate and PR create still ask (proof-scope.mjs). With `prePrChecks` (its pull request was opened at or after
+ * the pre-PR gate's ruling, full-ci-check.mjs), a local row is also refused while a required e2e spec has no run
+ * receipt, or its PR body (for a vibe row, the one its handoff gate bound when none is given) lists a required e2e lane
+ * as not run (e2e-gate-check.mjs); PR create asks every other row. `refuse` lines hold READY; `notes` print after it.
  */
-export function pushProofLines(name, row, { head, body, trustedBase, published = () => null }) {
+export function pushProofLines(name, row, { head, body, trustedBase, published = () => null, prePrChecks = false }) {
   const local = Boolean(row?.worktree) && row.where !== "remote";
   const session = local ? readSessionRecord(row.worktree) : null;
   if (!session && /^vibe\//.test(row?.branch ?? "")) {
@@ -29,7 +30,7 @@ export function pushProofLines(name, row, { head, body, trustedBase, published =
     const registered = row?.where === "remote" ? "a remote row registered without --branch" : "a row registered with no --worktree and no --branch";
     return { refuse: [`PROOF-UNCHECKED ${name} ${head}: ${registered} has no readable kind; re-register it with board.mjs writer ${name} --branch <its branch> so the kind can be read; it is not ready`], notes: [] };
   }
-  const e2eLines = (bodyFile, binding) => e2eGateProblems(row.worktree, { base: trustedBase(), head,
+  const e2eLines = (bodyFile, binding) => !prePrChecks || !row.worktree ? [] : e2eGateProblems(row.worktree, { base: trustedBase(), head,
     bodyText: bodyFile && existsSync(bodyFile) ? readFileSync(bodyFile, "utf8") : "", binding }).map((problem) => `E2E-NOT-RUN ${name} ${head}: ${problem}`);
   if (session) {
     const pushed = published();

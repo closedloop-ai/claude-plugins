@@ -6,7 +6,7 @@
 // line that does not say "full" says the required specs were not run.
 
 import { execFileSync } from "node:child_process";
-import { e2eLaneRequirement, FULL_LANE, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
+import { e2eLaneRequirement, e2eRequirementDeclared, FULL_LANE, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 
 /** The override check name an e2e skip uses: `Vibe gate override: <ticket>: e2e lane: <reason quoting the ruling>`. */
@@ -66,13 +66,14 @@ export function missingSpecProblems(missing) {
 
 /**
  * Both halves against this change: missing spec receipts and the body's not-run lines. The change runs from the merge
- * base of `base` and `head`; without `head`, to the worktree as it is now, uncommitted and untracked files included.
+ * base of `base` (a commit, or a function returning one, read only for a repository a provider declares e2e lanes for)
+ * and `head`; without `head`, to the worktree as it is now, uncommitted and untracked files included.
  */
 export function e2eGateProblems(worktree, { base, head = null, bodyText = "", binding = null }) {
-  if (quotedSkipRuling(bodyText, binding)) return [];
+  if (!e2eRequirementDeclared(worktree, binding) || quotedSkipRuling(bodyText, binding)) return [];
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
   // The change is what the pull request shows, as CI's paths filter reads it: from the merge base, never main's tip.
-  const since = git(worktree, ["merge-base", base, at]);
+  const since = git(worktree, ["merge-base", typeof base === "function" ? base() : base, at]);
   const scope = { base: since, head: at, binding, ...(head ? {} : { files: worktreeChanges(worktree, since) }) };
   // The lane records are read only when the change owes something, so a repository no provider declares never reads them.
   const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at }) }) : [];

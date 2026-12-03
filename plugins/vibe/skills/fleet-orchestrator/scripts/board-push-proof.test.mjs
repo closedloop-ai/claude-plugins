@@ -1,13 +1,16 @@
 // push-check proof lines (push-proof.mjs) through the real board CLI; split from board.test.mjs by responsibility.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { bindProviderInProcess } from '../../vibe/scripts/test-fixtures.mjs';
+import { bindProvider, bindProviderInProcess, SYMPHONY_REMOTE } from '../../vibe/scripts/test-fixtures.mjs';
 import { acceptRemoteCritic, fixture, NEEDS_APP } from './writer-placement-test-fixture.mjs';
 import { ciRepository } from '../../../lib/handoff/scripts/full-ci-fixture.mjs';
 import { FULL_CI_GATE_SINCE } from '../../../lib/handoff/scripts/full-ci-check.mjs';
+import { prCreateGuard } from '../../../hooks/pr-create-guard.mjs';
+import { recordHookSkill } from '../../../hooks/hook-session-scope.mjs';
 
 bindProviderInProcess(after);
 
@@ -203,7 +206,7 @@ test('AC-9 a row refused for an unreadable kind is checked once re-registered wi
   }
 });
 
-test('class B push-check holds a local row, vibe or not, until every declared CI workflow job ran in full on its head', t => {
+test('class B a row with no pull request passes push-check on focused runs, and PR create refuses it until every CI job ran in full', t => {
   const { dir, run } = program(t, ['ISS-1']);
   const r = ciRepository(t, { worktree: path.join(dir, 'ci-wt') });
   r.git('update-ref', 'refs/remotes/origin/main', r.git('rev-parse', 'main'));
@@ -211,13 +214,63 @@ test('class B push-check holds a local row, vibe or not, until every declared CI
   run('writer', 'w', '--tickets', 'ISS-1', '--head', r.head, '--worktree', r.worktree);
   run('writer', 'w', '--tickets', 'ISS-1', '--ready', r.head);
   r.record(['node --test plugins/vibe/lib/vibe/scripts/cloud-worker.test.mjs']);
-  const focused = run('push-check', 'w', '--head', r.head);
-  assert.equal(focused.status, 1, focused.stdout);
-  assert.match(focused.stdout, /CI-NOT-RUN w [0-9a-f]+: every CI workflow job runs in full on the exact head before a pull request, and 2 have no witnessed passing run of [0-9a-f]{12}: plugin-version-bump, node-tests/);
+  const pushed = run('push-check', 'w', '--head', r.head);
+  assert.equal(pushed.status, 0, pushed.stdout);
+  assert.match(pushed.stdout, /^READY w /m);
+  assert.doesNotMatch(pushed.stdout, /CI-NOT-RUN/);
+  const home = hookHome(t, 'fleet-no-pr');
+  const create = () => prCreateGuard({ cwd: r.worktree, session_id: 'fleet-no-pr', transcript_path: null, tool_input: { command: 'gh pr create --base main --fill' } }, home);
+  assert.match(create()?.reason ?? '', /every CI workflow job runs in full on the exact head before a pull request, and 2 have no witnessed passing run of [0-9a-f]{12}: plugin-version-bump, node-tests/);
   r.record(r.lanes.map(({ command }) => command));
-  const full = run('push-check', 'w', '--head', r.head);
-  assert.equal(full.status, 0, full.stdout);
-  assert.match(full.stdout, /^READY w /m);
+  assert.equal(create(), null);
+});
+
+test('9(b) push-check asks a row for its e2e runs only once its pull request was opened at or after the gate, and PR create asks it before', t => {
+  const { dir, run } = program(t, ['ISS-1']);
+  const wt = path.join(dir, 'e2e-wt');
+  mkdirSync(path.join(wt, 'scripts'), { recursive: true });
+  const git = (...args) => {
+    const result = spawnSync('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=test', ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '--quiet', '-b', 'main');
+  git('remote', 'add', 'origin', SYMPHONY_REMOTE);
+  git('commit', '--quiet', '--allow-empty', '-m', 'base');
+  const main = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', main);
+  git('checkout', '--quiet', '-b', 'feat/e2e');
+  git('branch', 'pushed', main);
+  git('branch', '--set-upstream-to=pushed');
+  writeFileSync(path.join(git('rev-parse', '--absolute-git-dir'), 'vibe-session.json'), JSON.stringify({ status: 'active', summary: 'Add a tool', flagKeys: { surfaces: [] } }));
+  writeFileSync(path.join(wt, 'scripts', 'tool.mjs'), 'export const tool = 1;\n');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'add a tool');
+  const head = git('rev-parse', 'HEAD');
+  const gh = path.join(dir, 'gh');
+  const opened = (at) => { writeFileSync(gh, `#!/bin/sh\ncase "$*" in *createdAt*) echo "${at}";; *baseRefOid*) echo ${main};; *) echo ${head};; esac\n`); chmodSync(gh, 0o755); };
+  const saved = process.env.BOARD_GH;
+  process.env.BOARD_GH = gh;
+  t.after(() => { if (saved === undefined) delete process.env.BOARD_GH; else process.env.BOARD_GH = saved; });
+  run('writer', 'w', '--tickets', 'ISS-1', '--head', head, '--worktree', wt);
+  run('writer', 'w', '--tickets', 'ISS-1', '--ready', head);
+  const noPr = run('push-check', 'w', '--head', head);
+  assert.equal(noPr.status, 0, noPr.stdout);
+  assert.doesNotMatch(noPr.stdout, /E2E-NOT-RUN/);
+  const home = hookHome(t, 'fleet-e2e');
+  const create = prCreateGuard({ cwd: wt, session_id: 'fleet-e2e', transcript_path: null, tool_input: { command: 'gh pr create --base main --fill' } }, home);
+  assert.match(create?.reason ?? '', /the required web e2e lane, in full, has no local run receipt/, 'PR create asks the row push-check let through');
+  opened('2026-12-01T00:00:00Z');
+  const registered = run('writer', 'w', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'acme/app');
+  assert.equal(registered.status, 0, registered.stderr + registered.stdout);
+  const before = run('push-check', 'w', '--head', head);
+  assert.equal(before.status, 0, before.stdout);
+  assert.doesNotMatch(before.stdout, /E2E-NOT-RUN/);
+  opened(FULL_CI_GATE_SINCE);
+  const after = run('push-check', 'w', '--head', head);
+  assert.equal(after.status, 1, after.stdout);
+  assert.match(after.stdout, /^E2E-NOT-RUN w [0-9a-f]+: the required web e2e lane, in full, has no local run receipt/m);
+  assert.match(after.stdout, /^E2E-NOT-RUN w [0-9a-f]+: the required desktop e2e lane, in full, has no local run receipt/m);
 });
 
 test('class B push-check keeps a pull request opened before the full CI gate on its old check and asks one opened after it', t => {
@@ -246,3 +299,12 @@ test('class B push-check keeps a pull request opened before the full CI gate on 
   assert.equal(after.status, 1, after.stdout);
   assert.match(after.stdout, /CI-NOT-RUN w /);
 });
+
+/** A hook home where conversation `session` runs the fleet orchestrator with the provider bound. */
+function hookHome(t, session) {
+  const home = mkdtempSync(path.join(tmpdir(), 'pr-create-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  recordHookSkill(session, 'vibe:fleet-orchestrator', home);
+  bindProvider(home, { conversation: session });
+  return home;
+}

@@ -181,6 +181,11 @@ function declaredRequirement(worktree, binding, providers) {
   return null;
 }
 
+/** Whether a provider (the bound one, else each installed one) declares e2e lanes for this repository's origin. */
+export function e2eRequirementDeclared(worktree, binding = null) {
+  return declaredRequirement(worktree, binding) !== null;
+}
+
 function laneName(declared, spec) {
   return `${path.posix.basename(declared.workflow)}:${spec.job}`;
 }

@@ -31,6 +31,7 @@ import os from "node:os";
 import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from "../lib/handoff/scripts/gate-override.mjs";
 import { declaredWorkflowLanes, fullCiProblem } from "../lib/handoff/scripts/full-ci-check.mjs";
 import { refusalReplayProblem } from "../lib/handoff/scripts/refusing-check-replay.mjs";
+import { e2eGateProblems } from "../lib/handoff/scripts/e2e-gate-check.mjs";
 
 const VIBE_BRANCH = "vibe/";
 const overrideHint = (check) => `if every real check and review passed and known Vibe gate bugs are the only blocker (operator ruling 2026-11-08), add \`Vibe gate override: <ticket>[, <ticket>...]: ${check}: <reason>\` naming each bug ticket and the check it overrides to the PR body file`;
@@ -298,8 +299,10 @@ function prVisualQaProblem({ cwd, head = null, base, binding, witnessWorktree = 
 
 /**
  * Why the PR head may not be raised yet, or null: a declared CI workflow job not run on it in full (full-ci-check.mjs),
- * or a changed refusing check not replayed against real work (refusing-check-replay.mjs). It applies to every head in
- * scope, vibe or not; the records are read from the worktree whose HEAD is the PR head, else the command worktree.
+ * a required e2e spec with no run receipt (e2e-gate-check.mjs), or a changed refusing check not replayed against real
+ * work (refusing-check-replay.mjs). It applies to every head in scope, vibe or not, since push-check leaves a row with
+ * no pull request to this gate (full-ci-check.mjs cites the rulings); the records are read from the worktree whose HEAD
+ * is the PR head, else the command worktree.
  */
 function prReadinessProblem(call, target, binding) {
   let headCommit;
@@ -312,11 +315,14 @@ function prReadinessProblem(call, target, binding) {
     .find((entry) => entry.split("\n").includes(`HEAD ${headCommit}`))?.match(/^worktree (.+)$/m)?.[1] ?? target?.cwd ?? call.cwd;
   try {
     const bodyText = () => call.bodyFile ? readPrBodyFile(call.bodyFile) : "";
+    const base = () => resolvePrBase(call.cwd, call.base).oid;
+    const e2e = () => e2eGateProblems(worktree, { base, head: headCommit, bodyText, binding });
     return fullCiProblem(worktree, headCommit, { bodyText, binding })
-      ?? refusalReplayProblem(worktree, { base: () => resolvePrBase(call.cwd, call.base).oid, head: headCommit, bodyText, binding });
+      ?? (e2e().join("; ") || null)
+      ?? refusalReplayProblem(worktree, { base, head: headCommit, bodyText, binding });
   } catch (error) {
     if (error instanceof BodyFileError) return error.message;
-    return `the PR head's CI workflow runs and refusing-check replays could not be checked: ${error.message}`;
+    return `the PR head's CI workflow runs, e2e runs and refusing-check replays could not be checked: ${error.message}`;
   }
 }
 

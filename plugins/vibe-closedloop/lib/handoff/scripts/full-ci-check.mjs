@@ -23,17 +23,18 @@ import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mj
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-// Push-check asks this only of a row with no pull request yet or one opened at or after the operator's ruling, decided
-// by the pull request's creation time; a pull request opened before it keeps the push-check it had, since GitHub runs
-// its full CI on every push. PR create asks every new one. Operator ruling, 2026-12-02 9:10 PM CST (03:10 UTC): a push
-// guard that refused 551 tests "should have been caught before a PR was even raised", and no work should "make it to a
-// PR without adequate testing"; orchestrator rulings the same night: the cutoff is that ruling's time, since every pull
-// request opened after it was meant to meet it, and a check may not refuse work accepted before it.
+// Push-check asks the pre-PR checks (this one and the e2e gate) only of a row whose pull request was opened at or after
+// the operator's ruling, decided by its creation time. A row with no pull request yet is asked at PR create instead,
+// before the pull request exists, and one opened before the ruling keeps the push-check it had, since GitHub runs its
+// full CI on every push. Operator ruling, 2026-12-02 9:10 PM CST (03:10 UTC): a push guard that refused 551 tests
+// "should have been caught before a PR was even raised", and no work should "make it to a PR without adequate
+// testing"; orchestrator rulings the same night: the cutoff is that ruling's time, and a check may not refuse at
+// push-check in-flight work already accepted there, since the ruling is about what reaches a pull request.
 export const FULL_CI_GATE_SINCE = "2026-12-03T03:10:00Z";
 
-/** Whether push-check asks for full CI runs of a row whose pull request was created at `createdAt` (null: none yet). */
-export function pushCheckAsksFullCi(createdAt) {
-  return createdAt === null || Date.parse(createdAt) >= Date.parse(FULL_CI_GATE_SINCE);
+/** Whether push-check asks the pre-PR checks of a row whose pull request was created at `createdAt` (null: none yet). */
+export function pushCheckAsksPrePrChecks(createdAt) {
+  return createdAt !== null && Date.parse(createdAt) >= Date.parse(FULL_CI_GATE_SINCE);
 }
 
 /** The override check name: `Vibe gate override: <ticket>: ci lanes: <reason quoting the ruling>`. */
