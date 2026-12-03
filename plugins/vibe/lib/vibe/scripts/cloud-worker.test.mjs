@@ -1116,3 +1116,15 @@ test('ISS-14116 item 24: an archived validation names its session and the init e
   await assert.rejects(validateCommit(validationRequest(other), { remote: archivedRemote(() => { throw new Error('log read failed'); }), sleep: async () => {}, home: homeOf(other) }),
     /^Error: cloud validation ended archived \(session session_v\)$/);
 });
+
+test('ISS-15038 a run may poll for 100 minutes, under the 117 minutes one cloud session was measured to run, and no longer', () => {
+  const request = {
+    worktree: '/tmp/vibe-example', ticket: '#42', provider: 'claude', model: 'claude-sonnet-5-5', reservedVersion: '1.0.3', branch: 'cloud/widget-fix',
+    placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] },
+    criteria: [{ id: 'AC-1', source: 'the request', text: 'Fix the widget.' }],
+    validationCommands: ['node --test x.test.mjs'], connectorAllowlist: [], repository: 'acme/widgets',
+  };
+  const rules = { ...cloudRules(null), ticket: /^#\d+$/ };
+  assert.equal(validateRequest({ ...request, maxWallMs: 100 * 60_000 }, rules).maxWallMs, 100 * 60_000);
+  assert.throws(() => validateRequest({ ...request, maxWallMs: 100 * 60_000 + 1 }, rules), /^Error: maxWallMs must be between 1 second and 100 minutes$/);
+});

@@ -16,11 +16,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Fixed
 
 - ISS-15046: mutation proofs are owed for cases changed after the 2026-12-01 ruling. Push-check also excludes cases unchanged since the pushed head or last proof pass. Handoff warns about unproved cases, and PR create checks the proofs against the last accepted gate pass.
-- Across all plugin Markdown, including eval prompts and graders, the release is about 46 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 18 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.12
 
 - ISS-15046: the provider names symphony-alpha's e2e workflow, its change-detection job and each surface's suite job and spec classifier, so vibe can compute the e2e specs a change owes the way CI does.
+- ISS-15038: The cloud validation recipe names the environment of the CI step that runs the API tests (`AWS_REGION` and `AWS_EXECUTION_ENV` blank, every other `AWS_` setting removed) in place of a committed API test fixture.
+
+### vibe v1.1.121
+
+#### Fixed
+
+- ISS-15038: A queued cloud validation waits for the queue lock until its own deadline instead of failing after 5 seconds with "cloud validation queue state is busy". Launcher liveness checks run outside the lock, and a run that ends past its queue deadline still releases the account.
+- One account runs up to 7 cloud validations at once instead of 1, the number measured running together on the pinned environment. A request waiting behind a long run moves to a slot that frees.
+- A run Claude refuses as rate-limited fails with `CLOUD_ROUTINE_HOURLY_LIMIT`, naming the documented 30-an-hour routine cap and when to retry. vibe does not count runs itself: one routine started 41 runs in an hour without a refusal.
+- The cloud agent installs the outcome reporter with a short `git fetch` of its tooling commit (the request's `runtimeTool`, else the commit Claude Code recorded installing this vibe version, else the commit under test when the tooling repository itself is validated and holds the same reporter), checked against the installed bytes. It no longer copies a 15 KB inline payload, which Sonnet could not reproduce, so a lane that exited 0 is recorded passed. The inline payload remains only when none of these commits is known.
+- The managed cloud runner's result record is read in its own short call, so lane timing lines no longer push it past the run log's cut.
+- A validation whose lanes overflow the run log's outcome record gets a fresh outcomes result branch automatically, so one Desktop spec with its setup lanes is no longer refused before launch.
+- An API test lane needs no committed fixture. It runs with the environment the provider's CI step gives the same tests: `AWS_REGION` and `AWS_EXECUTION_ENV` blank and every other `AWS_` setting removed. The old fixture demanded test AWS keys that CI never sets and the repository's key schema rejects.
+- A setup lane receives the Claude cloud marker, so the repository's own bootstrap knows it runs in the cloud.
+- A cloud run may last up to 100 minutes instead of 35, under the 117 minutes one cloud session was measured to run, and one lane up to 60 minutes instead of 15, so a full Desktop e2e suite is no longer ended partway.
+- A cloud Desktop lane may name no spec: the bare Desktop `test:e2e` command runs CI's whole suite step, unsharded, after the same pre-suite steps.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.120
 

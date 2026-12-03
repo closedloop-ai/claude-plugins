@@ -8,6 +8,7 @@ import { confirmCloudEnvironment } from "./cloud-validation-environment.mjs";
 import { checkCloudSetup } from "./cloud-environment.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger, recordEnvironmentPin, runOnStanding } from "./cloud-routines.mjs";
 import { createStreamDir, remoteTriggerPrompt } from "./cloud-trigger-stream.mjs";
+import { writeAtomic } from "./owned-state.mjs";
 import { remoteTrigger, validateCommit } from "./cloud-worker.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
@@ -320,4 +321,51 @@ test("the check command derives the live account itself and fails a changed or u
   assert.equal(unverified.row?.code, "CLOUD_ACCOUNT_UNVERIFIED");
   fake(`printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","storedClaudeAiLogin":true,"accountUuid":"${PINNED}"}'; exit 0`);
   assert.equal(check().row?.ok, true, "the pinned account and environment match");
+});
+
+// ISS-15038: every launch on a machine runs its one standing routine, and a routine may start 30 runs an hour; past that
+// the provider fails the run. The thirty-first launch waits for the window when it can, and otherwise says why.
+test("ISS-15038 a routine that started 41 runs in the last hour still launches: the platform's own refusal is the only limit", async (t) => {
+  const fixture = makeHome("vibe-routine-hourly-");
+  t.after(fixture.cleanup);
+  const { home } = fixture;
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT });
+  const clock = Date.parse("2026-11-24T03:18:20Z");
+  let runs = 0;
+  const actions = [], slept = [];
+  const remote = (action) => {
+    actions.push(action);
+    if (action === "create" || action === "update") return { trigger: { id: "standing", mcp_connections: [] } };
+    if (action === "run") return { run_id: `run-${++runs}` };
+    assert.fail("unexpected remote operation " + action);
+  };
+  const start = () => runOnStanding({ home, remote, account: () => ACCOUNT, environment: { id: ENV }, ccr: { environment_id: ENV },
+    brief: "harmless fixture", waitMs: 60_000, now: () => clock, sleep: async (ms) => { slept.push(ms); } });
+  await start();
+  const ledger = readLedger(home);
+  // A real ledger hour: 41 runs on one standing routine between 02:18 and 03:18Z on 2026-11-24, 37 of them completed.
+  ledger.runs = Array.from({ length: 41 }, (_, index) => ({ ...ledger.runs[0], runId: `past-${index}`, sessionId: `past-${index}`,
+    startedAt: new Date(clock - (41 - index) * 87_000).toISOString(), status: index < 37 ? "completed" : "started" }));
+  writeAtomic(ledgerPath(home), ledger);
+  actions.length = 0;
+  const started = await start();
+  assert.equal(started.runId, "run-2");
+  assert.deepEqual(actions, ["update", "run"]);
+  assert.deepEqual(slept, [], "no launch waits on a count of earlier runs");
+});
+
+test("ISS-15038 a run the platform refuses as rate-limited surfaces the documented hourly cap and when to retry", async (t) => {
+  const fixture = makeHome("vibe-routine-rate-");
+  t.after(fixture.cleanup);
+  const { home } = fixture;
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT });
+  const remote = (action) => {
+    if (action === "create" || action === "update") return { trigger: { id: "standing", mcp_connections: [] } };
+    if (action === "run") throw Object.assign(new Error("RemoteTrigger run failed: HTTP 429 Too Many Requests"), { httpStatus: 429 });
+    assert.fail("unexpected remote operation " + action);
+  };
+  await assert.rejects(runOnStanding({ home, remote, account: () => ACCOUNT, environment: { id: ENV }, ccr: { environment_id: ENV },
+    brief: "harmless fixture", waitMs: 60_000 }), (error) => error.code === "CLOUD_ROUTINE_HOURLY_LIMIT" && error.launchUncertain !== true
+    && /^CLOUD_ROUTINE_HOURLY_LIMIT: Claude refused the run as rate-limited \(HTTP 429\)\. A routine may start 30 runs an hour \(https:\/\/code\.claude\.com\/docs\/en\/routines, "Usage and limits"\); no run started\. Retry the same request after the hour's oldest run ages out$/.test(error.message));
+  assert.equal(readLedger(home).runs.length, 0, "a refused run is never recorded as started");
 });

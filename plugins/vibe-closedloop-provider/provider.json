@@ -685,11 +685,12 @@
         "desktopRoot": "apps/desktop",
         "apiDirectory": "apps/api",
         "apiTestPattern": "(?:^|[\\s;&|])pnpm(?: +--silent)? +(?:(?:--filter|-F)(?:=| +)[\"']?(?:api|@repo/api|\\.?/?apps/api)[\"']?|(?:--dir|-C)(?:=| +)[\"']?\\.?/?apps/api[\"']?) +(?:run +)?test(?:\\s|$)",
-        "apiFixture": "apps/api/.env.test",
-        "apiSetup": "apps/api/__tests__/setup.ts",
-        "apiWorkflow": ".github/workflows/pr-test.yml",
+        "apiEnvironment": {
+          "source": ".github/workflows/pr-test.yml Run tests",
+          "clear": "^AWS_",
+          "values": { "AWS_REGION": "", "AWS_EXECUTION_ENV": "" }
+        },
         "rootServices": ["postgresql", "redis-server"],
-        "apiWorkflowPattern": "^\\s*run:\\s+pnpm\\s+--(?:filter(?:=| )api|dir(?:=| )apps/api)\\s+[^\\n]*--env-file(?:=| )apps/api/\\.env\\.test(?:\\s|$)",
         "setupScript": {
           "file": "skills/fleet-orchestrator/templates/cloud-env-setup-closedloop.md",
           "checks": ["zsh", "uv", "python313", "node24", "pnpm", "chromium1254", "display"]

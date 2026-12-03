@@ -106,14 +106,14 @@ test("ISS-14476 validate names unsupported lanes before any cloud create, update
   assert.deepEqual(calls, []);
 });
 
-const API_FIXTURE = "apps/api/.env.test";
-const API_SETUP = "apps/api/__tests__/setup.ts";
 const API_COMMAND = "pnpm --filter api test";
-const FIXTURE_REGION = "us-west-2";
-const FIXTURE = ["AWS_ACCESS_KEY_ID=test-access-key-id", "AWS_SECRET_ACCESS_KEY=test-secret-key", "AWS_REGION=" + FIXTURE_REGION].join("\n") + "\n";
-const USE_FIXTURE = "dotenv.config({ path: path.resolve(__dirname, '../', '.env.test') });\n";
+// What the provider CI step gives the API tests (pr-test.yml "Run tests"): both blank, and no AWS credential at all.
+const CI_API_VALUES = { AWS_REGION: "", AWS_EXECUTION_ENV: "" };
+const STALE_FIXTURE = ["AWS_ACCESS_KEY_ID=test-access-key-id", "AWS_SECRET_ACCESS_KEY=test-secret-key", "AWS_REGION=us-west-2"].join("\n") + "\n";
 
-test("ISS-14476 API command refuses before provider creation unless committed test settings are approved", async (t) => {
+// ISS-15038: the committed fixture contract demanded test AWS keys that the provider CI step never sets and the
+// repository's key schema rejects, so every API test lane was refused for a missing fixture.
+test("ISS-15038 an API test lane needs no committed fixture and is admitted on the capability proof alone", async (t) => {
   const f = makeHome("vibe-api-env-");
   t.after(f.cleanup);
   const worktree = path.join(f.root, "checkout");
@@ -121,42 +121,24 @@ test("ISS-14476 API command refuses before provider creation unless committed te
   makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
   const request = { worktree, commit: git(worktree, ["rev-parse", "HEAD"], f.home), branch: "proof", model: "claude-sonnet-5-5",
     provider: "claude", repository, claudeEnvironment: ENV, lanes: [{ name: "api-unit", command: API_COMMAND }], runtimeTool: TOOL };
-  const calls = [];
-  const clients = { home: f.home, remote: (action) => { calls.push(action); throw new Error("unexpected provider call"); } };
-  await assert.rejects(() => validateCommit(request, clients), /api-unit.*approved committed non-secret API test fixture.*run on L2 \(remote slot heavy\)/);
-  await assert.rejects(() => validateCommit({ ...request, env: {} }, clients), /caller test environment values are refused/);
-  assert.deepEqual(calls, []);
-  for (const [file, text] of [[API_FIXTURE, FIXTURE], [API_SETUP, USE_FIXTURE]]) {
-    mkdirSync(path.dirname(path.join(worktree, file)), { recursive: true });
-    writeFileSync(path.join(worktree, file), text);
-  }
-  assert.equal(validationLanes(request).lanes[0].prerequisites.env.source, null, "worktree-only input cannot satisfy exact-commit admission");
-  git(worktree, ["add", "--", API_FIXTURE, API_SETUP], f.home);
-  git(worktree, ["commit", "-qm", "test: add approved public API fixture"], f.home);
-  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
-  const lanes = validationLanes({ ...request, commit }).lanes;
-  assert.equal(lanes[0].prerequisites.env.source.commit, commit);
-  assert.equal(lanes[0].prerequisites.env.source.source, API_SETUP);
-  assert.deepEqual(lanes[0].prerequisites.env.source.keys, ["AWS_ACCESS_KEY_ID", "AWS_REGION", "AWS_SECRET_ACCESS_KEY"]);
-  assert.doesNotMatch(JSON.stringify(lanes), /test-secret-key|test-access-key-id|us-west-2/);
+  await assert.rejects(() => validateCommit({ ...request, env: {} }, { home: f.home, remote: () => assert.fail("provider call") }),
+    /caller test environment values are refused/);
+  const lanes = validationLanes(request).lanes;
+  assert.deepEqual(lanes[0].prerequisites.env, { kind: "api-test" });
   assert.equal(confirmCloudEnvironment({ home: f.home, pin: PIN, environmentId: ENV, tool: TOOL, completed: true,
     sessionId: "session-exact-approved", now: NOW,
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks: CHECKS })}` } }), true);
   assert.equal(admitCloudEnvironment(lanes, { home: f.home, pin: PIN, tool: TOOL, environmentId: ENV,
-    currentAccount: PIN.accountUuid, now: NOW }).affected[0].env.source.commit, commit);
+    currentAccount: PIN.accountUuid, now: NOW }).affected[0].name, "api-unit");
+  assert.throws(() => admitCloudEnvironment(lanes, { home: "/nonexistent", pin: PIN, tool: TOOL, environmentId: ENV, currentAccount: PIN.accountUuid, now: NOW }),
+    (error) => /api-unit \(nonRoot/.test(error.message) && !/fixture/.test(error.message), "without the proof only the measured capability is missing");
 });
 
-test("ISS-14476 classifies each lane and refuses incomplete, excessive, credential-looking, and unrelated settings", () => {
+test("ISS-14476 classifies each lane, and a committed fixture file never changes an API test lane", () => {
   const command = { name: "api-test", command: API_COMMAND };
-  const describe = (fixture, setup) => describeCloudLanes([command], { commit: "c".repeat(40),
-    read: (file) => ({ [API_FIXTURE]: fixture, [API_SETUP]: setup })[file],
-  })[0].prerequisites;
-  for (const [fixture, setup] of [
-    [null, USE_FIXTURE], [FIXTURE, "// " + USE_FIXTURE], [FIXTURE, USE_FIXTURE.replace(".env.test", ".env.local")],
-    [FIXTURE.replace(/^AWS_REGION=.*$/m, ""), USE_FIXTURE], [FIXTURE + "NEW_KEY=test-extra\n", USE_FIXTURE],
-    [FIXTURE + "AWS_REGION=us-east-1\n", USE_FIXTURE], [FIXTURE.replace("test-access-key-id", "AK" + "IA1111111111111111"), USE_FIXTURE],
-  ]) {
-    assert.deepEqual(describe(fixture, setup), { packages: [], capabilities: ["nonRoot"], env: { kind: "api-test", source: null } });
+  for (const read of [undefined, () => STALE_FIXTURE, () => { throw new Error("absent"); }]) {
+    assert.deepEqual(describeCloudLanes([command], { commit: "c".repeat(40), read })[0].prerequisites,
+      { packages: [], capabilities: ["nonRoot"], env: { kind: "api-test" } });
   }
   const classified = describeCloudLanes([
     { name: "setup:build", command: "pnpm --filter @repo/required build", prerequisite: true },
@@ -173,49 +155,65 @@ test("ISS-14476 classifies each lane and refuses incomplete, excessive, credenti
   assert.equal(classified[4].prerequisites.env.kind, "api-test");
 });
 
-test("ISS-14476 host imports exact approved bytes for the lane and redacts fixture values from evidence", (t) => {
-  const f = makeHome("vibe-approved-host-fixture-");
+test("ISS-15038 the host runs an API test lane with the CI step's environment and no AWS credential from anywhere", (t) => {
+  const f = makeHome("vibe-api-host-env-");
   t.after(f.cleanup);
   const checkout = path.join(f.root, "checkout");
-  const commit = "f".repeat(40);
   mkdirSync(checkout);
-  const fixtureFiles = { [API_FIXTURE]: FIXTURE, [API_SETUP]: USE_FIXTURE };
-  const [{ prerequisites: { env } }] = describeCloudLanes([{ name: "api", command: API_COMMAND }], {
-    read: (file) => fixtureFiles[file], commit,
-  });
   const calls = [];
-  let observedCommit = commit;
-  const run = (command, args, options) => {
-    if (command === "git") {
-      assert.equal(options.uid,1000);
-      assert.equal(options.gid,1000);
-      const stdoutTail = args[0] === "rev-parse" ? observedCommit + "\n" : fixtureFiles[args[1].slice(5)];
-      return { exitCode: stdoutTail ? 0 : 1, stdoutTail };
-    }
-    calls.push({ command, args, env: options.env });
-    return { exitCode: 0, stdoutTail: options.env.AWS_ACCESS_KEY_ID, stderrTail: options.env.AWS_SECRET_ACCESS_KEY, diagnosis: options.env.AWS_REGION };
-  };
-  const execute = (directory, envSource) => {
-    const work = path.join(f.root, directory);
-    mkdirSync(work);
-    return runCloudHostPlan({ checkout, directory: work, contract: installedProviders()[0].contract, lanes: [{ name: "api", command: API_COMMAND, envSource }],
-      uid: 1000, gid: 1000, run, environment: { AWS_ACCESS_KEY_ID: "never-inherit" } })[0];
-  };
-  const passed = execute("accepted", env.source);
-  assert.equal(passed.exitCode, 0);
-  assert.deepEqual(calls.map(({ command, args }) => [command, ...args]), [["pnpm", "--filter", "api", "test"]]);
-  assert.equal(calls[0].env.AWS_REGION, FIXTURE_REGION);
-  assert.equal(calls[0].env.AWS_ACCESS_KEY_ID, "test-access-key-id");
-  assert.doesNotMatch(JSON.stringify(passed), /test-secret-key|test-access-key-id|us-west-2|never-inherit/);
-  const wrongSource = execute("wrong-source", { ...env.source, source: ".env.local" });
-  assert.equal(wrongSource.exitCode, null);
-  assert.match(wrongSource.notRun, /fixture differs.*run on L2/);
-  observedCommit = "b".repeat(40);
-  assert.equal(execute("stale-commit", env.source).exitCode, null);
-  observedCommit = commit;
-  fixtureFiles[API_FIXTURE] = FIXTURE.replace("us-west-2", "us-west-1");
-  assert.equal(execute("mismatched-digest", env.source).exitCode, null);
-  assert.equal(calls.length, 1);
+  const run = (command, args, options) => { calls.push({ command, args, env: options.env }); return { exitCode: 0, stdoutTail: "", stderrTail: "" }; };
+  const lanes = describeCloudLanes([{ name: "api", command: API_COMMAND }, { name: "web", command: "pnpm --filter app test" }]);
+  const instructions = cloudHostInstruction({ tool: TOOL, affected: lanes.map((l) => ({ name: l.name, ...l.prerequisites })) }, { lanes, commit: TOOL.commit });
+  assert.match(instructions, /"name":"api","command":"pnpm --filter api test",[^}]*"apiTest":true/);
+  assert.match(instructions, /"name":"web","command":"pnpm --filter app test",[^}]*"apiTest":false/);
+  const plan = { lanes: [{ name: "api", command: API_COMMAND, apiTest: true }, { name: "web", command: "pnpm --filter app test", apiTest: false }] };
+  const work = path.join(f.root, "work");
+  mkdirSync(work);
+  const results = runCloudHostPlan({ checkout, directory: work, contract: installedProviders()[0].contract, lanes: plan.lanes, uid: 1000, gid: 1000, run,
+    environment: { AWS_ACCESS_KEY_ID: "AKIAHOSTKEY000000000", AWS_SECRET_ACCESS_KEY: "host-secret", AWS_SESSION_TOKEN: "host-token", AWS_PROFILE: "host", PATH: process.env.PATH,
+      HTTPS_PROXY: "http://proxy.invalid:3128" } });
+  assert.deepEqual(results.map(({ exitCode }) => exitCode), [0, 0]);
+  const [api, web] = calls;
+  assert.deepEqual(Object.fromEntries(Object.entries(api.env).filter(([key]) => key.startsWith("AWS_"))), CI_API_VALUES);
+  assert.equal(api.env.HTTPS_PROXY, "http://proxy.invalid:3128", "the host network settings still reach the lane");
+  assert.equal(Object.keys(web.env).some((key) => key.startsWith("AWS_")), false, "other lanes get no AWS setting either");
+});
+
+test("ISS-15038 only a setup lane receives the Claude cloud marker, so the repository bootstrap knows where it runs", (t) => {
+  const f = makeHome("vibe-setup-marker-");
+  t.after(f.cleanup);
+  const checkout = path.join(f.root, "checkout"), work = path.join(f.root, "work");
+  mkdirSync(checkout);
+  mkdirSync(work);
+  const seen = {};
+  const run = (command, args, options) => { seen[args.at(-1)] = options.env.CLAUDE_CODE_REMOTE; return { exitCode: 0, stdoutTail: "", stderrTail: "" }; };
+  const provider = installedProviders()[0].contract, recipes = provider.data.recipes;
+  const contract = { ...provider, data: { ...provider.data, recipes: { ...recipes, cloudValidation: { ...recipes.cloudValidation, rootServices: [] } } } };
+  const lanes = [{ name: "setup:repo-bootstrap", command: "pnpm --filter @scope/setup build", prerequisite: true },
+    { name: "api", command: API_COMMAND, apiTest: true }, { name: "unit", command: "pnpm --filter app test" }];
+  for (const remote of ["true", undefined]) {
+    runCloudHostPlan({ checkout, directory: work, contract, lanes, uid: 1000, gid: 1000, run, provision: () => {},
+      environment: { PATH: process.env.PATH, ...(remote ? { CLAUDE_CODE_REMOTE: remote } : {}) } });
+    assert.deepEqual(seen, { build: remote, test: undefined }, `with the marker ${remote}`);
+  }
+});
+
+test("an API test lane's real process sees blank AWS settings and no inherited credential", t => {
+  const f = makeHome("vibe-actor-api-env-");
+  t.after(f.cleanup);
+  const checkout = path.join(f.root,"checkout"), directory = path.join(f.root,"work");
+  chmodSync(f.root,0o711);
+  mkdirSync(directory,{mode:0o711});
+  const files = {"apps/api/.env.test":STALE_FIXTURE,
+    "verify.cjs":"const aws=Object.keys(process.env).filter(k=>k.startsWith('AWS_')).sort().join(',');process.exitCode=aws==='AWS_EXECUTION_ENV,AWS_REGION'&&process.env.AWS_REGION===''&&process.env.AWS_EXECUTION_ENV===''?0:1"};
+  makeCheckout({...f,checkout,files});
+  // The lane needs no database: as root the runner would otherwise start the provider's real declared services.
+  const provider = installedProviders()[0].contract, recipes = provider.data.recipes;
+  const contract = {...provider,data:{...provider.data,recipes:{...recipes,cloudValidation:{...recipes.cloudValidation,rootServices:[]}}}};
+  const [result] = runCloudHostPlan({checkout,directory,contract,lanes:[{name:"api",command:"node verify.cjs",apiTest:true}],
+    environment:{...process.env,AWS_ACCESS_KEY_ID:"AKIAHOSTKEY000000000",AWS_SECRET_ACCESS_KEY:"host-secret"}});
+  assert.equal(result.exitCode,0,result.diagnosis);
+  assert.equal(result.runtime.uid,process.getuid() || 65534);
 });
 
 test("both control filters and the pkgs-a group consume the measured namespace capability", ()=>{
@@ -226,27 +224,6 @@ test("both control filters and the pkgs-a group consume the measured namespace c
     const instructions=cloudHostInstruction({tool:TOOL,affected:lanes.map(l=>({name:l.name,...l.prerequisites}))},{lanes,commit:TOOL.commit});
     assert.match(instructions,/"isolateControlPorts":true/);
   }
-});
-
-test("committed API fixture Git reads run as the real checkout owner", t => {
-  const f = makeHome("vibe-actor-git-");
-  t.after(f.cleanup);
-  const checkout = path.join(f.root,"checkout"), directory = path.join(f.root,"work");
-  chmodSync(f.root,0o711);
-  mkdirSync(directory,{mode:0o711});
-  const files = {[API_FIXTURE]:FIXTURE,[API_SETUP]:USE_FIXTURE,
-    "verify.cjs":"process.exitCode=process.getuid() > 0 && process.env.AWS_REGION ? 0 : 1"};
-  makeCheckout({...f,checkout,files});
-  const commit = git(checkout,["rev-parse","HEAD"],f.home);
-  const [{prerequisites:{env}}] = describeCloudLanes([{name:"api",command:API_COMMAND}],
-    {read:file=>files[file],commit});
-  // The fixture's lane needs no database: as root the runner would otherwise start the provider's real declared services.
-  const provider = installedProviders()[0].contract, recipes = provider.data.recipes;
-  const contract = {...provider,data:{...provider.data,recipes:{...recipes,cloudValidation:{...recipes.cloudValidation,rootServices:[]}}}};
-  const [result] = runCloudHostPlan({checkout,directory,contract,
-    lanes:[{name:"api",command:"node verify.cjs",envSource:env.source}]});
-  assert.equal(result.exitCode,0,result.diagnosis);
-  assert.equal(result.runtime.uid,process.getuid() || 65534);
 });
 
 test("direct labels never change requirements and equivalent package commands share admission",()=>{

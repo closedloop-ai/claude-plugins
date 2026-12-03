@@ -44,7 +44,7 @@ export function dockerStartCommand(recipe = cloudRecipe) {
 }
 
 /**
- * The committed Desktop workflow's own pre-suite steps and suite wrapper, run for one spec: every
+ * The committed Desktop workflow's own pre-suite steps and suite wrapper, run for one spec or the whole suite: every
  * `run` step before the suite step in its job (for example verifying the Electron binary and building Desktop), each in
  * its working directory with its literal env, then the suite step itself with its test command narrowed to the spec,
  * so a D-Bus session and an unlocked keyring the suite step sets up are kept. A step the cloud cannot run as committed
@@ -61,7 +61,8 @@ export function desktopSuiteCommand(workflow, directory, spec) {
   if (plan.suite.skip && !/expressions or secrets/.test(plan.suite.skip)) throw new Error(`CLOUD_E2E_UNAVAILABLE: the Desktop suite step cannot run in the cloud: ${plan.suite.skip}`);
   const calls = plan.suite.run.match(/pnpm test:e2e\b[^\n'";&|)]*/g) ?? [];
   if (calls.length !== 1) throw new Error("CLOUD_E2E_UNAVAILABLE: the Desktop suite step does not run exactly one pnpm test:e2e");
-  const suite = plan.suite.run.replace(/pnpm test:e2e\b[^\n'";&|)]*/, `pnpm test:e2e ${spec}`);
+  // The test arguments (CI's shard selection) are replaced by the one spec, or dropped to run the whole suite.
+  const suite = plan.suite.run.replace(/pnpm test:e2e\b[^\n'";&|)]*/, spec ? `pnpm test:e2e ${spec}` : "pnpm test:e2e");
   if (/\$\{\{/.test(suite)) throw new Error("CLOUD_E2E_UNAVAILABLE: the Desktop suite step needs GitHub expressions or secrets beyond its test arguments");
   const step = ({ name, run, directory: dir, env }) => {
     const exports = Object.entries(env).filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)).map(([key, value]) => `${key}=${quoted(value)}`);
@@ -124,15 +125,22 @@ export function resolveCloudE2ELane(command, readCommitted) {
     return `(${dockerStartCommand()}; ${WEB_LIST})`;
   }
   const directory = cloudRecipe.desktopRoot;
-  const prefix = `pnpm --dir ${directory} test:e2e `;
-  if (!directory || typeof command !== "string" || !command.startsWith(prefix)) return null;
-  const argument = command.slice(prefix.length);
-  const spec = argument.startsWith(directory + "/") ? argument.slice(directory.length + 1) : argument;
-  if (!SPEC.test(spec) || spec.split("/").some((segment) => !segment || segment === "." || segment === "..")) return null;
-  committed(`${directory}/${spec}`);
+  const suite = `pnpm --dir ${directory} test:e2e`;
+  const prefix = `${suite} `;
+  if (!directory || typeof command !== "string" || (command !== suite && !command.startsWith(prefix))) return null;
+  // The bare command is CI's whole suite step, run as committed; any argument must name one spec.
+  const spec = command === suite ? null : specArgument(command.slice(prefix.length), directory);
+  if (spec === undefined) return null;
+  if (spec) committed(`${directory}/${spec}`);
   const workflow = committed(DESKTOP_WORKFLOW).toString("utf8");
   if (!workflow.includes(DESKTOP_SUITE)) {
     throw new Error("CLOUD_E2E_UNAVAILABLE: the exact commit does not name the supported displayless Desktop workflow");
   }
   return `(test "$(uname -s)" = Linux && command -v Xvfb >/dev/null && command -v xvfb-run >/dev/null && command -v xauth >/dev/null || ${unavailable("Desktop E2E requires the repository-supported Linux Xvfb and xauth harness.")}; ${desktopSuiteCommand(workflow, directory, spec)})`;
+}
+
+/** The one spec a Desktop lane argument names, relative to the Desktop root, or undefined when it names none. */
+function specArgument(argument, directory) {
+  const spec = argument.startsWith(directory + "/") ? argument.slice(directory.length + 1) : argument;
+  return SPEC.test(spec) && !spec.split("/").some((segment) => !segment || segment === "." || segment === "..") ? spec : undefined;
 }

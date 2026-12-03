@@ -304,6 +304,26 @@ test("ISS-14874 AC-4 a Desktop lane runs the committed workflow's pre-suite step
   assert.doesNotMatch(failed.stdout, /test:e2e/);
 });
 
+test("ISS-15038 the bare Desktop suite command runs CI's whole suite step, unnarrowed, after the same pre-suite steps", (t) => {
+  const f = fixture(t);
+  for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
+  f.command("uname", "printf '%s\\n' Linux");
+  const lane = validationLanes(f.request("pnpm --dir apps/desktop test:e2e")).lanes[0];
+  const run = f.run(lane.cloudE2E);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split("\n"), [
+    "SAFE-DESKTOP-RUNNER electron-check BUILD_MODE= DIR=desktop",
+    "SAFE-DESKTOP-RUNNER build BUILD_MODE=e2e DIR=desktop",
+    "DBUS-SESSION",
+    "KEYRING-UNLOCKED",
+    "SAFE-DISPLAYLESS-RUNNER",
+    "SAFE-DESKTOP-RUNNER test:e2e BUILD_MODE= DIR=desktop",
+  ], "the suite step runs as CI wrote it, with no spec and no shard argument");
+  for (const argv of ["pnpm --dir apps/desktop test:e2e ", "pnpm --dir apps/desktop test:e2e --workers=4"]) {
+    assert.throws(() => validateValidationRequest(f.request(argv)), /Cloud E2E lanes/);
+  }
+});
+
 test("ISS-14874 AC-4 a Desktop lane from the real workflow layout skips its runner-file and multi-line apt steps and reaches the suite", (t) => {
   const f = fixture(t);
   const command = desktopSuiteCommand(REAL_DESKTOP_WORKFLOW, "apps/desktop", "test/e2e/approved.spec.ts");

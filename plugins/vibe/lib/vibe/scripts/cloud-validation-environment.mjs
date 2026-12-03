@@ -1,12 +1,13 @@
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
+import { ARTIFACT_MARKER, OUTCOMES_MARKER } from "./cloud-outcome-artifact.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, renameSync } from "node:fs";
 import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { withValidationReportLock } from "./cloud-validation-report.mjs";
 import { TERMINAL } from "./cloud-receipts.mjs";
-import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, cloudApiEnvironment, routeArgv } from "./cloud-validation-host.mjs";
+import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
 import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
 import { checkEnvironmentPin } from "./cloud-account-pin.mjs";
@@ -19,7 +20,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
 const OPTIONAL_PROOF_KEYS = ["controlNamespace", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
-const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
+export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
 const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
 const CONTROL_PORTS = /(?:--filter(?:=|\s+)|-F\s+)(?:@repo\/)?control\b|\bpkgs-a\b|\bweb-stack-env\b/i;
@@ -39,7 +40,7 @@ function proofPath(home, pin) {
   return path.join(home, ".codex", "vibe", "cloud", "runtime-proof", `${digest(`${pin.environmentId}\0${pin.accountUuid}`)}.json`);
 }
 
-function validTool(tool) {
+export function validTool(tool) {
   return SHA.test(tool?.commit ?? "") && SAFE_REF.test(tool?.ref ?? "") &&
     !tool.ref.includes("..") && !tool.ref.includes("//") && !tool.ref.endsWith(".lock");
 }
@@ -135,7 +136,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     const needsEnv = ordinary && commands.some((command) => API_TEST?.test(command));
     if (needsEnv) capabilities.push("nonRoot");
     return { ...lane, prerequisites: { packages: ordinary ? packages : [], capabilities: [...new Set(capabilities)],
-      env: needsEnv ? { kind: "api-test", source: typeof read === "function" ? cloudApiEnvironment(read, commit, cloudRecipe) : null } : null } };
+      env: needsEnv ? { kind: "api-test" } : null } };
   });
 }
 
@@ -152,9 +153,8 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   if (affected.length === 0) return null;
   const usable = pin?.environmentId === environmentId && pin?.accountUuid === currentAccount && validTool(tool);
   const proof = usable ? matchingProof(home, pin, tool, now) : null;
-  const problems = affected.flatMap(({ name, capabilities, env }) => {
+  const problems = affected.flatMap(({ name, capabilities }) => {
     const missing = capabilities.filter((key) => proof?.checks?.[key] !== true);
-    if (env && !env.source) missing.unshift("approved committed non-secret API test fixture");
     const lane = lanes.find((entry) => entry.name === name);
     if (lane.workflow) missing.unshift("non-root workflow step execution");
     return missing.length ? [`${name} (${missing.join(", ")})`] : [];
@@ -232,7 +232,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
   const plan = {
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
-      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), envSource: affected.find(({ name }) => name === lane.name)?.env?.source ?? null })),
+      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
@@ -246,6 +246,10 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     `node ${target} ${quoted(JSON.stringify(plan))}`,
     `node ${target} lanes`,
     `Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`,
+    // The runner prints its record first, but its timing lines come before it in the output file, and the
+    // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
+    // keeps it whole whatever the agent writes afterwards.
+    ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole.`] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
 }

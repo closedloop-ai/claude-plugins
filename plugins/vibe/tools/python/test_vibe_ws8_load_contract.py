@@ -153,6 +153,7 @@ def test_current_version_and_prior_release_notes() -> None:
         assert json.loads(skill_split.read(PLUGIN_ROOT / manifest / "plugin.json"))["version"] == "1.1.122", manifest
     assert "Version `1.1.122`" in skill_split.read(PLUGIN_ROOT / "README.md")
     changelog = skill_split.read(PLUGIN_ROOT.parents[1] / "CHANGELOG.md")
+    assert "### vibe v1.1.121" in changelog
     assert "### vibe v1.1.76" in changelog
     assert "### vibe v1.1.61" in changelog
     assert "### vibe v1.1.54" in changelog
