@@ -244,11 +244,10 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   writeFileSync(join(dir, "0.stdout"), stdout);
   writeFileSync(join(dir, "0.stderr"), "private fixture output");
   writeFileSync(join(dir, "0.json"), JSON.stringify({ name: "probe", exitCode: 0 }));
-  const args = Buffer.from(JSON.stringify({ key, commit, repository, names, probe: 0 })).toString("base64url");
-  const run = () =>
+  const run = (spec = { key, commit, repository, names, probe: 0 }) =>
     execFileSync(
       process.execPath,
-      [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), args, dir],
+      [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), Buffer.from(JSON.stringify(spec)).toString("base64url"), dir],
       {
         cwd: worktree,
         env: { ...process.env, CLAUDE_CODE_REMOTE: "true" },
@@ -269,6 +268,57 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   assert.match(decoded.stdoutTail, /"electronWindow":"NO"/);
   assert.match(decoded.stdoutTail, /"nonRoot":true/);
   assert.doesNotMatch(line, /private fixture output/);
+
+  const request = { ...subject, worktree, commit, lanes: [specs[0]] };
+  const spec = { key, commit, repository, names: [specs[0].name], probe: -1 };
+  const { NODE_TEST_CONTEXT: _parentTest, ...env } = process.env;
+  const lane = execFileSync.bind(null, process.execPath, ["--input-type=module", "-e", [
+    "import test from 'node:test';",
+    "test('refuses a stale turn', () => { throw new Error('fixture') });",
+    "test('preserves the live turn', () => { throw new Error('fixture') });",
+  ].join("\n")], { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  let failedOutput;
+  assert.throws(lane, (error) => {
+    failedOutput = error.stdout;
+    return error.status === 1;
+  });
+  const secret = "fixture-value-that-must-stay-private";
+  writeFileSync(join(dir, "0.stdout"), failedOutput + "nonfailure filler\n".repeat(10_000));
+  writeFileSync(join(dir, "0.stderr"), `API_TOKEN=${secret}\n`);
+  writeFileSync(join(dir, "0.json"), JSON.stringify({ name: specs[0].name, exitCode: 1 }));
+  const failureLog = run(spec);
+  const outcome = parseValidationResult(failureLog, request, { requestKey: key }).lanes[0];
+  assert.match(outcome.stdoutTail, /refuses a stale turn/);
+  assert.match(outcome.stdoutTail, /preserves the live turn/);
+  assert.match(outcome.stderrTail, /redacted/);
+  assert.ok(outcome.stdoutTail.length < 512);
+  assert.doesNotMatch(failureLog, new RegExp(secret));
+
+  const artifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json",
+    branch: "vibe-validation-results/failed-lane" };
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const invoke = (source, args) => execFileSync(process.execPath, ["--input-type=module", "-e", source, ...args], {
+    cwd: worktree, encoding: "utf8", env: { ...env, CLAUDE_CODE_REMOTE: "true" }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const report = invoke(`import { machineOutcomes } from ${JSON.stringify(writer)};
+    console.log(JSON.stringify(machineOutcomes(JSON.parse(process.argv[1]), process.argv[2])))`,
+    [JSON.stringify({ ...spec, artifact }), dir]);
+  const origin = join(fixture.root, "results.git");
+  const gitAt = (...args) => git(worktree, args, fixture.home);
+  gitAt("init", "--bare", origin);
+  gitAt("remote", "set-url", "origin", origin);
+  invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
+    const { encoded, diagnostics } = JSON.parse(process.argv[3]);
+    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], encoded, diagnostics)`,
+    [JSON.stringify(artifact), commit, report]);
+  const artifactContents = gitAt("--git-dir", origin, "show", `${artifact.branch}:${artifact.path}`);
+  assert.doesNotMatch(artifactContents, new RegExp(secret));
+  const imported = parseValidationResult("", { ...request, resultArtifact: artifact }, { requestKey: key }).lanes[0];
+  assert.match(imported.stdoutTail, /refuses a stale turn/);
+  assert.match(imported.stdoutTail, /preserves the live turn/);
+  assert.match(imported.stderrTail, /redacted/);
+
+  gitAt("remote", "set-url", "origin", "https://github.com/example/widgets.git");
   writeFileSync(join(worktree, "uncommitted.txt"), "fixture");
   assert.throws(run, /checkout has tracked or untracked changes/);
 });

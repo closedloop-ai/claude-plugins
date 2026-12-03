@@ -158,6 +158,17 @@ test('waits while every slot is held by a live process, then runs once one frees
   assert.equal(run.seen.stdout, 'ran\n');
 });
 
+test('heavy wait computes the rounded cadence with the system awk', () => {
+  const program = readFileSync(SCRIPT, 'utf8').match(/cadence=\$\(awk -v poll="\$poll" '([^']+)'\)/)?.[1];
+  assert.ok(program, 'the actual slot-lock cadence program');
+  for (const [poll, expected] of [['2.5', '3'], ['2', '2'], ['0.1', '1']]) {
+    const result = spawnSync('/usr/bin/awk', ['-v', `poll=${poll}`, program], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout, `${expected}\n`);
+  }
+});
+
 test('SIGTERM stops the command and frees the slot', TIMEOUT, async () => {
   const root = lockRoot();
   const marker = join(root, 'child-pid');

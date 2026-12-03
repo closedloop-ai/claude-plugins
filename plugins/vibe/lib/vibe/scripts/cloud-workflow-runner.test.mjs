@@ -334,7 +334,7 @@ test("AC-68 a fetch-depth 0 checkout refuses the lane when the cloud checkout is
 function runnerCommand(f, definitions, umask = null, env = {}) {
   const plan = path.join(f.checkout, ".git", "vibe-workflow-fixture");
   mkdirSync(plan);
-  for (const name of ["cloud-workflow-runner.mjs", "cloud-validation-host.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
+  for (const name of ["cloud-workflow-runner.mjs", "cloud-validation-host.mjs", "cloud-redaction.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
   writeFileSync(path.join(plan, "lanes.json"), JSON.stringify(definitions.map((_, index) => `lane ${index}`)));
   for (const [index, definition] of definitions.entries()) writeFileSync(path.join(plan, `lane-${index}.json`), JSON.stringify({ version: 1, ...definition, matrix: {} }));
   writeFileSync(path.join(plan, "reporter-spec"), Buffer.from(JSON.stringify({ commit: f.commit })).toString("base64url"));

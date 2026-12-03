@@ -1,6 +1,6 @@
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
-import { ARTIFACT_MARKER, OUTCOMES_MARKER } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, OUTCOMES_MARKER } from "./cloud-outcome-artifact.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, renameSync } from "node:fs";
 import path from "node:path";
@@ -239,6 +239,8 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
   return [
     "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
     `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD && git show ${tool.commit}:${RUNNER} > ${target}`,
+    // An older pinned host runner is self-contained. Newer runners load the shared secret redactor beside this file.
+    `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
@@ -250,6 +252,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
     ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole.`] : []),
+    ...(reporter && !reporter.artifact ? [`Read the runner's supplemental diagnostics with \`grep -m1 '^${DIAGNOSTIC_LABEL} ' ${target}.out\` in a separate Bash call. A missing line means the reporter emitted no supplemental diagnostics.`] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
 }
@@ -276,10 +279,9 @@ export function boundProbeReceipt(file, lanes, state, env) {
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
 export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, signal, remote, timeoutMs,
-  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport }) {
+  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [] }) {
   const state = ledger();
   const pin = state.environmentPin;
-  const account = pin?.accountUuid ?? "unbound-validation";
   file = boundProbeReceipt(file, lanes, state, env);
   const verifyAccount = () => {
     if (!pin) {
@@ -292,7 +294,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId) throw new Error("validation account or environment changed during admission");
   };
   verifyAccount();
-  const enter = (action) => withCloudValidationAdmission({ home, account, key: digest, receipt: file, signal,
+  const enter = (action) => withCloudValidationAdmission({ home, key: digest, receipt: file, signal,
     metadata: { commit: request.commit, environment: env, laneKeys, ...(request.cloudProof ? { proof: cloudcheckProofIdentity(request.commit, digest) } : {}) }, timeoutMs,
     recover: async entry => {
       const disposition = recoverValidationReservation(entry,{ledger:ledger(),remote});
@@ -302,7 +304,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       }
       return disposition;
     } }, action);
-  return withValidationReportLock(file, () => enter(async ({ launching }) => {
+  return withValidationReportLock(file, () => enter(async ({ launching, launchRefused }) => {
     verifyAccount();
     let started;
     if (existsSync(file)) {
@@ -321,13 +323,13 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     }
     if (!started) {
       started = await start((launch,requirements) => {
-        // The provider builds this binding under its routine lock. A repin while queued cannot move the run.
+        // The provider builds this binding under its routine lock. A repin before dispatch cannot move the run.
         if (pin ? launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== env.id : launch?.accountUuid !== undefined) {
           throw new Error("validation account or environment changed before launch");
         }
         return launching(launch,requirements);
-      });
-      started = { ...started, ...(pin ? {accountUuid: pin.accountUuid} : {}), requestDigest: digest, commit: request.commit, laneKeys };
+      }, launchRefused);
+      started = { ...started, ...(pin ? {accountUuid: pin.accountUuid} : {}), requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
     }
@@ -346,6 +348,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     // Each lane report says where it ran; a lane routed elsewhere was refused before dispatch.
     const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map((lane) => ({ ...lane, ranOn: "claude-cloud" })) } : {};
     return { ...result, ...lanesWhere, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,
-      sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}) };
+      sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
+      ...(warnings.length ? { warnings } : {}), ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
 }

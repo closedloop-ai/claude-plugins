@@ -1494,7 +1494,7 @@ async function superviseTurn(args, dependencies = {}) {
   try {
     await initializeClient(client);
     validateModelBinding(session);
-    collector = createTurnCollector(client, session.appServerThreadId);
+    collector = (dependencies.createTurnCollector ?? createTurnCollector)(client, session.appServerThreadId);
     const lifecycle = lifecycleView(session);
     const resumed = await ensureDurableThread(
       client,

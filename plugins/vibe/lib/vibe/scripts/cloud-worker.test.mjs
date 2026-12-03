@@ -1027,10 +1027,12 @@ test('ISS-14116 item 24: a failed lane carries a short output tail and the worke
   assert.equal(Object.hasOwn(parsed.lanes[0], 'tail') || Object.hasOwn(parsed.lanes[0], 'diagnosis'), false, 'a lane reported without them has neither');
 });
 
-test('ISS-14116 the validation brief keeps lanes waited for past the Bash ten-minute limit and keeps the final message to the result line', () => {
+test('ISS-14116 the validation brief waits past the Bash ten-minute limit and keeps the final message bounded', () => {
   const brief = validationBrief(validationRequest());
   for (const rule of ['moves a longer command to the background itself', 'never start the lane again', 'never after a pipe',
-    'never infer one from the output', '"exitCode": null', '"notRun"', '"tail"', '"diagnosis"', 'Your final message is the result line alone, under 1,800 characters',
+    'never infer one from the output', '"exitCode": null', '"notRun"', '"tail"', '"diagnosis"',
+    'Your final message keeps the result line and any reporter-directed diagnostic lines under 1,800 characters',
+    'When the reporter prints a VIBE_VALIDATION_FAILURES line, copy it exactly after the result line',
     'a foreground `until` loop', 'shorten or drop tails to fit']) {
     assert.ok(brief.includes(rule), rule);
   }

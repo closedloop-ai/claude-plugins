@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.123
+
+#### Fixed
+
+- ISS-15065: Independent cloud validations can launch when ready. A platform limit delays that launch and records the refusal before retrying.
+- ISS-15054: Fleet slot waits record their cadence with macOS and GNU awk.
+- ISS-15055: Cloud outcomes retain bounded redacted failure details. A caller-written lane that differs from its named CI recipe is flagged in the receipt.
+- ISS-15048: The reconnect supervision regression releases its live timer when the test fails.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 48 words longer than v1.1.122. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.122
 
 #### Added
@@ -28,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Fixed
 
 - ISS-15038: A queued cloud validation waits for the queue lock until its own deadline instead of failing after 5 seconds with "cloud validation queue state is busy". Launcher liveness checks run outside the lock, and a run that ends past its queue deadline still releases the account.
-- One account runs up to 7 cloud validations at once instead of 1, the number measured running together on the pinned environment. A request waiting behind a long run moves to a slot that frees.
+- Added concurrent cloud validation and allowed pending requests to move when a local slot freed.
 - A run Claude refuses as rate-limited fails with `CLOUD_ROUTINE_HOURLY_LIMIT`, naming the documented 30-an-hour routine cap and when to retry. vibe does not count runs itself: one routine started 41 runs in an hour without a refusal.
 - The cloud agent installs the outcome reporter with a short `git fetch` of its tooling commit (the request's `runtimeTool`, else the commit Claude Code recorded installing this vibe version, else the commit under test when the tooling repository itself is validated and holds the same reporter), checked against the installed bytes. It no longer copies a 15 KB inline payload, which Sonnet could not reproduce, so a lane that exited 0 is recorded passed. The inline payload remains only when none of these commits is known.
 - The managed cloud runner's result record is read in its own short call, so lane timing lines no longer push it past the run log's cut.

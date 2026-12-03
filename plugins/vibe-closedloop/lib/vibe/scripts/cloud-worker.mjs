@@ -55,6 +55,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSy
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { recordCloudCheck } from "../../fleet-orchestrator/scripts/cloud-slot-routing.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
@@ -349,7 +350,11 @@ function triggerAnswer(action, sent, result, timeout) {
     try { response = capturedJson(jsonLine); } catch { /* preserve the HTTP refusal without structured data */ }
     const codes = [response?.error, response?.code, response?.type, response?.error?.code, response?.error?.type, response];
     if (status === 401 && codes.includes("github_token_missing")) throw githubTokenMissing(diagnostic);
+    const providerMessage = response?.error?.message ?? response?.message ?? (typeof response?.error === "string" ? response.error : jsonLine);
     const http = Number.isInteger(status) ? { httpStatus: status } : {};
+    if (["create", "update", "run"].includes(action) && typeof providerMessage === "string") {
+      http.providerMessage = redactedLine(redactSecrets(providerMessage)).slice(0, 400);
+    }
     if (action === "create" && status === 400 && codes.includes("environment_not_found")) http.apiCode = "environment_not_found";
     throw Object.assign(new Error(`RemoteTrigger ${action} failed: ${firstLine(body)}${details}`), http);
   }
@@ -624,7 +629,7 @@ export async function abandonValidation(request, { confirm = false, home = os.ho
     ? boundProbeReceipt(base, validationLanes(withRepository(request)).lanes, readLedger(home), resolveClaudeEnvironment(request)) : base;
   const receipt = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
   const abandoned = receipt && (TERMINAL.has(receipt.status) ? receipt : { ...receipt, status: "abandoned", finishedAt: new Date().toISOString() });
-  const result = await releaseValidationReservation({ home, key, confirm, unconfirmed: (plan) => unconfirmed("abandon", plan), markRun: (runId) => markRun(home, runId, "abandoned", DEFAULT_WALL_MS),
+  const result = await releaseValidationReservation({ home, key, receiptFile: file, confirm, unconfirmed: (plan) => unconfirmed("abandon", plan), markRun: (runId) => markRun(home, runId, "abandoned", DEFAULT_WALL_MS),
     receipt: abandoned && { plan: { receipt: file, from: receipt.status ?? null, to: abandoned.status, sweepsRoutines: true }, runId: abandoned.status === "abandoned" ? abandoned.runId ?? abandoned.taskId : null,
       write: () => writeFileSync(file, `${JSON.stringify(abandoned, null, 2)}\n`, { mode: 0o600 }) } });
   if (!confirm || !abandoned) return result;
@@ -771,6 +776,32 @@ export function validationLanes(request) {
   return { lanes: describeCloudLanes(lanes, { read, commit: request.commit }), laneSource: source };
 }
 
+/** Flag a hand-written command using the name of a job in the validated commit's CI workflow. */
+export function validationWorkflowWarnings(request) {
+  if (request.laneSource) return [];
+  const ci = ".github/workflows/ci.yml";
+  let definitions;
+  try {
+    definitions = workflowLaneDefinitions(committedFile(request.worktree, request.commit, ci));
+  } catch {
+    // A checkout without a readable, supported CI workflow can still run unrelated direct validation.
+    return [];
+  }
+  const normalize = (name) => name?.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const jobs = definitions.map(({ name, job, matrix, command }) => {
+    const recipe = JSON.parse(command).job;
+    const names = [name, job, recipe.name];
+    if (matrix.shard !== undefined) names.push(`${job}-${matrix.shard}`, `${job}-shard-${matrix.shard}`);
+    const steps = recipe.steps.filter(({ run }) => typeof run === "string");
+    return { names: new Set(names.filter(Boolean).map(normalize)), recipe: steps.map(({ run }) => run.trim()).join("\n") };
+  });
+  return request.lanes.flatMap(({ name, command }) => {
+    const matching = jobs.filter((job) => job.names.has(normalize(name)));
+    if (!matching.length || matching.every(({ recipe }) => recipe === command.trim())) return [];
+    return [`CLOUD_VALIDATION_WORKFLOW_MISMATCH: caller-written lane "${redactedLine(name)}" differs from its ${ci} job recipe; use laneSource for CI evidence`];
+  });
+}
+
 /** Check a validation-only request; Codex Cloud returns no task report to bind lane results to. */
 export function validateValidationRequest(request) {
   if (!request || typeof request !== "object") throw new Error("structured validation request is required");
@@ -866,6 +897,11 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     if (outcomeTransport && lane.capabilityProbe && result.passed)
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
     withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw.stdoutTail,text]:[text],redact:redactSecrets});
+    const diagnostic = machine?.diagnostics?.["lane" + index];
+    if (diagnostic && !result.passed && Number.isInteger(result.exitCode)) {
+      result.stdoutTail ||= diagnostic[0];
+      result.stderrTail ||= diagnostic[1];
+    }
     return result;
   });
   let artifact;
@@ -969,6 +1005,36 @@ function withOverflowArtifact(request, count, digest) {
 
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
 
+/** Retry only provider-proven refusals, outside the routine lock and inside the request's launch window. */
+export async function retryValidationLaunch(start, { launchRefused, timeoutMs, signal, now = Date.now,
+  sleep = (ms) => delay(ms, undefined, { signal }), report = (line) => process.stderr.write(line + "\n") }) {
+  const deadline = now() + timeoutMs;
+  const refusals = [];
+  let backoffMs = 30_000;
+  let lastError;
+  for (;;) {
+    signal?.throwIfAborted();
+    if (lastError && now() >= deadline) throw lastError;
+    try {
+      const started = await start();
+      return { ...started, ...(refusals.length ? { launchRefusals: refusals } : {}) };
+    } catch (error) {
+      if (!error.validationLaunchRefusal || error.launchUncertain) throw error;
+      lastError = error;
+      const observed = now();
+      const time = new Date(observed).toISOString();
+      const message = redactedLine(redactSecrets(error.validationLaunchRefusal)).slice(0, 400);
+      refusals.push({ time, message });
+      const waitMs = Math.min(backoffMs, deadline - observed);
+      report(`CLOUD_VALIDATION_LAUNCH_LIMIT ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
+      await launchRefused();
+      if (waitMs <= 0) throw error;
+      await sleep(waitMs);
+      backoffMs = Math.min(backoffMs * 2, 120_000);
+    }
+  }
+}
+
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
 export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeAccount } = {}) {
   validateValidationRequest(request);
@@ -977,6 +1043,9 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const routed = withOverflowArtifact(verified, validationLanes(verified).lanes.length, digest);
   const file = validationReceiptPath(request, digest);
   const { lanes } = validationLanes(routed);
+  const warnings = validationWorkflowWarnings(routed);
+  const report = stderr ?? ((line) => process.stderr.write(line + "\n"));
+  for (const warning of warnings) report(warning);
   const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
   const env = resolveClaudeEnvironment(routed);
   const ledger = () => readLedger(home);
@@ -984,8 +1053,8 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
   const resume = `run the same cloud-worker.mjs validate --request again; its receipt ${selected} resumes this poll`;
-  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, remote, signal, timeoutMs: DEFAULT_WALL_MS,
-    async start(launching) {
+  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, remote, signal, warnings, timeoutMs: DEFAULT_WALL_MS,
+    async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
       if (outcomeArtifact(routed) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+routed.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
       const managedHost = admission();
@@ -993,8 +1062,10 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;
       await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount, ...(stderr ? { stderr } : {}) });
       const subject = proof ? { ...routed, branch: proof.branch } : routed;
-      const started = await startClaude({ ...subject, connectorAllowlist: [] }, validationBrief(routed, managedHost, proof?.branch,digest), { remote, home,
-        account: currentAccount, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
+      const brief = validationBrief(routed, managedHost, proof?.branch, digest);
+      const started = await retryValidationLaunch(() => startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote, home,
+        account: currentAccount, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` }),
+      { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
       return { ...started, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
     },
     poll: (started) => pollTask(started, routed, { remote, resume, waitForVisibility: true, ...(sleep ? { sleep } : {}), ...(now ? { now } : {}) }),

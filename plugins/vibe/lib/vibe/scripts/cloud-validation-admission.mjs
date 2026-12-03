@@ -6,15 +6,8 @@ import { processIdentityStatus, readProcessIdentity } from "../../../shared/proc
 import { acquire, release } from "./e2e-lock.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 
-// Validations one account runs at once. Measured 2026-12-02 on the pinned environment: seven Sonnet sessions ran at
-// once and none was refused (cse_01H58iagixaiYxaLKWAi8tzq, cse_01H58iaebWoaUBxK7wprDhCH, cse_01H58iafVjKHHNew73tsYcEJ,
-// cse_01H58iacg8JfytzdBfyQvmfx, cse_01H58iah25UcRZLU85icXi5s, cse_01H58iagK5PXKJM6UC7ES1Zr, cse_01H58iagWGazkKdUCDGCUQEh).
-// Seven is the most tried, a lower bound, not a ceiling: https://code.claude.com/docs/en/routines ("Usage and limits")
-// names an account limit on tasks running at the same time without a number. Launches still pass one at a time through
-// the standing routine's lock and its hourly run limit (cloud-routines.mjs ROUTINE_RUNS_PER_HOUR).
-export const CLOUD_VALIDATION_CAPACITY = 7;
 // An accepted run logs its launch marker within minutes. Past this window a launch whose launcher is gone, that no
-// provider run acknowledged and that every provider read proved absent is reclaimed, so the queue never waits on it forever.
+// provider run acknowledged and that every provider read proved absent is reclaimed, so the same request can launch again.
 export const LAUNCH_WINDOW_MS = 10 * 60 * 1000;
 const BUSY = "CLOUD_VALIDATION_QUEUE_TIMEOUT";
 // The lock wait every queue change gets at least, so a request past its deadline still leaves the queue.
@@ -23,11 +16,26 @@ const TERMINAL = new Set(["completed", "failed", "canceled", "cancelled", "archi
 // Recovery's answers when the provider proves nothing: every read succeeded, or a read threw.
 const UNPROVEN = new Set(["unknown", "unreadable"]);
 
-function identityKey(account) {
-  return createHash("sha256").update(account).digest("hex");
+function queuesDir(home) { return path.join(home, ".codex", "vibe", "cloud", "validation-queues"); }
+
+/** Find stored reservations from releases that assigned distinct requests to shared account slots. */
+function reservationFiles(home) {
+  const queues = queuesDir(home);
+  return (existsSync(queues) ? readdirSync(queues) : []).map((name) => path.join(queues, name, "queue.json"));
 }
 
-function queuesDir(home) { return path.join(home, ".codex", "vibe", "cloud", "validation-queues"); }
+function reservationFile(home, key, receipt) {
+  const digest = createHash("sha256").update(key).update("\0").update(receipt).digest("hex");
+  const current = path.join(queuesDir(home), `request-${digest}`, "queue.json");
+  if (existsSync(current)) return current;
+  return reservationFiles(home).find((file) => {
+    if (path.basename(path.dirname(file)).startsWith("request-")) return false;
+    try {
+      const { active } = readQueue(file);
+      return active?.key === key && active.receipt === receipt;
+    } catch { return false; }
+  }) ?? current;
+}
 
 function readQueue(file) {
   if (!existsSync(file)) return { version: 1, active: null, queued: [], abandoned: [] };
@@ -64,31 +72,15 @@ function abandonedRecord(entry, reason) {
   return { key: entry.key, reason, ...(entry.launch?.sessionId ? { sessionId: entry.launch.sessionId } : {}) };
 }
 
-/** Serialize local admission state for one pinned Claude account and preserve an interrupted running reservation. */
-export async function withCloudValidationAdmission({ home, account, key, receipt, metadata, timeoutMs, signal, recover, now = Date.now,
+/** Reserve only this exact request and preserve its interrupted launch for recovery or abandon. */
+export async function withCloudValidationAdmission({ home, key, receipt, metadata, timeoutMs, signal, recover, now = Date.now,
   wait = (ms, currentSignal) => delay(ms, undefined, { signal: currentSignal }), sleepMs = 500,
-  drainUnbound = false, report = (line) => process.stderr.write(`${line}\n`), identityOf = readProcessIdentity, launchWindowMs = LAUNCH_WINDOW_MS,
-  capacity = CLOUD_VALIDATION_CAPACITY,
+  identityOf = readProcessIdentity, launchWindowMs = LAUNCH_WINDOW_MS,
 }, action) {
-  const queues = queuesDir(home);
-  // The first verified pin must wait for any earlier unbound provider run, including an interrupted launch.
-  if (!drainUnbound && account !== "unbound-validation" && existsSync(path.join(queues,identityKey("unbound-validation"),"queue.json"))) {
-    await withCloudValidationAdmission({home, account:"unbound-validation", key:"drain:"+account+":"+key, receipt, metadata,
-      timeoutMs,signal,recover,now,wait,sleepMs,report,identityOf,launchWindowMs,drainUnbound:true},async()=>{});
-  }
-  // Each slot is its own one-run queue; slot 0 keeps the account's original queue file. Unbound runs keep one slot.
-  const slots = Array.from({ length: account === "unbound-validation" ? 1 : Math.max(1, capacity) },
-    (_, slot) => path.join(queues, identityKey(slot === 0 ? account : `${account}#${slot}`), "queue.json"));
-  const load = (candidate) => {
-    const state = readQueue(candidate);
-    return state.active?.key === key || state.queued.some((entry) => entry.key === key) ? -1 : (state.active ? 1 : 0) + state.queued.length;
-  };
-  // The slot already holding this request, else the least loaded, the lowest first.
-  let file = slots.reduce((best, candidate) => load(candidate) < load(best) ? candidate : best);
+  const file = reservationFile(home, key, receipt);
   const owner = { token: randomUUID(), pid: process.pid, identity: identityOf(process.pid), key, receipt, metadata };
   const deadline = now() + timeoutMs;
   if (!owner.identity) throw new Error("cloud validation could not determine its exact queue process identity");
-  report(`CLOUD_VALIDATION_CAPACITY ${slots.length}: at most ${slots.length} active validation${slots.length === 1 ? "" : "s"} per account; excess requests wait in order`);
   const alive = (entry) => launcherAlive(entry, identityOf);
   let selected = false;
   // Waiting, a change waits up to the request's own deadline; admitted, it may be past that deadline after a long run,
@@ -127,11 +119,11 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
         const disposition = active.phase === "reserved" ? "terminal" : await recover(active);
         const launch = active.phase === "launching";
         const recorded = existsSync(active.receipt) ? regularJson(active.receipt) : null;
-        // A run the provider acknowledged, or a receipt, holds the account until the provider ends it, however old.
+        // An acknowledged run keeps its request reservation until the provider ends it, however old.
         // Only a launch with neither, past its window, whose every provider read proved nothing, is reclaimed.
         const reclaim = launch && !active.launch?.runId && recorded === null && disposition === "unknown" &&
           !(now() - Date.parse(active.launchingAt ?? active.launch?.startedAt) < launchWindowMs);
-        const identical = !drainUnbound && active.key === key && active.receipt === receipt;
+        const identical = active.key === key && active.receipt === receipt;
         // The identical request adopts the run its receipt names, active or launched but not yet listed or readable.
         const resume = identical && recorded?.status !== "abandoned" &&
           (disposition === "active" || (launch && UNPROVEN.has(disposition) && recorded !== null));
@@ -148,15 +140,7 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
         });
       }
       if (selected) break;
-      // A slot that is free with nobody waiting takes this request rather than leaving it behind a long run.
-      const free = slots.find((candidate) => candidate !== file && load(candidate) === 0);
-      if (free && active?.token !== owner.token) {
-        await update((state) => { state.queued = state.queued.filter((entry) => entry.token !== owner.token); });
-        file = free;
-        await update((state) => { state.queued.push(owner); });
-        continue;
-      }
-      if (now() >= deadline) throw Object.assign(new Error(`${BUSY}: this request did not launch before its queue deadline; every validation slot stayed taken. Retry the same request after one settles`), { code: BUSY });
+      if (now() >= deadline) throw Object.assign(new Error(`${BUSY}: this request did not launch before its recovery deadline. Retry the same request to resume its reservation`), { code: BUSY });
       await wait(Math.min(sleepMs, Math.max(1, deadline - now())), signal);
     }
     // Called before the provider run with its launch nonce, and again with the run and session ids the moment it is acknowledged.
@@ -168,7 +152,14 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
       if (requirements?.outcomeTransport) state.active.metadata={...state.active.metadata,outcomeTransport:requirements.outcomeTransport};
       if (requirements?.managedHost === true) state.active.metadata = {...state.active.metadata,managedHost:true};
     });
-    return await action({ launching });
+    // An explicit provider refusal proves this attempt did not start a run. Drop its nonce before waiting to retry.
+    const launchRefused = () => update((state) => {
+      if (state.active?.token !== owner.token) throw new Error("cloud validation admission no longer belongs to this request");
+      state.active.phase = "reserved";
+      delete state.active.launch;
+      delete state.active.launchingAt;
+    });
+    return await action({ launching, launchRefused });
   } catch (error) {
     unresolved = error?.launchUncertain || ["CLOUD_CALL_TIMEOUT", "CLOUD_RUN_NOT_CREATED"].includes(error?.code);
     throw error;
@@ -176,9 +167,8 @@ export async function withCloudValidationAdmission({ home, account, key, receipt
     await update((state) => {
       state.queued = state.queued.filter((entry) => entry.token !== owner.token);
       if (state.active?.token !== owner.token) return;
-      if (drainUnbound) { state.active = null; return; }
       const latest = existsSync(receipt) ? regularJson(receipt) : null;
-      // A request that never launched and still finds the receipt abandoned leaves the account free; one that launched,
+      // A request that never launched and still finds the receipt abandoned releases the request; one that launched,
       // or polled a run whose receipt was abandoned during its poll, holds until the provider ends that run.
       const refused = abandonedBefore && state.active.phase === "reserved" && latest?.status === "abandoned";
       if (latest && !TERMINAL.has(latest.status) && !refused) Object.assign(state.active, { phase: "running", pid: null, identity: null });
@@ -196,18 +186,23 @@ function entryView(entry) {
 }
 
 /**
- * Abandon's one release step for a request, with or without its receipt: the request's queue reservation, found by its
- * request key in any account's queue, is released once its launcher is gone. A launcher that is still alive keeps it:
+ * Abandon releases the exact request's reservation once its launcher is gone, including an unambiguous receipt-less
+ * launch from before an account pin. A launcher that is still alive keeps it:
  * without a receipt abandon refuses, and with one abandon still marks the receipt. `receipt` is null when the launch
  * wrote none, else `{ plan, write, runId }`: the dry run's receipt change, its synchronous write, done under the queue
  * lock so no resume or release interleaves, and the run id it ends (null for a terminal receipt). Without confirm it
  * reports the plan and changes nothing. Every run this abandon ends is marked abandoned in the routine ledger through
  * `markRun`; the release is the person's way out when the provider never ends or lists that run.
  */
-export async function releaseValidationReservation({ home, key, receipt = null, confirm = false, unconfirmed, markRun, identityOf = readProcessIdentity }) {
-  const queues = queuesDir(home);
-  const file = (existsSync(queues) ? readdirSync(queues) : []).map((name) => path.join(queues, name, "queue.json"))
-    .find((candidate) => existsSync(candidate) && readQueue(candidate).active?.key === key);
+export async function releaseValidationReservation({ home, key, receiptFile, receipt = null, confirm = false, unconfirmed, markRun, identityOf = readProcessIdentity }) {
+  const candidate = reservationFile(home, key, receiptFile);
+  let file = readQueue(candidate).active?.key === key ? candidate : null;
+  if (!file && !receipt) {
+    const matches = reservationFiles(home).filter((other) => {
+      try { return readQueue(other).active?.key === key; } catch { return false; }
+    });
+    if (matches.length === 1) file = matches[0];
+  }
   if (!file && !receipt) throw new Error("no cloud task exists to poll and no queue reservation holds this request");
   const live = (entry) => {
     if (!launcherAlive(entry, identityOf)) return false;
@@ -289,11 +284,8 @@ function locateLaunch(launch, remote) {
   return null;
 }
 
-// An inventory cut at LIST_RUNS_PAGES is read, not refused, so a lost launch is still reclaimed past its window on a
-// standing routine whose run history outgrew the limit. Runs are listed newest first and no other validation launches
-// while a reservation holds the account, but dispatch runs on the same standing routine outside the queue, so enough
-// newer dispatch runs can push a launch that did happen past the limit; that rare launch is then reclaimed while it may
-// still run. Any other thrown provider read leaves the run unreadable.
+// A bounded inventory can miss an older nonce. As with a complete empty read, reclaim an unacknowledged launch
+// only after its recovery window. A failed provider read leaves that launch unreadable.
 const unproven = (error) => error instanceof IncompleteRunInventory ? "unknown" : "unreadable";
 
 /**

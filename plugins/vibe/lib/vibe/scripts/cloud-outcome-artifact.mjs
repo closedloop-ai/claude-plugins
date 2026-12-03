@@ -1,3 +1,4 @@
+import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
 import { capturedJson, jsonValueAt } from "./captured-json.mjs";
 
@@ -206,6 +207,54 @@ export function probeFailureLine(text, { bytes = FAILURES_MESSAGE_BYTES, redact 
   return found.size === 1 ? boundedFailureLine(JSON.parse([...found][0]), bytes, label) : "";
 }
 
+export const DIAGNOSTIC_LABEL = "VIBE_VALIDATION_FAILURES";
+const DIAGNOSTIC_BYTES = 320;
+const ARTIFACT_DIAGNOSTIC_BYTES = 512 * 1024;
+
+/** Redact before truncating so a clipped token never becomes an unrecognized secret. */
+export function boundedDiagnostic(value, secrets = []) {
+  const plain = String(value ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]/g, "");
+  const clean = redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), plain));
+  const bytes = Buffer.from(clean);
+  if (bytes.length <= DIAGNOSTIC_BYTES) return clean;
+  let end = DIAGNOSTIC_BYTES;
+  while ((bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8");
+}
+
+/** Keep only bounded channels for numeric lane positions. The size applies to the actual JSON bytes. */
+export function boundedDiagnostics(records, maxBytes = ARTIFACT_DIAGNOSTIC_BYTES) {
+  if (!records || typeof records !== "object" || Array.isArray(records)) return {};
+  const diagnostics = {};
+  let remaining = maxBytes - 2;
+  for (const [key, channels] of Object.entries(records)) {
+    if (!/^lane\d{1,5}$/.test(key) || !Array.isArray(channels) || channels.length !== 2 ||
+        channels.some((value) => typeof value !== "string" || Buffer.byteLength(value) > DIAGNOSTIC_BYTES)) continue;
+    const clean = channels.map((value) => boundedDiagnostic(value));
+    if (!clean.some(Boolean)) continue;
+    const size = Buffer.byteLength(JSON.stringify({ [key]: clean })) - 1;
+    if (size > remaining) break;
+    remaining -= size;
+    diagnostics[key] = clean;
+  }
+  return diagnostics;
+}
+
+/** Supplemental diagnostics fit beside an inline outcome without changing the fixed-width evidence. */
+export function diagnosticLine(records, bytes = 1200) {
+  const diagnostics = boundedDiagnostics(records, bytes - DIAGNOSTIC_LABEL.length - 1);
+  return Object.keys(diagnostics).length ? DIAGNOSTIC_LABEL + " " + JSON.stringify(diagnostics) : "";
+}
+
+function readDiagnosticLine(log) {
+  for (const match of String(log ?? "").matchAll(failuresAt(DIAGNOSTIC_LABEL))) {
+    const record = jsonValueAt(log, match.index + match[0].length);
+    const diagnostics = boundedDiagnostics(record, FAILURES_LINE_BYTES);
+    if (Object.keys(diagnostics).length) return diagnostics;
+  }
+  return {};
+}
+
 export const MACHINE_OUTCOMES = "machine-v2";
 /** Encode the exact approved request and machine outcomes. The caller has already checked the actual checkout, cloud marker and origin. */
 export function encodeOutcomes({ key, commit, host, repository, directory, lanes, probe = -1 }) {
@@ -406,7 +455,7 @@ export function checkOutcomeArtifact(request) {
 }
 export const outcomeArtifact = (request) => request.resultArtifact?.kind === "validation-outcomes";
 export function readOutcomeReport(log, request, context, artifactReader) {
-  let encoded, artifact;
+  let encoded, artifact, diagnostics;
   if (outcomeArtifact(request)) {
     artifact = artifactPointer(log, request);
     const fetched = artifactReader(request, artifact);
@@ -416,9 +465,10 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       commit: fetched?.commit ?? artifact.commit,
       sha256: fetched?.sha256 ?? artifact.sha256,
     };
-    if (!stored || Object.keys(stored).sort().join() !== "encoded,version" || stored.version !== 1)
+    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "version"].includes(key)) || stored.version !== 1)
       fail("artifact is not an allowlisted versioned report");
     encoded = stored.encoded;
+    diagnostics = boundedDiagnostics(stored.diagnostics);
   } else {
     // Only a record of the exact encoded size this request's lanes produce is one: the agent's prose can follow the
     // marker with a word ("VIBE_OUTCOMES_V1 emitted") or a cut copy, and neither is a second record.
@@ -429,5 +479,5 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       fail("has conflicting or oversized inline evidence");
     encoded = records[0];
   }
-  return { ...decodeOutcomes(encoded, context), ...(artifact ? { artifact } : {}) };
+  return { ...decodeOutcomes(encoded, context), diagnostics: diagnostics ?? readDiagnosticLine(log), ...(artifact ? { artifact } : {}) };
 }

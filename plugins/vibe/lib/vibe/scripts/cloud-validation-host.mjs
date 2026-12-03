@@ -4,6 +4,8 @@ import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSy
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
+export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
 const UNPRIVILEGED_FALLBACK = 65534;
@@ -104,47 +106,6 @@ export function hostNetworkEnvironment(current) {
 /** The environment of a root setup command: the actor's standard environment plus the host's own network settings. */
 export function rootSetupEnvironment(env, current, checkout) {
   return rootSetupGitEnvironment({ ...env, ...hostNetworkEnvironment(current) }, checkout);
-}
-
-/**
- * `text` with each URL's userinfo (a credential) replaced by `<redacted>`, through the authority's last `@`, and the
- * same for a schemeless `user:password@host` such as a proxy set without a scheme. A password may hold `#`, `?`, `@`
- * or a slash, so a path with an `@` after a port may go too.
- */
-export function redactUserinfo(text) {
-  return String(text).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)(?:[^/:@]+:.*|[^/]+)@/gis))
-    .replace(/[^\s"']+/g, (part) => throughLastAt(part, /(^|[=(<,;])[^/@=(<,;:]+:(?!\/\/).*@/s, /[/?#@]/));
-}
-
-/** `word` with what `pattern` finds up to its last `@` (one not followed by a `not` character) redacted, in time linear in the word. */
-function throughLastAt(word, pattern, not = /[]/) {
-  let end = word.length + 1;
-  do end = word.lastIndexOf("@", end - 2) + 1; while (end > 1 && not.test(word[end] ?? ""));
-  return word.slice(0, end).replace(pattern, "$1<redacted>@") + word.slice(end);
-}
-
-const SECRET_VALUE = /(?<![\w-])((?=[\w-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|(?:API|PRIVATE|ACCESS)[_-]?KEY|CREDENTIAL|AUTH))[\w-]+\\*["']?)(\s*[=:]\s*)(\\+"[^"]*"|"[^"]*"|'[^']*'|\S+)/gi;
-
-/** What a delimiter after the value's first `@` starts, if it can be another secret's name; else nothing. */
-function afterAt(value) {
-  const rest = value.slice(value.indexOf("@")).replace(/^[^;,&"'{}]*/, "");
-  return /[=:]|bearer|cookie/i.test(rest) ? rest : "";
-}
-
-/**
- * `text` with userinfo (redactUserinfo, and a URL's through its word's last `@`), bearer tokens, cookies, known token
- * shapes, secret-named assignments and options replaced by `<redacted>`. A secret-named value that holds an `@` goes
- * first and keeps one, so no part of it is left as a host and a URL around it is still read as one; `afterAt` leaves an
- * unquoted one's rest to the rules below. A URL's own user name is left to the URL rule. Other values wait for the
- * bearer pass, which needs the word before the token.
- */
-export function redactSecrets(text) {
-  return redactUserinfo(String(text ?? "").replace(SECRET_VALUE, (all, key, sep, value, at, whole) => value.includes("@") && whole.slice(at - 3, at) !== "://" ? `${key}${sep}<redacted>@<redacted>${/^\\*["']/.test(value) ? "" : afterAt(value)}` : all).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)[^/:@]+:.*@/is)))
-    .replace(/\b((?:set-)?cookie["']?\s*[:=]).*/gi, "$1 <redacted>")
-    .replace(/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <redacted>")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{8,}|glpat-[\w-]{8,}|AKIA[A-Z0-9]{16})\b|(?<![\w-])(?=[\w-]*eyJ)[\w-]+\.[\w-]+\.[\w-]*/g, "<redacted>")
-    .replace(/(?<![\w-])((?=([\w-]*?--))\2(?=[\w-]*(?:TOKEN|PASSWORD))[\w-]+\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1<redacted>")
-    .replace(SECRET_VALUE, "$1$2<redacted>");
 }
 
 /**
@@ -699,8 +660,7 @@ const TOOL_ROOT = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
 /**
  * The writer's outcome identity, built from the plan the runner already holds. The plan carries only the plain fields
  * the lanes do not give: a long opaque copy of them was mis-transcribed by the cloud agent (cse_01H58iad1kG6cfaiG3mSZnoM
- * cut the plan's last brace). Its shape is outcomeSpec's in cloud-outcome-instruction.mjs, which this single shipped
- * file cannot import; a test holds the two equal.
+ * cut the plan's last brace). Its shape is outcomeSpec's in cloud-outcome-instruction.mjs, which the host runner does not import; a test holds the two equal.
  */
 export function hostOutcomeSpec(plan) {
   const { key, repository, probe, frozen, artifact } = plan.reporter;
