@@ -1032,7 +1032,7 @@ test('ISS-14116 the validation brief waits past the Bash ten-minute limit and ke
   for (const rule of ['moves a longer command to the background itself', 'never start the lane again', 'never after a pipe',
     'never infer one from the output', '"exitCode": null', '"notRun"', '"tail"', '"diagnosis"',
     'Your final message keeps the result line and any reporter-directed diagnostic lines under 1,800 characters',
-    'When the reporter prints a VIBE_VALIDATION_FAILURES line, copy it exactly after the result line',
+    'Copy the reporter\'s complete result line, including any VIBE_VALIDATION_FAILURES or VIBE_OUTCOME_PUBLICATION suffix',
     'a foreground `until` loop', 'shorten or drop tails to fit']) {
     assert.ok(brief.includes(rule), rule);
   }

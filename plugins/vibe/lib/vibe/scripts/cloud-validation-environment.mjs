@@ -1,6 +1,7 @@
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
-import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, OUTCOMES_MARKER } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, OUTCOMES_MARKER, PUBLICATION_MARKER, probeFailureLine } from "./cloud-outcome-artifact.mjs";
+import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, renameSync } from "node:fs";
 import path from "node:path";
@@ -22,6 +23,8 @@ const OPTIONAL_PROOF_KEYS = ["controlNamespace", "chromium1254", "docker", "dock
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
+const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
+const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]` on the exact tooling checkout and the same pinned account and environment';
 const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
 const CONTROL_PORTS = /(?:--filter(?:=|\s+)|-F\s+)(?:@repo\/)?control\b|\bpkgs-a\b|\bweb-stack-env\b/i;
 const AFFECTED = new Map([
@@ -147,23 +150,48 @@ export function requiredCloudEnvironment(lanes) {
     .map(({ name, prerequisites }) => ({ name, ...prerequisites }));
 }
 
+/** Name the command that stopped a measured capability, including the component check of a composite capability. */
+function capabilityRefusal(key, failures) {
+  const components = { dockerBootstrap: { compose: "docker compose version", vfsDaemon: "dockerd (vfs)",
+    vfsHello: "docker run --rm hello-world (vfs)" }, display: { electronVersion: "xvfb-run electron --version",
+    electronWindow: "xvfb-run Electron window smoke" } };
+  const component = Object.entries(components[key] ?? {}).find(([name]) => failures[name]);
+  const entry = component ? failures[component[0]] : failures[key];
+  if (!entry) return key;
+  const step = [component?.[1], entry.reason].filter(Boolean).join(": ") || "probe command";
+  const exit = entry.exitCode === null ? "no process exit" : `exit ${entry.exitCode}`;
+  const stderr = entry.tail.join(" | ").replace(/\s+/g, " ");
+  return `${key}: ${step} (${exit})${stderr ? `: ${stderr}` : ""}`;
+}
+
 /** Reject dependent lanes before provider I/O until the exact account image and committed host runner are proven. */
 export function admitCloudEnvironment(lanes, { home, environmentId, pin, currentAccount, tool, now = Date.now() }) {
   const affected = requiredCloudEnvironment(lanes);
   if (affected.length === 0) return null;
   const usable = pin?.environmentId === environmentId && pin?.accountUuid === currentAccount && validTool(tool);
   const proof = usable ? matchingProof(home, pin, tool, now) : null;
+  const line = probeFailureLine(proof?.failureLine, { redact: redactSecrets });
+  const failures = line ? JSON.parse(line.slice(FAILURES_LABEL.length + 1)) : {};
+  const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
-    const missing = capabilities.filter((key) => proof?.checks?.[key] !== true);
+    const missing = capabilities.filter((key) => proof?.checks?.[key] !== true).map((key) => {
+      const detail = capabilityRefusal(key, failures);
+      if (proof && detail === key) noDetails.add(key);
+      return detail;
+    });
     const lane = lanes.find((entry) => entry.name === name);
     if (lane.workflow) missing.unshift("non-root workflow step execution");
     return missing.length ? [`${name} (${missing.join(", ")})`] : [];
   });
   if (problems.length && tool === undefined) {
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof, and the request names no runtimeTool; add the tooling commit and ref the capability probe measured and submit it again, or run on L2 (remote slot heavy)`);
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, then set runtimeTool.commit and runtimeTool.ref to that commit and ref, or run on L2 (remote slot heavy)`);
+  }
+  if (problems.length && !proof) {
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} have no current exact environment, account and tooling proof. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, or run on L2 (remote slot heavy)`);
   }
   if (problems.length) {
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} have no current exact environment, account and tooling proof; run on L2 (remote slot heavy)`);
+    const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST} to collect them` : "";
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${detail}; run on L2 (remote slot heavy)`);
   }
   // Every cloud E2E lane runs its own committed workflow command on the portable route: the managed host runs only a
   // lane's bare command, which skips the Desktop workflow's pre-suite steps (verify Electron binary, build, D-Bus, keyring).
@@ -202,7 +230,9 @@ export function confirmCloudEnvironment({ home, pin, environmentId, tool, sessio
     && Object.keys(evidence.checks).every((key) => [...PROOF_KEYS, ...OPTIONAL_PROOF_KEYS].includes(key) && typeof evidence.checks[key] === "boolean")
     && PROOF_KEYS.every((key) => typeof evidence.checks[key] === "boolean");
   const checks = valid ? evidence.checks : Object.fromEntries([...PROOF_KEYS, ...OPTIONAL_PROOF_KEYS].map((key) => [key, false]));
-  writeAtomic(proofPath(home, pin), { schema: PROOF_SCHEMA, ...pin, tool, sessionId, at: now, checks });
+  const failureLine = probeFailureLine(outcome?.stdoutTail, { redact: redactSecrets });
+  writeAtomic(proofPath(home, pin), { schema: PROOF_SCHEMA, ...pin, tool, sessionId, at: now, checks,
+    ...(failureLine ? { failureLine } : {}) });
   return Boolean(valid);
 }
 
@@ -251,8 +281,8 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     // The runner prints its record first, but its timing lines come before it in the output file, and the
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
-    ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole.`] : []),
-    ...(reporter && !reporter.artifact ? [`If the result line includes ${DIAGNOSTIC_LABEL}, keep the complete line. Otherwise, read any separate supplemental diagnostics with \`grep -m1 '^${DIAGNOSTIC_LABEL} ' ${target}.out\` in its own Bash call.`] : []),
+    ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
+      `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
 }

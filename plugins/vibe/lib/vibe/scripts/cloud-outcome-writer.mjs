@@ -23,6 +23,7 @@ import {
   boundedDiagnostic,
   boundedDiagnostics,
   checkOutcomeArtifact,
+  diagnosticSecrets,
   diagnosticLine,
   DIAGNOSTIC_BYTES,
   encodeOutcomes,
@@ -33,6 +34,8 @@ import {
   outcomeLine,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
+  OUTCOME_LOG_LIMIT,
+  PUBLICATION_MARKER,
 } from "./cloud-outcome-artifact.mjs";
 
 const deny = (message) => {
@@ -51,7 +54,14 @@ function gitOutput(args, input, cwd) {
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       timeout: 30000,
     });
-  } catch {
+  } catch (error) {
+    if (args[0] === "push") {
+      // Classify the push without returning Git output, which can contain credential-bearing URLs.
+      const denied = /permission.*denied|access denied|not (?:authorized|allowed)|authentication failed|write access.*not granted|error: (?:403|401)\b|returned error: (?:403|401)\b/i
+        .test(error.stderr ?? "");
+      throw Object.assign(new Error("cloud outcome writer: git push failed; inspect the provider session privately"),
+        { publication: denied ? "push-denied" : "push-failed" });
+    }
     deny("git " + args.find((arg) => !arg.includes("=") && arg !== "-c") + " failed; inspect the provider session privately");
   }
 }
@@ -198,9 +208,7 @@ export function machineOutcomes(spec, directory) {
   requireOutcomeCapacity(spec.names.length, spec.artifact);
   const records = [];
   const diagnostics = {};
-  const secrets = [...new Set(Object.entries(process.env)
-    .filter(([key, value]) => value?.length >= 8 && /TOKEN|SECRET|PASSWORD|PASSWD|API.?KEY|PRIVATE.?KEY|ACCESS.?KEY|CREDENTIAL|AUTH/i.test(key))
-    .map(([, value]) => value))].sort((a, b) => b.length - a.length);
+  const secrets = diagnosticSecrets();
   const lanes = spec.names.map((name, index) => {
     const file = path.join(directory, index + ".json"),
       fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -227,7 +235,7 @@ export function machineOutcomes(spec, directory) {
         capture,
       );
       if (read.frozen) evidence.frozen = read.frozen;
-      if (read.failures) failures = probeFailureLine(read.failures);
+      if (read.failures) failures = probeFailureLine(read.failures, { redact: (value) => boundedDiagnostic(value, secrets) });
       evidence.privateStreams[ch] = read.stream;
       tails[ch] = read.diagnostic ?? "";
       if (read.checks) evidence.checks = read.checks;
@@ -300,9 +308,9 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics) {
       git("status", "--porcelain")
     )
       deny("unexpected outcome parent, tree or status");
-    const push = at("push", "--porcelain", url, child + ":" + ref);
-    if (!push.includes("[new branch]") || git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
-      deny("result reference was not newly published at the outcome commit");
+    at("push", "--porcelain", "--force-with-lease=" + ref + ":", url, child + ":" + ref);
+    if (git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
+      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit"), { publication: "push-failed" });
     return ARTIFACT_MARKER + " " + child + ":" + hash;
   } finally {
     rmSync(publisher, { recursive: true, force: true });
@@ -313,12 +321,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
     const { encoded, failures, diagnostics } = machineOutcomes(spec, process.argv[3]);
-    const line = spec.artifact ? publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics) : outcomeLine(encoded);
-    const detail = !spec.artifact && diagnosticLine(diagnostics, 1750 - Buffer.byteLength(line) - Buffer.byteLength(failures),
-      { attached: Boolean(failures) });
-    // Probe and preflight failures must immediately follow the machine record. Attach any other details to that record.
-    const record = [line, detail].filter(Boolean).join(failures ? " " : "\n");
-    process.stdout.write([record, failures].filter(Boolean).join("\n") + "\n");
+    let line = outcomeLine(encoded);
+    let publication = "";
+    if (spec.artifact) {
+      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics); }
+      catch (error) {
+        publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
+      }
+    }
+    if (publication && line.length > OUTCOME_LOG_LIMIT) {
+      process.stdout.write(publication + "\n");
+      process.exitCode = 1;
+    } else {
+      const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
+      const detail = (!spec.artifact || publication) && diagnosticLine(diagnostics, budget, { attached: true });
+      // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
+      const record = [line, detail, publication].filter(Boolean).join(" ");
+      process.stdout.write([record, failures].filter(Boolean).join("\n") + "\n");
+    }
   } catch (e) {
     process.stderr.write(
       (String(e.message).startsWith("cloud outcome writer:") ||

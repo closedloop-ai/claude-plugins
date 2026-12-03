@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
-import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 import { TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 
@@ -110,8 +110,8 @@ const copyFinalFailures = (label) => `When the reporter's output has a ${label} 
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
-  const failures = artifact ? [] : [
-    `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} suffix. When the reporter prints a ${DIAGNOSTIC_LABEL} line, copy it exactly after the result line in your final message. These count toward the 1,800 characters.`,
+  const failures = [
+    `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} or ${PUBLICATION_MARKER} suffix. This line is required in your final message and counts toward the 1,800 characters.`,
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
   if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
@@ -119,7 +119,7 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
     artifact
-      ? "The managed runner runs the shipped reporter itself after its lanes. It publishes the typed outcomes JSON as one child commit on the authorized fresh result branch, and its first output line is the verified result pointer. Do not run a reporter yourself; report that line."
+      ? `The managed runner runs the shipped reporter itself after its lanes. It pushes and verifies the authorized result branch. Read the verified result pointer or the ${PUBLICATION_MARKER} refusal or fallback from its output before you finish. Do not run a reporter yourself.`
       : "The managed runner runs the shipped reporter itself after its lanes, and its first output line is the bounded machine record. Do not run a reporter yourself; keep that line in the run log by reading the runner's output.",
     ...failures,
   ].join("\n\n");
@@ -142,7 +142,7 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     reporter.reporter,
     ...(artifact
       ? [
-          "The reporter will publish only the typed outcomes JSON, as one child commit on the explicitly authorized fresh result branch. Its first output line is the complete verified result pointer. It refuses a previously existing result branch.",
+          `Run the reporter command above before writing a summary. This command builds, pushes and verifies the result-only child commit on the authorized fresh branch. Wait for its output, including when lanes fail. Copy its verified result pointer or its ${PUBLICATION_MARKER} refusal or fallback. If Bash denies the reporter call, report that denial verbatim.`,
         ]
       : []),
     ...failures,

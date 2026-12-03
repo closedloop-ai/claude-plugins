@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-15055: Cloud outcomes retain bounded redacted failure details. A caller-written lane that differs from its named CI recipe is flagged in the receipt.
 - ISS-15048: The reconnect supervision regression releases its live timer when the test fails.
 - ISS-15066: A new pull request needs its full package test and compatibility tasks run on the head merged with current main. Pushes and open pull requests only warn.
+- ISS-15068: Cloud validation returns the measured capability failure, carries redacted failed-test excerpts on the required result line, and recovers inline outcomes or explains a missing result branch.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 48 words longer than v1.1.122. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.122

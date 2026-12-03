@@ -716,6 +716,7 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
   const actor = validationHostActor();
   const runtime = { workspace: false, nonRoot: false, ports: false, chromium: false, gitUtc: false };
   const details = {};
+  const measure = (name, step, binary, args, options) => details[name] = { ...run(binary, args, options), step };
   try {
     const marker = path.join(sandbox, "restricted");
     const child = path.join(sandbox, "probe.cjs");
@@ -726,15 +727,20 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     const options = { cwd: sandbox, env: environment, ...actor, timeout: 120_000 };
     // The actor finds node on its PATH, as every lane does: the runner's own binary can sit in root's closed home
     // (the cloud setup puts Node 24 in $HOME/.node24), which the actor cannot execute.
-    details.nonRoot = run("node", [child, marker], options);
+    measure("nonRoot", "node probe.cjs (actor UID and file permissions)", "node", [child, marker], options);
     runtime.nonRoot = details.nonRoot.exitCode === 0;
     const [binary,argv] = inControlNamespace("node",["-e","const net=require('node:net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>s.close());"]);
-    details.controlNamespace = run(binary,argv,options);
+    const namespace = measure("controlNamespace", [binary, ...argv.slice(0, 3)].join(" "), binary, argv, options);
+    // The wrapper uses 78 when bringing loopback up fails. A spawn failure also uses 78 but records a diagnosis.
+    if (namespace.exitCode === 78 && !namespace.diagnosis) namespace.step = "ip link set lo up (inside unshare)";
     runtime.controlNamespace = runtime.nonRoot && details.controlNamespace.exitCode === 0;
     const leases = [];
     try {
       for (let index = 0; index < 10; index++) leases.push(reserveCloudPorts(path.join(directory, "capability-ports")));
       runtime.ports = leases.every((lease, index) => index === 0 || lease.first > leases[index - 1].last);
+      if (!runtime.ports) details.ports = { step: "reserveCloudPorts", exitCode: null, diagnosis: "port reservations overlapped" };
+    } catch (error) {
+      details.ports = { step: "reserveCloudPorts", exitCode: null, diagnosis: error.message };
     } finally { for (const lease of leases) lease.release(); }
     const sample = path.join(sandbox, "packages/check");
     mkdirSync(sample, { recursive: true });
@@ -743,10 +749,11 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     writeFileSync(path.join(sample, "package.json"), '{"name":"vibe-runtime-workspace","scripts":{"build":"node build.cjs"}}');
     writeFileSync(path.join(sample, "build.cjs"), 'require("node:fs").writeFileSync("dist.js", "workspace build ran")');
     if (process.getuid() === 0) ownTree(sandbox, actor);
-    details.workspace = run("pnpm", ["--filter", "vibe-runtime-workspace", "build"], options);
+    measure("workspace", "pnpm --filter vibe-runtime-workspace build", "pnpm", ["--filter", "vibe-runtime-workspace", "build"], options);
     runtime.workspace = details.workspace.exitCode === 0 && existsSync(path.join(sample, "dist.js"));
+    if (details.workspace.exitCode === 0 && !runtime.workspace) details.workspace.diagnosis = "build did not produce dist.js";
     // chromium1254 is the setup's browser revision alone; chromium is the actor's headless launch of it.
-    details.chromiumInstall = run("test", ["-x", HEADLESS_SHELL], options);
+    measure("chromiumInstall", `test -x ${HEADLESS_SHELL}`, "test", ["-x", HEADLESS_SHELL], options);
     runtime.chromium1254 = details.chromiumInstall.exitCode === 0;
     if (runtime.chromium1254) {
       // Root fetches the pinned Playwright with the host's network settings, as root setup installs a lane's
@@ -756,18 +763,18 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
       const browser = path.join(sandbox, "browser");
       mkdirSync(browser);
       writeFileSync(path.join(browser, "package.json"), '{"name":"vibe-runtime-browser","private":true}');
-      details.chromiumFetch = run("pnpm", ["add", "--ignore-workspace", "playwright@" + BROWSER_VERSION],
+      measure("chromiumFetch", `pnpm add --ignore-workspace playwright@${BROWSER_VERSION}`, "pnpm", ["add", "--ignore-workspace", "playwright@" + BROWSER_VERSION],
         { cwd: browser, env: rootSetupEnvironment(environment, process.env, browser), timeout: 120_000 });
       if (process.getuid() === 0) ownTree(sandbox, actor);
       if (details.chromiumFetch.exitCode === 0) {
-        details.chromiumLaunch = run("pnpm", ["exec", "playwright", "screenshot", "--browser=chromium", "data:text/html,probe", path.join(sandbox, "probe.png")],
+        measure("chromiumLaunch", "pnpm exec playwright screenshot --browser=chromium", "pnpm", ["exec", "playwright", "screenshot", "--browser=chromium", "data:text/html,probe", path.join(sandbox, "probe.png")],
           { ...options, cwd: browser });
         runtime.chromium = details.chromiumLaunch.exitCode === 0;
       }
     }
-    details.gitUtc = run("git", ["log", "-1", "--format=%ad", "--date=iso-strict-local"], { cwd: checkout, env: environment });
+    measure("gitUtc", "git log -1 --format=%ad --date=iso-strict-local", "git", ["log", "-1", "--format=%ad", "--date=iso-strict-local"], { cwd: checkout, env: environment });
     try { runtime.gitUtc = details.gitUtc.exitCode === 0 && Boolean(canonicalGitTimestamp(details.gitUtc.stdoutTail.trim())); }
-    catch { /* Preserve the failed exact UTC probe. */ }
+    catch { details.gitUtc.diagnosis = "git log did not emit a valid UTC timestamp"; }
     return { checks: runtime, details };
   } finally { rmSync(sandbox, { recursive: true }); }
 }

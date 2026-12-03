@@ -43,7 +43,7 @@
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, outcomeTransportBytes, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, outcomeTransportBytes, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
@@ -906,7 +906,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   });
   let artifact;
   if (machine) for (const [index,row] of machine.lanes.entries()) if(row.combinedOutput) lanes[index].combinedOutput=row.combinedOutput;
-  if (request.resultArtifact) {
+  if (request.resultArtifact && (!outcomeArtifact(request) || result.artifact)) {
     artifact = result.artifact;
     if (artifact?.path !== request.resultArtifact.path || artifact?.branch !== request.resultArtifact.branch
       || !/^[0-9a-f]{40}$/.test(artifact?.commit ?? "") || !/^[0-9a-f]{64}$/.test(artifact?.sha256 ?? "")) {
@@ -953,7 +953,14 @@ function reportedLane(lane, reported, structured,index,managedHost) {
 export function readValidationArtifact(request, artifact, { run = runCommand, gitRead = git } = {}) {
   const ref = `refs/vibe/cloud-validation/${sha256(`${request.commit}:${artifact.branch}`)}`;
   const fetched = run("git", ["-C", request.worktree, "fetch", "--force", "origin", `refs/heads/${artifact.branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
-  if (fetched.status !== 0) throw new Error(`cloud validation result branch fetch failed: ${firstLine(fetched.stderr || fetched.error?.message)}`);
+  if (fetched.status !== 0) {
+    const reason = fetched.stderr || fetched.error?.message || "unknown error";
+    if (/^fatal: couldn't find remote ref\b/im.test(reason)) {
+      throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing; the cloud session did not leave a published result`),
+        { code: MISSING_RESULT_BRANCH });
+    }
+    throw new Error(`cloud validation result branch fetch failed: ${redactedLine(firstLine(reason))}`);
+  }
   const commit = gitRead(request.worktree, ["rev-parse", ref]);
   const discover = outcomeArtifact(request) && artifact.commit === undefined && artifact.sha256 === undefined;
   if ((!discover && commit !== artifact.commit) || gitRead(request.worktree, ["rev-parse", `${commit}^`]) !== request.commit) {
@@ -988,7 +995,8 @@ const PERMISSION_DENIAL = /Permission for this action (?:has been denied|was den
 
 /** A result that never arrived because the session was denied permission names that denial as the cause. */
 function deniedResult(log, error) {
-  const denial = /result branch fetch failed|requires machine outcome evidence/.test(error.message) && PERMISSION_DENIAL.exec(log)?.[0];
+  const missing = error.code === MISSING_RESULT_BRANCH || /result branch fetch failed|requires machine outcome evidence/.test(error.message);
+  const denial = missing && PERMISSION_DENIAL.exec(log)?.[0];
   return denial ? new Error(`cloud validation session was denied permission to run a command: ${redactedLine(denial).slice(0, DIAGNOSIS_CHARS)} (${error.message})`) : error;
 }
 

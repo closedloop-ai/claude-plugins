@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, startDockerProbe } from "./cloud-capability-probe.mjs";
-import { redactSecrets, redactUserinfo } from "./cloud-validation-host.mjs";
+import { probeCloudHostRuntime, redactSecrets, redactUserinfo } from "./cloud-validation-host.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 
 const COMMIT = "a".repeat(40);
@@ -321,6 +321,16 @@ test("ISS-14874 AC-2 a passed probe's failed checks reach the validate lane resu
   assert.match(returned.electronVersion.tail.at(-1), /Electron failed to install correctly/);
   assert.equal(returned.electronVersion.tail[0], "GITHUB_TOKEN=<redacted>");
   assert.doesNotMatch(failed.lane.stdoutTail, /ghp_abcdefghijklmnop/);
+  const measureNamespace = (exitCode, stderrTail) => {
+    const host = probeCloudHostRuntime(path.join(f.root, "probe-state"), worktree, (command) => command === "unshare"
+      ? { exitCode, stderrTail } : { exitCode: 0, stdoutTail: "2026-12-03T12:00:00Z" });
+    return report(capabilityFailureLine({}, {}, { checks: { controlNamespace: host.checks.controlNamespace }, details: host.details })).lane.stdoutTail;
+  };
+  const denied = measureNamespace(1, "unshare: unshare failed: Operation not permitted\nTOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123");
+  assert.match(denied, /"controlNamespace":\{"exitCode":1,"reason":"unshare --user --map-current-user --net".*Operation not permitted/);
+  assert.doesNotMatch(denied, /ghp_|"docker":\{"exitCode"/);
+  const loopback = measureNamespace(78, "control-lane: ip: not found");
+  assert.match(loopback, /"controlNamespace":\{"exitCode":78,"reason":"ip link set lo up \(inside unshare\)".*ip: not found/);
   const copied = failed.output.trim().split("\n");
   for (const [how, message] of [["in backticks", copied.map((line) => "`" + line + "`").join("\n")], ["on the record's line", copied.join(" ")]]) {
     assert.equal(parse(failed.output, message).stdoutTail, failed.lane.stdoutTail, "the agent's copy " + how + " is read");

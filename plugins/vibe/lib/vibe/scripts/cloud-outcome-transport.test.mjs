@@ -20,6 +20,86 @@ const subject = {
 test("oversized unapproved validation refuses before dispatch with the exact split capacity", () => {
   assert.throws(() => validationBrief(subject), /resolves to 11 lanes, and the log holds at most 2; send at most 2 caller lanes per request or authorize a validation-outcomes resultArtifact/);
 });
+test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async () => {
+  const { encodeOutcomes, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
+  const { readValidationArtifact } = await import("./cloud-worker.mjs");
+  const request = { ...subject, lanes: specs.slice(0, 1), resultArtifact: {
+    kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/fixture",
+  } };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const stream = { bytes: 0, sha256: "b".repeat(64) };
+  const inline = outcomeLine(encodeOutcomes({ key, commit, repository: request.repository, host: "worker",
+    directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 1, privateStreams: { stdout: stream, stderr: stream } }] }));
+  const reader = (request, artifact) => readValidationArtifact(request, artifact, { run: () => ({ status: 128,
+    stderr: `fatal: couldn't find remote ref refs/heads/${artifact.branch}` }) });
+  const parse = (log, options) => parseValidationResult(log, request, { artifactReader: reader, ...options });
+  const imported = parse(inline + " VIBE_OUTCOME_PUBLICATION push-denied");
+  assert.equal(imported.lanes[0].exitCode, 1);
+  assert.equal(imported.artifact, undefined);
+  assert.throws(() => parse(inline, { requestKey: "f".repeat(64) }), /different request/);
+  assert.throws(() => parse("VIBE_OUTCOME_PUBLICATION push-denied"), /cloud session.*push.*denied/);
+  assert.throws(() => parse("assistant: done"), /publication.*may have been skipped/);
+  assert.throws(() => parse(inline, { artifactReader: () => ({ result: { version: 99 } }) }), /allowlisted versioned report/);
+});
+
+test("ISS-15068 the reporter returns a bounded inline result on push denial or a refusal when it cannot fit", async (t) => {
+  const { execFileSync, spawnSync } = await import("node:child_process");
+  const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { readValidationArtifact } = await import("./cloud-worker.mjs");
+  const fixture = makeHome("outcome-push-denied-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const gitAt = (...args) => git(worktree, args, fixture.home);
+  gitAt("config", "--unset", gitAt("config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"));
+  const commit = gitAt("rev-parse", "HEAD");
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(fixture.root, "bin");
+  mkdirSync(bin);
+  const gitBinary = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const secret = "credential-from-private-git-error";
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+case "$1" in
+  ls-remote) exit 0 ;;
+  push) echo 'remote: Write access to repository not granted. ${secret}' >&2; exit 128 ;;
+  *) exec '${gitBinary.replaceAll("'", "'\"'\"'")}' "$@" ;;
+esac
+`, { mode: 0o700 });
+  const artifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/fixture" };
+  const artifactReader = (request, pointer) => readValidationArtifact(request, pointer, { run: () => ({ status: 128,
+    stderr: `fatal: couldn't find remote ref refs/heads/${pointer.branch}` }) });
+  const run = (count) => {
+    const request = { ...subject, worktree, commit, lanes: specs.slice(0, count), resultArtifact: artifact };
+    const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+    const names = request.lanes.map(({ name }) => name);
+    for (const [index, name] of names.entries()) {
+      writeFileSync(join(dir, `${index}.json`), JSON.stringify({ name, exitCode: 1 }));
+      writeFileSync(join(dir, `${index}.stdout`), `FAILED tests/test_cloud.py::test_lane_${index}\n`);
+      writeFileSync(join(dir, `${index}.stderr`), "");
+    }
+    const spec = Buffer.from(JSON.stringify({ key, commit, repository: request.repository, names, probe: -1, artifact })).toString("base64url");
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, dir], {
+      cwd: worktree, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_REMOTE: "true" },
+    });
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
+    return { result, parse: () => parseValidationResult(result.stdout, request, { artifactReader }) };
+  };
+  const inline = run(2);
+  assert.equal(inline.result.status, 0, inline.result.stderr);
+  assert.match(inline.result.stdout, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied\n$/);
+  assert.deepEqual(inline.parse().lanes.map(({ stdoutTail }) => stdoutTail), [
+    "FAILED tests/test_cloud.py::test_lane_0", "FAILED tests/test_cloud.py::test_lane_1",
+  ]);
+  const oversized = run(3);
+  assert.equal(oversized.result.status, 1);
+  assert.equal(oversized.result.stdout, "VIBE_OUTCOME_PUBLICATION push-denied\n");
+  assert.throws(oversized.parse, /Git push was denied/);
+});
 test("a clipped one-of-eight provider log can import all approved artifact outcomes", async () => {
   const { encodeOutcomes, artifactPointer } = await import("./cloud-outcome-artifact.mjs");
   const req = {
@@ -355,7 +435,7 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   const stdout = [
     `${postamble}\x1b[31mFAILED tests/test_workflow.py::test_checkout - AssertionError\x1b[0m\n`
       + `ERROR tests/test_workflow.py::test_collect - RuntimeError: ${secret}\n${summary}\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
-    `${postamble}recipe exited before tests: ${escaped}\nCLOUD_WORKFLOW_LANE {}\n`,
+    `${postamble}FAILED tests/test_parallel.py::test_second_lane - AssertionError\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
   ];
   for (const [index, name] of names.entries()) {
     writeFileSync(join(dir, `${index}.stdout`), stdout[index]);
@@ -367,16 +447,22 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
     Buffer.from(JSON.stringify(spec)).toString("base64url"), dir], {
     cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", API_TOKEN: secret }, encoding: "utf8",
   });
-  const [pytest, fallback] = parseValidationResult(log, request).lanes;
+  const [required, supplemental] = log.trim().split("\n");
+  assert.equal(supplemental, undefined, "failure evidence travels on the required result line");
+  const condensed = `tool_result: ${required.slice(0, 400)}\nassistant: ${required}`;
+  const [pytest, fallback] = parseValidationResult(condensed, request).lanes;
   assert.deepEqual([
     /^FAILED tests\/test_workflow\.py::test_checkout\b/m.test(pytest.stdoutTail),
     /^ERROR tests\/test_workflow\.py::test_collect\b/m.test(pytest.stdoutTail),
     pytest.stdoutTail.includes(summary),
-    fallback.stdoutTail.startsWith("recipe exited before tests"),
+    /^FAILED tests\/test_parallel\.py::test_second_lane\b/m.test(fallback.stdoutTail),
     [pytest, fallback].every((lane) => lane.stderrTail.includes("last stderr warning")),
   ], [true, true, true, true, true]);
   assert.ok(Buffer.byteLength(log) < 1800);
   assert.doesNotMatch(log, new RegExp(secret));
+  const [marker, encoded, label, packed] = required.split(" ");
+  const legacy = `${marker} ${encoded}\n${label} ${Buffer.from(packed, "base64url").toString("utf8")}`;
+  assert.equal(parseValidationResult(legacy, request).lanes[0].stdoutTail, pytest.stdoutTail, "saved supplemental results still import");
 });
 
 test("fixed records preserve allowed frozen facts and reject a successful gate without its verdict", async () => {
@@ -435,7 +521,7 @@ test("a session denied permission to run its lanes is reported by its denial, an
   const fixture=makeHome("denied-runner-");t.after(fixture.cleanup);
   const worktree=join(fixture.root,"checkout");makeCheckout({...fixture,checkout:worktree,remoteUrl:"https://github.com/example/widgets.git"});
   const base=git(worktree,["rev-parse","HEAD"],fixture.home);
-  const missing=new Error("cloud validation result branch fetch failed: fatal: couldn't find remote ref refs/heads/vibe-validation-results/x");
+  const missing=Object.assign(new Error("missing result branch"), { code: "VIBE_RESULT_BRANCH_MISSING" });
   const validate=(branch,log,artifactReader=()=>{throw missing;},artifact=true)=>validateCommit({...subject,worktree,commit:base,branch,lanes:specs.slice(0,1),model:"model",
     claudeEnvironment:"env_01Fixture",pollMs:1000,...(artifact ? {resultArtifact:{kind:"validation-outcomes",path:".vibe-validation-outcomes-12345678.json",
       branch:"vibe-validation-results/"+branch}} : {})},{home:fixture.home,executor:NO_EXECUTOR,sleep:async()=>{},artifactReader,
@@ -450,12 +536,12 @@ test("a session denied permission to run its lanes is reported by its denial, an
     "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Undermining Oversight"].entries()) {
     await assert.rejects(validate("denied-"+index,"tool_result: "+text),(error)=>{
       assert.match(error.message,/^cloud validation session was denied permission to run a command: Permission for this action .*Undermining Oversight/);
-      assert.match(error.message,/result branch fetch failed/,"the read failure it caused stays named");
+      assert.match(error.message,/result branch .* is missing/,"the publication failure it caused stays named");
       return true;
     });
     await assert.rejects(validate("inline-"+index,"tool_result: "+text,undefined,false),/^Error: cloud validation session was denied permission.*requires machine outcome evidence/);
   }
-  await assert.rejects(validate("absent","assistant: done"),(error)=>error===missing,"no denial in the log: the read failure is the cause");
+  await assert.rejects(validate("absent","assistant: done"),/publication step may have been skipped or interrupted/);
   await assert.rejects(validate("other","Permission for this action has been denied. Reason: x",()=>({result:{}})),/^Error: cloud validation outcome artifact is not an allowlisted/,
     "a result that was pushed and is wrong keeps its own refusal");
 });
@@ -619,5 +705,5 @@ test("ISS-15038 validate picks a fresh outcomes artifact itself when the resolve
   assert.equal(lsRemote.length, 2, "the fresh branch is checked absent before each launch");
   assert.deepEqual(lsRemote[1], lsRemote[0], "the same request names the same branch, so a later poll of its receipt imports from it");
   assert.match(lsRemote[0].join(" "), new RegExp(`^ls-remote --refs origin refs/heads/vibe-validation-results/${commit.slice(0, 12)}-[a-f0-9]{12}$`));
-  assert.match(brief, /publish only the typed outcomes JSON, as one child commit on the explicitly authorized fresh result branch/);
+  assert.match(brief, /builds, pushes and verifies the result-only child commit on the authorized fresh branch/);
 });
