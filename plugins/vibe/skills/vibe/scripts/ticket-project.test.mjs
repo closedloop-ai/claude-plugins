@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { bindProviderInProcess, makeHome } from "./test-fixtures.mjs";
-import { backlogProjectQuestion, rememberBacklogProject, readTicketProjectEvidence, recordTicketProjectObservation, resolveBacklogProject, savedBacklogProject, ticketWorkStart } from "./ticket-project.mjs";
+import { backlogProjectQuestion, namedTicketProject, projectWriteProblem, rememberBacklogProject, readTicketProjectEvidence, recordTicketProjectObservation, resolveBacklogProject, savedBacklogProject, ticketWorkStart } from "./ticket-project.mjs";
 import { readVibeUserConfig, updateVibeUserConfig } from "../../../lib/vibe/scripts/vibe-user-config.mjs";
 
 bindProviderInProcess(test.after);
+
+const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "ticket-project.mjs");
 
 const ACTOR = { id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", organizationId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" };
 const PERSON = { ...ACTOR, id: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" };
@@ -52,7 +57,8 @@ test("AC-76 ISS-14476 asks once, asks anew only after unresolved answers, and sa
   assert.equal(missing.ask, true);
   const accepted = await ask({ answer: PROJECT.id, projects: [PROJECT] });
   assert.deepEqual(accepted.project, expected);
-  assert.deepEqual(await ask(), { status: "saved", project: expected, ask: false });
+  assert.deepEqual(await ask(), { status: "saved", project: expected, ask: true,
+    question: `Would you like to create the ticket in your default backlog project ${PROJECT.name} or somewhere else?` });
   assert.equal(savedBacklogProject(PERSON, home), null);
   await rememberBacklogProject(PERSON, { ...DUPLICATE, slug: null }, home);
   assert.equal(savedBacklogProject(PERSON, home).slug, null);
@@ -102,3 +108,76 @@ test("ISS-14476 combines contiguous tracker pages and produces only the verified
   assert.throws(() => ticketWorkStart(ACTOR, ticket, [WEEK, { ...WEEK, id: DUPLICATE.id }], NOW), /exactly one/);
   assert.equal(readTicketProjectEvidence(session, home, NOW + 31 * 60_000).actor, undefined);
 });
+
+test("ISS-15021 AC-1 AC-6 the saved backlog project is offered by name as a default, and a new answer replaces it", async (t) => {
+  const { home, cleanup } = makeHome("vibe-backlog-default-");
+  t.after(cleanup);
+  await rememberBacklogProject(ACTOR, PROJECT, home);
+  const offered = await backlogProjectQuestion(ACTOR, { home });
+  assert.equal(offered.status, "saved");
+  assert.equal(offered.ask, true, "the default is offered as a question every time a ticket is created");
+  assert.deepEqual(offered.project, expected);
+  assert.equal(offered.question, `Would you like to create the ticket in your default backlog project ${PROJECT.name} or somewhere else?`);
+  const other = { ...DUPLICATE, name: "Platform Backlog" };
+  const replaced = await backlogProjectQuestion(ACTOR, { home, answer: other.slug, projects: [PROJECT, other], complete: true });
+  assert.equal(replaced.status, "confirmed");
+  assert.deepEqual(savedBacklogProject(ACTOR, home), { id: other.id, name: other.name, slug: other.slug });
+  const unresolved = await backlogProjectQuestion(ACTOR, { home, answer: "no such project", projects: [PROJECT, other], complete: true });
+  assert.equal(unresolved.status, "not-found");
+  assert.equal(unresolved.ask, true);
+  assert.equal(savedBacklogProject(ACTOR, home).id, other.id, "an answer that names no project keeps the saved default");
+});
+
+test("ISS-15021 AC-2 a project the person names resolves for one ticket, weekly projects included, without changing the default", async (t) => {
+  const { home, cleanup } = makeHome("vibe-named-project-");
+  t.after(cleanup);
+  await rememberBacklogProject(ACTOR, PROJECT, home);
+  assert.deepEqual(namedTicketProject(WEEK.name, [PROJECT, WEEK], ACTOR),
+    { status: "confirmed", project: { id: WEEK.id, name: WEEK.name, slug: WEEK.slug } });
+  assert.equal(namedTicketProject(WEEK.name, [PROJECT, WEEK], ACTOR, { complete: false }).status, "incomplete");
+  assert.equal(namedTicketProject(PROJECT.name, [PROJECT, DUPLICATE], ACTOR).status, "ambiguous");
+  assert.deepEqual(savedBacklogProject(ACTOR, home), expected);
+});
+
+test("ISS-15021 AC-2 AC-3 AC-4 AC-5 create and move accept a tracker-confirmed project; start-work keeps the current-week move", (t) => {
+  const { home, cleanup } = makeHome("vibe-project-write-");
+  t.after(cleanup);
+  const write = (input, extra = {}) => projectWriteProblem({ actor: ACTOR, projects: [PROJECT, WEEK], complete: true, home, now: NOW, ...extra, input });
+  return rememberBacklogProject(ACTOR, PROJECT, home).then(() => {
+    for (const status of ["TRIAGE", "BACKLOG", "TODO"]) {
+      assert.equal(write({ projectId: WEEK.id, status }, { action: "create" }), null, `named weekly project at ${status}`);
+    }
+    assert.equal(write({ projectId: PROJECT.id }, { action: "create" }), null, "the default answer creates in the saved project");
+    assert.match(write({ projectId: DUPLICATE.id, status: "TRIAGE" }, { action: "create" }), /read that project/,
+      "a project the tracker did not confirm in this conversation is refused");
+    assert.match(write({ projectId: WEEK.id, status: "IN_PROGRESS" }, { action: "create" }), /separate In Progress/);
+    const triage = liveTicket("ISS-7", "TRIAGE");
+    assert.equal(write({ documentId: "ISS-7", projectId: WEEK.id }, { action: "move", ticket: triage }), null, "a Triage ticket moves to a named project");
+    assert.equal(write({ documentId: "ISS-7", projectId: WEEK.id, status: "BACKLOG" }, { action: "move", ticket: triage }), null);
+    assert.match(write({ documentId: "ISS-7", projectId: DUPLICATE.id }, { action: "move", ticket: triage }), /read that project/);
+    assert.match(write({ documentId: "ISS-7", projectId: WEEK.id }, { action: "move", ticket: liveTicket("ISS-7", "IN_PROGRESS") }), /unstarted ticket/);
+    assert.match(write({ documentId: "ISS-7", projectId: null }, { action: "move", ticket: triage }), /unstarted ticket/);
+    const start = { documentId: "ISS-7", projectId: WEEK.id, status: "IN_PROGRESS", expectedStatus: "BACKLOG" };
+    assert.equal(write(start, { action: "move", ticket: liveTicket("ISS-7", "BACKLOG") }), null, "start-work still moves into the current sprint");
+    assert.match(write({ ...start, projectId: PROJECT.id }, { action: "move", ticket: liveTicket("ISS-7", "BACKLOG") }), /ticket-project.mjs start/);
+  });
+});
+
+test("ISS-15021 AC-2 the place command resolves the project the person named from this conversation's tracker reads", (t) => {
+  const { home, cleanup } = makeHome("vibe-place-cli-");
+  t.after(cleanup);
+  const session = "place-cli";
+  const now = Date.now();
+  recordTicketProjectObservation(session, "identity", {}, ACTOR, { home, now });
+  recordTicketProjectObservation(session, "projects", { limit: 50 }, projectsPage([PROJECT, WEEK]), { home, now });
+  const place = (...args) => spawnSync(process.execPath, [SCRIPT, "place", "--session", session, ...args],
+    { env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 10_000 });
+  const named = place("--answer", WEEK.name);
+  assert.equal(named.status, 0, named.stderr);
+  assert.deepEqual(JSON.parse(named.stdout), { status: "confirmed", project: { id: WEEK.id, name: WEEK.name, slug: WEEK.slug } });
+  const missing = place();
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /place needs --answer/);
+  assert.equal(savedBacklogProject(ACTOR, home), null, "placing one ticket saves no default");
+});
+

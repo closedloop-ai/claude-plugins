@@ -12,8 +12,8 @@ and include its evidence in `data.findings[].premises`.
 
 ## Inputs
 
-Inputs are the phase, requests, local-plan paths and Prep evidence. Run only at
-handoff, never the "Lean build loop"; never ask a technical question. Read the
+Inputs are the phase, requests, local-plan paths and Prep evidence. Never ask
+a technical question. Read the
 actual table, its affected/interacting row IDs and test evidence. Use the named
 core decision-table and session decision table, never a copied checklist.
 
@@ -21,7 +21,7 @@ core decision-table and session decision table, never a copied checklist.
 
 Review the merge-base diff plus `git -C <wt> ls-files --others --exclude-standard`.
 Read full changed files and callers, not only hunks.
-Compare implementation with the actual table and row evidence. Separate source
+Compare implementation with that table and row evidence. Separate source
 findings and executed tests from planned coverage; reject premature alignment. Inspect all
 required rows and missing tests. A reviewer proposal cannot invent or remove
 behavior without source or a ruling.
@@ -42,8 +42,8 @@ closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md
    package (a shared app package or the design system), find every consumer
    (closedloop-graph `code_callers` and `code_importers`). A prop default,
    removed prop, or changed layout that breaks another screen is a finding.
-   When more than one app mounts the shared package (for example a web app
-   and a Desktop renderer), check the consumers in each. So are a consumer
+   When more than one app mounts the shared package, check the consumers in
+   each. So are a consumer
    class or cascade layer beating an attribute-styled contract, plumbing
    that changes render props, and a migrated control off the route's render
    path or a replaced one with no new home.
@@ -143,6 +143,9 @@ closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md
     selection or gate predicate with no human source. For every changed guard,
     enumerate producers first: zero inputs cannot go green, a real defect makes
     it red, and typed wrappers/aliases cannot bypass it.
+    An unreadable, failed or missing read never counts as empty or passing;
+    a second source keeps the refusal of a missing value; caller-written
+    evidence binds to the run or head it describes.
 11. Version skew: a server enum or status parsed for a whole response (one
     `z.enum` over the array, a switch that throws) lets one unknown value from
     a newer server break every row on an older client. Parse it per row with

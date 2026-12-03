@@ -91,6 +91,7 @@ import { migrate } from "./fleet-migrate.mjs";
 import { skillFreshnessProblem } from "./skill-freshness.mjs";
 import { scheduleWorkerCheck, workerCheckHeartbeat } from "./worker-check-schedule.mjs";
 import { vibeScriptPath } from "../../../shared/vibe-install.mjs";
+import { COMPACT_WINDOW_RANGE } from "../../../skills/vibe/scripts/session-context.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export const REUSABLE = ["config.env", "standing-rulings.md", "lessons.md", "handover.md", "context-guard.json", "current", "programs"];
@@ -396,8 +397,6 @@ function resumeProgram(home, slug, chat, env, takeover) {
 /** The compaction limits file, read by vibe's PostToolUse and PreCompact hooks on every call. */
 const CONTEXT_GUARD_FILE = "context-guard.json";
 const CONTEXT_GUARD_DEFAULTS = Object.freeze({ enabled: true, compactWindowTokens: 300_000, flushAtPercent: 85 });
-// Claude Code accepts an auto-compact window from 100k to 1M tokens.
-export const COMPACT_WINDOW_RANGE = Object.freeze([100_000, 1_000_000]);
 
 /** The limits: the defaults overlaid by `<home>/context-guard.json`; throws on a malformed file. */
 export function contextGuardConfig(home) {

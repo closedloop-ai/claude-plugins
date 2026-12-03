@@ -477,7 +477,23 @@ test('remote cleanup ships the exact board and runs on the owning host with its 
   assert.deepEqual(JSON.parse(readFileSync(join(shipped, 'board.json'), 'utf8')),
     { writers: { w1: { where: 'remote', pr: '42' } } });
   assert.deepEqual(f.argv(result), [join(remoteRoot, 'skills', 'vibe', 'scripts', 'e2e-lock.mjs'),
-    'cleanup-sweep', 'sweep', '--orch-dir', shipped, '--where', 'remote', '--state-dir', join(f.root, 'remote', 'sessions')]);
+    'cleanup-sweep', 'sweep', '--orch-dir', shipped, '--where', 'remote', '--state-dir', join(f.root, 'remote', 'sessions'),
+    '--verdicts', join(shipped, 'cleanup-verdicts.json')]);
+  assert.match(readFileSync(join(shipped, 'cleanup-verdicts.json'), 'utf8'), /^arg:.*e2e-lock\.mjs\narg:cleanup-sweep\narg:verdicts\narg:--orch-dir/,
+    'this host makes the PR verdicts and ships them beside the board');
+});
+
+test('remote cleanup on a host with another vibe version says so in one line', TIMEOUT, () => {
+  const f = fixture();
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: {} }));
+  const remoteRoot = join(f.root, 'remote-vibe-old');
+  remotePlugin(remoteRoot, '0.0.1', true);
+  const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.codex-plugin', 'plugin.json'))).version;
+  const result = f.run(['remote', 'cleanup'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
+  assert.equal(result.status, 1);
+  assert.deepEqual(f.argv(result), [], 'no sweep runs on a mismatched install');
+  assert.equal(result.stderr.trim(), `fleet: remote cleanup skipped: box has vibe 0.0.1, this host has ${version}`);
 });
 
 test('remote preflight uses the target host plugin and target actor state', TIMEOUT, () => {

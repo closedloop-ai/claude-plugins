@@ -25,6 +25,7 @@ const SESSION_KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 const DAY_MS = 86_400_000;
 const OBSERVATION_AGE_MS = 30 * 60_000;
 const QUESTION = "Which backlog project should Vibe use for new tickets? Give the full project URL, exact name, ID or slug.";
+const defaultQuestion = (project) => `Would you like to create the ticket in your default backlog project ${project.name} or somewhere else?`;
 
 const normalize = (input) => String(input ?? "").trim().normalize("NFKC").toLowerCase();
 
@@ -71,7 +72,13 @@ function queryKey(input) {
 }
 
 /** Resolve URL, UUID, slug or exact name using projects proven by the tracker's own read tools. */
-export function resolveBacklogProject(input, projects, actor, { complete = true } = {}) {
+export function resolveBacklogProject(input, projects, actor, options = {}) {
+  const decision = namedTicketProject(input, projects, actor, options);
+  return decision.status === "confirmed" && RANGE.test(decision.project.name) ? { status: "weekly" } : decision;
+}
+
+/** The one project a person named for a ticket, weekly projects included; the saved default is left as it is. */
+export function namedTicketProject(input, projects, actor, { complete = true } = {}) {
   const target = queryKey(input);
   if (!target) return { status: "not-found" };
   const inventory = [...new Map(projects.map((project) => [project?.id, projectedProject(project, actor)]).filter(([, entry]) => entry)).values()];
@@ -80,7 +87,6 @@ export function resolveBacklogProject(input, projects, actor, { complete = true 
   const matches = exact.length ? exact : complete ? named : [];
   if (!matches.length) return { status: complete ? "not-found" : "incomplete" };
   if (matches.length !== 1) return { status: "ambiguous", count: matches.length };
-  if (RANGE.test(matches[0].name)) return { status: "weekly" };
   return { status: "confirmed", project: matches[0] };
 }
 
@@ -107,10 +113,20 @@ export function rememberBacklogProject(actor, project, home = os.homedir()) {
   return saveChoice(home, actor, (record) => ({ record: { ...record, project: verified }, result: verified }));
 }
 
-/** One durable question per ambiguity attempt, with the same canonical question machinery as session intake. */
+/**
+ * One durable question per ambiguity attempt, with the same canonical question machinery as session intake. A saved
+ * project is offered as the default with `question`; an answer that names a project replaces the saved one.
+ */
 export function backlogProjectQuestion(actor, { answer, projects = [], complete, home = os.homedir() } = {}) {
   return saveChoice(home, actor, (record) => {
-    if (record.project) return { record, result: { status: "saved", project: record.project, ask: false } };
+    if (record.project && answer === undefined) {
+      return { record, result: { status: "saved", project: record.project, ask: true, question: defaultQuestion(record.project) } };
+    }
+    if (record.project) {
+      const decision = resolveBacklogProject(answer, projects, actor, { complete });
+      if (decision.status === "confirmed") return { record: { ...record, project: decision.project }, result: { ...decision, ask: false } };
+      return { record, result: { ...decision, saved: record.project, ask: true, question: defaultQuestion(record.project) } };
+    }
     let questions = record.questions ?? [];
     let attempt = record.attempt ?? 1;
     let status = "needs-choice";
@@ -159,17 +175,33 @@ export function ticketWorkStart(actor, ticket, projects, now = Date.now()) {
   return { documentId: ticket.slug, projectId: unique[0].id, status: "IN_PROGRESS", expectedStatus: ticket.status };
 }
 
-/** Explain why the tracker write must wait for a backlog choice or a verified start-work transition. */
+const NAMED_PROJECT = "To use a project the person named, read that project from the tracker in this conversation (its URL, ID or slug, or every project page for an exact name) and use its exact ID.";
+
+/** Whether `projectId` is a project the tracker returned to this conversation in the actor's organization. */
+function trackerConfirmed(projectId, projects, actor) {
+  return typeof projectId === "string" && projects.some((project) => project?.id === projectId && projectedProject(project, actor));
+}
+
+/**
+ * Explain why the tracker write must wait: a create goes to the saved backlog project or a project the tracker
+ * confirmed, an unstarted ticket moves only to a confirmed project, and the In Progress move is the verified start-work one.
+ */
 export function projectWriteProblem({ input, action, actor, projects = [], complete = true, ticket, home, now }) {
   if (action === "create") {
-    if (!INITIAL_STATUS.has(input.status)) return "Create the ticket in backlog, then use the separate In Progress work-start update.";
-    const choice = savedBacklogProject(actor, home);
-    if (!choice) return "Read the tracker’s current-user record and run ticket-project.mjs ask for the existing question or saved backlog project before creating a ticket.";
-    if (input.projectId !== choice.id) return "Use the exact saved backlog project ID reported by ticket-project.mjs ask.";
-    return null;
+    if (!INITIAL_STATUS.has(input.status)) return "Create the ticket at Triage, Backlog or Todo, then use the separate In Progress work-start update.";
+    if (!validActor(actor)) return "Read the tracker’s current-user record and run ticket-project.mjs ask for the saved backlog project or the existing question before creating a ticket.";
+    if (input.projectId === savedBacklogProject(actor, home)?.id || trackerConfirmed(input.projectId, projects, actor)) return null;
+    return `${NAMED_PROJECT} For the default, use the saved backlog project ID ticket-project.mjs ask reports.`;
   }
   if (input.projectId === undefined) return null;
-  if (input.projectId === null || input.status !== "IN_PROGRESS") return "Project moves are allowed only on the verified start-work transition to In Progress.";
+  if (input.status !== "IN_PROGRESS") {
+    const unstarted = ticket && inActorOrganization(ticket, actor) && SOURCE_STATUS.has(ticket.status) && isIssue(ticket.slug)
+      && String(input.documentId ?? "").toUpperCase() === ticket.slug.toUpperCase();
+    if (!unstarted || input.projectId === null || (input.status !== undefined && !SOURCE_STATUS.has(input.status))) {
+      return "Read this unstarted ticket from the tracker; it moves to a named project at Triage, Backlog or Todo, or into the current week with the In Progress start-work update.";
+    }
+    return trackerConfirmed(input.projectId, projects, actor) ? null : NAMED_PROJECT;
+  }
   try {
     if (!complete) throw new Error("project list is incomplete");
     const expected = ticketWorkStart(actor, ticket, projects, now);
@@ -251,11 +283,15 @@ async function main(argv, home = os.homedir()) {
   }
   const observed = readTicketProjectEvidence(values.session, home);
   if (action === "ask") return backlogProjectQuestion(observed.actor, { home, answer: values.answer, projects: observed.projects ?? [], complete: observed.complete === true });
+  if (action === "place") {
+    if (!values.answer) throw new Error("place needs --answer with the project the person named");
+    return namedTicketProject(values.answer, observed.projects ?? [], observed.actor, { complete: observed.complete === true });
+  }
   if (action === "start") {
     if (!observed.complete) throw new Error("Read every tracker project page before resolving the current week");
     return ticketWorkStart(observed.actor, observed.tickets?.[values.ticket?.toUpperCase()], observed.projects ?? []);
   }
-  throw new Error("Use ask, start, remember-repo, or seed with a verified choice");
+  throw new Error("Use ask, place, start, remember-repo, or seed with a verified choice");
 }
 
 if (isEntryPoint(import.meta.url)) {

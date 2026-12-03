@@ -52,7 +52,7 @@ export function observeTicketProject(event, home = os.homedir()) {
   return null;
 }
 
-/** Enforce one saved backlog and a live work-start-only weekly move across Vibe's tracker writes. */
+/** Enforce tracker-confirmed projects for creates and moves, and the live work-start-only weekly In Progress move, across Vibe's tracker writes. */
 export function ticketProjectGuard(event, home = os.homedir()) {
   const action = actionFor(event, home);
   const input = event.tool_input ?? {};

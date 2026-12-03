@@ -109,7 +109,7 @@ export function rootSetupEnvironment(env, current, checkout) {
  * or a slash, so a path with an `@` after a port may go too.
  */
 export function redactUserinfo(text) {
-  return String(text).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)(?:[^/]+|[^/:@]+:.*)@/gis))
+  return String(text).replace(/\S+/g, (word) => throughLastAt(word, /(:\/\/)(?:[^/:@]+:.*|[^/]+)@/gis))
     .replace(/[^\s"']+/g, (part) => throughLastAt(part, /(^|[=(<,;])[^/@=(<,;:]+:(?!\/\/).*@/s, /[/?#@]/));
 }
 

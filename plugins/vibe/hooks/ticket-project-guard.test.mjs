@@ -56,7 +56,9 @@ test("AC-76 ISS-14476 actual tracker hook protects direct Vibe, split and seed i
     assert.match(create(BACKLOG.id).permissionDecisionReason, /saved backlog project/);
     await rememberBacklogProject(ME, BACKLOG, f.home);
     assert.equal(create(BACKLOG.id), null);
-    assert.match(create(WEEK.id).permissionDecisionReason, /exact saved backlog project ID/);
+    assert.match(create(WEEK.id).permissionDecisionReason, /read that project from the tracker/);
+    f.observe("get_project", { projectId: WEEK.id }, WEEK);
+    assert.equal(create(WEEK.id, "TRIAGE"), null, "ISS-15021: a named weekly project the tracker confirmed is accepted at Triage");
     assert.match(create(BACKLOG.id, "IN_PROGRESS").permissionDecisionReason, /separate In Progress/);
     assert.equal(f.pre("create_document", { type: "DOC", projectId: WEEK.id }), null);
   }
@@ -75,7 +77,9 @@ test("ISS-14476 actual tracker project move requires the live previous ticket an
   const exact = { projectId: WEEK.id, status: "IN_PROGRESS", expectedStatus: "BACKLOG" };
   assert.equal(update(exact), null);
   assert.equal(update({ status: "TODO" }), null);
-  assert.match(update({ projectId: WEEK.id }).permissionDecisionReason, /only on the verified/);
+  assert.equal(update({ projectId: WEEK.id }), null, "ISS-15021: an unstarted ticket moves to a named project without In Progress");
+  assert.match(update({ projectId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" }).permissionDecisionReason, /read that project/);
+  assert.match(update({ projectId: null }).permissionDecisionReason, /unstarted ticket/);
   assert.match(update({ ...exact, expectedStatus: "TODO" }).permissionDecisionReason, /exact verified/);
   assert.match(update({ ...exact, documentId: "ISS-8" }).permissionDecisionReason, /exact verified/);
   f.observe("get_document", {}, { ...ticket, status: "IN_PROGRESS" });

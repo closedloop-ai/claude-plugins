@@ -216,9 +216,9 @@ explicitly installed and enabled.
   the Graph block is missing. A Graph block that says `unreachable` keeps
   that change moving; dispatch `vibe-setup-worker` to restore the
   closedloop-graph connection before the next change.
-Before creating an issue, read the tracker’s current-user record. Run `scripts/ticket-project.mjs ask --session <conversation>` for the saved backlog or existing question. For a new answer, read the project by URL, ID or slug, or read every project page for an exact name, then run `ask --answer <words>` with the same session. Use its exact project ID. Preferences live in `~/.codex/vibe/config.json` under the authenticated person's `ticketProjects` entry.
+Before creating an issue, read the tracker’s current-user record. The saved backlog project is a default, never a requirement. When the person has not named a project, run `scripts/ticket-project.mjs ask --session <conversation>` and ask its `question` (or its existing question when nothing is saved). When they name one, in the request or the answer, read it by URL, ID or slug, or read every project page for an exact name, then run `ticket-project.mjs place --session <conversation> --answer <words>` and create the ticket there at the status they asked for, weekly projects included; never ask again about a project named in the request. When they say to change their default, run `ask --answer <words>`, which replaces the saved choice. Preferences live in `~/.codex/vibe/config.json` under the authenticated person's `ticketProjects` entry.
 
-At work start, read the ticket and all project pages. `ticket-project.mjs start --session <conversation> --ticket <slug>` supplies the single In Progress update with the current-week project and expected old status. Other edits do not move projects.
+An unstarted ticket moves to a project the person names, read the same way, without changing its status. At work start, read the ticket and all project pages. `ticket-project.mjs start --session <conversation> --ticket <slug>` supplies the single In Progress update with the current-week project and expected old status.
 
 - Every worker that edits the live ticket follows
   `references/ticket-template.md`. Say so in the brief and give the slug.
@@ -376,7 +376,9 @@ When the check prints `"print":true` (the escalated run's output, when there
 was one), its `block` (the installed closedloop-core, vibe and vibe-core
 versions for each installed harness, each marked latest, newer available or
 not checked, a Codex line when vibe-core is missing there or its hooks need
-approval, and the provider's connections when one is enabled) opens your first reply word for word, before the
+approval, the session's max context and autocompact sizes with a 400k
+recommendation for a Claude Code session that has no autocompact window, and
+the provider's connections when one is enabled) opens your first reply word for word, before the
 version question or the endings line. Send that reply as soon as you have the
 block, before you read any other file, run the preflight or dispatch a
 worker. `"print":false` means this conversation already showed it (a

@@ -18,6 +18,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A setup lane receives the Claude cloud marker, so the repository's own bootstrap knows it runs in the cloud.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.119. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
+### vibe v1.1.120
+
+#### Added
+
+- ISS-15026: the worker-check loop sweeps finished worktrees on every configured machine and reports what it removed and kept, with reasons. It finds worktrees with `git worktree list` and ties each to a PR by branch; `e2e-lock.mjs cleanup-sweep record` records a worktree at creation. A merged or closed PR gets past a stale board state, and a tree behind its PR head is covered. The remote sweep uses PR verdicts this machine sends. A helper's `e2e-lock` run records its stack on the helper.
+- ISS-15023: the setup check prints the session's max context and autocompact sizes, and recommends a 400k autocompact window to a Claude Code session that sets none.
+- ISS-14998: review-class guards run every runtime `redact*` function over a credential corpus and flag wildcard Git trust; the adversarial reviewer checks unreadable inputs, a guard's added source and caller-written evidence.
+
+#### Changed
+
+- ISS-15021: a new ticket goes to the saved backlog project or the project the person names, asked each time, and an unstarted ticket can move to another project.
+- The worktree cleanup tests are named by the behavior they check.
+
+#### Fixed
+
+- A URL password containing `@` and `/` is fully redacted, and the cloud trigger stream redacts URL credentials.
+- A board row whose worktree is gone is retired and reported once, and a remote cleanup on another vibe version says so in one line.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 288 words longer than v1.1.119. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.119
 
 #### Fixed

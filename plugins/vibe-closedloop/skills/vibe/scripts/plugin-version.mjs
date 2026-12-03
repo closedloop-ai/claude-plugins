@@ -53,6 +53,8 @@
 // conversation's `check` ("latest", "<version> available" or "couldn't check
 // for a newer version"), and, when a provider is enabled, whether each
 // connection its contract names answered a call made in this conversation.
+// It also prints the session's max context and autocompact sizes for the
+// --runtime harness, read from its own settings (session-context.mjs).
 // With no check of this conversation it reads the installed versions locally.
 // It prints {"print":true,"block"} once per conversation and
 // {"print":false} on every later call in it, a compaction included, so the
@@ -90,6 +92,7 @@ import { vibeCore, vibeCoreProblem } from "../../../shared/vibe-core.mjs";
 import { codexHookApproval, FIRST_SPLIT_VIBE, HookApproval, hookApprovalLine } from "./vibe-core-hooks.mjs";
 import { BUNDLED_CODEX, findCli, installedPlugins, listPlugins, MARKETPLACE, OWN_PLUGIN } from "./plugin-cli.mjs";
 import { Choice, Connection, runWithoutVibeCore } from "./plugin-version-bootstrap.mjs";
+import { contextLines, sessionContext } from "./session-context.mjs";
 
 // Without a vibe-core new enough to run this vibe's hooks (a Codex vibe update that did not add or update it),
 // the command line reports the missing dependency and how to add it, and stops here.
@@ -353,7 +356,8 @@ export function adoptStartupRecord(worktree, { env = process.env, home = os.home
 /**
  * The startup setup check block: the installed closedloop-core and vibe versions for each
  * installed harness, from `record` (this conversation's check, or null when it has not run
- * here), then the two connections as this conversation's own calls found them.
+ * here), the session's context sizes (session-context.mjs), then the two connections as
+ * this conversation's own calls found them.
  */
 export function statusBlock(record, connections, labels = {}) {
   const lines = ["Setup check"];
@@ -375,6 +379,7 @@ export function statusBlock(record, connections, labels = {}) {
     const approval = hookApprovalLine(entry.hookApproval);
     if (approval) lines.push(`- ${label}: ${approval}`);
   }
+  lines.push(...contextLines(record?.context));
   const word = (value) => (value === Connection.Connected ? "connected" : "not connected");
   const unprobed = record?.provider?.state === ProviderState.Unprobed;
   for (const [name, spec] of Object.entries(labels)) {
@@ -674,6 +679,7 @@ async function main(argv, env, home) {
     const conversation = values.conversation ?? conversationId(env);
     const previous = store.read();
     const record = { ...result, conversation, checkedAt: now.toISOString(), ...(runtime ? { runtime } : {}),
+      context: sessionContext(runtime, { env, home }),
       provider: (connectionArgs.length ? null : unprobedBinding(candidate, { runtime, now }))
         ?? probeProvider({ runtime, cwd: process.cwd(), connections, now }) };
     const unprobed = record.provider.state === ProviderState.Unprobed;
@@ -728,8 +734,8 @@ async function main(argv, env, home) {
     const record = store.read();
     // A conversation whose own check never ran or never saved still shows the versions
     // installed here, read locally, never "has not run" with no versions.
-    const own = record?.conversation === conversation ? record
-      : { harnesses: await Promise.all(localInstalled({ clis, env, home }).map(withHookApproval)) };
+    const own = { ...(record?.conversation === conversation ? record
+      : { harnesses: await Promise.all(localInstalled({ clis, env, home }).map(withHookApproval)) }), context: sessionContext(runtime, { env, home }) };
     const shown = setupCheck(record, own, connections, conversation, now, labels);
     let recordError;
     try {

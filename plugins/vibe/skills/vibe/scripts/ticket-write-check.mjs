@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Checks a tracker issue write before it is made (operator rulings,
-// 2026-10-21, project selection updated 2026-11-19): new tickets use the configured backlog.
+// 2026-10-21, project selection updated 2026-11-19 and 2026-12-02): a new ticket goes in the saved backlog
+// project by default, or in the project the person named, a running weekly project included.
 // A new ticket is never linked under a parent that is already
 // EXECUTED, OBSOLETE, DONE or CANCELED; an issue moves to IN_REVIEW only with the pull request
 // that delivers it. Prints one JSON object; exits 0 when the write may go
@@ -25,11 +26,14 @@ const HALF_YEAR_MS = 183 * DAY_MS;
 export function ticketWriteProblems({ projectName, projectEnd, operation, parents = [], status, pullRequest, today }) {
   const now = Date.parse(today ?? new Date().toISOString().slice(0, 10));
   const problems = parents.filter((parent) => CLOSED_PARENT.has(parent.status))
-    .map((parent) => `${parent.slug} is ${parent.status}; a follow-up is never linked under a finished parent, so file it in the saved backlog without that link`);
-  if (operation === "create") {
-    if (!projectName || RANGE.test(projectName)) problems.push("Create the ticket in the saved backlog project reported by ticket-project.mjs.");
-    if (status === "IN_PROGRESS") problems.push("Create the ticket first, then use the separate verified work-start transition.");
-  } else if (projectName !== undefined || projectEnd !== undefined) {
+    .map((parent) => `${parent.slug} is ${parent.status}; a follow-up is never linked under a finished parent, so file it in the saved backlog or the project the person named, without that link`);
+  if (operation === "create" && !projectName) {
+    problems.push("Name the ticket's project: the saved backlog project ticket-project.mjs ask reports, or the project the person named.");
+  }
+  if (operation === "create" && status === "IN_PROGRESS") problems.push("Create the ticket first, then use the separate verified work-start transition.");
+  // A new ticket's project with no date range never ends, so only a weekly one is checked for its end.
+  const undated = operation === "create" && !RANGE.test(projectName ?? "") && projectEnd === undefined;
+  if (!undated && (projectName !== undefined || projectEnd !== undefined)) {
     const end = projectEnd === undefined ? endFromName(projectName, now) : Date.parse(projectEnd);
     if (!Number.isFinite(end)) {
       problems.push(`project ${JSON.stringify(projectName)} has no date range; pass --project-end, or file the ticket in the current sprint project`);

@@ -92,16 +92,27 @@ function recordPath(home, worktree) {
   return path.join(recordsDir(home), `${digest}.json`);
 }
 
+/** Whether `worktree` (a real path) already has a retirement record, pending or complete. */
+export function hasRetirementRecord(worktree, { home = os.homedir() } = {}) {
+  return existsSync(recordPath(home, worktree));
+}
+
 /** Cheap marker used by the always-on supervisor before any ledger or PR read; an orphan run-state needs no marker. */
 export function hasPendingOwnedCleanups({ home = os.homedir() } = {}) {
   return existsSync(marker(home)) || orphanRunStates(home).length > 0;
 }
 
-/** Register a verified published checkout without trusting branch-name patterns. */
+/**
+ * Register a verified published checkout without trusting branch-name patterns. A `merged` proof stands
+ * for the PR itself when the session state is stale: it needs a merged or closed PR, and the worktree's HEAD may be the
+ * PR head or an ancestor of it; a detached HEAD needs a merged PR. The sweep still requires a clean, idle tree.
+ */
 export function registerWorktreeRetirement({ worktree, repo, pr, proof, ticket = null }, { home = os.homedir() } = {}) {
   if (!pr || !/^[\w.-]+\/[\w.-]+$/.test(pr.repo ?? '') || !Number.isSafeInteger(pr.number) || pr.number <= 0
     || !SHA.test(pr.head ?? '') || typeof pr.branch !== 'string') throw new Error('retirement needs exact PR repo, number, head and branch');
-  if (proof?.kind !== 'vibe' && proof?.kind !== 'fleet') throw new Error('retirement needs a session proof kind');
+  if (!['vibe', 'fleet', 'merged'].includes(proof?.kind)) throw new Error('retirement needs a session proof kind');
+  const merged = proof.kind === 'merged';
+  if (merged && !['MERGED', 'CLOSED'].includes(pr.state)) throw new Error('a merged-PR proof needs a merged or closed PR');
   if (proof.kind === 'fleet' && (!proof.stateDir || !proof.sessionName || !proof.endedAt || !proof.archivedAt)) {
     throw new Error('fleet retirement needs ended and archived session witnesses');
   }
@@ -111,15 +122,19 @@ export function registerWorktreeRetirement({ worktree, repo, pr, proof, ticket =
   if (git(root, ['rev-parse', '--show-toplevel']) !== root) throw new Error('worktree path changed');
   const branch = git(root, ['branch', '--show-current']);
   const head = git(root, ['rev-parse', 'HEAD']);
-  if (branch !== pr.branch || head !== pr.head) throw new Error('PR head or branch differs from the worktree');
+  if (!merged && (branch !== pr.branch || head !== pr.head)) throw new Error('PR head or branch differs from the worktree');
+  if (merged) {
+    if (branch === '' ? pr.state !== 'MERGED' : branch !== pr.branch) throw new Error('worktree branch differs from the PR, or a detached head has no merged PR');
+    if (head !== pr.head && !isAncestor(root, head, pr.head)) throw new Error('worktree head is not the PR head or an ancestor of it');
+  }
   const commonDir = realpathSync(git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
   if (commonDir !== realpathSync(git(retained, ['rev-parse', '--path-format=absolute', '--git-common-dir']))) {
     throw new Error('worktree belongs to another Git repository');
   }
-  verifyOrigin({ repo: retained, branch, head }, pr.state ?? 'OPEN');
+  verifyOrigin({ repo: retained, branch, head, pr: { head: pr.head } }, pr.state ?? 'OPEN');
   const file = recordPath(home, root);
   const record = { version: VERSION, kind: 'worktree', state: 'pending', id: path.basename(file, '.json'),
-    worktree: root, repo: retained, commonDir, branch, head, pr: { repo: pr.repo, number: pr.number, head: pr.head, branch },
+    worktree: root, repo: retained, commonDir, branch, head, pr: { repo: pr.repo, number: pr.number, head: pr.head, branch: merged ? pr.branch : branch },
     proof, ticket, createdAt: new Date().toISOString(), nextCheckAt: null };
   const release = acquireSweepLock(home);
   if (!release) throw new Error('cleanup sweep holds the retirement ledger');
@@ -131,7 +146,8 @@ export function registerWorktreeRetirement({ worktree, repo, pr, proof, ticket =
   return record;
 }
 
-function currentPr(repo, number, { timeoutMs = 30_000 } = {}) {
+/** The live state of one PR from GitHub: its base repository, number, head, branch and MERGED, CLOSED or OPEN. */
+export function currentPr(repo, number, { timeoutMs = 30_000 } = {}) {
   const raw = execFileSync('gh', ['api', `repos/${repo}/pulls/${number}`],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(30_000, Math.max(1, timeoutMs)) });
   const value = capturedJson(raw);
@@ -154,52 +170,86 @@ export async function registerFleetWriterRetirements(orchDir, { home = os.homedi
   const writers = Object.entries(board.writers ?? {});
   const offset = writers.length ? (Number(checks.__cursor) || 0) % writers.length : 0;
   const selected = Array.from({ length: Math.min(MAX_RECORDS, writers.length) }, (_, index) => writers[(offset + index) % writers.length]);
+  const retiredRows = checks.__retiredRows ?? {};
+  const reasons = checks.__reasons ?? {};
   let visits = 0;
   for (const [name, row] of selected) {
     if (visits >= maxRecords || clock() >= deadline) break;
     visits += 1;
-    if (!row.pr || !row.repo || !row.worktree || row.where !== where) continue;
+    if (!row.pr || !row.repo || !row.worktree || row.where !== where || retiredRows[name] === row.worktree) continue;
     try {
       if (regularJson(recordPath(home, path.resolve(row.worktree))).state === 'complete') continue;
     } catch { /* This writer has no completed retirement receipt. */ }
+    // A row whose worktree is gone has nothing left to remove: it is retired from the sweep and reported once.
+    if (!existsSync(row.worktree)) {
+      retiredRows[name] = row.worktree;
+      leftover.push(`RETIRED ${name}: worktree ${row.worktree} no longer exists, so nothing is left to remove`);
+      continue;
+    }
     const key = `${row.repo}#${row.pr}`;
-    if (checks[key] && now < Date.parse(checks[key])) continue;
+    if (checks[key] && now < Date.parse(checks[key])) {
+      if (reasons[name]) leftover.push(reasons[name]);
+      continue;
+    }
+    delete reasons[name];
     try {
-      if (row.runtime === 'codex') {
-        const state = regularJson(path.join(stateDir, `${name}.json`));
-        if (state.cwd !== row.worktree || !state.ended || !state.archivedAt) throw new Error('fleet writer session is live');
-      } else if (row.runtime === 'claude') {
-        const session = readSessionRecord(row.worktree);
-        if (session?.status !== 'handed-off') throw new Error('fleet Claude writer session is not handed off');
-      } else throw new Error('fleet writer runtime cannot be verified');
+      let sessionProof = null;
+      try { sessionProof = finishedWriterProof(name, row, stateDir); }
+      catch { /* A stale session state gives way to the merged-PR proof below, which needs a terminal PR. */ }
       if (clock() >= deadline) { visits -= 1; break; }
       const live = await readPr(row.repo, Number(row.pr), { timeoutMs: deadline - clock() });
       if (!['MERGED', 'CLOSED'].includes(live.state)) {
         checks[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
+        reasons[name] = `LEFTOVER ${name}: PR ${key} remains open`;
+        leftover.push(reasons[name]);
         continue;
       }
+      const head = git(row.worktree, ['rev-parse', 'HEAD']);
       if (live.repo !== row.repo || Number(live.number) !== Number(row.pr)
-        || live.head !== row.head || live.branch !== git(row.worktree, ['branch', '--show-current'])) {
-        throw new Error('fleet board PR identity changed');
+        || live.branch !== git(row.worktree, ['branch', '--show-current'])
+        || (live.head !== head && !isAncestor(row.worktree, head, live.head))) {
+        throw new Error('fleet board PR identity changed: the worktree is not on the PR branch at or behind its head');
       }
       const commonDir = git(row.worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-      const proof = row.runtime === 'codex'
-        ? { kind: 'fleet', stateDir, sessionName: name, endedAt: regularJson(path.join(stateDir, `${name}.json`)).ended.at,
-          archivedAt: regularJson(path.join(stateDir, `${name}.json`)).archivedAt }
-        : { kind: 'vibe' };
+      const proof = sessionProof && head === live.head && live.head === row.head ? sessionProof : { kind: 'merged' };
       const record = registerWorktreeRetirement({ worktree: row.worktree, repo: path.dirname(commonDir),
         pr: { repo: row.repo, number: Number(row.pr), head: live.head, branch: live.branch, state: live.state },
         proof, ticket: row.ticket ?? null }, { home });
       registered.push(record.worktree);
       delete checks[key];
     } catch (error) {
-      leftover.push(`LEFTOVER ${name}: ${String(error instanceof Error ? error.message : error).slice(0, 160)}`);
+      reasons[name] = `LEFTOVER ${name}: ${String(error instanceof Error ? error.message : error).slice(0, 160)}`;
+      leftover.push(reasons[name]);
       checks[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
     }
   }
   checks.__cursor = writers.length ? (offset + visits) % writers.length : 0;
+  checks.__retiredRows = Object.fromEntries(Object.entries(retiredRows).filter(([name]) => board.writers?.[name]));
+  checks.__reasons = Object.fromEntries(Object.entries(reasons).filter(([name]) => board.writers?.[name]));
   writeAtomic(cacheFile, checks);
   return { registered, leftover, visited: visits };
+}
+
+/** The session proof of a fleet writer that finished: an ended, archived Codex thread or a handed-off Claude session. */
+function finishedWriterProof(name, row, stateDir) {
+  if (row.runtime === 'codex') {
+    const state = regularJson(path.join(stateDir, `${name}.json`));
+    if (state.cwd !== row.worktree || !state.ended || !state.archivedAt) throw new Error('fleet writer session is live');
+    return { kind: 'fleet', stateDir, sessionName: name, endedAt: state.ended.at, archivedAt: state.archivedAt };
+  }
+  if (row.runtime === 'claude') {
+    if (readSessionRecord(row.worktree)?.status !== 'handed-off') throw new Error('fleet Claude writer session is not handed off');
+    return { kind: 'vibe' };
+  }
+  throw new Error('fleet writer runtime cannot be verified');
+}
+
+/** Whether commit `ancestor` is an ancestor of `descendant` in `cwd`'s repository; a commit this clone lacks is not. */
+export function isAncestor(cwd, ancestor, descendant, { timeoutMs = 20_000 } = {}) {
+  if (!SHA.test(ancestor ?? '') || !SHA.test(descendant ?? '')) return false;
+  const result = spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', ancestor, descendant], { stdio: 'ignore', timeout: timeoutMs });
+  if (result.error) throw result.error;
+  return result.status === 0;
 }
 
 function activePid(pid) {
@@ -311,11 +361,14 @@ function savedSessionSafe(record, processAlive) {
       if (state.cwd !== worktree || state.ended?.at !== record.proof.endedAt
         || state.archivedAt !== record.proof.archivedAt) return false;
     } catch { return false; }
-  } else if (record.proof?.kind !== 'vibe') return false;
+  } else if (record.proof?.kind !== 'vibe' && record.proof?.kind !== 'merged') return false;
   let session;
   try { session = readSessionRecord(worktree); }
   catch { return false; }
-  if (!session) return record.proof.kind === 'fleet';
+  if (!session) return record.proof.kind !== 'vibe';
+  // A merged-PR proof stands in for a stale session status; the session's own recorded processes still keep the tree.
+  if (record.proof.kind === 'merged') return ![session.stack?.storybookPid, session.stack?.desktopPid]
+    .some((pid) => pid !== undefined && pid !== null && processAlive(Number(pid)));
   if (session.status !== 'handed-off') return false;
   if (record.proof.kind === 'vibe' && (session.pullRequest?.repo !== record.pr.repo
     || session.pullRequest?.number !== record.pr.number || session.pullRequest?.head !== record.pr.head)) return false;
@@ -330,11 +383,20 @@ function matchPr(saved, live) {
     && live.head === saved.head && live.branch === saved.branch;
 }
 
+/**
+ * The origin still names the PR's head on the worktree's branch (or the branch is gone after a merge). Only a
+ * merged-PR proof's worktree may be behind that head. A detached head has no branch to read: only a merged PR covers it.
+ */
 function verifyOrigin(record, state, options) {
   git(record.repo, ['remote', 'get-url', 'origin'], options);
+  if (record.branch === '') {
+    if (state !== 'MERGED') throw new Error('a detached worktree needs a merged PR');
+    return;
+  }
+  const head = record.pr?.head ?? record.head;
   const remote = git(record.repo, ['ls-remote', '--heads', 'origin', record.branch], options);
   if (!remote && state !== 'MERGED') throw new Error('remote branch is not published');
-  if (remote && !remote.startsWith(`${record.head}\t`)) throw new Error('remote branch changed head');
+  if (remote && !remote.startsWith(`${head}\t`)) throw new Error('remote branch changed head');
 }
 
 function pendingScratchForWorktree(record, home) {
@@ -448,7 +510,11 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     if (record.version !== VERSION || record.kind !== 'worktree') {
       result.leftover.push(`LEFTOVER ${name}: unsupported ownership record`); continue;
     }
-    if (!only && record.nextCheckAt && now < Date.parse(record.nextCheckAt)) continue;
+    if (!only && record.nextCheckAt && now < Date.parse(record.nextCheckAt)) {
+      // The reason stands until the next check, so a recurring report keeps the same line between checks.
+      if (record.lastError) result.leftover.push(`LEFTOVER ${name}: ${record.lastError}`);
+      continue;
+    }
     try {
       if (!existsSync(record.worktree)) {
         const listed = git(record.repo, ['worktree', 'list', '--porcelain'], { timeoutMs: remainingTimeout(deadline, clock) });
@@ -461,6 +527,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       if (!matchPr(record.pr, live)) throw new Error('live PR identity changed');
       if (!['MERGED', 'CLOSED'].includes(live.state)) {
         record.nextCheckAt = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
+        record.lastError = 'PR remains open';
         writeAtomic(file, record);
         result.leftover.push(`LEFTOVER ${name}: PR remains open`);
         continue;
