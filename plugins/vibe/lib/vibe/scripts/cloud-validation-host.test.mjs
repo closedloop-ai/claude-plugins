@@ -618,19 +618,25 @@ test("environment setup runs once as root before the lanes and every lane comman
   assert.ok(called.every(({ command, uid }) => !command.startsWith("service") && uid === 1000), "a non-root host account starts nothing as root");
 });
 
-test("the API fixture is admitted when only the repository's CI workflow, not its test setup, references it", async () => {
-  const { cloudApiEnvironment } = await import("./cloud-validation-host.mjs");
+test("ISS-15038 the API test environment comes from the shipped recipe, and a recipe without one refuses the lane", async () => {
+  const { apiTestEnvironment } = await import("./cloud-validation-host.mjs");
   const provider = JSON.parse(readFileSync(new URL("../../../../vibe-closedloop-provider/provider.json", import.meta.url), "utf8"));
   const recipe = provider.data.recipes.cloudValidation;
-  const fixtureBytes = "AWS_ACCESS_KEY_ID=test-key-id\nAWS_SECRET_ACCESS_KEY=test-secret-key\nAWS_REGION=us-east-1\n";
-  const files = (workflow) => ({ [recipe.apiFixture]: fixtureBytes, [recipe.apiSetup]: "export default {};\n", [recipe.apiWorkflow]: workflow });
-  const read = (workflow) => (file) => { const text = files(workflow)[file]; if (text === undefined) throw new Error("absent"); return text; };
-  const referenced = "jobs:\n  test:\n    steps:\n      - name: API tests\n        run: pnpm --filter api test --env-file apps/api/.env.test\n";
-  const bound = cloudApiEnvironment(read(referenced), "c".repeat(40), recipe);
-  assert.equal(bound?.source, recipe.apiWorkflow);
-  assert.deepEqual(bound?.keys, ["AWS_ACCESS_KEY_ID", "AWS_REGION", "AWS_SECRET_ACCESS_KEY"]);
-  assert.equal(cloudApiEnvironment(read("jobs:\n  test:\n    steps:\n      - name: API tests\n        run: pnpm --filter api test\n"), "c".repeat(40), recipe), null,
-    "a workflow that never names the fixture does not admit it");
+  assert.deepEqual(apiTestEnvironment({ PATH: "/bin", AWS_ACCESS_KEY_ID: "AKIAHOSTKEY000000000", AWS_DEFAULT_REGION: "us-east-1" }, recipe),
+    { PATH: "/bin", AWS_REGION: "", AWS_EXECUTION_ENV: "" });
+  assert.throws(() => apiTestEnvironment({ PATH: "/bin" }, { ...recipe, apiEnvironment: undefined }), /declares no API test environment/);
+  const { root, cleanup } = makeHome("vibe-api-recipe-");
+  try {
+    const contract = { ...provider, data: { ...provider.data, recipes: { ...provider.data.recipes, cloudValidation: { ...recipe, apiEnvironment: undefined, rootServices: [] } } } };
+    const ran = [];
+    mkdirSync(path.join(root, "c"));
+    mkdirSync(path.join(root, "w"));
+    const [lane] = runCloudHostPlan({ checkout: path.join(root, "c"), directory: path.join(root, "w"), contract, uid: 1000, gid: 1000, provision: () => {},
+      lanes: [{ name: "api", command: "pnpm --filter api test", apiTest: true }], environment: { PATH: "/bin" }, run: (...call) => { ran.push(call); return { exitCode: 0 }; } });
+    assert.equal(lane.exitCode, null);
+    assert.match(lane.notRun, /declares no API test environment; run on L2/);
+    assert.deepEqual(ran, []);
+  } finally { cleanup(); }
 });
 
 test("ISS-14476 the host runner runs the shipped reporter from the exact tool commit on its own lane directory", (t) => {
@@ -744,4 +750,65 @@ test("ISS-14476 root setup runs the package repair once before any lane: a failu
   assert.deepEqual(plan({ exitCode: 0, partlyInstalled: [], detail: "" }), { calls: 1, timed: [], lanes: [[0, null]] });
   assert.deepEqual(plan(null, { provisioned: true }), { calls: 0, timed: [], lanes: [[0, null]] }, "the lanes phase does not repair again");
   assert.deepEqual(plan(null, { uid: 1000, gid: 1000 }), { calls: 0, timed: [], lanes: [[0, null]] }, "a non-root runner does not repair");
+});
+
+// ISS-15038: in session cse_01H58iaeEVzoR7WVfUQooHjt test-ci and its setup exited 0 and the runner printed its record,
+// but behind its CLOUD_HOST_LANE_TIME lines, so the condensed log cut the record ("[+296 chars]"); the agent's final
+// message held prose, not the record, and validate refused the result for lack of machine outcome evidence.
+test("ISS-15038 the managed brief reads the runner's record in its own short call, so lane timing lines cannot push it past the run log's cut", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { hostReporter, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
+  const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const f = makeHome("vibe-host-record-read-");
+  t.after(f.cleanup);
+  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
+  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "d".repeat(64);
+  const request = { worktree, provider: "claude", model: "claude-opus-5-5", repository, branch: "main", commit,
+    lanes: [{ name: "test-ci", command: "pnpm test:ci" }] };
+  const host = fixture(t);
+  const lanes = request.lanes.map(({ name }) => {
+    const streams = { stdout: path.join(host.directory, name + ".stdout"), stderr: path.join(host.directory, name + ".stderr") };
+    for (const file of Object.values(streams)) writeFileSync(file, "private lane output\n");
+    return { name, exitCode: 0, stdoutTail: "", stderrTail: "", diagnosis: "", streamFiles: streams };
+  });
+  const directory = writeHostLaneFiles(realpathSync(tmpdir()), lanes);
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: lanes.map(({ name }) => name), combined: [], probe: -1, frozen: [] })).toString("base64url");
+  const record = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
+    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  assert.match(record, /^VIBE_OUTCOMES_V1 \S+$/);
+  const tool = { commit: "2fc9d54e8c726c16a042eb129f8a1e99d0ecefbe", ref: "refs/heads/main" };
+  const target = path.join(worktree, ".git", `vibe-validation-host-${tool.commit}.mjs`);
+  // The lanes call's output file as that session's runner wrote it: timing lines first, then the record.
+  writeFileSync(target + ".out", [
+    'CLOUD_HOST_LANE_TIME {"name":"root services","exitCode":0,"seconds":0}',
+    'CLOUD_HOST_LANE_TIME {"name":"test-ci","exitCode":0,"seconds":77}',
+    record, `CLOUD_HOST_LANES ${directory} 1`].join("\n") + "\n");
+  const brief = cloudHostInstruction({ tool, affected: [] }, { lanes: request.lanes, commit, reporter: hostReporter(request, request.lanes, key) }) +
+    "\n\n" + outcomeInstruction(request, request.lanes, key, true);
+  const read = /`(grep -m1 [^`]+)`/.exec(brief)?.[1];
+  assert.ok(read, "the brief names its own call that prints only the record");
+  const printed = execFileSync("bash", ["-c", read], { cwd: worktree, encoding: "utf8" });
+  assert.equal(printed.trim(), record);
+  const cut = (line) => line.slice(0, 380) + ` [+${line.length - 380} chars]`;
+  const log = [
+    `[2026-12-02T22:03:33.519538Z] tool_result: ${cut(readFileSync(target + ".out", "utf8").replaceAll("\n", " "))}`,
+    `[2026-12-02T22:03:36.000000Z] tool_result: ${printed.trim()}`,
+    "[2026-12-02T22:03:43.839311Z] assistant: Lanes: test-ci exit 0. git status --porcelain: empty.",
+  ].join("\n");
+  const parse = (text) => parseValidationResult(text, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
+  assert.throws(() => parse(log.split("\n").filter((line) => !line.includes(`tool_result: ${printed.trim()}`)).join("\n")),
+    /requires machine outcome evidence/, "without the short read, that session's log holds no whole record");
+  const result = parse(log);
+  assert.deepEqual(result.lanes.map(({ name, passed }) => ({ name, passed })), [{ name: "test-ci", passed: true }]);
+  assert.equal(result.passed, true);
 });

@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { capturedJson, jsonValueAt } from "./captured-json.mjs";
 
 const MARKER = "VIBE_OUTCOMES_V1 ";
+export const OUTCOMES_MARKER = MARKER.trim();
 const LIMIT = 400;
+export const OUTCOME_LOG_LIMIT = LIMIT;
 const HEX = /^[a-f0-9]{64}$/;
 const DIRECTORY = /^\/tmp\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
 const CHECKS = [

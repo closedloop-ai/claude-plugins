@@ -133,9 +133,19 @@ jobs:
       - run: uv run pytest plugins/
 
   node-tests:
-    name: Node Tests (skill scripts)
+    name: Node Tests (skill scripts) ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # ISS-15038: one job took 14.4 to 17.5 min on main and hit its 20-minute
+    # timeout on pull requests. Each shard runs every third discovered file
+    # (node's --test-shard keeps index % 3), so together they run the same set.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+          - shard: 2
+          - shard: 3
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -157,9 +167,9 @@ jobs:
             echo "::error::no *.test.{mjs,cjs,js} files found under plugins/; the discovery glob is broken."
             exit 1
           fi
-          echo "Running ${#files[@]} test files:"
-          printf '  %s\n' "${files[@]}"
-          node --test --test-reporter=spec "${files[@]}"
+          echo "Discovered ${#files[@]} test files; this job runs shard ${{ matrix.shard }}/3 of them:"
+          printf '  %s\n' "${files[@]}" | awk -v shard=${{ matrix.shard }} '(NR - 1) % 3 == shard - 1'
+          node --test --test-shard=${{ matrix.shard }}/3 --test-reporter=spec "${files[@]}"
 
   vibe-eval-t0:
     name: Vibe Eval T0

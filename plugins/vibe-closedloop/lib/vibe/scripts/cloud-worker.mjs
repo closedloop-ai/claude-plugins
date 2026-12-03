@@ -43,7 +43,7 @@
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, outcomeTransportBytes, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
@@ -78,8 +78,11 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
 
-const MAX_WALL_MS = 35 * 60 * 1000;
-const DEFAULT_WALL_MS = 35 * 60 * 1000;
+// One Sonnet session on the pinned environment ran 117 minutes with no cutoff (cse_01H58iagWGazkKdUCDGCUQEh,
+// 2026-12-02, 13 nine-minute tool calls, stopped by request); no longer session was tried, so 117 is a floor, not the
+// platform's limit. A run, and a validation's queue wait, stay under it.
+const MAX_WALL_MS = 100 * 60 * 1000;
+const DEFAULT_WALL_MS = MAX_WALL_MS;
 const DEFAULT_POLL_MS = 30 * 1000;
 export const COMMAND_MS = 90 * 1000;
 /**
@@ -194,7 +197,7 @@ export function validateRequest(request, rules = requestRules(request)) {
 }
 
 function checkPollingBounds(request) {
-  if (!Number.isInteger(request.maxWallMs ?? DEFAULT_WALL_MS) || (request.maxWallMs ?? DEFAULT_WALL_MS) < 1000 || (request.maxWallMs ?? DEFAULT_WALL_MS) > MAX_WALL_MS) throw new Error("maxWallMs must be between 1 second and 35 minutes");
+  if (!Number.isInteger(request.maxWallMs ?? DEFAULT_WALL_MS) || (request.maxWallMs ?? DEFAULT_WALL_MS) < 1000 || (request.maxWallMs ?? DEFAULT_WALL_MS) > MAX_WALL_MS) throw new Error(`maxWallMs must be between 1 second and ${MAX_WALL_MS / 60_000} minutes`);
   if (!Number.isInteger(request.pollMs ?? DEFAULT_POLL_MS) || (request.pollMs ?? DEFAULT_POLL_MS) < 1000 || (request.pollMs ?? DEFAULT_POLL_MS) > 60_000) throw new Error("pollMs must be between 1 and 60 seconds");
 }
 
@@ -953,13 +956,25 @@ function deniedResult(log, error) {
   return denial ? new Error(`cloud validation session was denied permission to run a command: ${redactedLine(denial).slice(0, DIAGNOSIS_CHARS)} (${error.message})`) : error;
 }
 
+/**
+ * A request whose resolved lanes, setup lanes validate adds included, overflow the run log's record gets a fresh
+ * outcomes artifact named from its commit and request digest, so the same request resumes the same branch. One
+ * Desktop spec resolves to five lanes and the log holds two, so every such request was refused before launch.
+ */
+function withOverflowArtifact(request, count, digest) {
+  if (request.resultArtifact !== undefined || outcomeTransportBytes(count) <= OUTCOME_LOG_LIMIT) return request;
+  return { ...request, resultArtifact: { kind: "validation-outcomes", path: `.vibe-validation-outcomes-${digest.slice(0, 16)}.json`,
+    branch: `vibe-validation-results/${request.commit.slice(0, 12)}-${digest.slice(0, 12)}` } };
+}
+
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
 export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeAccount } = {}) {
   validateValidationRequest(request);
-  const routed = { ...request, repository: verifyRepository(request.worktree, request.repository) };
   const digest = sha256(JSON.stringify(request));
+  const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
+  const routed = withOverflowArtifact(verified, validationLanes(verified).lanes.length, digest);
   const file = validationReceiptPath(request, digest);
   const { lanes } = validationLanes(routed);
   const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
@@ -971,10 +986,10 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const resume = `run the same cloud-worker.mjs validate --request again; its receipt ${selected} resumes this poll`;
   return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, remote, signal, timeoutMs: DEFAULT_WALL_MS,
     async start(launching) {
-      if (!request.resultArtifact || outcomeArtifact(request)) requireOutcomeCapacity(lanes,outcomeArtifact(request));
-      if (outcomeArtifact(request) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+request.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
+      if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
+      if (outcomeArtifact(routed) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+routed.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
       const managedHost = admission();
-      const outcomeTransport=request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
+      const outcomeTransport=routed.resultArtifact && !outcomeArtifact(routed) ? "eval-artifact" : MACHINE_OUTCOMES;
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;
       await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount, ...(stderr ? { stderr } : {}) });
       const subject = proof ? { ...routed, branch: proof.branch } : routed;

@@ -701,8 +701,9 @@ function multiProofCarry(t) {
   const f = makeHome("multi-proof-carry-"); t.after(f.cleanup);
   const wt = path.join(f.root, "wt"); const workflowPath = ".github/workflows/ci.yml";
   const workflow = readFileSync(new URL("../../../../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const lanes = workflowLaneDefinitions(workflow); assert.equal(lanes.length, 13);
+  const lanes = workflowLaneDefinitions(workflow); assert.equal(lanes.length, 15);
   const worker = lanes.find(lane => lane.job === "tools-ts" && lane.matrix.tool === "vibe-workers").name;
+  const nodeLanes = lanes.filter(lane => lane.job === "node-tests").map(lane => lane.name); assert.equal(nodeLanes.length, 3);
   makeCheckout({ ...f, checkout: wt, files: { [workflowPath]: workflow,
     "vibe-handoff-paths.json": JSON.stringify({ ...JSON.parse(SYMPHONY_PATH_POLICY), laneSource: { kind: "github-workflow", path: workflowPath } }),
     "node.mjs": "export const n=0;", "worker.ts": "export const w=0;", "contract.py": "value=0", "stable.txt": "stable" } });
@@ -719,17 +720,17 @@ function multiProofCarry(t) {
   const final = snapshot("final", interim);
   const published = g("commit-tree", g("write-tree"), "-p", interim, "-m", "final publication"); g("reset", "--hard", published);
   const point = (commit, ref) => ({ ref, commit, gitTree: g("rev-parse", `${commit}^{tree}`), source: committedSourceIdentity(wt, commit) });
-  const finalLanes = ["lint", "typecheck", "test"]; const scopedLanes = ["node-tests", worker];
+  const finalLanes = ["lint", "typecheck", "test"]; const scopedLanes = [...nodeLanes, worker];
   const stableLanes = lanes.filter(lane => ![...finalLanes, ...scopedLanes].includes(lane.name)).map(lane => lane.name); assert.equal(stableLanes.length, 8);
   const request = { lastQa: { boundary: scoped }, evidence: { screens: [] }, featureMap: { entries: [] }, graphImporters: { importers: {} },
-    laneSelections: { files: { "node.mjs": ["node-tests"], "worker.ts": [worker], "contract.py": finalLanes, "stable.txt": stableLanes } }, config: { docs: [] } };
+    laneSelections: { files: { "node.mjs": nodeLanes, "worker.ts": [worker], "contract.py": finalLanes, "stable.txt": stableLanes } }, config: { docs: [] } };
   const impact = qaImpact({ worktree: wt, since: scoped, ...request });
   const run = (lane, commit, status = "passed") => ({ lane: lane.name, command: lane.command, commit, status, exitCode: status === "passed" ? 0 : 1, laneKey: "9".repeat(16) });
-  const history = lanes.map(lane => run(lane, full, ["node-tests", "test"].includes(lane.name) ? "failed" : "passed"));
-  history.push(...lanes.filter(lane => ["node-tests", ...finalLanes].includes(lane.name)).map(lane => run(lane, repaired)));
+  const history = lanes.map(lane => run(lane, full, [...nodeLanes, "test"].includes(lane.name) ? "failed" : "passed"));
+  history.push(...lanes.filter(lane => [...nodeLanes, ...finalLanes].includes(lane.name)).map(lane => run(lane, repaired)));
   const records = lanes.map((lane, index) => {
     const origin = finalLanes.includes(lane.name) ? final : scopedLanes.includes(lane.name) ? scoped : full;
-    const result = run(lane, origin); const input = finalLanes.includes(lane.name) ? "contract.py" : lane.name === "node-tests" ? "node.mjs" : lane.name === worker ? "worker.ts" : "stable.txt";
+    const result = run(lane, origin); const input = finalLanes.includes(lane.name) ? "contract.py" : nodeLanes.includes(lane.name) ? "node.mjs" : lane.name === worker ? "worker.ts" : "stable.txt";
     const coveredFiles = [workflowPath, input].map(file => ({ path: file, sha256: createHash("sha256").update(readFileSync(path.join(wt, file))).digest("hex") }));
     const bytes = JSON.stringify({ version: 1, source: committedSourceIdentity(wt, origin), result, coveredFiles });
     const receipt = { path: `lane-${index}.json`, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -741,18 +742,18 @@ function multiProofCarry(t) {
   const evidence = { source: sourceIdentity(wt), testSelection: [], qaImpact: impact, qaImpactRequest: request, treeEquivalentCarry: carry,
     targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: published, impactKey: impact.laneKey,
       laneReport: { source: { kind: "github-workflow", path: workflowPath, commit: published, sha256: createHash("sha256").update(workflow).digest("hex") },
-        matches: lanes.map(({ name, command }) => ({ name, command })) }, entries: [], noTestsReason: "all thirteen declared workflow recipes" },
+        matches: lanes.map(({ name, command }) => ({ name, command })) }, entries: [], noTestsReason: "all fifteen declared workflow recipes" },
     testRuns: [...history, ...records.map(record => record.result)], rerunCycles: [] };
-  return { wt, g, evidence: JSON.parse(JSON.stringify(evidence)), published, full, repaired, scoped, final, finalLanes, scopedLanes, stableLanes };
+  return { wt, g, evidence: JSON.parse(JSON.stringify(evidence)), published, full, repaired, scoped, final, finalLanes, scopedLanes, stableLanes, nodeLanes };
 }
 
-test("all thirteen recipes survive the real multi-proof sibling chain without another full sweep", t => {
+test("all fifteen recipes survive the real multi-proof sibling chain without another full sweep", t => {
   const f = multiProofCarry(t);
   assert.throws(() => qaImpactRequest(f.wt, f.evidence.qaImpactRequest), /ancestor/);
   assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);
   const origins = f.evidence.treeEquivalentCarry.runs.map(record => record.result.commit);
   assert.equal(origins.filter(commit => commit === f.full).length, 8);
-  assert.equal(origins.filter(commit => commit === f.scoped).length, 2);
+  assert.equal(origins.filter(commit => commit === f.scoped).length, 4);
   assert.equal(origins.filter(commit => commit === f.final).length, 3);
 });
 
@@ -770,7 +771,7 @@ for (const [name, mutate] of [
   ["ordinary sibling evidence", f => { delete f.evidence.treeEquivalentCarry; }],
 ]) test(`multi-proof carry fails closed on ${name}`, t => {
   const f=multiProofCarry(t);
-  assert.deepEqual(targetedEvidenceProblems(f.evidence,f.published,f.wt),[],"all thirteen positive control");
+  assert.deepEqual(targetedEvidenceProblems(f.evidence,f.published,f.wt),[],"all fifteen positive control");
   mutate(f);
   assert.notDeepEqual(targetedEvidenceProblems(f.evidence,f.published,f.wt),[]);
 });
@@ -779,9 +780,9 @@ for (const [name, mutate] of [
 test("direct sibling scope rejects an impacted older passing lane even with consistent unchanged covered hashes", t => {
   const f=multiProofCarry(t); const e=f.evidence;
   assert.deepEqual(targetedEvidenceProblems(e,f.published,f.wt),[]);
-  const old=e.testRuns.find(run=>run.lane==="node-tests"&&run.commit===f.repaired&&run.status==="passed");
+  const old=e.testRuns.find(run=>run.lane===f.nodeLanes[0]&&run.commit===f.repaired&&run.status==="passed");
   assert.ok(old, "actual earlier repair pass in fixture history");
-  const record=e.treeEquivalentCarry.runs.find(item=>item.result.lane==="node-tests");
+  const record=e.treeEquivalentCarry.runs.find(item=>item.result.lane===f.nodeLanes[0]);
   record.result=structuredClone(old);
   e.treeEquivalentCarry.proofs.push({ ref:"refs/heads/proof/repaired", commit:f.repaired,
     gitTree:f.g("rev-parse",`${f.repaired}^{tree}`), source:committedSourceIdentity(f.wt,f.repaired) });

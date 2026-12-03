@@ -41,6 +41,13 @@ const STANDING_CRON = "0 0 1 1 *";
 const TOKEN_LINE = "VIBE_ROUTINE_TOKEN";
 /** Run records kept; proved removals are all kept (ids and times only), so an old receipt is never re-queued. */
 const KEEP_RUNS = 200;
+/**
+ * The documented cap on runs one routine may start in an hour (https://code.claude.com/docs/en/routines, "Usage and
+ * limits"). Only Claude enforces it: this machine's ledger held 41 runs started on one routine in one hour
+ * (2026-11-24), so nothing here counts runs before a launch; a run Claude refuses as rate-limited names this cap.
+ */
+const ROUTINE_RUNS_PER_HOUR = 30;
+const RATE_LIMITED = 429;
 const ROUTINE_ID = /^[\w-]+$/;
 const RECEIPT_BYTES = 1024 * 1024;
 const LOCK_POLL_MS = 1000;
@@ -56,8 +63,8 @@ const INTENT_LOOKUPS = 5;
 const SETTLED_INTENT_MS = 10 * 60 * 1000;
 /** Sends of one standing create: the first, and one fresh create when Claude Code refused the first before running it. */
 const CREATE_ATTEMPTS = 2;
-/** A run still marked started past this wall time ended without a mark (its poll gave up); the run limit is 35 minutes. */
-const RUN_WALL_MS = 35 * 60 * 1000;
+/** A run still marked started past this wall time ended without a mark (its poll gave up); the run limit is 100 minutes (cloud-worker.mjs MAX_WALL_MS). */
+const RUN_WALL_MS = 100 * 60 * 1000;
 /**
  * The removal run's confinement, from Claude Code 2.1.323 (`claude --help` and its bundle): `--chrome` wires the
  * Claude in Chrome server into the dynamic MCP config, which `--strict-mcp-config` keeps while dropping every
@@ -278,6 +285,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
     let started;
     try { started = remote("run", { trigger_id: standing.id }); }
     catch (error) {
+      if (error.httpStatus === RATE_LIMITED) throw hourlyLimit(error);
       if (![400,401,403,404].includes(error.httpStatus)) error.launchUncertain = true;
       throw error;
     }
@@ -568,4 +576,9 @@ export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 
     writeLedger(home, ledger);
     return ledger;
   });
+}
+
+/** Claude refused the run as rate-limited, so no run started: name the documented cap and when to retry. */
+function hourlyLimit(cause) {
+  return Object.assign(new Error(`CLOUD_ROUTINE_HOURLY_LIMIT: Claude refused the run as rate-limited (HTTP ${RATE_LIMITED}). A routine may start ${ROUTINE_RUNS_PER_HOUR} runs an hour (https://code.claude.com/docs/en/routines, "Usage and limits"); no run started. Retry the same request after the hour's oldest run ages out`), { code: "CLOUD_ROUTINE_HOURLY_LIMIT", cause });
 }

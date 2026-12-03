@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { capturedJson } from "./captured-json.mjs";
@@ -7,12 +7,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
+import { acquire, release as releaseLock } from "./e2e-lock.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger } from "./cloud-routines.mjs";
 import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
 import { abandonValidation, pollTask, remoteTrigger, sha256, validateCommit } from "./cloud-worker.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { markerlessProvider, queueFile, queueState, unreadableProvider } from "./cloud-validation-queue-test-fixture.mjs";
 
+// One slot fills the account, so these cases exercise a full account; the slot cases pass their own capacity.
 function fixture(t) {
   const f = makeHome("vibe-cloud-validation-admission-");
   t.after(f.cleanup);
@@ -20,7 +22,7 @@ function fixture(t) {
   const lines = [];
   const execute = (key, action, options = {}) => withCloudValidationAdmission({
     home: f.home, account: "verified-fixture-account", key, receipt: receipt(key), timeoutMs: 3000, sleepMs: 5,
-    identityOf: () => "mock-process-start", recover: () => "terminal", report: (line) => lines.push(line), ...options,
+    identityOf: () => "mock-process-start", recover: () => "terminal", report: (line) => lines.push(line), capacity: 1, ...options,
   }, action);
   return { home: f.home, receipt, lines, execute };
 }
@@ -53,6 +55,43 @@ test("ISS-14476 ten concurrent cloud requests each fire once at declared one-run
   assert.equal(new Set(started).size, 10);
   assert.equal(f.lines.length, 10);
   assert.ok(f.lines.every((line) => line.startsWith("CLOUD_VALIDATION_CAPACITY 1")));
+});
+
+test("ISS-15038 ten concurrent requests run at most the measured capacity at once, each once", async (t) => {
+  const { CLOUD_VALIDATION_CAPACITY } = await import("./cloud-validation-admission.mjs");
+  const f = fixture(t);
+  let active = 0, peak = 0;
+  const started = [];
+  await Promise.all(Array.from({ length: 10 }, (_, index) => f.execute(String(index), async ({ launching }) => {
+    await launching();
+    peak = Math.max(peak, ++active);
+    started.push(index);
+    await sleep(40);
+    active--;
+  }, { capacity: CLOUD_VALIDATION_CAPACITY })));
+  assert.equal(CLOUD_VALIDATION_CAPACITY, 7);
+  assert.equal(new Set(started).size, 10);
+  assert.equal(peak, CLOUD_VALIDATION_CAPACITY, "the slots fill before anyone waits, and never overfill");
+  assert.ok(f.lines.every((line) => line.startsWith("CLOUD_VALIDATION_CAPACITY 7: at most 7 active validations per account")));
+});
+
+test("ISS-15038 a request queued behind a long run moves to a slot that frees", async (t) => {
+  const f = fixture(t);
+  let finishLong, finishShort;
+  const long = new Promise((resolve) => { finishLong = resolve; });
+  const short = new Promise((resolve) => { finishShort = resolve; });
+  const running = [];
+  const first = f.execute("long", async ({ launching }) => { await launching(); running.push("long"); await long; }, { capacity: 2 });
+  const second = f.execute("short", async ({ launching }) => { await launching(); running.push("short"); await short; }, { capacity: 2 });
+  while (running.length < 2) await sleep(5);
+  // Both slots are taken; the third waits in one of them, then the short run in the other ends.
+  const third = f.execute("third", () => "admitted", { capacity: 2 });
+  await sleep(30);
+  finishShort();
+  await second;
+  assert.equal(await third, "admitted", "admitted while the long run still holds its slot");
+  finishLong();
+  await first;
 });
 
 test("ISS-14476 queued cancellation and timeout do not launch or overtake a live reservation", async (t) => {
@@ -277,6 +316,80 @@ test("queued validations launch in the order they arrived once the active one re
   release();
   await Promise.all([first, ...waiters]);
   assert.deepEqual(started, ["first", "b", "c", "d", "e", "f"]);
+});
+
+test("ISS-15038 fifty queued validations wait out queue-lock contention and each launch once before their own deadline", async (t) => {
+  const f = fixture(t);
+  const started = [];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const first = f.execute("first", async ({ launching }) => { await launching(); started.push("first"); await held; }, { timeoutMs: 60_000 });
+  while (!started.length) await sleep(5);
+  const keys = Array.from({ length: 50 }, (_, index) => `waiter-${index}`);
+  const waiters = keys.map((key) => f.execute(key, async ({ launching }) => { await launching(); started.push(key); }, { timeoutMs: 60_000 }));
+  while (queueState(f.home).queued.length < keys.length) await sleep(5);
+  // A peer holds the queue lock longer than any fixed lock wait shorter than the requests' own deadline.
+  const lock = path.join(path.dirname(queueFile(f.home)), "queue.lock");
+  const peer = { pid: process.pid, token: "peer-holding-the-queue-lock", purpose: "cloud-validation-queue" };
+  assert.equal((await acquire(lock, peer, { waitSeconds: 5, pollMs: 1 })).acquired, true);
+  await sleep(6_000);
+  releaseLock(lock, peer);
+  release();
+  const settled = await Promise.allSettled([first, ...waiters]);
+  assert.deepEqual(settled.filter(({ status }) => status === "rejected").map(({ reason }) => reason.message), []);
+  assert.deepEqual([...started].sort(), ["first", ...keys].sort());
+  const { active, queued } = queueState(f.home);
+  assert.deepEqual({ active, queued }, { active: null, queued: [] });
+});
+
+test("ISS-15038 a queued request checks launcher liveness outside the queue lock", async (t) => {
+  const f = fixture(t);
+  const lock = () => path.join(path.dirname(queueFile(f.home)), "queue.lock");
+  // Each liveness check runs ps in production; under the lock it serialized every waiter's poll behind them. Only the
+  // one waiting request polls while counting, so a lock present during a check is that request's own.
+  let counting = false;
+  let checks = 0;
+  let underLock = 0;
+  const identityOf = () => {
+    if (counting) { checks++; if (existsSync(lock())) underLock++; }
+    return "mock-process-start";
+  };
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let running = false;
+  const first = f.execute("first", async () => { running = true; await held; }, { identityOf });
+  while (!running) await sleep(5);
+  const waiter = f.execute("waiter", () => "launched", { identityOf });
+  while (queueState(f.home).queued.length < 1) await sleep(5);
+  // A second live queued launcher behind the waiter, so every poll checks one entry besides its own.
+  const peer = { pid: process.pid, token: "test-seeding-the-queue", purpose: "cloud-validation-queue" };
+  assert.equal((await acquire(lock(), peer, { waitSeconds: 5, pollMs: 1 })).acquired, true);
+  writeAtomic(queueFile(f.home), { ...queueState(f.home), queued: [...queueState(f.home).queued,
+    { token: "live-peer", pid: process.pid, identity: "mock-process-start", key: "live-peer", receipt: f.receipt("live-peer") }] });
+  releaseLock(lock(), peer);
+  counting = true;
+  await sleep(100);
+  counting = false;
+  release();
+  assert.deepEqual(await Promise.all([first, waiter]), [undefined, "launched"]);
+  assert.ok(checks > 0);
+  assert.equal(underLock, 0);
+});
+
+test("ISS-15038 a launched request past its queue deadline still releases the account through queue-lock contention", async (t) => {
+  const f = fixture(t);
+  const lock = () => path.join(path.dirname(queueFile(f.home)), "queue.lock");
+  const peer = { pid: process.pid, token: "peer-holding-the-queue-lock", purpose: "cloud-validation-queue" };
+  // The run outlasts its 8 s queue budget, then a peer holds the lock longer than the 5 s floor.
+  const run = f.execute("long-run", async ({ launching }) => {
+    await launching();
+    await sleep(9_000);
+    assert.equal((await acquire(lock(), peer, { waitSeconds: 5, pollMs: 1 })).acquired, true);
+    setTimeout(() => releaseLock(lock(), peer), 6_000);
+    return "finished";
+  }, { timeoutMs: 8_000 });
+  assert.equal(await run, "finished");
+  assert.equal(queueState(f.home).active, null);
 });
 
 const LAUNCH = { routineId: "standing", launchToken: "93383742-95da-42d3-9ace-2d1fcf6dbf8e" };

@@ -395,3 +395,123 @@ test("AC-65 a prose word after the artifact marker is not a second pointer, whil
     { path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/fixture", commit: "a".repeat(40), sha256: "b".repeat(64) });
   assert.throws(() => artifactPointer(`VIBE_OUTCOME_ARTIFACT ${pointer}\nVIBE_OUTCOME_ARTIFACT ${"c".repeat(40)}:${"d".repeat(63)}`, request), /no unique complete result artifact pointer/);
 });
+
+// ISS-15038: Desktop lanes in session cse_01H58iagT4c64SNRaKLqBbgw all exited 0, yet the Sonnet agent could not copy
+// the ~20 KB inline reporter payload ("about 20 KB of base64 that I can't reproduce exactly"), so no result arrived.
+async function fetchedReporterRun(t, { pinned, underTest = false }) {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = (await import("node:path")).default;
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { reporterFiles } = await import("./cloud-outcome-instruction.mjs");
+  const { TOOL_REPO } = await import("./cloud-validation-environment.mjs");
+  const { toolingRoot } = await import("./cloud-validation-recipes.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { pluginInstall, pluginMarketplace } = await import("../../../shared/plugin-roots.mjs");
+  const fixture = makeHome("outcome-fetched-reporter-");
+  t.after(fixture.cleanup);
+  let repository = "example/widgets";
+  let worktree = path.join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
+  const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
+  git(worktree, ["config", "--unset", rewrite], fixture.home);
+  let commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
+  // The tooling repository at the pinned commit holds the installed reporter bytes; insteadOf keeps the network out.
+  const tools = path.join(fixture.root, "tools");
+  git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
+  git(tools, ["config", "uploadpack.allowAnySHA1InWant", "true"], fixture.home);
+  for (const name of reporterFiles) {
+    const file = path.join(tools, toolingRoot, "lib/vibe/scripts", name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, readFileSync(new URL(name, import.meta.url)));
+  }
+  git(tools, ["add", "-A"], fixture.home);
+  git(tools, ["commit", "--quiet", "-m", "tools"], fixture.home);
+  const toolCommit = git(tools, ["rev-parse", "HEAD"], fixture.home);
+  git(worktree, ["config", `url.${tools}.insteadOf`, TOOL_REPO], fixture.home);
+  // Validating the tooling repository itself: the commit under test is the one that holds the reporter.
+  if (underTest) {
+    [repository, worktree, commit] = ["closedloop-ai/claude-plugins", tools, toolCommit];
+    // The SSH form: the HTTPS one would be rewritten to the local fixture by the insteadOf above.
+    git(worktree, ["remote", "add", "origin", "git@github.com:closedloop-ai/claude-plugins.git"], fixture.home);
+    git(worktree, ["config", `url.${tools}.insteadOf`, TOOL_REPO], fixture.home);
+  }
+  const request = { worktree, repository, provider: "claude", branch: "main", commit, model: "claude-sonnet-5-5",
+    lanes: [{ name: "desktop-spec", command: "node --test desktop.test.mjs" }],
+    ...(pinned ? { runtimeTool: { commit: toolCommit, ref: "refs/heads/main" } } : {}) };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  // Without a runtime tool, the commit is the one Claude Code recorded installing this plugin's name and version.
+  const self = pluginInstall(new URL("./cloud-outcome-instruction.mjs", import.meta.url));
+  mkdirSync(path.join(fixture.home, ".claude", "plugins"), { recursive: true });
+  writeFileSync(path.join(fixture.home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2,
+    plugins: underTest ? {} : { [`${self.name}@${pluginMarketplace(self)}`]: [{ scope: "user", version: self.version, gitCommitSha: toolCommit }] } }));
+  const home = process.env.HOME;
+  process.env.HOME = fixture.home;
+  let paragraphs;
+  try { paragraphs = validationBrief(request, null, null, key).split("\n\n"); }
+  finally { process.env.HOME = home; }
+  const install = paragraphs[paragraphs.indexOf("Install the shipped machine reporter:") + 1];
+  const reporter = paragraphs.find((paragraph) => /^node \.git\/vibe-outcomes-[a-f0-9]{16}\/cloud-outcome-writer\.mjs /.test(paragraph));
+  for (const command of [install, reporter]) assert.ok(command.length < 1_000, `a ${command.length}-character command is not one an agent copies by hand`);
+  // The agent copies each command verbatim, as Sonnet did every short one in that session.
+  const bash = (script, env = {}) => execFileSync("bash", ["-c", script], { cwd: worktree, encoding: "utf8",
+    env: { ...process.env, HOME: fixture.home, CLAUDE_CODE_REMOTE: "true", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  bash(install);
+  // The brief's `mktemp -d /tmp/vibe-lane-results-XXXXXX`, in this machine's real temporary folder.
+  const d = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  writeFileSync(path.join(d, "0.stdout"), "1 passing\n");
+  writeFileSync(path.join(d, "0.stderr"), "");
+  writeFileSync(path.join(d, "0.json"), JSON.stringify({ name: "desktop-spec", exitCode: 0 }));
+  const record = bash(reporter, { d }).split("\n")[0];
+  const transcript = [
+    "[2026-12-02T21:58:12.573896Z] tool_use Bash: {\"command\":\"cd /home/user/widgets; d=$(cat /tmp/vibe_d)\"}",
+    `[2026-12-02T21:58:12.929780Z] tool_result: ${record}`,
+    `[2026-12-02T21:58:18.068176Z] assistant: ${record}`,
+    `[2026-12-02T21:58:18.210003Z] result: success is_error=false turns=7 duration=192s — ${record}`,
+  ].join("\n");
+  const result = parseValidationResult(transcript, request, { outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
+  assert.deepEqual(result.lanes.map(({ name, exitCode, passed }) => ({ name, exitCode, passed })), [{ name: "desktop-spec", exitCode: 0, passed: true }]);
+  assert.equal(result.passed, true);
+}
+
+test("ISS-15038 a pinned runtime tool's reporter installs from a short fetch, and a Sonnet-shaped run of the brief's commands records the exit-0 lane passed", (t) => fetchedReporterRun(t, { pinned: true }));
+
+test("ISS-15038 without a runtime tool the reporter installs from the commit Claude Code recorded for this plugin version", (t) => fetchedReporterRun(t, { pinned: false }));
+
+// ISS-15038: a capabilities run validates the tooling repository and names no runtime tool; on a version Claude Code
+// had not recorded, Sonnet could not copy the inline payload (session cse_01H58iag7KD1LBPagjEP3oA5).
+test("ISS-15038 validating the tooling repository itself installs the reporter from the commit under test", (t) => fetchedReporterRun(t, { pinned: false, underTest: true }));
+
+// ISS-15038: a single Desktop spec resolves to five lanes once validate adds its setup lanes, past the run log's two,
+// so every fleet Desktop request without a hand-picked resultArtifact was refused before launch.
+test("ISS-15038 validate picks a fresh outcomes artifact itself when the resolved lanes overflow the run log", async (t) => {
+  const path = (await import("node:path")).default;
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { validateCommit } = await import("./cloud-worker.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const f = makeHome("vibe-auto-outcomes-artifact-");
+  t.after(f.cleanup);
+  const repository = "example/widgets";
+  const worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const request = { commit, worktree, repository, provider: "claude", model: "claude-sonnet-5-5", branch: "main",
+    claudeEnvironment: "env_01AutoArtifactFixture", lanes: ["one", "two", "three"].map((name) => ({ name, command: `node --test ${name}.test.mjs` })) };
+  const stop = new Error("stopped at the provider boundary");
+  let brief;
+  const remote = (action, payload) => {
+    if (action === "create") return { trigger: { id: "standing", mcp_connections: [] } };
+    if (action === "update") { brief = payload.body.job_config.ccr.events[0].data.message.content; throw stop; }
+    assert.fail(action);
+  };
+  const lsRemote = [];
+  const proofGit = (_worktree, args) => { lsRemote.push(args); return ""; };
+  await assert.rejects(validateCommit(request, { remote, home: f.home, executor: NO_EXECUTOR, proofGit }), (error) => error === stop);
+  await assert.rejects(validateCommit(request, { remote, home: f.home, executor: NO_EXECUTOR, proofGit }), (error) => error === stop);
+  assert.equal(lsRemote.length, 2, "the fresh branch is checked absent before each launch");
+  assert.deepEqual(lsRemote[1], lsRemote[0], "the same request names the same branch, so a later poll of its receipt imports from it");
+  assert.match(lsRemote[0].join(" "), new RegExp(`^ls-remote --refs origin refs/heads/vibe-validation-results/${commit.slice(0, 12)}-[a-f0-9]{12}$`));
+  assert.match(brief, /publish only the typed outcomes JSON, as one child commit on the explicitly authorized fresh result branch/);
+});
