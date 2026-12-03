@@ -104,14 +104,14 @@ function portableReporter(spec) {
 }
 
 /** Capability probe and Chromium preflight failures reach the run log as the last line. */
-const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, after the result line and any supplemental diagnostics. It counts toward the 1,800 characters.`;
+const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, directly after the complete result line. It counts toward the 1,800 characters.`;
 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
   const failures = artifact ? [] : [
-    `When the reporter prints a ${DIAGNOSTIC_LABEL} line, copy it exactly after the result line in your final message. It counts toward the 1,800 characters.`,
+    `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} suffix. When the reporter prints a ${DIAGNOSTIC_LABEL} line, copy it exactly after the result line in your final message. These count toward the 1,800 characters.`,
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
   if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));

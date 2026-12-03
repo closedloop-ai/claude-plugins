@@ -245,14 +245,15 @@ export function boundedDiagnostics(records, maxBytes = ARTIFACT_DIAGNOSTIC_BYTES
   return diagnostics;
 }
 
-/** Supplemental diagnostics fit beside an inline outcome without changing the fixed-width evidence. */
-export function diagnosticLine(records, bytes = 1200) {
+/** Fit redacted diagnostics to the output budget, packing them when they share the machine record's line. */
+export function diagnosticLine(records, bytes = 1200, { attached = false } = {}) {
   const entries = Object.entries(boundedDiagnostics(records));
   if (!entries.length) return "";
   const render = (limit) => {
     const diagnostics = Object.fromEntries(entries.map(([key, channels]) =>
       [key, channels.map((channel) => truncateDiagnostic(channel, limit))]));
-    return DIAGNOSTIC_LABEL + " " + JSON.stringify(diagnostics);
+    const json = JSON.stringify(diagnostics);
+    return DIAGNOSTIC_LABEL + " " + (attached ? Buffer.from(json).toString("base64url") : json);
   };
   const full = render(DIAGNOSTIC_BYTES);
   if (Buffer.byteLength(full) <= bytes) return full;
@@ -270,9 +271,18 @@ export function diagnosticLine(records, bytes = 1200) {
   return fitting;
 }
 
-function readDiagnosticLine(log) {
-  for (const match of String(log ?? "").matchAll(failuresAt(DIAGNOSTIC_LABEL))) {
-    const record = jsonValueAt(log, match.index + match[0].length);
+/** Use an attachment only on the selected machine record, skipping cut copies in the run log. */
+function readDiagnosticLine(log, encoded) {
+  const text = String(log ?? "");
+  const attachment = new RegExp("(?<![A-Za-z0-9_])" + MARKER + escaped(encoded) + " " + DIAGNOSTIC_LABEL + " ([A-Za-z0-9_-]+)", "g");
+  for (const [, packed] of text.matchAll(attachment)) {
+    if (packed.length > FAILURES_LINE_BYTES) continue;
+    const json = Buffer.from(packed, "base64url").toString("utf8");
+    const diagnostics = boundedDiagnostics(jsonValueAt(json, 0), FAILURES_LINE_BYTES);
+    if (Object.keys(diagnostics).length) return diagnostics;
+  }
+  for (const match of text.matchAll(failuresAt(DIAGNOSTIC_LABEL))) {
+    const record = jsonValueAt(text, match.index + match[0].length);
     const diagnostics = boundedDiagnostics(record, FAILURES_LINE_BYTES);
     if (Object.keys(diagnostics).length) return diagnostics;
   }
@@ -503,5 +513,5 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       fail("has conflicting or oversized inline evidence");
     encoded = records[0];
   }
-  return { ...decodeOutcomes(encoded, context), diagnostics: diagnostics ?? readDiagnosticLine(log), ...(artifact ? { artifact } : {}) };
+  return { ...decodeOutcomes(encoded, context), diagnostics: diagnostics ?? readDiagnosticLine(log, encoded), ...(artifact ? { artifact } : {}) };
 }

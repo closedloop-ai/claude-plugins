@@ -252,7 +252,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
     ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole.`] : []),
-    ...(reporter && !reporter.artifact ? [`Read the runner's supplemental diagnostics with \`grep -m1 '^${DIAGNOSTIC_LABEL} ' ${target}.out\` in a separate Bash call. A missing line means the reporter emitted no supplemental diagnostics.`] : []),
+    ...(reporter && !reporter.artifact ? [`If the result line includes ${DIAGNOSTIC_LABEL}, keep the complete line. Otherwise, read any separate supplemental diagnostics with \`grep -m1 '^${DIAGNOSTIC_LABEL} ' ${target}.out\` in its own Bash call.`] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
 }

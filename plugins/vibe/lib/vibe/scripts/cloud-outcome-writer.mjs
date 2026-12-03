@@ -314,9 +314,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
     const { encoded, failures, diagnostics } = machineOutcomes(spec, process.argv[3]);
     const line = spec.artifact ? publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics) : outcomeLine(encoded);
-    const detail = !spec.artifact && diagnosticLine(diagnostics, 1750 - Buffer.byteLength(line) - Buffer.byteLength(failures));
-    // Keep the record first for the condensed run log and the probe or preflight failures last for the final message.
-    process.stdout.write([line, detail, failures].filter(Boolean).join("\n") + "\n");
+    const detail = !spec.artifact && diagnosticLine(diagnostics, 1750 - Buffer.byteLength(line) - Buffer.byteLength(failures),
+      { attached: Boolean(failures) });
+    // Probe and preflight failures must immediately follow the machine record. Attach any other details to that record.
+    const record = [line, detail].filter(Boolean).join(failures ? " " : "\n");
+    process.stdout.write([record, failures].filter(Boolean).join("\n") + "\n");
   } catch (e) {
     process.stderr.write(
       (String(e.message).startsWith("cloud outcome writer:") ||
