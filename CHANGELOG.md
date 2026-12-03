@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Changed
 
 - ISS-15021: a new ticket goes to the saved backlog project or the project the person names, asked each time, and an unstarted ticket can move to another project.
+- The worktree cleanup tests are named by the behavior they check.
 
 #### Fixed
 
