@@ -13,7 +13,9 @@ const WORKSPACE = /^[A-Za-z0-9_@./: +%=\[\]-]+$/;
 const BROWSER_VERSION = "1.65.0";
 const BROWSER_STORE = "/opt/pw-browsers";
 const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell");
-const HOST_TIMEOUT = 15 * 60_000;
+// One lane's process group ends here. A full Desktop e2e suite took 14.9 to 15.4 min in the provider's CI on 8 cores
+// with 4 workers (2026-12-01 and 12-02); the cloud lane runs it with the suite's default 2 workers.
+const HOST_TIMEOUT = 60 * 60_000;
 
 function digest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 

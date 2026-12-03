@@ -398,7 +398,7 @@ test("AC-65 a prose word after the artifact marker is not a second pointer, whil
 
 // ISS-15038: Desktop lanes in session cse_01H58iagT4c64SNRaKLqBbgw all exited 0, yet the Sonnet agent could not copy
 // the ~20 KB inline reporter payload ("about 20 KB of base64 that I can't reproduce exactly"), so no result arrived.
-async function fetchedReporterRun(t, { pinned }) {
+async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const { execFileSync } = await import("node:child_process");
   const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -411,12 +411,12 @@ async function fetchedReporterRun(t, { pinned }) {
   const { pluginInstall, pluginMarketplace } = await import("../../../shared/plugin-roots.mjs");
   const fixture = makeHome("outcome-fetched-reporter-");
   t.after(fixture.cleanup);
-  const repository = "example/widgets";
-  const worktree = path.join(fixture.root, "checkout");
+  let repository = "example/widgets";
+  let worktree = path.join(fixture.root, "checkout");
   makeCheckout({ ...fixture, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
   const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
   git(worktree, ["config", "--unset", rewrite], fixture.home);
-  const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
+  let commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
   // The tooling repository at the pinned commit holds the installed reporter bytes; insteadOf keeps the network out.
   const tools = path.join(fixture.root, "tools");
   git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
@@ -430,6 +430,13 @@ async function fetchedReporterRun(t, { pinned }) {
   git(tools, ["commit", "--quiet", "-m", "tools"], fixture.home);
   const toolCommit = git(tools, ["rev-parse", "HEAD"], fixture.home);
   git(worktree, ["config", `url.${tools}.insteadOf`, TOOL_REPO], fixture.home);
+  // Validating the tooling repository itself: the commit under test is the one that holds the reporter.
+  if (underTest) {
+    [repository, worktree, commit] = ["closedloop-ai/claude-plugins", tools, toolCommit];
+    // The SSH form: the HTTPS one would be rewritten to the local fixture by the insteadOf above.
+    git(worktree, ["remote", "add", "origin", "git@github.com:closedloop-ai/claude-plugins.git"], fixture.home);
+    git(worktree, ["config", `url.${tools}.insteadOf`, TOOL_REPO], fixture.home);
+  }
   const request = { worktree, repository, provider: "claude", branch: "main", commit, model: "claude-sonnet-5-5",
     lanes: [{ name: "desktop-spec", command: "node --test desktop.test.mjs" }],
     ...(pinned ? { runtimeTool: { commit: toolCommit, ref: "refs/heads/main" } } : {}) };
@@ -438,7 +445,7 @@ async function fetchedReporterRun(t, { pinned }) {
   const self = pluginInstall(new URL("./cloud-outcome-instruction.mjs", import.meta.url));
   mkdirSync(path.join(fixture.home, ".claude", "plugins"), { recursive: true });
   writeFileSync(path.join(fixture.home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2,
-    plugins: { [`${self.name}@${pluginMarketplace(self)}`]: [{ scope: "user", version: self.version, gitCommitSha: toolCommit }] } }));
+    plugins: underTest ? {} : { [`${self.name}@${pluginMarketplace(self)}`]: [{ scope: "user", version: self.version, gitCommitSha: toolCommit }] } }));
   const home = process.env.HOME;
   process.env.HOME = fixture.home;
   let paragraphs;
@@ -472,6 +479,10 @@ async function fetchedReporterRun(t, { pinned }) {
 test("ISS-15038 a pinned runtime tool's reporter installs from a short fetch, and a Sonnet-shaped run of the brief's commands records the exit-0 lane passed", (t) => fetchedReporterRun(t, { pinned: true }));
 
 test("ISS-15038 without a runtime tool the reporter installs from the commit Claude Code recorded for this plugin version", (t) => fetchedReporterRun(t, { pinned: false }));
+
+// ISS-15038: a capabilities run validates the tooling repository and names no runtime tool; on a version Claude Code
+// had not recorded, Sonnet could not copy the inline payload (session cse_01H58iag7KD1LBPagjEP3oA5).
+test("ISS-15038 validating the tooling repository itself installs the reporter from the commit under test", (t) => fetchedReporterRun(t, { pinned: false, underTest: true }));
 
 // ISS-15038: a single Desktop spec resolves to five lanes once validate adds its setup lanes, past the run log's two,
 // so every fleet Desktop request without a hand-picked resultArtifact was refused before launch.

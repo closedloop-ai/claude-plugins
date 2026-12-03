@@ -78,8 +78,11 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
 
-const MAX_WALL_MS = 35 * 60 * 1000;
-const DEFAULT_WALL_MS = 35 * 60 * 1000;
+// One Sonnet session on the pinned environment ran 117 minutes with no cutoff (cse_01H58iagWGazkKdUCDGCUQEh,
+// 2026-12-02, 13 nine-minute tool calls, stopped by request); no longer session was tried, so 117 is a floor, not the
+// platform's limit. A run, and a validation's queue wait, stay under it.
+const MAX_WALL_MS = 100 * 60 * 1000;
+const DEFAULT_WALL_MS = MAX_WALL_MS;
 const DEFAULT_POLL_MS = 30 * 1000;
 export const COMMAND_MS = 90 * 1000;
 /**
@@ -194,7 +197,7 @@ export function validateRequest(request, rules = requestRules(request)) {
 }
 
 function checkPollingBounds(request) {
-  if (!Number.isInteger(request.maxWallMs ?? DEFAULT_WALL_MS) || (request.maxWallMs ?? DEFAULT_WALL_MS) < 1000 || (request.maxWallMs ?? DEFAULT_WALL_MS) > MAX_WALL_MS) throw new Error("maxWallMs must be between 1 second and 35 minutes");
+  if (!Number.isInteger(request.maxWallMs ?? DEFAULT_WALL_MS) || (request.maxWallMs ?? DEFAULT_WALL_MS) < 1000 || (request.maxWallMs ?? DEFAULT_WALL_MS) > MAX_WALL_MS) throw new Error(`maxWallMs must be between 1 second and ${MAX_WALL_MS / 60_000} minutes`);
   if (!Number.isInteger(request.pollMs ?? DEFAULT_POLL_MS) || (request.pollMs ?? DEFAULT_POLL_MS) < 1000 || (request.pollMs ?? DEFAULT_POLL_MS) > 60_000) throw new Error("pollMs must be between 1 and 60 seconds");
 }
 

@@ -64,8 +64,8 @@ const INTENT_LOOKUPS = 5;
 const SETTLED_INTENT_MS = 10 * 60 * 1000;
 /** Sends of one standing create: the first, and one fresh create when Claude Code refused the first before running it. */
 const CREATE_ATTEMPTS = 2;
-/** A run still marked started past this wall time ended without a mark (its poll gave up); the run limit is 35 minutes. */
-const RUN_WALL_MS = 35 * 60 * 1000;
+/** A run still marked started past this wall time ended without a mark (its poll gave up); the run limit is 100 minutes (cloud-worker.mjs MAX_WALL_MS). */
+const RUN_WALL_MS = 100 * 60 * 1000;
 /**
  * The removal run's confinement, from Claude Code 2.1.323 (`claude --help` and its bundle): `--chrome` wires the
  * Claude in Chrome server into the dynamic MCP config, which `--strict-mcp-config` keeps while dropping every

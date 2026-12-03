@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { brotliCompressSync } from "node:zlib";
 import { readFileSync } from "node:fs";
@@ -48,6 +49,10 @@ export function hostReporter(request, lanes, key) {
  */
 function reporterCommit(request) {
   if (validTool(request.runtimeTool)) return request.runtimeTool.commit;
+  return recordedCommit() ?? commitUnderTest(request);
+}
+
+function recordedCommit() {
   let self;
   try { self = pluginInstall(import.meta.url); } catch { return null; }
   let registry;
@@ -55,6 +60,17 @@ function reporterCommit(request) {
   const records = registry?.plugins?.[`${self.name}@${pluginMarketplace(self)}`];
   const record = Array.isArray(records) ? records.find((entry) => entry?.version === self.version && SHA.test(entry?.gitCommitSha ?? "")) : null;
   return record?.gitCommitSha ?? null;
+}
+
+/** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
+function commitUnderTest(request) {
+  const commit = request.commit;
+  if (`https://github.com/${request.repository}.git` !== TOOL_REPO || !SHA.test(commit ?? "") || typeof request.worktree !== "string") return null;
+  const same = reporterFiles.every((name) => {
+    const shown = spawnSync("git", ["-C", request.worktree, "show", `${commit}:${toolingRoot}/lib/vibe/scripts/${name}`], { timeout: 30_000 });
+    return shown.status === 0 && Buffer.compare(shown.stdout, readFileSync(new URL(name, import.meta.url))) === 0;
+  });
+  return same ? commit : null;
 }
 
 /**
