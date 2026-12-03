@@ -62,12 +62,17 @@ test("the CLI prints each job shape and the needles no job runs", (t) => {
 });
 
 
-test("workflow lane definitions expand all thirteen repository jobs and preserve exact run recipes", () => {
+test("workflow lane definitions expand all fifteen repository jobs and preserve exact run recipes", () => {
   const workflow = readFileSync(new URL("../../../../../.github/workflows/ci.yml", import.meta.url), "utf8");
   const lanes = workflowLaneDefinitions(workflow);
-  assert.equal(lanes.length, 13);
+  assert.equal(lanes.length, 15);
   assert.deepEqual(lanes.filter(lane => lane.job !== "tools-ts").map(lane => lane.name),
-    ["plugin-version-bump", "plugin-manifest-versions", "lint", "typecheck", "test", "node-tests", "vibe-eval-t0"]);
+    ["plugin-version-bump", "plugin-manifest-versions", "lint", "typecheck", "test",
+      'node-tests[{"shard":1}]', 'node-tests[{"shard":2}]', 'node-tests[{"shard":3}]', "vibe-eval-t0"]);
+  const shards = lanes.filter(lane => lane.job === "node-tests").map(lane => JSON.parse(lane.command).job.steps.at(-1).run);
+  assert.deepEqual(shards.map(run => run.match(/node --test --test-shard=(\d)\/3 --test-reporter=spec "\$\{files\[@\]\}"/)?.[1]), ["1", "2", "3"],
+    "each Node Tests row runs its own third of the same discovered files");
+  assert.deepEqual(new Set(shards.map(run => run.replace(/\b[123](?=\/3\b)|shard=\d/g, "N"))).size, 1, "the rows differ only in the shard number");
   const workers = lanes.find(lane => lane.job === "tools-ts" && lane.matrix.tool === "vibe-workers");
   const recipe = JSON.parse(workers.command);
   const steps = recipe.job.steps.filter(step => step.run);
