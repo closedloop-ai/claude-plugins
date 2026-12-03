@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An API test lane needs no committed fixture. It runs with the environment the provider's CI step gives the same tests: `AWS_REGION` and `AWS_EXECUTION_ENV` blank and every other `AWS_` setting removed. The old fixture demanded test AWS keys that CI never sets and the repository's key schema rejects.
 - A setup lane receives the Claude cloud marker, so the repository's own bootstrap knows it runs in the cloud.
 - A cloud run may last up to 100 minutes instead of 35, under the 117 minutes one cloud session was measured to run, and one lane up to 60 minutes instead of 15, so a full Desktop e2e suite is no longer ended partway.
+- A cloud Desktop lane may name no spec: the bare Desktop `test:e2e` command runs CI's whole suite step, unsharded, after the same pre-suite steps.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.120
