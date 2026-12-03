@@ -34,7 +34,8 @@ import os from "node:os";
 import path from "node:path";
 import { resolveWorkDir } from "../lib/codex-fleet-monitor/scripts/work-dir.mjs";
 import { bindChat, programFor, unboundLine, validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
-import { COMPACT_WINDOW_RANGE, contextGuardConfig, defaultHome, FLEET_HOME_SCRIPT, PROGRAM_READING } from "../lib/fleet-orchestrator/scripts/fleet-home.mjs";
+import { contextGuardConfig, defaultHome, FLEET_HOME_SCRIPT, PROGRAM_READING } from "../lib/fleet-orchestrator/scripts/fleet-home.mjs";
+import { autoCompactWindowTokens } from "../skills/vibe/scripts/session-context.mjs";
 import { vibeSkillOf } from "../shared/plugin-roots.mjs";
 import { vibeScriptPath } from "../shared/vibe-install.mjs";
 import { hookStatePath } from "./hook-session-scope.mjs";
@@ -43,8 +44,6 @@ const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 const ORCHESTRATOR_BASE_LINE = /^Base directory for this skill: [^\n]*\/skills\/fleet-orchestrator$/;
 const USAGE_WINDOWS = [256 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024];
 const WINDOW_VARIABLE = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
-// Claude Code's reading of the variable: tokens, or a k/M suffix; outside COMPACT_WINDOW_RANGE it clamps.
-const WINDOW_VALUE = /^\s*(\d+(?:\.\d+)?)\s*([kKmM]?)\s*$/;
 
 /** The PostToolUse result for `event`: the window notice and the flush prompt when due, else null. Never throws. */
 export function contextGuard(event, env = process.env) {
@@ -83,7 +82,7 @@ function evaluate(event, env) {
   claimCurrent(chat.home, chat.chat, env);
   const { state, config, stateFile, size } = chat;
   const result = {};
-  const window = windowTokens(env[WINDOW_VARIABLE]);
+  const window = autoCompactWindowTokens(env[WINDOW_VARIABLE]);
   if (window === null && state.windowNoticeShown !== true) {
     state.windowNoticeShown = true;
     result.systemMessage = `This fleet-orchestrator chat has no usable ${WINDOW_VARIABLE}, so it compacts where Claude Code's own settings put it. To compact at ${kilo(config.compactWindowTokens)} (set in ${config.file}), relaunch it with fleet-claude, which sets ${WINDOW_VARIABLE}=${config.compactWindowTokens} from that file: fleet-claude --resume ${event.session_id} (install fleet-claude once with: node ${vibeScriptPath(FLEET_HOME_SCRIPT)} launcher --install)`;
@@ -140,16 +139,6 @@ function claimCurrent(home, chat, env) {
     const resolved = programFor(home, chat, env);
     if (resolved.source === "current") bindChat(chat, home, resolved.program, env);
   } catch {}
-}
-
-/** The window Claude Code compacts at for a CLAUDE_CODE_AUTO_COMPACT_WINDOW value, or null when unset or unusable. */
-function windowTokens(value) {
-  if (typeof value !== "string" || value.trim() === "") return null;
-  const match = WINDOW_VALUE.exec(value);
-  if (!match) return null;
-  const scale = { "": 1, k: 1_000, m: 1_000_000 }[match[2].toLowerCase()];
-  const tokens = Number(match[1]) * scale;
-  return Number.isFinite(tokens) && tokens > 0 ? Math.min(Math.max(tokens, COMPACT_WINDOW_RANGE[0]), COMPACT_WINDOW_RANGE[1]) : null;
 }
 
 /**

@@ -68,7 +68,7 @@ record `lastCheck`, report "Seed is current with main (<sha>)", and stop.
 
 On `DRIFT`:
 1. Read tracker `get-me`. Search open tickets titled "Vibe seed refresh" and reuse an existing match.
-2. Otherwise use the [saved backlog project flow](../vibe/SKILL.md) to create an assigned `ISSUE` in `BACKLOG` with the drift summary. When starting the fix, run its verified work-start transition to place it in the current week and set `IN_PROGRESS`.
+2. Otherwise use the [ticket project flow](../vibe/SKILL.md) to create an assigned `ISSUE` in `BACKLOG` with the drift summary. When starting the fix, run its verified work-start transition to place it in the current week and set `IN_PROGRESS`.
 3. Save state with phase `fixing` and the drift list.
 
 ## 3. Fix

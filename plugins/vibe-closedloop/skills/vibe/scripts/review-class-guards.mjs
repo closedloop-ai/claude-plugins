@@ -9,6 +9,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASELINE_NAME = "review-class-guard-baseline.json";
 const PATH_FIXTURE_NAME = "review-class-path-fixture.json";
 const RUNTIME_EXTENSION = /\.(?:[cm]?js|mjs|ts)$/;
+const SHELL_EXTENSION = /\.(?:sh|bash|zsh)$/;
 const EXECUTOR = "(?:spawnSync|execFileSync|execSync|execCommand|execCommandAsync|command|run)";
 const INITIAL_SUBPROCESS_BASELINE = Object.freeze([
   "plugins/vibe/lib/fleet-orchestrator/scripts/helpers.mjs:result-stdout",
@@ -326,6 +327,69 @@ export function bareWordClassifierProblems(actual, baseline = {}, initial = INIT
   return problems;
 }
 
+// A password holding every character a narrowed rewrite once stopped at (review defect classes 5 and 6), in the shapes
+// a lane's output and proxy settings carry. No part of it may survive any exported redaction function.
+const PASSWORD = "Sx7#Qp?Zr@Kd/Wm";
+const PASSWORD_PARTS = ["Sx7", "Qp?Zr", "Kd/Wm"];
+const CREDENTIAL_CORPUS = Object.freeze([
+  `https://user:${PASSWORD}@proxy.internal:3128/path`,
+  `git clone https://x-access-token:${PASSWORD}@github.com/o/r`,
+  `HTTPS_PROXY=http://user:${PASSWORD}@proxy.internal:3128`,
+  `dial tcp: proxy user:${PASSWORD}@proxy.internal:3128 refused`,
+]);
+const REDACTION_EXPORT = /\bexport\s+(?:async\s+)?function\s+(redact\w*)\s*\(/g;
+
+/**
+ * Run the credential corpus through every exported `redact*` function in vibe's runtime files. A finding is
+ * `<file>:<function>:<corpus index>` for an input whose output still holds part of the password.
+ */
+export async function redactionFindings(root) {
+  const findings = [];
+  for (const relative of runtimeFiles(root).filter((file) => file.endsWith(".mjs"))) {
+    const names = [...readFileSync(path.join(root, relative), "utf8").matchAll(REDACTION_EXPORT)].map((match) => match[1]);
+    if (names.length === 0) continue;
+    const module = await import(pathToFileURL(path.join(root, relative)).href);
+    for (const name of names) {
+      CREDENTIAL_CORPUS.forEach((input, index) => {
+        const output = String(module[name](input));
+        if (PASSWORD_PARTS.some((part) => output.includes(part))) findings.push(`${relative}:${name}:${index}`);
+      });
+    }
+  }
+  return findings.sort();
+}
+
+const WILDCARD_TRUST = /safe\.directory["'`]?\s*(?:[,=:]|\s)\s*(?:\w+\s*:\s*)?["'`]?\*(?![\w/])/;
+const COMMENT_LINE = /^\s*(?:\/\/|\*|\/\*|#)/;
+
+/**
+ * Lines of vibe's runtime and shell files that tell Git to trust every directory (`safe.directory` set to `*`),
+ * past a criterion that names one checkout (review defect class 7). Comment lines are skipped. IDs are `<file>:<line>`.
+ */
+export function wildcardTrustFindings(root) {
+  const findings = [];
+  const shell = [];
+  const visit = (directory) => {
+    if (!existsSync(directory)) return;
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (["dist", "fixtures", "node_modules"].includes(entry.name)) continue;
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(absolute);
+      else if (SHELL_EXTENSION.test(entry.name)) shell.push(path.relative(root, absolute).split(path.sep).join("/"));
+    }
+  };
+  for (const plugin of ["plugins/vibe", "plugins/vibe-core"]) visit(path.join(root, plugin));
+  for (const relative of [...runtimeFiles(root), ...shell]) {
+    readFileSync(path.join(root, relative), "utf8").split("\n").forEach((line, index) => {
+      const next = line.replace(/GIT_CONFIG_VALUE_\w*/g, "safe.directory");
+      if (!COMMENT_LINE.test(line) && (WILDCARD_TRUST.test(line) || (/safe\.directory/.test(line) && WILDCARD_TRUST.test(next)))) {
+        findings.push(`${relative}:${index + 1}`);
+      }
+    });
+  }
+  return findings.sort();
+}
+
 export const ALWAYS_LOADED_RULES = Object.freeze([
   { id: "writer-acceptance-gate", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /A writer starts only once its plan holds a numbered acceptance-criteria list/ },
   { id: "running-app-check", file: "plugins/vibe/skills/handoff/SKILL.md", pattern: /^### Running app verification$/m },
@@ -334,6 +398,10 @@ export const ALWAYS_LOADED_RULES = Object.freeze([
   { id: "kill-guard", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /kill-guard\.mjs` refuses the rest/ },
   { id: "heavy-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /Run heavy checks .* slot heavy/s },
   { id: "e2e-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /shared e2e stack .* machine-wide e2e lock/s },
+  // Review defect classes 11, 1 and 9: judgment no text check can encode, kept in the reviewer that attacks every changed guard.
+  { id: "guard-unreadable-input", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /An unreadable, failed or missing read/ },
+  { id: "guard-added-source", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /a second source keeps the refusal of a missing value/ },
+  { id: "guard-caller-evidence", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /evidence binds to the run or head it describes/ },
 ]);
 
 /** Verify critical rules in raw skill files, never pytest's assembled content. */
@@ -368,6 +436,8 @@ export async function reviewClassGuard(root, options = {}) {
   const environment = environmentInventory(root, baseline);
   const classifiers = await realPathClassifierFindings(root, fixture);
   const rules = alwaysLoadedRuleFindings(root);
+  const redaction = await redactionFindings(root);
+  const wildcardTrust = wildcardTrustFindings(root);
   const bareWords = bareWordClassifierFindings(root);
   const problems = [
     ...shrinkOnlyProblems("subprocess-status", subprocess, baseline.subprocessStatus, INITIAL_SUBPROCESS_BASELINE),
@@ -375,9 +445,11 @@ export async function reviewClassGuard(root, options = {}) {
     ...environment.filter((entry) => entry.classification === "unreviewed-default-on").map((entry) => `default-on-switch:unreviewed:${entry.name}:${entry.locations.join(",")}`),
     ...classifiers.map((entry) => `real-path:${entry}`),
     ...rules.map((entry) => `always-loaded:${entry}`),
+    ...redaction.map((entry) => `redaction:${entry}`),
+    ...wildcardTrust.map((entry) => `wildcard-trust:${entry}`),
     ...bareWordClassifierProblems(bareWords, baseline.bareWordClassifiers),
   ];
-  return { ok: problems.length === 0, problems, inventory: { environment, subprocess, classifiers, rules, bareWords } };
+  return { ok: problems.length === 0, problems, inventory: { environment, subprocess, classifiers, rules, bareWords, redaction, wildcardTrust } };
 }
 
 async function main() {

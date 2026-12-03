@@ -11,8 +11,10 @@ import {
   bareWordClassifierProblems,
   environmentInventory,
   realPathClassifierFindings,
+  redactionFindings,
   reviewClassGuard,
   subprocessStatusFindings,
+  wildcardTrustFindings,
 } from "./review-class-guards.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -157,3 +159,52 @@ test("ISS-14136 mutation proof: a classifier entered in the JSON baseline but no
   assert.deepEqual(bareWordClassifierProblems(found, baseline), [`bare-word-classifier:baseline-grew:${added}`]);
   assert.deepEqual(bareWordClassifierProblems(found, BASELINE.bareWordClassifiers), [`bare-word-classifier:new:${added}`], "and with no JSON entry it fails as new");
 });
+
+test("ISS-14998 classes 5 and 6: every exported redaction function hides a password holding # ? @ and /, and a narrowed one fails", async (t) => {
+  assert.deepEqual(await redactionFindings(ROOT), []);
+  const root = temporaryRoot(t);
+  put(root, "plugins/vibe/lib/vibe/scripts/narrowed.mjs", [
+    "export function redactProxy(text) { return String(text).replace(/(:\\/\\/)[^:@/]+:[^@#?/]*@/g, \"$1<redacted>@\"); }",
+    "export function redactAll(text) { return String(text).replace(/\\S*@\\S*/g, \"<redacted>\"); }",
+    "",
+  ].join("\n"));
+  const found = await redactionFindings(root);
+  assert.ok(found.length > 0 && found.every((entry) => entry.startsWith("plugins/vibe/lib/vibe/scripts/narrowed.mjs:redactProxy:")), found.join("\n"));
+});
+
+test("ISS-14998 class 7: code that trusts every directory for Git fails; one exact checkout and a comment about the runner image pass", (t) => {
+  assert.deepEqual(wildcardTrustFindings(ROOT), []);
+  const root = temporaryRoot(t);
+  put(root, "plugins/vibe/lib/vibe/scripts/trust.mjs", [
+    "// GitHub's runner image sets `safe.directory = *` in /etc/gitconfig.",
+    "export const exact = (dir) => [\"config\", \"--global\", \"--add\", \"safe.directory\", dir];",
+    "export const wide = [\"config\", \"--global\", \"--add\", \"safe.directory\", \"*\"];",
+    "export const env = { GIT_CONFIG_KEY_0: \"safe.directory\", GIT_CONFIG_VALUE_0: '*' };",
+    "",
+  ].join("\n"));
+  put(root, "plugins/vibe/skills/vibe/scripts/trust.sh", "git config --global safe.directory '*'\n");
+  assert.deepEqual(wildcardTrustFindings(root), [
+    "plugins/vibe/lib/vibe/scripts/trust.mjs:3",
+    "plugins/vibe/lib/vibe/scripts/trust.mjs:4",
+    "plugins/vibe/skills/vibe/scripts/trust.sh:1",
+  ]);
+});
+
+test("ISS-14998 classes 1, 9 and 11: the adversarial reviewer's guard rules are pinned, and removing one fails", (t) => {
+  assert.deepEqual(alwaysLoadedRuleFindings(ROOT), []);
+  const root = temporaryRoot(t);
+  const relative = "plugins/vibe/agents/vibe-adversarial-reviewer.md";
+  put(root, relative, readFileSync(path.join(ROOT, relative), "utf8"));
+  for (const [id, words] of [
+    ["guard-unreadable-input", "An unreadable, failed or missing read"],
+    ["guard-added-source", "a second source keeps the refusal of a missing value"],
+    ["guard-caller-evidence", "evidence binds to the run or head it describes"],
+  ]) {
+    const original = readFileSync(path.join(root, relative), "utf8");
+    assert.ok(original.includes(words), id);
+    writeFileSync(path.join(root, relative), original.replace(words, "Something else"));
+    assert.ok(alwaysLoadedRuleFindings(root).includes(`${id}:${relative}`), id);
+    writeFileSync(path.join(root, relative), original);
+  }
+});
+
