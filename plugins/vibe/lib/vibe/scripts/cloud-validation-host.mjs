@@ -13,8 +13,9 @@ const WORKSPACE = /^[A-Za-z0-9_@./: +%=\[\]-]+$/;
 const BROWSER_VERSION = "1.65.0";
 const BROWSER_STORE = "/opt/pw-browsers";
 const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell");
-// One lane's process group ends here. A full Desktop e2e suite took 14.9 to 15.4 min in the provider's CI on 8 cores
-// with 4 workers (2026-12-01 and 12-02); the cloud lane runs it with the suite's default 2 workers.
+// One lane's process group ends here. The full Desktop e2e suite, run as the provider's CI step runs it (4 workers),
+// took 22.8 min as one lane on a 4-core cloud VM, build included (cse_01H58iag4UozkuYjYfbQj9Pe, 2026-12-02), against
+// 15.3 min on CI's 8 cores. 60 minutes leaves that suite room to grow and stays under the 100-minute run limit.
 const HOST_TIMEOUT = 60 * 60_000;
 
 function digest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
