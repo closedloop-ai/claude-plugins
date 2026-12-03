@@ -47,9 +47,17 @@ test("an unwitnessed new PR asks once, lists jobs and limitations, and opens onl
   const r = ciQuestion(t);
   const pending = r.create();
   assert.equal(pending?.decision, "deny", "a quoted override in the PR body cannot waive the question");
-  assert.match(pending.systemMessage ?? "", /plugin-version-bump \(can’t run on this machine/);
-  assert.match(pending.systemMessage ?? "", /node-tests \(can’t run on this machine/);
   const answer = openReply(pending);
+  const code = answer.split(" ").at(-1);
+  assert.equal(pending.systemMessage, [
+    "This pull request is missing results for the following checks:",
+    "",
+    "- plugin-version-bump (can’t run on this machine, use the CI runner or remote workflow replay)",
+    "- node-tests (can’t run on this machine, use the CI runner or remote workflow replay)",
+    "",
+    "Should I run the missing checks or open the pull request without these results?",
+    `Reply with “Run the missing checks ${code}” or “Open without these results ${code}”.`,
+  ].join("\n"));
   assert.equal(r.create()?.systemMessage, undefined, "the pending question is not shown twice");
   const { questions } = r.decisionRecord();
   assert.equal(questions.length, 1);

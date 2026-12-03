@@ -51,7 +51,7 @@ import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/te
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { acceptedSnapshots, ProofExemption, proofExemptions, skipsCase } from "./proof-scope.mjs";
+import { acceptedSnapshots, outsideCutoff, ProofExemption, proofExemptions, skipsCase } from "./proof-scope.mjs";
 
 const RECEIPT_FILE = "vibe-proof-receipt.json";
 const KINDS = new Set(["bug-fix", "feature"]);
@@ -646,7 +646,7 @@ export function writeMutantInventory(worktree) {
 }
 
 /** Scope missing inventory runs by the ruling only. A push alone cannot excuse a post-ruling inventory entry. */
-function legacyInventoryCases(worktree, head, snapshots, missing) {
+function cutoffInventoryCases(worktree, head, snapshots, missing) {
   if (!snapshots.length || !missing.length) return () => false;
   const sources = new Map();
   for (const file of new Set(missing.map((row) => row.path))) {
@@ -658,13 +658,13 @@ function legacyInventoryCases(worktree, head, snapshots, missing) {
   const exempt = proofExemptions(worktree, { snapshots, head, tests });
   return ({ path: file, case: name }) => {
     const source = sources.get(file);
-    if (source === undefined || exempt.testCase(file, source, name) !== ProofExemption.Ruling) return false;
+    if (source === undefined || !outsideCutoff(exempt.testCase(file, source, name))) return false;
     return caseText(file, source, name) !== null;
   };
 }
 
 /** Compare the table with the latest runs that still hold, preserving checks on logged outcomes. */
-function mutantInventoryProblems(worktree, receipt, view, { head, rulingSnapshots }) {
+function mutantInventoryProblems(worktree, receipt, view, { head, cutoffSnapshots }) {
   let rows = null;
   try {
     const table = sessionDecisionTable(realpathSync(worktree));
@@ -678,11 +678,11 @@ function mutantInventoryProblems(worktree, receipt, view, { head, rulingSnapshot
   }
   const key = (entry) => JSON.stringify([entry.path, entry.case, entry.mutation]);
   const listed = new Set(rows.map(key));
-  const grandfathered = legacyInventoryCases(worktree, head, rulingSnapshots, rows.filter((row) => !runs.has(key(row))));
+  const outsideScope = cutoffInventoryCases(worktree, head, cutoffSnapshots, rows.filter((row) => !runs.has(key(row))));
   for (const row of rows) {
     const run = runs.get(key(row));
     if (!run) {
-      if (!grandfathered(row)) problems.push(`the decision table's mutant inventory lists "${row.mutation}" for ${row.path} case "${row.case}", for which the mutation log has no run that still holds`);
+      if (!outsideScope(row)) problems.push(`the decision table's mutant inventory lists "${row.mutation}" for ${row.path} case "${row.case}", for which the mutation log has no run that still holds`);
     }
     else if (run.outcome !== row.outcome) problems.push(`the decision table says "${row.mutation}" for ${row.path} case "${row.case}" was ${row.outcome}; the mutation log shows ${run.outcome}`);
   }
@@ -718,9 +718,9 @@ const quotedIn = (entry) => entry.in ?? "ticket";
  * branch. With `head` the committed tree is checked (fleet push-check);
  * otherwise the worktree's current source is checked. `accepted` names the heads
  * whose cases the gate already accepted ({ pushed, passed }: proof-scope.mjs).
- * Only push-check passes a pushed head and uses the ruling cutoff for missing inventory runs.
+ * Only push-check passes a pushed head. Every path uses the ruling cutoff for missing inventory runs.
  */
-export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {}, accepted = {}, pushCheck = false } = {}) {
+export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {}, accepted = {} } = {}) {
   const record = readSessionRecord(worktree);
   const problems = flagKeyProblems(record).map((problem) => `flag keys: ${problem}`);
   const ticket = sessionLiveTicket(record ?? {});
@@ -741,9 +741,9 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
     ...runbookCommands(worktree, comparisonBase, fullHead)], current, ticket));
   const view = sourceView(worktree, fullHead, current);
   const snapshots = acceptedSnapshots(worktree, { comparisonBase, head: fullHead, ...accepted });
-  const rulingSnapshots = pushCheck ? snapshots.filter(({ exemption }) => exemption === ProofExemption.Ruling) : [];
+  const cutoffSnapshots = snapshots.filter(({ exemption }) => outsideCutoff(exemption));
   problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view, snapshots),
-    ...mutantInventoryProblems(worktree, receipt, view, { head: fullHead, rulingSnapshots }));
+    ...mutantInventoryProblems(worktree, receipt, view, { head: fullHead, cutoffSnapshots }));
   return problems;
 }
 
@@ -784,7 +784,7 @@ export function pushReadyProofProblems(worktree, { base, head, bodyFile, witness
   const ticketFile = evidence.ticket?.path && existsSync(evidence.ticket.path) ? evidence.ticket.path : null;
   return proofGateProblems(worktree, { base, head, bodyText: read(bodyFile ?? evidence.body?.path),
     ticketText: proofTicketText(ticketFile, (evidence.members ?? []).map((saved) => saved.path)), runs: JSON.parse(read(evidence.runs?.path) || "{}"),
-    accepted: { pushed, passed: passedGateHeads(worktree) }, pushCheck: true });
+    accepted: { pushed, passed: passedGateHeads(worktree) } });
 }
 
 /** The last head that passed the handoff gate, as a list for `accepted.passed`; empty when none is recorded. */

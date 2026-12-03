@@ -12,8 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- Push-check applies the December 1 mutation-proof cutoff to missing decision-table inventory runs (ISS-15125).
-- Across all plugin Markdown, including eval prompts and graders, the release is about 80 words longer than v1.1.123. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+- Push-check, handoff, and PR creation apply the December 1 mutation-proof cutoff to missing decision-table inventory runs. Test changes inherited from main do not count as branch edits (ISS-15125).
+- Across all plugin Markdown, including eval prompts and graders, the release is about 97 words longer than v1.1.123. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.123
 

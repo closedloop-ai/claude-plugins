@@ -879,6 +879,8 @@ For a new pull request with unwitnessed CI or package checks, the PR-create
 hook records the question itself. Wait for the person's chat reply, or act
 on their choice to run the checks. The hook records and verifies the reply
 for that head. Ask once and use the reply format shown by the hook.
+The CI decision holds creation of the new pull request. Other questions
+never hold a pull request.
 
 1. Before asking, run `node scripts/session-questions.mjs ask --key <topic>
    --question "<exact words>" --default "<what you do without an answer>"
