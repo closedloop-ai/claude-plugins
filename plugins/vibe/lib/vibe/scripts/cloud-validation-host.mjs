@@ -325,9 +325,41 @@ function runLane(command, args, options, directory, index, limits) {
   }
 }
 
-function inControlNamespace(binary,args) {
-  return ["unshare",["--user","--map-current-user","--net","--","sh","-ec",
-    'ip link set lo up || exit 78; exec "$@"',"control-lane",binary,...args]];
+const CONTROL_PYTHON_MISSING = "control-lane: python3 not found for loopback fallback";
+const CONTROL_PYTHON_FAILED = "control-lane: python3 loopback fallback failed";
+const CONTROL_BIND_FAILED = "control-lane: loopback bind failed";
+
+// Linux ifreq holds the 16-byte interface name followed by a union whose flags member is a short. Reserve the
+// full 64-bit struct size and preserve every flag except the IFF_UP bit we set.
+const CONTROL_LOOPBACK_IOCTL = `import fcntl, socket, struct, sys
+
+sys.tracebacklimit = 0
+SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
+request = bytearray(40)
+struct.pack_into("16s", request, 0, b"lo")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    fcntl.ioctl(sock, SIOCGIFFLAGS, request)
+    flags, = struct.unpack_from("H", request, 16)
+    struct.pack_into("H", request, 16, flags | IFF_UP)
+    fcntl.ioctl(sock, SIOCSIFFLAGS, request)`;
+
+const CONTROL_LAUNCH = `if ! ip link set lo up; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo '${CONTROL_PYTHON_MISSING}' >&2
+    exit 78
+  fi
+  if ! python3 -IS -c '${CONTROL_LOOPBACK_IOCTL}'; then
+    echo '${CONTROL_PYTHON_FAILED}' >&2
+    exit 78
+  fi
+fi
+exec setpriv --inh-caps=-all --ambient-caps=-all -- "$@"`;
+
+/** Keep the actor UID and both namespaces. Across exec, only loopback setup inherits namespace CAP_NET_ADMIN. */
+function inControlNamespace(binary, args) {
+  return ["unshare", ["--user", "--map-current-user", "--net", "--keep-caps", "--",
+    "setpriv", "--inh-caps=-all,+net_admin", "--ambient-caps=-all,+net_admin", "--",
+    "sh", "-ec", CONTROL_LAUNCH, "control-lane", binary, ...args]];
 }
 
 /**
@@ -729,10 +761,16 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     // (the cloud setup puts Node 24 in $HOME/.node24), which the actor cannot execute.
     measure("nonRoot", "node probe.cjs (actor UID and file permissions)", "node", [child, marker], options);
     runtime.nonRoot = details.nonRoot.exitCode === 0;
-    const [binary,argv] = inControlNamespace("node",["-e","const net=require('node:net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>s.close());"]);
-    const namespace = measure("controlNamespace", [binary, ...argv.slice(0, 3)].join(" "), binary, argv, options);
-    // The wrapper uses 78 when bringing loopback up fails. A spawn failure also uses 78 but records a diagnosis.
-    if (namespace.exitCode === 78 && !namespace.diagnosis) namespace.step = "ip link set lo up (inside unshare)";
+    const [binary, argv] = inControlNamespace("node", ["-e", `const net = require('node:net');
+      const server = net.createServer();
+      server.on('error', error => { console.error('${CONTROL_BIND_FAILED}:', error.message); process.exitCode = 1; });
+      server.listen(0, '127.0.0.1', () => server.close());`]);
+    const namespace = measure("controlNamespace", [binary, ...argv.slice(0, argv.indexOf("--"))].join(" "), binary, argv, options);
+    const namespaceError = (namespace.stderrTail ?? "").trimEnd();
+    if (namespaceError.endsWith(CONTROL_PYTHON_MISSING)) namespace.step = "command -v python3 (inside unshare)";
+    else if (namespaceError.endsWith(CONTROL_PYTHON_FAILED)) namespace.step = "python3 loopback fallback (inside unshare)";
+    else if (/^setpriv:/m.test(namespaceError)) namespace.step = "setpriv (inside unshare)";
+    else if (namespaceError.includes(CONTROL_BIND_FAILED)) namespace.step = "node bind to 127.0.0.1 (inside unshare)";
     runtime.controlNamespace = runtime.nonRoot && details.controlNamespace.exitCode === 0;
     const leases = [];
     try {

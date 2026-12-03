@@ -327,10 +327,17 @@ test("ISS-14874 AC-2 a passed probe's failed checks reach the validate lane resu
     return report(capabilityFailureLine({}, {}, { checks: { controlNamespace: host.checks.controlNamespace }, details: host.details })).lane.stdoutTail;
   };
   const denied = measureNamespace(1, "unshare: unshare failed: Operation not permitted\nTOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123");
-  assert.match(denied, /"controlNamespace":\{"exitCode":1,"reason":"unshare --user --map-current-user --net".*Operation not permitted/);
+  assert.match(denied, /"controlNamespace":\{"exitCode":1,"reason":"unshare --user --map-current-user --net --keep-caps".*Operation not permitted/);
   assert.doesNotMatch(denied, /ghp_|"docker":\{"exitCode"/);
-  const loopback = measureNamespace(78, "control-lane: ip: not found");
-  assert.match(loopback, /"controlNamespace":\{"exitCode":78,"reason":"ip link set lo up \(inside unshare\)".*ip: not found/);
+  const ipDenied = "control-lane: 1: ip: Permission denied";
+  const noPython = measureNamespace(78, `${ipDenied}\ncontrol-lane: python3 not found for loopback fallback`);
+  assert.match(noPython, /"controlNamespace":\{"exitCode":78,"reason":"command -v python3 \(inside unshare\)".*ip: Permission denied.*python3 not found/);
+  const loopback = measureNamespace(78, `${ipDenied}\nPermissionError: [Errno 1] Operation not permitted\ncontrol-lane: python3 loopback fallback failed`);
+  assert.match(loopback, /"controlNamespace":\{"exitCode":78,"reason":"python3 loopback fallback \(inside unshare\)".*ip: Permission denied.*Operation not permitted/);
+  const capabilities = measureNamespace(127, "setpriv: apply capabilities: Operation not permitted");
+  assert.match(capabilities, /"controlNamespace":\{"exitCode":127,"reason":"setpriv \(inside unshare\)".*apply capabilities/);
+  const bind = measureNamespace(1, "control-lane: loopback bind failed: listen EADDRNOTAVAIL");
+  assert.match(bind, /"controlNamespace":\{"exitCode":1,"reason":"node bind to 127\.0\.0\.1 \(inside unshare\)".*EADDRNOTAVAIL/);
   const copied = failed.output.trim().split("\n");
   for (const [how, message] of [["in backticks", copied.map((line) => "`" + line + "`").join("\n")], ["on the record's line", copied.join(" ")]]) {
     assert.equal(parse(failed.output, message).stdoutTail, failed.lane.stdoutTail, "the agent's copy " + how + " is read");
