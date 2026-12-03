@@ -4,6 +4,10 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe-closedloop-provider v1.0.11
+
+- ISS-15038: The cloud validation recipe names the environment of the CI step that runs the API tests (`AWS_REGION` and `AWS_EXECUTION_ENV` blank, every other `AWS_` setting removed) in place of a committed API test fixture.
+
 ### vibe v1.1.121
 
 #### Fixed
