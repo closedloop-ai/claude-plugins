@@ -9,6 +9,8 @@
 // unrelated tool false positives. A call that overrides head ownership or the
 // session record has no gate witness, so it names its findings inline, as
 // merge-guard.mjs reads them: `VISUAL_QA_FINDINGS=<findings.json> gh pr create ...`.
+// Any head in scope, vibe or not, also needs every declared CI workflow job run in full on it (full-ci-check.mjs), and
+// a change to a registered refusing check needs that check replayed against real work (refusing-check-replay.mjs).
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -23,10 +25,13 @@ import { isProviderBroken, recordedBinding } from "../lib/vibe/scripts/provider.
 import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { changedPaths, declaresUiPaths, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
-import { deliveryPlacementProblem, deliveryRepository } from "../lib/fleet-orchestrator/scripts/delivery-placement.mjs";
+import { deliveryPlacementProblem, deliveryRepository, fleetRowHasPullRequest } from "../lib/fleet-orchestrator/scripts/delivery-placement.mjs";
 import { validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import os from "node:os";
 import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from "../lib/handoff/scripts/gate-override.mjs";
+import { declaredWorkflowLanes, fullCiProblem } from "../lib/handoff/scripts/full-ci-check.mjs";
+import { refusalReplayProblem } from "../lib/handoff/scripts/refusing-check-replay.mjs";
+import { e2eGateProblems } from "../lib/handoff/scripts/e2e-gate-check.mjs";
 
 const VIBE_BRANCH = "vibe/";
 const overrideHint = (check) => `if every real check and review passed and known Vibe gate bugs are the only blocker (operator ruling 2026-11-08), add \`Vibe gate override: <ticket>[, <ticket>...]: ${check}: <reason>\` naming each bug ticket and the check it overrides to the PR body file`;
@@ -292,6 +297,35 @@ function prVisualQaProblem({ cwd, head = null, base, binding, witnessWorktree = 
   return problems.length ? `visual QA is required (${verdict.reason}): ${problems.join("; ")}` : null;
 }
 
+/**
+ * Why the PR head may not be raised yet, or null: a declared CI workflow job not run on it in full (full-ci-check.mjs),
+ * a required e2e spec with no run receipt (e2e-gate-check.mjs), or a changed refusing check not replayed against real
+ * work (refusing-check-replay.mjs). It applies to every head in scope, vibe or not, since push-check leaves a row with
+ * no pull request to this gate (full-ci-check.mjs cites the rulings); the records are read from the worktree whose HEAD
+ * is the PR head, else the command worktree.
+ */
+function prReadinessProblem(call, target, binding) {
+  let headCommit;
+  try { headCommit = git(call.cwd, ["rev-parse", "--verify", `${call.head ? prHeadRef(call.cwd, call.head) : "HEAD"}^{commit}`]); }
+  catch {
+    try { return declaredWorkflowLanes(call.cwd, "HEAD") ? "the PR head cannot be read to check its CI workflow runs" : null; }
+    catch { return null; }
+  }
+  const worktree = git(call.cwd, ["worktree", "list", "--porcelain"]).split(/\n\s*\n/)
+    .find((entry) => entry.split("\n").includes(`HEAD ${headCommit}`))?.match(/^worktree (.+)$/m)?.[1] ?? target?.cwd ?? call.cwd;
+  try {
+    const bodyText = () => call.bodyFile ? readPrBodyFile(call.bodyFile) : "";
+    const base = () => resolvePrBase(call.cwd, call.base).oid;
+    const e2e = () => e2eGateProblems(worktree, { base, head: headCommit, bodyText, binding });
+    return fullCiProblem(worktree, headCommit, { bodyText, binding })
+      ?? (e2e().join("; ") || null)
+      ?? refusalReplayProblem(worktree, { base, head: headCommit, bodyText, binding });
+  } catch (error) {
+    if (error instanceof BodyFileError) return error.message;
+    return `the PR head's CI workflow runs, e2e runs and refusing-check replays could not be checked: ${error.message}`;
+  }
+}
+
 /** The local ref `head` stands for: its local branch, else the local branch pushed under that name, else origin's. */
 function prHeadRef(cwd, head) {
   if (localBranchExists(cwd, head)) return `refs/heads/${head}`;
@@ -347,6 +381,12 @@ export function prCreateGuard(event, home = os.homedir()) {
       if (inVibeSession(call.cwd)) target = { cwd: call.cwd };
       else if (vibeWorktree(call.cwd) === false) continue;
     }
+    const chat = validChat(event?.session_id);
+    const creatingPullRequest = !fleetRowHasPullRequest({ cwd: target?.cwd ?? call.cwd, branch: call.head, chat });
+    const readiness = creatingPullRequest
+      ? prReadinessProblem(call, target, recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home }))
+      : null;
+    if (readiness) return refuse(readiness);
     if (target?.nonVibe) continue;
     let covered;
     try { covered = overriddenChecks(call.bodyFile ? readPrBodyFile(call.bodyFile) : "", recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home })); }
@@ -388,7 +428,7 @@ export function prCreateGuard(event, home = os.homedir()) {
     // Cloud import readiness, its own rerun of the handoff gate included, is a separate protection the override does not clear.
     const cloudProblem = cloudPrProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
     if (cloudProblem) return refuse(cloudProblem, CLOUD_RETRY);
-    const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
+    const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title, creatingPullRequest });
     if (problem && !override(OVERRIDE_CHECKS.HandoffGate)) return refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`);
     // A named handoff override leaves visual QA active. Without a passing witness, verify the inline findings.
     const placementProblem = missingPlacement() ?? missingVisualQa(target.cwd, null, problem ? null : target.cwd);

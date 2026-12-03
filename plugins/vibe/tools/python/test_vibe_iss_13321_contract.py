@@ -20,12 +20,13 @@ HANDOFF = PLUGIN_ROOT / "skills" / "handoff" / "SKILL.md"
 AGENTS = PLUGIN_ROOT / "agents"
 
 
-def test_the_desktop_e2e_lane_is_left_for_the_post_merge_run_and_holds_nothing() -> None:
+def test_the_desktop_e2e_lane_holds_no_assignment_and_runs_off_machine_before_a_pull_request() -> None:
     handoff = flat(skill_split.read(HANDOFF))
     assert "comes back under `e2eLeftForCi` instead and does not hold it" in handoff
     assert "A Desktop lane under `e2eLeftForCi` is not such a gap." in handoff
     environment = flat(skill_split.read(REFERENCES / "environment.md"))
-    assert "publishes `desktop-e2e/validated`, and it does not hold `requiredE2eComplete`" in environment
+    assert "and it does not hold `requiredE2eComplete`" in environment
+    assert "does not cover it before a pull request" in environment
     writer = flat(skill_split.read(AGENTS / "vibe-change-worker.md"))
     assert "it does not hold `requiredE2eComplete`" in writer
 

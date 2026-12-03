@@ -19,6 +19,7 @@ export function writeActiveTicketSnapshot(program, slugs) {
 }
 
 export const SYMPHONY_REMOTE = "git@github.com:closedloop-ai/symphony-alpha.git";
+export { SYMPHONY_REMOTE as PROVIDER_REPO_REMOTE };
 // Fixture mirror of symphony-alpha/vibe-handoff-paths.json; production loads the target repository itself.
 export const SYMPHONY_PATH_POLICY = readFileSync(new URL("./fixtures/symphony-vibe-handoff-paths.json", import.meta.url), "utf8");
 

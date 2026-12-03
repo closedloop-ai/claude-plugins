@@ -63,9 +63,10 @@
 // The Desktop Electron e2e lane runs only under the displayless Linux harness
 // (dbus, keyring and Xvfb); vibe never launches Electron natively, and the
 // repo's container tier has no display server. On any other machine `check`
-// records it `not-run` the same way (`NOT-RUN-LANE`), and the post-merge
-// desktop-e2e-validation run, which publishes `desktop-e2e/validated`, covers
-// it. A passing run recorded from a remote runner still counts.
+// records it `not-run` the same way (`NOT-RUN-LANE`). That record satisfies
+// nothing before the pull request: the lane runs in cloud validation or on the
+// heavy host (e2e-requirement.mjs). A passing run recorded from a remote runner
+// counts.
 //
 // A selected lane that fails on the branch source and on captured main is
 // not the session's to fix (the handoff's rule for failures already on main).
@@ -131,6 +132,7 @@ import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } fro
 import { storyTypecheckLane } from "./story-typecheck.mjs";
 import { launchedReviewerOrVerifier } from "./agent-models.mjs";
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
+import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
 import { declaredEnvironment, remoteRun, remoteRunLog, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 export { witnessProblem };
 import { environmentalSkipProblem, interruptedRuns, LANE_RECORDS_FILE, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
@@ -148,8 +150,6 @@ const FLEET_SCRIPT = fileURLToPath(new URL("../../fleet-orchestrator/scripts/fle
 
 const LANE_LINE = /^ {4}((?:[A-Za-z_][A-Za-z0-9_]*=(?:'(?:[^']|'\\'')*'|\S+)\s+)*(?:pnpm|npm|npx|yarn|node)\s.*?)(?:\s+\(.*\))?\s*$/;
 const NOTHING = /nothing to cover|No paths changed/i;
-// The repo's web Playwright lanes (`pnpm test:e2e`, `pnpm test:web-smoke`); a lane naming desktop is the Electron one.
-const WEB_E2E = /\b(?:test:e2e|test:web-smoke)\b/;
 const DESKTOP = /\bdesktop\b/i;
 const TARGETED_POLICY = [
   /An e2e lane \(`e2e`, `desktop-e2e`\) is the exception/i,
@@ -165,7 +165,7 @@ export const stagingIdentity = (binding = sessionBinding()) => {
 };
 const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
 export const NOT_RUN_NO_IDENTITY = "no staging e2e identities on this machine; the containerized or CI run covers it";
-export const NOT_RUN_NO_DESKTOP_HARNESS = "no displayless Linux Electron harness on this machine and vibe never launches Electron natively; the post-merge desktop-e2e-validation run (desktop-e2e/validated) covers it";
+export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness on this machine and vibe never launches Electron natively; recorded not-run here, which satisfies nothing: run it ${RUN_ELSEWHERE[E2eSurface.Desktop]}`;
 const HARNESS_TOOLS = ["dbus-run-session", "xvfb-run", "gnome-keyring-daemon"];
 
 /** The lane commands a lane report names, or null when it names none and does not say nothing changed. */
@@ -180,15 +180,7 @@ export function reportLanes(report) {
   return all;
 }
 
-/** Whether a lane is the repo's local web e2e lane. */
-export function isWebE2eLane(lane) {
-  return WEB_E2E.test(lane) && !DESKTOP.test(lane);
-}
-
-/** Whether a lane is the repo's Desktop Electron e2e lane. */
-export function isDesktopE2eLane(lane) {
-  return WEB_E2E.test(lane) && DESKTOP.test(lane);
-}
+export { isDesktopE2eLane, isWebE2eLane };
 
 /** Whether this machine can run the Desktop lane displayless: Linux with dbus, Xvfb and the keyring daemon. */
 export function hasDisplaylessElectronHarness(platform = process.platform, onPath = commandOnPath) {
@@ -528,19 +520,64 @@ function assertGraphScope(values, graph, scope) {
   throw new Error("the observed graph query must cover the exact changed-file scope of this worktree");
 }
 
-/** The specs a targeted record of `lane` must list: its graph selection plus each changed spec on its surface. */
-function requiredTargetedSpecs(graph, scope, lane) {
+/** The graph-selected and changed specs previously required for a targeted record on this lane. */
+function baselineTargetedSpecs(graph, scope, lane) {
   const desktop = isDesktopE2eLane(lane);
-  const selected = graph.result[desktop ? "desktop" : "web"];
+  const surface = desktop ? E2eSurface.Desktop : E2eSurface.Web;
+  const selected = graph.result[surface];
   if (!Array.isArray(selected)) {
     throw new Error(`the graph result has unread pages: read the remaining pages (${selected?.unread ?? "every page"}) in the same turn, then record again`);
   }
-  const changed = scope.changedSpecs.filter((file) => DESKTOP.test(file) === desktop);
-  return [...new Set([...selected, ...changed])].sort();
+  return [...new Set([...selected, ...scope.changedSpecs.filter((file) => DESKTOP.test(file) === desktop)])].sort();
+}
+
+/** Compare a targeted selection with the minimum the lane used to require and the additional PR requirements. */
+function targetedSpecRequirements(values, graph, scope, lane, specs) {
+  const baseline = baselineTargetedSpecs(graph, scope, lane);
+  const surface = isDesktopE2eLane(lane) ? E2eSurface.Desktop : E2eSurface.Web;
+  let owed;
+  try {
+    owed = owedTargetedSpecs(values, scope, surface, graph.result[surface]);
+  } catch (error) {
+    return { accepted: sameStringList(specs, baseline), expected: baseline,
+      warning: `E2E-NOT-RUN ${lane}: could not check the full PR requirements: ${error.message}` };
+  }
+  const full = owed.find((item) => item.spec === FULL_LANE);
+  const expected = [...new Set([...baseline, ...owed.filter((item) => item.spec !== FULL_LANE).map((item) => item.spec)])].sort();
+  const missing = expected.filter((file) => !specs.includes(file));
+  return {
+    accepted: baseline.every((file) => specs.includes(file)) && specs.every((file) => expected.includes(file)),
+    expected,
+    warning: full ? fullLaneRequired(lane, full.reason) : missing.length ? `E2E-NOT-RUN ${lane}: PR create still requires ${missing.join(", ")}` : null,
+  };
+}
+
+function owedTargetedSpecs(values, scope, surface, selected) {
+  return missingE2eSpecs(values.worktree, { base: scope.base, head: git(values.worktree, ["rev-parse", "HEAD"]),
+    binding: sessionBinding(values.worktree), files: scope.changedFiles, graphSelection: { [surface]: selected } }).filter((item) => item.surface === surface);
+}
+
+function fullLaneRequired(lane, reason) {
+  return `FULL-E2E-REQUIRED ${lane}: ${reason}; run the whole lane and record it without --targeted-specs`;
+}
+
+/**
+ * The missing E2E lanes that can satisfy PR create with a targeted record, and the warning for every lane owed in full.
+ */
+export function targetedE2eHints(values, missing) {
+  const lanes = missing.filter((lane) => isWebE2eLane(lane) || isDesktopE2eLane(lane));
+  if (lanes.length === 0) return { targetable: [], full: [] };
+  const scope = targetedScope(values);
+  const verdicts = lanes.map((lane) => {
+    const surface = isDesktopE2eLane(lane) ? E2eSurface.Desktop : E2eSurface.Web;
+    return { lane, full: owedTargetedSpecs(values, scope, surface, []).find((item) => item.spec === FULL_LANE) };
+  });
+  return { targetable: verdicts.filter((item) => !item.full).map((item) => item.lane),
+    full: verdicts.filter((item) => item.full).map((item) => fullLaneRequired(item.lane, item.full.reason)) };
 }
 
 
-export async function targetedRecord(values, lane, readTurn) {
+export async function targetedRecord(values, lane, readTurn, warn = (line) => process.stderr.write(`${line}\n`)) {
   const baseSupplied = [values["targeted-specs"], values["graph-query"]];
   const nativeSupplied = [values["graph-session"], values["graph-turn"]];
   const launcherSupplied = values["graph-launcher-result"] !== undefined;
@@ -559,8 +596,9 @@ export async function targetedRecord(values, lane, readTurn) {
   if (graph.query !== graphQuery) throw new Error("--graph-query must exactly match the observed graph tool arguments JSON");
   const scope = targetedScope(values);
   assertGraphScope(values, graph, scope);
-  const required = requiredTargetedSpecs(graph, scope, lane);
-  if (!sameStringList(specs, required)) throw new Error(`--targeted-specs must exactly match graph-selected plus added or edited E2E specs: ${required.join(", ")}`);
+  const requirement = targetedSpecRequirements(values, graph, scope, lane, specs);
+  if (!requirement.accepted) throw new Error(`--targeted-specs must exactly match graph-selected plus added or edited E2E specs, with any additional specs this change requires: ${requirement.expected.join(", ")}`);
+  if (requirement.warning) warn(requirement.warning);
   return { specs, graphQuery, graph, changedFiles: scope.changedFiles };
 }
 
@@ -590,9 +628,9 @@ export async function targetedE2eCoverage(values, lanes, records, selected, read
     if (current.toolCallId !== record.targeted.graph?.toolCallId || current.query !== record.targeted.graphQuery
       || current.runtime !== record.targeted.graph?.runtime || JSON.stringify(current.result) !== JSON.stringify(record.targeted.graph?.result)
       || (current.runtime === "claude" && JSON.stringify(current.evidence) !== JSON.stringify(record.targeted.graph?.evidence))) continue;
-    let required;
-    try { required = requiredTargetedSpecs(current, scope, lane); } catch { continue; }
-    if (sameStringList(record.targeted.specs, required)) covered.push({ lane, specs: record.targeted.specs });
+    let requirement;
+    try { requirement = targetedSpecRequirements(values, current, scope, lane, record.targeted.specs); } catch { continue; }
+    if (requirement.accepted) covered.push({ lane, specs: record.targeted.specs });
   }
   return covered;
 }
@@ -863,7 +901,11 @@ async function main(argv) {
         const roles = reviewRolePlan(reuse.impact, reuse.request.graphImporters ?? null);
         process.stdout.write(`REVIEW-ROLES ${roles.affected.join(", ") || "none"} (the delta since ${reuse.boundary.slice(0, 12)} affects these; ${roles.reused.length ? `earlier clean reviews still hold for ${roles.reused.join(", ")}` : "no earlier review still holds"})\n`);
       }
-      if (missing.length > 0 && allowsTargetedE2e(values.worktree)) process.stdout.write(`TARGETED-E2E: this repository allows a targeted E2E lane in place of the full one; ${TARGETED_RECORD}\n`);
+      if (missing.length > 0 && allowsTargetedE2e(values.worktree)) {
+        const hints = targetedE2eHints(values, missing);
+        for (const line of hints.full) process.stdout.write(`${line}\n`);
+        if (hints.targetable.length > 0) process.stdout.write(`TARGETED-E2E: this repository allows a targeted E2E lane in place of the full one for ${hints.targetable.join(", ")}; ${TARGETED_RECORD}\n`);
+      }
       process.stdout.write(`pre-pr lanes: ${lanes.length} lanes, ${missing.length} missing${notRun.length ? `, ${notRun.length} not run locally` : ""}${values["reuse-cache"] || values["reuse-unaffected"] ? `, ${covered.length + unaffected.length} cached` : ""} for changed-file scope ${selected.laneKey ?? "none"}\n`);
       return { exitCode: missing.length === 0 ? 0 : 1 };
     })();

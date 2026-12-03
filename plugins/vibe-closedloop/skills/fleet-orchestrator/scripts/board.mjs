@@ -64,6 +64,7 @@
 // the recorded findings, and `status` prints `VISUAL-QA-MISSING <writer> ...`
 // for a ready head without them. A user-visible PR was reported ready to merge
 // with no visual QA on any head.
+// Post-cutoff PR rows get advisory CI-NOT-RUN and E2E-NOT-RUN lines.
 // A writer records each question it sends you under an id (`question`), your
 // answer echoes that id (`answered`), and the writer acknowledges it in its next
 // status (`ack`). `status` prints `QUESTION-UNANSWERED <writer> <id> <m>m:
@@ -139,7 +140,8 @@ const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/s
 const { homeProblems, programShape, Shape } = await vibeCore("lib/fleet-orchestrator/scripts/fleet-home.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
-const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { fullCiProblem, pushCheckAsksPrePrChecks } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
+const { failScript, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const STATE = "board.json";
 const PAGE = "board.md";
@@ -717,6 +719,12 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const remoteHost = row.where === "remote" ? readConfig(resolveWorkDir(orchDir)).REMOTE_HOST : undefined;
     // Older remote rows can carry only a ready SHA and visual evidence, with no repository or host to inspect.
     const headOnly = row.where === "remote" && !remoteHost && !row.repo && !row.releaseRuns;
+    // A row registered with a PR but no repository predates the gate: its PR's creation time cannot be read.
+    const created = row.where !== "remote" && row.pr ? (row.repo ? ghOid(row, "createdAt") : "1970-01-01T00:00:00Z") : null;
+    if (row.where !== "remote" && row.pr && !created) {
+      process.stdout.write(`CI-NOT-RUN ${name} ${values.head}: cannot determine which pre-PR checks apply to pull request ${row.pr}\n`);
+    }
+    const prePrChecks = pushCheckAsksPrePrChecks(created);
     if (row.worktree && !headOnly) {
       const git = (...args) => row.where === "remote"
         ? remoteWriterRead(remoteHost, ["git", "-C", row.worktree, ...args])
@@ -729,18 +737,24 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
         const problem = !base ? "missing trusted release base" : releaseSuiteProblem(git, base, head, report);
         if (problem) { process.stdout.write(`NOT-READY ${name}: ${problem}\n`); return 1; }
       }
+      if (row.where !== "remote" && prePrChecks) {
+        const prefix = `CI-NOT-RUN ${name} ${values.head}:`;
+        try {
+          const ci = fullCiProblem(row.worktree, head, { bodyText: () => values.body ? readFileSync(values.body, "utf8") : "", binding: sessionBinding(row.worktree) });
+          if (ci) process.stdout.write(`${prefix} ${ci}\n`);
+        } catch (error) {
+          process.stdout.write(`${prefix} could not check CI evidence: ${error.message}\n`);
+        }
+      }
     }
     const visual = readyVisualQaProblem(row);
     if (visual) {
       process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
       return 1;
     }
-    const trustedBase = () => {
-      const git = (...args) => repositoryGit(row.worktree, args);
-      let published; try { published = git("rev-parse", "@{upstream}"); } catch { published = null; }
-      return trustedBaseOid(row, git, published);
-    };
-    const proof = pushProofLines(name, row, { ...values, trustedBase });
+    const published = () => { try { return repositoryGit(row.worktree, ["rev-parse", "@{upstream}"]); } catch { return null; } };
+    const trustedBase = () => trustedBaseOid(row, (...args) => repositoryGit(row.worktree, args), published());
+    const proof = pushProofLines(name, row, { ...values, trustedBase, published, prePrChecks });
     if (proof.refuse.length) {
       for (const line of proof.refuse) process.stdout.write(`${line}\n`);
       return 1;

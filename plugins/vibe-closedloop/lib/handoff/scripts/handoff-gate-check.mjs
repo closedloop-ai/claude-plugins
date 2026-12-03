@@ -81,8 +81,8 @@ export function pathCitationProblem(worktree, citations = [], evidence = []) {
   return null;
 }
 
-/** Current gate problem, or null when the final inventory covered this source. */
-export function handoffGateProblem(worktree, { base, bodyFile, title } = {}) {
+/** Current witness problem. The PR-create boundary also verifies proof receipts for new pull requests. */
+export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPullRequest = false } = {}) {
   try { readPrBodyFile(bodyFile, 8 * 1024 * 1024); }
   catch (error) { if (error instanceof BodyFileError) return error.message; throw error; }
   let record;
@@ -117,9 +117,13 @@ export function handoffGateProblem(worktree, { base, bodyFile, title } = {}) {
     for (const [key, label] of Object.entries(DOCUMENT_EVIDENCE)) {
       if ((record.evidence?.[key] ?? []).some(saved => JSON.stringify(evidenceFingerprint(saved.path)) !== JSON.stringify(saved))) return `handoff ${label} evidence changed`;
     }
-    const proofs = proofGateProblems(worktree, { base: record.base?.oid, bodyText: readFileSync(bodyFile, "utf8"),
-      ticketText: proofTicketText(record.evidence?.ticket?.path, (record.evidence?.members ?? []).map((saved) => saved.path)), runs: JSON.parse(readFileSync(record.evidence.runs.path, "utf8")) });
-    if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
+    if (creatingPullRequest) {
+      // A pushed head never counts as accepted proof here. Read only the passed heads bound into this witness.
+      const proofs = proofGateProblems(worktree, { base: record.base?.oid, bodyText: readFileSync(bodyFile, "utf8"),
+        ticketText: proofTicketText(record.evidence?.ticket?.path, (record.evidence?.members ?? []).map((saved) => saved.path)), runs: JSON.parse(readFileSync(record.evidence.runs.path, "utf8")),
+        accepted: { passed: Array.isArray(record.proofAccepted?.passed) ? record.proofAccepted.passed : [] } });
+      if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
+    }
     if (!Array.isArray(record.receipts)) return "handoff review receipt changed";
     if (reviewReceiptProblems(readReviewReceipts(record.receipts), sourceIdentity(worktree),
       { worktree, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []) }).problems.length) return "handoff review evidence is stale or incomplete";

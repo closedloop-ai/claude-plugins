@@ -453,9 +453,10 @@ main repeatedly while CI waits. CI is per push; `qa-impact.mjs` decides local QA
 The Desktop Electron lane is the exception: no vibe machine runs
 it, and since symphony-alpha's desktop-e2e job skips pull requests no run
 exists for a branch before merge. The executor returns it under
-`e2eLeftForCi`, covered by the post-merge desktop-e2e-validation run that
-publishes `desktop-e2e/validated`, and it does not hold
-`requiredE2eComplete`. The ticket's Engineering checklist carries it
+`e2eLeftForCi`, and it does not hold `requiredE2eComplete`. The post-merge
+desktop-e2e-validation run that publishes `desktop-e2e/validated` does not
+cover it before a pull request: the lane runs in cloud validation or on the
+heavy host first. The ticket's Engineering checklist carries it
 (`ticket-template.md`, "E2E left for CI"). An operator-dispatched run bound
 through `mainSyncCiRun` still verifies as above and replaces that entry.
 

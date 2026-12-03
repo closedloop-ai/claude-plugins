@@ -488,8 +488,9 @@ changes and gates fields.
    run (`NOT-RUN-LANE`) instead; the body's Test plan says that lane was not
    run locally and relies on the containerized or CI run. On a machine
    without the displayless Linux Electron harness it records the Desktop
-   e2e lane not run the same way, and the Test plan says the post-merge
-   `desktop-e2e/validated` run covers it. A lane printed as
+   e2e lane not run the same way; that record satisfies nothing, so the lane
+   runs in cloud validation or on the heavy host before the pull request
+   opens, and the Test plan names that run. A lane printed as
    `MAIN-PREEXISTING-LANE`, and every `testRuns` or `runs` entry recorded
    `main-preexisting`, also fails on the captured main: list each in the
    body under a `Known main failures` line with the main commit it failed

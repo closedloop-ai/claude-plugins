@@ -4,8 +4,23 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe-closedloop-provider v1.0.11
+### vibe v1.1.122
 
+#### Added
+
+- ISS-15046: PR create requires witnessed passing runs of every declared CI job for a new pull request's exact tree. Push-check reports missing runs as `CI-NOT-RUN` warnings on post-cutoff pull requests. `full-ci-check.mjs report` lists jobs still owed.
+- ISS-15046: every check that can refuse a branch at push-check, the handoff gate or PR create is registered in `refusing-checks.mjs`. Node Tests fails on a gate refusal with no entry, and replays each registered check against a branch shaped like ox-14491 (495 inherited cases, a main sync, one new case), where it must refuse nothing already pushed and passed. PR create refuses a change to a replayed check until `refusing-check-replay.mjs` has run it against real worktrees on the PR's tree with no refusal of accepted work, or a ticketed `refusal replay` override quotes the ruling that allows it.
+- ISS-15046: PR create requires receipts for owed e2e specs and checks required lanes listed as not run in the PR body. The handoff gate and push-check report missing e2e evidence as warnings. A skip requires a ticketed override quoting the ruling.
+- ISS-15046: e2e requirements include graph-selected specs, changed specs, and specs reached through changed stories or new files. Without the graph, the workflow's changed-spec classifier determines where the full lane is owed. Targeted records can report outstanding specs without blocking ongoing work.
+
+#### Fixed
+
+- ISS-15046: mutation proofs are owed for cases changed after the 2026-12-01 ruling. Push-check also excludes cases unchanged since the pushed head or last proof pass. Handoff warns about unproved cases, and PR create checks the proofs against the last accepted gate pass.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 18 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.12
+
+- ISS-15046: the provider names symphony-alpha's e2e workflow, its change-detection job and each surface's suite job and spec classifier, so vibe can compute the e2e specs a change owes the way CI does.
 - ISS-15038: The cloud validation recipe names the environment of the CI step that runs the API tests (`AWS_REGION` and `AWS_EXECUTION_ENV` blank, every other `AWS_` setting removed) in place of a committed API test fixture.
 
 ### vibe v1.1.121

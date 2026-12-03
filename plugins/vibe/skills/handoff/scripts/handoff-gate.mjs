@@ -42,7 +42,8 @@ const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/script
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { proofGateProblems, proofTicketText } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
+const { passedGateHeads, proofGateProblems, proofTicketText, recordGatePass } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
+const { e2eGateProblems } = await vibeCore("lib/handoff/scripts/e2e-gate-check.mjs");
 const { OVERRIDE_CHECKS, overriddenChecks, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
 /** Refresh the actual main branch before a publication witness can be recorded. */
@@ -165,7 +166,7 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
 }
 
 /** Run the canonical inventory with PR body and verifier evidence before recording readiness. */
-export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa }, { runScript = spawnSync } = {}) {
+export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa }, { runScript = spawnSync, warn = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const witness = gatePath(worktree);
   if (existsSync(witness)) unlinkSync(witness);
   fetchCurrentMain(worktree);
@@ -204,9 +205,22 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   // The PR-create hook refuses an active session's PR without one placement line; checking it here keeps the gated body final.
   const placement = session?.status === "active" ? placementLineProblem(bodyText) : null;
   if (placement) throw new Error(placement);
-  const proofs = proofGateProblems(worktree, { base: targets.base.oid, bodyText,
-    ticketText: proofTicketText(ticket, members.map((member) => member.slice(member.indexOf("=") + 1))), runs: runsEvidence });
-  if (proofs.length) throw new Error(`proof receipts: ${proofs.join("; ")}`);
+  // A head that passed this gate counts; a pushed one does not, since a redeploy push never passed it (proof-scope.mjs).
+  let proofAccepted = { passed: [] };
+  let proofs;
+  try {
+    proofAccepted = { passed: passedGateHeads(worktree) };
+    proofs = proofGateProblems(worktree, { base: targets.base.oid, bodyText,
+      ticketText: proofTicketText(ticket, members.map((member) => member.slice(member.indexOf("=") + 1))), runs: runsEvidence, accepted: proofAccepted });
+  } catch (error) {
+    proofs = [`could not check proof evidence: ${error.message}`];
+  }
+  for (const problem of proofs) warn(`PROOF-MISSING: ${problem}`);
+  try {
+    for (const problem of e2eGateProblems(worktree, { base: targets.base.oid, bodyText, binding })) warn(`E2E-NOT-RUN: ${problem}`);
+  } catch (error) {
+    warn(`E2E-NOT-RUN: could not check e2e evidence: ${error.message}`);
+  }
   const evidenceInputs = { body, runs, ticket, rulings, audit, matrix, review };
   const evidence = { body: bodyEvidence.fingerprint, runs: checkedRuns.fingerprint };
   const manifest = new Map();
@@ -259,7 +273,8 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
     visualQa: { required: visual.required, reason: visual.reason, findings: visual.required ? visual.fingerprint : null, ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
-    prBodyPassed: true, prEvidencePassed: true, reviewPassed: true, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
+    prBodyPassed: true, prEvidencePassed: true, reviewPassed: true, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
+  if (!proofs.length) recordGatePass(worktree, source);
   return { branch, source };
 }
 

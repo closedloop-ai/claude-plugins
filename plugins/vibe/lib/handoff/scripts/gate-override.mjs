@@ -34,6 +34,20 @@ export function gateOverrideEntries(body, binding) {
   });
 }
 
+// A quoted ruling: text in straight or curly double quotes.
+const QUOTED_RULING = /"[^"]{3,}"|“[^”]{3,}”/;
+
+/**
+ * Whether the body carries a ticketed override naming `check` whose reason quotes the ruling that allows the skip:
+ * `Vibe gate override: <ticket>: <check>[, <check>]: <reason with the ruling in double quotes>`.
+ */
+export function quotedRulingOverride(body, binding, check) {
+  return gateOverrideEntries(body, binding).some(({ reason }) => {
+    const [names, ...rest] = reason.split(":");
+    return names.split(",").map((name) => name.trim().toLowerCase()).includes(check) && QUOTED_RULING.test(rest.join(":"));
+  });
+}
+
 /** An entry must name only recognized checks and contain a specific reason. */
 export function overriddenChecks(body, binding) {
   const covered = new Set();

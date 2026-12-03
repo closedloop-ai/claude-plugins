@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { defaultHome } from "./fleet-home.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
@@ -34,6 +34,21 @@ function readDeliveryBoard(chat, env = process.env) {
   const { dir } = resolveWorkDir(home, { chat, env });
   const file = path.join(dir, "board.json");
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+}
+
+/** Whether the fleet board for this chat already has a pull request on this checkout or repository branch. */
+export function fleetRowHasPullRequest({ cwd, branch, chat, env = process.env }) {
+  try {
+    const worktree = realpathSync(cwd);
+    const repository = deliveryRepository(cwd)?.toLowerCase();
+    const { writers } = readDeliveryBoard(chat, env);
+    return Object.values(writers ?? {}).some((row) => {
+      if (!row?.pr || row.retiredAt) return false;
+      if (branch && row.branch === branch && repository && row.repo?.toLowerCase() === repository) return true;
+      if (!row.worktree || row.where === "remote") return false;
+      try { return realpathSync(row.worktree) === worktree; } catch { return false; }
+    });
+  } catch { return false; }
 }
 
 function recordedPlacements(content) {
