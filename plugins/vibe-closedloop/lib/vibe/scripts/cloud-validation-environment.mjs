@@ -44,21 +44,25 @@ function validTool(tool) {
     !tool.ref.includes("..") && !tool.ref.includes("//") && !tool.ref.endsWith(".lock");
 }
 
-function matchingProof(home, pin, tool, now) {
+function matchingProof(home, pin, tool, now, maxAge = PROOF_MAX_MS) {
   const file = proofPath(home, pin);
   if (!existsSync(file)) return null;
   let record;
   try { record = regularJson(file); } catch { return null; }
   if (record?.schema !== PROOF_SCHEMA || record.environmentId !== pin.environmentId || record.accountUuid !== pin.accountUuid ||
     !validTool(record.tool) || (tool && (record.tool.commit !== tool.commit || record.tool.ref !== tool.ref)) || typeof record.sessionId !== "string" || !record.sessionId ||
-    !Number.isFinite(record.at) || record.at > now || now - record.at > PROOF_MAX_MS) return null;
+    !Number.isFinite(record.at) || record.at > now || now - record.at > maxAge) return null;
   return record;
 }
 
-/** Read a fresh capability measurement for this exact environment and signed-in account. */
-export function measuredSetupTools(home, pin, accountUuid, environmentId, now = Date.now()) {
+/**
+ * The last capability measurement for this exact environment and signed-in account at any age, and whether it is still
+ * fresh enough for admission. Only admission needs a fresh one; a stale one still shows which tools the setup installed.
+ */
+export function lastSetupMeasurement(home, pin, accountUuid, environmentId, now = Date.now()) {
   if (!pin || pin.environmentId !== environmentId || pin.accountUuid !== accountUuid) return null;
-  return matchingProof(home, pin, null, now)?.checks ?? null;
+  const proof = matchingProof(home, pin, null, now, Infinity);
+  return proof ? { checks: proof.checks ?? {}, at: proof.at, fresh: now - proof.at <= PROOF_MAX_MS } : null;
 }
 
 function laneCommands(lane) {

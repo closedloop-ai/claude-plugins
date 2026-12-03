@@ -266,7 +266,11 @@ function toolResultText(body, structured) {
 function triggerDiagnostic(result, terminal, last) {
   const clean = (value) => redactedLine(value).slice(0, 400);
   const errors = Array.isArray(terminal?.errors) ? terminal.errors.slice(0, 3).map((error) => clean(error?.message ?? error)).filter(Boolean) : [];
-  const end = [clean(terminal?.subtype), ...errors].filter(Boolean).join(": ");
+  // A failed `claude -p` (an OAuth refresh that failed over ssh) can end with subtype "success" and the cause in `result`.
+  const failed = terminal?.is_error === true || (Number.isInteger(result.status) && result.status !== 0);
+  const cause = failed && typeof terminal?.result === "string" ? clean(terminal.result) : "";
+  const subtype = clean(terminal?.subtype);
+  const end = [cause && subtype === "success" ? "" : subtype, cause, ...errors].filter(Boolean).join(": ");
   const tool = clean(last?.raw);
   const stderr = clean(result.stderr);
   const spawn = clean(result.error?.message);
@@ -546,6 +550,11 @@ export function verifyRepository(worktree, repository) {
   return resolveRepository(repository, origin);
 }
 
+/** The request with its repository filled from the worktree's origin when it names none (the field is optional). */
+function withRepository(request) {
+  return request.repository === undefined ? { ...request, repository: verifyRepository(request.worktree) } : request;
+}
+
 /** A request's resolved repository; every cloud call runs after verifyRepository named it. */
 function requireRepository(request) {
   if (!request.repository) throw new Error("the cloud repository was not resolved from the request or the worktree's origin");
@@ -609,7 +618,7 @@ export async function abandonValidation(request, { confirm = false, home = os.ho
   validateValidationRequest(request);
   const key = sha256(JSON.stringify(request)), base = validationReceiptPath(request, key);
   const file = request.lanes?.some(lane => lane.name === "cloud-capabilities")
-    ? boundProbeReceipt(base, validationLanes(request).lanes, readLedger(home), resolveClaudeEnvironment(request)) : base;
+    ? boundProbeReceipt(base, validationLanes(withRepository(request)).lanes, readLedger(home), resolveClaudeEnvironment(request)) : base;
   const receipt = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
   const abandoned = receipt && (TERMINAL.has(receipt.status) ? receipt : { ...receipt, status: "abandoned", finishedAt: new Date().toISOString() });
   const result = await releaseValidationReservation({ home, key, confirm, unconfirmed: (plan) => unconfirmed("abandon", plan), markRun: (runId) => markRun(home, runId, "abandoned", DEFAULT_WALL_MS),
@@ -773,7 +782,7 @@ export function validateValidationRequest(request) {
   if (Object.hasOwn(request, "env") || Object.hasOwn(request, "envValues")) throw new Error("caller test environment values are refused");
   if (!Array.isArray(request.lanes) || request.lanes.length === 0) throw new Error("at least one lane is required");
   if (new Set(request.lanes.map((lane) => lane.name)).size !== request.lanes.length) throw new Error("lane names must be unique");
-  validationLanes(request);
+  validationLanes(withRepository(request));
   if (request.resultArtifact !== undefined) {
     const artifact = request.resultArtifact;
     if (!artifact || typeof artifact !== "object" || typeof artifact.path !== "string"
@@ -790,8 +799,9 @@ export function validateValidationRequest(request) {
 }
 
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
-export function validationBrief(request, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(request))) {
-  validateValidationRequest(request);
+export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw))) {
+  validateValidationRequest(raw);
+  const request = withRepository(raw);
   const resolved = validationLanes(request);
   const artifact = request.resultArtifact;
   const branch = provedBranch ?? request.branch;

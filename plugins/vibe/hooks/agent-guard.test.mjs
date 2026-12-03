@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentGuard, agentLaunchProblem, paneLaunchProblem, writerBindingProblem } from "./agent-guard.mjs";
+import { agentGuard, agentLaunchProblem, fleetLaunchGuard, paneLaunchProblem, writerBindingProblem } from "./agent-guard.mjs";
 import { PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
 import { vibeRoot } from "../shared/vibe-install.mjs";
 import { activatedChat } from "./activation-test-support.mjs";
@@ -147,4 +147,56 @@ test("a named launch into a terminal pane is refused when its name can push the 
   assert.match(problem("audit-1114-mesh", pane) ?? "", /never starts/, "automatic mode opens a pane in iTerm");
   assert.match(problem("audit-1114-mesh", { TMUX: "/tmp/tmux,1,0" }) ?? "", /never starts/);
   assert.equal(problem("audit-1114-mesh", {}), null, "automatic mode outside tmux and iTerm stays in process");
+});
+
+test("ISS-15030 AC-8 a fleet chat launches read-only and operational workers, and a plain writer only with a quoted operator ruling naming its ticket", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "fleet-launch-guard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fleetHome = path.join(root, "fleet");
+  mkdirSync(path.join(fleetHome, "programs", "bugs"), { recursive: true });
+  writeFileSync(path.join(fleetHome, "current"), "bugs\n");
+  const rulings = path.join(fleetHome, "programs", "bugs", "rulings.md");
+  const transcript = path.join(root, "transcript.jsonl");
+  writeFileSync(transcript, JSON.stringify({ type: "user", message: { content: "Base directory for this skill: /cache/vibe/1.1.119/skills/fleet-orchestrator" } }) + "\n");
+  const env = { FLEET_HOME: fleetHome, HOME: root };
+  const launch = (prompt) => fleetLaunchGuard({ tool_name: "Agent", session_id: "chat-fixture", transcript_path: transcript, cwd: root,
+    tool_input: { subagent_type: "general-purpose", prompt } }, root, env);
+  const denied = (result) => result?.decision === "deny";
+  writeFileSync(rulings, [
+    "# Rulings",
+    "- Ruling 2026-12-02 (operator message: chat 3:20 PM): \"yes, plain workers for the next two PRs\" ISS-15030 is finished outside vibe.",
+    "- Ruling 2026-12-02 (ticket: ISS-15022): \"plain worker\" ISS-15022 copied from the ticket, not the operator.",
+  ].join("\n") + "\n");
+
+  assert.equal(launch("Worker role: read-only\nRun the node test lane on laptop 2 and report."), null, "a read-only lane worker passes");
+  assert.equal(launch("Worker role: operational\nClean up the stale worktrees."), null, "an operational worker passes");
+  assert.equal(launch("Worker role: writer\nTickets: ISS-15030\nFix the cloud check."), null, "a plain writer with a matching ruling passes");
+  const without = launch("Worker role: writer\nTickets: ISS-15031\nFix the next thing.");
+  assert.ok(denied(without), "a plain writer without a ruling is refused");
+  assert.match(without.reason, /rulings\.md/);
+  assert.match(without.reason, /ISS-15031/);
+  assert.ok(denied(launch("Worker role: writer\nTickets: ISS-15022\nFix it.")), "a ruling copied from a ticket is not the operator's");
+  assert.ok(denied(launch("Worker role: writer\nTickets: ISS-15030, ISS-15031\nFix both.")), "every ticket needs its ruling");
+  assert.ok(denied(launch("Worker role: writer\nFix the cloud check for ISS-15030.")), "a writer names its tickets on a Tickets line, never in free text");
+  assert.ok(denied(launch("Tickets: ISS-15031\nThis is read-only research, it writes no code.")), "a brief with no declared role is a writer");
+  assert.equal(launch("Tickets: ISS-15030\nFix the cloud check."), null, "a brief with no declared role and a matching ruling passes as a writer");
+
+  assert.equal(launch("/vibe:vibe ISS-15031"), null, "a vibe session start keeps passing");
+  const helper = ["Ticket writer: w1", "Helper branch and worktree: h/1 at /tmp/h1", "Exclusive file allowlist: a.mjs", "Assignment: fix a",
+    "Test authority: focused", "Return: summary"].join("\n");
+  assert.equal(launch(helper), null, "a helper brief keeps passing");
+  // Through the hook entry, which calls the guard with the event alone and the process environment.
+  const hook = (prompt) => spawnSync(process.execPath, [GUARD], { encoding: "utf8", env: { ...process.env, ...env },
+    input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Agent", session_id: "chat-fixture", transcript_path: transcript, cwd: root,
+      tool_input: { subagent_type: "general-purpose", prompt } }) });
+  assert.equal(hook("Worker role: writer\nTickets: ISS-15030\nFix the cloud check.").stdout, "", "the hook lets a ruled writer start");
+  assert.match(JSON.parse(hook("Worker role: writer\nTickets: ISS-15031\nFix it.").stdout).hookSpecificOutput.permissionDecisionReason, /ISS-15031 outside vibe/,
+    "the hook refuses a writer without a ruling");
+  rmSync(rulings);
+  assert.ok(denied(launch("Worker role: writer\nTickets: ISS-15030\nFix the cloud check.")), "with no rulings.md no writer has a ruling");
+  assert.equal(launch("Worker role: read-only\nRead the logs."), null, "a read-only worker needs no rulings.md");
+
+  const outside = fleetLaunchGuard({ tool_name: "Agent", session_id: "chat-fixture", transcript_path: path.join(root, "none.jsonl"), cwd: root,
+    tool_input: { subagent_type: "general-purpose", prompt: "Worker role: writer\nTickets: ISS-15031" } }, root, env);
+  assert.equal(outside, null, "outside a fleet-orchestrator chat the guard does nothing");
 });

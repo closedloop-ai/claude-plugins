@@ -11,6 +11,9 @@ import { vibeSkillOf } from "../shared/plugin-roots.mjs";
 import { vibeScriptPath, vibeSkill } from "../shared/vibe-install.mjs";
 import { briefProviderProblem } from "../lib/vibe/scripts/provider-brief.mjs";
 import { recordedBinding } from "../lib/vibe/scripts/provider.mjs";
+import { chatProgramDir, defaultHome } from "../lib/fleet-orchestrator/scripts/fleet-home.mjs";
+import { validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { operatorTicketRuling } from "../skills/handoff/scripts/rulings-check.mjs";
 
 // Roles are agent names qualified by either vibe plugin.
 const VIBE_WORKER = /^vibe-[a-z0-9-]+-worker$/;
@@ -41,19 +44,53 @@ function rawCodexLaunch(words) {
   return ["exec", "e", "review"].includes(words[i]);
 }
 
-/** Fleet-only launch policy. Managed launchers start their child internally and never issue a raw parent tool call. */
-export function fleetLaunchGuard(event, home) {
+/**
+ * Fleet-only launch policy. Managed launchers start their child internally and never issue a raw parent tool call. A
+ * native Agent brief declares `Worker role: read-only | operational | writer` and `Tickets: <ids>`; a brief with no
+ * role is a writer. A writer that is neither a vibe start nor a helper needs a quoted operator ruling naming each of its
+ * tickets in the program's rulings.md (operator ruling 2026-12-02).
+ */
+export function fleetLaunchGuard(event, home, env = process.env) {
   const input = event?.tool_input;
   const native = event.tool_name === "Agent";
+  const prompt = String(input?.prompt ?? "");
+  const lines = prompt.split("\n");
   const candidate = native
-    ? !/^(?:\$vibe\b|\/(?:vibe|vibe-generic):vibe\b)/.test(input?.prompt?.trim() ?? "")
+    ? !/^(?:\$vibe\b|\/(?:vibe|vibe-generic):vibe\b)/.test(prompt.trim())
       && !["Ticket writer:", "Helper branch and worktree:", "Exclusive file allowlist:", "Assignment:", "Test authority:", "Return:"]
-        .every(field => String(input?.prompt ?? "").split("\n").some(line => line.startsWith(field) && line.slice(field.length).trim()))
+        .every(field => lines.some(line => line.startsWith(field) && line.slice(field.length).trim()))
     : typeof input?.command === "string";
   if (!candidate || conversationSkill(event, home) !== "fleet-orchestrator") return null;
-  if (!native && !commandCalls(input.command, eventCwd(event)).some(({ words, value }) => rawCodexLaunch(words.map(word => value(word) ?? word)))) return null;
-  return deny("Fleet ticket analysis uses dist/claude-worker.mjs with vibe-requirements-worker in sessionless startup mode. "
-    + "Use dist/codex-reviewer.mjs for review, dist/codex-reviewer.mjs run --role visual-qa-critic --agent-definition <repo-agent-file> for visual QA, or fleet.sh session turn for assigned worker work.");
+  if (native) {
+    const problem = plainWriterProblem(lines, event, env);
+    return problem ? deny(`${problem} ${FLEET_ROUTES}`) : null;
+  }
+  if (!commandCalls(input.command, eventCwd(event)).some(({ words, value }) => rawCodexLaunch(words.map(word => value(word) ?? word)))) return null;
+  return deny(FLEET_ROUTES);
+}
+
+const FLEET_ROUTES = "Fleet ticket analysis uses dist/claude-worker.mjs with vibe-requirements-worker in sessionless startup mode. "
+  + "Use dist/codex-reviewer.mjs for review, dist/codex-reviewer.mjs run --role visual-qa-critic --agent-definition <repo-agent-file> for visual QA, or fleet.sh session turn for assigned worker work.";
+const NON_WRITER_ROLES = new Set(["read-only", "operational"]);
+
+/** Why a fleet chat may not launch this brief as a plain worker, or null: decided from its declared lines only. */
+function plainWriterProblem(lines, event, env) {
+  const declared = (field) => lines.find((line) => line.startsWith(field))?.slice(field.length).trim() ?? "";
+  if (NON_WRITER_ROLES.has(declared("Worker role:").toLowerCase())) return null;
+  const tickets = declared("Tickets:").split(/[\s,]+/).filter(Boolean);
+  const declare = "Declare `Worker role: read-only` or `Worker role: operational` for a worker that writes no code.";
+  if (tickets.length === 0) {
+    return `A worker brief with no read-only or operational role is a writer, and a writer names its tickets on a \`Tickets: <ids>\` line. ${declare}`;
+  }
+  let rulings = "";
+  try {
+    const chat = validChat(event?.session_id);
+    rulings = readFileSync(path.join(chatProgramDir(defaultHome(env, chat), chat, env).dir, "rulings.md"), "utf8");
+  } catch { /* No program or no rulings file: no ticket has a ruling. */ }
+  const missing = tickets.filter((ticket) => !operatorTicketRuling(rulings, ticket));
+  if (missing.length === 0) return null;
+  return `A plain worker that writes code for ${missing.join(", ")} outside vibe needs the operator's ruling naming that ticket in the program's rulings.md, `
+    + `quoted with its source: \`- Ruling YYYY-MM-DD (operator message: <source>): "<the operator's words>" <decision naming the ticket>\`. ${declare}`;
 }
 
 /** The refusal for a direct internal vibe-worker launch, or null. */

@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { measuredSetupTools } from "./cloud-validation-environment.mjs";
+import { lastSetupMeasurement } from "./cloud-validation-environment.mjs";
 import { cloudRecipe } from "./cloud-validation-recipes.mjs";
 import { parseConfig } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { defaultHome } from "../../fleet-orchestrator/scripts/fleet-home.mjs";
@@ -52,6 +52,8 @@ export function cloudSetupScript({ recipe = cloudRecipe, root = VIBE_ROOT } = {}
 
 export const CLAUDE_ENV_VAR = "VIBE_CLOUD_CLAUDE_ENV";
 export const CLAUDE_ENV_CONFIG_KEY = "CLOUD_CLAUDE_ENV";
+// No script can read which Claude account Chrome or its extension is signed in to (extension storage and encrypted cookies).
+const CHROME_ACCOUNT = "cannot verify by script which Claude account Chrome and the Claude in Chrome extension are signed in to. Check by hand on each machine that launches cloud workers: Chrome is signed in to the same account on every such machine, and claude.ai in Chrome and the Claude in Chrome extension both show the Claude account that `claude auth status` shows.";
 const NOTHING_RECORDED = "no vibe cloud worker routine is recorded on this machine yet; the first cloud run creates it";
 export const CloudSetupError = Object.freeze({
   EnvMissing: "CLOUD_ENV_MISSING",
@@ -180,6 +182,9 @@ function environmentSetupCheck(routine) {
   if (!last) return { check: "environment-setup", ok: null,
     detail: "not exercised: the recorded routine has no run yet, so check did not run the environment setup script" };
   const status = String(last.status ?? "").toLowerCase();
+  // A run that finished got past the environment setup, which archives the session when it fails.
+  if (status.includes("succeed")) return { check: "environment-setup", ok: true,
+    detail: `the last run finished with status ${last.status}, so the environment setup script completed` };
   const turns = last.turn_count ?? last.turns_count ?? last.num_turns;
   if (status.includes("archiv") && (!Number.isInteger(turns) || turns === 0)) {
     return { check: "environment-setup", ok: false, code: "CLOUD_ENV_SETUP_FAILED",
@@ -193,9 +198,9 @@ function environmentSetupCheck(routine) {
 
 /**
  * The setup check: environment configured, the account pin, API reachable, the environment this machine's standing
- * routine (`standing`, from the routine ledger) runs in, the GitHub connection, and the lane tools (zsh, uv, Python
- * 3.13, Node 24, pnpm and Chromium headless shell 1254) a current measured run on this account and environment
- * verified; `pending` is the routine-removal line when routines vibe created are still recorded for removal.
+ * routine (`standing`, from the routine ledger) runs in, the GitHub connection, the lane tools the setup script installs
+ * as the last measured run on this account and environment found them, and the Chrome account check this script
+ * cannot make; `pending` is the routine-removal line when routines vibe created are still recorded for removal.
  */
 export function checkCloudSetup(request, { remote, env = process.env, home = os.homedir(), standing = null, pending = null, ledgerProblem = null, githubTokenMissingAt = null, account, environmentPin = null } = {}) {
   const checks = [];
@@ -249,14 +254,32 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     detail: `The routine API reported github_token_missing${refusedAt ? ` on ${refusedAt}` : ""}. ${CONNECT_GITHUB}` }
     : { check: "github", ok: null, detail: "No GitHub connection refusal is recorded. This read-only check does not create a task to test repository access." });
   const ownsEnvironment = checks.some((row) => row.check === "environment-use" && row.ok === true);
-  const observed = ownsEnvironment && !accountProblem && account?.uuid && environment
-    ? measuredSetupTools(home, environmentPin, account.uuid, environment.id) : null;
-  const setup = cloudSetupScript();
-  const missing = setup.checks.filter((key) => observed?.[key] !== true);
-  checks.push(missing.length ? { check: "lane-tools", ok: false, code: "CLOUD_SETUP_UNVERIFIED",
-    detail: `Missing current account/environment measurements for ${missing.join(", ")}. At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${path.join(defaultHome(env), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
-    setupScript: setup.text }
-    : { check: "lane-tools", ok: true, detail: `A current measured run on this account and environment verified ${setup.checks.map((key) => MEASURED_NAMES[key]).join(", ")}.` });
+  const measured = ownsEnvironment && !accountProblem && account?.uuid && environment
+    ? lastSetupMeasurement(home, environmentPin, account.uuid, environment.id) : null;
+  checks.push(laneToolsCheck(measured, cloudSetupScript(), env));
+  checks.push({ check: "chrome-account", ok: null, detail: CHROME_ACCOUNT });
   if (pending) checks.push({ check: "routine-removal", ok: null, detail: pending });
   return { ok: checks.every((entry) => entry.ok !== false), environment, checks };
+}
+
+/**
+ * The lane-tools row. Paste advice only when a tool was measured false or this account and environment were never
+ * measured; a proof older than admission allows that measured every tool true needs only a fresh capability run.
+ */
+function laneToolsCheck(measured, setup, env) {
+  const names = (keys) => keys.map((key) => MEASURED_NAMES[key]).join(", ");
+  const failed = setup.checks.filter((key) => measured?.checks[key] === false);
+  if (!measured || failed.length) {
+    const what = failed.length ? `The last capability run on this account and environment measured ${names(failed)} missing.`
+      : `Missing current account/environment measurements for ${setup.checks.join(", ")}.`;
+    return { check: "lane-tools", ok: false, code: "CLOUD_SETUP_UNVERIFIED",
+      detail: `${what} At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${path.join(defaultHome(env), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
+      setupScript: setup.text };
+  }
+  const unmeasured = setup.checks.filter((key) => measured.checks[key] !== true);
+  if (!measured.fresh || unmeasured.length) {
+    const seen = setup.checks.filter((key) => measured.checks[key] === true);
+    return { check: "lane-tools", ok: null, detail: `The last capability run on this account and environment (${new Date(measured.at).toISOString()}) measured ${seen.length ? names(seen) : "none of the setup's tools"} present${unmeasured.length ? ` and did not measure ${names(unmeasured)}` : ""}. It needs a fresh capability run before capability lanes: run the cloud-capabilities lane on a pushed tooling head, then run check.` };
+  }
+  return { check: "lane-tools", ok: true, detail: `A current measured run on this account and environment verified ${names(setup.checks)}.` };
 }

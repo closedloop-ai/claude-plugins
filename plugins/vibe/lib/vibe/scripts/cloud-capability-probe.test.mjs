@@ -423,3 +423,30 @@ test("ISS-14874 a megabyte of one repeated text is redacted, and the credential 
     assert.ok(redactUserinfo(text) === `${filler}\nPASSWORD=s3cret https://<redacted>@proxy.internal`, form);
   }
 });
+
+test("ISS-15030 AC-3 a cloud-capabilities validate request without repository takes it from the worktree's origin", async (t) => {
+  const { validateValidationRequest, validationBrief } = await import("./cloud-worker.mjs");
+  const { git, makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const f = makeHome("probe-origin-repository-");
+  t.after(f.cleanup);
+  const { repository, ...base } = canonicalRequest();
+  const worktree = path.join(f.root, "checkout"), probe = CLOUD_CAPABILITIES_COMMAND.slice(5);
+  // `git remote get-url` applies the fixture's insteadOf, so drop it: these checks read only local objects.
+  const checkout = (dir, remoteUrl) => {
+    const { origin } = makeCheckout({ ...f, checkout: dir, remoteUrl, files: { [probe]: "export {};", [probe.replace("probe.mjs", "electron.cjs")]: "" } });
+    git(dir, ["config", "--remove-section", `url.${origin}`], f.home);
+  };
+  checkout(worktree, "https://github.com/" + repository);
+  const request = { ...base, provider: "claude", model: "claude-sonnet-5-5", commit: git(worktree, ["rev-parse", "HEAD"], f.home), worktree, branch: "main" };
+  assert.equal(Object.hasOwn(request, "repository"), false);
+  assert.doesNotThrow(() => validateValidationRequest(request), "the header says repository is optional");
+  assert.match(validationBrief(request), /cloud-capability-probe\.mjs/);
+  const { abandonValidation } = await import("./cloud-worker.mjs");
+  // Abandoning the same request resolves its repository the same way and reaches the pin check, not the lane refusal.
+  await assert.rejects(abandonValidation({ ...request, claudeEnvironment: "env_01Fixture" }, { home: f.home, remote: () => { throw new Error("no remote call expected"); } }),
+    /requires a verified account and environment pin/);
+  const other = path.join(f.root, "other");
+  checkout(other, "https://github.com/example-org/other-repo");
+  assert.throws(() => validateValidationRequest({ ...request, worktree: other, commit: git(other, ["rev-parse", "HEAD"], f.home) }),
+    /CLOUD_CAPABILITY_UNAVAILABLE/, "an origin that is not the tooling repository is still refused");
+});
