@@ -24,6 +24,7 @@ import {
   boundedDiagnostics,
   checkOutcomeArtifact,
   diagnosticLine,
+  DIAGNOSTIC_BYTES,
   encodeOutcomes,
   FAILURES_LABEL,
   laneFailureLine,
@@ -54,8 +55,22 @@ function gitOutput(args, input, cwd) {
     deny("git " + args.find((arg) => !arg.includes("=") && arg !== "-c") + " failed; inspect the provider session privately");
   }
 }
-// Common runner failure headers. Preserve those ahead of the generic tail when a runner prints a long summary.
-const NAMED_FAILURE = /^\s*(?:not ok \d+ - |[✖×]\s+(?!\d+\b)|FAILED\s+|FAIL\s+)/u;
+// Keep runner failure names and pytest's count summary even when workflow steps print a postamble.
+const NAMED_FAILURE = /^(?:not ok \d+ - |[✖×]\s+(?!\d+\b)|FAIL(?:ED)?\s+|ERROR\s+)/u;
+const PYTEST_SUMMARY = /^=+\s+.*\b\d+\s+(?:failed|errors?)\b.*\s+=+$/u;
+const WORKFLOW_STATUS = /^CLOUD_WORKFLOW_(?:STEP|LANE) /u;
+
+/** Prefer recognized failures. Otherwise keep as many of the latest output lines as the channel can hold. */
+function streamDiagnostic(named, summary, tail) {
+  if (named.length || summary) return boundedDiagnostic([summary, ...named].filter(Boolean).join("\n"));
+  let excerpt = "";
+  for (const line of tail.reverse()) {
+    const candidate = excerpt ? `${line}\n${excerpt}` : line;
+    if (Buffer.byteLength(candidate) > DIAGNOSTIC_BYTES) break;
+    excerpt = candidate;
+  }
+  return excerpt;
+}
 
 function checkedStream(file, probe, commit, frozenLane, secrets = null) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW),
@@ -66,18 +81,19 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
     discard = false,
     frozen;
   const evidence={};
-  let failures = "";
+  let failures = "", summary = "";
   const named = [], tail = [];
   function consume(final) {
-
-    if (discard) return;
-    if (secrets && final.trim()) {
-      const line = Buffer.from(final, "latin1").toString("utf8").trim();
-      const clean = boundedDiagnostic(line, secrets);
-      const kept = NAMED_FAILURE.test(clean) ? named : tail;
-      kept.push(clean);
-      if (kept.length > 4) kept.shift();
+    if (secrets) {
+      const clean = discard ? "[output line exceeded the diagnostic limit]" : boundedDiagnostic(Buffer.from(final, "latin1").toString("utf8"), secrets).trim();
+      if (PYTEST_SUMMARY.test(clean)) summary = clean;
+      else if (clean && !WORKFLOW_STATUS.test(clean)) {
+        const kept = NAMED_FAILURE.test(clean) ? named : tail;
+        kept.push(clean);
+        if (kept.length > 4) kept.shift();
+      }
     }
+    if (discard) return;
     if (frozenLane) {
       const match = /^FROZEN PASS (\d+) files (\d+) stories inputs ([0-9a-f]{16})$/.exec(final);
       const block = /^FROZEN BLOCK (\d+) stories:/.exec(final);
@@ -131,7 +147,7 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
     stream: { file, bytes, sha256: sum.digest("hex") },
     ...(frozen ? { frozen } : {}),
     ...(failures ? { failures } : {}),
-    ...(secrets ? { diagnostic: boundedDiagnostic((named.length ? named : tail).join("\n")) } : {}),
+    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail) } : {}),
     ...evidence,
   };
 }
@@ -299,8 +315,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { encoded, failures, diagnostics } = machineOutcomes(spec, process.argv[3]);
     const line = spec.artifact ? publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics) : outcomeLine(encoded);
     const detail = !spec.artifact && diagnosticLine(diagnostics, 1750 - Buffer.byteLength(line) - Buffer.byteLength(failures));
-    // The record first: the condensed run log keeps only the start of a tool result.
-    process.stdout.write([line, failures, detail].filter(Boolean).join("\n") + "\n");
+    // Keep the record first for the condensed run log and the probe or preflight failures last for the final message.
+    process.stdout.write([line, detail, failures].filter(Boolean).join("\n") + "\n");
   } catch (e) {
     process.stderr.write(
       (String(e.message).startsWith("cloud outcome writer:") ||

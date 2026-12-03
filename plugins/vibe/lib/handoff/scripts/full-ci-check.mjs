@@ -12,6 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
+import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
@@ -80,7 +81,7 @@ export function packageLaneRequirements(worktree, head) {
     && !patterns.some(({ exclude, glob }) => exclude && glob.test(directory));
   const changed = git(worktree, ["diff", "--name-only", "--no-renames", "-z", main, head, "--"]).split("\0").filter(Boolean);
   if (!changed.length) return { lanes: [] };
-  const directories = git(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
+  const directories = readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
     .split("\0").filter((file) => file.endsWith("/package.json")).map((file) => path.posix.dirname(file)).filter(matches);
   const workspace = new Set(directories);
   const touched = new Set();

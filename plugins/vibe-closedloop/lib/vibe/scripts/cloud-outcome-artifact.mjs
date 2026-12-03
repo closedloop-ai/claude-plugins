@@ -208,16 +208,21 @@ export function probeFailureLine(text, { bytes = FAILURES_MESSAGE_BYTES, redact 
 }
 
 export const DIAGNOSTIC_LABEL = "VIBE_VALIDATION_FAILURES";
-const DIAGNOSTIC_BYTES = 320;
+export const DIAGNOSTIC_BYTES = 320;
 const ARTIFACT_DIAGNOSTIC_BYTES = 512 * 1024;
 
 /** Redact before truncating so a clipped token never becomes an unrecognized secret. */
 export function boundedDiagnostic(value, secrets = []) {
   const plain = String(value ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]/g, "");
   const clean = redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), plain));
+  return truncateDiagnostic(clean, DIAGNOSTIC_BYTES);
+}
+
+/** Shorten a redacted channel at a UTF-8 character boundary. */
+function truncateDiagnostic(clean, limit) {
   const bytes = Buffer.from(clean);
-  if (bytes.length <= DIAGNOSTIC_BYTES) return clean;
-  let end = DIAGNOSTIC_BYTES;
+  if (bytes.length <= limit) return clean;
+  let end = limit;
   while ((bytes[end] & 0xc0) === 0x80) end--;
   return bytes.subarray(0, end).toString("utf8");
 }
@@ -242,8 +247,27 @@ export function boundedDiagnostics(records, maxBytes = ARTIFACT_DIAGNOSTIC_BYTES
 
 /** Supplemental diagnostics fit beside an inline outcome without changing the fixed-width evidence. */
 export function diagnosticLine(records, bytes = 1200) {
-  const diagnostics = boundedDiagnostics(records, bytes - DIAGNOSTIC_LABEL.length - 1);
-  return Object.keys(diagnostics).length ? DIAGNOSTIC_LABEL + " " + JSON.stringify(diagnostics) : "";
+  const entries = Object.entries(boundedDiagnostics(records));
+  if (!entries.length) return "";
+  const render = (limit) => {
+    const diagnostics = Object.fromEntries(entries.map(([key, channels]) =>
+      [key, channels.map((channel) => truncateDiagnostic(channel, limit))]));
+    return DIAGNOSTIC_LABEL + " " + JSON.stringify(diagnostics);
+  };
+  const full = render(DIAGNOSTIC_BYTES);
+  if (Buffer.byteLength(full) <= bytes) return full;
+
+  // Fit by shortening each channel, since counting channel bytes alone misses JSON escaping overhead.
+  let low = 1, high = DIAGNOSTIC_BYTES - 1, fitting = "";
+  while (low <= high) {
+    const limit = Math.floor((low + high) / 2);
+    const line = render(limit);
+    if (Buffer.byteLength(line) <= bytes) {
+      fitting = line;
+      low = limit + 1;
+    } else high = limit - 1;
+  }
+  return fitting;
 }
 
 function readDiagnosticLine(log) {

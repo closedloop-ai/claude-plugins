@@ -20,7 +20,6 @@
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, lstatSync, readlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -31,7 +30,7 @@ import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
 import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
 
-const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const E2eSurface = Object.freeze({ Web: "web", Desktop: "desktop" });
@@ -403,12 +402,13 @@ function classifierInput(step) {
 }
 
 /**
- * Runs the classifier step's own shell, as the changes job runs it on a pull request, in a scratch folder holding the
- * changed suite files and every repository file its script names, as they are at `head`. Returns the specs it names.
+ * Runs the classifier step's own shell, as the changes job runs it on a pull request, in the worktree's private Git
+ * directory. Its scratch folder holds the changed suite files and every repository file its script names, as they are
+ * at `head`. Returns the specs it names and removes the scratch folder after execution.
  */
 function runClassifier({ worktree, head, fromWorktree }, step, suite) {
   const input = classifierInput(step);
-  const scratch = mkdtempSync(path.join(tmpdir(), "vibe-e2e-classifier-"));
+  const scratch = mkdtempSync(path.join(absoluteGitDir(worktree), "vibe-e2e-classifier-"));
   try {
     const tree = path.join(scratch, "tree");
     mkdirSync(tree);

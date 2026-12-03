@@ -103,20 +103,19 @@ function portableReporter(spec) {
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
 }
 
-/**
- * The capability probe and Chromium preflight diagnostics travel through the run log.
- * Ordinary failure excerpts also use the run log when the request has an inline outcome.
- */
-const copyFailures = (label) => `When the reporter prints a ${label} line, copy it exactly after the result line in your final message, in the order printed. It counts toward the 1,800 characters.`;
+/** Capability probe and Chromium preflight failures reach the run log as the last line. */
+const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, after the result line and any supplemental diagnostics. It counts toward the 1,800 characters.`;
 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
+  const failures = artifact ? [] : [
+    `When the reporter prints a ${DIAGNOSTIC_LABEL} line, copy it exactly after the result line in your final message. It counts toward the 1,800 characters.`,
+  ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
-  const failures = lanes.some((lane) => lane.capabilityProbe) ? [copyFailures(FAILURES_LABEL)]
-    : managedHost && !compact ? [copyFailures(LANE_FAILURES_LABEL)] : [];
-  if (!artifact) failures.push(copyFailures(DIAGNOSTIC_LABEL));
+  if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
+  else if (managedHost && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
     artifact

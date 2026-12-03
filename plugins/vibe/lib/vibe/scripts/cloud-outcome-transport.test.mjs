@@ -323,6 +323,62 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   assert.throws(run, /checkout has tracked or untracked changes/);
 });
 
+test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded fallback for each lane", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const fixture = makeHome("outcome-pytest-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  const path = ".github/workflows/ci.yml";
+  const names = ["test", "vibe-eval-t0"];
+  const workflow = "on: pull_request\njobs:\n" + names.map((name) =>
+    `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv run pytest\n`).join("");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git", files: { [path]: workflow } });
+  const gitAt = (...args) => git(worktree, args, fixture.home);
+  gitAt("config", "--unset", gitAt("config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"));
+  const commit = gitAt("rev-parse", "HEAD");
+  const request = { ...subject, worktree, commit, lanes: names.map((name) => ({ name })), laneSource: {
+    kind: "github-workflow", path, commit, sha256: createHash("sha256").update(workflow).digest("hex"),
+  } };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const secret = "fixture-value-that-must-stay-private";
+  // JSON escaping makes the two rows too wide for the inline budget even though each private channel fits its cap.
+  const escaped = "\\".repeat(550);
+  const postamble = "private post-run output\n".repeat(2_000);
+  const summary = "=== 1 failed, 1 error in 0.12s ===";
+  const stdout = [
+    `${postamble}\x1b[31mFAILED tests/test_workflow.py::test_checkout - AssertionError\x1b[0m\n`
+      + `ERROR tests/test_workflow.py::test_collect - RuntimeError: ${secret}\n${summary}\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
+    `${postamble}recipe exited before tests: ${escaped}\nCLOUD_WORKFLOW_LANE {}\n`,
+  ];
+  for (const [index, name] of names.entries()) {
+    writeFileSync(join(dir, `${index}.stdout`), stdout[index]);
+    writeFileSync(join(dir, `${index}.stderr`), `API_TOKEN=${secret}\nlast stderr warning: ${escaped}\n`);
+    writeFileSync(join(dir, `${index}.json`), JSON.stringify({ name, exitCode: 1, diagnosis: "process failed; see private stream evidence" }));
+  }
+  const spec = { key, commit, repository: request.repository, names, probe: -1 };
+  const log = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)),
+    Buffer.from(JSON.stringify(spec)).toString("base64url"), dir], {
+    cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", API_TOKEN: secret }, encoding: "utf8",
+  });
+  const [pytest, fallback] = parseValidationResult(log, request).lanes;
+  assert.deepEqual([
+    /^FAILED tests\/test_workflow\.py::test_checkout\b/m.test(pytest.stdoutTail),
+    /^ERROR tests\/test_workflow\.py::test_collect\b/m.test(pytest.stdoutTail),
+    pytest.stdoutTail.includes(summary),
+    fallback.stdoutTail.startsWith("recipe exited before tests"),
+    [pytest, fallback].every((lane) => lane.stderrTail.includes("last stderr warning")),
+  ], [true, true, true, true, true]);
+  assert.ok(Buffer.byteLength(log) < 1800);
+  assert.doesNotMatch(log, new RegExp(secret));
+});
+
 test("fixed records preserve allowed frozen facts and reject a successful gate without its verdict", async () => {
   const { encodeOutcomes, decodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
   const key = "a".repeat(64),
