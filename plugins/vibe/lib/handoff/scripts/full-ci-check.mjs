@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { workflowLaneDefinitions } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
@@ -40,7 +41,7 @@ const git = (worktree, args) => execFileSync("git", ["-C", worktree, ...args], {
 /** The declared workflow's path and lanes at `head`, or null when the repository declares no github-workflow lane source there. */
 export function declaredWorkflowLanes(worktree, head) {
   let source;
-  try { source = JSON.parse(git(worktree, ["show", `${head}:vibe-handoff-paths.json`])).laneSource; }
+  try { source = capturedJson(git(worktree, ["show", `${head}:vibe-handoff-paths.json`])).laneSource; }
   catch { return null; }
   if (source?.kind !== "github-workflow" || typeof source.path !== "string") return null;
   return { path: source.path, lanes: workflowLaneDefinitions(git(worktree, ["show", `${head}:${source.path}`])) };
