@@ -12,7 +12,6 @@ import {
   symlinkSync,
   unlinkSync,
   writeFileSync,
-  watch,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1779,8 +1778,14 @@ test('absent-turn recovery fails closed before mutation when authoritative state
   assert.equal(unchanged.state, 'RUNNING');
 });
 
-test('supervision adopts the one authoritative live turn after a reconnect id mismatch', async () => {
+const adoptionTest = 'supervision adopts the one authoritative live turn after a reconnect id mismatch';
+test(adoptionTest, async (t) => {
+  const forceExpiry = process.argv.includes('--force-adoption-timeout');
   const fixture = initializeFixture();
+  t.after(() => {
+    rmSync(fixture.directory, { recursive: true, force: true });
+    rmSync(fixture.worktree, { recursive: true, force: true });
+  });
   const stored = JSON.parse(readFileSync(fixture.sessionFile, 'utf8'));
   stored.appServerThreadId = 'worker-thread';
   stored.activeTurnId = 'stale-client-turn';
@@ -1793,27 +1798,46 @@ test('supervision adopts the one authoritative live turn after a reconnect id mi
     listedTurnId: 'live-server-turn',
     existingTurn: { id: 'live-server-turn', status: 'inProgress', items: [] },
   });
-  const adoption = new Promise((accept, reject) => {
-    const timer = setTimeout(() => { watcher.close(); reject(new Error('Authoritative turn adoption was not persisted')); }, 5000);
-    const watcher = watch(fixture.directory, () => {
-      const observed = JSON.parse(readFileSync(fixture.sessionFile, 'utf8'));
-      if (observed.activeTurnId !== 'live-server-turn') return;
-      watcher.close();
-      clearTimeout(timer);
-      accept();
-    });
-  });
+  const adoption = Promise.withResolvers();
+  const observedCollector = (...args) => {
+    const collector = createTurnCollector(...args);
+    return {
+      ...collector,
+      wait(...waitArgs) {
+        const waiting = collector.wait(...waitArgs);
+        // Inject the old deadline's failure while the real collector holds an active timer.
+        if (forceExpiry) adoption.reject(new Error('Authoritative turn adoption was not persisted'));
+        else adoption.resolve();
+        return waiting;
+      },
+    };
+  };
   const supervision = superviseTurn({
     'session-file': fixture.sessionFile,
     'events-file': fixture.eventsFile,
-  }, { client });
-  await adoption;
-  const adopted = JSON.parse(readFileSync(fixture.sessionFile, 'utf8'));
-  assert.equal(adopted.activeTurnId, 'live-server-turn');
-  assert.equal(adopted.state, 'RUNNING');
-  assert.equal(adopted.lastFailure, undefined);
-  for (const handler of client.connections) handler('close', new Error('test complete'));
+  }, { client, createTurnCollector: observedCollector });
+  try {
+    await Promise.race([adoption.promise, supervision]);
+    const adopted = JSON.parse(readFileSync(fixture.sessionFile, 'utf8'));
+    assert.equal(adopted.activeTurnId, 'live-server-turn');
+    assert.equal(adopted.state, 'RUNNING');
+    assert.equal(adopted.lastFailure, undefined);
+  } finally {
+    for (const handler of client.connections) handler('close', new Error('test complete'));
+    await supervision.catch(() => {});
+  }
   await assert.rejects(supervision, /test complete/);
+});
+
+test('supervision releases its live handle when the adoption deadline expires', () => {
+  const { NODE_TEST_CONTEXT: _parentTest, ...env } = process.env;
+  const child = spawnSync(process.execPath, [
+    `--test-name-pattern=^${adoptionTest}$`, fileURLToPath(import.meta.url),
+    '--force-adoption-timeout',
+  ], { encoding: 'utf8', timeout: 60_000, env });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1, child.stdout + child.stderr);
+  assert.match(child.stdout, /Authoritative turn adoption was not persisted/);
 });
 
 test('rebinds an idle callback target without changing the ticket lease generation', async () => {

@@ -118,25 +118,39 @@ for (const recovery of ["ledger","nonce"]) test("accepted provider dispatch surv
   finally{mock.mock.restore();syncBuiltinESMExports();}
 });
 
-test("two unpinned environments share one account reservation",async t=>{
-  const f=runtime(t);let active=0,peak=0;
-  const run=index=>f.run({lanes:[{name:"version",command:"node --version"}],digest:"key"+index,file:f.file+index,env:{id:"env_"+index},
-    start:async()=>{peak=Math.max(peak,++active);return {status:"running",taskId:String(index)};},
-    poll:async row=>{await new Promise(res=>setTimeout(res,40));active--;return {...row,status:"completed"};},onReport:()=>{}});
-  await Promise.all([run(1),run(2)]);assert.equal(peak,1);
+test("distinct unpinned requests can launch in separate environments", async t => {
+  const f = runtime(t);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const submit = (index, started, peer) => f.run({
+    lanes: [{ name: "version", command: "node --version" }], digest: "key" + index, file: f.file + index, env: { id: "env_" + index },
+    start: async () => { started.resolve(); return { status: "running", taskId: String(index) }; },
+    poll: async row => { await peer.promise; return { ...row, status: "completed" }; }, onReport: () => {},
+  });
+  const runs = [submit(1, first, second), submit(2, second, first)];
+  try {
+    await Promise.race([Promise.all([first.promise, second.promise]), ...runs]);
+  } finally {
+    first.resolve();
+    second.resolve();
+    await Promise.all(runs);
+  }
 });
 
-test("first account pin waits for already-dispatched unbound validation",async t=>{
-  const f=runtime(t);
-  let announce;
-  const entered=new Promise(resolve=>{announce=resolve;});
-  let running=false,overlap=false;
-  const submit=(key)=>f.run({lanes:[{name:"version",command:"node --version"}],digest:key,file:f.file+key,
-    start:async()=>{if(running)overlap=true;running=true;announce();return {taskId:key,status:"running"};},
-    poll:async row=>{await new Promise(done=>setTimeout(done,300));running=false;return {...row,status:"completed"};},onReport:()=>{}});
-  const first=submit("before");
-  await entered;
-  await recordEnvironmentPin({home:f.home,...pin});
-  await Promise.all([first,submit("after")]);
-  assert.equal(overlap,false);
+test("a pin leaves an already dispatched independent unbound request free to finish", async t => {
+  const f = runtime(t);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const submit = (key) => f.run({ lanes: [{ name: "version", command: "node --version" }], digest: key, file: f.file + key,
+    start: async () => { if (key === "before") started.resolve(); return { taskId: key, status: "running" }; },
+    poll: async row => { if (key === "before") await finish.promise; return { ...row, status: "completed" }; }, onReport: () => {} });
+  const first = submit("before");
+  try {
+    await Promise.race([first, started.promise]);
+    await recordEnvironmentPin({ home: f.home, ...pin });
+    assert.equal((await submit("after")).taskId, "after");
+  } finally {
+    finish.resolve();
+    await first;
+  }
 });

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
-import { boundedFailureLine, FAILURES_LINE_BYTES } from "./cloud-outcome-artifact.mjs";
+import { boundedFailureLine, boundedDiagnostic, FAILURES_LINE_BYTES, diagnosticSecrets } from "./cloud-outcome-artifact.mjs";
 import { probeCloudHostRuntime, redactSecrets } from "./cloud-validation-host.mjs";
 import { runBoundedDetailed } from "../../../skills/vibe/scripts/run-bounded.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -45,7 +45,11 @@ export async function measureLaneTools(command = run, failures = {}) {
     // The capture merges stderr, where uv prints environment deprecation warnings ahead of the version line.
     const output = result.output.split("\n").filter((line) => !/^warning: /.test(line)).join("\n").trim();
     flags[name] = result.result === "YES" && version.test(output);
-    if (!flags[name]) failures[name] = result.result === "YES" ? { ...result, reason: "unexpected version output" } : result;
+    if (!flags[name]) {
+      const step = [binary, ...args].join(" ");
+      const reason = result.result === "YES" ? "unexpected version output" : result.reason;
+      failures[name] = { ...result, result: "NO", reason: reason ? `${step}: ${reason}` : step };
+    }
   }
   return flags;
 }
@@ -184,9 +188,10 @@ const FAILURE_LINE_CHARS = 160;
  * again, to the lane result, so the result shows why a check failed. The probe's full streams stay private; this line
  * carries only the tail of each failing command.
  */
-export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, electron }, laneTools = {}) {
-  const outcomes = { compose, defaultDaemon: defaultDriver?.daemon, defaultHello: defaultDriver?.helloWorld, vfsDaemon: vfsDriver?.daemon,
-    vfsHello: vfsDriver?.helloWorld, electronVersion: electron?.version, electronWindow: electron?.window, ...laneTools };
+export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, electron }, laneTools = {}, host = null) {
+  const outcomes = { ...hostCapabilityFailures(host), ...laneTools, compose, defaultDaemon: defaultDriver?.daemon,
+    defaultHello: defaultDriver?.helloWorld, vfsDaemon: vfsDriver?.daemon, vfsHello: vfsDriver?.helloWorld,
+    electronVersion: electron?.version, electronWindow: electron?.window };
   const failures = {};
   for (const [name, outcome] of Object.entries(outcomes)) {
     if (!outcome || outcome.result === "YES") continue;
@@ -195,6 +200,24 @@ export function capabilityFailureLine({ defaultDriver, vfsDriver, compose, elect
     failures[name] = { exitCode: outcome.exitCode ?? null, ...(outcome.reason ? { reason: redactSecrets(outcome.reason).slice(0, FAILURE_LINE_CHARS) } : {}), tail: lines };
   }
   return boundedFailureLine(failures, FAILURES_LINE_BYTES);
+}
+
+/** Pair each failed runtime flag with the measured step that stopped it. A missing resident daemon is expected. */
+function hostCapabilityFailures(host) {
+  if (!host) return {};
+  const { checks, details } = host;
+  const steps = { ...details,
+    controlNamespace: details.controlNamespace?.exitCode === 0 ? details.nonRoot : details.controlNamespace,
+    chromium: details.chromiumLaunch ?? details.chromiumFetch ?? details.chromiumInstall,
+    chromium1254: details.chromiumInstall,
+  };
+  const secrets = diagnosticSecrets();
+  return Object.fromEntries(Object.entries(checks).flatMap(([name, passed]) => {
+    const step = steps[name];
+    if (passed || !step) return [];
+    const output = boundedDiagnostic([step.stderrTail, step.diagnosis].filter(Boolean).join("\n"), secrets);
+    return [[name, { result: "NO", exitCode: step.exitCode, reason: step.step, output }]];
+  }));
 }
 
 /**
@@ -256,7 +279,7 @@ if (isEntryPoint(import.meta.url)) {
         process.stdout.write(`CLOUD_HOST_DETAILS ${JSON.stringify(host.details)}\n`);
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
         process.stdout.write(capabilityReasonLine(outcome)+"\n");
-        process.stdout.write(capabilityFailureLine(outcome, laneToolFailures)+"\n");
+        process.stdout.write(capabilityFailureLine(outcome, laneToolFailures, host)+"\n");
         process.stdout.write(`CLOUD_HOST_RUNTIME ${JSON.stringify({ commit, checks })}\n`);
       }
     } catch (error) {

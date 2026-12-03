@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { fakeDpkg, git, makeCheckout, makeHome, privateSudoers } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { validateCommit, validationBrief, validationLanes } from "./cloud-worker.mjs";
+import { validationWorkflowWarnings, validateCommit, validationBrief, validationLanes } from "./cloud-worker.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { reporterFiles } from "./cloud-outcome-instruction.mjs";
 import { compactWorkflowBrief, WORKFLOW_BRIEF_UNAVAILABLE } from "./cloud-workflow-brief.mjs";
@@ -20,6 +20,29 @@ const workflowPath=".github/workflows/ci.yml";
 // The refusal's route to the managed pnpm lanes, as a pattern (team-lead ruling (b), 2026-11-25).
 const managedRoute="validate this commit through its managed pnpm lanes instead: lanes \\[\\{name, command\\}\\] whose command is a pnpm script, with no workflow file";
 const root=fileURLToPath(new URL("../../../../../",import.meta.url));
+
+test("caller-written jobs with different commands warn against the committed CI recipe", (t) => {
+  const f = makeHome("cloud-workflow-warning-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git", files: {
+    [workflowPath]: readFileSync(path.join(root, workflowPath), "utf8") +
+      "\n  exact-command:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n",
+  } });
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const request = { worktree, commit, lanes: [
+    { name: "node-tests", command: "node --test 'plugins/**/*.test.mjs'" },
+    { name: "node-tests-shard-3", command: "node --test 'plugins/**/*.test.mjs'" },
+    { name: "exact-command", command: "node --version" },
+    { name: "focused", command: "node --test example.test.mjs" },
+  ] };
+  // Deliberately diverge the working copy. The warning must use the validated commit.
+  writeFileSync(path.join(worktree, workflowPath), "jobs: {}\n");
+  const warnings = validationWorkflowWarnings(request);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /node-tests.*ci\.yml.*recipe/);
+  assert.match(warnings[1], /node-tests-shard-3.*ci\.yml.*recipe/);
+});
 // The bootstrap's plan step runs the host's package repair, which runs dpkg as root: every bootstrap here runs with
 // dpkg and dpkg-query stubbed first on its PATH, so a root test run never configures a real package.
 const stubbed=dpkg=>({...process.env,PATH:dpkg.bin+path.delimiter+process.env.PATH});

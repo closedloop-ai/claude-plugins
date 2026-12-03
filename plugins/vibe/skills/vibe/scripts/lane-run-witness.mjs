@@ -18,6 +18,18 @@ import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 const COMMIT = /^[a-f0-9]{40}$/;
 const NO_DIFF = createHash("sha256").digest("hex");
 
+/** Controls that turn a whole E2E command into a subset without changing its argv. */
+export const E2E_SELECTION_KEYS = Object.freeze([
+  "E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_SHARD",
+  "DESKTOP_E2E_CHANGED_SPECS", "DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_SHARD",
+  "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
+]);
+
+/** The actual tested commit, including an external proof commit when the local record names a same-tree head. */
+export function laneRunCommit(record) {
+  return record?.ranOn ? record.ranOn.proofCommit : record?.head;
+}
+
 /** A unique private directory even when multiple lanes start together. */
 function witnessDirectory(worktree) {
   const root = path.join(absoluteGitDir(worktree), "vibe-lane-witnesses");
@@ -26,9 +38,8 @@ function witnessDirectory(worktree) {
 }
 
 /** The values of the named environment keys this run sees, sorted by key; an unset key is null. */
-function witnessEnvironment(keys, env = process.env) {
-  // These existing controls can turn a full E2E lane into a subset without changing the command.
-  const selectors = ["E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_QUARANTINE_TAG", "E2E_SHARD", "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS"];
+export function witnessEnvironment(keys, env = process.env) {
+  const selectors = [...E2E_SELECTION_KEYS, "E2E_QUARANTINE_TAG"];
   return Object.fromEntries([...new Set([...keys, ...selectors.filter((key) => env[key] !== undefined)])]
     .sort().map((key) => [key, env[key] ?? null]));
 }
@@ -46,6 +57,11 @@ export function declaredEnvironment(pairs) {
 
 /** Runs the lane command in the worktree and keeps its log, source, command, environment and exit code beside the records. */
 export function witnessRun(values, source) {
+  return witnessedLaneRun(values, source).status ?? 1;
+}
+
+/** Execute a local lane and return the evidence the lane recorder can attach directly. */
+export function witnessedLaneRun(values, source) {
   const command = values.command.trim();
   const outcomes = values.outcomes && path.resolve(values.outcomes);
   if (outcomes && existsSync(outcomes)) throw new Error(`--outcomes ${outcomes} already exists; move an earlier run's report away, so the file is the one this run writes`);
@@ -54,18 +70,19 @@ export function witnessRun(values, source) {
   const environment = witnessEnvironment(values.env ?? []);
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
-  let exitCode;
+  let result;
+  process.stdout.write(`witness ${stem}.json\n`);
   try {
-    exitCode = withStableSource(values.worktree, (current) => {
+    result = withStableSource(values.worktree, (current) => {
       if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before lane startup");
-      return { status: spawnSync(command, { cwd: values.worktree, shell: true, stdio: ["ignore", log, log] }).status ?? 1 };
-    }, { head: source.head }).status;
+      return spawnSync(command, { cwd: values.worktree, shell: true, stdio: ["ignore", log, log] });
+    }, { head: source.head });
   } finally { closeSync(log); }
-  const witness = { command, head: source.head, gitTree, source, environment, exitCode, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
+  if (result.error) throw result.error;
+  const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-  process.stdout.write(`witness ${stem}.json\n`);
-  return exitCode;
+  return { status: result.status, signal: result.signal, recorded: { witness: evidenceFingerprint(`${stem}.json`), environment } };
 }
 
 /** Stream the heavy-host output to the caller and retain the exact bytes beside the runner's completion facts. */
