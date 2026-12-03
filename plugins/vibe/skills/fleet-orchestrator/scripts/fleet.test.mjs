@@ -480,10 +480,10 @@ test('remote cleanup ships the exact board and runs on the owning host with its 
     'cleanup-sweep', 'sweep', '--orch-dir', shipped, '--where', 'remote', '--state-dir', join(f.root, 'remote', 'sessions'),
     '--verdicts', join(shipped, 'cleanup-verdicts.json')]);
   assert.match(readFileSync(join(shipped, 'cleanup-verdicts.json'), 'utf8'), /^arg:.*e2e-lock\.mjs\narg:cleanup-sweep\narg:verdicts\narg:--orch-dir/,
-    'this host makes the PR verdicts and ships them beside the board (ISS-15026 AC-5)');
+    'this host makes the PR verdicts and ships them beside the board');
 });
 
-test('ISS-15026 remote cleanup on a host with another vibe version says so in one line', TIMEOUT, () => {
+test('remote cleanup on a host with another vibe version says so in one line', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: {} }));

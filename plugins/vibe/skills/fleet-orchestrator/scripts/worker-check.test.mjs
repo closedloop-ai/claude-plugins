@@ -460,7 +460,7 @@ test('AC 19 an error that only quotes another time is the same error, so the wat
   assert.notDeepEqual(pass('off 11:00 {', NOW + 1_800_000), first);
 });
 
-test('ISS-15026 AC-1 the loop runs the cleanup sweep on every configured host and reports removed and kept trees once', async (t) => {
+test('the loop runs the cleanup sweep on every configured host and reports removed and kept trees once', async (t) => {
   const { dir, env } = program(t, { config: 'REMOTE_HOST=box\nREMOTE_STATE_DIR=/remote/sessions\n' });
   writeBoard(dir, {});
   const hosts = [];
@@ -486,7 +486,7 @@ test('ISS-15026 AC-1 the loop runs the cleanup sweep on every configured host an
   assert.equal(statSync(event).mtimeMs, old.getTime(), 'so the watcher is not woken again for the same kept trees');
 });
 
-test('ISS-15026 AC-1 a failing sweep never fails the pass, and only the loop command sweeps', async (t) => {
+test('a failing sweep never fails the pass, and only the loop command sweeps', async (t) => {
   const { dir, env } = program(t);
   writeBoard(dir, {});
   assert.equal(await workerCheckLoop(dir, { passes: 1, env, cleanup: () => { throw new Error('sweep broke'); } }), 0);
