@@ -154,12 +154,22 @@ test('state files of a PR that left prs.txt are removed; those of a watched PR s
   }
 });
 
+// Check the action in place and return the rest of that same PR status line for the status assertions.
+function checkAndStripThreadResolutionAction(snapshot) {
+  const match = snapshot.match(
+    /^(pr [^\r\n]+ BLOCKED\(unresolved threads\)) ACTION\(verify replies and resolve eligible threads\)( STALE-PR\([^\r\n]+\))?$/m,
+  );
+  assert.ok(match, 'the blocked PR tells the writer to verify replies and resolve eligible threads');
+  return match[1] + (match[2] ?? '');
+}
+
 test('an approved PR with unresolved review threads is BLOCKED, apart from its reviews and checks', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.root, 'threads'), '2\n');
-  const blocked = f.run('ok');
-  assert.match(blocked, /^pr acme\/app#42 OPEN abcdef12 APPROVED MERGEABLE comments=2 reviews=1 inline=3 threads=2 checks=.*pass.* BLOCKED\(unresolved threads\) ACTION\(verify replies and resolve eligible threads\)$/m);
-  assert.equal(withoutUsageReadMetadata(f.run('fail')), withoutUsageReadMetadata(blocked), 'a failed read keeps the block');
+  const snapshot = f.run('ok');
+  const blocked = checkAndStripThreadResolutionAction(snapshot);
+  assert.match(blocked, /^pr acme\/app#42 OPEN abcdef12 APPROVED MERGEABLE comments=2 reviews=1 inline=3 threads=2 checks=.*pass.* BLOCKED\(unresolved threads\)$/m);
+  assert.equal(withoutUsageReadMetadata(f.run('fail')), withoutUsageReadMetadata(snapshot), 'a failed read keeps the block');
   writeFileSync(join(f.root, 'threads'), '0\n');
   const clear = f.run('ok');
   assert.match(clear, /^pr acme\/app#42 .* threads=0 checks=/m);
@@ -167,21 +177,22 @@ test('an approved PR with unresolved review threads is BLOCKED, apart from its r
 });
 
 test('an open PR needing its writer with no push for 45 minutes is STALE-PR, however busy the writer looks (#9123)', TIMEOUT, () => {
-  const f = fixture();
+  const { root, run } = fixture();
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  writeFileSync(join(f.root, 'threads'), '5\n');
-  writeFileSync(join(f.root, 'push'), `false ${ago(46)}\n`);
-  assert.match(f.run('ok'), /^pr acme\/app#42 .* threads=5 .*BLOCKED\(unresolved threads\) ACTION\(verify replies and resolve eligible threads\) STALE-PR\(no push for 2700s\+\)$/m);
-  writeFileSync(join(f.root, 'push'), `false ${ago(30)}\n`);
-  assert.doesNotMatch(f.run('ok'), /STALE-PR/, 'a push within 45 minutes is fresh');
-  writeFileSync(join(f.root, 'threads'), '0\n');
-  writeFileSync(join(f.root, 'push'), `false ${ago(300)}\n`);
-  assert.doesNotMatch(f.run('ok'), /STALE-PR/, 'an old PR with nothing for its writer to do is not stale');
-  writeFileSync(join(f.root, 'push'), `true ${ago(60)}\n`);
-  assert.match(f.run('ok'), /STALE-PR/, 'a draft needs its writer');
-  writeFileSync(join(f.root, 'push'), `false ${ago(60)}\n`);
-  writeFileSync(join(f.root, 'view'), 'OPEN abcdef12 APPROVED CONFLICTING\n');
-  assert.match(f.run('ok'), /STALE-PR/, 'a conflict needs its writer');
+  writeFileSync(join(root, 'threads'), '5\n');
+  writeFileSync(join(root, 'push'), `false ${ago(46)}\n`);
+  const f = { run: (mode) => checkAndStripThreadResolutionAction(run(mode)) };
+  assert.match(f.run('ok'), /^pr acme\/app#42 .* threads=5 .*BLOCKED\(unresolved threads\) STALE-PR\(no push for 2700s\+\)$/m);
+  writeFileSync(join(root, 'push'), `false ${ago(30)}\n`);
+  assert.doesNotMatch(run('ok'), /STALE-PR/, 'a push within 45 minutes is fresh');
+  writeFileSync(join(root, 'threads'), '0\n');
+  writeFileSync(join(root, 'push'), `false ${ago(300)}\n`);
+  assert.doesNotMatch(run('ok'), /STALE-PR/, 'an old PR with nothing for its writer to do is not stale');
+  writeFileSync(join(root, 'push'), `true ${ago(60)}\n`);
+  assert.match(run('ok'), /STALE-PR/, 'a draft needs its writer');
+  writeFileSync(join(root, 'push'), `false ${ago(60)}\n`);
+  writeFileSync(join(root, 'view'), 'OPEN abcdef12 APPROVED CONFLICTING\n');
+  assert.match(run('ok'), /STALE-PR/, 'a conflict needs its writer');
 });
 
 test('the Claude usage line reads claude -p /usage on the Codex bands, at most once per CLAUDE_USAGE_SECONDS', TIMEOUT, () => {
