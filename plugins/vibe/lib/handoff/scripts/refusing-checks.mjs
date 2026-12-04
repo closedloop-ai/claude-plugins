@@ -11,7 +11,7 @@
 // replay and move it to REFUSING_CHECKS, never add one.
 
 import { e2eGateProblems } from "./e2e-gate-check.mjs";
-import { fullCiProblem } from "./full-ci-check.mjs";
+import { prCiLaneStatus } from "./full-ci-check.mjs";
 import { proofGateProblems, pushReadyProofProblems } from "./proof-receipts.mjs";
 import { refusalReplayProblem } from "./refusing-check-replay.mjs";
 
@@ -38,15 +38,19 @@ export const REFUSING_CHECKS = Object.freeze({
   e2eGateProblems: { files: E2E_FILES, gates: ["PR create"],
     replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
       ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
-  fullCiProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, ...LANE_RECORDERS, PR_CREATE], gates: ["PR create"],
-    replay: ({ worktree, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
-      ? [] : [fullCiProblem(worktree, head, { bodyText, binding })].filter(Boolean) },
+  prReadinessProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, ...LANE_RECORDERS, PR_CREATE,
+    `${LANE_SCRIPTS}/session-questions.mjs`, "plugins/vibe/hooks/skill-transcript.mjs"], gates: ["PR create"],
+    replay: ({ worktree, head, pushed, passed }) => {
+      if (alreadyAccepted(head, pushed, passed)) return [];
+      const { problem, missing } = prCiLaneStatus(worktree, head);
+      if (problem) return [problem];
+      return missing.length ? [`CI decision required. Missing witnessed checks: ${missing.map(({ name }) => name).join(", ")}`] : [];
+    } },
   refusalReplayProblem: { files: [`${HANDOFF}/refusing-check-replay.mjs`, `${HANDOFF}/refusing-checks.mjs`], gates: ["PR create"],
     replay: ({ worktree, base, head, bodyText, binding }) => [refusalReplayProblem(worktree, { base, head, bodyText, binding })].filter(Boolean) },
   "PROOF-MISSING": { via: "pushReadyProofProblems" },
   "E2E-NOT-RUN": { via: "e2eGateProblems" },
-  "CI-NOT-RUN": { via: "fullCiProblem" },
-  prReadinessProblem: { via: "fullCiProblem" },
+  "CI-NOT-RUN": { via: "prReadinessProblem" },
 });
 
 /** Refusing checks that predate the registry and have no replay (shrink-only). */

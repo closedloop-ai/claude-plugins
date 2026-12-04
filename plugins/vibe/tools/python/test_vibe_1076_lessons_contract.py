@@ -84,7 +84,8 @@ def test_stale_prs_and_unanswered_questions_are_flagged_and_answered() -> None:
     assert "On `STALE-PR`" in fleet and "ask the owning writer for an ETA, unblock it, or reassign it" in fleet
     assert "no push for 45 minutes" in fleet
     assert "cadence never authorizes checkpoint commits" in fleet
-    assert "A question never holds a pull request" in _text(VIBE / "SKILL.md")
+    vibe = " ".join(_text(VIBE / "SKILL.md").split())
+    assert "The CI decision holds creation of the new pull request. Other questions never hold a pull request." in vibe
     assert "board.mjs <orchDir> question" in _text(FLEET / "references" / "templates.md")
 
 

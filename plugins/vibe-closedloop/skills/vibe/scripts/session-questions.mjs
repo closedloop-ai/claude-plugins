@@ -15,6 +15,7 @@
 // With --worktree the questions live on that session's private record. Before
 // the session exists they live in ~/.codex/vibe/startup-questions.json, which
 // `reset` clears and `vibe-sessions.mjs new` moves onto the new session.
+// Plain fleet PR decisions stay with their recorded chat and checkout.
 //
 // `ask` answers whether to ask: {"ask":true} only for a key never asked. A key
 // already asked returns {"ask":false} with its pending question or its answer,
@@ -34,10 +35,12 @@
 // is at most 30 minutes, and a question never holds a pull request: the
 // writer ships what is done, arms auto-merge and puts the answer-dependent
 // part in a follow-up (operator ruling, 2026-10-22), so `ask` refuses one
-// that says it holds a merge, a push or the PR.
+// that says it holds a merge, a push or the PR. The PR-create hook records
+// its required CI decision directly and verifies the user's chat reply.
 // Every command prints one JSON object; errors print {"ok":false,"error":...}.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -47,6 +50,7 @@ import { boundProgramRulings, currentTrackerBody } from "../../handoff/scripts/r
 import { questionRulings } from "../../handoff/scripts/rulings-check.mjs";
 import { waitsForPerson } from "./question-wait-policy.mjs";
 import { sessionPlanEvidencePaths } from "./session-plan.mjs";
+import { transcriptPosition, userReplies } from "../../../hooks/skill-transcript.mjs";
 
 export { waitsForPerson };
 
@@ -61,6 +65,7 @@ const IN_SCOPE_WORK = /\b(?:tests?|fixtures?|specs?|snapshots?|merge (?:main|the
 const HUMAN_ONLY = /\b(?:flags?|feature flag|switch(?:es)?|toggles?|credentials?|password|token|sign(?:ed)?[ -]?in|log ?in|delete|discard|destroy|drop|force|wording|copy|say|says|label|product|skip|narrow|defer|exclude|descope|obsolete|out of scope)\b/i;
 const MAX_DEADLINE_MINUTES = 30;
 const HOLDS_PR = /\b(?:hold(?:s|ing)?|block(?:s|ing)?|paus(?:e|es|ing)|park(?:ed|ing)?)\b[^.?!\n]{0,40}\b(?:auto-?merge|merge|pr|pull request|push)\b|\b(?:auto-?merge|merge|pr|pull request|push)\b[^.?!\n]{0,20}\b(?:on hold|held|until you answer|pending your answer)\b/i;
+const PR_CI_QUESTION = "Should I run the missing checks or open the pull request without these results?";
 
 /** In-scope engineering work asked as permission; it never waits for the person. */
 export function asksLeaveForInScopeWork(question) {
@@ -78,7 +83,7 @@ export function startupFile(home = os.homedir()) {
 }
 
 /** Records a question once; a repeated key returns the existing entry instead. */
-export function askQuestion(questions, { key, question, product = false, codeEvidence, fallback, deadlineMinutes, newFact, rulings, ticketRecord, chat, now = new Date().toISOString() }) {
+export function askQuestion(questions, { key, question, product = false, codeEvidence, fallback, deadlineMinutes, newFact, rulings, ticketRecord, chat, prCi, now = new Date().toISOString() }) {
   requireKey(key);
   requireText("--question", question);
   if (asksLeaveForInScopeWork(question)) {
@@ -94,7 +99,7 @@ export function askQuestion(questions, { key, question, product = false, codeEvi
   if (existing) {
     return { questions, result: { ask: false, ...existing } };
   }
-  const waits = waitsForPerson(question);
+  const waits = Boolean(prCi) || waitsForPerson(question);
   const minutes = Number(deadlineMinutes);
   if (!waits && (!fallback?.trim() || !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_DEADLINE_MINUTES)) {
     throw new Error(`a question carries --default <what you do without an answer> and --deadline-minutes <1 to ${MAX_DEADLINE_MINUTES}>; only a flag, copy, destructive, credential or scope-narrowing question waits for the person with no deadline`);
@@ -102,7 +107,7 @@ export function askQuestion(questions, { key, question, product = false, codeEvi
   const deadlineAt = waits ? null : new Date(Date.parse(now) + minutes * 60_000).toISOString();
   const entry = {
     key, question, ...(product ? { product: true, codeEvidence } : {}),
-    ...(newFact ? { newFact, rulings } : {}), ...(ticketRecord ? { ticketRecord } : {}), ...(chat ? { chat } : {}),
+    ...(newFact ? { newFact, rulings } : {}), ...(ticketRecord ? { ticketRecord } : {}), ...(chat ? { chat } : {}), ...(prCi ? { prCi } : {}),
     ...(waits ? { waitsForPerson: true } : { default: fallback.trim(), deadlineAt, ifNoAnswer: ifNoAnswerLine(deadlineAt, fallback.trim()) }),
     askedAt: now, answer: null, answeredAt: null,
   };
@@ -121,9 +126,71 @@ export function answerQuestion(questions, { key, answer, now = new Date().toISOS
   return { questions: questions.map((entry) => (entry.key === key ? updated : entry)), result: updated };
 }
 
+/** Record a PR's required decision with the usual question ledger. The hook's transcript is the authority for replies. */
+export function prCiDecision({ worktree, head, lanes, chat, transcript, runtime, localLimitation, home }) {
+  const root = realpathSync(worktree);
+  const scope = lanes.map(({ kind, name, command }) => ({
+    kind, name, fingerprint: createHash("sha256").update(command).digest("hex"),
+  }));
+  const keyFor = (checks) => "pr-ci:" + createHash("sha256").update(JSON.stringify([chat, root, head, checks])).digest("hex").slice(0, 20);
+  const choiceText = (key) => ({
+    run: `Run the missing checks ${key.slice("pr-ci:".length)}`,
+    open: `Open without these results ${key.slice("pr-ci:".length)}`,
+  });
+  const copy = ({ run, open }) => [
+    "This pull request is missing results for the following checks:",
+    "",
+    ...lanes.map((lane) => {
+      const limitation = localLimitation(lane);
+      return `- ${lane.name}${limitation ? ` (can’t run on this machine, ${limitation})` : ""}`;
+    }),
+    "",
+    PR_CI_QUESTION,
+    `Reply with “${run}” or “${open}”.`,
+  ].join("\n");
+  const position = transcriptPosition(transcript);
+  const key = keyFor(scope);
+  if (!chat || !position) return { choice: null, transcriptUnavailable: true };
+  // Plain fleet worktrees use the existing startup record, scoped by chat and worktree in the key.
+  const owner = readSessionRecord(worktree) ? worktree : null;
+  const questions = load(owner, home);
+  const [device, inode, length] = position.split("-");
+  const existing = questions.findLast((entry) => {
+    const saved = entry.prCi;
+    if (entry.chat !== chat || saved?.head !== head || !Array.isArray(saved.lanes)
+        || entry.key !== keyFor(saved.lanes)) return false;
+    const [savedDevice, savedInode, start] = /^(\d+)-(\d+)-(\d+)$/.exec(saved.position ?? "")?.slice(1) ?? [];
+    if (savedDevice !== device || savedInode !== inode || Number(start) > Number(length)) return false;
+    // Passing a check after asking does not invalidate the decision for the others.
+    return scope.every(({ kind, name, fingerprint }) => saved.lanes.some((lane) =>
+      lane.kind === kind && lane.name === name && lane.fingerprint === fingerprint));
+  });
+  if (!existing) {
+    const result = askQuestion(questions.filter((entry) => entry.key !== key), {
+      key, question: PR_CI_QUESTION, chat, prCi: { head, lanes: scope, position },
+    });
+    const question = copy(choiceText(key));
+    store(owner, home, result.questions);
+    return { choice: null, question };
+  }
+  const { run, open } = choiceText(existing.key);
+  let answer = null;
+  for (const reply of userReplies(transcript, existing.prCi.position, chat, runtime)) {
+    if (reply === run || reply === open) answer = reply;
+  }
+  if (!answer) return { choice: null };
+  if (existing.answer !== answer || !existing.prCi.confirmedInTranscript) {
+    const updated = answerQuestion(questions, { key: existing.key, answer });
+    updated.result.prCi = { ...existing.prCi, confirmedInTranscript: true };
+    store(owner, home, updated.questions);
+  }
+  return { choice: answer === open ? "open" : "run" };
+}
+
 /** Moves startup questions onto a new session record and clears the startup file. */
 export function adoptStartupQuestions(worktree, home = os.homedir()) {
-  const startup = readStartup(home);
+  const saved = readStartup(home);
+  const startup = saved.filter((entry) => !entry.prCi);
   if (!startup.length) {
     return [];
   }
@@ -138,7 +205,7 @@ export function adoptStartupQuestions(worktree, home = os.homedir()) {
     }
   }
   writeSessionRecord(worktree, { ...record, questions: merged });
-  rmSync(startupFile(home), { force: true });
+  clearStartupQuestions(home, saved);
   return merged;
 }
 
@@ -154,7 +221,16 @@ function readStartup(home) {
 function writeStartup(home, questions) {
   const file = startupFile(home);
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify({ questions }, null, 2)}\n`, { mode: 0o600 });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify({ questions }, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temporary, file);
+}
+
+/** Startup resets and adoption leave other chats' head-bound PR decisions available. */
+function clearStartupQuestions(home, questions) {
+  const decisions = questions.filter((entry) => entry.prCi);
+  if (decisions.length) writeStartup(home, decisions);
+  else rmSync(startupFile(home), { force: true });
 }
 
 function load(worktree, home) {
@@ -234,7 +310,7 @@ function run(argv, home = os.homedir()) {
       if (worktree) {
         throw new Error("reset clears only the questions kept before a session exists; it takes no --worktree.");
       }
-      rmSync(startupFile(home), { force: true });
+      clearStartupQuestions(home, readStartup(home));
       return { questions: [] };
     case "ask": {
       requireText("--question", values.question);
@@ -253,7 +329,9 @@ function run(argv, home = os.homedir()) {
       return result;
     }
     case "answer": {
-      const { questions, result } = answerQuestion(load(worktree, home), { key: values.key, answer: values.answer });
+      const saved = load(worktree, home);
+      if (saved.some((entry) => entry.key === values.key && entry.prCi)) throw new Error("The new-PR decision is recorded from the user's chat reply.");
+      const { questions, result } = answerQuestion(saved, { key: values.key, answer: values.answer });
       store(worktree, home, questions);
       return result;
     }

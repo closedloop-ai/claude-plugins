@@ -4,9 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pushProofLines } from "../../../skills/fleet-orchestrator/scripts/push-proof.mjs";
 import { passedGateHeads, proofGateProblems, pushReadyProofProblems, readProofReceipt, recordGatePass, recordMutationProof } from "./proof-receipts.mjs";
 import { dayFromRuling, LONG_LIVED_SHAPE, longLivedBranch } from "./long-lived-branch-fixture.mjs";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
 
 const NO_PROOF = /has no mutation proof/;
 const BEFORE = dayFromRuling(-3);
@@ -57,6 +59,81 @@ test("AC-1 a line deleted after the ruling inside a case committed before it bri
   r.write("src/add.test.mjs", testFile([["old one", "  assert.equal(add(1, 2), 3);"]]));
   const head = r.commit("weaken the old case", AFTER);
   assert.deepEqual(cases(gate(r, { head })), ["old one"]);
+});
+
+test("missing inventory runs are required only for cases added or edited after the ruling", (t) => {
+  const r = repo(t);
+  const original = [["old unchanged", "  assert.equal(add(1, 2), 3);"], ["old edited", "  assert.equal(add(2, 2), 4);"]];
+  r.write("src/add.test.mjs", testFile(original));
+  r.commit("old cases", BEFORE);
+  r.write("src/add.test.mjs", testFile([original[0], ["old edited", "  assert.equal(add(2, 3), 5);"],
+    ["added later", "  assert.equal(add(0, 0), 0);"]]));
+  const head = r.commit("edit and add cases", AFTER);
+  const table = sessionDecisionTable(r.worktree);
+  mkdirSync(path.dirname(table), { recursive: true });
+  const names = ["old unchanged", "old edited", "added later", "invalid case name"];
+  writeFileSync(table, "## Mutant Inventory\n\n| Test file | Case | Mutation | Outcome |\n| --- | --- | --- | --- |\n"
+    + names.map((name) => `| src/add.test.mjs | ${name} | change add | killed |\n`).join(""));
+  const fromInventory = (problems) => cases(problems.filter((problem) => problem.includes("mutant inventory lists")));
+  assert.deepEqual(fromInventory(pushReadyProofProblems(r.worktree, { base: r.main, head, pushed: [head] })),
+    ["added later", "invalid case name", "old edited"]);
+  assert.deepEqual(fromInventory(gate(r)), ["added later", "invalid case name", "old edited"], "handoff and PR create");
+});
+
+test("a main merge alone does not reopen a pre-cutoff case, but a branch edit does", (t) => {
+  const r = repo(t);
+  const file = "src/add.test.mjs";
+  const name = "pre-cutoff case";
+  const writeCase = (body) => r.write(file, testFile([[name, body]]));
+  r.git(["checkout", "-q", "main"]);
+  writeCase("  assert.equal(add(1, 2), 3);");
+  const pinned = r.commit("pre-existing test", BEFORE);
+  r.git(["checkout", "-q", "vibe/scope"]);
+  r.git(["merge", "-q", "--ff-only", "main"]);
+  r.write("src/branch.mjs", "export const branch = true;\n");
+  r.commit("unrelated branch work", BEFORE);
+  const fork = r.git(["rev-parse", "HEAD"]);
+  r.git(["checkout", "-q", "main"]);
+  writeCase("  assert.equal(add(2, 3), 5);");
+  const mergedMain = r.commit("main edits the test after the ruling", AFTER);
+  // A newer unmerged edit must not replace the actual merge parent as the comparison snapshot.
+  writeCase("  assert.equal(add(8, 9), 17);");
+  r.commit("main advances again", dayFromRuling(2));
+  r.git(["update-ref", "refs/remotes/origin/main", "main"]);
+  r.git(["checkout", "-q", "vibe/scope"]);
+  r.git(["merge", "-q", "--no-edit", mergedMain], dayFromRuling(3));
+  const table = sessionDecisionTable(r.worktree);
+  mkdirSync(path.dirname(table), { recursive: true });
+  writeFileSync(table, `## Mutant Inventory\n\n| Test file | Case | Mutation | Outcome |\n| --- | --- | --- | --- |\n| ${file} | ${name} | change add | killed |\n`);
+
+  const check = (head) => [
+    pushReadyProofProblems(r.worktree, { base: pinned, head }),
+    gate(r, { base: pinned }),
+    gate(r, { base: mergedMain }),
+  ];
+  const board = (head) => pushProofLines("w", { worktree: r.worktree, branch: "vibe/scope" },
+    { head, trustedBase: () => pinned, published: () => null }).refuse;
+  const merged = r.git(["rev-parse", "HEAD"]);
+  assert.deepEqual(check(merged), [[], [], []]);
+  assert.deepEqual(board(merged), []);
+
+  writeCase("  assert.equal(add(3, 4), 7);");
+  const edited = r.commit("branch edits the same case", dayFromRuling(4));
+  for (const problems of check(edited)) {
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], NO_PROOF);
+    assert.match(problems[1], /mutant inventory lists/);
+    assert.deepEqual(cases(problems).filter((caseName) => caseName === name), [name, name]);
+  }
+  assert.equal(board(edited).filter((line) => line.startsWith("PROOF-MISSING")).length, 2);
+
+  r.git(["checkout", "-q", "-b", "vibe/resolve", fork]);
+  writeCase("  assert.equal(add(6, 7), 13);");
+  r.commit("branch edits the assertion before the ruling", BEFORE);
+  assert.throws(() => r.git(["merge", "-q", "--no-edit", mergedMain], dayFromRuling(3)), /Command failed/);
+  writeCase("  assert.equal(add(2, 3), 5);");
+  const resolved = r.commit("resolve the merge by accepting main's version of the case", dayFromRuling(3));
+  assert.deepEqual(check(resolved), [[], [], []]);
 });
 
 test("AC-2 a long-lived branch with many inherited cases, a main sync and one new case gets exactly one refusal", (t) => {

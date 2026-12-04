@@ -206,7 +206,7 @@ test('AC-9 a row refused for an unreadable kind is checked once re-registered wi
   }
 });
 
-test('class B a row with no pull request passes push-check on focused runs, and PR create refuses it until every CI job ran in full', t => {
+test('class B a row with no pull request passes push-check on focused runs, and PR create asks for a CI decision', t => {
   const { dir, run } = program(t, ['ISS-1']);
   const r = ciRepository(t, { worktree: path.join(dir, 'ci-wt') });
   r.git('update-ref', 'refs/remotes/origin/main', r.git('rev-parse', 'main'));
@@ -220,7 +220,7 @@ test('class B a row with no pull request passes push-check on focused runs, and 
   assert.doesNotMatch(pushed.stdout, /CI-NOT-RUN/);
   const home = hookHome(t, 'fleet-no-pr');
   const create = () => prCreateGuard({ cwd: r.worktree, session_id: 'fleet-no-pr', transcript_path: null, tool_input: { command: 'gh pr create --base main --fill' } }, home);
-  assert.match(create()?.reason ?? '', /every CI workflow job runs in full on the exact head before a pull request, and 2 have no witnessed passing run of [0-9a-f]{12}: plugin-version-bump, node-tests/);
+  assert.match(create()?.reason ?? '', /CI decision required for [0-9a-f]{12}\. Missing witnessed checks: plugin-version-bump, node-tests/);
   r.record(r.lanes.map(({ command }) => command));
   assert.equal(create(), null);
 });

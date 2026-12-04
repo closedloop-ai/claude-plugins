@@ -192,6 +192,14 @@ function commandOnPath(tool) {
   return spawnSync("sh", ["-c", `command -v ${tool}`], { stdio: "ignore" }).status === 0;
 }
 
+/** Known host blockers for the whole lanes offered by the new-PR question. No lane is started. */
+export function prLaneLocalLimitation(lane, worktree) {
+  if (lane.kind === "workflow") return "use the CI runner or remote workflow replay";
+  if (fleetHeavyPolicy(process.env, undefined, worktree).barred) return "use a machine that can run heavy checks";
+  if (!commandOnPath("pnpm")) return "pnpm is unavailable";
+  return null;
+}
+
 /** Whether this machine has the staging e2e identities the web e2e lane signs in and tears down as. */
 export function hasStagingE2eIdentity(worktree, env = process.env, identity = stagingIdentity()) {
   if (!identity) {
@@ -820,7 +828,7 @@ async function main(argv) {
       }
       values.fleetReceipt = fleetReceipt;
       if (result === "pass" && wholePackage && !witnessed) {
-        process.stderr.write("CI-NOT-RUN: this full package lane needs a run witness at PR create. Use witness on the runner and record its evidence.\n");
+        process.stderr.write("CI-NOT-RUN: this full package lane has no witness for the new-PR decision. Use witness on the runner and record its evidence.\n");
       }
     }
     const cacheKey = source.diffSha256 === createHash("sha256").digest("hex") ? laneKeyFor(values.worktree, { command: values.command, base: values.base, config: values.config }) : null;
@@ -920,7 +928,7 @@ async function main(argv) {
         for (const line of hints.full) process.stdout.write(`${line}\n`);
         if (hints.targetable.length > 0) process.stdout.write(`TARGETED-E2E: this repository allows a targeted E2E lane in place of the full one for ${hints.targetable.join(", ")}; ${TARGETED_RECORD}\n`);
       }
-      // An impact report can still drive focused work. The new whole-package policy applies at PR create.
+      // An impact report can still drive focused work. Whole package lanes are considered at PR creation.
       try {
         const notice = packageLaneNotice(values.worktree, head);
         if (notice) process.stdout.write(`CI-NOT-RUN ${notice}\n`);

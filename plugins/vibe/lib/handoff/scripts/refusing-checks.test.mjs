@@ -35,7 +35,7 @@ test("class A: every refusal producer the gates call or print is registered, and
 
 test("class A: a change to a replayed check's source names that check", () => {
   assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/proof-scope.mjs", "README.md"]), ["proofGateProblems", "pushReadyProofProblems"]);
-  assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/full-ci-check.mjs"]), ["fullCiProblem"]);
+  assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/full-ci-check.mjs"]), ["prReadinessProblem"]);
   assert.deepEqual(replayedChecksTouched(["plugins/vibe/README.md"]), []);
 });
 
