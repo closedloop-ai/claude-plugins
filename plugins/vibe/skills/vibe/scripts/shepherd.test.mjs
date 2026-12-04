@@ -59,9 +59,11 @@ test("the command reads the pull request through gh and exits with the event's c
   ] } } } } }));
   const threads = shepherdRun();
   assert.equal(threads.status, EXIT.threads);
-  assert.deepEqual(JSON.parse(threads.stdout), { event: "threads", head: "abc", unresolved: 1 });
+  assert.deepEqual(JSON.parse(threads.stdout), { event: "threads", head: "abc", unresolved: 2 });
   writeFileSync(path.join(dir, "threads.json"), JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread("reviewer", "writer")] } } } } }));
-  assert.equal(shepherdRun().status, EXIT.waiting, "a thread the writer answered last waits on the reviewer");
+  const replied = shepherdRun();
+  assert.equal(replied.status, EXIT.threads);
+  assert.deepEqual(JSON.parse(replied.stdout), { event: "threads", head: "abc", unresolved: 1 });
 
   // One review round: a thread opened after the round-one fix push is triaged, never round-one work.
   writeFileSync(path.join(dir, "threads.json"), JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
@@ -80,9 +82,9 @@ test("the command reads the pull request through gh and exits with the event's c
 test("a second-round thread is never blocking work; round-one threads still are (single review round)", () => {
   const at = (createdAt, lastAuthor = "reviewer", resolved = false) => ({ resolved, lastAuthor, createdAt });
   const threads = [at("2026-10-22T09:00:00Z"), at("2026-10-22T10:05:00Z"), at("2026-10-22T11:00:00Z"), at("2026-10-22T11:30:00Z", "writer"), at("2026-10-22T12:00:00Z", "reviewer", true)];
-  assert.deepEqual(splitThreads(threads, "writer", "2026-10-22T10:00:00Z"), { waitingThreads: 1, laterThreads: 2 });
-  assert.deepEqual(splitThreads(threads, "writer", null), { waitingThreads: 3, laterThreads: 0 });
-  const laterOnly = shepherdEvent({ ...OPEN, ...splitThreads(threads.slice(1), "writer", "2026-10-22T10:00:00Z") });
+  assert.deepEqual(splitThreads(threads, "2026-10-22T10:00:00Z"), { waitingThreads: 1, laterThreads: 3 });
+  assert.deepEqual(splitThreads(threads, null), { waitingThreads: 4, laterThreads: 0 });
+  const laterOnly = shepherdEvent({ ...OPEN, ...splitThreads(threads.slice(1), "2026-10-22T10:00:00Z") });
   assert.equal(laterOnly.event, "later-threads");
   assert.notEqual(EXIT[laterOnly.event], EXIT.threads);
 });

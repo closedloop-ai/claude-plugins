@@ -25,12 +25,11 @@
 //   {"event":"waiting","polls":n}              exit 3  (--max-polls reached)
 //   {"event":"conflict","head":sha}            exit 10 (merge main now in final-merge mode, push, run shepherd again)
 //   {"event":"checks-failed","failed":[...]}   exit 11 (fix on the branch, push, run shepherd again)
-//   {"event":"threads","unresolved":n}         exit 13 (round one: fix or answer each thread, then run shepherd again)
+//   {"event":"threads","unresolved":n}         exit 13 (round one: verify the fix or rationale, reply, resolve, then run again)
 //   {"event":"later-threads","unresolved":n}   exit 14 (triage each into the follow-up ticket, reply, resolve, run again)
 //   {"event":"unreadable","error":...}         exit 12 (three reads in a row failed)
 // `gh` is read from PATH; a single failed read is retried on the next poll.
-// Threads whose latest comment is the writer's (`gh api user`) wait on the
-// reviewer and do not stop the shepherd.
+// A reply leaves the thread actionable until the host records its resolution.
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { checkoutBitbucket } from "../../../lib/vibe/scripts/code-host.mjs";
@@ -61,7 +60,6 @@ export function shepherdEvent(pr) {
 /** Polls until an event; resolves with it. */
 export async function shepherd({ pr, repo, worktree, intervalSeconds = 120, maxPolls = Infinity, roundOneFixedAt = null, read }) {
   let host;
-  let writer;
   const readState = read ?? (() => {
     if (host === undefined) host = worktree ? checkoutBitbucket(worktree) : null;
     if (!host) {
@@ -75,8 +73,7 @@ export async function shepherd({ pr, repo, worktree, intervalSeconds = 120, maxP
     if (view.state === "MERGED" || view.state === "CLOSED") return view;
     view.mergeable = host.mergeability(pr);
     view.statusCheckRollup = host.ciStatus({ head: view.headRefOid, branch: view.headRefName });
-    writer ??= host.identity();
-    return { ...view, ...splitThreads(host.reviewThreads(pr), writer, roundOneFixedAt) };
+    return { ...view, ...splitThreads(host.reviewThreads(pr), roundOneFixedAt) };
   });
   let failures = 0;
   for (let polls = 1; ; polls++) {
@@ -95,21 +92,18 @@ export async function shepherd({ pr, repo, worktree, intervalSeconds = 120, maxP
   }
 }
 
-let writerLogin;
-
 function readPr(pr, repo, roundOneFixedAt) {
   const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
   const view = capturedJson(execFileSync("gh", ["pr", "view", String(pr), "--repo", repo, "--json", FIELDS], options));
-  writerLogin ??= execFileSync("gh", ["api", "user", "-q", ".login"], options).trim();
   const threads = readThreads(repo, pr);
   if (threads === null) throw new Error("gh could not read the review threads");
-  return { ...view, ...splitThreads(threads, writerLogin, roundOneFixedAt) };
+  return { ...view, ...splitThreads(threads, roundOneFixedAt) };
 }
 
-/** Unresolved threads the writer did not answer last, split at the round-one fix push (all round one before it). */
-export function splitThreads(threads, writer, roundOneFixedAt) {
+/** Split unresolved threads at the round-one fix push, regardless of who replied last. */
+export function splitThreads(threads, roundOneFixedAt) {
   const cutoff = roundOneFixedAt ? Date.parse(roundOneFixedAt) : Number.POSITIVE_INFINITY;
-  const waiting = threads.filter((thread) => !thread.resolved && thread.lastAuthor !== writer);
+  const waiting = threads.filter((thread) => !thread.resolved);
   const later = waiting.filter((thread) => Date.parse(thread.createdAt ?? "") >= cutoff);
   return { waitingThreads: waiting.length - later.length, laterThreads: later.length };
 }

@@ -1,6 +1,6 @@
 ---
 name: vibe-environment-worker
-description: The push and GitHub side of a vibe session for the vibe and handoff orchestrators. Handover mode, on a verified human-only blocker or a session passed to someone, pushes the orchestrator's commit through the repo's normal pre-push checks so the next owner can pick the work up. Pull-request mode opens the pull request the person asked for at handoff, on the pushed branch, and later, when the person asks for changes on it, reads its review threads, refreshes its body from the session record and replies on and resolves each thread with the fixing commit; it never merges it. With a provider that has recipes for the repository it also runs the session's hosted environment (its create, redeploy, flags and desktop modes). Returns a short status.
+description: The push and GitHub side of a vibe session for the vibe and handoff orchestrators. Handover mode, on a verified human-only blocker or a session passed to someone, pushes the orchestrator's commit through the repo's normal pre-push checks so the next owner can pick the work up. Pull-request mode opens the pull request the person asked for at handoff, on the pushed branch, and later, when the person asks for changes on it, reads its review threads, refreshes its body from the session record and replies with the fixing commit or a concrete rationale and resolves verified threads; it never merges it. With a provider that has recipes for the repository it also runs the session's hosted environment (its create, redeploy, flags and desktop modes). Returns a short status.
 model: sonnet
 tools: Read, Write, Grep, Glob, Bash
 ---
@@ -170,13 +170,15 @@ update and add `--worktree <worktree> --pr <number>` to the verified resolver.
   `gh api graphql` (`pullRequest.reviewThreads`, with `isResolved`, the
   thread `id`, and each comment's `databaseId`, author login and
   `__typename`, `path`, `line` and body) and return them, marking
-  `awaitingReply` each thread a human other than the author spoke last on,
-  and `source: bot` each opened by a `Bot`, a self-described automated review or a
+  `awaitingReply` each thread a human other than the author spoke last on.
+  Include previously answered threads so their replies can be verified and
+  the threads resolved. Mark `source: bot` on each thread opened by a `Bot`,
+  a self-described automated review or a
   `git config --get-all vibe.reviewBots` login.
   Change nothing.
-- Update, with the pushed fixing commit and the writer's per-thread results:
+- Update, with the current pushed head and the writer's per-thread results:
   1. Confirm the branch on `origin` is at that commit (step 1 above).
-  2. Refresh the body from the session record so it matches the diff: build
+  2. If the diff changed, refresh the body from the session record. Build
 <!-- generic: update-pr-2 -->
      it exactly as step 3 does, gated as in step 4, and apply it with
      `gh pr edit <number> --body-file <file>`, the file named and re-read as
@@ -185,13 +187,15 @@ update and add `--worktree <worktree> --pr <number>` to the verified resolver.
      `gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<comment databaseId>/replies --input <payload.json>`,
 <!-- end generic: update-pr-2 -->
 > Provider `recipes` (block `update-pr-2` of `agents/vibe-environment-worker.md`)
-     never the GraphQL `addPullRequestReviewThreadReply`, a fixed thread with
-     the fixing commit SHA, a `partial` one with what remains. Then resolve
-     only through
+     never the GraphQL `addPullRequestReviewThreadReply`. Give the fixing
+     commit SHA for `fixed`, what remains for `partial`, or the concrete
+     rationale for `reason`. Reuse a posted reply when it answers the latest
+     feedback and matches the verified result. Resolve every thread through
      `node ../skills/handoff/scripts/review-threads.mjs resolve --results <file> --threads <file>`
      (the writer's results with the reviewer's per-thread `verification`, and
-     the threads you read). Never call `resolveReviewThread` yourself; exit 1
-     returns `BLOCKED` with its problems.
+     the threads you read). Never call `resolveReviewThread` yourself. Return
+     `BLOCKED` on exit 1 with the reported `problems`. Re-read the live threads
+     and return `BLOCKED` with the thread IDs if any remain unresolved.
   4. Step 5's limits hold.
 
 Return `DONE` with the pull request URL, the threads replied to and resolved,

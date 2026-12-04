@@ -67,9 +67,10 @@ recoverable, not terminal success or an automatic human blocker.
    - For confirmed source conflict, proven unlanded dependency, or concrete
      queue/base failure requiring source integration, integrate current main,
      preserve requirements, validate, and push.
-   - For required review feedback, address the existing comment, reply, and
-     resolve without another coordinated review pass beyond the already
-     completed two-pass sequence.
+   - For required review feedback, verify the fix or rationale and reply if
+     needed. Resolve eligible threads even when they already have a reply,
+     and re-read live GitHub for their state. The completed two-pass
+     sequence is sufficient.
 4. Treat every current-head red check as PR-owned by default, including failures
    that appear outside touched files. "Unrelated" is not a passive wait state:
    before routing externally, compare live evidence from current `origin/main`,

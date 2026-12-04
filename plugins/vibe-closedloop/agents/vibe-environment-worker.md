@@ -1,6 +1,6 @@
 ---
 name: vibe-environment-worker
-description: Runs a vibe session's Vercel environment in the target repository for the vibe and handoff orchestrators. Create mode takes the production flag snapshot in PostHog for the person's real account, pushes the vibe/<slug> branch, starts the environment through the repo's request workflow, follows it to the end, and records the app, API, and Storybook URLs and deployed commit it reports on the session and the live ticket. Redeploy mode pushes the commit the orchestrator made (this worker never commits) and requests the environment again so the new commit is deployed. Flags mode takes a new snapshot when the person asked; desktop mode requests the environment again so it signs in the session's local Desktop profile. Handover mode, on a verified human-only blocker, pushes the orchestrator's commit through the repo's normal pre-push checks so engineering can pick the work up, with no main sync and no environment request. Pull-request mode opens the pull request the person asked for at handoff, on the already pushed branch, and later, when the person asks for changes on it, reads its review threads, refreshes its body from the session record and replies on and resolves each thread with the fixing commit; it never merges it. Returns a short status.
+description: Runs a vibe session's Vercel environment in the target repository for the vibe and handoff orchestrators. Create mode takes the production flag snapshot in PostHog for the person's real account, pushes the vibe/<slug> branch, starts the environment through the repo's request workflow, follows it to the end, and records the app, API, and Storybook URLs and deployed commit it reports on the session and the live ticket. Redeploy mode pushes the commit the orchestrator made (this worker never commits) and requests the environment again so the new commit is deployed. Flags mode takes a new snapshot when the person asked; desktop mode requests the environment again so it signs in the session's local Desktop profile. Handover mode, on a verified human-only blocker, pushes the orchestrator's commit through the repo's normal pre-push checks so engineering can pick the work up, with no main sync and no environment request. Pull-request mode opens the pull request the person asked for at handoff, on the already pushed branch, and later, when the person asks for changes on it, reads its review threads, refreshes its body from the session record and replies with the fixing commit or a concrete rationale and resolves verified threads; it never merges it. Returns a short status.
 model: sonnet
 tools: Read, Write, Grep, Glob, Bash
 ---
@@ -553,13 +553,15 @@ update and add `--worktree <worktree> --pr <number>` to the verified resolver.
   `gh api graphql` (`pullRequest.reviewThreads`, with `isResolved`, the
   thread `id`, and each comment's `databaseId`, author login and
   `__typename`, `path`, `line` and body) and return them, marking
-  `awaitingReply` each thread a human other than the author spoke last on,
-  and `source: bot` each opened by a `Bot`, a self-described automated review or a
+  `awaitingReply` each thread a human other than the author spoke last on.
+  Include previously answered threads so their replies can be verified and
+  the threads resolved. Mark `source: bot` on each thread opened by a `Bot`,
+  a self-described automated review or a
   `git config --get-all vibe.reviewBots` login.
   Change nothing.
-- Update, with the pushed fixing commit and the writer's per-thread results:
+- Update, with the current pushed head and the writer's per-thread results:
   1. Confirm the branch on `origin` is at that commit (step 1 above).
-  2. Refresh the body from the session record so it matches the diff: build
+  2. If the diff changed, refresh the body from the session record. Build
      it exactly as step 3 does from the refreshed confirmed summary,
      Production impact, Flag changes and gates, tests and check results,
      gated as in step 4, and apply it with
@@ -568,13 +570,15 @@ update and add `--worktree <worktree> --pr <number>` to the verified resolver.
      Keep the title unless the summary it names changed.
   3. For each thread, reply through the REST review-comment reply endpoint,
      `gh api -X POST repos/<nameWithOwner>/pulls/<number>/comments/<comment databaseId>/replies --input <payload.json>`,
-     never the GraphQL `addPullRequestReviewThreadReply`, a fixed thread with
-     the fixing commit SHA, a `partial` one with what remains. Then resolve
-     only through
+     never the GraphQL `addPullRequestReviewThreadReply`. Give the fixing
+     commit SHA for `fixed`, what remains for `partial`, or the concrete
+     rationale for `reason`. Reuse a posted reply when it answers the latest
+     feedback and matches the verified result. Resolve every thread through
      `node ../skills/handoff/scripts/review-threads.mjs resolve --results <file> --threads <file>`
      (the writer's results with the reviewer's per-thread `verification`, and
-     the threads you read). Never call `resolveReviewThread` yourself; exit 1
-     returns `BLOCKED` with its problems.
+     the threads you read). Never call `resolveReviewThread` yourself. Return
+     `BLOCKED` on exit 1 with the reported `problems`. Re-read the live threads
+     and return `BLOCKED` with the thread IDs if any remain unresolved.
   4. Step 5's limits hold.
 
 Return `DONE` with the pull request URL, the threads replied to and resolved,

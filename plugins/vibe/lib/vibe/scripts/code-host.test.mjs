@@ -13,7 +13,7 @@ import { mergeGuard } from "../../../hooks/merge-guard.mjs";
 import { fullCiProblem } from "../../handoff/scripts/full-ci-check.mjs";
 import { workspaceManifest, workspaceMembers, workspaceSelection } from "./repository-workspace.mjs";
 import { startupFile } from "./startup-record.mjs";
-import { gitEnv, isolatedVibeEnvironment, makeHome } from "../../../skills/vibe/scripts/test-fixtures.mjs";
+import { gitEnv, isolatedVibeEnvironment, makeHome, writeLedgerProcessStub } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -441,7 +441,7 @@ test("the review-threads CLI resolves a verified Bitbucket thread through the ch
 
   const result = f.call(script, ["resolve", "--worktree", f.repo, "--pr", "7", "--results", resultsFile, "--threads", threadsFile]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { ok: true, resolved: ["41"], replyOnly: [], problems: [] });
+  assert.deepEqual(JSON.parse(result.stdout), { ok: true, resolved: ["41"], problems: [] });
   assert.deepEqual(f.calls(), [["auth", "status", "--json"], resolve]);
   assert.equal(existsSync(f.ghLog), false);
 });
@@ -516,20 +516,23 @@ test("the Bitbucket merge entry checks author, visual QA and exact-head CI, and 
   assert.equal(existsSync(f.ghLog), false);
 });
 
-test("the Bitbucket shepherd inspects repository-scoped checks and stops for a review thread", (t) => {
+test("the Bitbucket shepherd inspects repository-scoped checks and stops for a replied review thread", (t) => {
   const f = deliveryFixture(t);
   const head = git(f.repo, "rev-parse", "HEAD");
   const checks = api(`${repositoryPath}/pipelines?target.commit.hash=${head}`);
   const statuses = api(`${repositoryPath}/commit/${head}/statuses`);
   const comments = prRead("comments", "7", "--details");
   f.configure([viewPr, { pull_request: prFixture(head) }], [prRead("mergeability", "7"), { mergeable: true }],
-    [statuses, { values: [] }], [checks, { values: [] }], [api("/user"), { uuid: "actor-1" }],
-    [comments, { comments: [{ id: 41, user: { uuid: "reviewer" } }] }]);
+    [statuses, { values: [] }], [checks, { values: [] }],
+    [comments, { comments: [
+      { id: 41, user: { uuid: "reviewer" } },
+      { id: 42, parent: { id: 41 }, user: { uuid: "actor-1" } },
+    ] }]);
   const shepherd = fileURLToPath(new URL("../../../skills/vibe/scripts/shepherd.mjs", import.meta.url));
   const result = f.call(shepherd, ["--worktree", f.repo, "--pr", "7", "--max-polls", "1"]);
   assert.equal(result.status, 13, result.stderr || result.stdout);
   assert.deepEqual(JSON.parse(result.stdout), { event: "threads", head, unresolved: 1 });
-  assert.deepEqual(f.calls().slice(1), [viewPr, prRead("mergeability", "7"), statuses, checks, api("/user"), comments]);
+  assert.deepEqual(f.calls().slice(1), [viewPr, prRead("mergeability", "7"), statuses, checks, comments]);
   assert.equal(existsSync(f.ghLog), false);
 });
 
@@ -582,8 +585,7 @@ test("Bitbucket sessions look up the operator and register and recheck retiremen
   git(f.root, "init", "-q", "--bare", "--initial-branch=main", bare);
   git(f.repo, "config", `url.${bare}.insteadOf`, BB_SSH);
   git(f.repo, "push", "-q", "origin", "main");
-  // The temp ledger has a deterministic process witness for the subprocess that owns its lock.
-  writeFileSync(path.join(f.bin, "ps"), '#!/bin/sh\n[ "$1 $2 $3 $4" = "-o lstart=,command= -p $PPID" ] || exit 99\nprintf "%s\\n" "Thu Jan  1 00:00:00 2026 fixture"\n', { mode: 0o755 });
+  writeLedgerProcessStub(f.bin);
   const cli = fileURLToPath(new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
   f.configure([api("/user"), { uuid: "{actor-1}", display_name: "Example Operator" }]);
   const start = f.call(cli, ["new", "--repo", f.repo, "--slug", "example", "--summary", "Update example"]);

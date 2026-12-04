@@ -283,11 +283,12 @@ describe("the ClosedLoop vibe from this repository", () => {
       }
     }
     const description = (text: string) => /^---\n[\s\S]*?^description: (.*)$/m.exec(text)?.[1];
-    // The one deliberate change since the base: the vibe skill description is harness-neutral and says it covers
-    // every turn, as the operator approved on 2026-11-17. Every other description stays exactly main's.
+    // Keep descriptions from the base except for these targeted behavior updates.
     const changed: Record<string, [string, string]> = {
       "skills/vibe/SKILL.md": ["working in the Codex Desktop in-app browser.",
         "working in Codex Desktop or Claude Code; it applies to every turn of a vibe session, including mid-session build turns."],
+      "agents/vibe-environment-worker.md": ["replies on and resolves each thread with the fixing commit",
+        "replies with the fixing commit or a concrete rationale and resolves verified threads"],
     };
     for (const file of ["skills/vibe/SKILL.md", "agents/vibe-ticket-worker.md", "agents/vibe-environment-worker.md",
       "agents/vibe-requirements-worker.md", "agents/vibe-verify-worker.md", "skills/handoff/SKILL.md"]) {

@@ -25,7 +25,7 @@ def _section(text: str, heading: str) -> str:
 def test_both_manifests_publish_the_same_new_skill_version() -> None:
     claude = json.loads(skill_split.read(PLUGIN / ".claude-plugin" / "plugin.json"))
     codex = json.loads(skill_split.read(PLUGIN / ".codex-plugin" / "plugin.json"))
-    assert claude["version"] == codex["version"] == "1.1.125"
+    assert claude["version"] == codex["version"] == "1.1.126"
     assert codex["skills"] == "./skills/"
     assert skill_split.read(SKILL).startswith("---\nname: pr-takeover\n")
 
@@ -79,7 +79,10 @@ def test_push_threads_and_merge_boundary() -> None:
     assert "`git push origin HEAD:<source branch>`" in section
     assert "Never force push, skip hooks, merge the PR, or arm auto-merge" in section
     assert "pr-threads.mjs" in section and "review-threads.mjs" in section
-    assert "answer every thread" in section.lower()
+    assert "Answer each unresolved thread" in section
+    assert "Verify any answer already posted" in section
+    assert "verified fixes and verified human rationales" in section
+    assert "re-read the threads to confirm resolution" in section
 
 
 def test_e2e_requires_real_displayless_or_permitted_remote_evidence() -> None:

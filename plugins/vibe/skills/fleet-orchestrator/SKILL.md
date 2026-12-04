@@ -182,7 +182,8 @@ For a publisher plugin version bump, attach the handoff run report with `board.m
 <!-- end generic: ruling-renderers -->
 > Provider `graph` (block `ruling-renderers` of `fleet-skill.md`)
 - When QA prep marks a human checkpoint ready, or rebinds results, `deliver <checkpoint> --kind checkpoint --head <sha> --to <guide>` and message the guide yourself with the checkpoint, its launch steps and the head.
-- After each message, `board.mjs <orchDir> told <item> <recipient>`. Run `board.mjs <orchDir> status` with every monitor event and act on each line: `STALE` (the board misses a pushed head), `UNTOLD`, `UNOWNED-DUTY`. A `SLOW` row is a Codex writer 30 minutes without a push on a PR with unresolved human threads: have it push and hand the branch to a Claude writer.
+- After each message, `board.mjs <orchDir> told <item> <recipient>`. Run `board.mjs <orchDir> status` with every monitor event and act on each line: `STALE` (the board misses a pushed head), `UNTOLD`, `UNOWNED-DUTY`. A `SLOW` row is a Codex writer 30 minutes without a push on a PR with unresolved human threads. Act on those threads first, then hand off any remaining writer work to a Claude writer.
+- On `SLOW` or `BLOCKED(unresolved threads)`, read the live threads now. An unresolved human thread with our reply is unfinished work. Verify the posted fix or rationale against current source and requirements, resolve it through the verified handoff workflow where the repository calls for it, and re-read the host to confirm. Route missing evidence or fixes to the owning writer. See [quality gates and QA](./references/fleet-qa-gate.md).
 
 ## Moving work between runtimes and accounts
 

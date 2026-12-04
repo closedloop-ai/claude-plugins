@@ -188,7 +188,9 @@ remain. A worker claim, stale monitor snapshot, check-rollup summary, or missing
 thread field is not proof. If live GitHub shows any unresolved review thread,
 reject the handoff as malformed/incomplete, write `ACTIVE_EXECUTING` with the
 thread URLs/count, and resume the same worker to address, reply/defer, and
-resolve them under the review-remediation rules before any passive monitor,
+resolve them under the review-remediation rules. Include threads with a
+posted reply so the worker can verify the rationale and resolve them without
+an otherwise unnecessary push. Confirm resolution before any passive monitor,
 ready-to-merge, manual-merge, enqueue, or requeue disposition. An executed
 coverage failure cannot be classified as advisory or non-attributable. Only
 inability to execute the job may remain `WAITING_CI`.

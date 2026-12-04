@@ -158,8 +158,8 @@ def test_changes_on_a_vibe_pull_request_use_impact_scoped_rechecks_under_iss_134
         "Run step 3's guardrails review on the files the fix changed",
         "`review-soul` required on changed tests",
         "pushes the validated commit to the SAME branch through the normal pre-push hook. Never a force push",
-        "refreshes the body from the session record so it matches the diff",
-        "through the REST review-comment reply endpoint",
+        "When the diff changed, refresh the body from the session record",
+        "Use the REST review-comment reply endpoint for each missing reply",
         "the fixing commit SHA",
         "--status handed-off",
     ))
@@ -169,8 +169,8 @@ def test_changes_on_a_vibe_pull_request_use_impact_scoped_rechecks_under_iss_134
         "step 5's checks",
         "guardrails review",
         "in redeploy mode pushes",
-        "refreshes the body",
-        "replies on every thread",
+        "refresh the body",
+        "for each missing reply",
     ]
     positions = [path.index(marker) for marker in order]
     assert positions == sorted(positions)
@@ -245,13 +245,17 @@ def test_pull_request_mode_tests_pin_what_they_name_and_prefer_tokens_structure_
 
 
 def test_threads_are_read_on_every_look_and_resolved_only_by_the_verifying_script() -> None:
-    handoff = skill_split.read(PLUGIN_ROOT / "skills" / "handoff" / "SKILL.md")
-    step0 = section(handoff, "## 0. Pick the session")
-    assert "on every look: any `awaitingReply` thread starts section 10" in step0
+    path = PLUGIN_ROOT / "skills" / "handoff" / "SKILL.md"
+    for render in (skill_split.generic, skill_split.built):
+        step0 = flat(section(render(path), "## 0. Pick the session"))
+        assert "Any unresolved thread starts section 10" in step0
+        assert "including one with a reply already posted" in step0
+    handoff = skill_split.read(path)
     assert "`$gh-monitor-pr`" in flat(handoff)
     changes = section(handoff, "## 10. Changes on the open pull request")
     for phrase in ("`partial` with what remains", "the writer's own report is never that verification",
-                   "`scripts/review-threads.mjs resolve` resolves", "after its check passes in the same run",
+                   "`scripts/review-threads.mjs resolve` resolves verified fixes and verified human rationales",
+                   "after its check passes in the same run",
                    "flag-off behavior to main"):
         assert phrase in changes, phrase
     environment = flat(agent("vibe-environment-worker"))
