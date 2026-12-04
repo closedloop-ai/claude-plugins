@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { writeLoopbackSsh, writeRemoteCodexStub } from '../../fleet-orchestrator/scripts/fleet-test-support.mjs';
+import { writeLedgerProcessStub } from '../../vibe/scripts/test-fixtures.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 import { snapshotFixture, SNAPSHOT } from './snapshot-test-fixture.mjs';
@@ -29,14 +30,6 @@ test('a blank gh read keeps the last value for each key, so it is not an event',
   assert.match(good, /^pr acme\/app#42 OPEN abcdef12 APPROVED MERGEABLE comments=2 reviews=1 inline=3 threads=0 checks=/m);
   assert.equal(withoutUsageReadMetadata(f.run('fail')), withoutUsageReadMetadata(good));
   assert.equal(withoutUsageReadMetadata(f.run('ok')), withoutUsageReadMetadata(good));
-});
-
-test('the monitor asks for review thread resolution while an approved PR still has an open thread', TIMEOUT, () => {
-  const f = fixture();
-  writeFileSync(join(f.root, 'threads'), '1\n');
-  assert.match(f.run('ok'), /^pr acme\/app#42 OPEN .*threads=1 .*BLOCKED\(unresolved threads\) ACTION\(verify replies and resolve eligible threads\)/m);
-  writeFileSync(join(f.root, 'threads'), '0\n');
-  assert.doesNotMatch(f.run('ok'), /BLOCKED\(unresolved threads\)/);
 });
 
 test('the recovery events log is a snapshot line, so a recovery action wakes the watcher', TIMEOUT, () => {
@@ -165,12 +158,12 @@ test('an approved PR with unresolved review threads is BLOCKED, apart from its r
   const f = fixture();
   writeFileSync(join(f.root, 'threads'), '2\n');
   const blocked = f.run('ok');
-  assert.match(blocked, /^pr acme\/app#42 OPEN abcdef12 APPROVED MERGEABLE comments=2 reviews=1 inline=3 threads=2 checks=.*pass.* BLOCKED\(unresolved threads\)$/m);
+  assert.match(blocked, /^pr acme\/app#42 OPEN abcdef12 APPROVED MERGEABLE comments=2 reviews=1 inline=3 threads=2 checks=.*pass.* BLOCKED\(unresolved threads\) ACTION\(verify replies and resolve eligible threads\)$/m);
   assert.equal(withoutUsageReadMetadata(f.run('fail')), withoutUsageReadMetadata(blocked), 'a failed read keeps the block');
   writeFileSync(join(f.root, 'threads'), '0\n');
   const clear = f.run('ok');
   assert.match(clear, /^pr acme\/app#42 .* threads=0 checks=/m);
-  assert.doesNotMatch(clear, /BLOCKED/);
+  assert.doesNotMatch(clear, /BLOCKED|ACTION\(verify replies and resolve eligible threads\)/);
 });
 
 test('an open PR needing its writer with no push for 45 minutes is STALE-PR, however busy the writer looks (#9123)', TIMEOUT, () => {
@@ -178,7 +171,7 @@ test('an open PR needing its writer with no push for 45 minutes is STALE-PR, how
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
   writeFileSync(join(f.root, 'threads'), '5\n');
   writeFileSync(join(f.root, 'push'), `false ${ago(46)}\n`);
-  assert.match(f.run('ok'), /^pr acme\/app#42 .* threads=5 .*BLOCKED\(unresolved threads\) STALE-PR\(no push for 2700s\+\)$/m);
+  assert.match(f.run('ok'), /^pr acme\/app#42 .* threads=5 .*BLOCKED\(unresolved threads\) ACTION\(verify replies and resolve eligible threads\) STALE-PR\(no push for 2700s\+\)$/m);
   writeFileSync(join(f.root, 'push'), `false ${ago(30)}\n`);
   assert.doesNotMatch(f.run('ok'), /STALE-PR/, 'a push within 45 minutes is fresh');
   writeFileSync(join(f.root, 'threads'), '0\n');
@@ -247,8 +240,12 @@ test('a PR another chat owns is never added or reported: prs-ignore.txt, or anot
   assert.match(mine, /^acme\/app 9058$/m);
 });
 
-test('board lines are snapshot lines: a scope change the writer has not acknowledged wakes the watcher (2026-10-26)', TIMEOUT, () => {
+test('board lines are snapshot lines: a scope change the writer has not acknowledged wakes the watcher (2026-10-26)', TIMEOUT, (t) => {
   const f = fixture({ fleetHome: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  // Use a generic work item and a deterministic process witness for the board ledger lock.
+  Object.assign(f.env, { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' });
+  writeLedgerProcessStub(f.bin);
   assert.doesNotMatch(f.run('ok'), /^board /m, 'no board, no board lines');
   const board = fileURLToPath(new URL('../../fleet-orchestrator/scripts/board.mjs', import.meta.url));
   const tree = join(f.root, 'tree');
@@ -262,22 +259,25 @@ test('board lines are snapshot lines: a scope change the writer has not acknowle
   git('commit', '--quiet', '--allow-empty', '-m', 'base');
   git('branch', 'pushed');
   git('branch', '--set-upstream-to=pushed');
-  const boardRun = (...args) => spawnSync(process.execPath, [board, f.work, ...args], { encoding: 'utf8' });
+  const boardRun = (...args) => {
+    const run = spawnSync(process.execPath, [board, f.work, ...args], { encoding: 'utf8', env: f.env });
+    assert.equal(run.status, 0, `board ${args[0]}: ${run.stderr || run.stdout}`);
+  };
   writeFileSync(join(f.root, 'placement.json'), JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: [] }));
-  assert.equal(boardRun('placement', '#1', '--evidence', join(f.root, 'placement.json')).status, 0, 'a writer start needs its ticket placed');
-  assert.equal(boardRun('writer', 'w1', '--tickets', '#1', '--worktree', tree).status, 0);
+  boardRun('placement', '#1', '--evidence', join(f.root, 'placement.json'));
+  boardRun('writer', 'w1', '--tickets', '#1', '--worktree', tree);
   writeFileSync(join(f.work, 'plugin-version.json'), JSON.stringify({
     status: 'current',
     loadedSkill: loadedSkillEvidence('snapshot-orchestrator', 'claude', PLUGIN_ROOT, 'fleet-orchestrator', LoadBasis.HookObserved),
   }));
-  assert.equal(boardRun('deliver', 'item-4', '--kind', 'scope', '--to', 'w1', '--text', 'match legacy Archived Projects').status, 0);
-  assert.equal(boardRun('told', 'item-4', 'w1', '--now', new Date(Date.now() - 20 * 60_000).toISOString()).status, 0);
+  boardRun('deliver', 'item-4', '--kind', 'scope', '--to', 'w1', '--text', 'match legacy Archived Projects');
+  boardRun('told', 'item-4', 'w1', '--now', new Date(Date.now() - 20 * 60_000).toISOString());
   assert.match(f.run('ok'), /^board UNACKED-SCOPE item-4 w1$/m);
-  assert.equal(boardRun('ack', 'w1', '--id', 'item-4').status, 0);
+  boardRun('ack', 'w1', '--id', 'item-4');
   assert.doesNotMatch(f.run('ok'), /^board /m);
   git('commit', '--quiet', '--allow-empty', '-m', 'undeclared grader tweak');
   assert.match(f.run('ok'), /^board UNREADY-COMMIT w1 /m);
-  assert.equal(boardRun('writer', 'w1', '--ready', git('rev-parse', 'HEAD')).status, 0);
+  boardRun('writer', 'w1', '--ready', git('rev-parse', 'HEAD'));
   assert.doesNotMatch(f.run('ok'), /^board /m);
 });
 

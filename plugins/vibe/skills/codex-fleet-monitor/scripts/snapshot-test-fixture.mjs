@@ -60,5 +60,5 @@ export function snapshotFixture({ fleetHome = false, inspect } = {}) {
     inspect(result);
     return result.stdout;
   };
-  return { root, work, run };
+  return { root, work, bin, env, run };
 }

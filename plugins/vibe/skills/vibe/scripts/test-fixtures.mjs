@@ -101,6 +101,11 @@ export function isolatedVibeEnvironment(home, env = process.env) {
     FLEET_HOME: path.join(home, "fleet-orchestrator"), CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" };
 }
 
+/** Supply a deterministic process witness for the CLI subprocess that owns a fixture ledger lock. */
+export function writeLedgerProcessStub(bin) {
+  writeFileSync(path.join(bin, "ps"), '#!/bin/sh\n[ "$1 $2 $3 $4" = "-o lstart=,command= -p $PPID" ] || exit 99\nprintf "%s\\n" "Thu Jan  1 00:00:00 2026 fixture"\n', { mode: 0o755 });
+}
+
 export function gitEnv(home) {
   return {
     ...process.env,

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Handoff resolves human PR threads after independently verifying the rationale and preserves the checks for fixes and other review results.
 - The shepherd, fleet board and monitor keep unresolved review threads actionable after a reply. Handoff and review workflows can finish resolving threads without a source push.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 546 words longer than v1.1.125. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.125
 
