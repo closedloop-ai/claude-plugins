@@ -51,7 +51,7 @@ import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/te
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { acceptedSnapshots, ProofExemption, proofExemptions, skipsCase } from "./proof-scope.mjs";
+import { acceptedSnapshots, outsideCutoff, ProofExemption, proofExemptions, skipsCase } from "./proof-scope.mjs";
 
 const RECEIPT_FILE = "vibe-proof-receipt.json";
 const KINDS = new Set(["bug-fix", "feature"]);
@@ -566,9 +566,9 @@ function integritySubstitute(worktree, head, changed, runs, current) {
   });
 }
 
-function testProofProblems(worktree, base, head, receipt, current, runs, view, accepted) {
+function testProofProblems(worktree, base, head, receipt, current, runs, view, snapshots) {
   const changed = changedTests(worktree, base, head);
-  const exempt = proofExemptions(worktree, { snapshots: acceptedSnapshots(worktree, { comparisonBase: base, head, ...accepted }), head, tests: changed });
+  const exempt = proofExemptions(worktree, { snapshots, head, tests: changed });
   const substitutes = integritySubstitute(worktree, head, changed, runs, current);
   const holds = (proof) => stillHolds(proof, view) && proof.mutatedExit !== 0 && proof.restoredPass === true;
   const authored = (proof) => proof.authoring?.requestId && GRANTS.has(proof.authoring.grant);
@@ -645,8 +645,26 @@ export function writeMutantInventory(worktree) {
   return { table, rows: rows.map(({ path: file, case: name, mutation, outcome }) => ({ path: file, case: name, mutation, outcome })) };
 }
 
-/** The decision table's `## Mutant Inventory` against the latest logged run of each mutant that still holds: same mutants, same outcomes. */
-function mutantInventoryProblems(worktree, receipt, view) {
+/** Scope missing inventory runs by the ruling only. A push alone cannot excuse a post-ruling inventory entry. */
+function cutoffInventoryCases(worktree, head, snapshots, missing) {
+  if (!snapshots.length || !missing.length) return () => false;
+  const sources = new Map();
+  for (const file of new Set(missing.map((row) => row.path))) {
+    if (!isCollectedTestFile(file)) continue;
+    try { sources.set(file, sourceBytes(worktree, head, repoPath(file, "test path")).toString("utf8")); }
+    catch { /* An unreadable test cannot establish a cutoff exemption. */ }
+  }
+  const tests = [...sources.keys()].map((file) => ({ file }));
+  const exempt = proofExemptions(worktree, { snapshots, head, tests });
+  return ({ path: file, case: name }) => {
+    const source = sources.get(file);
+    if (source === undefined || !outsideCutoff(exempt.testCase(file, source, name))) return false;
+    return caseText(file, source, name) !== null;
+  };
+}
+
+/** Compare the table with the latest runs that still hold, preserving checks on logged outcomes. */
+function mutantInventoryProblems(worktree, receipt, view, { head, cutoffSnapshots }) {
   let rows = null;
   try {
     const table = sessionDecisionTable(realpathSync(worktree));
@@ -660,9 +678,12 @@ function mutantInventoryProblems(worktree, receipt, view) {
   }
   const key = (entry) => JSON.stringify([entry.path, entry.case, entry.mutation]);
   const listed = new Set(rows.map(key));
+  const outsideScope = cutoffInventoryCases(worktree, head, cutoffSnapshots, rows.filter((row) => !runs.has(key(row))));
   for (const row of rows) {
     const run = runs.get(key(row));
-    if (!run) problems.push(`the decision table's mutant inventory lists "${row.mutation}" for ${row.path} case "${row.case}", for which the mutation log has no run that still holds`);
+    if (!run) {
+      if (!outsideScope(row)) problems.push(`the decision table's mutant inventory lists "${row.mutation}" for ${row.path} case "${row.case}", for which the mutation log has no run that still holds`);
+    }
     else if (run.outcome !== row.outcome) problems.push(`the decision table says "${row.mutation}" for ${row.path} case "${row.case}" was ${row.outcome}; the mutation log shows ${run.outcome}`);
   }
   for (const [name, run] of runs) {
@@ -696,8 +717,8 @@ const quotedIn = (entry) => entry.in ?? "ticket";
  * mutation proof. Diff-scoped checks start at the common ancestor with the base
  * branch. With `head` the committed tree is checked (fleet push-check);
  * otherwise the worktree's current source is checked. `accepted` names the heads
- * whose cases the gate already accepted ({ pushed, passed }: proof-scope.mjs);
- * only push-check passes a pushed head.
+ * whose cases the gate already accepted ({ pushed, passed }: proof-scope.mjs).
+ * Only push-check passes a pushed head. Every path uses the ruling cutoff for missing inventory runs.
  */
 export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {}, accepted = {} } = {}) {
   const record = readSessionRecord(worktree);
@@ -719,7 +740,10 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
   problems.push(...commandProblems(receipt, [...found(operatorCommands(bodyText), "body"), ...found(operatorCommands(ticketText), "ticket"),
     ...runbookCommands(worktree, comparisonBase, fullHead)], current, ticket));
   const view = sourceView(worktree, fullHead, current);
-  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view, accepted), ...mutantInventoryProblems(worktree, receipt, view));
+  const snapshots = acceptedSnapshots(worktree, { comparisonBase, head: fullHead, ...accepted });
+  const cutoffSnapshots = snapshots.filter(({ exemption }) => outsideCutoff(exemption));
+  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view, snapshots),
+    ...mutantInventoryProblems(worktree, receipt, view, { head: fullHead, cutoffSnapshots }));
   return problems;
 }
 
