@@ -39,9 +39,9 @@ the session. Existing tickets apply `../vibe/references/quality-loop.md`,
 "Local plan", before final checks without pausing handoff. If it is `handed-off`, first dispatch `vibe-ticket-worker` in
 plan mode with `mergeCheck: true` when its `livePlanStatus` is `APPROVED`, so
 a merged pull request moves the PLN to `EXECUTED`. When its pull request is still open, read its threads first
-(`vibe-environment-worker`, `reviewThreads: read`) on every look: any
-`awaitingReply` thread starts section 10, "Changes on the open pull request",
-unasked. Otherwise tell the person it is
+(`vibe-environment-worker`, `reviewThreads: read`) on every look. Any
+unresolved thread starts section 10, "Changes on the open pull request",
+including one with a reply already posted. Otherwise tell the person it is
 already finished and stop, unless they are asking for changes on the pull
 request it opened: then follow section 10.
 <!-- end: pick-session -->

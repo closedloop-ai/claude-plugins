@@ -2,12 +2,13 @@
 // Resolves pull request review threads after a fix pass, and only after the
 // verification check below passes in this same process (operator lessons,
 // 2026-10-19 and 2026-10-20: threads were resolved while partly fixed, and
-// again before their verification had run). A thread is resolved only when the
-// writer reports it fixed with the full fixing SHA and a reviewer other than
-// the writer verified the fix. Partial, reasoned and unverified answers keep
-// their reply and stay open. A flag-gated fix names the test or missing-tests
-// entry pinning flag-off behavior to main. Every unresolved thread read from
-// the pull request needs a result. Any problem resolves nothing.
+// again before their verification had run). A fix requires the full fixing SHA
+// and independent verification. A human rationale can resolve with the same
+// independent verification when the repository permits resolution. Partial
+// answers and rationales without verification stay open. A flag-gated fix
+// names the test or missing-tests entry pinning flag-off behavior to main.
+// Every unresolved thread from the pull request needs a result.
+// Any problem resolves nothing.
 // One review round per pull request (operator ruling, 2026-10-22): a thread
 // raised after the round-one fixes were pushed (`"round": "later"`) is never
 // fixed in it; its result is `followup` (`followupUrl`, the pull request's one
@@ -20,7 +21,7 @@
 // on one pull request and the opposite on the next (2026-10-24). Its thread
 // (`"source": "bot"`) is fixed only when the finding reproduces and the fix
 // stays contained; otherwise it is answered `reason` with the `evidence` that
-// it does not, and resolved. A human's reasoned answer stays open.
+// it does not, and resolved.
 //
 // Usage:
 //   review-threads.mjs resolve --results <results.json> --threads <threads.json> [--gh <gh CLI>]
@@ -65,7 +66,11 @@ export function checkThreads(results, unresolved) {
       found.push("a later round is deferred only while the single-review ruling is in force (singleReviewRuling); after core work, fix it here");
     }
     problems.push(...found.map((problem) => `${id}: ${problem}`));
-    if (!found.length) (thread.result === "fixed" || thread.round === "later" || botAnswered(thread) ? resolve : replyOnly).push(id);
+    if (!found.length) {
+      const ready = thread.round === "later" || thread.result === "fixed"
+        || (thread.result === "reason" && (thread.source === "bot" || thread.verification !== undefined));
+      (ready ? resolve : replyOnly).push(id);
+    }
   }
   const answered = new Set(threads.map((thread) => thread?.threadId));
   for (const thread of unresolved) {
@@ -110,13 +115,11 @@ function problemsFor(thread, writer) {
     problems.push("a bot finding left unfixed carries the evidence that it does not reproduce or would not stay contained");
   }
   if (thread.result === "fixed") {
-    const verification = thread.verification ?? {};
     if (!COMMIT.test(thread.fixingCommit ?? "")) problems.push("a fixed thread names the full fixing commit SHA");
-    if (!text(verification.by) || verification.by === writer || verification.by === WRITER_ROLE) {
-      problems.push("a fix is verified by a reviewer other than the writer");
-    } else if (verification.verdict !== "verified" || !text(verification.evidence)) {
-      problems.push("the reviewer has not verified the fix with evidence; reply and leave it open");
-    }
+    problems.push(...verificationProblems(thread.verification, writer, "fix"));
+  }
+  if (thread.result === "reason" && thread.source !== "bot" && thread.verification !== undefined) {
+    problems.push(...verificationProblems(thread.verification, writer, "rationale"));
   }
   if (thread.flagGated === true && !FLAG_OFF_EVIDENCE.test(thread.flagOffEqualsMain ?? "")) {
     problems.push("a flag-gated change names the flag-off-equals-main test or its missing-tests entry");
@@ -124,8 +127,16 @@ function problemsFor(thread, writer) {
   return problems;
 }
 
-function botAnswered(thread) {
-  return thread.source === "bot" && thread.result === "reason" && text(thread.evidence);
+/** A reviewer supplies a verified verdict and concrete evidence independently of the writer. */
+function verificationProblems(verification, writer, subject) {
+  const { by, verdict, evidence } = verification ?? {};
+  if (!text(by) || by === writer || by === WRITER_ROLE) {
+    return [`the ${subject} is verified by a reviewer other than the writer`];
+  }
+  if (verdict !== "verified" || !text(evidence)) {
+    return [`the reviewer has not verified the ${subject} with evidence; reply and leave it open`];
+  }
+  return [];
 }
 
 function text(value) {

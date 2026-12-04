@@ -517,9 +517,12 @@ Record the assumption and its evidence in the decision log and under
    follow-up text pasted verbatim, then `query_collisions`). If none exists, create one narrow
    `TRIAGE` follow-up assigned to the current owner, cite the review thread and
    PRD boundary, reply with the link, and resolve the thread.
-11. Reject invalid, non-actionable, supportive-only, or PRD-conflicting comments
-   with evidence. If resolving/dismissing without source fix, first leave a
-   concise PR thread reply explaining why.
+11. Verify the rationale for invalid, non-actionable, supportive-only, or
+   PRD-conflicting findings against the current code and requirements. Reply
+   on the thread with the rationale, then resolve it under the target
+   repository's instructions. Reuse a verified reply already on the thread
+   and confirm resolution from live GitHub. Do this without a source push
+   when the only remaining action is replying or resolving.
 12. After the required two-pass coordinated review sequence, process all
     feedback already present, make the single ordinary review-remediation push, and do
     not make comment-only/review-only pushes.

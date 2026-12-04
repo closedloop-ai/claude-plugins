@@ -106,12 +106,15 @@ start the monitor per the `gh-monitor-pr` skill with the PR URL and
 Read state. Dispatch `vibe-seed-pr-worker` in status mode for a one-line PR
 state, then act on it:
 
-- Failing check or new human review comment: dispatch `vibe-seed-fix-worker`
+- Failing check or unresolved human review thread: dispatch `vibe-seed-fix-worker`
   in follow-up mode with the PR URL. It fixes and returns the threads it
-  addressed with a one-line reply for each. Commit with the subject
+  addressed with a one-line reply for each. Verify fixes or rationales,
+  including replies already posted. Commit source fixes with the subject
   `<ISS-slug>: <what the fix changed>`, then dispatch `vibe-seed-pr-worker`
-  in push mode with those threads and replies; it pushes, replies on each
-  thread with the fixing commit, and resolves them. When the fix worker
+  in push mode with those threads and replies. The worker pushes source fixes,
+  posts any missing replies with the fixing SHA or verified rationale, then
+  resolves eligible threads and confirms their state. For resolution-only work,
+  use the same mode without a commit or push. When the fix worker
   re-ran the walk, save its new `Walk:` line in state and pass it to push
   mode, which updates the Test plan's walk line and verified walk source when provided. A failure unrelated to
   the diff gets one re-run; a second failure gets a note to

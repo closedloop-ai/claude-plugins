@@ -52,7 +52,7 @@
 // A Codex writer (`--runtime codex`) whose head has not moved for 30 minutes
 // while its PR has unresolved human review threads (`--threads`, or read with
 // `gh api graphql` for rows with a PR and repo) prints `SLOW <writer> ...`:
-// hand it to a Claude writer. One spent 35 minutes on nine threads without a push.
+// verify posted replies and resolve eligible threads, then hand remaining work to a Claude writer.
 // A writer declares the head it calls push-ready (`writer <name> --ready
 // <sha>`); `push-check` exits 1 unless the head you are about to push for it
 // is that one. The orchestrator once pushed a writer's committed head while the
@@ -651,7 +651,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     for (const entry of open) process.stdout.write(`UNTOLD ${entry.item} ${entry.recipient}\n`);
     const slow = slowRows(board, threadCounts(board, values.threads ?? []), now);
     for (const row of slow) {
-      process.stdout.write(`SLOW ${row.name} no push for ${row.minutes}m with ${row.threads} unresolved human threads; hand it to a Claude writer\n`);
+      const threads = row.threads === 1 ? "thread" : "threads";
+      process.stdout.write(`SLOW ${row.name} no push for ${row.minutes}m with ${row.threads} unresolved human ${threads}; verify posted replies and resolve eligible threads now; hand remaining work to a Claude writer\n`);
     }
     const duties = unownedDuties(board, readHelpers(orchDir));
     for (const entry of duties) process.stdout.write(`UNOWNED-DUTY ${entry.duty} owner ${entry.owner} ${entry.why}\n`);

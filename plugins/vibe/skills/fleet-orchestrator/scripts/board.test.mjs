@@ -442,7 +442,7 @@ test('a Codex writer with no push for 30 minutes on a PR with unresolved human t
   const slow = at('2026-10-21T12:35:00Z');
   assert.equal(slow.status, 1);
   assert.deepEqual(slow.stdout.split('\n').filter((line) => line.startsWith('SLOW')), [
-    'SLOW w1 no push for 35m with 9 unresolved human threads; hand it to a Claude writer',
+    'SLOW w1 no push for 35m with 9 unresolved human threads; verify posted replies and resolve eligible threads now; hand remaining work to a Claude writer',
   ]);
   assert.equal(at('2026-10-21T12:35:00Z', 'w1=0').status, 0, 'no unresolved human thread, nothing to hand over');
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--head', 'ccc', '--now', '2026-10-21T12:40:00Z']).status, 0);
@@ -450,20 +450,39 @@ test('a Codex writer with no push for 30 minutes on a PR with unresolved human t
   assert.equal(run([dir, 'writer', 'w3', '--tickets', 'ISS-1', '--runtime', 'gemini']).status, 2);
 });
 
+/** Give the board a local GitHub thread response without contacting the host. */
+function fakeReviewThreads(dir, nodes) {
+  const gh = path.join(dir, 'gh');
+  writeFileSync(gh, `#!/bin/sh\ncase "$*" in\n  "api graphql"*) echo '${JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } })}' ;;\n  *) echo aaa ;;\nesac\n`);
+  chmodSync(gh, 0o755);
+  return { BOARD_GH: gh };
+}
+
 test('unresolved human threads are read with gh for a Codex row with a PR and repo; bot threads do not count', (t) => {
   const dir = tempDir(t);
-  const gh = path.join(dir, 'gh');
-  const nodes = [
+  const env = fakeReviewThreads(dir, [
     { isResolved: false, comments: { nodes: [{ author: { login: 'reviewer' } }] } },
     { isResolved: false, comments: { nodes: [{ author: { login: 'review-bot' } }] } },
     { isResolved: true, comments: { nodes: [{ author: { login: 'reviewer' } }] } },
     { isResolved: false, comments: { nodes: [{ author: { login: 'lead' } }] } },
-  ];
-  writeFileSync(gh, `#!/bin/sh\ncase "$*" in\n  "api graphql"*) echo '${JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } })}' ;;\n  *) echo aaa ;;\nesac\n`);
-  chmodSync(gh, 0o755);
+  ]);
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--runtime', 'codex', '--pr', '7', '--repo', 'acme/app', '--head', 'aaa', '--now', '2026-10-21T12:00:00Z']).status, 0);
-  const slow = run([dir, 'status', '--now', '2026-10-21T13:00:00Z'], { BOARD_GH: gh });
-  assert.match(slow.stdout, /^SLOW w1 no push for 60m with 2 unresolved human threads; hand it to a Claude writer$/m);
+  const slow = run([dir, 'status', '--now', '2026-10-21T13:00:00Z'], env);
+  assert.match(slow.stdout, /^SLOW w1 no push for 60m with 2 unresolved human threads; verify posted replies and resolve eligible threads now; hand remaining work to a Claude writer$/m);
+});
+
+test('a replied but unresolved human thread still needs action on the board', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-review-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'board.json'), JSON.stringify({
+    writers: { w1: { runtime: 'codex', pr: 7, repo: 'acme/app', head: 'aaa', headAt: '2026-10-21T12:00:00Z' } },
+  }));
+  const env = fakeReviewThreads(dir, [
+    { isResolved: false, comments: { nodes: [{ author: { login: 'reviewer' } }] }, latest: { nodes: [{ author: { login: 'writer' } }] } },
+  ]);
+  const slow = run([dir, 'status', '--now', '2026-10-21T13:00:00Z'], env);
+  assert.equal(slow.status, 1);
+  assert.match(slow.stdout, /^SLOW w1 no push for 60m with 1 unresolved human thread; verify posted replies and resolve eligible threads now; hand remaining work to a Claude writer$/m);
 });
 
 test('a work dir that watches sessions or PRs fails status while its watcher is missing (7 quiet hours overnight)', (t) => {

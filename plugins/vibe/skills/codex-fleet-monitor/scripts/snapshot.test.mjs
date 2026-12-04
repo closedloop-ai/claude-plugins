@@ -31,6 +31,14 @@ test('a blank gh read keeps the last value for each key, so it is not an event',
   assert.equal(withoutUsageReadMetadata(f.run('ok')), withoutUsageReadMetadata(good));
 });
 
+test('the monitor asks for review thread resolution while an approved PR still has an open thread', TIMEOUT, () => {
+  const f = fixture();
+  writeFileSync(join(f.root, 'threads'), '1\n');
+  assert.match(f.run('ok'), /^pr acme\/app#42 OPEN .*threads=1 .*BLOCKED\(unresolved threads\) ACTION\(verify replies and resolve eligible threads\)/m);
+  writeFileSync(join(f.root, 'threads'), '0\n');
+  assert.doesNotMatch(f.run('ok'), /BLOCKED\(unresolved threads\)/);
+});
+
 test('the recovery events log is a snapshot line, so a recovery action wakes the watcher', TIMEOUT, () => {
   const f = fixture();
   const state = join(f.root, 'state');

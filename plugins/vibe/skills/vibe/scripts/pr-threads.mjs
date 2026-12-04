@@ -1,6 +1,6 @@
 // Reads a pull request's review threads through `gh api graphql`, for the
 // fleet board (unresolved human threads on a slow writer) and the writer's
-// shepherd (an unresolved thread waiting on the writer is round-one work or
+// shepherd (an unresolved thread is round-one work or
 // a later-round thread to triage).
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";

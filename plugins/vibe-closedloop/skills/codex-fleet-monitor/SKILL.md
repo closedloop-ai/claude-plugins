@@ -103,7 +103,7 @@ Start it as its own `run_in_background` call, never with `&` (a second copy exit
 | `requests <local\|remote> <count> <newest file>` / `requests ... UNREADABLE` | a session dropped (or you removed) a delegated-work request file | hand the new request to a Claude worker, then steer its result back to the session that asked |
 | `board UNACKED-SCOPE`, `SCOPE-NOT-STARTED`, `UNACKED`, `QUESTION-UNANSWERED`, `UNREADY-COMMIT`, `PUSH-READY-UNKNOWN` | a fleet-orchestrator `board.json` flag | act as fleet-orchestrator says |
 | `open-prs <repo> <numbers>` | open PR list changed | add it to `prs.txt`; observe automatically started checks and reviews |
-| `pr ... BLOCKED(unresolved threads)` | unresolved review threads (`threads=<n>`) block the merge even when approved with auto-merge armed | route each thread to the owning writer now; it is not a missing approval |
+| `pr ... BLOCKED(unresolved threads)` | unresolved review threads (`threads=<n>`) block the merge even when approved with auto-merge armed | verify existing replies and resolve eligible threads now; route remaining work to the owning writer |
 | `pr ... STALE-PR(...)` | an open PR with unresolved threads, a conflict, a draft flag or a failed check has had no push for `STALE_PR_SECONDS` (45 minutes) | ask its writer for an ETA, unblock it, or reassign it, however busy the writer looks |
 | `pr ... <state> <head> <reviewDecision> <mergeable> comments= reviews= inline= threads= checks=` | any field changed | new head: re-review; count up: read the feedback; `CONFLICTING`: tell the owning session to merge the base branch; checks: act on failures (counts change only once settled, with ` (running)` meanwhile) |
 

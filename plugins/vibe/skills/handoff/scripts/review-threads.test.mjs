@@ -34,18 +34,38 @@ function workspace(t) {
   return { run, calls };
 }
 
-test("only an independently verified fix is resolved; partial and reasoned answers stay open", (t) => {
+test("the CLI resolves a verified fix and human rationale, leaving partial and unverified replies open", (t) => {
   const { run, calls } = workspace(t);
   const threads = [
     fixed("T1"),
     { threadId: "T2", commentId: 8, result: "partial", remaining: "the Desktop path still skips the check" },
-    { threadId: "T3", commentId: 9, result: "reason", reason: "the ticket keeps the old order" },
+    { threadId: "T3", commentId: 9, result: "reason", source: "human", reason: "the ticket keeps the old order",
+      verification: { ...verified, evidence: "AC-2 and the decision table require this order" } },
+    { threadId: "T4", commentId: 10, result: "reason", reason: "the ticket keeps the old order" },
   ];
   const { status, json } = run({ writer: WRITER, threads }, threads.map(({ threadId }) => ({ threadId })));
   assert.equal(status, 0);
-  assert.deepEqual(json, { ok: true, resolved: ["T1"], replyOnly: ["T2", "T3"], problems: [] });
-  assert.match(calls(), /id=T1/);
-  assert.doesNotMatch(calls(), /id=T2|id=T3/);
+  assert.deepEqual(json, { ok: true, resolved: ["T1", "T3"], replyOnly: ["T2", "T4"], problems: [] });
+  assert.deepEqual(calls().split("\n").filter((line) => line.startsWith("id=")), ["id=T1", "id=T3"]);
+});
+
+test("malformed or failed rationale verification blocks every resolution in the CLI run", (t) => {
+  const { run, calls } = workspace(t);
+  const rationale = { threadId: "H1", commentId: 8, result: "reason", reason: "AC-2 requires this order", verification: verified };
+  for (const [result, problem] of [
+    [{ ...rationale, verification: { ...verified, by: WRITER } }, /other than the writer/],
+    [{ ...rationale, verification: { ...verified, by: "vibe-change-worker" } }, /other than the writer/],
+    [{ ...rationale, verification: { ...verified, verdict: "not-verified" } }, /verified.*evidence/],
+    [{ ...rationale, verification: { ...verified, evidence: " " } }, /verified.*evidence/],
+    [{ ...rationale, reason: " " }, /carries its reason/],
+    [{ ...rationale, flagGated: true }, /flag-off-equals-main/],
+  ]) {
+    const { status, json } = run({ writer: WRITER, threads: [fixed("T1"), result] }, [{ threadId: "T1" }, { threadId: "H1" }]);
+    assert.equal(status, 1);
+    assert.deepEqual(json.resolved, []);
+    assert.match(json.problems.join("\n"), problem);
+  }
+  assert.equal(calls(), "");
 });
 
 test("a failed verification resolves nothing, not even the verified threads", (t) => {
@@ -90,7 +110,7 @@ test("a later-round thread is answered with the follow-up ticket's link, or why 
   assert.match(retired.problems.join(), /single-review ruling is in force/);
 });
 
-test("a bot finding that does not reproduce is answered with evidence and resolved; a human's reasoned answer stays open (2026-10-24)", (t) => {
+test("a bot finding answered with evidence resolves without the verification required for a human rationale", (t) => {
   const { run, calls } = workspace(t);
   const bot = { threadId: "B1", commentId: 9, result: "reason", source: "bot", reason: "does not reproduce",
     evidence: "the story renders the empty state at HEAD; the bot's own #9190 thread asked for the opposite" };

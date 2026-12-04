@@ -98,8 +98,10 @@ Read the failing check's log or the review thread, fix the cause in the
 worktree, and re-run the checks above that cover it, including the screen walk
 by the same route whenever the fix touches seed code or the walk contract. Never commit or push:
 the orchestrator commits, then `vibe-seed-pr-worker` pushes and replies. For
-each human review comment you addressed, return its thread id and a one-line
-reply saying what changed.
+each unresolved human review thread, return its thread ID, the fix or
+source-backed rationale, and a one-line reply. Include any posted reply that
+already answers the finding so the orchestrator can verify it and request
+resolution without a duplicate reply or source push.
 
 ## Return (under 150 words)
 

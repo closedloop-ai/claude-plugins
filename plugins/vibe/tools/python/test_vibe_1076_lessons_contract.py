@@ -65,7 +65,7 @@ def test_every_path_that_sets_a_ticket_done_checks_its_criteria_first() -> None:
 
 
 def test_the_shepherd_stops_on_review_threads() -> None:
-    assert "an unresolved round-one review thread the writer has not answered last" in _text(HANDOFF / "SKILL.md")
+    assert "unresolved round-one review thread, even if the writer already replied" in _text(HANDOFF / "SKILL.md")
     assert '"threads"' in skill_split.read(VIBE / "scripts" / "shepherd.mjs")
 
 

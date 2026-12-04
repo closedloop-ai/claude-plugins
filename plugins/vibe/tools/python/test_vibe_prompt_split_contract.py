@@ -44,7 +44,7 @@ HEADINGS = {
 
 # What stays in the always-loaded file because it decides whether the moved text applies.
 DECIDERS = {
-    "handoff/SKILL.md": ["I'll get the PR merged", "raise a PR", "any `awaitingReply` thread starts section 10", "please fix the review comments", "Its `serverOnly` true skips step 4"],
+    "handoff/SKILL.md": ["I'll get the PR merged", "raise a PR", "unresolved thread starts section 10", "please fix the review comments", "Its `serverOnly` true skips step 4"],
     "vibe/SKILL.md": ["Codex reads files through shell output", "Use `--runtime codex` on every preflight call in Codex", "If they clearly want a mockup"],
     "vibe/references/quality-loop.md": ["When the recorded definition is missing (`ENOENT`)", "The persistent system binding is phase-neutral"],
     "vibe/references/guardrails.md": ["## Where code goes", "## Reuse first", "## Feature docs at handoff"],

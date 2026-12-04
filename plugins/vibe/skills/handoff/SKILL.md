@@ -191,9 +191,9 @@ are not in one and more than one session is `active`, list them in plain
 words and ask which one they want to finish. Read its `localFixes`.
 
 If it is `handed-off` and its pull request is still open, read its threads
-first (`vibe-environment-worker`, `reviewThreads: read`) on every look: any
-`awaitingReply` thread starts section 10, "Changes on the open pull request",
-unasked. Otherwise tell the person it is already finished and stop, unless
+first (`vibe-environment-worker`, `reviewThreads: read`) on every look. Any
+unresolved thread starts section 10, "Changes on the open pull request",
+including one with a reply already posted. Otherwise tell the person it is already finished and stop, unless
 they are asking for changes on the pull request it opened: then follow
 section 10.
 <!-- end generic: pick-session -->
