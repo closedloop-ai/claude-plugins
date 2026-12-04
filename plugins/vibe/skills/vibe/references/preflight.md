@@ -13,10 +13,17 @@ path in every command.
 
 <!-- generic: hosted-environment -->
 The preflight does not check Docker; a repository that needs it says so in
-its own docs. `gh` matters because workers push the session's branch and open
-pull requests through GitHub.
+its own docs.
 <!-- end generic: hosted-environment -->
 > Provider `recipes` (block `hosted-environment` of `vibe/preflight.md`)
+
+Preflight verifies access through `bkt` for HTTPS origins on `bitbucket.org`
+and SSH origins on `ssh.bitbucket.org`. Other checkouts use the existing `gh` check. See
+[repository hosts and workspaces](code-hosts.md) for setup and the workspace format.
+
+For `bitbucket-cli-setup`, follow the installation, sign-in or context command
+printed by preflight. Fix the manifest path, comparison ref or dependency named by
+`edit-workspace` before retrying.
 
 `scripts/vibe-preflight.sh` reports each failure with a `fix` key. Apply the
 matching fix below, then re-run the script. Run fixes yourself in the terminal.

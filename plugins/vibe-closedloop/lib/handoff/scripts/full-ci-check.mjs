@@ -11,6 +11,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { checkoutBitbucket } from "../../vibe/scripts/code-host.mjs";
+import { hostCiDefinition, pipelineEvidenceProblem } from "../../vibe/scripts/bitbucket-ci.mjs";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
@@ -160,16 +162,26 @@ export function unrunCiLanes(worktree, head, { exactCommit = false, declared = d
     && record.targeted === undefined && record.source?.treeSha256 === tree && !witnessProblem(record)));
 }
 
-function workflowLaneStatus(worktree, head) {
-  const declared = declaredWorkflowLanes(worktree, head);
+function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, branch } = {}) {
+  const bitbucket = checkoutBitbucket(worktree);
+  const declared = hostCiDefinition(bitbucket?.kind, worktree, head, declaredWorkflowLanes);
   const main = declared ? fetchedMain(worktree) : null;
   const problem = mainAncestryNotice(worktree, head, main);
-  return { declared, problem, missing: problem ? [] : unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared }) };
+  if (problem) return { declared, problem, missing: [] };
+  if (bitbucket) {
+    const pipeline = pipelineEvidenceProblem(bitbucket, declared, head, branch ?? git(worktree, ["branch", "--show-current"]).trim());
+    const covered = pipeline && quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE);
+    return { declared, bitbucket: true, problem: covered ? null : pipeline, missing: [] };
+  }
+  return { declared, problem: null, missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared }) };
 }
 
-/** The CI and package lanes for the new-PR decision. Only missing witnesses are waivable. */
-export function prCiLaneStatus(worktree, head) {
-  const workflow = workflowLaneStatus(worktree, head);
+/** Get the chat decision lanes, or the existing evidence requirement for direct Bitbucket publication. */
+export function prCiLaneStatus(worktree, head, options) {
+  const workflow = workflowLaneStatus(worktree, head, options);
+  if (workflow.bitbucket) {
+    return { problem: workflow.problem ?? packageLaneNotice(worktree, head), missing: [] };
+  }
   const packages = packageLaneStatus(worktree, head);
   return {
     problem: workflow.problem ?? packages?.problem,
@@ -178,9 +190,9 @@ export function prCiLaneStatus(worktree, head) {
   };
 }
 
-/** The existing push-check advisory. `bodyText` may be a function, read only when a workflow job is unrun. */
-export function fullCiProblem(worktree, head, { bodyText = "", binding = null } = {}) {
-  const { problem, missing: unrun } = workflowLaneStatus(worktree, head);
+/** The push-check advisory. It only reads bodyText when CI evidence is missing. */
+export function fullCiProblem(worktree, head, { bodyText = "", binding = null, branch } = {}) {
+  const { problem, missing: unrun } = workflowLaneStatus(worktree, head, { bodyText, binding, branch });
   if (problem) return problem;
   if (!unrun.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) {
     return packageLaneNotice(worktree, head);
@@ -205,6 +217,12 @@ function main(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { worktree: { type: "string" } } });
   if (positionals[0] !== "report" || !values.worktree) throw new Error("usage: full-ci-check.mjs report --worktree <path>");
   const head = git(values.worktree, ["rev-parse", "HEAD"]).trim();
+  if (checkoutBitbucket(values.worktree)) {
+    const problem = fullCiProblem(values.worktree, head);
+    if (problem) process.stdout.write(`UNRUN ${problem}\n`);
+    else process.stdout.write(`PASS Bitbucket CI for ${head}\n`);
+    return problem ? 1 : 0;
+  }
   const packages = packageLaneStatus(values.worktree, head);
   if (packages?.problem) throw new Error(packages.problem);
   const { declared, problem, missing: unrun } = workflowLaneStatus(values.worktree, head);

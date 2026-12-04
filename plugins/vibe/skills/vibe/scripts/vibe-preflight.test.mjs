@@ -82,6 +82,33 @@ function runPreflight({ root, home, bin, shell }, args = [], extraEnv = {}, cwd 
 
 const BOUND_CHAT = "preflight-chat";
 
+test("preflight uses the existing gh check unless the configured origin is Bitbucket Cloud", (t) => {
+  const env = setup(t);
+  const checkout = path.join(env.root, "checkout");
+  makeCheckout({ root: env.root, home: env.home, checkout, remoteUrl: "https://github.com/example-workspace/service-a.git" });
+  writeExecutable(path.join(env.bin, "gh"), 'case "$*" in "auth status") exit 0;; "api user --jq .login") echo developer;; *) exit 99;; esac');
+  writeExecutable(path.join(env.bin, "bkt"), `case "$*" in
+    "auth status --json") printf '%s\\n' '{"hosts":[{"key":"cloud","kind":"cloud","base_url":"https://api.bitbucket.org/2.0"}],"contexts":[{"name":"example","host":"cloud"}],"active_context":"example"}';;
+    "pr list --limit 1 --workspace example-workspace --repo service-a --context example --json") echo '{"pull_requests":[]}';;
+    *) exit 99;;
+  esac`);
+  const check = (origin) => {
+    git(checkout, ["remote", "set-url", "origin", origin], env.home);
+    return runPreflight(env, ["--repo", checkout]).checks;
+  };
+  for (const origin of ["/srv/git/service-a.git", "git@my-alias:example-workspace/service-a.git", "ssh://git@ssh.github.com:443/example-workspace/service-a.git",
+    "ssh://git@github.com:22/example-workspace/service-a.git", "https://git.example.org/example-workspace/service-a.git", "not a URL",
+    "git@ssh.bitbucket.org.example.org:example-workspace/service-a.git"]) {
+    const checks = check(origin);
+    assert.equal(checks.gh?.ok, true, origin);
+    assert.equal(checks.bkt, undefined, origin);
+    assert.equal(checks["code-host"], undefined, origin);
+  }
+  const bitbucket = check("git@ssh.bitbucket.org:example-workspace/service-a.git");
+  assert.equal(bitbucket.bkt?.ok, true);
+  assert.equal(bitbucket.gh, undefined);
+});
+
 /** Environment for a conversation whose start bound this checkout's provider with `capabilities`. */
 function boundProvider(home, capabilities = ALL_CAPABILITIES) {
   return bindProvider(home, { capabilities, conversation: BOUND_CHAT });

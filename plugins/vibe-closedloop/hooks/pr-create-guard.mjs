@@ -14,11 +14,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
+import { bktPrAt, commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { inVibeSession } from "./foreground-guard.mjs";
 import { gatePath, handoffGateProblem, resolvePrBase } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { cloudPrProblem } from "../lib/vibe/scripts/cloud-worker.mjs";
+import { checkoutOrigin, isBitbucketRemote } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
 import { upstreamBranchName } from "../lib/vibe/scripts/upstream-branch.mjs";
 import { isProviderBroken, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
@@ -56,6 +57,10 @@ export function prCreateCalls(command, initialCwd) {
     const { words, cwd, remote, uncertainCwd, unresolvedTarget, unresolvedExecutable } = call;
     if (unresolvedExecutable) {
       calls.push({ cwd, remote, uncertainCwd, unresolvedTarget, unresolvedExecutable });
+      continue;
+    }
+    if (bktPrAt(words, "create") >= 0) {
+      calls.push({ cwd, remote, uncertainCwd, nativeBitbucket: true, repositoryOverrides: [], head: null });
       continue;
     }
     const actionAt = Math.max(ghPrAt(words, "create"), ghPrAt(words, "new"));
@@ -313,7 +318,7 @@ function prReadinessProblem(call, target, binding, event, home) {
   try { headCommit = git(call.cwd, ["rev-parse", "--verify", `${call.head ? prHeadRef(call.cwd, call.head) : "HEAD"}^{commit}`]); }
   catch {
     try {
-      return declaresPackageLanes(call.cwd, "HEAD") || declaredWorkflowLanes(call.cwd, "HEAD")
+      return call.host?.kind === "bitbucket" || declaresPackageLanes(call.cwd, "HEAD") || declaredWorkflowLanes(call.cwd, "HEAD")
         ? refuse("the PR head cannot be read to check its test lanes") : null;
     }
     catch { return null; }
@@ -321,7 +326,8 @@ function prReadinessProblem(call, target, binding, event, home) {
   const worktree = git(call.cwd, ["worktree", "list", "--porcelain"]).split(/\n\s*\n/)
     .find((entry) => entry.split("\n").includes(`HEAD ${headCommit}`))?.match(/^worktree (.+)$/m)?.[1] ?? target?.cwd ?? call.cwd;
   try {
-    const { problem, missing } = prCiLaneStatus(worktree, headCommit);
+    const bodyText = () => call.bodyFile ? readPrBodyFile(call.bodyFile) : "";
+    const { problem, missing } = prCiLaneStatus(worktree, headCommit, { bodyText, binding, branch: call.head ?? undefined });
     if (problem) return refuse(problem);
     if (missing.length) {
       const { choice, question, transcriptUnavailable } = prCiDecision({ worktree, head: headCommit, lanes: missing, home,
@@ -336,7 +342,6 @@ function prReadinessProblem(call, target, binding, event, home) {
         return question ? { ...result, systemMessage: question } : result;
       }
     }
-    const bodyText = () => call.bodyFile ? readPrBodyFile(call.bodyFile) : "";
     const base = () => resolvePrBase(call.cwd, call.base).oid;
     const outstanding = (e2eGateProblems(worktree, { base, head: headCommit, bodyText, binding }).join("; ") || null)
       ?? refusalReplayProblem(worktree, { base, head: headCommit, bodyText, binding });
@@ -363,7 +368,17 @@ function vibeNamedHead(head) {
 export function prCreateGuard(event, home = os.homedir()) {
   const command = event?.tool_input?.command;
   if (typeof command !== "string") return null;
-  const calls = prCreateCalls(command, eventCwd(event));
+  return checkPublication(event, prCreateCalls(command, eventCwd(event)), home);
+}
+
+/** Apply the same publication gates to a repository-bound host CLI operation. */
+export function hostPublicationGate(host, { worktree, head, base, title, bodyFile, findings }) {
+  return checkPublication({ cwd: worktree }, [{
+    cwd: worktree, head, base, title, bodyFile, findings, repositoryOverrides: [], host,
+  }], os.homedir());
+}
+
+function checkPublication(event, calls, home) {
   if (calls.length === 0) return null;
   const startingCwd = eventCwd(event);
   const targets = calls.map(call => call.remote || call.uncertainCwd || call.unresolvedExecutable
@@ -374,17 +389,23 @@ export function prCreateGuard(event, home = os.homedir()) {
     targets.some(target => target?.uncertain ||
       (target?.cwd && (inVibeSession(target.cwd) || vibeWorktree(target.cwd) === true)));
   const scope = conversationSkill(event, home);
-  if (!scope && !recorded) return null;
+  if (!scope && !recorded && !calls.some(call => call.host)) return null;
   const placement = (call) => {
     try {
       return deliveryPlacementProblem({ content: call.bodyFile ? readPrBodyFile(call.bodyFile) : "", operation: "pull-request",
-        repository: deliveryRepository(call.cwd), chat: validChat(event.session_id) });
+        repository: call.host?.repository ?? deliveryRepository(call.cwd), chat: validChat(event.session_id),
+        ...(call.host?.kind === "bitbucket" ? { isOpenPullRequest: (_, number) => {
+          try { return call.host.pullRequest(number).state === "OPEN"; } catch { return null; }
+        } } : {}) });
     } catch (error) {
       if (error instanceof BodyFileError) return error.message;
       throw error;
     }
   };
   for (const [index, call] of calls.entries()) {
+    if (call.nativeBitbucket || (!call.host && !call.remote && !call.uncertainCwd && isBitbucketRemote(checkoutOrigin(call.cwd)))) {
+      return deny("Use env-ctl.mjs pr from the Bitbucket checkout to verify the PR handoff");
+    }
     if (call.unresolvedExecutable) {
       if (call.remote || call.uncertainCwd || inVibeSession(call.cwd) || vibeWorktree(call.cwd) === true) {
         return refuse(`${call.unresolvedExecutable} in ${call.cwd}`, PLAIN_GH_RETRY);

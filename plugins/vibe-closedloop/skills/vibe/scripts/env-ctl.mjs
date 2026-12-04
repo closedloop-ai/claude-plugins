@@ -44,6 +44,8 @@ import { MAIN_SYNC_REQUEST_TIMEOUT_MS } from "./dist/main-sync.mjs";
 import { isLocalPlanPath, sessionLocalPlanPrefix } from "./local-plans.mjs";
 import { execCommand, parseJson, stdoutOf, tailLines } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { codeHost, isBitbucketRemote } from "../../../lib/vibe/scripts/code-host.mjs";
+import { hostPublicationGate } from "../../../hooks/pr-create-guard.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -173,12 +175,21 @@ export function createEnvCtl({
   // The repository each command works in: the injected one, else the worktree's GitHub `origin`.
   let activeRepo = repo;
   let environment = null;
-  const useWorktree = (worktree) => {
+  const useWorktree = (worktree, delivery = false) => {
     environment = environmentFor(worktree);
     if (repo) return;
     const url = stdoutOf(run("git", ["-C", worktree, "config", "--get", "remote.origin.url"]), "git config remote.origin.url").trim();
+    const bitbucket = isBitbucketRemote(url);
+    if (delivery && bitbucket) {
+      const host = codeHost({ worktree, remote: url });
+      activeRepo = host.repository;
+      return host;
+    }
     activeRepo = githubRepository(url);
-    if (!activeRepo) throw new Error(`origin (${url}) is not a GitHub repository.`);
+    if (!activeRepo) {
+      const origin = bitbucket ? url.replace(/(?:\/\/|^)[^/\s@]+@/, "//") : url;
+      throw new Error(`origin (${origin}) is not a GitHub repository.`);
+    }
   };
   // The branch `origin/HEAD` names (the repository's default branch), else main.
   const defaultBranch = (worktree) => {
@@ -376,17 +387,32 @@ export function createEnvCtl({
 
   /** Opens the pull request, or reports the open one. The body and title are the worker's; `draft` is optional. */
   function openPullRequest({ worktree, branch, commit, title, bodyFile, base, draft = false }) {
-    useWorktree(worktree);
-    const remote = stdoutOf(run("git", ["-C", worktree, "ls-remote", "origin", branch]), "git ls-remote").split(/\s+/)[0];
+    const host = useWorktree(worktree, true);
+    const remote = host ? host.branchHead(branch)
+      : stdoutOf(run("git", ["-C", worktree, "ls-remote", "origin", branch]), "git ls-remote").split(/\s+/)[0];
     if (remote !== commit) return { status: Status.Blocked, error: `origin/${branch} is at ${remote || "nothing"}, not the verified commit; nothing was pushed.` };
-    const existing = parseJson(gh(["pr", "list", "--repo", activeRepo, "--head", branch, "--state", "open", "--json", "url,number"]).stdout, []);
+    const existing = host ? [host.findOpenPullRequest(branch, commit)].filter(Boolean) : parseJson(gh(["pr", "list", "--repo", activeRepo, "--head", branch, "--state", "open", "--json", "url,number"]).stdout, []);
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
     if (gatedBody) return { status: Status.Blocked, error: `The handoff gate checked the body file ${gatedBody}; pass that file to --body-file (edit it there and rerun the gate), never a copy.` };
     const checked = parseJson(node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]).stdout, {});
     if (checked.ok !== true) return { status: Status.Blocked, problems: checked.problems ?? ["pr-preflight refused"] };
-    const placement = deliveryPlacementProblem({ content: read(bodyFile), repository: activeRepo, operation: "pull-request", chat: commandChat(env), env });
+    const placement = deliveryPlacementProblem({ content: read(bodyFile), repository: activeRepo, operation: "pull-request", chat: commandChat(env), env,
+      ...(host ? { isOpenPullRequest: (_, number) => {
+        try { return host.pullRequest(number).state === "OPEN"; } catch { return null; }
+      } } : {}) });
     if (placement) return { status: Status.Blocked, error: placement };
+    if (host) {
+      const destination = defaultBranch(worktree);
+      const currentBranch = stdoutOf(run("git", ["-C", worktree, "branch", "--show-current"]), "git branch").trim();
+      const currentHead = stdoutOf(run("git", ["-C", worktree, "rev-parse", "--verify", "HEAD^{commit}"]), "git rev-parse HEAD").trim();
+      if (currentBranch !== branch || currentHead !== commit) {
+        return { status: Status.Blocked, error: "Run publication from the verified Bitbucket source branch and commit." };
+      }
+      const refusal = hostPublicationGate(host, { worktree, head: branch, base: destination, title, bodyFile, findings: env.VISUAL_QA_FINDINGS });
+      if (refusal) return { status: Status.Blocked, error: refusal.reason };
+      return { status: Status.Done, created: true, url: host.openPullRequest({ title, bodyFile, source: branch, destination, expectedHead: commit, draft }) };
+    }
     const created = gh(["pr", "create", "--repo", activeRepo, "--head", branch, "--base", defaultBranch(worktree), "--title", title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])]);
     if (created.status !== 0) return { status: Status.Blocked, error: tailLines(created.stderr, 3) };
     return { status: Status.Done, created: true, url: created.stdout.trim().split("\n").pop() };
@@ -394,18 +420,22 @@ export function createEnvCtl({
 
   function updatePullRequest({ worktree, pr, bodyFile, title }) {
     if (!title) return { status: Status.Blocked, error: "pr-update needs --title: pr-preflight.mjs checks the title with the body." };
-    useWorktree(worktree);
+    const host = useWorktree(worktree, true);
     const checked = parseJson(node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--pr", String(pr)]).stdout, {});
     if (checked.ok !== true) return { status: Status.Blocked, problems: checked.problems ?? ["pr-preflight refused"] };
     const session = parseJson(sessions(["show", "--worktree", worktree]).stdout, {});
     const stale = (session.session ?? session).prBodyStale;
     if (stale) {
-      const published = gh(["pr", "view", String(pr), "--repo", activeRepo, "--json", "body", "--jq", ".body"]);
+      const published = host ? { status: 0, stdout: host.pullRequest(pr).body ?? "" }
+        : gh(["pr", "view", String(pr), "--repo", activeRepo, "--json", "body", "--jq", ".body"]);
       if (published.status !== 0) return { status: Status.Blocked, error: `could not read pull request #${pr}'s body to compare it: ${tailLines(published.stderr, 3)}` };
       if (published.stdout.trim() === read(bodyFile).trim()) return { status: Status.Blocked, error: `${staleBodyMessage(stale)} The body file is the published body unchanged.` };
     }
-    const edited = gh(["pr", "edit", String(pr), "--repo", activeRepo, "--body-file", bodyFile, "--title", title]);
-    if (edited.status !== 0) return { status: Status.Blocked, error: tailLines(edited.stderr, 3) };
+    if (host) host.editPullRequest(pr, { title, bodyFile });
+    else {
+      const edited = gh(["pr", "edit", String(pr), "--repo", activeRepo, "--body-file", bodyFile, "--title", title]);
+      if (edited.status !== 0) return { status: Status.Blocked, error: tailLines(edited.stderr, 3) };
+    }
     if (stale) {
       const cleared = sessions(["touch", "--worktree", worktree, "--body-refreshed"]);
       if (cleared.status !== 0) return { status: Status.Blocked, error: `pull request #${pr} was updated, but the stale-body mark was not cleared: ${tailLines(cleared.stderr, 3)}` };

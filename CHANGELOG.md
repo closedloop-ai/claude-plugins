@@ -4,6 +4,13 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.125
+
+#### Added
+
+- ISS-15129: Add Bitbucket Cloud delivery through bkt and dependency-ordered checks for multi-repository workspaces.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 646 words longer than v1.1.124. The count covers the source files in `plugins/vibe` and excludes the generated edition.
+
 ### vibe v1.1.124
 
 #### Changed

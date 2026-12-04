@@ -14,6 +14,7 @@ import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs"
 
 const { git, readSessionRecord, sessionLiveTicket, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { ProviderState, providerDataOr, sessionBinding, UNPROBED_REFUSAL } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { registerWorktreeRetirement, sweepOwnedCleanups } = await vibeCore("lib/vibe/scripts/owned-cleanup.mjs");
 
@@ -334,9 +335,18 @@ async function touchSession(values, requireOption) {
     if (!Number.isSafeInteger(number) || number <= 0 || !/^[a-f0-9]{40}$/i.test(values["pr-head"])) {
       throw new Error("PR number and head must be exact.");
     }
-    const raw = execFileSync("gh", ["api", `repos/${values["pr-repo"]}/pulls/${number}`],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
-    const live = capturedJson(raw);
+    const host = checkoutBitbucket(worktree);
+    let live;
+    if (host) {
+      if (host.repository !== values["pr-repo"]) throw new Error("The PR repository differs from the session origin.");
+      const pr = host.pullRequest(number);
+      live = { number: pr.number, base: { repo: { full_name: host.repository } },
+        head: { ref: pr.headRefName, sha: pr.headRefOid }, state: pr.state };
+    } else {
+      const raw = execFileSync("gh", ["api", `repos/${values["pr-repo"]}/pulls/${number}`],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 });
+      live = capturedJson(raw);
+    }
     const branch = git(worktree, ["branch", "--show-current"]);
     const head = git(worktree, ["rev-parse", "HEAD"]);
     if (live.number !== number || live.base?.repo?.full_name !== values["pr-repo"]
@@ -345,9 +355,10 @@ async function touchSession(values, requireOption) {
     }
     const commonDir = git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     retirement = { worktree, repo: path.dirname(commonDir),
-      pr: { repo: values["pr-repo"], number, head, branch, state: live.merged_at ? 'MERGED' : String(live.state).toUpperCase() },
+      pr: { repo: values["pr-repo"], number, head, branch, state: live.merged_at ? 'MERGED' : String(live.state).toUpperCase(),
+        ...(host ? { host: host.kind } : {}) },
       proof: { kind: 'vibe' }, ticket: record.liveTicket ?? record.ticket };
-    pullRequest = { repo: values["pr-repo"], number, head };
+    pullRequest = { repo: values["pr-repo"], number, head, ...(host ? { host: host.kind } : {}) };
   }
   const now = new Date().toISOString();
   const updated = {
@@ -606,7 +617,7 @@ function operatorFromArgs(values, { required, cwd }) {
     throw new Error("--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.");
   }
   if (!given) {
-    return gitHubOperator(cwd);
+    return hostOperator(cwd);
   }
   return validateOperator({
     id: values["operator-id"],
@@ -672,13 +683,19 @@ function originRepository(worktree) {
   return repository;
 }
 
-/** The person running a session with no tracker: their GitHub login and name from `gh`, with git's user email. */
-function gitHubOperator(cwd) {
+/** The host account's identity and the Git author email from the selected checkout. */
+function hostOperator(cwd) {
+  const host = checkoutBitbucket(cwd);
   let user;
-  try {
-    user = capturedJson(execFileSync("gh", ["api", "user"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
-  } catch {
-    throw new Error("No operator: pass --operator-id and --operator-email, or sign in with `gh auth login`.");
+  if (host) {
+    const identity = host.user();
+    user = { login: identity.id, name: identity.name };
+  } else {
+    try {
+      user = capturedJson(execFileSync("gh", ["api", "user"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+    } catch {
+      throw new Error("No operator: pass --operator-id and --operator-email, or sign in with `gh auth login`.");
+    }
   }
   let email = "";
   try {

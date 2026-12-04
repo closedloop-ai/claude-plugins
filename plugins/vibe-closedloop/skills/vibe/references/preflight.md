@@ -13,6 +13,14 @@ Vibe sessions run on a Vercel environment, not a local web stack, so the
 preflight does not check Docker; `gh` matters because workers push the
 session's branch and start its environment through GitHub.
 
+Preflight verifies access through `bkt` for HTTPS origins on `bitbucket.org`
+and SSH origins on `ssh.bitbucket.org`. Other checkouts use the existing `gh` check. See
+[repository hosts and workspaces](code-hosts.md) for setup and the workspace format.
+
+For `bitbucket-cli-setup`, follow the installation, sign-in or context command
+printed by preflight. Fix the manifest path, comparison ref or dependency named by
+`edit-workspace` before retrying.
+
 `scripts/vibe-preflight.sh` reports each failure with a `fix` key. Apply the
 matching fix below, then re-run the script. Run fixes yourself in the terminal.
 

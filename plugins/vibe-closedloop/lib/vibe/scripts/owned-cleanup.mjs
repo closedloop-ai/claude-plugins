@@ -1,4 +1,5 @@
 import { capturedJson } from "./captured-json.mjs";
+import { checkoutBitbucket } from "./code-host.mjs";
 import { readGitInventory } from "./git-inventory.mjs";
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -134,7 +135,8 @@ export function registerWorktreeRetirement({ worktree, repo, pr, proof, ticket =
   verifyOrigin({ repo: retained, branch, head, pr: { head: pr.head } }, pr.state ?? 'OPEN');
   const file = recordPath(home, root);
   const record = { version: VERSION, kind: 'worktree', state: 'pending', id: path.basename(file, '.json'),
-    worktree: root, repo: retained, commonDir, branch, head, pr: { repo: pr.repo, number: pr.number, head: pr.head, branch: merged ? pr.branch : branch },
+    worktree: root, repo: retained, commonDir, branch, head, pr: { repo: pr.repo, number: pr.number, head: pr.head, branch: merged ? pr.branch : branch,
+      ...(pr.host === 'bitbucket' ? { host: pr.host } : {}) },
     proof, ticket, createdAt: new Date().toISOString(), nextCheckAt: null };
   const release = acquireSweepLock(home);
   if (!release) throw new Error('cleanup sweep holds the retirement ledger');
@@ -153,6 +155,16 @@ export function currentPr(repo, number, { timeoutMs = 30_000 } = {}) {
   const value = capturedJson(raw);
   return { repo: value.base?.repo?.full_name, number: value.number, head: value.head?.sha,
     branch: value.head?.ref, state: value.merged_at ? 'MERGED' : String(value.state ?? '').toUpperCase() };
+}
+
+/** Re-read a Bitbucket record through its retained checkout and reject a changed origin. */
+function currentRetirementPr(record, readPr, timeoutMs) {
+  const { repo, number, host } = record.pr;
+  if (host !== 'bitbucket') return readPr(repo, number, { timeoutMs });
+  const checkout = checkoutBitbucket(record.repo, { deadline: Date.now() + timeoutMs });
+  if (checkout?.repository !== repo) throw new Error('the retained checkout no longer names the Bitbucket PR repository');
+  const pr = checkout.pullRequest(number);
+  return { repo, number: pr.number, head: pr.headRefOid, branch: pr.headRefName, state: pr.state };
 }
 
 /** Import only the fleet board's exact writer/PR evidence after a live terminal read. */
@@ -371,7 +383,8 @@ function savedSessionSafe(record, processAlive) {
     .some((pid) => pid !== undefined && pid !== null && processAlive(Number(pid)));
   if (session.status !== 'handed-off') return false;
   if (record.proof.kind === 'vibe' && (session.pullRequest?.repo !== record.pr.repo
-    || session.pullRequest?.number !== record.pr.number || session.pullRequest?.head !== record.pr.head)) return false;
+    || session.pullRequest?.number !== record.pr.number || session.pullRequest?.head !== record.pr.head
+    || session.pullRequest?.host !== record.pr.host)) return false;
   for (const pid of [session.stack?.storybookPid, session.stack?.desktopPid]) {
     if (pid !== undefined && pid !== null && processAlive(Number(pid))) return false;
   }
@@ -523,7 +536,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
         continue;
       }
       if (clock() >= deadline) { worktreeVisits -= 1; break; }
-      const live = await readPr(record.pr.repo, record.pr.number, { timeoutMs: deadline - clock() });
+      const live = await currentRetirementPr(record, readPr, deadline - clock());
       if (!matchPr(record.pr, live)) throw new Error('live PR identity changed');
       if (!['MERGED', 'CLOSED'].includes(live.state)) {
         record.nextCheckAt = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
@@ -537,7 +550,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       await beforeRemove(record);
       verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
       if (clock() >= deadline) throw cleanupDeadline('cleanup deadline reached before final PR read');
-      const latest = await readPr(record.pr.repo, record.pr.number, { timeoutMs: deadline - clock() });
+      const latest = await currentRetirementPr(record, readPr, deadline - clock());
       if (!matchPr(record.pr, latest) || !['MERGED', 'CLOSED'].includes(latest.state)) throw new Error('PR changed before removal');
       verifyOrigin(record, latest.state, { timeoutMs: remainingTimeout(deadline, clock) });
       const ignored = verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
