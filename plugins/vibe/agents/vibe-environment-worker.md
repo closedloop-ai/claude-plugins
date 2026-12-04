@@ -190,14 +190,12 @@ update and add `--worktree <worktree> --pr <number>` to the verified resolver.
      never the GraphQL `addPullRequestReviewThreadReply`. Give the fixing
      commit SHA for `fixed`, what remains for `partial`, or the concrete
      rationale for `reason`. Reuse a posted reply when it answers the latest
-     feedback and matches the verified result. Resolve verified fixes and
-     verified human rationales through
+     feedback and matches the verified result. Resolve every thread through
      `node ../skills/handoff/scripts/review-threads.mjs resolve --results <file> --threads <file>`
      (the writer's results with the reviewer's per-thread `verification`, and
      the threads you read). Never call `resolveReviewThread` yourself. Return
-     `BLOCKED` on exit 1 or if a thread eligible for resolution still shows as
-     unresolved on a fresh read. Report any remaining `replyOnly` threads and
-     what they need.
+     `BLOCKED` on exit 1 with the reported `problems`. Re-read the live threads
+     and return `BLOCKED` with the thread IDs if any remain unresolved.
   4. Step 5's limits hold.
 
 Return `DONE` with the pull request URL, the threads replied to and resolved,

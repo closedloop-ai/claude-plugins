@@ -182,8 +182,10 @@ never asking for a restart.
    Use the REST review-comment reply endpoint for each missing reply. Give the
    fixing commit SHA for a fix and the concrete reason for a rationale.
    `scripts/review-threads.mjs resolve` resolves verified fixes and verified
-   human rationales after its check passes in the same run. Re-read the live
-   threads to confirm resolution and report any that still need work.
+   human rationales after its check passes in the same run. If any thread is
+   missing a resolvable result, the command exits 1 before resolving any
+   threads and reports each problem. Re-read the live threads to confirm
+   resolution and report any that still need work.
 8. Run the same root-owned `touch --status handed-off --pr-repo <owner/repo>
    --pr-number <n> --pr-head <full pushed sha>` transition again for the updated
    PR head, stop local Storybook and Desktop with

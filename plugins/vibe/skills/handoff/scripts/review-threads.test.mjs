@@ -34,18 +34,16 @@ function workspace(t) {
   return { run, calls };
 }
 
-test("the CLI resolves a verified fix and human rationale, leaving partial and unverified replies open", (t) => {
+test("the CLI resolves a verified fix and human rationale in the same run", (t) => {
   const { run, calls } = workspace(t);
   const threads = [
     fixed("T1"),
-    { threadId: "T2", commentId: 8, result: "partial", remaining: "the Desktop path still skips the check" },
     { threadId: "T3", commentId: 9, result: "reason", source: "human", reason: "the ticket keeps the old order",
       verification: { ...verified, evidence: "AC-2 and the decision table require this order" } },
-    { threadId: "T4", commentId: 10, result: "reason", reason: "the ticket keeps the old order" },
   ];
   const { status, json } = run({ writer: WRITER, threads }, threads.map(({ threadId }) => ({ threadId })));
   assert.equal(status, 0);
-  assert.deepEqual(json, { ok: true, resolved: ["T1", "T3"], replyOnly: ["T2", "T4"], problems: [] });
+  assert.deepEqual(json, { ok: true, resolved: ["T1", "T3"], problems: [] });
   assert.deepEqual(calls().split("\n").filter((line) => line.startsWith("id=")), ["id=T1", "id=T3"]);
 });
 
@@ -65,6 +63,26 @@ test("malformed or failed rationale verification blocks every resolution in the 
     assert.deepEqual(json.resolved, []);
     assert.match(json.problems.join("\n"), problem);
   }
+  assert.equal(calls(), "");
+});
+
+test("an unverified rationale and a partial fix report problems before any resolution", (t) => {
+  const { run, calls } = workspace(t);
+  const threads = [
+    fixed("T1"),
+    { threadId: "H1", commentId: 8, result: "reason", reason: "AC-2 requires this order" },
+    { threadId: "T2", commentId: 9, result: "partial", remaining: "the Desktop path still skips the check" },
+  ];
+  const { status, json } = run({ writer: WRITER, threads }, threads.map(({ threadId }) => ({ threadId })));
+  assert.equal(status, 1);
+  assert.deepEqual(json, {
+    ok: false,
+    resolved: [],
+    problems: [
+      "H1: rationale not independently verified",
+      "T2: partial fix is incomplete: the Desktop path still skips the check",
+    ],
+  });
   assert.equal(calls(), "");
 });
 
@@ -101,7 +119,7 @@ test("a later-round thread is answered with the follow-up ticket's link, or why 
   const unresolved = [{ threadId: "T9" }];
   const ruling = { writer: "w", singleReviewRuling: "operator, 2026-10-22, program rulings" };
   const followup = checkThreads({ ...ruling, threads: [later({ result: "followup", followupUrl: "https://app.example.test/issues/ISS-2" })] }, unresolved);
-  assert.deepEqual([followup.ok, followup.resolve, followup.replyOnly], [true, ["T9"], []]);
+  assert.deepEqual(followup, { ok: true, resolve: ["T9"], problems: [] });
   assert.deepEqual(checkThreads({ ...ruling, threads: [later({ result: "invalid", reason: "already covered by AC-3" })] }, unresolved).resolve, ["T9"]);
   assert.match(checkThreads({ ...ruling, threads: [later({ result: "followup" })] }, unresolved).problems.join(), /follow-up ticket's link/);
   assert.match(checkThreads({ ...ruling, threads: [later({ result: "fixed", fixingCommit: "a".repeat(40) })] }, unresolved).problems.join(), /never fixed in this pull request/);
@@ -114,13 +132,11 @@ test("a bot finding answered with evidence resolves without the verification req
   const { run, calls } = workspace(t);
   const bot = { threadId: "B1", commentId: 9, result: "reason", source: "bot", reason: "does not reproduce",
     evidence: "the story renders the empty state at HEAD; the bot's own #9190 thread asked for the opposite" };
-  const human = { threadId: "H1", commentId: 10, result: "reason", reason: "the ticket's AC-2 asks for it" };
+  const human = { threadId: "H1", commentId: 10, result: "reason", reason: "the ticket's AC-2 asks for it", verification: verified };
   const result = run({ writer: WRITER, threads: [bot, human] }, [{ threadId: "B1" }, { threadId: "H1" }]);
   assert.equal(result.status, 0, JSON.stringify(result.json));
-  assert.deepEqual(result.json.resolved, ["B1"]);
-  assert.deepEqual(result.json.replyOnly, ["H1"]);
-  assert.match(calls(), /B1/);
-  assert.doesNotMatch(calls(), /H1/);
+  assert.deepEqual(result.json, { ok: true, resolved: ["B1", "H1"], problems: [] });
+  assert.deepEqual(calls().split("\n").filter((line) => line.startsWith("id=")), ["id=B1", "id=H1"]);
   const unexplained = checkThreads({ writer: WRITER, threads: [{ ...bot, evidence: "" }] }, [{ threadId: "B1" }]);
   assert.match(unexplained.problems.join(), /evidence/);
   assert.match(checkThreads({ writer: WRITER, threads: [{ ...bot, source: "reviewer" }] }, [{ threadId: "B1" }]).problems.join(), /source must be bot or human/);

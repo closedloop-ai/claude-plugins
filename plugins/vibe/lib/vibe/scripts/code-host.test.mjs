@@ -441,7 +441,7 @@ test("the review-threads CLI resolves a verified Bitbucket thread through the ch
 
   const result = f.call(script, ["resolve", "--worktree", f.repo, "--pr", "7", "--results", resultsFile, "--threads", threadsFile]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { ok: true, resolved: ["41"], replyOnly: [], problems: [] });
+  assert.deepEqual(JSON.parse(result.stdout), { ok: true, resolved: ["41"], problems: [] });
   assert.deepEqual(f.calls(), [["auth", "status", "--json"], resolve]);
   assert.equal(existsSync(f.ghLog), false);
 });
