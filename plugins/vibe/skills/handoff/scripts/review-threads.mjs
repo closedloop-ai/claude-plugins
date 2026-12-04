@@ -38,6 +38,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { checkoutBitbucket } from "../../../lib/vibe/scripts/code-host.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const WRITER_ROLE = "vibe-change-worker";
@@ -74,11 +75,17 @@ export function checkThreads(results, unresolved) {
 }
 
 /** Runs the check, then resolves its threads through `gh`; a failed check makes no call at all. */
-export function resolveThreads(results, unresolved, gh = "gh") {
+export function resolveThreads(results, unresolved, gh = "gh", resolve = null) {
   const checked = checkThreads(results, unresolved);
   if (!checked.ok) return { ok: false, resolved: [], replyOnly: checked.replyOnly, problems: checked.problems };
   const resolved = [];
   for (const id of checked.resolve) {
+    if (resolve) {
+      try { resolve(id); }
+      catch (error) { return { ok: false, resolved, replyOnly: checked.replyOnly, problems: [`${id}: resolve failed: ${error.message}`] }; }
+      resolved.push(id);
+      continue;
+    }
     const call = spawnSync(gh, ["api", "graphql", "-f", `query=${RESOLVE}`, "-f", `id=${id}`], { encoding: "utf8" });
     if (call.error || call.status !== 0) {
       return { ok: false, resolved, replyOnly: checked.replyOnly, problems: [`${id}: resolve failed: ${(call.stderr ?? "").trim().slice(0, 300)}`] };
@@ -128,11 +135,15 @@ function text(value) {
 function main(argv) {
   const [command, ...rest] = argv;
   if (command !== "resolve") throw new Error("command must be resolve");
-  const { values } = parseArgs({ args: rest, options: { results: { type: "string" }, threads: { type: "string" }, gh: { type: "string" } } });
+  const { values } = parseArgs({ args: rest, options: { results: { type: "string" }, threads: { type: "string" }, gh: { type: "string" }, worktree: { type: "string" }, pr: { type: "string" } } });
   if (!values.results || !values.threads) throw new Error("--results and --threads are required");
+  if (Boolean(values.worktree) !== Boolean(values.pr) || (values.pr && !/^\d+$/.test(values.pr))) {
+    throw new Error("Pass --worktree and a numeric --pr together to select the code host");
+  }
+  const host = values.worktree ? checkoutBitbucket(values.worktree) : null;
   const unresolved = JSON.parse(readFileSync(values.threads, "utf8"));
   return resolveThreads(JSON.parse(readFileSync(values.results, "utf8")),
-    Array.isArray(unresolved) ? unresolved : unresolved.threads ?? [], values.gh);
+    Array.isArray(unresolved) ? unresolved : unresolved.threads ?? [], values.gh, host ? id => host.resolveThread(values.pr, id) : null);
 }
 
 if (isEntryPoint(import.meta.url)) {

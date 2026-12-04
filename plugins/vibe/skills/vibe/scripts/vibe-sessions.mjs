@@ -117,6 +117,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rea
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { workspaceManifest, workspaceSelection } from "../../../lib/vibe/scripts/repository-workspace.mjs";
+import { declaredWorkflowLanes } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { readWriterSummary } from "./dist/writer-state.mjs";
 import { admitMainSyncRequest, admitMainSyncShare, MainSyncError, mainSyncFailure, pushMainSync,
   readMainSyncInput, readMainSyncProvenance, prepareMainSyncInputs, runFleetMainSync, validateMainSync } from "./dist/main-sync.mjs";
@@ -154,6 +156,7 @@ const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
     repo: { type: "string" },
+    workspace: { type: "string" },
     worktree: { type: "string" },
     slug: { type: "string" },
     summary: { type: "string" },
@@ -218,6 +221,20 @@ try {
 }
 
 async function run(command) {
+  // The manifest selects checkouts; each session still owns one checkout's records.
+  if (values.workspace && ["repo", "list", "new", "new-prototype"].includes(command)) {
+    const manifest = workspaceManifest(values.repo ?? process.cwd(), values.workspace);
+    const repositories = workspaceSelection(manifest, { readWorkflow: declaredWorkflowLanes });
+    if (command === "list" && !values.repo) return { repositories, sessions: repositories.flatMap(member => worktreeCommands.listSessions(member.checkout)) };
+    if (!values.repo && !values.worktree) {
+      const changed = repositories.filter(member => member.changed);
+      if (changed.length !== 1) throw new Error("Pass --repo to choose a checkout when the workspace has zero or multiple changed repositories");
+      values.repo = changed[0].checkout;
+    }
+    if (values.repo && !repositories.some(member => member.checkout === realpathSync(values.repo))) {
+      throw new Error("--repo must name a member of the selected workspace");
+    }
+  }
   if (["repo", "list", "new", "new-prototype"].includes(command)) {
     try { await worktreeCommands.sweepOwnedCleanups({ deadline: Date.now() + 2_000, maxRecords: 2 }); }
     catch { /* Session entry never fails because an unrelated deferred cleanup did. */ }

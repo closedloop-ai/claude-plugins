@@ -11,6 +11,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { checkoutBitbucket } from "../../vibe/scripts/code-host.mjs";
+import { hostCiDefinition, pipelineEvidenceProblem } from "../../vibe/scripts/bitbucket-ci.mjs";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
@@ -161,11 +163,17 @@ export function unrunCiLanes(worktree, head, { exactCommit = false, declared = d
 }
 
 /** Why `head` may not be raised as a pull request yet, or null. `bodyText` may be a function, read only when a job is unrun. */
-export function fullCiProblem(worktree, head, { bodyText = "", binding = null } = {}) {
-  const declared = declaredWorkflowLanes(worktree, head);
+export function fullCiProblem(worktree, head, { bodyText = "", binding = null, branch } = {}) {
+  const host = checkoutBitbucket(worktree);
+  const declared = hostCiDefinition(host?.kind, worktree, head, declaredWorkflowLanes);
   const main = declared ? fetchedMain(worktree) : null;
   const mainNotice = mainAncestryNotice(worktree, head, main);
   if (mainNotice) return mainNotice;
+  if (host) {
+    const problem = pipelineEvidenceProblem(host, declared, head, branch ?? git(worktree, ["branch", "--show-current"]).trim());
+    if (problem && !quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) return problem;
+    return packageLaneNotice(worktree, head);
+  }
   const unrun = unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared });
   if (!unrun.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) {
     return packageLaneNotice(worktree, head);
@@ -190,6 +198,12 @@ function main(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { worktree: { type: "string" } } });
   if (positionals[0] !== "report" || !values.worktree) throw new Error("usage: full-ci-check.mjs report --worktree <path>");
   const head = git(values.worktree, ["rev-parse", "HEAD"]).trim();
+  if (checkoutBitbucket(values.worktree)) {
+    const problem = fullCiProblem(values.worktree, head);
+    if (problem) process.stdout.write(`UNRUN ${problem}\n`);
+    else process.stdout.write(`PASS Bitbucket CI for ${head}\n`);
+    return problem ? 1 : 0;
+  }
   const packages = packageLaneStatus(values.worktree, head);
   if (packages?.problem) throw new Error(packages.problem);
   const declared = declaredWorkflowLanes(values.worktree, head);

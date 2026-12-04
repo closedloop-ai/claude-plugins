@@ -69,7 +69,7 @@ current blocking finding prevents the PR, even if someone marks it waived.
 In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.
 
 After composing the final PR body, the PR worker runs `handoff-gate.mjs`
-immediately before `gh pr create` with the body, verifier evidence, receipts,
+immediately before PR publication with the body, verifier evidence, receipts,
 current fetched base, and the criteria ticket, audit and matrix (a session
 with a live ticket must pass `--ticket`: the proof gate reads its commands and bug signal); a unit also passes `--review`, `--prd` and any `--plan`, so its review of the completed work
 is rechecked and bound. Evidence citing a targeted-tests ruling from the
@@ -77,8 +77,9 @@ program's rulings file, or a unit review whose `dispositions` cite it, also pass
 verifier evidence and machine-produced reviewer findings,
 then records a private witness bound to the source. A later source change
 invalidates it; finish the affected handoff steps and rerun this gate. The
-PreToolUse guard refuses `gh pr create` without a current witness; its refusal
-names each way forward, including the gate-bug exception.
+PR publication requires a current witness. On Bitbucket Cloud, use
+`env-ctl.mjs pr` from the source checkout. See
+`../vibe/references/code-hosts.md` for review and merge commands.
 
 Handoff's `prepare-main-sync` runs in the environment worker's exclusive
 `redeploy` record action.

@@ -42,6 +42,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { upstreamBranchName } = await vibeCore("lib/vibe/scripts/upstream-branch.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -407,8 +408,12 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
   ];
 }
 
-/** The session's own GitHub repository, from its worktree's origin remote; its open PRs are the ones it can collide with. */
+/** The session's repository, from its worktree's origin. */
 export function sessionRepository(worktree) {
+  return checkoutBitbucket(worktree)?.repository ?? githubSessionRepository(worktree);
+}
+
+function githubSessionRepository(worktree) {
   let origin = null;
   try { origin = git(worktree, ["remote", "get-url", "origin"]); } catch { /* reported below */ }
   const repository = githubRepository(origin);
@@ -416,9 +421,11 @@ export function sessionRepository(worktree) {
   return repository;
 }
 
-/** Every open PR of the session's repository with its complete file list; GitHub's diff endpoint caps large patches at 300 files. */
+/** Every open PR of the session's repository with its complete file list. */
 export function loadOpenPrs(worktree) {
-  const repo = sessionRepository(worktree);
+  const host = checkoutBitbucket(worktree);
+  if (host) return host.openPullRequests().map(pr => ({ ...pr, files: host.changedFiles(pr.number) }));
+  const repo = githubSessionRepository(worktree);
   const prs = capturedJson(gh(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", "number,title,headRefName,files"]));
   return prs.map(({ files, ...pr }) => {
     if (files.length < GH_LIST_FILE_CAP) return { ...pr, files: files.map((file) => file.path) };

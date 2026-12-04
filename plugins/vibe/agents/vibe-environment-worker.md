@@ -124,19 +124,27 @@ and the check results.
    nothing and returns `NEEDS_CHANGE` with those problems; any other failed
    gate is `BLOCKED`. Neither is a reason to bypass the hook. Create it with
    `gh pr create --base <the repository's default branch> --head <branch> --title "<title>" --body-file <file>`
-   in the worktree. `<file>` is the one body file the gate checked (handoff's, or
+   in a GitHub worktree.
+   `<file>` is the one body file the gate checked (handoff's, or
    `pr-body-<session slug>.md` written once in the session's private git
-   directory); `env-ctl pr` refuses a copy. Rerun the gate after any edit. Read the file back right before the `gh`
+   directory); `env-ctl pr` refuses a copy. Rerun the gate after any edit. Read the file back right before the publication
    command and confirm it names this session's summary.
    Rerun step 3 with `--body <file> --runs "<gitdir>/vibe-pr-evidence.json" --commit <pushed commit>`:
    `blocking.prBody` or `blocking.prEvidence` false creates nothing
    (`NEEDS_CHANGE`). Capture the new URL, render the validated evidence with
    `node ../skills/handoff/scripts/pr-evidence-comment.mjs --worktree "<wt>" --evidence "<gitdir>/vibe-pr-evidence.json" --output "<gitdir>/pr-evidence-<session slug>.md"`,
-   and post it with `gh pr comment <url> --body-file <file>`.
+   and post it with `gh pr comment <url> --body-file <file>` on GitHub.
 5. Never request reviewers, trigger CI by hand, arm auto-merge, enqueue or
    merge.
 <!-- end generic: pull-request -->
 > Provider `recipes+tickets` (block `pull-request` of `agents/vibe-environment-worker.md`)
+
+For Bitbucket Cloud, check exact-head Pipelines evidence with
+`full-ci-check.mjs report --worktree <wt>`. After the final handoff gate,
+publish with `env-ctl.mjs pr --worktree <wt> --branch <branch> --commit <pushed-sha>
+--base <fetched-base> --title <title> --body-file <file>`. Use the body file the
+gate checked. Post the rendered evidence with
+`code-host-cli.mjs comment --worktree <wt> --pr <url> --body-file <evidence-file>`.
 
 Return `DONE` with the pull request URL, `NEEDS_CHANGE`, or `BLOCKED` with why.
 
@@ -153,7 +161,12 @@ one the session's `origin` names (`<owner>/<repo>` below).
 <!-- end generic: update-pr -->
 > Provider `recipes` (block `update-pr` of `agents/vibe-environment-worker.md`)
 
-- `reviewThreads: read`: list the unresolved review threads with
+For a Bitbucket Cloud PR, use `code-host-cli.mjs threads --pr <number>` to
+read review threads and `code-host-cli.mjs reply --pr <number> --comment <id>
+--body-file <file>` for replies. Use `env-ctl.mjs pr-update` for the gated body
+update and add `--worktree <worktree> --pr <number>` to the verified resolver.
+
+- `reviewThreads: read`: on GitHub, list the unresolved review threads with
   `gh api graphql` (`pullRequest.reviewThreads`, with `isResolved`, the
   thread `id`, and each comment's `databaseId`, author login and
   `__typename`, `path`, `line` and body) and return them, marking

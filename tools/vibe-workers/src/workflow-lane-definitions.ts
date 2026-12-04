@@ -144,3 +144,26 @@ export function workflowSuiteSteps(source: string, marker: string): SuitePlan {
   if (!plan || extra) throw new Error(plan ? "more than one committed job runs the suite" : "no committed job runs the suite");
   return plan;
 }
+
+/** Read standard Bitbucket pipeline selectors without interpreting or running scripts. */
+export function bitbucketPipelineSelectors(source: string) {
+  const doc = parseDocument(source, { uniqueKeys: true });
+  if (doc.errors.length || doc.warnings.length) throw new Error("invalid Bitbucket Pipelines YAML");
+  const pipelineSteps = z.array(z.unknown()).min(1);
+  const bitbucketPipelines = z.object({
+    default: pipelineSteps.optional(),
+    branches: z.record(pipelineSteps).optional(),
+    "pull-requests": z.record(pipelineSteps).optional(),
+    custom: z.record(pipelineSteps).optional(),
+  }).passthrough();
+  // Converting only the selector keys also permits ordinary step aliases and merge keys.
+  const pipelines = doc.get("pipelines", true);
+  if (!pipelines) throw new Error("Bitbucket Pipelines configuration has no pipelines mapping");
+  const config = bitbucketPipelines.parse(doc.toJS({ maxAliasCount: 100 }).pipelines);
+  return {
+    default: config.default !== undefined,
+    branches: Object.keys(config.branches ?? {}),
+    "pull-requests": Object.keys(config["pull-requests"] ?? {}),
+    custom: Object.keys(config.custom ?? {}),
+  };
+}

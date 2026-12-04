@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -65,6 +65,45 @@ test("whole workflow jobs on a pre-main commit cannot be carried across a same-t
   assert.match(fullCiProblem(r.worktree, merged) ?? "", /2 have no witnessed passing run/);
   recordLanes(r.worktree, merged, commands);
   assert.equal(fullCiProblem(r.worktree, merged), null);
+});
+
+test("non-Bitbucket origins keep the same workflow receipts and report", (t) => {
+  const r = ciRepository(t);
+  r.record(r.lanes.map(({ command }) => command));
+  const report = () => {
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL("./full-ci-check.mjs", import.meta.url)), "report", "--worktree", r.worktree], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout;
+  };
+  const expected = report();
+  r.git("remote", "add", "origin", "/srv/git/service-a.git");
+  for (const origin of ["/srv/git/service-a.git", "git@my-ssh-alias:example-workspace/service-a.git",
+    "ssh://git@ssh.github.com:443/example-workspace/service-a.git", "ssh://git@github.com:22/example-workspace/service-a.git",
+    "https://git.example.org/example-workspace/service-a.git", "not a URL", "https://bitbucket.org.example.org/service-a"]) {
+    r.git("remote", "set-url", "origin", origin);
+    assert.equal(fullCiProblem(r.worktree, r.head), null, origin);
+    assert.equal(report(), expected, origin);
+  }
+});
+
+test("a Bitbucket pipeline declaration requires fetched main ancestry before CI results", (t) => {
+  const r = ciRepository(t, { declared: false });
+  const main = r.git("rev-parse", "main");
+  r.git("remote", "add", "origin", "git@ssh.bitbucket.org:example-workspace/service-a.git");
+  writeFileSync(path.join(r.worktree, "bitbucket-pipelines.yml"), "pipelines:\n  default:\n    - step:\n        script: [npm test]\n");
+  r.git("add", "bitbucket-pipelines.yml");
+  r.git("commit", "-qm", "declare a pipeline");
+  const head = r.git("rev-parse", "HEAD");
+  const upstream = r.git("commit-tree", r.git("rev-parse", "main^{tree}"), "-p", main, "-m", "later main");
+  r.git("update-ref", "refs/remotes/origin/main", upstream);
+  const gitPath = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const bin = path.dirname(path.join(r.worktree, "bin", "bkt"));
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "bkt"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./full-ci-check.mjs", import.meta.url)), "report", "--worktree", r.worktree],
+    { encoding: "utf8", env: { ...process.env, PATH: [bin, path.dirname(gitPath)].join(path.delimiter) } });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /does not contain fetched origin\/main/);
 });
 
 test("the committed workspace maps the diff to every touched package and its declared tiers", (t) => {

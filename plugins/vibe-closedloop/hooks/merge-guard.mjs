@@ -25,12 +25,15 @@ import { capturedJson } from "../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
+import { bktPrAt, commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
+import { harnessActor } from "../lib/vibe/scripts/harness-identity.mjs";
 import { isProviderBroken, parseLeadBinding, ProviderState, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
+import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
 import { fleetCriticFindings, remoteCriticFindings } from "../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { read as readHelpers } from "../lib/fleet-orchestrator/scripts/helpers.mjs";
@@ -106,9 +109,9 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
  * Why `call` would merge a pull request that changes the repository's UI paths without visual QA findings for its
  * current head, or null. A file list that stays short after reading every page is treated as changing UI.
  */
-function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRemote) {
+function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRemote, bitbucket = null) {
   const { checkout, unresolved, remote } = headBranchCheckout(call, headBranch, environment);
-  const name = `gh pr merge ${call.target ?? "for this branch"}`;
+  const name = bitbucket ? `Bitbucket PR #${call.target} merge` : `gh pr merge ${call.target ?? "for this branch"}`;
   if (unresolved) return `${name} refused: cannot resolve the registered checkout for the repository and head branch; retire the stale or duplicate writer row (board.mjs <orchDir> retire <writer> --reason <why>), or run the merge from the checkout that holds the head`;
   // Either side's UI paths require visual QA, whether the head's record is in a local checkout or on the writer's host.
   let { declaring, refusal } = declaringSides(name, binding, () => (checkout ? recordedBinding({ worktree: checkout }) : null));
@@ -116,8 +119,13 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
   const args = ["pr", "view", ...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : []), "--json", "files,changedFiles,headRefOid,body"];
   let view;
   // Unlike the author check, a lookup failure refuses: a UI pull request must never merge unseen.
-  try { view = capturedJson(gh(args, { cwd: call.cwd })); }
-  catch (error) { return `${name} refused: visual QA cannot be checked because gh could not list the pull request's files (${String(error?.message ?? error).split("\n")[0]}); rerun when gh can answer`; }
+  try {
+    if (bitbucket) {
+      const paths = bitbucket.host.changedFiles(call.target);
+      view = { ...bitbucket.pullRequest, files: paths.map(path => ({ path })), changedFiles: paths.length };
+    } else view = capturedJson(gh(args, { cwd: call.cwd }));
+  }
+  catch (error) { return `${name} refused: visual QA cannot be checked because ${bitbucket ? "bkt" : "gh"} could not list the pull request's files (${String(error?.message ?? error).split("\n")[0]}); rerun when ${bitbucket ? "bkt" : "gh"} can answer`; }
   const { files, changedFiles, headRefOid, body } = view ?? {};
   let paths = Array.isArray(files) ? files.map((file) => file?.path).filter((file) => typeof file === "string") : [];
   let complete = Array.isArray(files) && Number.isInteger(changedFiles) && paths.length >= changedFiles;
@@ -149,7 +157,8 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
       : { required: true, reason: "GitHub listed only part of its changed files, so it is treated as changing UI" };
     if (!verdict.required) continue;
     if (!call.findings) {
-      return `${name} refused: visual QA is required (${verdict.reason}); ${VISUAL_QA_STEP}, then rerun as VISUAL_QA_FINDINGS=<findings.json> gh pr merge ... with findings for head ${headRefOid}`;
+      const retry = bitbucket ? "code-host-cli.mjs merge --findings <findings.json>" : "VISUAL_QA_FINDINGS=<findings.json> gh pr merge ...";
+      return `${name} refused: visual QA is required (${verdict.reason}); ${VISUAL_QA_STEP}, then rerun as ${retry} with findings for head ${headRefOid}`;
     }
     // Only the selected checkout's private gate witness can attest to its verified dispositions.
     const problems = visualQaFindingsProblems(path.resolve(call.cwd, call.findings), String(headRefOid ?? ""), null, side,
@@ -226,6 +235,10 @@ function headBranchCheckout(call, branch, environment) {
   const matchesRepo = (cwd) => {
     if (!repo) return true;
     try {
+      if (call.kind === "bitbucket") {
+        const target = checkoutCodeHost(cwd);
+        return target.kind === "bitbucket" && target.repository.toLowerCase() === repo;
+      }
       return matchesRemote(git(cwd, "config", "--get-regexp", "^remote\\..*\\.url$"), repo);
     } catch { return false; }
   };
@@ -235,6 +248,7 @@ function headBranchCheckout(call, branch, environment) {
       .find((entry) => entry.dir && entry.ref === `refs/heads/${branch}`);
     if (holder && matchesRepo(holder.dir)) return { checkout: holder.dir };
   } catch { /* The merge command can name the repository from outside Git. */ }
+  if (call.kind === "bitbucket") return { unresolved: true };
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return {};
   const candidates = new Set();
   const remote = new Map();
@@ -257,11 +271,30 @@ function headBranchCheckout(call, branch, environment) {
   return { unresolved: localRegistrations > 0 || remote.size > 0 };
 }
 
+/** Check authorship, visual QA, and required exact-head Pipelines before a Bitbucket merge. */
+export function bitbucketMergeProblem(host, { worktree, number, expectedHead, findings, environment = process.env }) {
+  const pr = host.pullRequest(number);
+  if (pr.state !== "OPEN") return `Bitbucket PR #${number} is ${pr.state}`;
+  if (!expectedHead || pr.headRefOid !== expectedHead) return "The Bitbucket pull request head changed or no expected head was supplied";
+  const actor = host.identity();
+  if (!actor || !pr.author?.login) return "Could not verify the Bitbucket PR author and bkt identity";
+  if (pr.author.login !== actor && environment.MERGE_AUTHOR_OK !== pr.author.login) {
+    return `Bitbucket PR #${number} belongs to ${pr.author.login}. Get operator approval and set MERGE_AUTHOR_OK=${pr.author.login}`;
+  }
+  const call = { cwd: worktree, kind: "bitbucket", repo: host.repository, target: number, findings };
+  const binding = recordedBinding({ worktree, conversation: harnessActor(environment)?.id ?? null });
+  return mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
+    ?? pipelineEvidenceProblem(host, bitbucketCiDefinition(worktree, expectedHead), expectedHead, pr.headRefName, number);
+}
+
 /** The PreToolUse result for a Bash call: a deny for `gh pr merge` on another author's pull request, or null. Throws when gh cannot answer. */
 export function mergeGuard(event) {
   const command = event?.tool_input?.command;
   if (typeof command !== "string") return null;
   const cwd = eventCwd(event);
+  if (commandCalls(command, cwd).some(call => bktPrAt(call.words, "merge") >= 0)) {
+    return deny("Use code-host-cli.mjs merge from the Bitbucket checkout to verify the PR head and merge checks");
+  }
   if (mergeCalls(command, { cwd }).length === 0) return null;
   // Every GH_REPO the command would see is passed as -R, so the session's must not override a directory lookup.
   const { GH_REPO: _sessionRepo, ...env } = process.env;

@@ -410,6 +410,8 @@ before choosing a session. For an app session, re-run the default
 <!-- end generic: prerequisites-posthog -->
 > Provider `recipes` (block `prerequisites-posthog` of `vibe-skill.md`)
 
+For Bitbucket Cloud or a declared multi-repository workspace, read
+`references/code-hosts.md` for prerequisites and check selection.
 The selected preflight command uses the checkout `--repo` names, else the one
 this conversation runs in, else the one remembered in
 `~/.codex/vibe/config.json`, remembers the one it used, checks that the Node every

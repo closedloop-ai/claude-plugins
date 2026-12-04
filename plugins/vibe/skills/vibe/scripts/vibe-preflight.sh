@@ -23,16 +23,18 @@
 # provider has recipes for the repository (provider.mjs). A bound provider that
 # cannot be read fails the `provider` check with its reason.
 #
-# Usage: vibe-preflight.sh [--runtime codex|claude] [--codex <CLI>] [--repo <checkout>] [--prototype]
+# Usage: vibe-preflight.sh [--runtime codex|claude] [--codex <CLI>] [--repo <checkout>] [--workspace <file>] [--prototype]
 
 set -uo pipefail
 
 REPO_ARG=""
+WORKSPACE_ARG=""
 PROTOTYPE_ONLY=0
 RUNTIME=codex
 CODEX_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --workspace) WORKSPACE_ARG="${2:?--workspace requires a file}"; shift 2 ;;
     --repo) REPO_ARG="${2:-}"; shift; if [[ $# -gt 0 ]]; then shift; fi ;;
     --prototype) PROTOTYPE_ONLY=1; shift ;;
     --runtime) RUNTIME="${2:-}"; shift; if [[ $# -gt 0 ]]; then shift; fi ;;
@@ -529,14 +531,40 @@ else
   emit jq false "not installed" "brew-install-jq"
 fi
 
-if have gh; then
-  if gh auth status >/dev/null 2>&1; then
-    emit gh true "$(gh api user --jq .login 2>/dev/null)" ""
+# Bitbucket Cloud selects its own prerequisite check. All other origins use gh.
+HOST_CLI="$SCRIPT_DIR/code-host-cli.mjs"
+host_kind=""
+if [[ -n "$repo" ]] && have node; then
+  host_kind="$(node "$HOST_CLI" detect --worktree "$repo" 2>/dev/null)"
+fi
+if [[ "$host_kind" == '{"kind":"bitbucket"}' ]]; then
+  if host_output="$(node "$HOST_CLI" setup --worktree "$repo" 2>&1)"; then
+    emit bkt true "Bitbucket Cloud context available" ""
   else
-    emit gh false "installed but not signed in" "gh-auth-login"
+    emit bkt false "$host_output" "bitbucket-cli-setup"
   fi
 else
-  emit gh false "not installed" "brew-install-gh"
+  if have gh; then
+    if gh auth status >/dev/null 2>&1; then
+      emit gh true "$(gh api user --jq .login 2>/dev/null)" ""
+    else
+      emit gh false "installed but not signed in" "gh-auth-login"
+    fi
+  else
+    emit gh false "not installed" "brew-install-gh"
+  fi
+fi
+
+if have node && [[ -n "$WORKSPACE_ARG" || -n "$repo" ]]; then
+  workspace_args=(workspace --worktree "${repo:-$PWD}")
+  if [[ -n "$WORKSPACE_ARG" ]]; then workspace_args+=(--workspace "$WORKSPACE_ARG"); fi
+  if workspace_output="$(node "$HOST_CLI" "${workspace_args[@]}" 2>&1)"; then
+    if [[ "$workspace_output" != '{"configured":false,"repositories":[]}' ]]; then
+      emit workspace true "$workspace_output" ""
+    fi
+  else
+    emit workspace false "$workspace_output" "edit-workspace"
+  fi
 fi
 
 # Claude Code workers run as separate `claude` processes on the CLI's own

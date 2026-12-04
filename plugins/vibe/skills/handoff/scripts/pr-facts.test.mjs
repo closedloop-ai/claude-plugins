@@ -803,6 +803,16 @@ function sessionCheckout(fixture, origin) {
   return worktree;
 }
 
+test("a malformed SCP-style GitHub origin is shown as Git reports it", (t) => {
+  const fixture = makeHome("pr-overlap-scp-");
+  t.after(fixture.cleanup);
+  const origin = "git@github.com:example-workspace";
+  const checkout = sessionCheckout(fixture, origin);
+  assert.throws(() => sessionRepository(checkout), {
+    message: "the worktree's origin remote (" + origin + ") is not a github.com repository, so its open pull requests cannot be listed",
+  });
+});
+
 test("collision facts list the open pull requests of the session's own repository, never a fixed one", (t) => {
   const fixture = makeHome("pr-overlap-repo-");
   t.after(fixture.cleanup);
@@ -811,6 +821,11 @@ test("collision facts list the open pull requests of the session's own repositor
   for (const origin of ["/srv/git/LocalFork.git", undefined]) {
     assert.throws(() => sessionRepository(sessionCheckout(fixture, origin)), /is not a github\.com repository, so its open pull requests cannot be listed/);
   }
+  const rewritten = sessionCheckout(fixture, "git@my-alias:example-workspace/service-a.git");
+  git(rewritten, ["config", "url.https://github.com/.insteadOf", "git@my-alias:"], fixture.home);
+  assert.equal(sessionRepository(rewritten), "example-workspace/service-a");
+  const bitbucket = sessionCheckout(fixture, "git@ssh.bitbucket.org:example-workspace/service-a.git");
+  assert.equal(sessionRepository(bitbucket), "example-workspace/service-a");
   const bin = path.join(fixture.root, "bin");
   mkdirSync(bin);
   const asked = path.join(fixture.root, "asked");

@@ -17,7 +17,7 @@
 // every round. So `--round-one-fixed-at` needs `--single-review-ruling <the
 // ruling in force>`; without it every thread is fixed here.
 //
-// Usage: shepherd.mjs --pr <number> --repo <owner/repo> [--round-one-fixed-at <iso time> --single-review-ruling "<who, date, where>"] [--interval-seconds 120] [--max-polls <n>]
+// Usage: shepherd.mjs --pr <number> (--repo <owner/repo> | --worktree <checkout>) [--round-one-fixed-at <iso time> --single-review-ruling "<who, date, where>"] [--interval-seconds 120] [--max-polls <n>]
 //
 // Prints one JSON object when it stops:
 //   {"event":"merged"}                         exit 0
@@ -33,6 +33,8 @@
 // reviewer and do not stop the shepherd.
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { checkoutBitbucket } from "../../../lib/vibe/scripts/code-host.mjs";
+import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { readThreads } from "./pr-threads.mjs";
@@ -57,11 +59,29 @@ export function shepherdEvent(pr) {
 }
 
 /** Polls until an event; resolves with it. */
-export async function shepherd({ pr, repo, intervalSeconds = 120, maxPolls = Infinity, roundOneFixedAt = null, read = readPr }) {
+export async function shepherd({ pr, repo, worktree, intervalSeconds = 120, maxPolls = Infinity, roundOneFixedAt = null, read }) {
+  let host;
+  let writer;
+  const readState = read ?? (() => {
+    if (host === undefined) host = worktree ? checkoutBitbucket(worktree) : null;
+    if (!host) {
+      const githubRepo = repo ?? githubRepository(execFileSync("git", ["remote", "get-url", "origin"],
+        { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+      if (!githubRepo) throw new Error("Pass --repo to identify the GitHub pull request");
+      return readPr(pr, githubRepo, roundOneFixedAt);
+    }
+    if (repo && host.repository.toLowerCase() !== repo.toLowerCase()) throw new Error("--repo differs from the checkout origin");
+    const view = host.pullRequest(pr, FIELDS);
+    if (view.state === "MERGED" || view.state === "CLOSED") return view;
+    view.mergeable = host.mergeability(pr);
+    view.statusCheckRollup = host.ciStatus({ head: view.headRefOid, branch: view.headRefName });
+    writer ??= host.identity();
+    return { ...view, ...splitThreads(host.reviewThreads(pr), writer, roundOneFixedAt) };
+  });
   let failures = 0;
   for (let polls = 1; ; polls++) {
     try {
-      const event = shepherdEvent(read(pr, repo, roundOneFixedAt));
+      const event = shepherdEvent(readState(pr, repo, roundOneFixedAt));
       failures = 0;
       if (event) return event;
     } catch (error) {
@@ -77,6 +97,15 @@ export async function shepherd({ pr, repo, intervalSeconds = 120, maxPolls = Inf
 
 let writerLogin;
 
+function readPr(pr, repo, roundOneFixedAt) {
+  const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+  const view = capturedJson(execFileSync("gh", ["pr", "view", String(pr), "--repo", repo, "--json", FIELDS], options));
+  writerLogin ??= execFileSync("gh", ["api", "user", "-q", ".login"], options).trim();
+  const threads = readThreads(repo, pr);
+  if (threads === null) throw new Error("gh could not read the review threads");
+  return { ...view, ...splitThreads(threads, writerLogin, roundOneFixedAt) };
+}
+
 /** Unresolved threads the writer did not answer last, split at the round-one fix push (all round one before it). */
 export function splitThreads(threads, writer, roundOneFixedAt) {
   const cutoff = roundOneFixedAt ? Date.parse(roundOneFixedAt) : Number.POSITIVE_INFINITY;
@@ -85,22 +114,12 @@ export function splitThreads(threads, writer, roundOneFixedAt) {
   return { waitingThreads: waiting.length - later.length, laterThreads: later.length };
 }
 
-function readPr(pr, repo, roundOneFixedAt) {
-  const view = capturedJson(execFileSync("gh", ["pr", "view", String(pr), "--repo", repo, "--json", FIELDS], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
-  writerLogin ??= execFileSync("gh", ["api", "user", "-q", ".login"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const threads = readThreads(repo, pr);
-  if (threads === null) {
-    throw new Error("gh could not read the review threads");
-  }
-  return { ...view, ...splitThreads(threads, writerLogin, roundOneFixedAt) };
-}
-
 async function main() {
   const { values } = parseArgs({
-    options: { pr: { type: "string" }, repo: { type: "string" }, "interval-seconds": { type: "string" }, "max-polls": { type: "string" }, "round-one-fixed-at": { type: "string" }, "single-review-ruling": { type: "string" } },
+    options: { pr: { type: "string" }, repo: { type: "string" }, worktree: { type: "string" }, "interval-seconds": { type: "string" }, "max-polls": { type: "string" }, "round-one-fixed-at": { type: "string" }, "single-review-ruling": { type: "string" } },
   });
-  if (!/^\d+$/.test(values.pr ?? "") || !/^[\w.-]+\/[\w.-]+$/.test(values.repo ?? "") || (values["round-one-fixed-at"] !== undefined && !Number.isFinite(Date.parse(values["round-one-fixed-at"])))) {
-    process.stdout.write(`${JSON.stringify({ event: "usage", error: "--pr <number> and --repo <owner/repo> are required" })}\n`);
+  if (!/^\d+$/.test(values.pr ?? "") || (!values.repo && !values.worktree) || (values.repo && !/^[\w.-]+\/[\w.-]+$/.test(values.repo)) || (values["round-one-fixed-at"] !== undefined && !Number.isFinite(Date.parse(values["round-one-fixed-at"])))) {
+    process.stdout.write(`${JSON.stringify({ event: "usage", error: "--pr <number> with --worktree <checkout> or --repo <owner/repo>" })}\n`);
     process.exit(64);
   }
   if (values["round-one-fixed-at"] !== undefined && !values["single-review-ruling"]?.trim()) {
@@ -111,6 +130,7 @@ async function main() {
   const result = await shepherd({
     pr: Number(values.pr),
     repo: values.repo,
+    worktree: values.worktree,
     intervalSeconds: Number.isFinite(interval) && interval >= 0 ? interval : 120,
     maxPolls: values["max-polls"] ? Math.max(1, Number(values["max-polls"])) : Infinity,
     roundOneFixedAt: values["round-one-fixed-at"] ?? null,

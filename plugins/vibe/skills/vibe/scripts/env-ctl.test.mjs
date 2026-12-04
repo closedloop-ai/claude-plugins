@@ -379,6 +379,36 @@ test("the pull request opens in the repository origin names, against its default
   assert.throws(() => remoteless.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha }), /not a GitHub repository/);
 });
 
+test("GitHub publication preserves the SCP origin diagnostic", () => {
+  const invalidOrigin = "git@github.com:example-workspace";
+  const invalid = createEnvCtl({ environmentFor: () => null,
+    run: router([["config --get remote.origin.url", ok(invalidOrigin)]]) });
+  assert.throws(() => invalid.openPullRequest({ worktree: "/wt" }),
+    { message: "origin (" + invalidOrigin + ") is not a GitHub repository." });
+});
+
+test("the GitHub-only environment command hides Bitbucket origin userinfo", async () => {
+  const ctl = createEnvCtl({ environmentFor: () => null,
+    run: router([["config --get remote.origin.url", ok("https://user:example-password@bitbucket.org/example-workspace/service-a.git")]]) });
+  await assert.rejects(ctl.flags({ worktree: "/wt", distinctId: "u1", orgId: "o1" }),
+    { message: "origin (https://bitbucket.org/example-workspace/service-a.git) is not a GitHub repository." });
+});
+
+test("GitHub publication propagates a default-branch lookup throw", (t) => {
+  const sha = "c".repeat(40);
+  const failure = new Error("cannot run git rev-parse");
+  const run = router([
+    ["config --get remote.origin.url", ok("git@github.com:example-workspace/service-a.git")],
+    ["ls-remote", ok(sha + "\trefs/heads/vibe/a\n")], ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: true })],
+  ]);
+  const ctl = createEnvCtl({ ...prPlacementFixture(t), environmentFor: () => null, run: (cmd, args, options) => {
+    if (cmd === "git" && args.includes("origin/HEAD")) throw failure;
+    return run(cmd, args, options);
+  } });
+  assert.throws(() => ctl.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha, title: "Do it", bodyFile: "/b.md", base: sha }),
+    (error) => error === failure);
+});
+
 test("item 20: a PR opens with the body file the handoff gate checked, never a copy", (t) => {
   const sha = "c".repeat(40);
   const gated = "/git/pr-body-gated.md";

@@ -174,6 +174,26 @@ export function ghPrAt(words, action) {
   return words[index] === 'pr' && words[index + 1] === action ? index : -1;
 }
 
+/** Locate a Bitbucket PR subcommand around inherited flags before or after `pr`. */
+export function bktPrAt(words = [], action) {
+  if (path.basename(words[0] ?? "") !== "bkt") return -1;
+  const skipFlags = (start) => {
+    let index = start;
+    while (index < words.length) {
+      const word = words[index];
+      if (["-c", "--context", "--format", "--jq", "--template"].includes(word)) index += 2;
+      else if (/^(?:--(?:context|format|jq|template|json|yaml)=|-c.)/.test(word) || ["--json", "--yaml"].includes(word)) index += 1;
+      else break;
+    }
+    return index;
+  };
+  const index = skipFlags(1);
+  if (words[index] === "pr" && words[skipFlags(index + 1)] === action) {
+    return index;
+  }
+  return -1;
+}
+
 /** The directory one command runs in: its shell's, moved by an env -C or sudo -D prefix. */
 function commandCwd(state, chdir, chdirPayload, base) {
   const shell = { cwd: state.cwd, uncertainCwd: state.uncertainCwd, unresolvedTarget: state.unresolvedTarget };

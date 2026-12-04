@@ -401,6 +401,8 @@ section 2 identifies the session. For an app session, re-run the default
 `scripts/vibe-preflight.sh` and resolve its failures before section 3.
 Pure mockups and recorded prototype resumes need no PostHog key.
 
+For Bitbucket Cloud or a declared multi-repository workspace, read
+`references/code-hosts.md` for prerequisites and check selection.
 The selected preflight command uses the checkout `--repo` names, else the one
 this conversation runs in, else the one remembered in
 `~/.codex/vibe/config.json`, remembers the one it used, checks that the Node every
