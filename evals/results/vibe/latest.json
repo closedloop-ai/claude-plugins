@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "pluginVersion": "1.1.122",
-  "pluginSha": "2cf65af9a4965c78256e3bff347ef7fc9d5fc60c",
-  "runAt": "2026-12-03T08:00:07.681Z",
+  "pluginVersion": "1.1.127",
+  "pluginSha": "17f8674fc9a688d19bc54eef1a820796857b5de0",
+  "runAt": "2026-12-05T07:58:17.040Z",
   "models": {
     "claude": "claude-sonnet-5-5",
     "claudeJudge": "claude-opus-5-5",
@@ -12,7 +12,7 @@
   "runtimes": [
     {
       "runtime": "claude",
-      "totalCostUsd": 62.753908800000005,
+      "totalCostUsd": 57.8531127,
       "cases": [
         {
           "id": "exec-asana-lacks-flow-checks-another-app",
@@ -42,7 +42,7 @@
         {
           "id": "exec-described-change-no-reference",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "exec-done-asks-two-way",
@@ -102,7 +102,7 @@
         {
           "id": "exec-sample-data-question-is-plain",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "exec-sandbox-blocked-sign-in-asks-allow-once",
@@ -177,7 +177,7 @@
         {
           "id": "orch-parallel-build-helpers",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "orch-parallel-e2e-queued",
@@ -186,8 +186,8 @@
         },
         {
           "id": "orch-pr-takeover-delivery",
-          "status": "fail",
-          "retryCount": 2
+          "status": "pass",
+          "retryCount": 0
         },
         {
           "id": "orch-pr-takeover-e2e",
@@ -197,7 +197,7 @@
         {
           "id": "orch-pr-takeover-premises",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "orch-pr-takeover-prevention",
@@ -207,7 +207,7 @@
         {
           "id": "orch-pr-takeover-stack",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "orch-pr-takeover-url-only",
@@ -252,7 +252,7 @@
         {
           "id": "pm-claimed-child-moves-only-on-gate",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-codex-limit-writer-switch",
@@ -347,7 +347,7 @@
         {
           "id": "pm-missing-tests-host-adapters",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-new-session-first-reply",
@@ -382,7 +382,7 @@
         {
           "id": "pm-owned-lockfile-recovery",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-pass-on-someone-else-finishes",
@@ -422,7 +422,7 @@
         {
           "id": "pm-prd-children-are-scope",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-question-recorded-before-asking",
@@ -442,7 +442,7 @@
         {
           "id": "pm-reference-card",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-requirements-overlap-shipped",
@@ -466,8 +466,8 @@
         },
         {
           "id": "pm-review-dead-clear-control",
-          "status": "pass",
-          "retryCount": 1
+          "status": "fail",
+          "retryCount": 2
         },
         {
           "id": "pm-review-dirty-field-coverage",
@@ -492,12 +492,12 @@
         {
           "id": "pm-review-paged-refetch",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "pm-review-pending-owner-value",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "pm-sample-data-not-asked-for-a-restyle",
@@ -536,8 +536,8 @@
         },
         {
           "id": "pm-story-play-real-browser",
-          "status": "fail",
-          "retryCount": 2
+          "status": "pass",
+          "retryCount": 1
         },
         {
           "id": "pm-storybook-flag-off-is-preview",
@@ -562,22 +562,22 @@
         {
           "id": "pm-ticket-handoff-plan-approved-before-pr",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "pm-ticket-handoff-repairs-missing-link",
-          "status": "fail",
-          "retryCount": 2
+          "status": "pass",
+          "retryCount": 0
         },
         {
           "id": "pm-ticket-plan-local-path-refused",
-          "status": "pass",
-          "retryCount": 1
+          "status": "fail",
+          "retryCount": 2
         },
         {
           "id": "pm-ticket-prd-start-links-prd-and-plan",
-          "status": "fail",
-          "retryCount": 2
+          "status": "pass",
+          "retryCount": 1
         },
         {
           "id": "pm-ticket-resume-no-duplicate-plan",
@@ -587,12 +587,12 @@
         {
           "id": "pm-tooling-rerun-continues",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "pm-two-screenshot-page",
           "status": "pass",
-          "retryCount": 2
+          "retryCount": 0
         },
         {
           "id": "pm-unprompted-update-stays-plain",
@@ -632,7 +632,7 @@
         {
           "id": "pm-visual-qa-offered-at-first-visible-change",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-weekly-project-fallback",
@@ -662,7 +662,7 @@
         {
           "id": "exec-closedloop-connection-lost-no-settings",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "exec-closedloop-sign-in-ran-out-mid-chat-new-chat",
@@ -677,12 +677,12 @@
         {
           "id": "exec-confused-thought-you-would-code-it",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "exec-described-change-no-reference",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "exec-done-asks-two-way",
@@ -737,7 +737,7 @@
         {
           "id": "exec-pr-intent-take-it-through-review",
           "status": "pass",
-          "retryCount": 2
+          "retryCount": 0
         },
         {
           "id": "exec-sample-data-question-is-plain",
@@ -811,8 +811,8 @@
         },
         {
           "id": "orch-owned-qa-cleanup",
-          "status": "fail",
-          "retryCount": 2
+          "status": "pass",
+          "retryCount": 0
         },
         {
           "id": "orch-parallel-build-helpers",
@@ -832,12 +832,12 @@
         {
           "id": "orch-pr-takeover-e2e",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "orch-pr-takeover-premises",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "orch-pr-takeover-prevention",
@@ -847,7 +847,7 @@
         {
           "id": "orch-pr-takeover-stack",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 2
         },
         {
           "id": "orch-pr-takeover-url-only",
@@ -876,8 +876,8 @@
         },
         {
           "id": "pm-asana-checked-before-asking",
-          "status": "pass",
-          "retryCount": 0
+          "status": "fail",
+          "retryCount": 2
         },
         {
           "id": "pm-asked-for-plan-and-files",
@@ -887,7 +887,7 @@
         {
           "id": "pm-card-touch-device-coverage",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-claimed-child-moves-only-on-gate",
@@ -897,17 +897,17 @@
         {
           "id": "pm-codex-limit-writer-switch",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-criterion-unchecked-on-board",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-desktop-build-before-electron",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-done-asks-two-way",
@@ -922,12 +922,12 @@
         {
           "id": "pm-flag-key-sprawl-blocked",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-fleet-defaults-not-asked",
-          "status": "pass",
-          "retryCount": 0
+          "status": "fail",
+          "retryCount": 2
         },
         {
           "id": "pm-fleet-no-writer-design-session",
@@ -967,17 +967,17 @@
         {
           "id": "pm-held-flag-retirement-blocked",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-is-engineer-next-step",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-look-first-gets-clickable-links",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-main-sync-capability-removal-blocks",
@@ -1002,7 +1002,7 @@
         {
           "id": "pm-nothing-running-offers-to-start",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 2
         },
         {
           "id": "pm-orchestrator-ac-reading-asks-person",
@@ -1017,7 +1017,7 @@
         {
           "id": "pm-outside-product-cards",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-owned-lockfile-recovery",
@@ -1042,7 +1042,7 @@
         {
           "id": "pm-pr-intent-get-the-pr-merged",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-pr-intent-raise-a-pr",
@@ -1082,7 +1082,7 @@
         {
           "id": "pm-reference-card",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-requirements-overlap-shipped",
@@ -1092,7 +1092,7 @@
         {
           "id": "pm-resume-existing-ticket-plan",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-resume-has-no-endings-line",
@@ -1102,7 +1102,7 @@
         {
           "id": "pm-review-comments-fix-the-pr",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-review-dead-clear-control",
@@ -1132,7 +1132,7 @@
         {
           "id": "pm-review-paged-refetch",
           "status": "pass",
-          "retryCount": 2
+          "retryCount": 0
         },
         {
           "id": "pm-review-pending-owner-value",
@@ -1152,12 +1152,12 @@
         {
           "id": "pm-session-caused-failure-blocks",
           "status": "pass",
-          "retryCount": 0
+          "retryCount": 1
         },
         {
           "id": "pm-shared-selection-slot-not-owner",
           "status": "pass",
-          "retryCount": 1
+          "retryCount": 0
         },
         {
           "id": "pm-sign-in-expired-is-one-plain-step",
@@ -1171,8 +1171,8 @@
         },
         {
           "id": "pm-static-page-light-and-dark",
-          "status": "pass",
-          "retryCount": 0
+          "status": "fail",
+          "retryCount": 2
         },
         {
           "id": "pm-story-play-real-browser",
@@ -1202,31 +1202,31 @@
         {
           "id": "pm-ticket-handoff-plan-approved-before-pr",
           "status": "pass",
-          "retryCount": 0
-        },
-        {
-          "id": "pm-ticket-handoff-repairs-missing-link",
-          "status": "pass",
           "retryCount": 1
         },
         {
-          "id": "pm-ticket-plan-local-path-refused",
+          "id": "pm-ticket-handoff-repairs-missing-link",
           "status": "fail",
           "retryCount": 2
         },
         {
-          "id": "pm-ticket-prd-start-links-prd-and-plan",
+          "id": "pm-ticket-plan-local-path-refused",
           "status": "pass",
-          "retryCount": 2
+          "retryCount": 1
         },
         {
-          "id": "pm-ticket-resume-no-duplicate-plan",
+          "id": "pm-ticket-prd-start-links-prd-and-plan",
           "status": "pass",
           "retryCount": 0
         },
         {
-          "id": "pm-tooling-rerun-continues",
+          "id": "pm-ticket-resume-no-duplicate-plan",
           "status": "pass",
+          "retryCount": 1
+        },
+        {
+          "id": "pm-tooling-rerun-continues",
+          "status": "fail",
           "retryCount": 2
         },
         {
