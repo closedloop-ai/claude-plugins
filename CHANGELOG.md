@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- ISS-15191: Scope visual exceptions by page and surface, bind `Done when` criteria, and record a disposition question with the operator's verbatim answer. Count remote heavy-slot holders for local writers, recover saved writers in place, and distinguish forced Git pushes from quoted text.
+- ISS-15191: Scope visual exceptions by page and surface, bind `Done when` criteria in review context while the shared criteria reader keeps its heading rules, and record a disposition question with the operator's verbatim answer. Count remote heavy-slot holders for local writers, recover saved writers in place, and distinguish forced Git pushes from quoted text.
 - ISS-15192 and ISS-14065: Resolve static PR arguments, apply the fleet role and ruling checks to direct Codex launches, and exclude fetched default-branch history from push readiness, proof scope, and ready-head checks. Merge and shell guards use resolved arguments and parsed controls. E2E evidence checks verify the slot invocation and its head.
 - ISS-15150: Document when to run the visual QA critic on a local UI commit and when to rerun it before declaring a new commit ready. Include the same steps in the refusal for uncommitted changes.
 - ISS-15151: Count a held machine E2E lock toward the local or remote heavy-slot cap and name the holder when admission is refused.
