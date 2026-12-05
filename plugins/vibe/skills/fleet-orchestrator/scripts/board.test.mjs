@@ -1,4 +1,5 @@
 import { releaseSuiteProblem } from "./board.mjs";
+import { readyVisualQa } from "./board-release.mjs";
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -334,6 +335,51 @@ test('the pushed head is read from gh for a row with a PR and repo', (t) => {
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'acme/app', '--head', 'old']).status, 0);
   const stale = run([dir, 'status'], { BOARD_GH: gh });
   assert.match(stale.stdout, /^STALE w1 board head old, pushed pushed-7$/m);
+});
+
+test('ISS-14065 and ISS-15192 exclude freshly fetched default ancestry with a stale PR base', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-check-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const wt = gitRepo(t);
+  const git = (...args) => execFileSync('git', ['-C', wt, '-c', 'user.name=Test', '-c', 'user.email=test', ...args], { encoding: 'utf8' }).trim();
+  const oldBase = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'writer');
+  git('commit', '-q', '--allow-empty', '-m', 'writer change');
+  const writer = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'trunk', oldBase);
+  mkdirSync(path.join(wt, 'plugins', 'example', '.claude-plugin'), { recursive: true });
+  writeFileSync(path.join(wt, 'plugins', 'example', '.claude-plugin', 'plugin.json'), '{"version":"1.0.1"}\n');
+  git('add', 'plugins');
+  git('commit', '-qm', 'new default branch release');
+  const inherited = git('rev-parse', 'HEAD');
+  const origin = path.join(dir, 'origin.git');
+  git('init', '-q', '--bare', origin);
+  git(`--git-dir=${origin}`, 'fetch', '-q', wt, 'trunk:trunk');
+  git('remote', 'add', 'origin', origin);
+  git('fetch', '-q', 'origin');
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git('switch', '-q', 'writer');
+  git('merge', '-q', '--no-ff', 'origin/trunk', '-m', 'sync the default branch');
+  const head = git('rev-parse', 'HEAD');
+  const file = path.join(dir, 'board.json');
+  const board = { writers: { w: { tickets: ['ISS-1'], worktree: wt, branch: 'writer', head, ready: head, readyHeads: [writer, head],
+    visualQa: { head, required: false }, pr: '77', repo: 'acme/app', prOpenedAt: '2026-11-01T00:00:00Z' } } };
+  writeFileSync(file, JSON.stringify(board));
+  const gh = path.join(dir, 'gh');
+  writeFileSync(gh, `#!/bin/sh\ncase "$*" in\n *baseRefOid*) echo ${oldBase} ;;\n *state*) echo OPEN ;;\n *) echo ${oldBase} ;;\nesac\n`);
+  chmodSync(gh, 0o755);
+  const env = { BOARD_GH: gh };
+  const watched = run([dir, 'watch-lines'], env);
+  const pushed = run([dir, 'push-check', 'w', '--head', head], env);
+  assert.equal(watched.status, 0, watched.stderr);
+  assert.doesNotMatch(watched.stdout, /UNREADY-COMMIT|PUSH-READY-UNKNOWN/);
+  assert.equal(pushed.status, 0, pushed.stdout + pushed.stderr);
+  assert.match(pushed.stdout, /^READY w /);
+  board.writers.w.readyHeads = [head];
+  writeFileSync(file, JSON.stringify(board));
+  const undeclared = run([dir, 'watch-lines'], env);
+  assert.match(undeclared.stdout, new RegExp(`UNREADY-COMMIT w ${writer}`));
+  assert.doesNotMatch(undeclared.stdout, new RegExp(`UNREADY-COMMIT w ${inherited}`));
 });
 
 test('trusted stacked parent ancestry is excluded without declaring parent commits ready', t => {
@@ -835,6 +881,16 @@ const uiWriter = (t, files) => {
   });
   return { wt, git, heads };
 };
+
+test('ready visual QA excludes UI paths inherited from the fetched default after a stale base pin', (t) => {
+  const { wt, git, heads } = uiWriter(t, ['apps/app/header.tsx', 'README.md', 'apps/app/footer.tsx']);
+  const oldBase = git('rev-parse', `${heads[0]}^`);
+  git('update-ref', 'refs/remotes/origin/trunk', heads[0]);
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  const row = { worktree: wt, trustedBase: { oid: oldBase } };
+  assert.equal(readyVisualQa(row, heads[1]).required, false);
+  assert.throws(() => readyVisualQa(row, heads[2]), /visual QA is required/);
+});
 
 test('a UI head is called ready only with dispositioned visual QA findings for that head, and push-check rechecks them (a UI PR was reported ready with no visual QA)', (t) => {
   const dir = tempDir(t);

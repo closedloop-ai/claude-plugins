@@ -263,6 +263,13 @@ test('AC 18 the loop exits within a poll once its program dir is removed mid-wai
 const away = (extra = {}) => ({ activity: NOW - 60_000, clean: true, records: [], logs: [], holders: [], ...extra });
 const remoteFindings = (read, input = {}) => findings({ board: board({ writers: { w1: working({ where: 'remote' }) } }), remote: () => read, ...input });
 
+test('ISS-15191 a local writer holding only a remote heavy slot is running', () => {
+  const check = (owner) => findings({ board: board({ writers: { w1: working({ where: 'local' }) } }),
+    activity: () => Date.parse(ago(26)), remoteHolders: [{ owner, cwd: '/remote/work/w1' }] });
+  assert.deepEqual(check('w1 heavy lane'), []);
+  assert.match(check('w10 heavy lane')[0], /^NOTHING-RUNNING w1:/);
+});
+
 test('AC 18 a remote writer is checked for running work like a local one', () => {
   const nothing = 'NOTHING-RUNNING w1: no slot-held step and no worktree change for over 15m; check work is running for it';
   assert.deepEqual(remoteFindings(away({ activity: NOW - 16 * 60_000 })), [nothing]);
@@ -313,6 +320,12 @@ test('AC 18 a pass reads a remote writer through its configured host', (t) => {
   const run = () => cli({ ...env, PATH: `${bin}:${env.PATH}` }, 'run', dir);
   const found = run();
   assert.deepEqual(found.stdout.trim().split('\n').map((line) => line.split(':')[0]), ['WASTE-UNCREDITED w1', 'WASTE-RERUN w1', 'WASTE-RETRY w1', 'worker-check'], found.stdout + found.stderr);
+  const future = new Date(Date.now() + 16 * 60_000).toISOString();
+  writeBoard(dir, { writers: { w1: { tickets: ['ISS-1'], where: 'local', worktree, updatedAt: new Date().toISOString(), startedAt: new Date().toISOString() } } });
+  writeFileSync(path.join(lock, 'owner'), 'w1 heavy lane');
+  const active = cli({ ...env, PATH: `${bin}:${env.PATH}` }, 'run', dir, '--now', future);
+  assert.doesNotMatch(active.stdout, /^NOTHING-RUNNING w1:/m);
+  writeBoard(dir, { writers: { w1: { tickets: ['ISS-1'], where: 'remote', worktree, updatedAt: new Date().toISOString(), startedAt: new Date().toISOString() } } });
   writeFileSync(path.join(worktree, '.git', 'vibe-lane-results.json'), '{broken');
   assert.match(run().stdout, /^REMOTE-UNREADABLE w1: /m);
   writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\nexit 255\n');

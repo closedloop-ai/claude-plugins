@@ -31,17 +31,44 @@ const PANE_NAME_MAX = 8;
 const REVIEW_RECEIPTS = "skills/handoff/scripts/review-receipts.mjs";
 
 const CODEX_GLOBAL_VALUES = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox",
-  "-a", "--ask-for-approval", "-C", "--cd", "--add-dir", "--enable", "--disable", "--local-provider", "-i", "--image"]);
+  "-a", "--ask-for-approval", "-C", "--cd", "--add-dir", "--enable", "--disable", "--local-provider", "-i", "--image",
+  "--remote", "--remote-auth-token-env"]);
+const CODEX_PROMPT_VALUES = new Set([...CODEX_GLOBAL_VALUES, "--base", "--commit", "--title", "--thread-source",
+  "--cyber-access-program", "--output-schema", "--color", "-o", "--output-last-message"]);
+const CODEX_PROMPT_SWITCHES = new Set(["--uncommitted", "--strict-config", "--oss", "--approve-for-me", "--worktree",
+  "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "--trust",
+  "--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"]);
 
 /** The executable subcommand, after global options; quoted prompts and ordinary state commands are data. */
-function rawCodexLaunch(words) {
-  if (path.basename(words?.[0] ?? "") !== "codex") return false;
+function codexLaunchAt(words) {
+  if (path.basename(words?.[0] ?? "") !== "codex") return -1;
   let i = 1;
   while (words[i]?.startsWith("-")) {
     if (words[i] === "--") { i++; break; }
     i += CODEX_GLOBAL_VALUES.has(words[i]) ? 2 : 1;
   }
-  return ["exec", "e", "review"].includes(words[i]);
+  return ["exec", "e", "review"].includes(words[i]) ? i : -1;
+}
+
+/** Read the positional Codex brief. An option value, absent prompt, or unknown argument form grants no role. */
+function codexBrief(args) {
+  let prompt = null;
+  let options = true;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === null) return "";
+    if (options && arg === "--") { options = false; continue; }
+    if (options && arg.startsWith("-") && arg !== "-") {
+      const option = arg.split("=", 1)[0];
+      if (CODEX_PROMPT_VALUES.has(option)) {
+        if (arg === option) index += 1;
+      } else if (!CODEX_PROMPT_SWITCHES.has(arg)) return "";
+    } else {
+      if (prompt !== null) return "";
+      prompt = arg;
+    }
+  }
+  return prompt ?? "";
 }
 
 /**
@@ -65,8 +92,14 @@ export function fleetLaunchGuard(event, home, env = process.env) {
     const problem = plainWriterProblem(lines, event, env);
     return problem ? deny(`${problem} ${FLEET_ROUTES}`) : null;
   }
-  if (!commandCalls(input.command, eventCwd(event)).some(({ words, value }) => rawCodexLaunch(words.map(word => value(word) ?? word)))) return null;
-  return deny(FLEET_ROUTES);
+  for (const { words = [], valueAt } of commandCalls(input.command, eventCwd(event), { trackArguments: true })) {
+    const args = words.map((word, index) => valueAt(index, word));
+    const launch = codexLaunchAt(args.map((arg, index) => arg ?? words[index]));
+    if (launch < 0) continue;
+    const problem = plainWriterProblem(codexBrief(args.slice(launch + 1)).split("\n"), event, env);
+    if (problem) return deny(`${problem} ${FLEET_ROUTES}`);
+  }
+  return null;
 }
 
 const FLEET_ROUTES = "Fleet ticket analysis uses dist/claude-worker.mjs with vibe-requirements-worker in sessionless startup mode. "

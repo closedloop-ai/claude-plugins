@@ -131,6 +131,10 @@ test("ISS-13846 AC-3 remote tier carries only an exact-head Desktop displayless 
     assert.ok(calls[0].command.includes(token), token);
   assert.ok(!calls[1].command.includes("--native-desktop"));
   assert.deepEqual(tierEvidenceProblems(capability, [desktop], liveProbe), []);
+  const beforeExample = calls.length;
+  const example = { ...capability, remote: { ...capability.remote, command: `printf '%s' '${capability.remote.command}'` } };
+  assert.equal(specExecutionLimitation(example, desktop, commit, liveProbe), null);
+  assert.equal(calls.length, beforeExample, "a quoted command example cannot select the remote probe");
   const wrongHeadReceipt = { ...receipt, probe: { ...receipt.probe,
     command: `zsh -lic '~/vibe-remote/e2e-slot.sh --head ${commit}bad --native-desktop owner probe'` } };
   const wrongHeadBytes = JSON.stringify(wrongHeadReceipt);

@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { bktPrAt, commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
+import { shellArgumentSpelling } from "./command-segments.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { inVibeSession } from "./foreground-guard.mjs";
 import { gatePath, handoffGateProblem, resolvePrBase } from "../lib/handoff/scripts/handoff-gate-check.mjs";
@@ -53,7 +54,7 @@ export function createsPullRequest(command) {
 /** Resolve each PR call against its execution scope, so child cwd and variables cannot escape. */
 export function prCreateCalls(command, initialCwd) {
   const calls = [];
-  for (const call of commandCalls(command, initialCwd)) {
+  for (const call of commandCalls(command, initialCwd, { trackArguments: true })) {
     const { words, cwd, remote, uncertainCwd, unresolvedTarget, unresolvedExecutable } = call;
     if (unresolvedExecutable) {
       calls.push({ cwd, remote, uncertainCwd, unresolvedTarget, unresolvedExecutable });
@@ -67,28 +68,42 @@ export function prCreateCalls(command, initialCwd) {
     if (actionAt < 0) continue;
     let base = null;
     let bodyFile = null;
+    let bodyArgumentProblem = null;
     let head = null;
     let title;
     const repositoryOverrides = [];
+    const argumentProblems = new Map();
+    const resolve = (name, index, raw) => {
+      const value = call.valueAt(index, raw);
+      if (value === null) argumentProblems.set(name, `${name} ${JSON.stringify(shellArgumentSpelling(raw) ?? "(missing)")}`);
+      else argumentProblems.delete(name);
+      return value;
+    };
+    const body = (index, raw) => {
+      // Keep the diagnostic tied to the argument even when expansion produced no known path.
+      const value = call.valueAt(index, raw);
+      bodyArgumentProblem = value === "-" ? "standard input (-)" : value === null ? shellArgumentSpelling(raw) ?? "(missing)" : null;
+      return value === "-" ? null : value;
+    };
     for (let i = 1; i < actionAt; i += 1) {
       const word = words[i];
-      if (word === "--repo" || word === "-R") repositoryOverrides.push(words[++i] ?? "");
-      else if (word.startsWith("--repo=")) repositoryOverrides.push(word.slice(7));
-      else if (/^-R.+/.test(word)) repositoryOverrides.push(word.slice(word.startsWith("-R=") ? 3 : 2));
+      if (word === "--repo" || word === "-R") repositoryOverrides.push(resolve("--repo", ++i, words[i]));
+      else if (word.startsWith("--repo=")) repositoryOverrides.push(resolve("--repo", i, word.slice(7)));
+      else if (/^-R.+/.test(word)) repositoryOverrides.push(resolve("--repo", i, word.slice(word.startsWith("-R=") ? 3 : 2)));
     }
     for (let i = actionAt + 2; i < words.length; i += 1) {
       const word = words[i];
       if (["--base", "-B", "--body-file", "-F", "--head", "-H", "--repo", "-R"].includes(word)) {
         const value = words[++i];
-        if (word === "--base" || word === "-B") base = value;
-        else if (word === "--head" || word === "-H") head = value ?? "";
-        else if (word === "--repo" || word === "-R") repositoryOverrides.push(value ?? "");
-        else bodyFile = value;
-      } else if (word.startsWith("--base=")) base = word.slice(7);
-      else if (word.startsWith("--body-file=")) bodyFile = word.slice(12);
-      else if (word.startsWith("--head=")) head = word.slice(7);
-      else if (word.startsWith("--repo=")) repositoryOverrides.push(word.slice(7));
-      else if (/^-R.+/.test(word)) repositoryOverrides.push(word.slice(word.startsWith("-R=") ? 3 : 2));
+        if (word === "--base" || word === "-B") base = resolve("--base", i, value);
+        else if (word === "--head" || word === "-H") head = resolve("--head", i, value) ?? "";
+        else if (word === "--repo" || word === "-R") repositoryOverrides.push(resolve("--repo", i, value));
+        else bodyFile = body(i, value);
+      } else if (word.startsWith("--base=")) base = resolve("--base", i, word.slice(7));
+      else if (word.startsWith("--body-file=")) bodyFile = body(i, word.slice(12));
+      else if (word.startsWith("--head=")) head = resolve("--head", i, word.slice(7));
+      else if (word.startsWith("--repo=")) repositoryOverrides.push(resolve("--repo", i, word.slice(7)));
+      else if (/^-R.+/.test(word)) repositoryOverrides.push(resolve("--repo", i, word.slice(word.startsWith("-R=") ? 3 : 2)));
       else if (word === "--title" || word === "-t") title = words[++i];
       else if (word.startsWith("--title=")) title = word.slice(8);
       else if (PR_CREATE_DATA_OPTIONS.has(word)) i += 1;
@@ -96,10 +111,10 @@ export function prCreateCalls(command, initialCwd) {
         const attached = /^-([BFHt])(?:=(.*)|(.+))$/.exec(word);
         if (attached) {
           const value = attached[2] ?? attached[3];
-          if (attached[1] === "B") base = value;
-          else if (attached[1] === "F") bodyFile = value;
+          if (attached[1] === "B") base = resolve("--base", i, value);
+          else if (attached[1] === "F") bodyFile = body(i, value);
           else if (attached[1] === "t") title = value;
-          else head = value;
+          else head = resolve("--head", i, value);
         }
       }
     }
@@ -115,7 +130,7 @@ export function prCreateCalls(command, initialCwd) {
     const inlineFindings = Object.hasOwn(call.env, "VISUAL_QA_FINDINGS") ? call.exported.VISUAL_QA_FINDINGS : null;
     calls.push({ cwd, base, head, title, bodyFile: bodyFile ? path.resolve(cwd, bodyFile) : null,
       findings: typeof inlineFindings === "string" && inlineFindings !== "" && inlineFindings !== UNKNOWN_VALUE ? path.resolve(cwd, inlineFindings) : null,
-      repositoryOverrides, remote, uncertainCwd, unresolvedTarget });
+      repositoryOverrides, remote, uncertainCwd, unresolvedTarget, bodyArgumentProblem, argumentProblems: [...argumentProblems.values()] });
   }
   return calls;
 }
@@ -416,6 +431,10 @@ function checkPublication(event, calls, home) {
     if (call.uncertainCwd) {
       return refuse(`unresolved shell cwd ${call.unresolvedTarget ?? "unknown"} from ${call.cwd} cannot prove a local vibe handoff gate`, LITERAL_CWD_RETRY);
     }
+    if (call.bodyArgumentProblem !== null && call.bodyArgumentProblem !== undefined) {
+      return refuse(`PR body-file ${JSON.stringify(call.bodyArgumentProblem)} could not be read as a resolved file`, "pass one literal readable path to --body-file or -F, then rerun gh pr create");
+    }
+    if (call.argumentProblems?.length) return refuse(`${call.argumentProblems.join(", ")} could not be resolved`, LOCAL_RETRY);
     let target = targets[index];
     if (!target && !vibeNamedHead(call.head)) {
       // An unresolvable non-Vibe head (remote-only, a fork, another repository) is judged by the

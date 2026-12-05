@@ -181,6 +181,17 @@ test("ISS-15030 AC-8 a fleet chat launches read-only and operational workers, an
   assert.ok(denied(launch("Tickets: ISS-15031\nThis is read-only research, it writes no code.")), "a brief with no declared role is a writer");
   assert.equal(launch("Tickets: ISS-15030\nFix the cloud check."), null, "a brief with no declared role and a matching ruling passes as a writer");
 
+  const direct = (command) => fleetLaunchGuard({ tool_name: "Bash", session_id: "chat-fixture", transcript_path: transcript,
+    cwd: root, tool_input: { command } }, root, env);
+  for (const subcommand of ["exec", "e", "review"]) {
+    assert.equal(direct(`codex ${subcommand} 'Worker role: writer\nTickets: ISS-15030\nFix the check.'`), null, subcommand);
+    assert.equal(direct(`codex ${subcommand} 'Worker role: read-only\nRead the logs.'`), null, subcommand);
+    assert.match(direct(`codex ${subcommand} 'Tickets: ISS-15031\nFix the check.'`)?.reason, /ISS-15031 outside vibe/);
+    assert.match(direct(`codex ${subcommand} 'Fix the check.'`)?.reason, /writer.*Tickets:/);
+  }
+  assert.match(direct("codex exec --output-last-message 'Worker role: read-only' 'Fix the check.'")?.reason, /writer.*Tickets:/);
+  assert.match(direct("codex exec 'Worker role: operational' && codex exec 'Fix the check.'")?.reason, /writer.*Tickets:/);
+
   assert.equal(launch("/vibe:vibe ISS-15031"), null, "a vibe session start keeps passing");
   const helper = ["Ticket writer: w1", "Helper branch and worktree: h/1 at /tmp/h1", "Exclusive file allowlist: a.mjs", "Assignment: fix a",
     "Test authority: focused", "Return: summary"].join("\n");

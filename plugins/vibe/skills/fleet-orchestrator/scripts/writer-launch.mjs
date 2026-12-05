@@ -53,12 +53,11 @@ export function threadCwd(worktree) {
 
 /**
  * Whether a saved thread whose first turn ended before `vibe new` may take this turn: only a
- * `$vibe` brief for the thread's own ticket, while its worktree still does not exist. Returns the
+ * `$vibe` brief for the thread's own ticket. The caller verifies any existing worktree. Returns the
  * reason it may not, or null.
  */
 export function recoveryTurnProblem(saved, prompt) {
   const recovery = `a thread whose first turn created no session takes only a $vibe ${saved.ticket ?? '<ticket>'} recovery turn`;
-  if (existsSync(saved.cwd)) return `no vibe session record in ${saved.cwd}; the first $vibe turn must create it before any resume`;
   if (!VIBE_PROMPT.test(String(prompt ?? ''))) return `no vibe session record in ${saved.cwd} yet; ${recovery}`;
   const ticket = vibeBriefTicket().exec(prompt)?.[1];
   if (!ticket || (saved.ticket && ticket !== saved.ticket)) {

@@ -577,6 +577,9 @@ record turn (section 5, step 6). Then follow "Resuming" below.
    `origin/main`. The live ticket is assigned to that person. If it refuses
    because the slug is taken, derive a different slug and run it again;
    never search previous sessions to resolve it.
+   On a saved writer's `$vibe <same ticket>` turn with an existing recordless
+   worktree, add `--recover` and pass its bound worktree, slug, and ticket.
+   `new` records the session in place and preserves its changes.
 5. Record this conversation as the session's orchestrator. In Codex run
    `node scripts/vibe-sessions.mjs codex-sessions --worktree "<wt>"` (it reads
    `CODEX_THREAD_ID`). In Claude Code run `node scripts/vibe-sessions.mjs

@@ -345,6 +345,18 @@ test("ISS-14694 AC-3 AC-4: an N/A with no reason stays a GAP", () => {
   }
 });
 
+test("ISS-15191 a Desktop cell can be N/A on one page while the other page still requires Desktop", () => {
+  const criterion = { ...picker, text: "Show the picker on Desktop" };
+  const pages = ["Sessions", "Documents"];
+  const rows = [code(picker.id), visual(picker.id, "Sessions", "Web"), visual(picker.id, "Documents", "Desktop")];
+  const applies = [{ ...onlySessions("Sessions has no Desktop route"), surfaces: ["Web"] },
+    { criterion: picker.id, pages: ["Documents"], reason: "Documents has a Desktop route" }];
+  const run = (apply, captures = rows) => reviewGaps([criterion], review(captures, { pages, otherPages: [], applies: apply }), passing);
+  assert.deepEqual(gapLines(run(applies)), ["N/A ISS-1 AC-1: pages Sessions; surfaces Desktop: Sessions has no Desktop route"]);
+  assert.match(gapLines(run([applies[0]])).join("\n"), /drops Desktop, which the criterion names/);
+  assert.match(gapLines(run(applies, rows.slice(0, 2))).join("\n"), /no visual QA capture for Documents on Desktop/);
+});
+
 test("ISS-14694 AC-1 AC-3: a declaration never drops a page or surface the criterion names or covers with every-page wording", () => {
   const refused = (text, entry, extra = {}) => reviewGaps([{ ...picker, text }], pickerReview({ applies: [{ criterion: "ISS-1:AC-1", reason: "x", ...entry }], ...extra }), passing).gaps[0]?.missing[0];
   assert.equal(refused("The Documents bulk picker lists Remove project last", { pages: ["Sessions"] }), "declaration refused: it drops Documents, which the criterion names");
@@ -523,6 +535,31 @@ const readRulings = (file) => {
   if (file !== "/program/rulings.md") throw new Error(`ENOENT: no such file, open '${file}'`);
   return RULINGS;
 };
+
+test("ISS-15191 the writer records a verbatim short answer with its question in the program's ruling index", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "record-disposition-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "rulings.md");
+  writeFileSync(file, '# Rulings\n\n## 2026-12-04 operator decisions\n- Earlier decision.\n');
+  const question = "Do you accept the Desktop cells for ISS-1 AC-2 as not applicable?";
+  const answer = 'i accept them, even the "Desktop" cell';
+  const record = (prompt) => {
+    const result = spawnSync(process.execPath, [new URL('./rulings-check.mjs', import.meta.url).pathname,
+      '--record-answer', '--program', file, '--date', '2026-12-04', '--source', 'AskUserQuestion: chat',
+      '--question', prompt, '--answer', answer], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return JSON.parse(result.stdout).line;
+  };
+  const scoped = record(question);
+  const unscoped = record("Do you accept those cells as not applicable?");
+  const text = readFileSync(file, "utf8");
+  const entry = (line) => disposeGaps([gap("ISS-1", "AC-2")], [{ ...dispose("ISS-1:AC-2", line), rulings: file }], { read: () => text });
+  assert.equal(entry(scoped).disposed.length, 1);
+  assert.match(entry(unscoped).gaps[0].missing.at(-1), /names neither ISS-1/);
+  const ruling = readOperatorRuling(text.split("\n")[scoped - 1]).ruling;
+  assert.equal(ruling.question, question);
+  assert.equal(ruling.quote, answer);
+});
 const dispose = (criterion, line, rulings = "/program/rulings.md") => ({ criterion, rulings, line });
 
 test("ISS-14694 AC-5: a gap disposed by a cited operator ruling that names its ticket or criterion does not block, and is printed with its citation", () => {

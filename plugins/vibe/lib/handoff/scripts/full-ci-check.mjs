@@ -1,4 +1,4 @@
-// Surface the whole lanes owed for a pull request head containing fetched origin/main.
+// Surface the whole lanes owed for a pull request head containing the fetched default branch.
 // Workflow repositories declare their jobs in vibe-handoff-paths.json. pnpm/Turbo workspaces declare package tests
 // and compatibility scripts in their manifests. Focused tests remain useful for development and push checks warn.
 //
@@ -15,6 +15,7 @@ import { checkoutBitbucket } from "../../vibe/scripts/code-host.mjs";
 import { hostCiDefinition, pipelineEvidenceProblem } from "../../vibe/scripts/bitbucket-ci.mjs";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
+import { fetchedDefaultBranch } from "../../vibe/scripts/fetched-default.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
@@ -54,14 +55,9 @@ function gitStatus(worktree, args) {
   return result.status;
 }
 
-function fetchedMain(worktree) {
-  try { return git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]).trim(); }
-  catch { return null; }
-}
-
-function mainAncestryNotice(worktree, head, main) {
-  if (!main || gitStatus(worktree, ["merge-base", "--is-ancestor", main, head]) === 0) return null;
-  return `PR head ${head.slice(0, 12)} does not contain fetched origin/main ${main.slice(0, 12)}. Merge or rebase onto it and rerun the lanes`;
+function defaultAncestryNotice(worktree, head, fetched) {
+  if (!fetched || gitStatus(worktree, ["merge-base", "--is-ancestor", fetched.oid, head]) === 0) return null;
+  return `PR head ${head.slice(0, 12)} does not contain fetched ${fetched.ref.replace(/^refs\/remotes\//, "")} ${fetched.oid.slice(0, 12)}. Merge or rebase onto it and rerun the lanes`;
 }
 
 /** Whether the committed source uses pnpm and Turbo to define package test lanes. */
@@ -70,18 +66,18 @@ export function declaresPackageLanes(worktree, head) {
   return has(PNPM_WORKSPACE) && (has("turbo.json") || has("turbo.jsonc"));
 }
 
-/** Derive whole tasks from committed workspace manifests and the diff against fetched origin/main. */
+/** Derive whole tasks from committed workspace manifests and the diff against the fetched default. */
 export function packageLaneRequirements(worktree, head) {
   if (!declaresPackageLanes(worktree, head)) return null;
-  const main = fetchedMain(worktree);
-  const problem = main ? mainAncestryNotice(worktree, head, main) : "fetch origin/main before checking package test lanes";
+  const fetched = fetchedDefaultBranch((...args) => git(worktree, args));
+  const problem = fetched ? defaultAncestryNotice(worktree, head, fetched) : "fetch the default branch before checking package test lanes";
   if (problem) return { problem, lanes: [] };
 
   const patterns = (workspacePackages(git(worktree, ["show", `${head}:${PNPM_WORKSPACE}`])) ?? ["**"])
     .map((pattern) => ({ exclude: pattern.startsWith("!"), glob: globMatcher(pattern.replace(/^!/, "").replace(/^\.\//, "").replace(/\/$/, "")) }));
   const matches = (directory) => patterns.some(({ exclude, glob }) => !exclude && glob.test(directory))
     && !patterns.some(({ exclude, glob }) => exclude && glob.test(directory));
-  const changed = git(worktree, ["diff", "--name-only", "--no-renames", "-z", main, head, "--"]).split("\0").filter(Boolean);
+  const changed = git(worktree, ["diff", "--name-only", "--no-renames", "-z", fetched.oid, head, "--"]).split("\0").filter(Boolean);
   if (!changed.length) return { lanes: [] };
   const directories = readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
     .split("\0").filter((file) => file.endsWith("/package.json")).map((file) => path.posix.dirname(file)).filter(matches);
@@ -165,15 +161,15 @@ export function unrunCiLanes(worktree, head, { exactCommit = false, declared = d
 function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, branch } = {}) {
   const bitbucket = checkoutBitbucket(worktree);
   const declared = hostCiDefinition(bitbucket?.kind, worktree, head, declaredWorkflowLanes);
-  const main = declared ? fetchedMain(worktree) : null;
-  const problem = mainAncestryNotice(worktree, head, main);
+  const fetched = declared ? fetchedDefaultBranch((...args) => git(worktree, args)) : null;
+  const problem = defaultAncestryNotice(worktree, head, fetched);
   if (problem) return { declared, problem, missing: [] };
   if (bitbucket) {
     const pipeline = pipelineEvidenceProblem(bitbucket, declared, head, branch ?? git(worktree, ["branch", "--show-current"]).trim());
     const covered = pipeline && quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE);
     return { declared, bitbucket: true, problem: covered ? null : pipeline, missing: [] };
   }
-  return { declared, problem: null, missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(main), declared }) };
+  return { declared, problem: null, missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared }) };
 }
 
 /** Get the chat decision lanes, or the existing evidence requirement for direct Bitbucket publication. */

@@ -11,6 +11,8 @@
 //        rulings-check.mjs --sequencing <candidate rulings.md> [--pr-tickets <PR-number-to-ticket JSON>]
 //        rulings-check.mjs --record-sequencing <candidate ruling> --program <rulings.md>
 //          --links <confirmed BLOCKS links JSON> [--pr-tickets <PR-number-to-ticket JSON>]
+//        rulings-check.mjs --record-answer --program <rulings.md> --date <YYYY-MM-DD> --source <channel: locator>
+//          --question <recorded question> --answer <verbatim answer> [--operator <configured name>]
 //
 // A ruling in a record is a line `Ruling <anything>: <decision>` (the resume
 // log's `- Ruling (operator): ...`, or the same line in a QA record). The
@@ -39,7 +41,8 @@
 // ruling names that ticket or its PRD (`--ruling` with `--scope`): rollout
 // tickets were once closed DONE on a ruling about a different surface.
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { parseArgs } from "node:util";
 import { issueKey, requirementsKey, trackerKey } from "../../vibe/scripts/tracker-key.mjs";
 import { criteriaStates, visibleMarkdownLines } from "./criteria-list.mjs";
@@ -238,6 +241,7 @@ export function exactOperatorRuling(program, { quote, source, ticket }) {
 export function separationRuling(program, reason, tickets) {
   for (const match of program.matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
+    if (recordedExchange(decision)) continue;
     const quoted = /^["“]([^"”]+)["”]/u.exec(decision)?.[1] ?? decision;
     if (quoted === reason && rulingNamesScope(decision, tickets)) return { date, channel, source, decision };
   }
@@ -251,13 +255,14 @@ export function separationRuling(program, reason, tickets) {
 export function operatorTicketRuling(program, ticket) {
   for (const match of String(program ?? "").matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
-    if (channel !== "ticket" && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) return { date, channel, source, decision };
+    if (channel !== "ticket" && !recordedExchange(decision) && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) return { date, channel, source, decision };
   }
   return null;
 }
 
 /** A dated operator ruling line: its channel, its optional source after a colon, and its decision. */
 const OPERATOR_RULING = /^\s*[-*]\s*Ruling\s+(\d{4}-\d{2}-\d{2})\s+\((operator message|AskUserQuestion)(?::\s*([^)]*?))?\s*\):\s*(\S.*)$/;
+const EXCHANGE = /^Answer: ("(?:[^"\\]|\\.)*"); Question: ("(?:[^"\\]|\\.)*")$/u;
 const LOCATOR_CHANNELS = new Set(["chat", "slack", "dm", "email", "call", "meeting"]);
 const ZONE = String.raw`(?:Z|[+-]\d{2}:?\d{2})?(?:AM|PM)?(?:CT|CST|CDT|UTC)?`;
 const TIME = new RegExp(String.raw`^~?(?:T|\d{4}-\d{2}-\d{2}(?:T\d{1,2}:\d{2}(?::\d{2})?${ZONE})?|T?\d{1,2}:\d{2}(?::\d{2})?${ZONE})$`, "i");
@@ -297,14 +302,26 @@ function operatorSource(source, operator) {
  */
 export function readOperatorRuling(line, { operator = null } = {}) {
   const match = OPERATOR_RULING.exec(String(line ?? "").replace(/\r$/, ""));
+  const exchange = match ? recordedExchange(match[4]) : null;
   const quoted = match ? /^(?:"([^"“”\r\n]+)"|“([^"“”\r\n]+)”)/u.exec(match[4]) : null;
-  const quote = quoted?.[1] ?? quoted?.[2];
+  const quote = exchange?.quote ?? quoted?.[1] ?? quoted?.[2];
   if (!quote?.trim()) {
     return { problem: "is not an operator ruling (a dated `- Ruling YYYY-MM-DD (operator message|AskUserQuestion[: <the operator>][ <channel and time>]): \"<the operator's words>\"` line)" };
   }
   const [, date, channel, source = "", decision] = match;
   if (!operatorSource(source, operator)) return { problem: `is not an operator ruling: its source "${source}" ${OPERATOR_SOURCE_REFUSAL}` };
-  return { ruling: { date, channel, source, decision, quote } };
+  return { ruling: { date, channel, source, decision, quote, ...(exchange ? { question: exchange.question } : {}) } };
+}
+
+/** Decode only the named answer/question fields of an exchange, keeping either string verbatim. */
+function recordedExchange(decision) {
+  const match = EXCHANGE.exec(decision);
+  if (!match) return null;
+  try {
+    const quote = JSON.parse(match[1]);
+    const question = JSON.parse(match[2]);
+    return quote.trim() && question.trim() ? { quote, question } : null;
+  } catch { return null; }
 }
 
 /** Whether a ruling's attribution names an agent rather than a person. */
@@ -492,13 +509,37 @@ function recordSequencing(candidateFile, programFile, prTicketsFile, linksFile) 
   return { ok: true, ...requirements, missing: [], problems: [] };
 }
 
+/** Append a dated, citable decision to the program index, including an index organized by Markdown headings. */
+function recordAnswer({ program, date, source, operator, question, answer }) {
+  if (!program || path.basename(program) !== "rulings.md" || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")
+      || !source || !/^(?:operator message|AskUserQuestion):\s*\S/.test(source) || /[()\r\n]/.test(source) || !question?.trim() || !answer?.trim()) {
+    throw new Error("--record-answer needs --program <rulings.md>, --date YYYY-MM-DD, --source <channel: locator>, --question and --answer");
+  }
+  const entry = `- Ruling ${date} (${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}`;
+  const { problem } = readOperatorRuling(entry, { operator });
+  if (problem) throw new Error(problem);
+  const read = () => readFileSync(program, "utf8");
+  const current = read();
+  if (!current.split(/\r?\n/).includes(entry)) appendFileSync(program, `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`);
+  return { ok: true, line: read().split(/\r?\n/).indexOf(entry) + 1 };
+}
+
 function main(argv) {
   const { values } = parseArgs({ args: argv, options: {
     ticket: { type: "string" }, program: { type: "string" }, record: { type: "string", multiple: true },
     plan: { type: "string", multiple: true }, "plan-body": { type: "string", multiple: true }, "criteria-before": { type: "string" },
     ruling: { type: "string" }, scope: { type: "string" }, sequencing: { type: "string" },
     "record-sequencing": { type: "string" }, "pr-tickets": { type: "string" }, links: { type: "string" },
+    "record-answer": { type: "boolean" }, date: { type: "string" }, source: { type: "string" }, operator: { type: "string" },
+    question: { type: "string" }, answer: { type: "string" },
   } });
+  if (values["record-answer"]) {
+    if (Object.keys(values).some(key => !["record-answer", "program", "date", "source", "operator", "question", "answer"].includes(key))) {
+      throw new Error("--record-answer cannot be combined with other checks");
+    }
+    process.stdout.write(`${JSON.stringify(recordAnswer(values))}\n`);
+    return 0;
+  }
   if (values["record-sequencing"]) {
     if (!values.program || !values.links || values.ticket || values.record?.length || values.plan?.length || values.ruling || values.scope || values.sequencing) {
       throw new Error("--record-sequencing requires --program and --links and cannot be combined with other checks");

@@ -366,6 +366,7 @@ test('a thread with no session refuses an ordinary turn and a $vibe turn for ano
   assert.throws(() => requireResumeSession(saved, future, 'keep going\n'), /no vibe session record.*\$vibe ISS-1/s);
   assert.throws(() => requireResumeSession(saved, future, '$vibe ISS-2\n'), /ticket ISS-2.*ISS-1/s);
   assert.throws(() => requireResumeSession(saved, f.worktree, '$vibe ISS-1\n'), /bound to/);
+  git(f.worktree, 'switch', '-qc', 'vibe/other');
   assert.throws(() => requireResumeSession({ ...saved, cwd: f.worktree }, f.worktree, '$vibe ISS-1\n'), /no vibe session record/);
   writeFileSync(f.promptFile, 'keep going\n');
   const result = spawnSync(process.execPath, [new URL('./codex-session.mjs', import.meta.url).pathname,
@@ -373,6 +374,35 @@ test('a thread with no session refuses an ordinary turn and a $vibe turn for ano
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /no vibe session record .* yet; a thread whose first turn created no session takes only a \$vibe ISS-1 recovery turn/);
   assert.equal(loadState(f.stateDir, 'writer').turns.length, 0);
+});
+
+test('ISS-15191 a saved writer recovers its existing branch and records it with the dirty tree intact', async (t) => {
+  const f = fixture(t);
+  git(f.worktree, '-c', 'user.name=Test', '-c', 'user.email=fixture.invalid', 'commit', '--allow-empty', '-qm', 'already committed work');
+  writeFileSync(join(f.worktree, 'README'), 'staged change\n');
+  git(f.worktree, 'add', 'README');
+  writeFileSync(join(f.worktree, 'README'), 'unstaged change\n');
+  writeFileSync(join(f.worktree, 'notes'), 'untracked change\n');
+  const before = git(f.worktree, 'status', '--short');
+  saveState(f.stateDir, 'writer', { threadId: 'T1', cwd: f.worktree, ticket: 'ISS-1', model: 'm', effort: 'high', turns: [] });
+  const saved = loadState(f.stateDir, 'writer');
+  assert.throws(() => requireResumeSession(saved, f.worktree, 'keep going'), /no vibe session record/);
+  assert.throws(() => requireResumeSession(saved, f.worktree, '$vibe ISS-2'), /ticket ISS-2.*ISS-1/);
+  assert.equal(requireResumeSession(saved, f.worktree, '$vibe ISS-1'), null);
+  const app = client();
+  assert.equal(await run(app, f.options(), { control: { identityOf: () => 'fixture controller' } }), 'writer turn T1 U1');
+  assert.equal(app.calls[0].params.cwd, f.worktree);
+  const created = spawnSync(process.execPath, [new URL('../../vibe/scripts/vibe-sessions.mjs', import.meta.url).pathname,
+    'new', '--recover', '--worktree', f.worktree, '--slug', 'example', '--summary', 'Example', '--ticket', 'ISS-1',
+    '--mode', 'blank', '--operator-id', 'operator', '--operator-email', OPERATOR_EMAIL, '--operator-name', 'Operator'], { encoding: 'utf8' });
+  assert.equal(created.status, 0, created.stdout + created.stderr);
+  const record = requireResumeSession(saved, f.worktree, 'continue');
+  assert.equal(record.liveTicket, 'ISS-1');
+  assert.equal(record.baseCommit, f.record.baseCommit);
+  assert.equal(git(f.worktree, 'status', '--short'), before);
+  assert.equal(git(f.worktree, 'show', ':README'), 'staged change');
+  assert.equal(readFileSync(join(f.worktree, 'README'), 'utf8'), 'unstaged change\n');
+  assert.equal(readFileSync(join(f.worktree, 'notes'), 'utf8'), 'untracked change\n');
 });
 
 // Codex pins plugin hook approval to the whole bundle, so every vibe-core release leaves

@@ -158,6 +158,7 @@ const { positionals, values } = parseArgs({
     repo: { type: "string" },
     workspace: { type: "string" },
     worktree: { type: "string" },
+    recover: { type: "boolean" },
     slug: { type: "string" },
     summary: { type: "string" },
     ticket: { type: "string" },

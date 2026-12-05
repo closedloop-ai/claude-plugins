@@ -421,6 +421,23 @@ test("AC-1 AC-4 AC-5 AC-7 AC-9 AC-10: a failing vibe gate accepts only a tickete
   assert.match(unresolved?.reason ?? "", /body-file.*\$BODY.*could not be read/, "an unexpanded variable names the unreadable body path");
   const missing = prCreateGuard({ cwd: worktree, tool_input: { command: "gh pr create --body-file missing-body.md" } });
   assert.match(missing?.reason ?? "", /body-file.*missing-body\.md.*could not be read/, "a missing body has the same path-specific refusal");
+  const withBody = (command) => prCreateGuard({ cwd: worktree, tool_input: { command } });
+  writeFileSync(body, "Vibe gate override: #13855: handoff gate: bug refuses the verified PR source.\n");
+  for (const option of ['--body-file "$BODY"', '--body-file="$BODY"', '-F"$BODY"']) {
+    assert.equal(withBody(`BODY="${body}"; gh pr create ${option}`), null, option);
+  }
+  assert.match(withBody('BODY=$(pwd); gh pr create --body-file "$BODY"')?.reason, /body-file.*\$BODY.*could not be read/);
+  assert.match(withBody('gh pr create --body-file "$(pwd)"')?.reason, /body-file.*\$\(pwd\).*could not be read/);
+  assert.match(withBody(`BODY="${body}"; gh pr create --body-file '$BODY'`)?.reason, /body-file.*\$BODY.*could not be read/);
+});
+
+test("parsed PR body-file treats stdin as stdin even when a local file is named dash", (t) => {
+  const worktree = mkdtempSync(path.join(tmpdir(), "vibe-pr-stdin-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", "-b", "vibe/test", worktree]);
+  writeFileSync(path.join(worktree, "-"), "Vibe gate override: #13855: session record: existing witness.\n");
+  const event = { cwd: worktree, tool_input: { command: 'gh pr create -F -' } };
+  assert.match(prCreateGuard(event)?.reason, /body-file.*standard input/);
 });
 
 test("AC-2 AC-6: an explicit proven non-vibe PR head is allowed from a vibe conversation", (t) => {

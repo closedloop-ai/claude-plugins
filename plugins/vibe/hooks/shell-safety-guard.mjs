@@ -21,6 +21,7 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { commandPrefix, commandSegments } from "./command-segments.mjs";
+import { commandCalls } from "./command-calls.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { scriptOperands, ScriptUse } from "./script-operands.mjs";
 import { providerGuardRule, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
@@ -30,18 +31,14 @@ import { LAUNCHED_AGENT_ENV, launchedReviewerOrVerifier } from "../skills/vibe/s
 const E2E_SCRIPT = /e2e/i;
 
 const TOKEN = /(?:\b(?:gh_token|github_token|[a-z][a-z0-9_]*token)\b|\$\{?[a-z][a-z0-9_]*token\}?|--password(?:-stdin)?\b|(?:^|\s)-p(?:\s|$)|["']?auth["']?\s*:)/i;
-const CREDENTIAL_ROUTE = /(?:\bDOCKER_CONFIG\b|\bdocker\s+login\b|["']?auths["']?\s*:)/i;
+const DOCKER_AUTH_CONFIG = /(?:\bDOCKER_CONFIG\b|["']?auths["']?\s*:)/i;
 const SHELLS = new Set(["bash", "sh", "zsh"]);
-const BACKGROUND_AMPERSAND = /&/;
-const REDIRECT_AMPERSAND = /\d*>&\d*|&>>?/g;
-const ZSH_SPLIT = /(?:^|[\s;&|(])set\s+--\s+\$\{?[A-Za-z_][A-Za-z0-9_]*\}?(?=[\s;&|)]|$)/m;
+const VARIABLE_WORD = /^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
 const SHA = /^[0-9a-f]{7,40}$/i;
 const HEREDOC = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/g;
 const WORD_BREAK = new Set([" ", "\t", "\n", ";", "|", "&", "(", ")"]);
 const COMMAND_BREAK = new Set(["\n", ";", "|", "&", "("]);
 const ASSIGN_EQUALS = /^[A-Za-z_][A-Za-z0-9_]*==/;
-// Raw text, so it also sees a push that no parsed segment executes, such as one in a heredoc fed to a remote shell.
-const FORCE_PUSH = /\bgit\b(?:(?![;&|\n]).)*?\bpush\b(?:(?![;&|\n]).)*(?:\s-f(?:\s|$)|--force(?:-with-lease)?\b|(?:^|\s)\+[^\s]+)/i;
 const NO_VERIFY = "--no-verify";
 // git accepts an unambiguous abbreviation of a long option; `--no-veri` is the shortest that no other option shares.
 const NO_VERIFY_ABBREVIATION = "--no-veri".length;
@@ -75,20 +72,32 @@ const CLEARS_ENVIRONMENT = /^-(?:$|[A-Za-z]*i|-i)/;
 
 /** The credential-safety refusal for a shell command, or null. */
 export function credentialProblem(command) {
-  if (!CREDENTIAL_ROUTE.test(command) || !TOKEN.test(command)) return null;
+  if (!TOKEN.test(command)) return null;
+  // Credential configuration can be written as data. A Docker login, by contrast, must be an invocation.
+  const login = () => commandSegments(command, { expandShellPayloads: true, inspectShellStdin: true })
+    .some(({ words }) => path.basename(words[0] ?? "") === "docker" && words[1] === "login");
+  if (!DOCKER_AUTH_CONFIG.test(command) && !login()) return null;
   return "credential workaround refused: after the first authentication failure, use CI logs or the API for the same evidence, or stop and ask; never write, export or route around the operator's credentials";
 }
 
 /** The force-push refusal for a shell command, or null. */
 export function forcePushProblem(command) {
-  if (!FORCE_PUSH.test(command) && !commandSegments(command, { expandShellPayloads: true }).some(({ words }) => forcesPush(words))) return null;
+  if (!gitCalls(command).some(forcesPush)) return null;
   return "force push refused: never rewrite any remote, including another machine or a scratch ref; create a fresh proof/<sha>-<n> ref and push normally";
 }
 
-/** Whether `words` run `git push` with -f in any short-flag cluster, any --force option, or a `+` refspec. */
-function forcesPush(words) {
-  const call = gitCall(words);
-  if (call?.command !== "push") return false;
+/** Parse Git invocations with the same scope and static argument resolution as PR commands. */
+function gitCalls(command) {
+  return commandCalls(command, process.cwd(), { trackArguments: true, inspectShellStdin: true })
+    .flatMap(({ words = [], valueAt }) => {
+      const call = gitCall(words.map((word, index) => valueAt(index) ?? word));
+      return call ? [call] : [];
+    });
+}
+
+/** Whether a parsed Git push forces with a short flag, long option, or refspec. */
+function forcesPush(call) {
+  if (call.command !== "push") return false;
   for (const option of gitOptions(call.args, GIT_OPTIONS.push)) {
     if (option.short === "f" || option.long?.startsWith("--force") || option.operand?.startsWith("+")) return true;
   }
@@ -97,9 +106,7 @@ function forcesPush(words) {
 
 /** The refusal for a git call that skips its hooks (--no-verify, commit or am -n, or a core.hooksPath override), or null. */
 function noVerifyProblem(command) {
-  for (const { words } of commandSegments(command, { expandShellPayloads: true })) {
-    const call = gitCall(words);
-    if (!call) continue;
+  for (const call of gitCalls(command)) {
     const grammar = Object.hasOwn(GIT_OPTIONS, call.command ?? "") ? GIT_OPTIONS[call.command] : null;
     const skips = call.settings.some((setting) => HOOKS_PATH.test(setting)) || (grammar !== null
       && [...gitOptions(call.args, grammar)].some(({ short, long }) => (short !== undefined && short === grammar.skipShort)
@@ -196,16 +203,19 @@ function launchedAgentProblem(command) {
 
 /** The refusal for a fleet watcher launch that is not its own background tool call, or null. */
 export function watcherLaunchProblem(input) {
-  const command = typeof input?.command === "string" ? input.command.replace(REDIRECT_AMPERSAND, " ") : "";
+  const command = typeof input?.command === "string" ? input.command : "";
   const segments = commandSegments(command).filter(({ words }) => words.length > 0);
   if (!segments.some(({ words }) => invokes(words, "watch.sh") && !parsesOnly(words))) return null;
-  if (input.run_in_background === true && segments.length === 1 && !BACKGROUND_AMPERSAND.test(command)) return null;
+  if (input.run_in_background === true && segments.length === 1 && !segments[0].background) return null;
   return "start watch.sh only as its own Bash call with run_in_background, never with & or inside a compound command: a detached copy never reports to you and holds the lock (stop one with kill-guard.mjs own <pid>, then kill <pid>)";
 }
 
 /** The refusal for `set -- $var`, which splits nothing in zsh, or null. */
 export function wordSplitProblem(command) {
-  if (!ZSH_SPLIT.test(command)) return null;
+  const split = commandSegments(command, { trackArguments: true }).some(({ words, argumentInfo }) =>
+    words[0] === "set" && words[1] === "--" && VARIABLE_WORD.test(words[2] ?? "")
+      && argumentInfo?.[2]?.bare === words[2]);
+  if (!split) return null;
   return "set -- $var does not word-split in zsh, so $1 holds the whole string: use read -r first second <<< \"$var\"";
 }
 

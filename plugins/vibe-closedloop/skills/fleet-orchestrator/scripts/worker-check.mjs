@@ -171,16 +171,22 @@ export function worktreeLaneWaste(worktree) {
 }
 
 const REMOTE_REPLY = "VIBE-WORKER-CHECK ";
+const REMOTE_SLOTS = `
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const { readdirSync, readFileSync } = fs, SLOT_LOCK = /^(.+)-\\d+\\.lock$/;
+${[machineSlotLockDir, slotHolders].join("\n")}
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
+`;
 // Runs on a remote writer's host with this file's own readers; only lane reruns and refusal lines leave the host.
 const REMOTE_STATE = `
-const { execFileSync } = require("node:child_process"), fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-const { readdirSync, readFileSync, realpathSync, statSync } = fs, SLOT_LOCK = /^(.+)-\\d+\\.lock$/, ACTIVITY_FILES = ${ACTIVITY_FILES};
-${[worktreeActivity, worktreeState, machineSlotLockDir, slotHolders, within].join("\n")}
+${REMOTE_SLOTS}
+const { execFileSync } = require("node:child_process");
+const { realpathSync, statSync } = fs, ACTIVITY_FILES = ${ACTIVITY_FILES};
+${[worktreeActivity, worktreeState, within].join("\n")}
 const [worktree, recordsFile, runsDir] = process.argv.slice(1);
 process.env.GIT_OPTIONAL_LOCKS = "0";
 const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
 const present = (read, none) => { try { return read(); } catch (error) { if (error.code === "ENOENT") return none; throw error; } };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
 const records = JSON.parse(present(() => readFileSync(path.join(gitDir, recordsFile), "utf8"), "[]"))
   .filter((record) => record?.rerunOf).map(({ command, rerunOf }) => ({ command, rerunOf }));
 const logs = present(() => readdirSync(path.join(gitDir, runsDir)), []).filter((name) => name.endsWith(".log")).map((name) => {
@@ -194,7 +200,21 @@ console.log("\\n${REMOTE_REPLY}" + JSON.stringify({ activity: worktreeActivity(w
 /** What `row`'s worktree and slots show on its remote `host`; throws when any of it cannot be read. */
 function remoteWorktree(host, row) {
   if (!path.isAbsolute(row.worktree ?? "")) throw new Error("no recorded worktree");
-  const output = remoteWriterRead(host, ["node", "-e", REMOTE_STATE, row.worktree, LANE_RECORDS_FILE, LANE_RUNS_DIR], 30_000);
+  return remoteObservation(host, REMOTE_STATE, row.worktree, LANE_RECORDS_FILE, LANE_RUNS_DIR);
+}
+
+/** Read heavy-slot owners without interpreting remote paths as local worktree paths. */
+function remoteHeavyHolders(host) {
+  const source = `${REMOTE_SLOTS}
+console.log("\\n${REMOTE_REPLY}" + JSON.stringify(slotHolders(machineSlotLockDir(), alive)
+  .filter(({ lock }) => /^heavy-\\d+\\.lock$/.test(lock)).map(({ owner }) => ({ owner }))));`;
+  const holders = remoteObservation(host, source);
+  if (!Array.isArray(holders) || !holders.every(holder => typeof holder?.owner === "string")) throw new Error("unreadable reply");
+  return holders;
+}
+
+function remoteObservation(host, source, ...args) {
+  const output = remoteWriterRead(host, ["node", "-e", source, ...args], 30_000);
   return JSON.parse(output.split("\n").find((line) => line.startsWith(REMOTE_REPLY))?.slice(REMOTE_REPLY.length) ?? "null");
 }
 
@@ -220,10 +240,10 @@ function remoteState(read) {
  * The findings of one pass, in order: writers by name, then tickets by slug. Every input is passed in, so a
  * pass is the same function in the loop and in tests: `holders` are live slot holders ({owner, cwd}),
  * `activity(worktree)` the newest change time, `tree(worktree)` its `{ head, clean }`, `waste(worktree)` its lane reruns and retries.
- * `remote(row)` is the same for a remote writer, read on its host.
+ * `remote(row)` is the same for a remote writer, read on its host. `remoteHolders` are heavy-slot owners from that host.
  * `waiters` are observations of live heavy queue entries with spare capacity on their target.
  */
-export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null }) {
+export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], remoteHolders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null }) {
   const interval = intervalSeconds * 1000;
   const lines = [];
   for (const name of Object.keys(board.writers).sort()) {
@@ -241,7 +261,8 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
     }
     const touched = local ? activity(row.worktree) : away?.activity ?? null;
     const last = Math.max(...[Date.parse(row.updatedAt ?? ""), Date.parse(row.headAt ?? ""), touched ?? Number.NaN].filter(Number.isFinite), 0);
-    const related = [...holders.map(({ owner, cwd }) => ({ owner, inside: Boolean(local && within(cwd, row.worktree)) })), ...(away?.holders ?? [])]
+    const related = [...holders.map(({ owner, cwd }) => ({ owner, inside: Boolean(local && within(cwd, row.worktree)) })),
+      ...remoteHolders.map(({ owner }) => ({ owner, inside: false })), ...(away?.holders ?? [])]
       .filter((holder) => holder.inside || holder.owner.split(/\s+/)[0] === name);
     if (!row.ready && now - last > 2 * interval) lines.push(`WRITER-QUIET ${name}: no board update, head move or worktree change for over ${2 * intervalSeconds / 60}m; check the writer is alive`);
     if ((local || away) && !row.ready && related.length === 0 && (touched === null || now - touched > interval)) {
@@ -315,8 +336,14 @@ export function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, pa
     const { cap, days } = workerCheckLimits(orchDir);
     const host = readConfig(resolveWorkDir(orchDir)).REMOTE_HOST;
     const queues = waiters === undefined ? slotQueues(orchDir) : { waiters, errors: [] };
+    const board = boardOf(orchDir);
+    let remoteHolders = [];
+    if (host && Object.values(board.writers).some(row => isLive(row) && row.where !== "remote" && row.worktree)) {
+      try { remoteHolders = remoteHeavyHolders(host); }
+      catch { queues.errors.push("could not read remote heavy-slot holders"); }
+    }
     error = [problem, ...queues.errors].filter(Boolean).join(", ") || null;
-    findings = workerCheckFindings({ board: boardOf(orchDir), state: readWorkerCheckState(orchDir), now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    findings = workerCheckFindings({ board, state: readWorkerCheckState(orchDir), now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), remoteHolders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
   } catch (failure) {
     error = oneLine(failure);
   }

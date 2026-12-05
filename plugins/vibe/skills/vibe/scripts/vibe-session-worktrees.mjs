@@ -12,11 +12,12 @@ import { validateOperator, validEnvironmentOrgId, vercelAliases } from "./vibe-s
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs";
 
-const { git, readSessionRecord, sessionLiveTicket, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { git, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { ProviderState, providerDataOr, sessionBinding, UNPROBED_REFUSAL } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { registerWorktreeRetirement, sweepOwnedCleanups } = await vibeCore("lib/vibe/scripts/owned-cleanup.mjs");
+const { writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 
 const BRANCH_PREFIX = SESSION_BRANCH_PREFIX;
 const WORKTREE_DIR = ".claude/worktrees";
@@ -243,20 +244,27 @@ function newSession(values, requireOption, { prototype = false } = {}) {
   const repo = newSessionRepo(values, worktreeName);
   const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo });
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
-  if (existsSync(worktree)) {
-    throw new Error(`A session already exists at ${worktree}. Resume it or pick another slug.`);
-  }
-  const branchExists =
-    git(repo, ["branch", "--list", branch]) !== "" ||
-    git(repo, ["ls-remote", "--heads", "origin", branch]) !== "";
-  if (branchExists) {
-    throw new Error(`Branch ${branch} already exists. Pick another slug.`);
-  }
   const base = baseBranch(repo);
-  git(repo, ["fetch", "origin", base]);
-  if (prototype) assertPrototypeSource(repo, `origin/${base}`, slug);
-  excludeWorktrees(repo, worktree);
-  git(repo, ["worktree", "add", "--no-track", "-b", branch, worktree, `origin/${base}`]);
+  let baseCommit;
+  if (values.recover) {
+    if (prototype || !values.worktree || !values.ticket) throw new Error("new --recover requires the saved writer's --worktree and --ticket");
+    assertRecoveryWorktree(worktree, slug);
+    if (readSessionRecord(worktree)) throw new Error(`A session already exists at ${worktree}. Resume it or pick another slug.`);
+    const remoteBase = `refs/remotes/origin/${base}`;
+    let baseRef;
+    try { baseRef = git(worktree, ["rev-parse", "--verify", `${remoteBase}^{commit}`]); }
+    catch { baseRef = git(worktree, ["rev-parse", "--verify", `refs/heads/${base}^{commit}`]); }
+    baseCommit = git(worktree, ["merge-base", "HEAD", baseRef]);
+  } else {
+    if (existsSync(worktree)) throw new Error(`A session already exists at ${worktree}. Resume it or pick another slug.`);
+    const branchExists = git(repo, ["branch", "--list", branch]) !== "" || git(repo, ["ls-remote", "--heads", "origin", branch]) !== "";
+    if (branchExists) throw new Error(`Branch ${branch} already exists. Pick another slug.`);
+    git(repo, ["fetch", "origin", base]);
+    if (prototype) assertPrototypeSource(repo, `origin/${base}`, slug);
+    excludeWorktrees(repo, worktree);
+    git(repo, ["worktree", "add", "--no-track", "-b", branch, worktree, `origin/${base}`]);
+    baseCommit = git(worktree, ["rev-parse", "HEAD"]);
+  }
   const now = new Date().toISOString();
   const record = {
     slug,
@@ -271,7 +279,7 @@ function newSession(values, requireOption, { prototype = false } = {}) {
     liveTicketCreatedBySession: false,
     livePlan: null,
     livePlanStatus: null,
-    baseCommit: git(worktree, ["rev-parse", "HEAD"]),
+    baseCommit,
     createdAt: now,
     lastActiveAt: now,
     vercel: prototype ? null : vercelDefaults(branch, environment),
@@ -283,10 +291,24 @@ function newSession(values, requireOption, { prototype = false } = {}) {
     stack: null,
     localFixes: [],
   };
-  writeVibeSessionRecord(worktree, record);
+  if (values.recover) writeAtomic(sessionRecordPath(worktree), record, { exclusive: true });
+  else writeVibeSessionRecord(worktree, record);
   adoptStartupRecord(worktree);
   const questions = adoptStartupQuestions(worktree);
   return { worktree, ...record, ...(questions.length ? { questions } : {}) };
+}
+
+/** Prove a recordless worktree is linked at the session's canonical path on its expected branch. */
+export function assertRecoveryWorktree(worktree, slug) {
+  if (!SLUG_PATTERN.test(slug ?? "") || slug.length > MAX_SLUG_LENGTH) throw new Error("the expected Vibe slug is missing");
+  const repo = newSessionRepo({ worktree }, `${WORKTREE_NAME_PREFIX}${slug}`);
+  const top = checkoutTop(worktree);
+  if (!top || realpathSync(top) !== realpathSync(worktree) || gitCommonDir(worktree) !== gitCommonDir(repo)
+      || git(worktree, ["rev-parse", "--absolute-git-dir"]) === git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) {
+    throw new Error("the existing directory is not this repository's linked Vibe worktree");
+  }
+  const branch = git(worktree, ["branch", "--show-current"]);
+  if (branch !== `${BRANCH_PREFIX}${slug}`) throw new Error(`expected branch ${BRANCH_PREFIX}${slug}, found ${branch || "detached HEAD"}`);
 }
 
 async function touchSession(values, requireOption) {

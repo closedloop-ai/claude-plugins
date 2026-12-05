@@ -18,8 +18,9 @@ import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { readFileSync } from "node:fs";
 import { trackerKey } from "../../vibe/scripts/tracker-key.mjs";
 
-const CRITERIA_START = /^\s*-\s*Acceptance criteria:\s*$/;
-const CRITERIA_HEADING = /^(#{1,6})\s+Acceptance criteria\b/i;
+export const CRITERIA_START = /^\s*-\s*Acceptance criteria:\s*$/i;
+/** Headings that introduce the ticket's acceptance criteria. Group 1 is the heading depth. */
+export const CRITERIA_HEADING = /^(#{1,6})[^\S\r\n]+(?:(?:Scope and )?Acceptance criteria|Done when)\b/i;
 const HEADING = /^(#{1,6})\s/;
 const CHECKBOX = /^\s+-\s*\[([ xX])\]\s*(\S.*)$/;
 // The boxes read under an Acceptance criteria heading: - and * only, so the criterion ids do not move.
@@ -252,7 +253,7 @@ function checkboxes(ticket) {
   let lastHeadingLevel = 0;
   let listHeadingLevel = 0;
   const indentOf = (text) => text.length - text.trimStart().length;
-  for (const [at, line] of ticket.split("\n").entries()) {
+  for (const [at, line] of proseLines(ticket)) {
     const heading = HEADING.exec(line);
     if (heading) {
       const level = heading[1].length;

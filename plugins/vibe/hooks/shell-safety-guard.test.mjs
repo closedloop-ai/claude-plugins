@@ -30,6 +30,7 @@ test("credential workarounds are refused at the first auth failure", () => {
   for (const command of ["gh run view 123 --log", "gh api repos/acme/app/actions/runs/123", "docker pull alpine:latest", "DOCKER_CONFIG=/tmp/test docker version"]) {
     assert.equal(credentialProblem(command), null, command);
   }
+  assert.equal(credentialProblem("printf '%s' 'docker login with GH_TOKEN is prohibited'"), null);
 });
 
 test("force push is refused for every remote, including a remote laptop and proof refs", () => {
@@ -58,6 +59,15 @@ test("the PreToolUse hook denies unsafe Bash and is registered", (t) => {
   assert.ok(PRE_TOOL_USE_ROUTES.Bash.some((guard) => guard.run === shellSafetyGuard), "the Bash guard is routed");
 });
 
+test("ISS-15191 force-push policy follows parsed git calls, including expanded shells", () => {
+  for (const command of ["python3 <<'PY'\nprint('git push --force')\nPY", "printf '%s' 'git push --force'", "git push -o 'text=--force' origin HEAD"]) {
+    assert.equal(forcePushProblem(command), null, command);
+  }
+  for (const command of ["git push -vf origin HEAD", "git push --force-if-includes origin HEAD", "git push origin +HEAD:work", "bash -c 'git push --force origin HEAD'"]) {
+    assert.match(forcePushProblem(command), /force push refused/, command);
+  }
+});
+
 test("the fleet watcher starts only as its own background call (started with & twice, 2026-10-24)", () => {
   const refused = [
     { command: "zsh plugins/vibe/skills/codex-fleet-monitor/scripts/watch.sh orch 120 &", run_in_background: false },
@@ -81,6 +91,14 @@ test("the fleet watcher starts only as its own background call (started with & t
 test("set -- $var is refused because zsh does not split it (the merge watcher never fired, 2026-10-23)", () => {
   assert.match(wordSplitProblem("st=$(gh pr view 1 --json state,headRefOid -q '.state+\" \"+.headRefOid'); set -- $st; [ \"$1\" = MERGED ]") ?? "", /read -r/);
   for (const command of ["read -r state sha <<< \"$st\"", "set -- \"$st\"", "set -- ${=st}", "set -e"]) assert.equal(wordSplitProblem(command), null, command);
+});
+
+test("shell guards distinguish watcher controls and zsh assignments from quoted text", () => {
+  assert.equal(watcherLaunchProblem({ command: "scripts/watch.sh 'jobs & notes'", run_in_background: true }), null);
+  assert.match(watcherLaunchProblem({ command: "scripts/watch.sh 'jobs & notes' &", run_in_background: true }), /run_in_background/);
+  assert.equal(wordSplitProblem("printf '%s' 'syntax: set -- $word is discouraged'"), null);
+  assert.equal(wordSplitProblem("cat <<'EOF'\nset -- $word\nEOF"), null);
+  assert.match(wordSplitProblem("set -- $word"), /read -r/);
 });
 
 test("e2e-slot.sh uses the deployed wrapper's --head, owner, command interface", () => {
@@ -340,6 +358,13 @@ const NEUTRAL_CWD = mkdtempSync(path.join(os.tmpdir(), "vibe-guard-cwd-"));
 
 /** The guard's reason for `command` in a chat with no provider bound and no launcher record, or null. */
 const guardReason = (command, event = {}) => shellSafetyGuard({ cwd: NEUTRAL_CWD, ...event, tool_input: { command } })?.reason ?? null;
+
+test("Git safety checks use the resolved option and refspec", () => {
+  assert.match(forcePushProblem('OPTION=-f; git push "$OPTION" origin HEAD'), /force push refused/);
+  assert.match(forcePushProblem('REF=+HEAD:target; git push origin "$REF"'), /force push refused/);
+  assert.match(guardReason('OPTION=--no-verify; git commit "$OPTION" -m proof'), /hook bypass refused/);
+  assert.equal(forcePushProblem('OPTION=-f; git push -o "$OPTION" origin HEAD'), null);
+});
 
 /** Runs pre-tool-use.mjs for `command` in `chat` (as session `session`, when given); returns its hookSpecificOutput, or null. */
 function runHook(chat, command, session) {

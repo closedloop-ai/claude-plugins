@@ -150,9 +150,10 @@ def test_the_flags_the_skill_uses_exist_in_verify_run_and_the_worker_can_join() 
 
 def test_current_version_and_prior_release_notes() -> None:
     for manifest in (".claude-plugin", ".codex-plugin"):
-        assert json.loads(skill_split.read(PLUGIN_ROOT / manifest / "plugin.json"))["version"] == "1.1.126", manifest
-    assert "Version `1.1.126`" in skill_split.read(PLUGIN_ROOT / "README.md")
+        assert json.loads(skill_split.read(PLUGIN_ROOT / manifest / "plugin.json"))["version"] == "1.1.127", manifest
+    assert "Version `1.1.127`" in skill_split.read(PLUGIN_ROOT / "README.md")
     changelog = skill_split.read(PLUGIN_ROOT.parents[1] / "CHANGELOG.md")
+    assert "### vibe v1.1.127" in changelog
     assert "### vibe v1.1.126" in changelog
     assert "### vibe v1.1.124" in changelog
     assert "### vibe v1.1.121" in changelog

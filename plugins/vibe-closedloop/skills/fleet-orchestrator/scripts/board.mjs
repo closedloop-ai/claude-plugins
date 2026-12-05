@@ -107,7 +107,8 @@
 // not running: a watcher left unarmed overnight let writers' questions sit
 // unanswered for 7 hours.
 
-import { ghHead, ghOid, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem, releaseSuiteProblem } from "./board-release.mjs";
+import { branchComparisonBase, ghHead, ghOid, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem, releaseSuiteProblem } from "./board-release.mjs";
+import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 export { readyVisualQaProblem, releaseSuiteProblem };
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
@@ -310,7 +311,7 @@ function pushedHeads(board, texts) {
   return pushed;
 }
 
-/** Inspect active writers' ahead commits against their actual trusted target base. */
+/** Inspect active writers' ahead commits, excluding their target base and fetched default ancestry. */
 export function unreadyCommits(board, pushed = {}, pullState = (row) => ghOid(row, "state")) {
   const problems = [];
   for (const [name, row] of Object.entries(board.writers)) {
@@ -330,7 +331,8 @@ export function unreadyCommits(board, pushed = {}, pullState = (row) => ghOid(ro
       const trusted = trustedBaseOid(row, git, base);
       if (!trusted) throw new Error('Cannot establish the repository default or a recorded trusted base');
       if (!base) base = git('merge-base', 'HEAD', trusted);
-      for (const sha of git('rev-list', `${base}..HEAD`, '--not', trusted).split('\n').filter(Boolean)) {
+      const inherited = [...new Set([trusted, fetchedDefaultBranch(git)?.oid].filter(Boolean))];
+      for (const sha of git('rev-list', `${base}..HEAD`, '--not', ...inherited).split('\n').filter(Boolean)) {
         if (!declared.has(sha)) problems.push(`UNREADY-COMMIT ${name} ${sha}: local commit ahead of ${base} was not declared push-ready`);
       }
     } catch {
@@ -733,7 +735,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const head = git("rev-parse", "--verify", "--end-of-options", `${values.head}^{commit}`);
       const manifests = git("ls-tree", "-r", "--name-only", head, "--", "plugins", ".claude-plugin");
       if (/(?:^|\/)\.claude-plugin\/plugin\.json$/m.test(manifests)) {
-        const base = trustedBaseOid(row, git, null);
+        const base = branchComparisonBase(git, trustedBaseOid(row, git, null), head);
         const report = row.releaseRuns ? JSON.parse(readFileSync(row.releaseRuns, "utf8")) : null;
         const problem = !base ? "missing trusted release base" : releaseSuiteProblem(git, base, head, report);
         if (problem) { process.stdout.write(`NOT-READY ${name}: ${problem}\n`); return 1; }
@@ -753,8 +755,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
       return 1;
     }
-    const published = () => { try { return repositoryGit(row.worktree, ["rev-parse", "@{upstream}"]); } catch { return null; } };
-    const trustedBase = () => trustedBaseOid(row, (...args) => repositoryGit(row.worktree, args), published());
+    const git = (...args) => repositoryGit(row.worktree, args);
+    const published = () => { try { return git("rev-parse", "@{upstream}"); } catch { return null; } };
+    const trustedBase = () => trustedBaseOid(row, git, published());
     const proof = pushProofLines(name, row, { ...values, trustedBase, published, prePrChecks });
     if (proof.refuse.length) {
       for (const line of proof.refuse) process.stdout.write(`${line}\n`);

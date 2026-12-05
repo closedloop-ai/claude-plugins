@@ -19,7 +19,8 @@ const HANDOFF = "plugins/vibe/lib/handoff/scripts";
 const LANE_SCRIPTS = "plugins/vibe/skills/vibe/scripts";
 const HOST_SCRIPTS = "plugins/vibe/lib/vibe/scripts";
 const PR_CREATE = "plugins/vibe/hooks/pr-create-guard.mjs";
-const PROOF_FILES = [`${HANDOFF}/proof-receipts.mjs`, `${HANDOFF}/proof-scope.mjs`, `${HANDOFF}/proof-parsers.mjs`];
+const FETCHED_DEFAULT = `${HOST_SCRIPTS}/fetched-default.mjs`;
+const PROOF_FILES = [`${HANDOFF}/proof-receipts.mjs`, `${HANDOFF}/proof-scope.mjs`, `${HANDOFF}/proof-parsers.mjs`, FETCHED_DEFAULT];
 const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-run-witness.mjs`];
 const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, ...LANE_RECORDERS];
 
@@ -39,7 +40,7 @@ export const REFUSING_CHECKS = Object.freeze({
   e2eGateProblems: { files: E2E_FILES, gates: ["PR create"],
     replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
       ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
-  prReadinessProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, `${HOST_SCRIPTS}/bitbucket-ci.mjs`, `${HOST_SCRIPTS}/bitbucket-host.mjs`,
+  prReadinessProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, FETCHED_DEFAULT, `${HOST_SCRIPTS}/bitbucket-ci.mjs`, `${HOST_SCRIPTS}/bitbucket-host.mjs`,
     `${HOST_SCRIPTS}/code-host.mjs`, `${HOST_SCRIPTS}/code-host-remote.mjs`, ...LANE_RECORDERS, PR_CREATE,
     `${LANE_SCRIPTS}/session-questions.mjs`, "plugins/vibe/hooks/skill-transcript.mjs"], gates: ["PR create"],
     replay: ({ worktree, head, pushed, passed, bodyText, binding }) => {

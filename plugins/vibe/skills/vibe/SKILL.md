@@ -567,16 +567,16 @@ record turn (section 5, step 6). Then follow "Resuming" below.
    most 40 characters).
 4. `node scripts/vibe-sessions.mjs new --slug <slug> --summary "<one line>"
 <!-- generic: session-new -->
-   [--repo <checkout>] [--worktree <path>]`, passing the `--repo` and
-   `--worktree` a fleet brief names (the worktree must be
-   `<checkout>/.claude/worktrees/vibe-<slug>`; `new` refuses a `--repo` of
-   another repository). The operator, the person running this session, is the
-   GitHub login `gh` reports with git's user email, which `new` reads itself.
-   This fetches main and creates the worktree on `vibe/<slug>` from fresh
-   `origin/main`. If it refuses because the slug is taken, derive a different
-   slug and run it again; never search previous sessions to resolve it.
+   [--repo <checkout>] [--worktree <path>]`, using the fleet brief's checkout
+   and canonical `<checkout>/.claude/worktrees/vibe-<slug>` path. `new` reads
+   the operator's GitHub login and Git email, fetches `origin/main`, and
+   creates `vibe/<slug>`. If the slug is taken, choose another without
+   searching old sessions.
 <!-- end generic: session-new -->
 > Provider `tickets` (block `session-new` of `vibe-skill.md`)
+   On a saved writer's `$vibe <same ticket>` turn with an existing recordless
+   worktree, add `--recover` and pass its bound worktree, slug, and ticket.
+   `new` records the session in place and preserves its changes.
 5. Record this conversation as the session's orchestrator. In Codex run
    `node scripts/vibe-sessions.mjs codex-sessions --worktree "<wt>"` (it reads
    `CODEX_THREAD_ID`). In Claude Code run `node scripts/vibe-sessions.mjs

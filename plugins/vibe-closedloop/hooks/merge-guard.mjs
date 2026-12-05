@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { bktPrAt, commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mjs";
+import { shellArgumentSpelling } from "./command-segments.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { harnessActor } from "../lib/vibe/scripts/harness-identity.mjs";
 import { isProviderBroken, parseLeadBinding, ProviderState, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
@@ -51,28 +52,40 @@ const PULL_REQUEST_URL = /^https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/\d+(?:[/?
  */
 export function mergeCalls(command, { cwd = process.cwd(), environment = process.env } = {}) {
   const calls = [];
-  for (const call of commandCalls(command, cwd, { environment, expandEnvironment: false })) {
+  for (const call of commandCalls(command, cwd, { environment, expandEnvironment: false, trackArguments: true })) {
     if (call.unresolvedExecutable || call.remote) continue;
     const { words } = call;
     const at = ghPrAt(words, "merge");
     if (at < 0) continue;
     let target = null;
     let flagRepo;
+    let targetProblem = null;
+    let optionParsing = true;
+    let disableAuto = false;
+    const repoOption = (index, raw) => ({ raw: shellArgumentSpelling(raw), value: call.valueAt(index, raw) });
     for (let index = 1; index < words.length; index += 1) {
       if (index === at || index === at + 1) continue;
+      if (optionParsing && words[index] === "--") { optionParsing = false; continue; }
       const [flag, inline] = words[index].split(/=(.*)/s);
-      if (VALUE_FLAGS.has(flag)) {
+      if (optionParsing && flag === "--disable-auto") disableAuto = inline === undefined || inline === "true";
+      else if (optionParsing && VALUE_FLAGS.has(flag)) {
         let value = inline;
         if (value === undefined) {
           index += 1;
           value = words[index];
         }
-        if (flag === "-R" || flag === "--repo") flagRepo = value ?? "";
-      } else if (/^-R.+/.test(words[index])) flagRepo = words[index].slice(2);
-      else if (index > at && !words[index].startsWith("-") && target === null) target = words[index];
+        if (flag === "-R" || flag === "--repo") flagRepo = repoOption(index, value);
+      } else if (optionParsing && /^-R.+/.test(words[index])) flagRepo = repoOption(index, words[index].slice(2));
+      else if (index > at + 1 && (!optionParsing || !words[index].startsWith("-")) && target === null) {
+        const resolved = call.valueAt(index);
+        target = resolved ?? shellArgumentSpelling(words[index]);
+        if (resolved === null) targetProblem = `the PR target ${target} cannot be resolved`;
+      }
     }
-    calls.push({ target, ...repository(call, flagRepo, target, environment), allowed: call.env.MERGE_AUTHOR_OK ?? null,
-      findings: call.env.VISUAL_QA_FINDINGS ?? null, cwd: call.cwd, disableAuto: words.includes("--disable-auto") });
+    const localOverride = (name) => Object.hasOwn(call.env, name) && typeof call.exported[name] === "string" ? call.exported[name] : null;
+    const selected = repository(call, flagRepo, target, environment);
+    calls.push({ target, ...selected, unresolved: targetProblem ?? selected.unresolved,
+      allowed: localOverride("MERGE_AUTHOR_OK"), findings: localOverride("VISUAL_QA_FINDINGS"), cwd: call.cwd, disableAuto });
   }
   return calls;
 }
@@ -308,7 +321,7 @@ function repository(call, flagRepo, target, environment) {
   const known = (repo) => ({ repo, byDirectory: false, unresolved: null });
   const unknown = (unresolved) => ({ repo: null, byDirectory: false, unresolved });
   if (call.substituted) return unknown("a command substitution in the gh command");
-  if (flagRepo !== undefined) return call.value(flagRepo) ? known(call.value(flagRepo)) : unknown(`-R ${flagRepo || "with no value"}`);
+  if (flagRepo !== undefined) return flagRepo.value ? known(flagRepo.value) : unknown(`-R ${flagRepo.raw || "with no value"}`);
   const ghRepo = Object.hasOwn(call.exported, "GH_REPO") ? call.exported.GH_REPO : environment.GH_REPO;
   if (ghRepo === UNKNOWN_VALUE) return unknown("GH_REPO is set from a value the guard cannot read");
   if (ghRepo) return known(ghRepo);
