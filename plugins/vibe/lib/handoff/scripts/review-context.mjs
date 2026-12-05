@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { proseLines } from "../../../shared/markdown-lines.mjs";
-import { CRITERIA_HEADING, CRITERIA_START, ticketCriteria } from "../../../skills/handoff/scripts/criteria-list.mjs";
+import { isReviewCriteriaHeading, REVIEW_CRITERIA_START, ticketCriteria } from "../../../skills/handoff/scripts/criteria-list.mjs";
 import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { flagKeysBeforeReviewProblem } from "../../../skills/vibe/scripts/flag-keys.mjs";
@@ -38,11 +38,11 @@ function checkBinding(binding, expectedTicket) {
     if (!isDeepStrictEqual(recorded, rulings)) throw new Error();
   } catch { throw new Error(supply); }
   const visible = [...proseLines(version.content)];
-  const start = visible.findIndex(([, line]) => CRITERIA_HEADING.test(line) || CRITERIA_START.test(line));
+  const start = visible.findIndex(([, line]) => isReviewCriteriaHeading(line) || REVIEW_CRITERIA_START.test(line));
   const end = visible.findIndex(([, line], index) => index > start && /^#{1,6}\s/.test(line));
   const sectionLines = start < 0 ? [] : visible.slice(start + 1, end < 0 ? undefined : end);
   const section = start < 0 ? null : version.content.split(/\r\n|\n|\r/).slice(visible[start][0] + 1, visible[end]?.[0]).join("\n");
-  const checklist = ticketCriteria(version.content);
+  const checklist = ticketCriteria(version.content, { forReview: true });
   if (!checklist.length && !sectionLines.some(([, line]) =>
     /^\s*(?:[-*+]\s+|(?:AC[ -]?)?\d+[.):]\s+)\S/i.test(line))) throw new Error(supply);
   const criteria = [section?.trim(), ...checklist.map(item => item.text)].filter(Boolean);

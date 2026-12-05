@@ -18,9 +18,13 @@ import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { readFileSync } from "node:fs";
 import { trackerKey } from "../../vibe/scripts/tracker-key.mjs";
 
-export const CRITERIA_START = /^\s*-\s*Acceptance criteria:\s*$/i;
-/** Headings that introduce the ticket's acceptance criteria. Group 1 is the heading depth. */
-export const CRITERIA_HEADING = /^(#{1,6})[^\S\r\n]+(?:(?:Scope and )?Acceptance criteria|Done when)\b/i;
+const CRITERIA_START = /^\s*-\s*Acceptance criteria:\s*$/;
+const CRITERIA_HEADING = /^(#{1,6})\s+Acceptance criteria\b/i;
+const REVIEW_CRITERIA_ALIAS = /^#{1,6}\s+(?:Scope and Acceptance criteria|Done when)\b/i;
+/** Review context also recognizes template markers that differ only in case. */
+export const REVIEW_CRITERIA_START = new RegExp(CRITERIA_START, "i");
+/** Review context accepts alternate headings without changing the criteria IDs used by the gates. */
+export const isReviewCriteriaHeading = line => CRITERIA_HEADING.test(line) || REVIEW_CRITERIA_ALIAS.test(line);
 const HEADING = /^(#{1,6})\s/;
 const CHECKBOX = /^\s+-\s*\[([ xX])\]\s*(\S.*)$/;
 // The boxes read under an Acceptance criteria heading: - and * only, so the criterion ids do not move.
@@ -192,9 +196,9 @@ export function visibleMarkdownLines(body) {
   return lines;
 }
 
-/** The ticket's acceptance criteria as AC-n ids with their text. */
-export function ticketCriteria(ticket) {
-  return criteriaStates(ticket).map(({ id, text }) => ({ id, text }));
+/** The ticket's acceptance criteria as AC-n ids with their text. Review briefs can opt into alternate headings. */
+export function ticketCriteria(ticket, options) {
+  return readCriteria(ticket, options).map(({ id, text }) => ({ id, text }));
 }
 
 /**
@@ -203,7 +207,12 @@ export function ticketCriteria(ticket) {
  * criteria` heading up to the next heading of the same or a higher level.
  */
 export function criteriaStates(ticket) {
-  return checkboxes(ticket).filter((box) => box.read).map((box, index) => ({ id: `AC-${index + 1}`, text: box.text, checked: box.checked }));
+  return readCriteria(ticket);
+}
+
+/** Assign positional IDs to the boxes read under the selected ticket format. */
+function readCriteria(ticket, options) {
+  return checkboxes(ticket, options).filter((box) => box.read).map((box, index) => ({ id: `AC-${index + 1}`, text: box.text, checked: box.checked }));
 }
 
 /**
@@ -239,7 +248,7 @@ export function checkboxStates(ticket) {
  * deeper than the list line is reported too (an accepted over-report: orchestrator decision, 2026-11-18). An unread
  * box inside either section is filed under it.
  */
-function checkboxes(ticket) {
+function checkboxes(ticket, { forReview = false } = {}) {
   const found = [];
   let inList = false;
   let headingLevel = 0;
@@ -253,7 +262,9 @@ function checkboxes(ticket) {
   let lastHeadingLevel = 0;
   let listHeadingLevel = 0;
   const indentOf = (text) => text.length - text.trimStart().length;
-  for (const [at, line] of proseLines(ticket)) {
+  const lines = forReview ? proseLines(ticket) : ticket.split("\n").entries();
+  const listStart = forReview ? REVIEW_CRITERIA_START : CRITERIA_START;
+  for (const [at, line] of lines) {
     const heading = HEADING.exec(line);
     if (heading) {
       const level = heading[1].length;
@@ -261,13 +272,14 @@ function checkboxes(ticket) {
       inList = false;
       if (!(listIndent !== null && listHeadingLevel && level > listHeadingLevel)) listIndent = null;
       lastHeadingLevel = level;
-      headingLevel = CRITERIA_HEADING.test(line) ? level : headingLevel && level > headingLevel ? headingLevel : 0;
-      if (!(sectionLevel && level > sectionLevel)) [sectionLevel, sectionName] = CRITERIA_HEADING.test(line) ? [level, name] : [0, null];
+      const criteriaHeading = forReview ? isReviewCriteriaHeading(line) : CRITERIA_HEADING.test(line);
+      headingLevel = criteriaHeading ? level : headingLevel && level > headingLevel ? headingLevel : 0;
+      if (!(sectionLevel && level > sectionLevel)) [sectionLevel, sectionName] = criteriaHeading ? [level, name] : [0, null];
       headingName = name;
       label = null;
       continue;
     }
-    if (CRITERIA_START.test(line)) {
+    if (listStart.test(line)) {
       inList = true;
       // A list that starts inside an open list section (under a deeper heading or deeper indent) keeps that section's
       // outermost heading level and indent, so the outer section still closes only where it would have.
