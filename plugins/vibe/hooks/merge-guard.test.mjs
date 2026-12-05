@@ -151,6 +151,17 @@ test("a directory the guard cannot prove is refused with a request for -R, and g
   assert.equal(problem('cd "$WT" && gh pr merge https://github.com/acme/plugins/pull/413'), null, "a URL names its repository");
 });
 
+test("parsed merge uses the actual PR target and inline author option", (t) => {
+  const { app, gh, views } = twoCheckouts(t);
+  const problem = (command) => mergeProblem(command, gh, { cwd: app, environment: {} });
+  assert.match(problem('PR=413; gh pr merge "$PR" --body=--disable-auto'), /^pull request 413 is teammate's/);
+  const actual = mergeCalls('PR=413; REPO=acme/app; APPROVED=teammate; MERGE_AUTHOR_OK="$APPROVED" gh -R="$REPO" pr merge "$PR" --body "--disable-auto"', { cwd: app });
+  assert.deepEqual(actual.map(({ target, repo, allowed, disableAuto }) => ({ target, repo, allowed, disableAuto })),
+    [{ target: "413", repo: "acme/app", allowed: "teammate", disableAuto: false }]);
+  assert.match(problem('gh pr merge "$PR"'), /cannot tell which repository.*\$PR/);
+  assert.equal(views.length, 1, "only the resolved target went to gh");
+});
+
 test("the hook denies through the PreToolUse contract and stays silent when gh cannot answer", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "merge-guard-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

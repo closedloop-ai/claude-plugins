@@ -18,6 +18,7 @@
 // `last` prints the thread's status line and its last <n> agent messages (default 1).
 // The state file is the one codex-fleet-monitor reads for a `local|remote <name>` session line.
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { assertRecoveryWorktree } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -135,8 +136,8 @@ export function statePath(stateDir, name) {
   return `${stateDir}/${name}.json`;
 }
 
-/** Refuses a fleet writer whose exact worktree has no active vibe session record. */
-export function assertVibeSession(worktree, prompt = "") {
+/** Requires an active session unless the caller supplies recovery for a missing record. */
+export function assertVibeSession(worktree, prompt = "", recover = null) {
   if (!worktree) throw new Error('a vibe writer needs a session worktree');
   let record;
   try {
@@ -144,7 +145,10 @@ export function assertVibeSession(worktree, prompt = "") {
   } catch {
     throw new Error(`vibe session record cannot be read in ${worktree}`);
   }
-  if (!record) throw new Error(`no vibe session record in ${worktree}; the first $vibe turn must create it before any resume`);
+  if (!record) {
+    if (recover) return recover();
+    throw new Error(`no vibe session record in ${worktree}; the first $vibe turn must create it before any resume`);
+  }
   const reactivating = record.status === 'handed-off' && sectionTenFixMatches(record.pullRequest, prompt);
   if (record.status === 'handed-off' && !reactivating) throw new Error(`no active vibe session record in ${worktree}; use handoff-pr.md section-10 PR changes for its recorded PR`);
   if ((record.status !== 'active' && !reactivating) || typeof record.branch !== 'string' || !record.branch
@@ -183,12 +187,20 @@ export function requireResumeSession(saved, requestedCwd, prompt) {
     throw new Error(`session is bound to ${saved.cwd}; start a new session name for ${requestedCwd}`);
   }
   const worktree = saved.cwd ?? requestedCwd;
-  if (worktree && !existsSync(worktree)) {
+  const checkRecoveryPrompt = () => {
     const problem = recoveryTurnProblem({ ...saved, cwd: worktree }, prompt);
     if (problem) throw new Error(problem);
     return null;
-  }
-  return assertVibeSession(worktree, prompt);
+  };
+  if (worktree && !existsSync(worktree)) return checkRecoveryPrompt();
+  const recoverExisting = saved.cwd && saved.ticket ? () => {
+    checkRecoveryPrompt();
+    const slug = /^vibe-(.+)$/.exec(path.basename(worktree))?.[1];
+    try { assertRecoveryWorktree(worktree, slug); }
+    catch (error) { throw new Error(`no vibe session record in ${worktree}; ${error.message}`); }
+    return null;
+  } : null;
+  return assertVibeSession(worktree, prompt, recoverExisting);
 }
 
 /** Bind a new writer's brief to the canonical live ticket of its Vibe-created worktree. */

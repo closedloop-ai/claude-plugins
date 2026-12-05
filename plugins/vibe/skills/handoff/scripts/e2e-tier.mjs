@@ -3,6 +3,7 @@
 // this module only applies its documented thresholds and operator override.
 import { spawnSync } from "node:child_process";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { commandSegments } from "../../../hooks/command-segments.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -49,6 +50,16 @@ export function runSelectedRemoteProbe({ host, command }) {
   return { exitCode: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
+/** Match the configured slot wrapper and its head option in a single executable call. */
+function selectsSlot(command, wrapper, head) {
+  if (typeof command !== "string" || typeof wrapper !== "string") return false;
+  const configured = commandSegments(wrapper);
+  if (configured.length !== 1 || !configured[0].words.length) return false;
+  const prefix = configured[0].words;
+  return commandSegments(command, { expandShellPayloads: true }).some(({ words, unreachable }) => !unreachable
+    && prefix.every((word, index) => word === words[index]) && words[prefix.length] === "--head" && words[prefix.length + 1] === head);
+}
+
 /** A caller-authored hash is only integrity metadata; the actual selected runner must execute now. */
 function remoteDesktopProbe(capability, commit, runProbe = runSelectedRemoteProbe) {
   const recipe = e2eRecipe();
@@ -59,9 +70,7 @@ function remoteDesktopProbe(capability, commit, runProbe = runSelectedRemoteProb
   const owner = remote?.probeOwner;
   if (!SHA.test(commit ?? "") || typeof host !== "string" || !RUNNER_HOST.test(host) || !runnerPath(worktree)
     || typeof owner !== "string" || !/^[a-z0-9][a-z0-9-]{2,60}$/.test(owner)
-    || typeof remote?.command !== "string"
-    || !recipe?.slotCommand || !remote.command.includes(recipe.slotCommand)
-    || !new RegExp(`(?:^|\\s)--head\\s+${commit}(?:\\s|$)`).test(remote.command)
+    || !selectsSlot(remote?.command, recipe?.slotCommand, commit)
     || harness?.probedCommit !== commit) return null;
   const prefix = `cd ${shellQuote(worktree)} && test "$PWD" = ${shellQuote(worktree)}`
     + ` && test "$(git rev-parse HEAD)" = ${commit}`
@@ -116,9 +125,7 @@ export function specExecutionLimitation(capability, spec, commit, runProbe, head
   const probed = boundProbeCommit(capability, commit, headTree);
   if (!["A", "C"].includes(capability.selectedTier) || !probed
     || typeof capability.container?.command !== "string" || !capability.container.command.trim()) return null;
-  if (capability.selectedTier === "C" && (typeof capability.remote?.command !== "string"
-    || !new RegExp(`(?:^|\\s)--head\\s+${probed}(?:\\s|$)`).test(capability.remote.command)
-    || typeof capability.remote?.source !== "string" || !capability.remote.source.trim())) return null;
+  if (capability.selectedTier === "C" && (typeof capability.remote?.source !== "string" || !capability.remote.source.trim())) return null;
   const desktopHarness = capability.selectedTier === "C" ? capability.remote?.desktopHarness : capability.desktopHarness;
   const desktopSpecs = e2eRecipe()?.desktopSpecs;
   if (desktopSpecs && spec.startsWith(desktopSpecs) && desktopHarness?.available === false

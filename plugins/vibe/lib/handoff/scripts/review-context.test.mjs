@@ -41,6 +41,34 @@ function unitFixture(t, { members = ["TASK-43"] } = {}) {
 
 const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
 
+test("ISS-15191 Done when binds the same criteria and continuation text as Acceptance criteria", (t) => {
+  const { orchDir, worktree, reads } = unitFixture(t, { members: null });
+  const bind = (heading) => {
+    const content = `## ${heading}\n- Show the count.\n  Include archived rows.\n\n## Context\n- Unrelated note.\n`;
+    writeFileSync(reads["TASK-42"], JSON.stringify({ slug: "TASK-42", latestVersion: 2, version: { version: 2, content } }));
+    return boundReviewContext(formatReviewContext("TASK-42", reads["TASK-42"]), worktree, orchDir).criteria;
+  };
+  assert.deepEqual(bind("Done when"), bind("Acceptance criteria"));
+});
+
+test("ISS-15191 review context binds checkboxes beneath alternate criteria headings", (t) => {
+  const { orchDir, worktree, reads } = unitFixture(t, { members: null });
+  for (const heading of ["Acceptance criteria", "Scope and acceptance criteria", "Done when"]) {
+    const content = `## ${heading}\n### Web\n- [ ] Show the count.\n\n## Context\n- [ ] Collect screenshots.\n`;
+    writeFileSync(reads["TASK-42"], JSON.stringify({ slug: "TASK-42", latestVersion: 2, version: { version: 2, content } }));
+    const binding = boundReviewContext(formatReviewContext("TASK-42", reads["TASK-42"]), worktree, orchDir);
+    assert.deepEqual(binding.criteria, ["Show the count."], heading);
+  }
+});
+
+test("review context reads the actual checklist past a fenced criteria example", (t) => {
+  const { orchDir, worktree, reads } = unitFixture(t, { members: null });
+  const content = "```md\n## Acceptance criteria\n- [ ] Ignore this example.\n```\n\n## Done when\n- Keep the original label.\n";
+  writeFileSync(reads["TASK-42"], JSON.stringify({ slug: "TASK-42", latestVersion: 2, version: { version: 2, content } }));
+  const binding = boundReviewContext(formatReviewContext("TASK-42", reads["TASK-42"]), worktree, orchDir);
+  assert.deepEqual(binding.criteria, ["- Keep the original label."]);
+});
+
 test("AC-8 R-01 R-08 R-09: a two-ticket unit binds both tickets' criteria and rulings, and a contradiction in the second ticket raises a question", t => {
   const { orchDir, worktree, reads, rulings } = unitFixture(t);
   // The reads are given in the other order: each is paired with the ticket its tracker response names.

@@ -14,6 +14,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { addedLineNumbers, changedTestCases } from "./proof-parsers.mjs";
+import { fetchedDefaultBranch } from "../../vibe/scripts/fetched-default.mjs";
 
 /** The 2026-12-01 mutation-proof ruling, about 12:55 PM CST. */
 export const MUTATION_RULING_AT = "2026-12-01T18:55:00Z";
@@ -43,9 +44,10 @@ export function acceptedSnapshots(worktree, { comparisonBase, head, pushed = [],
     try { git("merge-base", "--is-ancestor", sha, comparisonBase); return; } catch { /* Not inside the base: it counts. */ }
     snapshots.push({ exemption, sha, tree: syncedTree(worktree, sha, comparisonBase) });
   };
-  // A board row can pin an older base, or a PR can target a stack parent. Only use main commits in the checked head.
+  // A board row can pin an older base, or a PR can target a stack parent. Only use default commits in the checked head.
+  const fetched = fetchedDefaultBranch(git);
   let mergedMain = "";
-  try { mergedMain = git("merge-base", "--", head ?? "HEAD", "refs/remotes/origin/main"); } catch { /* No shared fetched main. */ }
+  try { if (fetched) mergedMain = git("merge-base", "--", head ?? "HEAD", fetched.oid); } catch { /* No common commit. */ }
   if (mergedMain) snapshots.push({ exemption: ProofExemption.Main, sha: mergedMain, tree: mergedMain });
   let ruling = "";
   try { ruling = git("rev-list", "-1", "--first-parent", `--before=${MUTATION_RULING_AT}`, head ?? "HEAD"); } catch { /* No such commit. */ }

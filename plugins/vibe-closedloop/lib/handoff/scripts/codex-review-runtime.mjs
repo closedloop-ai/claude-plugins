@@ -184,7 +184,9 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     const registered = readHelpers(orchDir)[input.helper];
     if (registered?.workerId !== threadId) throw new Error("Managed reviewer registration changed after start");
     helper = registered;
-    if (critic && helper.source.diffSha256 !== createHash("sha256").digest("hex")) throw new Error("Commit the visual QA source before running a head-bound critic");
+    if (critic && helper.source.diffSha256 !== createHash("sha256").digest("hex")) {
+      throw new Error("Code review and verification may run on the uncommitted diff. Run the head-bound visual QA critic on a local unpushed commit. After any fix (amend or new commit), rerun the critic on the new head before --ready.");
+    }
     if (!isDeepStrictEqual(helper.agentDefinition, definition.fingerprint) || !isDeepStrictEqual(helper.capabilities, capabilities.fingerprint) ||
         !isDeepStrictEqual(helper.briefEvidence, brief.fingerprint) || !isDeepStrictEqual(helper.reviewCriteria, criteria)) throw new Error("Reviewer inputs changed before registration");
     const instruction = [

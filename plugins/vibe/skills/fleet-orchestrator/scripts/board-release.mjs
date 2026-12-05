@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { workflowLaneDefinitions } from "../../handoff/scripts/ci-job-shape.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 
 const { fleetCriticFindings, remoteCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
 const { sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -57,13 +58,19 @@ export function trustedBaseOid(row, git, published) {
     if (!/^[a-f0-9]{40}$/i.test(row.trustedBase.oid ?? '')) throw new Error('Recorded trusted base is invalid');
     return git('rev-parse', '--verify', '--end-of-options', `${row.trustedBase.oid}^{commit}`);
   }
-  let ref;
-  try { ref = git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'); }
-  catch {
-    try { return git('rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'); }
-    catch { return published; }
-  }
-  return git('rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`);
+  return fetchedDefaultBranch(git)?.oid ?? published;
+}
+
+/** Advance a stale target to default history merged into this head, preserving divergent stacked targets. */
+export function branchComparisonBase(git, trusted, head) {
+  if (!trusted) return null;
+  const fetched = fetchedDefaultBranch(git);
+  if (!fetched) return trusted;
+  try {
+    const merged = git("merge-base", head, fetched.oid);
+    git("merge-base", "--is-ancestor", trusted, merged);
+    return merged;
+  } catch { return trusted; }
 }
 
 /** Unresolved review threads a human opened, or null when gh cannot answer. */
@@ -84,7 +91,7 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote }
     try {
       let published;
       try { published = git("rev-parse", "@{upstream}"); } catch { published = null; }
-      base = trustedBaseOid(row, git, published);
+      base = branchComparisonBase(git, trustedBaseOid(row, git, published), ready);
       verdict = visualQaRequired(binding, changedPaths(git, base, ready));
     } catch { verdict = null; }
   }

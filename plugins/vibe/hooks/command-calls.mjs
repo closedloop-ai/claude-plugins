@@ -15,22 +15,24 @@ export const UNKNOWN_VALUE = Symbol("unknown value");
 const VARIABLE_WORD = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const WHOLE_SUBSTITUTION = /^\0e[^\0]+\0$/;
 
 /**
  * Each command `command` runs when started in `initialCwd`. A command is `{ env, words, remote,
  * cwd, uncertainCwd, unresolvedTarget, substituted, exported, value }`: words[0] is resolved through
  * literal variables; `exported` maps each variable the command line exported, assigned over
  * `environment` or unset to a string, null (unset) or UNKNOWN_VALUE; `value(word)` is the literal
- * value of one word or null when it cannot be read. Where expansion stopped the entry is `{ cwd,
+ * value of one word or null when it cannot be read. With `trackArguments`, `valueAt(index, operand)`
+ * uses quote metadata for that argument (including an attached option value). Where expansion stopped the entry is `{ cwd,
  * remote, uncertainCwd, unresolvedTarget, unresolvedExecutable }`. With `expandEnvironment: false`
  * a `$NAME` is read only from the command line itself, never from `environment`.
  */
-export function commandCalls(command, initialCwd, { environment = process.env, expandEnvironment = true } = {}) {
-  return segmentCalls(commandSegments(command,{expandShellPayloads:true}),initialCwd,{environment,expandEnvironment});
+export function commandCalls(command, initialCwd, { environment = process.env, expandEnvironment = true, trackArguments = false, inspectShellStdin = false } = {}) {
+  return segmentCalls(commandSegments(command,{expandShellPayloads:true,trackArguments,inspectShellStdin}),initialCwd,{environment,expandEnvironment,trackArguments});
 }
 
 /** Resolve already-tokenized execution segments with the same cwd, export and shell-scope semantics as commandCalls. */
-export function segmentCalls(input, initialCwd, { environment = process.env, expandEnvironment = true, resolveShellCwd = false } = {}) {
+export function segmentCalls(input, initialCwd, { environment = process.env, expandEnvironment = true, resolveShellCwd = false, trackArguments = false } = {}) {
   const segments = [...input];
   const base = expandEnvironment ? environment : Object.create(null);
   const states = new Map([['root', { cwd: initialCwd, uncertainCwd: false, unresolvedTarget: null,
@@ -54,7 +56,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
   const calls = [];
   let payloadCount = 0;
   for (let index = 0; index < segments.length; index += 1) {
-    const { env, words, controls, remote, scope, evalPayload, wrapperPayload, substitutions,
+    const { env, words, controls, remote, scope, evalPayload, wrapperPayload, substitutions, argumentInfo, assignmentInfo, globWords,
       hasSubstitution, unresolvedExecutable, chdir, chdirPayload } = segments[index];
     const state = stateFor(scope);
     if (unresolvedExecutable) {
@@ -77,6 +79,10 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
       else if (['done', 'esac'].includes(control)) state.loopDepth = Math.max(0, state.loopDepth - 1);
     }
     if (state.conditions.includes(false)) continue;
+    const valueOfAssignment = (word, info) => {
+      if (hasSubstitution) return !trackArguments || WHOLE_SUBSTITUTION.test(word) ? literalSubstitutionOutput(substitutions) : null;
+      return argumentValue(word, info, state.variables, base);
+    };
     const uncertainWrite = segments[index].conditional || segments[index].background || state.conditions.includes(null) || state.loopDepth > 0;
     const {appended = [],scopeEntry,clearEnv,unset = []} = segments[index];
     if (scopeEntry) {
@@ -86,7 +92,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
     }
     if (words.length === 0) {
       for (const [name, value] of Object.entries(env)) {
-        assign(state, name, uncertainWrite || appended.includes(name) ? null : hasSubstitution ? literalSubstitutionOutput(substitutions) : wordValue(value,state.variables,base), !!scopeEntry);
+        assign(state, name, uncertainWrite || appended.includes(name) ? null : valueOfAssignment(value, assignmentInfo?.[name]), !!scopeEntry);
       }
       continue;
     }
@@ -97,7 +103,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
       const value = name ? variableValue(name, state.variables, base)
         : !payload ? literalSubstitutionOutput(substitutions) : null;
       if (typeof value !== 'string' || ++payloadCount > 8) continue;
-      const nested = commandSegments(value, { expandShellPayloads: true });
+      const nested = commandSegments(value, { expandShellPayloads: true, trackArguments });
       const wrapperScope = wrapperPayload !== undefined ? `${scope}/wrapper${payloadCount}` : scope;
       if (wrapperPayload !== undefined) processScopes.add(wrapperScope);
       const prefix = `${wrapperScope}/payload${payloadCount}`;
@@ -108,10 +114,9 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
       continue;
     }
     if (words[0] === "export" && words.length > 1) {
-      for (const word of words.slice(1)) {
+      for (const [offset, word] of words.slice(1).entries()) {
         const assignment = ASSIGNMENT.exec(word);
-        if (assignment) assign(state, assignment[1], uncertainWrite || assignment[2] === "+=" ? null : hasSubstitution
-          ? literalSubstitutionOutput(substitutions) : wordValue(assignment[3],state.variables,base), true);
+        if (assignment) assign(state, assignment[1], uncertainWrite || assignment[2] === "+=" ? null : valueOfAssignment(assignment[3], argumentInfo?.[offset + 1]), true);
         else if (NAME.test(word) && Object.hasOwn(state.variables, word)) assign(state, word, state.variables[word], true);
       }
       continue;
@@ -148,15 +153,18 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
       else { state.cwd = state.directoryStack.pop(); state.uncertainCwd = false; state.unresolvedTarget = null; }
       continue;
     }
-    const executable = variableValueFromWord(words[0], state.variables, base) ?? words[0];
+    const executable = (trackArguments ? argumentValue(words[0], argumentInfo?.[0], state.variables, base, true)
+      : variableValueFromWord(words[0], state.variables, base)) ?? words[0];
     const variables = Object.assign(Object.create(null), state.variables);
     const exported = Object.assign(Object.create(null), state.exported);
     for (const key of segments[index].unset ?? []) exported[key] = null;
     if (segments[index].clearEnv) for (const key of [...Object.keys(environment),...Object.keys(exported)]) exported[key] = null;
     const value = (word) => wordValue(word, variables, base);
-    for (const [name, raw] of Object.entries(env)) exported[name] = hasSubstitution || appended.includes(name) ? UNKNOWN_VALUE : value(raw) ?? UNKNOWN_VALUE;
+    const valueAt = (index, operand = words[index]) => globWords?.has(words[index]) ? null
+      : argumentValue(operand, argumentInfo?.[index], variables, base, true);
+    for (const [name, raw] of Object.entries(env)) exported[name] = hasSubstitution || appended.includes(name) ? UNKNOWN_VALUE : valueOfAssignment(raw, assignmentInfo?.[name]) ?? UNKNOWN_VALUE;
     calls.push({ env, words: [executable, ...words.slice(1)], remote, substituted: substitutions.length > 0,
-      exported, value, ...commandCwd(state, chdir, chdirPayload, base) });
+      exported, value, valueAt, ...commandCwd(state, chdir, chdirPayload, base) });
   }
   return calls;
 }
@@ -222,6 +230,16 @@ function wordValue(word, variables, environment) {
     return typeof value === 'string' && !/[$`]/.test(value) ? value : null;
   }
   return /[$`]/.test(word) ? null : word;
+}
+
+/** Read the value without confusing quoted dollar signs or unproven word splitting with static arguments. */
+function argumentValue(word, info, variables, environment, maySplit = false) {
+  if (typeof word !== 'string' || word.includes('\0')) return null;
+  if (info?.literalExpansion) return info.expandable ? null : word;
+  const value = wordValue(word, variables, environment);
+  if (info?.expandable && value?.includes('VIBE_UNKNOWN_PRINTF_VALUE')) return null;
+  if (maySplit && info?.expandable && /[$`]/.test(info.bare) && /[\s*?\[\]]/.test(value ?? '')) return null;
+  return value;
 }
 
 /** Resolve only literal, single-command substitution output without executing it. */

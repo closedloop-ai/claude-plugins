@@ -52,6 +52,13 @@ MANUAL_QA_ALLOWLIST = {
     "agents/vibe-verify-worker.md": re.compile(r"source validator|ciEvidence", re.I),
     "skills/cl-execute/SKILL.md": re.compile(r"automatic rerun evidence proves the current head|never start.{0,80}visual-QA", re.I),
 }
+# The fleet board verifies critic findings against the ready commit. Keep this
+# exception to its exact instruction so nearby automated QA rules are scanned.
+FLEET_READY_CRITIC_LINE = (
+    "- For a UI diff, code review and verification may run on the uncommitted diff. "
+    "Run the head-bound visual QA critic on a local unpushed commit. "
+    "After any fix (amend or new commit), rerun the critic on the new head before `--ready`."
+)
 
 
 def directly_negates_action(text: str, start: int, end: int) -> bool:
@@ -73,7 +80,10 @@ def automated_head_qa_violations(root: Path) -> list[str]:
     files.extend(file for relative in SCRIPT_MESSAGE_PATHS if (file := root / relative).is_file())
     for file in files:
         relative = file.relative_to(root).as_posix()
-        flattened = " ".join(file.read_text(errors="ignore").split())
+        source = file.read_text(errors="ignore")
+        if relative == "skills/fleet-orchestrator/SKILL.md":
+            source = "\n".join(line for line in source.splitlines() if line != FLEET_READY_CRITIC_LINE)
+        flattened = " ".join(source.split())
         for pattern in HEAD_BOUND_QA:
             for match in pattern.finditer(flattened):
                 start = max(0, match.start() - 300)
@@ -117,6 +127,29 @@ def test_instructions_call_the_classifier_instead_of_repeating_its_policy() -> N
 
 def test_no_instruction_or_gate_message_reintroduces_head_based_automated_qa() -> None:
     assert automated_head_qa_violations(PLUGIN) == []
+
+
+def test_fleet_ready_critic_instruction_exempts_only_its_own_line(tmp_path: Path) -> None:
+    fleet = tmp_path / "skills/fleet-orchestrator/SKILL.md"
+    fleet.parent.mkdir(parents=True)
+    instruction = (
+        "- For a UI diff, code review and verification may run on the uncommitted diff. "
+        "Run the head-bound visual QA critic on a local unpushed commit. "
+        "After any fix (amend or new commit), rerun the critic on the new head before `--ready`."
+    )
+    fleet.write_text(instruction + "\n")
+    assert automated_head_qa_violations(tmp_path) == []
+
+    for separator in ("\n", " "):
+        fleet.write_text(instruction + separator + "After every commit, rerun every lane.\n")
+        assert any("rerun every lane" in violation for violation in automated_head_qa_violations(tmp_path))
+
+    fleet.write_text(instruction + "\n")
+    other = tmp_path / "skills/other.md"
+    other.write_text(instruction + "\n")
+    violations = automated_head_qa_violations(tmp_path)
+    assert violations
+    assert all(violation.startswith("skills/other.md:") for violation in violations)
 
 
 def test_semantic_guard_catches_every_iss_13411_rerun_phrase_outside_the_old_list(tmp_path: Path) -> None:

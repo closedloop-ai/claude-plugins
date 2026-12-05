@@ -147,6 +147,20 @@ test("AC-2 a long-lived branch with many inherited cases, a main sync and one ne
   assert.equal(proofGateProblems(uncommitted.worktree, { base: uncommitted.main, ticketText: "", bodyText: "" }).length, shape.newCases, "an uncommitted new case at handoff");
 });
 
+test("proof scope follows the fetched default branch when its name is trunk", (t) => {
+  const r = repo(t);
+  r.git(["switch", "-qc", "trunk"]);
+  r.write("src/add.test.mjs", testFile([["inherited", "  assert.equal(add(1, 2), 3);"]]));
+  r.commit("test on the default branch", AFTER);
+  r.git(["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+  r.git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+  r.git(["switch", "-q", "vibe/scope"]);
+  r.git(["merge", "-q", "--no-ff", "--no-edit", "origin/trunk"], AFTER);
+  assert.deepEqual(gate(r), []);
+  r.write("src/add.test.mjs", testFile([["inherited", "  assert.equal(add(2, 2), 4);"]]));
+  assert.deepEqual(cases(gate(r)), ["inherited"]);
+});
+
 /** A branch begun after the ruling: two cases passed the gate at `passed`, one more was pushed by a redeploy, main was synced and a fourth added. */
 function afterRuling(t) {
   const r = repo(t);

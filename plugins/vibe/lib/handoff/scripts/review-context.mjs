@@ -3,7 +3,8 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { ticketCriteria } from "../../../skills/handoff/scripts/criteria-list.mjs";
+import { proseLines } from "../../../shared/markdown-lines.mjs";
+import { isReviewCriteriaHeading, REVIEW_CRITERIA_START, ticketCriteria } from "../../../skills/handoff/scripts/criteria-list.mjs";
 import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { flagKeysBeforeReviewProblem } from "../../../skills/vibe/scripts/flag-keys.mjs";
@@ -36,9 +37,13 @@ function checkBinding(binding, expectedTicket) {
     const recorded = rulingRecord === null ? [] : programRulings(readFileSync(rulingRecord, "utf8"), read);
     if (!isDeepStrictEqual(recorded, rulings)) throw new Error();
   } catch { throw new Error(supply); }
-  const section = /^(?:#{1,6}\s+(?:Scope and )?Acceptance criteria\b[^\n]*|\s*-\s*Acceptance criteria:)\s*\n([\s\S]*?)(?=^#{1,6}\s|$(?![\s\S]))/im.exec(version.content)?.[1];
-  const checklist = ticketCriteria(version.content);
-  if (!checklist.length && !section?.split("\n").some(line =>
+  const visible = [...proseLines(version.content)];
+  const start = visible.findIndex(([, line]) => isReviewCriteriaHeading(line) || REVIEW_CRITERIA_START.test(line));
+  const end = visible.findIndex(([, line], index) => index > start && /^#{1,6}\s/.test(line));
+  const sectionLines = start < 0 ? [] : visible.slice(start + 1, end < 0 ? undefined : end);
+  const section = start < 0 ? null : version.content.split(/\r\n|\n|\r/).slice(visible[start][0] + 1, visible[end]?.[0]).join("\n");
+  const checklist = ticketCriteria(version.content, { forReview: true });
+  if (!checklist.length && !sectionLines.some(([, line]) =>
     /^\s*(?:[-*+]\s+|(?:AC[ -]?)?\d+[.):]\s+)\S/i.test(line))) throw new Error(supply);
   const criteria = [section?.trim(), ...checklist.map(item => item.text)].filter(Boolean);
   const amended = version.content.split(/\r?\n/).filter(line => /^\s*[-*]\s*Ruling\b/i.test(line) && !/\(orchestrator\)/i.test(line));

@@ -63,6 +63,9 @@
 // no reason, lists no page, lists no surface while the review declares surfaces,
 // names a page or surface the review does not know,
 // drops one the criterion names, or narrows cross-page or cross-surface wording.
+// Several entries for a criterion may give disjoint lists of pages. Each list
+// scopes the surfaces of just those pages. Unlisted pages keep their default
+// surfaces, and every named surface must still be covered on at least one page.
 //
 // A PRD criterion another change already delivered is listed in the optional
 // `deliveredElsewhere`: {"criterion", "pr": "<owner>/<repo>#<number>"} or
@@ -86,8 +89,9 @@
 // copy or any other file is refused. The script reads that line itself
 // and disposes the gap only when it is an operator ruling (rulings-check.mjs
 // readOperatorRuling: the operator channel, then optionally the session record's
-// operator and a channel-and-time locator, nothing else) whose quoted words name
-// the gap's ticket or its criterion id; it prints
+// operator and a channel-and-time locator, nothing else) whose verbatim answer
+// or recorded question names the gap's ticket or its criterion id. Record a
+// question and answer together using rulings-check.mjs --record-answer. It prints
 // `DISPOSED <ticket> <criterion>: <file>:<line>: <the line>`, records it under
 // `disposedGaps`, and leaves it out of `gaps` and `ok`, which the status hook
 // reads. Any other line, or a file or line that cannot be read, keeps the gap.
@@ -188,7 +192,7 @@ export function requiredCells(criterion, review) {
  * refusal that keeps the default cells: a declaration needs its reason and at least one page, names only pages and
  * surfaces the review knows, and never drops one the criterion names or narrows its cross-page or cross-surface wording.
  */
-function declaredCells(criterion, cells, entry, review) {
+function declaredGroup(criterion, cells, entry, review) {
   if (typeof entry.reason !== "string" || !entry.reason.trim()) {
     return { refusal: "the pages and surfaces it applies to need the reason the others do not; until then every page and surface stays required" };
   }
@@ -204,14 +208,28 @@ function declaredCells(criterion, cells, entry, review) {
   if (unknownSurface) return { refusal: `${unknownSurface} is not a surface of this review` };
   if (entry.pages && ACROSS_PAGES.test(criterion.text)) return { refusal: "the criterion applies across pages, so it cannot be narrowed" };
   if (entry.surfaces && ACROSS_SURFACES.test(criterion.text)) return { refusal: "the criterion applies across surfaces, so it cannot be narrowed" };
-  // A named page outside the default cells (a PRD criterion's untouched page) was never required, so it cannot be dropped.
-  const dropped = [...namesIn(criterion.text, cells.pages).filter((page) => !includesName(pages, page)),
-    ...namesIn(criterion.text, cells.surfaces).filter((surface) => !includesName(surfaces, surface))];
-  if (dropped.length > 0) return { refusal: `it drops ${dropped.join(", ")}, which the criterion names` };
-  return {
-    cells: { pages, surfaces },
-    notApplicable: { pages: cells.pages.filter((page) => !includesName(pages, page)), surfaces: cells.surfaces.filter((surface) => !includesName(surfaces, surface)) },
-  };
+  return { pages, surfaces, reason: entry.reason.trim() };
+}
+
+/** Validate named coverage across the resulting page/surface groups and identify the omitted cells. */
+function declaredCells(criterion, cells, entries, review) {
+  const groups = entries.map(entry => declaredGroup(criterion, cells, entry, review));
+  const invalid = groups.find(group => group.refusal);
+  if (invalid) return invalid;
+  const extraPages = cells.pages.filter(page => !groups.some(group => includesName(group.pages, page)));
+  const byPage = groups.length > 1;
+  const covered = byPage && extraPages.length ? [...groups, { pages: extraPages, surfaces: cells.surfaces }] : groups;
+  // A PRD criterion's untouched page was never required, so leaving it out cannot drop it.
+  const dropped = ["pages", "surfaces"].flatMap(key => namesIn(criterion.text, cells[key])
+    .filter(name => !covered.some(group => group.pages.length && includesName(group[key], name))));
+  if (dropped.length) return { refusal: `it drops ${dropped.join(", ")}, which the criterion names` };
+  const notApplicable = groups.flatMap(group => {
+    const surfaces = cells.surfaces.filter(surface => !includesName(group.surfaces, surface));
+    const pages = byPage ? group.pages.filter(page => includesName(cells.pages, page)) : extraPages;
+    return (byPage ? surfaces.length && pages.length : pages.length || surfaces.length)
+      ? [{ pages, surfaces, reason: group.reason }] : [];
+  });
+  return { groups: covered, notApplicable };
 }
 
 /**
@@ -241,7 +259,7 @@ function deliveredCitation(criterion, entry, lookups) {
 /**
  * The gaps a cited operator ruling disposes, and the rest. A disposition names a gap by its `<ticket>:<criterion>` id
  * and cites one line of a program rulings file; `read(file)` returns the file's text. The line must be an operator
- * ruling (rulings-check.mjs readOperatorRuling, with `operator` as the configured operator's name) whose quoted words name the gap's ticket, or its criterion id when that id is not a bare
+ * ruling (rulings-check.mjs readOperatorRuling, with `operator` as the configured operator's name) whose answer or recorded question names the gap's ticket, or its criterion id when that id is not a bare
  * `AC-n` (those repeat across tickets). Anything else, including a file or line that cannot be read, keeps the gap
  * counted with the refusal added to what it is missing; no other field of the disposition is read. A disposition whose
  * id matches none of `gapIds` (by default the gaps given; null skips the check) is a problem naming that id, never
@@ -283,18 +301,20 @@ function citedRuling(gap, entry, read, operator) {
   const { ruling, problem } = readOperatorRuling(line, { operator });
   if (!ruling) return { refusal: `${entry.rulings}:${entry.line} ${problem}` };
   const names = [gap.ticket, ...(LOCAL_CRITERION_ID.test(gap.criterion) ? [] : [gap.criterion])];
-  if (!rulingNamesScope(ruling.quote, names, { exact: true })) return { refusal: `the operator ruling at ${entry.rulings}:${entry.line} names neither ${gap.ticket} nor ${gap.ticket} ${gap.criterion} in its quoted words` };
+  if (![ruling.quote, ruling.question].some(words => rulingNamesScope(words, names, { exact: true }))) {
+    return { refusal: `the operator ruling at ${entry.rulings}:${entry.line} names neither ${gap.ticket} nor ${gap.ticket} ${gap.criterion} in its quoted words${ruling.question ? " or recorded question" : ""}` };
+  }
   return { text: line.trim() };
 }
 
 /** The entries of an optional review.json list keyed by criterion, and the problems of entries for unknown or repeated criteria. */
-function entriesByCriterion(list, key, known) {
+function entriesByCriterion(list, key, known, combine = null) {
   const byId = new Map();
   const problems = [];
   for (const entry of list ?? []) {
     if (!known.has(entry.criterion)) problems.push(`${key} entry for ${entry.criterion}, which the unit does not list`);
-    else if (byId.has(entry.criterion)) problems.push(`more than one ${key} entry for ${entry.criterion}`);
-    else byId.set(entry.criterion, entry);
+    else if (!byId.has(entry.criterion)) byId.set(entry.criterion, combine ? [entry] : entry);
+    else if (!combine?.(byId.get(entry.criterion), entry)) problems.push(`more than one ${key} entry for ${entry.criterion}`);
   }
   return { byId, problems };
 }
@@ -313,7 +333,11 @@ export function reviewGaps(criteria, review, { codeRef = () => null, capture = (
     if (!known.has(row?.criterion)) problems.push(`review row for ${row?.criterion ?? "(no criterion)"}, which the unit does not list`);
   }
   problems.push(...captureReuse(rows, capture));
-  const declarations = entriesByCriterion(review.applies, "applies", known);
+  const declarations = entriesByCriterion(review.applies, "applies", known, (entries, entry) => {
+    if (!entry.pages?.length || entries.some(previous => !previous.pages?.length || previous.pages.some(page => includesName(entry.pages, page)))) return false;
+    entries.push(entry);
+    return true;
+  });
   const citations = entriesByCriterion(review.deliveredElsewhere, "deliveredElsewhere", known);
   problems.push(...declarations.problems, ...citations.problems);
   const outOfScope = [];
@@ -355,16 +379,14 @@ export function reviewGaps(criteria, review, { codeRef = () => null, capture = (
     const declared = declarations.byId.get(criterion.id);
     const scoped = declared && !exempt && !marked ? declaredCells(criterion, required, declared, review) : null;
     if (scoped?.refusal) missing.push(`declaration refused: ${scoped.refusal}`);
-    const cells = scoped?.cells ?? required;
-    const na = scoped?.notApplicable;
-    if (na && na.pages.length + na.surfaces.length > 0) notApplicable.push({ ...splitId(criterion.id), ...na, reason: declared.reason.trim() });
-    for (const page of exempt || marked ? [] : cells.pages) {
-      for (const surface of cells.surfaces) {
+    const groups = exempt || marked ? [] : scoped?.groups ?? [required];
+    for (const na of scoped?.notApplicable ?? []) notApplicable.push({ ...splitId(criterion.id), ...na });
+    const cells = groups.flatMap(({ pages, surfaces }) => pages.flatMap(page => surfaces.map(surface => ({ page, surface }))));
+    for (const { page, surface } of cells) {
         const visual = own.filter((row) => row.part === Part.Visual && row.verdict === "MET" && sameName(row.page, page) && sameName(row.surface, surface));
         const checked = visual.map((row) => capture(row.capture).problem);
         if (visual.length === 0) missing.push(`no visual QA capture for ${page} on ${surface}`);
         else if (checked.every(Boolean)) missing.push(`${page} on ${surface}: ${checked[0]}`);
-      }
     }
     missing.push(...measuredMissing(criterion, own));
     if (missing.length > 0) gaps.push({ ...splitId(criterion.id), missing });

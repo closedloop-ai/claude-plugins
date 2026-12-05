@@ -174,7 +174,7 @@ fi
 if [ "$name" = heavy ]; then
   here=$(cd "$(dirname "$0")" && pwd)
   admitting=1
-  node "$here/../../vibe/scripts/owned-state.mjs" admit-heavy "$lock" "$$" "$owner" </dev/null >/dev/null &
+  node "$here/../../vibe/scripts/owned-state.mjs" admit-heavy "$lock" "$$" "$owner" "$slots" </dev/null >/dev/null &
   child=$!
   wait "$child"
   status=$?

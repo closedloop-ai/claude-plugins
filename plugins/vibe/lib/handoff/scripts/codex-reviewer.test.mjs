@@ -715,6 +715,19 @@ test("AC-10 W-18 GR-8 ADV-R14-2: in a ticketless session a reviewer role started
   assert.equal(existsSync(ledger) ? JSON.parse(readFileSync(ledger, "utf8")).posing : undefined, undefined, "nothing is registered");
 });
 
+test("ISS-15150 fleet guidance puts the head-bound critic between local commit and ready", () => {
+  const skill = readFileSync(new URL("../../../skills/fleet-orchestrator/SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /For a UI diff, code review and verification may run on the uncommitted diff\.[^\n]*head-bound[^\n]*local unpushed commit[^\n]*amend or new commit[^\n]*rerun the critic on the new head before `--ready`/i);
+});
+
+test("ISS-15150 the managed critic refuses dirty source before starting its review turn", async t => {
+  const { input, client, calls } = criticFixture(t);
+  writeFileSync(path.join(input.worktree, "uncommitted.txt"), "pending UI fix\n");
+  await assert.rejects(runManagedReviewer(input, async () => client),
+    /code review and verification may run on the uncommitted diff[^\n]*local unpushed commit[^\n]*amend or new commit[^\n]*rerun the critic on the new head before --ready/i);
+  assert.ok(!calls.some(([method]) => method === "turn/start"));
+});
+
 test("DT-10 AC-10 managed repository critic produces only ready-gate findings for the registered head", async t => {
   const { input, client, readHelper } = criticFixture(t);
   const { visualQa } = await runManagedReviewer(input, async () => client);
@@ -737,6 +750,16 @@ test("DT-10 AC-10 managed repository critic produces only ready-gate findings fo
     "--where", "remote", "--worktree", input.worktree, "--head", head, "--base", "b".repeat(40)]);
   const row = JSON.parse(readFileSync(path.join(program, "board.json"))).writers.author;
   assert.equal(row.visualQa.findings.path, visualQa);
+  // Even previously accepted findings cannot declare a later UI commit ready.
+  writeFileSync(input.agentDefinition, readFileSync(input.agentDefinition, "utf8") + "\nA post-review fix.\n");
+  execFileSync("git", ["-C", input.worktree, "-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qam", "fix UI"]);
+  const newHead = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.notEqual(newHead, head);
+  const stale = spawnSync(process.execPath, [boardCli, program, "writer", "author", "--tickets", "#1", "--ready", newHead, "--visual-qa", visualQa,
+    "--head", newHead], { encoding: "utf8" });
+  assert.equal(stale.status, 2);
+  assert.match(stale.stderr, new RegExp(`ran on ${head}, not the current source`));
+  assert.equal(JSON.parse(readFileSync(path.join(program, "board.json"))).writers.author.ready, head);
   assert.equal(readHelper().kind, "critic");
   await assert.rejects(acceptManagedReviewer({ ...input, report: readHelper().finalReportPath }), /finalized report/);
   assert.throws(() => readFileSync(path.join(path.dirname(visualQa), "receipt.json")), { code: "ENOENT" });

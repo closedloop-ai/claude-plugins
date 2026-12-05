@@ -134,3 +134,15 @@ test("the committed workspace maps the diff to every touched package and its dec
     "pnpm turbo run test --filter=@repo/tools --force",
   ]);
 });
+
+test("package lanes compare against the repository's fetched trunk", (t) => {
+  const r = ciRepository(t, { declared: false });
+  writeFileSync(path.join(r.worktree, "pnpm-workspace.yaml"), "packages: ['packages/*']\n");
+  writeFileSync(path.join(r.worktree, "turbo.json"), '{"tasks":{"test":{}}}');
+  r.git("add", ".");
+  r.git("commit", "-qm", "workspace setup");
+  r.git("update-ref", "refs/remotes/origin/trunk", "HEAD");
+  r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  r.git("update-ref", "-d", "refs/remotes/origin/main");
+  assert.deepEqual(packageLaneRequirements(r.worktree, r.git("rev-parse", "HEAD")), { lanes: [] });
+});
