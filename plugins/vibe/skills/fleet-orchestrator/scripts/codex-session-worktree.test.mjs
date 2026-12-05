@@ -376,7 +376,7 @@ test('a thread with no session refuses an ordinary turn and a $vibe turn for ano
   assert.equal(loadState(f.stateDir, 'writer').turns.length, 0);
 });
 
-test('ISS-15191 a saved writer recovers its existing branch and records it with the dirty tree intact', async (t) => {
+test('a saved writer recovers its existing branch and records it with the dirty tree intact', async (t) => {
   const f = fixture(t);
   git(f.worktree, '-c', 'user.name=Test', '-c', 'user.email=fixture.invalid', 'commit', '--allow-empty', '-qm', 'already committed work');
   writeFileSync(join(f.worktree, 'README'), 'staged change\n');

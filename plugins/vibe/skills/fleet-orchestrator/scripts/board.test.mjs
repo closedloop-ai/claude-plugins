@@ -337,7 +337,7 @@ test('the pushed head is read from gh for a row with a PR and repo', (t) => {
   assert.match(stale.stdout, /^STALE w1 board head old, pushed pushed-7$/m);
 });
 
-test('ISS-14065 and ISS-15192 exclude freshly fetched default ancestry with a stale PR base', (t) => {
+test('exclude freshly fetched default ancestry with a stale PR base', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-check-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const wt = gitRepo(t);

@@ -613,6 +613,56 @@ test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => 
   assert.equal(result.stdout, `${dir}\nheavy-1.lock\nheavy-2.lock\n`);
 });
 
+test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const config = join(f.orch, 'config.env');
+  const leaseDir = join(f.root, 'e2e-lease');
+  const preload = join(f.root, 'e2e-lease-fixture.mjs');
+  // Keep the actual machine lease untouched. The loopback SSH process uses the same isolated fixture.
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { MACHINE_SLOT } from ${JSON.stringify(new URL('../../../lib/vibe/scripts/machine-stack-slot.mjs', import.meta.url).href)};
+    for (const method of ['lstatSync', 'realpathSync', 'openSync']) {
+      const original = fs[method];
+      fs[method] = (file, ...args) => original(
+        typeof file === 'string' && (file === MACHINE_SLOT || file.startsWith(MACHINE_SLOT + '/'))
+          ? ${JSON.stringify(leaseDir)} + file.slice(MACHINE_SLOT.length) : file, ...args);
+    }
+    syncBuiltinESMExports();
+  `);
+  const env = { NODE_OPTIONS: `--import=${preload}` };
+  const run = (where, slot = 'heavy') => f.run([where, 'slot', slot, 'writer', f.root, 'echo', 'ran'], env);
+  for (const where of ['local', 'remote']) {
+    const cap = (count) => writeFileSync(config, remoteConfig(f.root, `HEAVY_SLOTS=${count}\nREMOTE_HEAVY_SLOTS=${count}\n`));
+    cap(1);
+    mkdirSync(leaseDir);
+    writeFileSync(join(leaseDir, 'owner'), where === 'local' ? 'writer web E2E since 09:41' : JSON.stringify({
+      owner: 'writer', label: 'writer web E2E', ticket: 'TASK-4', composeProject: 'fixture-web',
+    }));
+    const blocked = run(where);
+    assert.equal(blocked.status, 75, `${where}: ${blocked.stderr}`);
+    assert.match(blocked.stderr, /e2e-lock.*writer web E2E/i);
+    assert.equal(blocked.stdout, '');
+    assert.equal(run(where, 'shared').stdout, 'ran\n');
+    cap(2);
+    assert.equal(run(where).stdout, 'ran\n', 'one E2E holder consumes one slot');
+    const other = join(f.root, 'locks', 'heavy-2.lock');
+    mkdirSync(other);
+    writeFileSync(join(other, 'pid'), String(process.pid));
+    assert.equal(run(where).status, 75, 'the E2E holder and a live numbered slot consume both places');
+    writeFileSync(join(other, 'pid'), String(spawnSync('true').pid));
+    assert.equal(run(where).stdout, 'ran\n', 'a stale numbered slot does not use the remaining place');
+    rmSync(other, { recursive: true });
+    cap(1);
+    rmSync(leaseDir, { recursive: true });
+    const free = run(where);
+    assert.equal(free.status, 0, free.stderr);
+    assert.equal(free.stdout, 'ran\n');
+  }
+});
+
 async function admissionRefusals(macBash) {
   const f = fixture();
   const versionFile = join(f.root, 'admission.bash-version');

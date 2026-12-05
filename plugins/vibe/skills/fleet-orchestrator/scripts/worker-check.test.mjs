@@ -263,7 +263,7 @@ test('AC 18 the loop exits within a poll once its program dir is removed mid-wai
 const away = (extra = {}) => ({ activity: NOW - 60_000, clean: true, records: [], logs: [], holders: [], ...extra });
 const remoteFindings = (read, input = {}) => findings({ board: board({ writers: { w1: working({ where: 'remote' }) } }), remote: () => read, ...input });
 
-test('ISS-15191 a local writer holding only a remote heavy slot is running', () => {
+test('a local writer holding only a remote heavy slot is running', () => {
   const check = (owner) => findings({ board: board({ writers: { w1: working({ where: 'local' }) } }),
     activity: () => Date.parse(ago(26)), remoteHolders: [{ owner, cwd: '/remote/work/w1' }] });
   assert.deepEqual(check('w1 heavy lane'), []);
