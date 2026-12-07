@@ -76,7 +76,7 @@ export function e2eGateProblems(worktree, { base, head = null, bodyText: body = 
   const since = git(worktree, ["merge-base", typeof base === "function" ? base() : base, at]);
   const scope = { base: since, head: at, binding, ...(head ? {} : { files: worktreeChanges(worktree, since) }) };
   // The lane records are read only when the change owes something, so a repository no provider declares never reads them.
-  const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at }) }) : [];
+  const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at, native: Boolean(head), binding }) }) : [];
   const missing = missingSpecProblems(owed);
   const notRun = notRunE2eSurfaces(bodyText).size ? notRunE2eProblems(bodyText, e2eLaneRequirement(worktree, scope), binding) : [];
   return [...missing, ...notRun];

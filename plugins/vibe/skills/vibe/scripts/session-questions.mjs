@@ -10,6 +10,8 @@
 //   session-questions.mjs ask    --key <key> --question <text> --default <what you do without an answer> --deadline-minutes <n>
 //                                [--product --code-evidence <file:line>] [--worktree <path>] [--ticket-record <tracker.json>] [--new-fact <specific words in question>]
 //   session-questions.mjs answer --key <key> --answer <text>   [--worktree <path>]
+//   session-questions.mjs record-ruling --key <key> --ticket <id> --answer <verbatim answer> [--worktree <path>]
+//     Register that question with ask and the native session file via --transcript before the operator replies.
 //   session-questions.mjs list   [--worktree <path>]
 //
 // With --worktree the questions live on that session's private record. Before
@@ -45,18 +47,21 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { nativeSessionTranscript } from "../../../lib/vibe/scripts/native-session-transcript.mjs";
+import { writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { boundProgramRulings, currentTrackerBody } from "../../handoff/scripts/ruling-evidence.mjs";
-import { questionRulings } from "../../handoff/scripts/rulings-check.mjs";
+import { boundProgramRulings, boundProgramRulingsFile, currentTrackerBody } from "../../handoff/scripts/ruling-evidence.mjs";
+import { questionRulings, recordAnswer, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
 import { waitsForPerson } from "./question-wait-policy.mjs";
 import { sessionPlanEvidencePaths } from "./session-plan.mjs";
-import { transcriptPosition, userReplies } from "../../../hooks/skill-transcript.mjs";
+import { transcriptLines, transcriptPosition, userReplies } from "../../../hooks/skill-transcript.mjs";
 
 export { waitsForPerson };
 
 const { escalation, isSandboxRefusal } = await vibeCore("lib/vibe/scripts/sandbox-refusal.mjs");
 const { readSessionRecord, sessionLiveTicket, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { commandChat } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
 
 const KEY_PATTERN = /^[a-z0-9]+(?:[-:][a-z0-9]+)*$/;
 const MAX_TEXT = 4000;
@@ -287,6 +292,103 @@ export function checkQuestionRulings(question, { chat, cwd, home = os.homedir(),
   return questionRulings(question, records, newFact);
 }
 
+/**
+ * Bind a transcript to its own native store and the current question chat. Capturing its append
+ * position at registration excludes assistant text, earlier operator messages, and copies.
+ */
+function rulingTranscript(file, actor = harnessActor()) {
+  if (!actor) throw new Error("Record the question in the operator chat so its reply can be verified.");
+  const source = nativeSessionTranscript(file, actor);
+  if (!source) throw new Error("Use the native transcript of the current operator chat under the account home.");
+  let index = 0;
+  for (const line of transcriptLines(source)) {
+    if (++index > 64) break;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    const id = actor.runtime === "codex" ? (row.type === "session_meta" && row.payload?.id) : row.sessionId;
+    if (id && id !== actor.id) break;
+    if (id === actor.id) {
+      const position = transcriptPosition(source);
+      if (position) return { ...actor, file: source, position };
+      break;
+    }
+  }
+  throw new Error("The native transcript does not identify this operator chat.");
+}
+
+/** Append a ruling only when the operator actually wrote the quoted answer after that question was registered. */
+function recordQuestionRuling(values, worktree, home) {
+  requireKey(values.key);
+  requireText("--answer", values.answer);
+  if (!/^(?:[A-Z][A-Z0-9]*-\d+|#\d+)$/u.test(values.ticket ?? "")) {
+    throw new Error("Name the work item this operator answer covers.");
+  }
+  const questions = load(worktree, home);
+  const question = questions.find(entry => entry.key === values.key);
+  const saved = question?.rulingTranscript;
+  if (!saved || question.prCi) throw new Error("Register the operator question with its native transcript first.");
+  const current = rulingTranscript(saved.file);
+  if (question.chat !== current.id || saved.runtime !== current.runtime ||
+      !rulingNamesScope(question.question, [values.ticket], { exact: true })) {
+    throw new Error("The registered question belongs to a different chat or work item.");
+  }
+  const answer = values.answer.trim();
+  if (!hasOperatorReply(current, saved.position, question.key, answer)) {
+    throw new Error(`No operator reply identifies this question. The native reply must start with "Question: ${question.key}" and give the answer on the next line.`);
+  }
+  const program = boundProgramRulingsFile(current.id, home);
+  if (!program) throw new Error("The operator chat must be bound to the fleet program whose rulings are recorded.");
+  const pathAuthorization = /^Authorize path: (\S+) (AC-\d+) (`[^`]+`|[^\s]+)$/u.exec(answer);
+  const verifiedAuthorization = answer === `Authorize writer: ${values.ticket}` || pathAuthorization?.[1] === values.ticket;
+  const result = recordAnswer({ program, date: question.askedAt.slice(0, 10),
+    source: `operator message: chat ${question.askedAt.slice(11, 19)} UTC`, question: question.question, answer, verifiedAuthorization });
+  if (question.answer !== answer) store(worktree, home, answerQuestion(questions, { key: values.key, answer }).questions);
+  if (verifiedAuthorization && pathAuthorization) {
+    const [, ticket, criterion, quoted] = pathAuthorization;
+    const candidate = quoted.replace(/^`|`$/g, "");
+    writeAtomic(pathReceipt(program, ticket, criterion, candidate), {
+      key: question.key, question: question.question, askedAt: question.askedAt, ticket, criterion, candidate, answer,
+      worktree: worktree ? realpathSync(worktree) : null, chat: current.id, runtime: current.runtime,
+      file: current.file, position: saved.position,
+    });
+  }
+  return result;
+}
+
+function hasOperatorReply(transcript, position, key, answer) {
+  for (const reply of userReplies(transcript.file, position, transcript.id, transcript.runtime)) {
+    if (reply.replaceAll("\r\n", "\n") === `Question: ${key}\n${answer.replaceAll("\r\n", "\n")}`) return true;
+  }
+  return false;
+}
+
+function pathReceipt(program, ticket, criterion, file) {
+  const key = createHash("sha256").update(JSON.stringify([ticket, criterion, file])).digest("hex");
+  return path.join(path.dirname(program), "verified-path-rulings", `${key}.json`);
+}
+
+/** Recheck a protected-path ruling against the CLI's registered question and the native reply. */
+export function verifiedPathRuling(worktree, program, ticket, criterion, file, read, home = os.homedir()) {
+  const receipt = JSON.parse(read(pathReceipt(program, ticket, criterion, file)));
+  if (receipt.ticket !== ticket || receipt.criterion !== criterion || receipt.candidate !== file ||
+    ![`Authorize path: ${ticket} ${criterion} ${file}`, `Authorize path: ${ticket} ${criterion} \`${file}\``].includes(receipt.answer) ||
+    (receipt.worktree !== null && receipt.worktree !== realpathSync(worktree)) ||
+    !["codex", "claude"].includes(receipt.runtime) || commandChatForRuling(receipt.chat, home, worktree) !== program) return null;
+  const question = load(receipt.worktree, home).find(entry => entry.key === receipt.key);
+  const saved = question?.rulingTranscript;
+  if (!saved || question.chat !== receipt.chat || question.question !== receipt.question || question.askedAt !== receipt.askedAt ||
+    question.answer !== receipt.answer || saved.runtime !== receipt.runtime || saved.file !== receipt.file ||
+    saved.position !== receipt.position || !rulingNamesScope(question.question, [ticket], { exact: true })) return null;
+  const transcript = rulingTranscript(receipt.file, { id: receipt.chat, runtime: receipt.runtime });
+  if (!hasOperatorReply(transcript, receipt.position, receipt.key, receipt.answer)) return null;
+  return { date: receipt.askedAt.slice(0, 10), channel: "operator message", source: `chat ${receipt.askedAt.slice(11, 19)} UTC` };
+}
+
+function commandChatForRuling(chat, home, worktree) {
+  if (typeof chat !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(chat)) return null;
+  return boundProgramRulingsFile(chat, home, worktree);
+}
+
 function run(argv, home = os.homedir()) {
   const { positionals, values } = parseArgs({
     args: argv,
@@ -296,6 +398,8 @@ function run(argv, home = os.homedir()) {
       key: { type: "string" },
       question: { type: "string" },
       answer: { type: "string" },
+      ticket: { type: "string" },
+      transcript: { type: "string" },
       product: { type: "boolean" },
       "code-evidence": { type: "string" },
       "new-fact": { type: "string" },
@@ -318,12 +422,14 @@ function run(argv, home = os.homedir()) {
       const ticketRecord = values["ticket-record"] && path.resolve(values["ticket-record"]);
       const { allowed, rulings } = checkQuestionRulings(values.question, { cwd: worktree ?? process.cwd(), home, chat: commandChat(), newFact, ticketRecord });
       if (!allowed) return { ask: false, rulings, reason: "Apply the recorded ruling. Ask only if the question names a specific uncovered new fact." };
+      const transcript = values.transcript && rulingTranscript(values.transcript);
       const { questions, result } = askQuestion(load(worktree, home), {
         key: values.key, question: values.question, product: values.product, codeEvidence: values["code-evidence"],
         newFact: rulings.length ? newFact : undefined, rulings, ticketRecord, chat: commandChat(),
         fallback: values.default, deadlineMinutes: values["deadline-minutes"],
       });
       if (result.ask) {
+        if (transcript) questions.at(-1).rulingTranscript = transcript;
         store(worktree, home, questions);
       }
       return result;
@@ -335,10 +441,12 @@ function run(argv, home = os.homedir()) {
       store(worktree, home, questions);
       return result;
     }
+    case "record-ruling":
+      return recordQuestionRuling(values, worktree, home);
     case "list":
       return { questions: load(worktree, home) };
     default:
-      throw new Error("Unknown command. Use one of: reset, ask, answer, list.");
+      throw new Error("Unknown command. Use one of: reset, ask, answer, record-ruling, list.");
   }
 }
 

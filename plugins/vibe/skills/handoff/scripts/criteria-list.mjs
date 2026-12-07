@@ -27,8 +27,9 @@ export const REVIEW_CRITERIA_START = new RegExp(CRITERIA_START, "i");
 export const isReviewCriteriaHeading = line => CRITERIA_HEADING.test(line) || REVIEW_CRITERIA_ALIAS.test(line);
 const HEADING = /^(#{1,6})\s/;
 const CHECKBOX = /^\s+-\s*\[([ xX])\]\s*(\S.*)$/;
-// The boxes read under an Acceptance criteria heading: - and * only, so the criterion ids do not move.
+// Ordered boxes are read at the heading level. Indented ordered examples still need an explicit criterion.
 const TOP_CHECKBOX = /^\s*[-*]\s*\[([ xX])\]\s*(\S.*)$/;
+const NUMBERED_CHECKBOX = /^ {0,3}\d+[.)]\s+\[([ xX])\]\s+(?=(?:\*\*)?(?:AC-\d+|[A-Z]+\d+)(?:[a-z])?(?:\*\*|:|\s))(\S.*)$/;
 // Any list marker: -, *, + or an ordered 1. or 1). A box in a form the sections do not read is reported, never dropped.
 const ANY_CHECKBOX = /^\s*(?:[-*+]|\d+[.)])\s*\[([ xX])\]\s*(\S.*)$/;
 const LIST_LABEL = /^\s*[-*]\s+([^[\s].*?):\s*$/;
@@ -288,7 +289,7 @@ function checkboxes(ticket, { forReview = false } = {}) {
       listHeadingLevel = outer && listHeadingLevel ? Math.min(listHeadingLevel, lastHeadingLevel) : lastHeadingLevel;
       continue;
     }
-    const item = inList ? CHECKBOX.exec(line) : headingLevel ? TOP_CHECKBOX.exec(line) : null;
+    const item = inList ? CHECKBOX.exec(line) : headingLevel ? TOP_CHECKBOX.exec(line) ?? NUMBERED_CHECKBOX.exec(line) : null;
     if (item) {
       found.push({ read: true, text: item[2], checked: item[1] !== " ", line: at });
       continue;

@@ -255,7 +255,18 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   try { inventory = capturedJson(result.stdout); }
   catch { throw new Error(`pull-request inventory failed: ${result.stderr || result.stdout}`); }
   const overridden = result.status === 1 && allowDiffRuleOverride && onlyDiffRulesBlocked(inventory);
-  if (result.status !== 0 && !overridden) throw new Error(`pull-request inventory failed: ${result.stderr || result.stdout}`);
+  if (result.status !== 0 && !overridden) {
+    const blocking = Object.entries(inventory?.blocking ?? {}).filter(([, passed]) => passed === false).map(([check]) => check);
+    const details = [
+      inventory?.inventoryProblem, inventory?.pathPolicyProblem,
+      ...(inventory?.forbidden ?? []).map(({ path: file }) => file),
+      ...(inventory?.outsideAllowed ?? []).map(({ path: file }) => file),
+      ...(inventory?.diffRules?.blocking ?? []), ...(inventory?.decisionTableProblems ?? []),
+      ...(inventory?.prBodyProblems ?? []), ...(inventory?.prEvidenceProblems ?? []),
+    ].filter(Boolean);
+    const problem = [...blocking, ...details.map(item => typeof item === "string" ? item : JSON.stringify(item))].join(", ");
+    throw new Error(`pull-request inventory failed: ${problem || result.stdout}`);
+  }
   const problem = inventoryGateProblem(inventory, overridden);
   if (problem) throw new Error(problem);
   const branch = execFileSync("git", ["-C", worktree, "branch", "--show-current"], { encoding: "utf8" }).trim();

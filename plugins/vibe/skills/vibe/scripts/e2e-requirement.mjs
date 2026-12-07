@@ -29,6 +29,7 @@ import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admis
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
 import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
+import { attestedNativeLanes, nativeCiRecipe, nativeSelectorWitness } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 
 const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -152,12 +153,12 @@ function ranWholeE2e({ command, environment, targeted }) {
  * and the skip ruling it quotes (`{ id, source }`, else null); only a quoted ruling lets one stand in for a run. `graphSelection`: the union of the graph selections the targeted records carry,
  * null when none does. No records (a worktree outside a vibe session) is empty evidence; an unparseable file throws.
  */
-export function recordedE2eEvidence(worktree, { head } = {}) {
+export function recordedE2eEvidence(worktree, { head, native = false, binding } = {}) {
   const empty = { graphSelection: null, receipts: [], notRun: [] };
   let file;
   try { file = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), LANE_RECORDS_FILE); } catch { return empty; }
   let text;
-  try { text = readFileSync(file, "utf8"); } catch (error) { if (error?.code === "ENOENT") return empty; throw error; }
+  try { text = readFileSync(file, "utf8"); } catch (error) { if (error?.code !== "ENOENT") throw error; text = "[]"; }
   const records = JSON.parse(text);
   if (!Array.isArray(records)) throw new Error(`${file} is not a list of lane records`);
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
@@ -165,6 +166,19 @@ export function recordedE2eEvidence(worktree, { head } = {}) {
   const ran = current.filter((record) => RAN_RESULTS.has(record.result) && laneRunCommit(record) === at && !witnessProblem(record));
   const receipts = ran.map((record) => ({ surface: laneSurface(record.command), lane: record.command, result: record.result,
     full: ranWholeE2e(record), specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [] }));
+  const recipe = native && !receipts.some(receipt => receipt.surface === E2eSurface.Desktop && receipt.full)
+    ? nativeCiRecipe(worktree, binding ?? undefined) : null;
+  if (recipe?.desktop) {
+    for (const { row, id } of attestedNativeLanes(worktree, at)) {
+      const environment = nativeSelectorWitness(worktree, at, id, recipe.command, E2E_SELECTION_KEYS);
+      if (!environment) continue;
+      for (const { lane, mode } of row.lanes) {
+        if (mode !== "executed" || lane.replace(/^(?:DESKTOP_E2E_(?:SMOKE_TAG|CHANGED_SPECS|SHARD)='' )*/, "") !== recipe.desktop ||
+            !ranWholeE2e({ command: lane, environment })) continue;
+        receipts.push({ surface: E2eSurface.Desktop, lane, result: "pass", full: true, specs: [] });
+      }
+    }
+  }
   const notRun = current.filter((record) => record.result === "not-run").map((record) => ({ surface: laneSurface(record.command),
     lane: record.command, reason: record.reason ?? null, ruling: quotedRuling(record) }));
   let graphSelection = null;
@@ -547,7 +561,10 @@ export function parseFilters(text) {
     if (name) { key = name[1]; filters[key] = []; continue; }
     const item = /^\s+-\s+(.+?)\s*$/.exec(line);
     if (!item || key === null) throw new Error(`unrecognized filter line "${line.trim()}"`);
-    filters[key].push(globMatcher(scalar(item[1])));
+    const glob = scalar(item[1]);
+    // Outside this subset the workflow read cannot prove the native planner will skip Desktop.
+    if (!/^[A-Za-z0-9._/@*?-]+$/.test(glob)) throw new Error(`unsupported glob ${glob}`);
+    filters[key].push(globMatcher(glob));
   }
   return filters;
 }

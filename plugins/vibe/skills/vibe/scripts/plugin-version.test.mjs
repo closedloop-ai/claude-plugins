@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { blockingProblem, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, updateCommands, versionsText } from "./plugin-version.mjs";
 import { copyVibe, makeHome } from "./test-fixtures.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { shippedFiles } from "../../../shared/ship-plugins.mjs";
 
 const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
@@ -980,4 +981,51 @@ test("a disconnected binding's setup block names the provider's connection keys,
   assert.match(unknown.result.block, /^Setup check\n/, "the refusal is shown in the setup block");
   const disconnected = await run(home, [...base, "--connection", "tracker=not-connected", "--connection", "graph=not-connected"]);
   assert.match(JSON.stringify(disconnected.result), /Report the connection checks with --connection tracker=<state> --connection graph=<state>/);
+});
+
+test("ISS-15204 remote target discovery updates both harnesses from target state", async (t) => {
+  const { home, bin } = sandbox(t);
+  const versions = { vibe: "1.0.53" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.50" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const state = path.join(home, "lead-choice.json");
+  const authorization = JSON.stringify({ choice: { choice: "update" }, harnesses: [{ harness: "claude" }] });
+  writeFileSync(state, authorization);
+  const relative = "skills/vibe/scripts/plugin-version.mjs";
+  const shipment = path.join(home, "target-shipment");
+  const bundled = path.join(BUNDLED_ROOT, "plugins", "vibe");
+  for (const file of shippedFiles([relative], bundled)) {
+    const destination = path.join(shipment, file);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    cpSync(path.join(bundled, path.relative("plugins/vibe", file)), destination);
+  }
+  const { code, result } = await run(home, ["update-target", "--state", state, ...both(claude, codex, main.url)], {}, path.join(shipment, "plugins", "vibe", relative));
+  assert.equal(code, 0, JSON.stringify(result));
+  assert.deepEqual(result.harnesses.map(({ harness, status, version }) => [harness, status, version]),
+    [["claude", "updated", "1.0.53"], ["codex", "updated", "1.0.53"]]);
+  assert.equal(readFileSync(state, "utf8"), authorization);
+  assert.ok(claude.state().calls.includes("plugin marketplace update closedloop-ai"));
+  assert.ok(codex.state().calls.includes("plugin marketplace upgrade closedloop-ai"));
+});
+
+test("ISS-15204 remote update reports one failed harness and still verifies the other", async (t) => {
+  const { home, bin } = sandbox(t);
+  const versions = { vibe: "1.0.53" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], fail: "plugin marketplace upgrade", main: versions });
+  const state = path.join(home, "lead-choice.json");
+  const args = ["update-target", "--state", state, ...both(claude, codex, main.url)];
+  writeFileSync(state, JSON.stringify({ choice: { choice: "proceed" } }));
+  const refused = await run(home, args);
+  assert.match(refused.result.error ?? refused.result.reason ?? "", /not chosen to update/);
+  assert.deepEqual(codex.state().calls, []);
+  writeFileSync(state, JSON.stringify({ choice: { choice: "update" } }));
+  const { code, result } = await run(home, args);
+  assert.equal(code, 1, JSON.stringify(result));
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.harnesses.map(({ harness, status }) => [harness, status]),
+    [["claude", "updated"], ["codex", "not-updated"]]);
+  assert.match(result.harnesses[1].reason, /marketplace upgrade.*failed/);
 });

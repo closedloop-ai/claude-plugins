@@ -115,13 +115,13 @@ for (const [what, ticket, read, reported] of DOUBLE_LIST_CASES) {
   });
 }
 
-test("the complete checkbox layout corpus matches the captured base reader", () => {
+test("the complete checkbox layout corpus matches the captured reader", () => {
   const hash = createHash("sha256");
   for (const ticket of [...READER_ROWS.map(row => row.ticket), ...fuzzTickets(14136, 50000)]) {
     hash.update(JSON.stringify([ticketCriteria(ticket),criteriaStates(ticket),checkboxStates(ticket),unreadCriteriaProblems(ticket)]) + "\n");
   }
-  // Computed by executing the captured base module against this same corpus, including its unread-layout diagnostics.
-  assert.equal(hash.digest("hex"), "013b35e0baae369073fc4f7e4a6a7b63d60cd211f984ef3170213181edf56559");
+  // The reader deliberately admits ordered boxes with explicit criterion labels as of ISS-15204.
+  assert.equal(hash.digest("hex"), "5edfdc12f43d35a53114eba5fbecb613f87c9619a63c494fc22fd9e2fbd0ca7a");
 });
 
 test("numbered QA criterion references count only unboxed declarations inside criteria sections", () => {
@@ -339,4 +339,10 @@ test("AC-9 N-23: a numbered item after a fenced example is reported when the che
     assert.equal(result.problems.length, 1, fence);
     assert.match(result.problems[0], /numbered items beside the checkboxes/);
   }
+});
+
+test("ISS-15204 reads a numbered checkbox and keeps its criterion text", () => {
+  const ticket = "## Acceptance criteria\n\n1. [ ] **C1** Cover the change.\n";
+  assert.deepEqual(ticketCriteria(ticket), [{ id: "AC-1", text: "**C1** Cover the change." }]);
+  assert.deepEqual(unreadCriteriaProblems(ticket), []);
 });

@@ -12,6 +12,7 @@
 //                               [--closedloop <state>] [--graph <state>]   (aliases of --connection tracker=<state>, graph=<state>)
 //   plugin-version.mjs choose   --choice update|proceed [--by person|opening-message] [state]
 //   plugin-version.mjs update   [state] [--claude <CLI>] [--codex <CLI>]
+//   plugin-version.mjs update-target --state <recorded update choice> [--claude <CLI>] [--codex <CLI>]
 //   plugin-version.mjs loaded   --runtime codex|claude [state]
 //   plugin-version.mjs pending  --conversation <id>     (written by the vibe hooks when a session starts)
 //   plugin-version.mjs adopt    --worktree <path>       (vibe-sessions.mjs new does this itself)
@@ -94,10 +95,13 @@ import { BUNDLED_CODEX, findCli, installedPlugins, listPlugins, MARKETPLACE, OWN
 import { Choice, Connection, runWithoutVibeCore } from "./plugin-version-bootstrap.mjs";
 import { contextLines, sessionContext } from "./session-context.mjs";
 
+const UPDATE_TARGET = "update-target";
+
 // Without a vibe-core new enough to run this vibe's hooks (a Codex vibe update that did not add or update it),
-// the command line reports the missing dependency and how to add it, and stops here.
+// the command line reports the missing dependency and how to add it, and stops here. A fleet update shipment
+// contains the updater and its modules, so it can diagnose and update the target without a sibling plugin in the shipment.
 const missingCore = vibeCoreProblem();
-if (missingCore && isEntryPoint(import.meta.url)) {
+if (missingCore && process.argv[2] !== UPDATE_TARGET && isEntryPoint(import.meta.url)) {
   process.exit(await runWithoutVibeCore(process.argv.slice(2), missingCore));
 }
 
@@ -119,7 +123,7 @@ const VIBE_BRANCH = "vibe/";
 const MANIFEST = Object.freeze({ claude: ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json" });
 const CATALOG = Object.freeze({ claude: ".claude-plugin/marketplace.json", codex: ".agents/plugins/marketplace.json" });
 const CHOOSERS = Object.freeze(["person", "opening-message"]);
-const COMMANDS = Object.freeze(["check", "choose", "update", "loaded", "pending", "adopt", "status", "show"]);
+const COMMANDS = Object.freeze(["check", "choose", "update", UPDATE_TARGET, "loaded", "pending", "adopt", "status", "show"]);
 /** Commands an older vibe's text runs for the provider plugin it could install, which no release has now. */
 const RETIRED_COMMANDS = Object.freeze(["provider", "provider-install", "provider-match"]);
 const CONNECTION_ARG = /^([a-z][a-z0-9-]{0,40})=(.+)$/;
@@ -248,6 +252,33 @@ export async function checkVersions({ clis = {}, latestBase = LATEST_BASE, timeo
   return summarize(harnesses);
 }
 
+/**
+ * Apply the fleet lead's recorded choice using versions and executable paths found on this host.
+ * Each harness is verified or reported separately, including one whose plugin cannot be listed.
+ */
+async function updateTarget({ clis, latestBase, timeoutMs, env, home }) {
+  const fetchText = cachedFetch(fetch, timeoutMs);
+  const record = { harnesses: await Promise.all([Harness.Claude, Harness.Codex].map((harness) =>
+    checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText))) };
+  const result = updatePlugins(record, { clis, env, home });
+  const harnesses = record.harnesses.map((entry) => {
+    const vibe = entry.plugins?.find((plugin) => plugin.name === OWN_PLUGIN);
+    const outcomes = result.plugins.filter(({ harness }) => harness === entry.harness);
+    const updated = outcomes.find(({ plugin }) => plugin === OWN_PLUGIN);
+    const firstFailed = outcomes.find(({ status }) => status === "not-updated");
+    const unknown = entry.plugins?.find(({ status }) => status === VersionStatus.Unknown);
+    const reason = entry.reason ?? (!entry.cli ? `${HARNESS_LABEL[entry.harness]} CLI was not found` : null)
+      ?? (!vibe ? `${OWN_PLUGIN} is not installed and enabled in ${HARNESS_LABEL[entry.harness]}` : null)
+      ?? firstFailed?.reason ?? unknown?.reason;
+    return { harness: entry.harness, version: updated ? updated.after : vibe?.version ?? null,
+      status: reason ? "not-updated" : outcomes.length > 0 ? "updated" : "current", ...(reason ? { reason } : {}) };
+  });
+  const { plugins, restart, commands } = result;
+  const approval = hookApprovalLine((await withHookApproval(afterUpdate(record, result, Harness.Codex)))?.hookApproval);
+  return { status: harnesses.every(({ status }) => status !== "not-updated") ? "updated" : "failed",
+    harnesses, plugins, restart, commands, ...(approval ? { hookApproval: approval } : {}) };
+}
+
 /** Updates every outdated plugin `record` lists, then lists again; never throws. */
 export function updatePlugins(record, { clis = {}, env = process.env, home = os.homedir() } = {}) {
   const commands = [];
@@ -274,7 +305,7 @@ export function updatePlugins(record, { clis = {}, env = process.env, home = os.
     const after = listInstalled(entry.harness, cli);
     for (const plugin of outdated) {
       const now = after.plugins?.find((candidate) => candidate.id === plugin.id) ?? null;
-      const reached = now && compareVersions(now.version, plugin.latest) >= 0;
+      const reached = now && (compareVersions(now.version, plugin.latest) ?? -1) >= 0;
       plugins.push({
         harness: entry.harness, plugin: plugin.name, before: plugin.version, after: now?.version ?? null, latest: plugin.latest,
         status: reached ? "updated" : "not-updated",
@@ -625,6 +656,14 @@ async function main(argv, env, home) {
   const runtime = values.runtime ?? conversationRuntime(env);
   const clis = Object.fromEntries([[Harness.Claude, values.claude], [Harness.Codex, values.codex]].filter(([, cli]) => cli));
   const now = new Date();
+  if (command === UPDATE_TARGET) {
+    if (!values.state || values.worktree || readJson(path.resolve(values.state))?.choice?.choice !== Choice.Update) {
+      throw new Error("the person has not chosen to update in the supplied fleet record");
+    }
+    const result = await updateTarget({ clis, latestBase: values["latest-base"] ?? LATEST_BASE,
+      timeoutMs: values["timeout-ms"] ? Number(values["timeout-ms"]) : DEFAULT_TIMEOUT_MS, env, home });
+    return { code: result.status === "updated" ? 0 : 1, output: result };
+  }
   if (command === "pending") {
     return { code: 0, output: markPending(values.conversation ?? conversationId(env), home, now) };
   }

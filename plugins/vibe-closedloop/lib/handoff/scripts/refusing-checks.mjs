@@ -22,7 +22,8 @@ const PR_CREATE = "plugins/vibe/hooks/pr-create-guard.mjs";
 const FETCHED_DEFAULT = `${HOST_SCRIPTS}/fetched-default.mjs`;
 const PROOF_FILES = [`${HANDOFF}/proof-receipts.mjs`, `${HANDOFF}/proof-scope.mjs`, `${HANDOFF}/proof-parsers.mjs`, FETCHED_DEFAULT];
 const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-run-witness.mjs`];
-const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, ...LANE_RECORDERS];
+const NATIVE_LANES = `${HANDOFF}/native-lane-evidence.mjs`;
+const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, NATIVE_LANES, ...LANE_RECORDERS];
 
 // These receipts gate a new PR. Replay accepted work as an in-flight update, for which findings are advisory.
 const alreadyAccepted = (head, pushed = [], passed = []) => pushed.includes(head) || passed.includes(head);
@@ -41,7 +42,7 @@ export const REFUSING_CHECKS = Object.freeze({
     replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
       ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
   prReadinessProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, FETCHED_DEFAULT, `${HOST_SCRIPTS}/bitbucket-ci.mjs`, `${HOST_SCRIPTS}/bitbucket-host.mjs`,
-    `${HOST_SCRIPTS}/code-host.mjs`, `${HOST_SCRIPTS}/code-host-remote.mjs`, ...LANE_RECORDERS, PR_CREATE,
+    `${HOST_SCRIPTS}/code-host.mjs`, `${HOST_SCRIPTS}/code-host-remote.mjs`, NATIVE_LANES, ...LANE_RECORDERS, PR_CREATE,
     `${LANE_SCRIPTS}/session-questions.mjs`, "plugins/vibe/hooks/skill-transcript.mjs"], gates: ["PR create"],
     replay: ({ worktree, head, pushed, passed, bodyText, binding }) => {
       if (alreadyAccepted(head, pushed, passed)) return [];

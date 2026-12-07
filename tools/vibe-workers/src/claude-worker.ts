@@ -464,7 +464,7 @@ export async function runWorker(rawInput: unknown) {
     `Read-only role ${input.agentName} has no persistent continuation. Relaunch that same role fresh with a new requestId and input; do not continue the session writer.`);
   else if (!input.input) throw new WorkerRefusal("REVIEWER_INPUT_REQUIRED", "A read-only role requires fresh input.");
   // The worker loads no skill (it runs with --agent), so its hooks learn from this record that vibe started it.
-  recordWorkerScope(workerId, place.root);
+  recordWorkerScope(workerId, place.root, undefined, undefined, input.agentName);
   const turnId = randomUUID();
   const definitionFile = join(place.dir, `vibe-agent-${turnId}.json`);
   const tracePath = join(place.dir, `vibe-worker-${turnId}.jsonl`);

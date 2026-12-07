@@ -203,6 +203,8 @@ for a file the session changed ("pins count 1, but only 0 remain"), delete
 the entry or lower its count, and rerun the gate. Never add an entry or raise
 a count. The handoff inventory checks the file only shrank.
 
+Scope intake can admit an otherwise forbidden file when the current ticket criterion names the exact file and the bound program records the operator's quoted path authorization. Check the intake result before treating that file as forbidden.
+
 When a request genuinely needs a change in a Never path beyond that one
 exception (a source gate under `scripts/**`, a workflow under `.github/**`, a
 rule in an `AGENTS.md`), that part is engineering's. The writer never edits

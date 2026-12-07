@@ -21,6 +21,7 @@ import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
 import { laneRunCommit, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
+import { attestedNativeLanes } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -98,19 +99,65 @@ export function packageLaneRequirements(worktree, head) {
     const compatibility = typeof scripts?.[COMPATIBILITY_TASK] === "string" && scripts[COMPATIBILITY_TASK].trim();
     if (!test && !compatibility) continue;
     if (!NAMES.test(name ?? "")) throw new Error(`invalid workspace package name in ${directory}/package.json`);
-    if (test) lanes.push({ name: `${name}#test`, command: fullTest(name) });
+    if (test) {
+      const scriptsInOrder = test.split(/\s*&&\s*/u);
+      const sublanes = scriptsInOrder.length > 1 && scriptsInOrder.every((step) => /^pnpm test:[a-z0-9:-]+$/u.test(step))
+        ? scriptsInOrder.map((step) => step.slice("pnpm ".length)) : [];
+      lanes.push({ name: `${name}#test`, command: fullTest(name), ...(sublanes.length ? { sublanes, packageName: name } : {}) });
+    }
     if (compatibility) lanes.push({ name: `${name}#${COMPATIBILITY_TASK}`, command: compatibilityTest(name) });
   }
   return { lanes };
 }
 
-function missingPackageLanes(worktree, head, lanes) {
-  if (!lanes.length) return [];
-  const records = laneRecords(worktree).filter((record) => record?.head === head && laneRunCommit(record) === head
+/**
+ * Witness commands from passing repository test lane rows. The common Git directory allows the tester
+ * to use another worktree at the same SHA. In-graph names list complete workspace package names.
+ */
+function ledgerLanePasses(worktree, head, required) {
+  const passes = new Set();
+  for (const { row } of attestedNativeLanes(worktree, head)) {
+    const executed = new Set(row.lanes.filter(lane => lane.mode === "executed").map(({ lane }) => lane));
+    for (const name of executed) {
+      if (!name.startsWith("turbo test ")) {
+        if (fullPackageLaneCommand(name)) passes.add(name);
+        continue;
+      }
+      const packages = name.slice("turbo test ".length).split(" ");
+      if (packages.every((name) => NAMES.test(name))) packages.forEach((name) => passes.add(fullTest(name)));
+    }
+    for (const { command, packageName, sublanes } of required) {
+      if (sublanes?.every((script) => {
+        const suffix = `pnpm --filter ${packageName} run ${script}`;
+        const prerequisite = `pnpm --filter ${packageName} run build:prereqs && `;
+        const variants = row.laneSet.filter((lane) => {
+          const shell = lane.replace(/^(?:[A-Z][A-Z0-9_]*='[^']*' )+/u, "");
+          return shell === suffix || shell === prerequisite + suffix;
+        });
+        return completeSuiteVariants(variants, executed);
+      })) passes.add(command);
+    }
+  }
+  return passes;
+}
+
+/** A split suite needs each advertised matrix leg, while a single unsharded run covers it in full. */
+function completeSuiteVariants(variants, executed) {
+  if (!variants.length || !variants.every(lane => executed.has(lane))) return false;
+  const shards = variants.map(lane => /(?:^| )[A-Z0-9_]*SHARD='(\d+)\/(\d+)'(?= )/u.exec(lane));
+  if (shards.every(shard => !shard)) return true;
+  const total = Number(shards[0]?.[2]);
+  return total > 0 && variants.length === total && new Set(shards.map(shard => Number(shard?.[1]))).size === total
+    && shards.every(shard => Number(shard?.[2]) === total && Number(shard?.[1]) >= 1 && Number(shard?.[1]) <= total);
+}
+
+function missingPackageLanes(worktree, head, lanes, ledger) {
+  if (!lanes.length) return lanes;
+  const executed = ledgerLanePasses(worktree, head, lanes);
+  const records = ledger.records.filter((record) => record?.head === head && laneRunCommit(record) === head
     && record.result === "pass" && record.targeted === undefined);
-  if (!records.length) return lanes;
   const source = committedSourceIdentity(worktree, head);
-  return lanes.filter(({ command }) => !records.some((record) => record.command === command
+  return lanes.filter(({ command }) => !executed.has(command) && !records.some((record) => record.command === command
     && record.source?.head === head && record.source.treeSha256 === source.treeSha256
     && record.source.diffSha256 === source.diffSha256 && record.witness && !witnessProblem(record)));
 }
@@ -118,7 +165,10 @@ function missingPackageLanes(worktree, head, lanes) {
 /** The package requirements and remaining work. This computation never runs a test or writes a record. */
 export function packageLaneStatus(worktree, head) {
   const requirements = packageLaneRequirements(worktree, head);
-  return requirements && { ...requirements, missing: missingPackageLanes(worktree, head, requirements.lanes) };
+  if (!requirements) return null;
+  const ledger = requirements.lanes.length ? laneRecords(worktree) : { records: [] };
+  return { ...requirements, problem: [requirements.problem, ledger.problem].filter(Boolean).join("\n") || null,
+    missing: missingPackageLanes(worktree, head, requirements.lanes, ledger) };
 }
 
 /** Readiness text for the same package lanes at PR create and in advisory checks. */
@@ -142,15 +192,19 @@ export function declaredWorkflowLanes(worktree, head) {
 /** The lane records pre-pr-lanes.mjs keeps in the worktree's git dir. */
 function laneRecords(worktree) {
   const file = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]).trim(), LANE_RECORDS_FILE);
-  if (!existsSync(file)) return [];
-  const records = JSON.parse(readFileSync(file, "utf8"));
-  return Array.isArray(records) ? records : [];
+  try {
+    const records = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(records)) throw new Error("expected a JSON array");
+    return { records };
+  } catch (error) {
+    return { records: [], ...(error.code === "ENOENT" ? {} : { problem: `lane ledger ${file} could not be read: ${error.message}` }) };
+  }
 }
 
 /** The declared workflow lanes with no witnessed passing run of `head`'s tree, as `[{ name, command }]`; [] when none are declared. */
-export function unrunCiLanes(worktree, head, { exactCommit = false, declared = declaredWorkflowLanes(worktree, head) } = {}) {
+export function unrunCiLanes(worktree, head, { exactCommit = false, declared = declaredWorkflowLanes(worktree, head), records } = {}) {
   if (!declared) return [];
-  const records = laneRecords(worktree);
+  records ??= laneRecords(worktree).records;
   if (!records.length) return declared.lanes;
   const tree = committedSourceIdentity(worktree, head).treeSha256;
   return declared.lanes.filter(({ command }) => !records.some((record) => record?.command === command && record.result === "pass"
@@ -169,7 +223,9 @@ function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, bra
     const covered = pipeline && quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE);
     return { declared, bitbucket: true, problem: covered ? null : pipeline, missing: [] };
   }
-  return { declared, problem: null, missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared }) };
+  const ledger = declared ? laneRecords(worktree) : { records: [] };
+  return { declared, problem: ledger.problem ?? null,
+    missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared, records: ledger.records }) };
 }
 
 /** Get the chat decision lanes, or the existing evidence requirement for direct Bitbucket publication. */
@@ -180,7 +236,7 @@ export function prCiLaneStatus(worktree, head, options) {
   }
   const packages = packageLaneStatus(worktree, head);
   return {
-    problem: workflow.problem ?? packages?.problem,
+    problem: [...new Set([workflow.problem, packages?.problem].filter(Boolean))].join("\n") || null,
     missing: [...workflow.missing.map((lane) => ({ ...lane, kind: "workflow" })),
       ...(packages?.missing ?? []).map((lane) => ({ ...lane, kind: "package" }))],
   };

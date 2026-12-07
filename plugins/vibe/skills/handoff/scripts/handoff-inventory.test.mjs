@@ -5,9 +5,12 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { git, makeCheckout, makeHome, mutationPreload, runNode, SYMPHONY_PATH_POLICY } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProvider, nativeHomeFixture } from "../../vibe/scripts/test-fixtures.mjs";
 import { seedAlignedDecisionTable, writeCheckoutFile as write } from "../../vibe/scripts/test-fixtures.mjs";
 import { moveCriterion, resolveFrozenStoryMoves, ticketMoveCriteria } from "./frozen-story-moves.mjs";
 import { storybookSchemeOf } from "./storybook-taxonomy.mjs";
+import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { recordWorkerScope } from "../../../lib/vibe/scripts/worker-scope.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INVENTORY = path.join(HERE, "handoff-inventory.mjs");
@@ -61,6 +64,121 @@ function useMasterDefault({ home, checkout, origin, worktree }) {
 }
 
 const PATH_POLICY = "vibe-handoff-paths.json";
+test("ISS-15204 requires a current exact criterion and a recorded operator authorization for each forbidden path", (t) => {
+  const { home, worktree } = setup(t, "ruled-paths");
+  const ticket = "ISS-15204";
+  const chat = "ruling-chat";
+  const fleet = path.join(home, "fleet");
+  const program = path.join(fleet, "programs", "delivery");
+  const rulings = path.join(program, "rulings.md");
+  mkdirSync(program, { recursive: true });
+  bindChat(chat, fleet, "delivery", { HOME: home });
+  const env = { CODEX_THREAD_ID: chat, CLAUDE_CODE_SESSION_ID: "", ...nativeHomeFixture(home) };
+  const run = (script, args) => runNode(script, args, home, env);
+  const file = ".github/workflows/ci.yml";
+  const sibling = ".github/workflows/sibling.yml";
+  const unrelated = ".github/workflows/unrelated.yml";
+  const criterion = "Edit both `" + file + "` and `" + sibling + "`.";
+  const content = "## Acceptance criteria\n- [ ] " + criterion + "\n";
+  assert.equal(run(SESSIONS, ["touch", "--worktree", worktree, "--live-ticket", ticket]).status, 0);
+  const evidence = run(path.resolve(HERE, "../../vibe/scripts/session-plan.mjs"), ["paths", "--worktree", worktree]).json;
+  mkdirSync(evidence.root, { recursive: true });
+  function saveTicket(version, body) {
+    writeFileSync(evidence.liveTicketDocument, JSON.stringify({ slug: ticket, latestVersion: version, version: { version, content: body } }));
+    writeFileSync(evidence.liveTicket, body);
+  }
+  saveTicket(2, content);
+  for (const candidate of [file, sibling]) {
+    const result = run(SESSIONS, ["touch", "--worktree", worktree, "--cite-path", candidate, "--criterion", "AC-1"]);
+    assert.equal(result.status, 0, result.json?.error);
+  }
+  for (const candidate of [file, sibling, unrelated]) write(worktree, candidate, "on: pull_request\n");
+  const inventory = (...more) => run(INVENTORY, ["--phase", "pull-request", "--worktree", worktree, ...more]).json;
+  const denied = (more = []) => inventory(...more).forbidden.map(({ path }) => path);
+  const operatorLine = (scope) => `- Ruling 2026-12-07 (operator message: chat 11:30 UTC): "${scope}"\n`;
+  const directive = (candidate) => `Authorize path: ${ticket} AC-1 ${candidate}`;
+  const all = [file, sibling, unrelated];
+  writeFileSync(rulings, operatorLine(directive(unrelated)));
+  assert.deepEqual(denied(), all, "operator authorization alone does not cover a file missing from the criterion");
+  writeFileSync(rulings, `- Ruling 2026-12-07 (orchestrator): "${directive(file)}"\n`);
+  assert.deepEqual(denied(), all, "orchestrator directions do not count as operator authorization");
+  const candidate = path.join(home, "rulings.md");
+  writeFileSync(candidate, operatorLine(directive(file)));
+  assert.deepEqual(denied(["--rulings", candidate]), all, "the caller cannot supply its own authority");
+  writeFileSync(rulings, operatorLine(directive(file)));
+  assert.deepEqual(denied(), all, "a formatted line in the program cannot substitute for a verified reply");
+  writeFileSync(rulings, "# Rulings\n");
+  const transcript = path.join(home, ".codex", "sessions", `rollout-2026-12-07-${chat}.jsonl`);
+  mkdirSync(path.dirname(transcript), { recursive: true });
+  writeFileSync(transcript, JSON.stringify({ type: "session_meta", payload: { id: chat } }) + "\n");
+  const questions = path.resolve(HERE, "../../vibe/scripts/session-questions.mjs");
+  const ask = run(questions, ["ask", "--key", "path", "--question", `Authorize ${ticket} to modify ${file}?`,
+    "--default", "keep the path protected", "--deadline-minutes", "5", "--transcript", transcript]);
+  assert.equal(ask.status, 0, ask.json.error);
+  assert.equal(ask.json.ask, true, ask.json.reason);
+  writeFileSync(transcript, JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: `Question: path\n${directive(file)}` } }) + "\n", { flag: "a" });
+  const record = run(questions, ["record-ruling", "--key", "path", "--ticket", ticket, "--answer", directive(file)]);
+  assert.equal(record.status, 0, record.json.error);
+  assert.deepEqual(denied(), all, "a verified reply cannot turn two matching local ticket copies into a live read");
+  const worker = "ticket-reader";
+  const workerTranscript = path.join(home, ".claude", "projects", "fixture", `${worker}.jsonl`);
+  mkdirSync(path.dirname(workerTranscript), { recursive: true });
+  recordWorkerScope(worker, worktree, home, new Date(), "vibe-ticket-worker");
+  bindProvider(home, { conversation: worker });
+  const call = "toolu_ticket";
+  const tool = "mcp__closedloop__get_document";
+  const input = { documentId: ticket, includeContent: true };
+  const doc = JSON.parse(readFileSync(evidence.liveTicketDocument, "utf8"));
+  const toolResult = [{ type: "text", text: JSON.stringify(doc) }];
+  const hook = { hook_event_name: "PostToolUse", cwd: worktree, session_id: worker, transcript_path: workerTranscript,
+    tool_use_id: call, tool_name: tool, tool_input: input, tool_response: toolResult };
+  const observed = spawnSync(process.execPath, [path.resolve(HERE, "../../../hooks/post-tool-use.mjs")],
+    { cwd: worktree, env: { ...process.env, HOME: home, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: worker },
+      input: JSON.stringify(hook), encoding: "utf8" });
+  assert.equal(observed.status, 0, observed.stderr);
+  assert.deepEqual(denied(), all, "a hook pointer without a native tool result does not count");
+  writeFileSync(workerTranscript, [
+    { type: "assistant", sessionId: worker, message: { role: "assistant", content: [{ type: "tool_use", id: call, name: tool, input }] } },
+    { type: "user", sessionId: worker, message: { role: "user", content: [{ type: "tool_result", tool_use_id: call, content: toolResult }] } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const accepted = inventory();
+  assert.deepEqual(accepted.forbidden.map(({ path }) => path), [sibling, unrelated]);
+  assert.deepEqual(accepted.pathCitations.map(({ path }) => path), [file]);
+  assert.ok(accepted.pathCitationEvidence.some(({ path: entry }) => entry.includes("/verified-path-rulings/")));
+  assert.ok(accepted.pathCitationEvidence.some(({ path: entry }) => entry.endsWith("/observed-tracker-read.json")));
+  const gate = path.resolve(HERE, "../../../lib/handoff/scripts/handoff-gate-check.mjs");
+  const gateScript = `
+    import { gatePath, handoffGateProblem, resolvePrBase } from ${JSON.stringify(gate)};
+    import { sourceIdentity } from ${JSON.stringify(path.resolve(HERE, "../../../lib/vibe/scripts/tested-head.mjs"))};
+    import { evidenceFingerprint } from ${JSON.stringify(path.resolve(HERE, "../../../lib/handoff/scripts/handoff-evidence.mjs"))};
+    import { passingReviewReceipts } from ${JSON.stringify(path.join(HERE, "handoff-review-test-fixture.mjs"))};
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    const [worktree, data] = process.argv.slice(1);
+    const { pathCitations, pathCitationEvidence } = JSON.parse(data);
+    const tracker = pathCitationEvidence.find(({ path }) => path.endsWith('/observed-tracker-read.json'));
+    const { observedAt } = JSON.parse(readFileSync(tracker.path, 'utf8'));
+    const bodyFile = gatePath(worktree) + '.body';
+    writeFileSync(bodyFile, 'PR body\\n');
+    const branch = execFileSync('git', ['branch', '--show-current'], { cwd: worktree, encoding: 'utf8' }).trim();
+    writeFileSync(gatePath(worktree), JSON.stringify({ branch, inventoryPassed: true, prBodyPassed: true, prEvidencePassed: true, reviewPassed: true,
+      source: sourceIdentity(worktree), base: resolvePrBase(worktree, 'main'), evidence: { body: evidenceFingerprint(bodyFile) },
+      receipts: passingReviewReceipts(worktree).map(file => evidenceFingerprint(file)), pathCitations, pathCitationEvidence }));
+    const check = () => handoffGateProblem(worktree, { base: 'main', bodyFile });
+    const fresh = check();
+    Date.now = () => observedAt + 31 * 60_000;
+    console.log(JSON.stringify({ fresh, expired: check() }));
+  `;
+  const published = spawnSync(process.execPath, ["--input-type=module", "-e", gateScript, worktree, JSON.stringify(accepted)],
+    { env: { ...process.env, HOME: home, ...env }, encoding: "utf8" });
+  assert.equal(published.status, 0, published.stderr);
+  const verdict = JSON.parse(published.stdout);
+  assert.equal(verdict.fresh, null);
+  assert.match(verdict.expired, /current tracker read/);
+  saveTicket(3, "## Acceptance criteria\n- [ ] Edit `" + sibling + "`.\n");
+  assert.deepEqual(denied(), all, "stale criteria cannot authorize an otherwise protected change");
+});
+
 test("AC-14 admits a cited root manifest and requires its exact disclosure in the PR body", (t) => {
   const { home, worktree } = setup(t, "cited-manifest", { "package.json": "{}\n" });
   const scripts = path.resolve(HERE, "../../vibe/scripts");

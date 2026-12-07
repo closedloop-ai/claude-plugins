@@ -51,3 +51,10 @@ test("AC-020 existing open PR delivery cannot admit a duplicate fresh PR", () =>
   assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer", operation: "pull-request" }), /already delivers unit/);
   assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer", operation: "pull-request", isOpenPullRequest: () => null }), /could not be verified/);
 });
+
+test("ISS-15204 delivery placement refusal shows every supported form", () => {
+  const problem = deliveryPlacementProblem({ content: "Delivery placement: unrelated to composer", repository: "acme/widgets", board: BOARD });
+  for (const form of ["Delivery placement: unit ", "Delivery placement: open PR #", "Delivery placement: unrelated: "]) {
+    assert.ok(problem.includes(form), problem);
+  }
+});

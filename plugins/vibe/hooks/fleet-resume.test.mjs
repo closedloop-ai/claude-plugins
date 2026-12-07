@@ -71,3 +71,25 @@ test("the SessionStart hook routes to it, prints the context and is registered f
   assert.equal(output.hookEventName, "SessionStart");
   assert.match(output.additionalContext, /fleet-home\.mjs" resume/);
 });
+
+test("ISS-15204 compaction restores skills named by the active program's rulings", (t) => {
+  const { home, program, transcript } = fleetHome(t);
+  writeFileSync(path.join(program, "rulings.md"), [
+    '- Ruling 2026-12-07 (operator message: meeting): Invoke the `measurement-discipline` skill after compaction.',
+    '- Ruling 2026-12-07 (AskUserQuestion: rollout): Use `$repo-check`.',
+    '- Ruling 2026-12-07 (orchestrator message): Use `$untrusted-directive`.',
+    '- Ruling 2026-12-07 (operator message: orchestrator): Use `$untrusted-source`.',
+    '- Ruling 2026-12-07 (AskUserQuestion: chat 12:00 UTC): Answer: "Use $answer-skill and keep $HOME unchanged"; Question: "Use $question-only?"',
+    '<!--',
+    '- Ruling 2026-12-05 (operator message): Use `$hidden-example`.',
+    '-->',
+  ].join("\n"));
+  writeFileSync(path.join(home, "standing-rulings.md"),
+    '- Ruling 2026-12-06 (operator message): Use `/review-kit:review-notes` and `$repo-check`.\n');
+  const context = fleetResume({ source: "compact", transcript_path: transcript }, { FLEET_HOME: home })?.context ?? "";
+  assert.match(context, /invoke .*\$measurement-discipline/i);
+  assert.match(context, /invoke .*\$review-notes/i);
+  assert.equal(context.match(/\$repo-check/g)?.length, 1);
+  assert.match(context, /invoke .*\$answer-skill/i);
+  assert.doesNotMatch(context, /untrusted-directive|untrusted-source|question-only|hidden-example|\$home/);
+});

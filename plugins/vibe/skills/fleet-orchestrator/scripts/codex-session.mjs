@@ -37,7 +37,8 @@ import { listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 
 const { connectViaProxy, daemonSocket, exitAfterTotalTimeout, readThreadState, summarize } = await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
 const { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
+const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
+const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
 const { recordWorkerScope } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { parseLeadBinding, providerProbeProblem, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -46,7 +47,7 @@ const { processIdentityStatus, readProcessIdentity, readProcessStart } = await v
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-const COMMANDS = new Set(['turn', 'steer', 'last', 'end', 'interrupt', 'reload']);
+const COMMANDS = new Set(['turn', 'steer', 'last', 'end', 'interrupt', 'reload', 'fresh']);
 const SANDBOXES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
 const SANDBOX_POLICIES = {
   'read-only': { type: 'readOnly' },
@@ -91,9 +92,9 @@ export function parseCli(argv) {
   if (!COMMANDS.has(command)) throw new Error(`command must be one of: ${[...COMMANDS].join(', ')}`);
   if (!stateDir || !name || extra.length) throw new Error('expected <stateDir> <name>');
   if (!NAME_PATTERN.test(name)) throw new Error('name must be letters, digits, dot, dash or underscore');
-  if (command === 'turn' || command === 'steer') {
+  if (['turn', 'steer', 'fresh'].includes(command)) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
-  } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn and steer only`);
+  } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
   if (command !== 'end' && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
   if (command === 'interrupt' && (!values.reason?.trim() || values.reason.length > 1000)) throw new Error('interrupt needs a nonempty --reason (at most 1000 characters)');
@@ -103,7 +104,7 @@ export function parseCli(argv) {
       if (values[key] !== undefined) throw new Error(`--${key} applies to turn only`);
     }
   }
-  if (!['turn', 'steer', 'reload'].includes(command) && values['plugin-root'] !== undefined) throw new Error('--plugin-root applies to turn, steer and reload only');
+  if (!['turn', 'steer', 'reload', 'fresh'].includes(command) && values['plugin-root'] !== undefined) throw new Error('--plugin-root applies to turn, steer, reload and fresh only');
   if (command !== 'turn' && values['fleet-claim'] !== undefined) throw new Error('--fleet-claim applies to turn only');
   if (command !== 'turn' && values['lead-provider'] !== undefined) throw new Error('--lead-provider applies to turn only');
   if (values.retry && command !== 'reload') throw new Error('--retry applies to reload only');
@@ -392,6 +393,11 @@ export function reloadBlockers(state, { slotRoot = machineSlotLockDir(),
   return blockers;
 }
 
+/** A broken reload can be replaced through the same fleet identity and checkout. */
+function recoveryCommand(name) {
+  return `fleet.sh <program> <local|remote> session fresh ${name} --prompt-file <brief>`;
+}
+
 function reloadTarget(state, pluginRoot) {
   if (state.loadedSkill?.actorId !== state.threadId) throw new Error('target actor has no recorded loaded skill evidence');
   return loadedSkillEvidence(state.threadId, 'codex', pluginRoot, state.loadedSkill.skill, LoadBasis.ReloadAcknowledged);
@@ -439,7 +445,7 @@ export async function deliverReload(options, { client, ...dependencies } = {}) {
 
 async function deliverReloadControlled(client, options, dependencies = {}) {
   const queued = loadState(options.stateDir, options.name);
-  if (!queued?.reload?.turnId) throw new Error('no App Server turn bound to queued skill reload');
+  if (!queued?.reload?.turnId) throw new Error(`no App Server turn bound to queued skill reload; use ${recoveryCommand(options.name)}`);
   if (queued.ended) throw new Error('session ended; use turn to reopen before reloading');
   queued.reload.id ??= queued.reload.fence?.reloadId ?? randomUUID();
   const proposed = queued.reload.fence ?? { token: randomUUID(), reloadId: queued.reload.id, worktree: canonicalWorktree(queued.cwd),
@@ -452,6 +458,8 @@ async function deliverReloadControlled(client, options, dependencies = {}) {
     fence = ensureReloadFence(proposed, { slotRoot: dependencies.slotRoot, identityOf: dependencies.identityOf });
     queued.reload.fence = fence; saveState(options.stateDir, options.name, queued);
     return await deliverReloadFenced(client, options, { ...dependencies, reloadFence: fence });
+  } catch (error) {
+    throw new Error(`${error.message}; if reload cannot complete, use ${recoveryCommand(options.name)}`, { cause: error });
   } finally {
     const latest = loadState(options.stateDir, options.name);
     if (!latest?.reload || !(latest.reload.fence?.started ?? proposed.started)) {
@@ -469,10 +477,21 @@ async function deliverReloadFenced(client, options, dependencies) {
   const blockers = reloadBlockers({ ...state, name: options.name }, dependencies);
   if (blockers.length) throw new Error(`reload queued until safe point: release ${blockers.join(', ')} first`);
   const target = reloadTarget(state, options.pluginRoot ?? PLUGIN_ROOT);
-  if (JSON.stringify(target) !== JSON.stringify(state.reload.target)) throw new Error('installed reload target changed; queue a new mechanical reload');
   const live = await readThreadState(client, state.threadId);
   if (live.thread?.id !== state.threadId || !live.turn?.id || live.thread.status?.type === 'systemError') throw new Error('App Server reload actor is unverified');
   const persist = () => saveState(options.stateDir, options.name, state);
+  if (JSON.stringify(target) !== JSON.stringify(state.reload.target)) {
+    const previous = state.reload.target;
+    if (previous?.actorId !== state.threadId || compareSkillVersions(previous.version, target.version) !== -1
+      || state.reload.delivery?.kind === 'brief'
+      || ![state.reload.turnId, state.reload.delivery?.baselineTurnId].includes(live.turn.id)) {
+      throw new Error('installed reload target changed and the old delivery cannot be safely replaced');
+    }
+    // Discard old page receipts. Keep the ownership fence and pending work until the updated bytes are acknowledged.
+    state.reload = { ...state.reload, target, cursor: 0, turnId: live.turn.id };
+    delete state.reload.delivery;
+    persist();
+  }
   const pending = state.reload.delivery;
   if (pending) {
     const turnId = pending.turnId ?? pending.scan?.turnId ?? live.turn.id;
@@ -612,9 +631,9 @@ function defined(object) {
  * `warn` receives each sidebar step an older App Server could not apply.
  */
 export async function startTurn(client, state, prompt, promptFile, {
-  name, warn = () => {}, mechanical = false, page, beforeNewThread = () => {}, afterNewThread = () => {}, afterNewTurn = () => {},
+  name, warn = () => {}, mechanical = false, page, sameSession = false, beforeNewThread = () => {}, afterNewThread = () => {}, afterNewTurn = () => {},
 } = {}) {
-  requireNewSessionWorktree(state.threadId ? state : null, state.cwd, state.ticket, prompt);
+  if (!sameSession) requireNewSessionWorktree(state.threadId ? state : null, state.cwd, state.ticket, prompt);
   // Hooks run in the thread's cwd: until vibe new creates the worktree, the owning checkout.
   const cwd = threadCwd(state.cwd);
   const threadOptions = defined({ cwd, model: state.model, sandbox: state.sandbox, approvalPolicy: 'never' });
@@ -699,7 +718,7 @@ export async function endSession(client, stateDir, name, saved, reason, fleetPro
 
 /** `run`, after refusing a turn while vibe's Codex hooks are unapproved: the thread would record no load evidence for itself. */
 export async function launchWriter(client, options, dependencies = {}) {
-  if (['turn', 'steer', 'reload'].includes(options.command)) {
+  if (['turn', 'steer', 'reload', 'fresh'].includes(options.command)) {
     const problem = await vibeHookTrustProblem(client, threadCwd(loadState(options.stateDir, options.name)?.cwd ?? options.cwd));
     // A refusal before any thread or turn starts settles like the pre-connection checks (exit 2).
     if (problem) throw Object.assign(new Error(problem), { preStart: true });
@@ -734,8 +753,76 @@ function clearDeadPreparedLaunch(journalPath, savedPath) {
   rmSync(journalPath);
 }
 
+/** Preserve the old writer's evidence before creating a successor under the same board name. */
+async function prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies) {
+  const record = assertVibeSession(saved.cwd);
+  const ticket = sessionLiveTicket(record) ?? record.ticket;
+  const named = vibeBriefTicket().exec(prompt)?.[1] ?? prompt.trimStart().split(/\r?\n/, 1)[0].split(/\s+/)[1];
+  if (!VIBE_PROMPT.test(prompt) || (ticket && named !== ticket) || (saved.ticket && ticket !== saved.ticket)) {
+    throw new Error('fresh needs a $vibe resume brief for the original session and ticket');
+  }
+  const binding = dependencies.binding?.() ?? sessionBinding(saved.cwd);
+  const problems = [briefProviderProblem(prompt, binding), ...promptProblems({ loadedSkill: loadedSkillEvidence(
+    saved.threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) }, prompt,
+  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding })].filter(Boolean);
+  if (problems.length) throw new Error(problems.join('; '));
+  await assertWorkerNotLive(client, saved.threadId);
+  const busy = reloadBlockers({ ...saved, name: options.name }, { ...dependencies, reloadFence: saved.reload?.fence });
+  if (busy.length) throw new Error(`fresh needs a safe point; release ${busy.join(', ')} first`);
+  const directory = path.join(options.stateDir, 'archive');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeAtomic(path.join(directory, `${options.name}.${randomUUID()}.json`), saved, { exclusive: true });
+  if (!saved.archivedAt) await archiveEndedWorker(client, saved.threadId, endRecord('stopped'));
+  return { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox, turns: [], ticket: saved.ticket };
+}
+
+/** Preserve single ownership if a replacement was interrupted between the App Server calls and the state write. */
+async function reconcileFreshThread(client, options, saved, dependencies) {
+  const file = path.join(options.stateDir, `${options.name}.launch.json`);
+  let journal;
+  try { journal = regularJson(file); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  if (!journal.replacesThreadId) {
+    if (options.command === "fresh") throw new Error("an earlier launch is uncertain; reconcile its journal before starting a fresh thread");
+    return null;
+  }
+  if (journal.threadId && saved.threadId === journal.threadId) {
+    rmSync(file);
+    return null;
+  }
+  const refusal = () => new Error(`replacement ownership is unconfirmed; use ${recoveryCommand(options.name)} after the App Server reports its thread`);
+  if (journal.replacesThreadId !== saved.threadId || journal.cwd !== saved.cwd
+    || processIdentityStatus(journal.launcher?.pid, journal.launcher?.identity) !== "dead") throw refusal();
+  if (journal.phase === "prepared") {
+    rmSync(file);
+    return null;
+  }
+  if (!journal.threadId || !journal.loadedSkill) throw refusal();
+  const { thread, turn } = await readThreadState(client, journal.threadId);
+  if (thread?.id !== journal.threadId || thread.status?.type === "systemError"
+    || (journal.turnId && journal.turnId !== turn?.id)) throw refusal();
+  if (!turn?.id) {
+    if (thread.status?.type !== "idle") throw refusal();
+    await archiveEndedWorker(client, journal.threadId, endRecord("stopped"));
+    rmSync(file);
+    return null;
+  }
+  const replacement = { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox,
+    ticket: saved.ticket, threadId: journal.threadId, loadedSkill: journal.loadedSkill,
+    turns: [{ turnId: turn.id, kind: "turn", promptFile: journal.promptFile }] };
+  saveState(options.stateDir, options.name, replacement);
+  if (saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);
+  rmSync(file);
+  return `${options.name} recovered ${journal.threadId} ${turn.id}`;
+}
+
 async function runControlled(client, options, { warn = (text) => console.error(`codex-session: ${text}`), ...dependencies } = {}) {
   let saved = loadState(options.stateDir, options.name);
+  const fresh = options.command === 'fresh';
+  if (fresh && !saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
+  if (saved && options.command !== "last") {
+    const recovered = await reconcileFreshThread(client, options, saved, dependencies);
+    if (recovered) return recovered;
+  }
   if (options.command === 'reload') return JSON.stringify(await deliverReloadControlled(client, options, dependencies));
   if (options.command === 'last') {
     if (!saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
@@ -753,6 +840,8 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   let mechanicalDispatch = false;
   let beginIdleReload = false;
   if (!prompt.trim()) throw new Error(`${options.promptFile} is empty`);
+  const experiment = experimentBriefProblem(prompt);
+  if (experiment) throw new Error(experiment);
   if (options.command === 'turn' && !saved && !VIBE_PROMPT.test(prompt)) {
     throw new Error(`a new session's prompt must start with $vibe; ${options.promptFile} does not`);
   }
@@ -770,17 +859,17 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   const promptFile = resolve(options.promptFile);
   if (options.command === 'turn') nextState(saved, options); // validate identity/options before queue persistence
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
-  if (saved?.reload && !isSkillReload(prompt) && !loadedSkillEvidenceProblem(saved.loadedSkill, { actorId: saved.threadId, pluginRoot })) {
+  if (!fresh && saved?.reload && !isSkillReload(prompt) && !loadedSkillEvidenceProblem(saved.loadedSkill, { actorId: saved.threadId, pluginRoot })) {
     throw new Error('finish the queued reload delivery before another brief');
   }
-  if (saved?.loadedSkill) {
+  if (!fresh && saved?.loadedSkill) {
     const stale = loadedSkillEvidenceProblem(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const recoverable = reloadableSkill(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const mechanical = isSkillReload(prompt);
     const migration = stale && recoverable && options.command === 'turn' && !saved.reload;
     beginIdleReload = Boolean(migration && !mechanical);
     const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
-    if (problems.length) throw new Error(problems.join('; '));
+    if (problems.length) throw new Error(problems.join('; ') + (stale ? `; use ${recoveryCommand(options.name)}` : ''));
     if (migration) {
       const originalProblems = promptProblems({ loadedSkill: loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged) },
         prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
@@ -803,12 +892,14 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     }
     if (saved.reload && isSkillReload(prompt)) mechanicalDispatch = true;
   }
-  const journalPath = options.command === 'turn' && !saved ? path.join(options.stateDir, `${options.name}.launch.json`) : null;
-  if (journalPath) clearDeadPreparedLaunch(journalPath, statePath(options.stateDir, options.name));
+  const freshState = fresh ? await prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies) : null;
+  const journalPath = fresh || (options.command === 'turn' && !saved) ? path.join(options.stateDir, `${options.name}.launch.json`) : null;
+  if (journalPath && !fresh) clearDeadPreparedLaunch(journalPath, statePath(options.stateDir, options.name));
   const launcherIdentity = journalPath ? readProcessIdentity(process.pid) : null;
   if (journalPath && !launcherIdentity) throw new Error('remote launcher process identity is unavailable; writer not started');
-  const launch = journalPath ? { phase: 'prepared', cwd: options.cwd, createdAt: new Date().toISOString(),
-    launcher: { pid: process.pid, identity: launcherIdentity } } : null;
+  const launch = journalPath ? { phase: 'prepared', cwd: saved?.cwd ?? options.cwd, createdAt: new Date().toISOString(),
+    launcher: { pid: process.pid, identity: launcherIdentity },
+    ...(fresh ? { replacesThreadId: saved.threadId, promptFile } : {}) } : null;
   if (journalPath) writeAtomic(journalPath, launch, { exclusive: true });
   let launchRecord = launch;
   let launchPhase = 'prepared';
@@ -822,10 +913,11 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   };
   let state;
   try {
-    if (options.command === 'turn') state = await startTurn(client, nextState(saved, options), prompt, promptFile, {
-      name: options.name, warn, mechanical: mechanicalDispatch,
+    if (options.command === 'turn' || fresh) state = await startTurn(client, freshState ?? nextState(saved, options), prompt, promptFile, {
+      name: options.name, warn, mechanical: mechanicalDispatch, sameSession: fresh,
       beforeNewThread: () => updateLaunch('may-have-started'),
-      afterNewThread: (threadId) => updateLaunch('thread-created', { threadId }),
+      afterNewThread: (threadId) => updateLaunch('thread-created', { threadId,
+        ...(fresh ? { loadedSkill: loadedSkillEvidence(threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) } : {}) }),
       afterNewTurn: (turnId) => updateLaunch('turn-created', { turnId }),
     });
     else {
@@ -839,9 +931,10 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   }
   // A fresh thread reads the installed skill on its first $vibe turn; this records that definition
   // at spawn, which is not an observation of the read.
-  if (!saved) state.loadedSkill = loadedSkillEvidence(state.threadId, 'codex', options.pluginRoot ?? PLUGIN_ROOT, 'vibe', LoadBasis.InstalledAtSpawn);
+  if (!saved || fresh) state.loadedSkill = loadedSkillEvidence(state.threadId, 'codex', options.pluginRoot ?? PLUGIN_ROOT, 'vibe', LoadBasis.InstalledAtSpawn);
   if (mechanicalDispatch) state.reload.turnId = state.turns.at(-1).turnId;
   saveState(options.stateDir, options.name, state);
+  if (fresh && saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);
   if (journalPath) rmSync(journalPath);
   const { turnId, kind } = state.turns.at(-1);
   // The next idle turn starts loading immediately; held jobs leave the same durable queue for a milestone pump.
@@ -889,7 +982,7 @@ async function main() {
       requireNewSessionWorktree(saved, options.cwd, options.ticket, prompt);
       launchCwd(saved?.cwd ?? options.cwd);
     }
-    if (['turn', 'steer', 'reload'].includes(options.command)) options.pluginRoot = verifiedPluginRoot(options.pluginRoot);
+    if (['turn', 'steer', 'reload', 'fresh'].includes(options.command)) options.pluginRoot = verifiedPluginRoot(options.pluginRoot);
   } catch (error) {
     console.error(`codex-session: ${error.message}`);
     try { settleFleetClaim(options, fleetClaim, 2); } catch (receiptError) {

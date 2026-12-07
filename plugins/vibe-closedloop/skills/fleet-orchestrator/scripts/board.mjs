@@ -568,7 +568,7 @@ async function main(argv) {
       pr: { type: "string" }, repo: { type: "string" }, head: { type: "string" }, status: { type: "string" }, deps: { type: "string" },
       to: { type: "string" }, kind: { type: "string" }, reference: { type: "string" },
       pushed: { type: "string", multiple: true }, threads: { type: "string", multiple: true }, now: { type: "string" },
-      runtime: { type: "string" }, owner: { type: "string" }, text: { type: "string" }, ready: { type: "string" }, id: { type: "string" },
+      runtime: { type: "string" }, owner: { type: "string" }, text: { type: "string" }, ready: { type: "string" }, id: { type: "string" }, "waiting-on-operator": { type: "boolean" },
       worktree: { type: "string" }, base: { type: "string" }, where: { type: "string" }, tickets: { type: "string" }, writer: { type: "string" }, closed: { type: "string" },
       evidence: { type: "string" }, "keep-local": { type: "string" }, "ruling-source": { type: "string" },
       "scope-locked": { type: "string" },
@@ -783,15 +783,22 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const change = board.deliveries[values.id];
     if (action === "question") {
       if (!values.text?.trim()) throw new Error("question needs --text <the question and the default you proceed on>.");
-      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at };
+      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at,
+        ...(values["waiting-on-operator"] ? { waitingOnOperator: true } : {}) };
     } else if (action === "ack" && !board.questions[key] && change?.kind === "scope" && change.to.includes(name)) {
       change.acked = { ...change.acked, [name]: at };
     } else if (!board.questions[key]) {
       throw new Error(`no question or scope change ${values.id} for ${name} is recorded.`);
     } else if (action === "answered") {
+      if (board.questions[key].waitingOnOperator && !values.text?.trim()) {
+        throw new Error("record the operator's answer with --text.");
+      }
       board.questions[key].answeredAt = at;
       if (values.text?.trim()) board.questions[key].answer = values.text.trim();
     } else {
+      if (board.questions[key].waitingOnOperator && !board.questions[key].answeredAt) {
+        throw new Error(`record an answer to ${values.id} before acknowledging it.`);
+      }
       delete board.questions[key];
     }
     write(orchDir, board, `${name} ${action} ${values.id}`, at);

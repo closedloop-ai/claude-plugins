@@ -13,6 +13,7 @@ import { installedPluginVersion, pluginScriptProblems } from "../../vibe/scripts
 import { providerProbeProblem, sessionBinding } from "../../vibe/scripts/provider.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { experimentBriefProblem } from "./experiment-brief.mjs";
 
 
 function readJson(file) {
@@ -29,6 +30,9 @@ export function skillFreshnessProblem(record, { pluginRoot, actorId, worktree } 
   // its earlier behavior and never asks for evidence nothing can produce.
   if (!actor) return loadedSkillRequired(record) ? "the target actor has no hook-observed loaded skill version" : null;
   const problem = loadedSkillEvidenceProblem(record.loadedSkill, { actorId: actor, pluginRoot });
+  if (problem && record.loadedSkill?.runtime === "codex") {
+    return `${problem}. Finish with fleet.sh <program> <local|remote> session reload <name>. If reload cannot complete, use fleet.sh <program> <local|remote> session fresh <name> --prompt-file <brief>.`;
+  }
   return problem ? `${problem}. Stop any retry with the version-independent owned-PID stop entry, run writer-state.mjs migrate for the recorded writer, reload, then relaunch the same request.` : null;
 }
 
@@ -40,7 +44,8 @@ export function promptProblems(record, text, options = {}) {
   });
   const probe = reload ? null : providerProbeProblem(options.provider ?? record?.provider ?? sessionBinding(options.worktree));
   const smoke = smokeProbeProblem(text);
-  return [...(freshness && !reload ? [freshness] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
+  const experiment = experimentBriefProblem(text);
+  return [...(experiment ? [experiment] : []), ...(freshness && !reload ? [freshness] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
     ...pluginScriptProblems(text, options.pluginRoot ?? vibeRoot(options.worktree ?? process.cwd()), options.worktree, { reviewSource: options.reviewSource })];
 }
 
@@ -69,6 +74,8 @@ async function main(argv) {
   const record = values["actor-state"] ? (actorState?.loadedSkill ? { loadedSkill: actorState.loadedSkill } : null)
     : readJson(path.join(program, "plugin-version.json"));
   const prompt = readFileSync(path.resolve(promptFile), "utf8");
+  const experiment = experimentBriefProblem(prompt);
+  if (experiment) throw new Error(experiment);
   const bootstrap = values.bootstrap && !actorState && /^\s*\$vibe\b/.test(prompt);
   // A thread saved before vibe 1.1.23 has no load evidence and nothing can add it: version-skewed
   // state keeps working, unchecked, rather than stranding every running writer on an update.
@@ -86,7 +93,7 @@ async function main(argv) {
   const problems = [
     ...(smoke && (bootstrap || legacyThread || migration) ? [smoke] : []),
     ...(values["expected-version"] && (expectedOrder === null || expectedOrder < 0)
-      ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Run writer-state.mjs migrate, reload the current skill, and relaunch the same writer`] : []),
+      ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
     ...(bootstrap || legacyThread ? pluginScriptProblems(prompt, values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree)
       : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree })),
     ...(migration ? pluginScriptProblems(prompt, values['plugin-root'] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree) : []),

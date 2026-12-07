@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.128
+
+#### Fixed
+
+- ISS-15204: Recover fleet writers after plugin updates, verify package and fleet lane evidence for the PR head, keep path exceptions tied to exact ticket criteria and operator rulings, and report all outstanding PR checks together.
+- Fix question and ruling recording, waiting writer alerts, background prompt input, watcher startup, and program instructions after compaction.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 359 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.127
 
 #### Fixed

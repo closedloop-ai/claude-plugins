@@ -12,6 +12,23 @@ usage() {
   exit 2
 }
 
+# A positional prompt makes Codex wait for extra input until EOF. Preserve an explicit stdin prompt,
+# and preserve stdin when the command is a different tool or uses a switch we cannot resolve.
+codex_prompt_argument() {
+  [[ ${1##*/} == codex ]] || return 1
+  local here
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+  node "$here/../../../lib/fleet-orchestrator/scripts/codex-argv.mjs" "$@"
+}
+
+# The fleet's exact-head shell calls this after validating the checkout and before running the payload.
+if [ "${1:-}" = --run-payload ]; then
+  shift
+  [ "$#" -gt 0 ] || usage
+  if codex_prompt_argument "$@"; then exec "$@" </dev/null; fi
+  exec "$@"
+fi
+
 lock_root=${SLOT_LOCK_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/fleet-orchestrator/locks}
 poll=${SLOT_LOCK_POLL_SECONDS:-20}
 slots=1
@@ -208,7 +225,13 @@ fi
 # The command runs in the background so a signal reaches the traps at once instead of after it exits;
 # the explicit <&0 keeps its stdin, which bash would otherwise point at /dev/null for a background job.
 started=$SECONDS
-"$@" <&0 &
+# Codex exec with a prompt argument must see EOF even when the slot's parent still has stdin open.
+# A lone dash explicitly selects stdin and retains the usual pipe.
+if codex_prompt_argument "$@"; then
+  "$@" </dev/null &
+else
+  "$@" <&0 &
+fi
 child=$!
 wait "$child"
 status=$?

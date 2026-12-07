@@ -79,6 +79,13 @@ export function makeHome(prefix) {
   return { root, home, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/** Point account-home lookups at a fixture without making production trust environment overrides. */
+export function nativeHomeFixture(home) {
+  const preload = path.join(home, "native-home.cjs");
+  writeFileSync(preload, `const os = require('node:os'); const original = os.userInfo; os.userInfo = (...args) => ({ ...original(...args), homedir: ${JSON.stringify(home)} });\n`);
+  return { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
+}
+
 /** A PATH whose `pnpm` exits 0, so a fixture's lane commands run and pass under `pre-pr-lanes.mjs witness`. */
 export function passingPnpmPath(root) {
   const bin = path.join(root, "bin");

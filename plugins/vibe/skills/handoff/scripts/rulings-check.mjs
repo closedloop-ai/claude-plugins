@@ -253,9 +253,12 @@ export function separationRuling(program, reason, tickets) {
  * copied from a ticket (`ticket:` channel) or one with no quoted words is never the operator's authority for a worker.
  */
 export function operatorTicketRuling(program, ticket) {
-  for (const match of String(program ?? "").matchAll(PROGRAM_RULING)) {
+  for (const match of visibleMarkdownLines(String(program ?? "")).join("\n").matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
-    if (channel !== "ticket" && !recordedExchange(decision) && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) return { date, channel, source, decision };
+    if (channel === "ticket" || isAgentAttribution(source) || /^["“]Authorize path:/u.test(decision)) continue;
+    if (!recordedExchange(decision) && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) {
+      return { date, channel, source, decision };
+    }
   }
   return null;
 }
@@ -509,13 +512,15 @@ function recordSequencing(candidateFile, programFile, prTicketsFile, linksFile) 
   return { ok: true, ...requirements, missing: [], problems: [] };
 }
 
-/** Append a dated, citable decision to the program index, including an index organized by Markdown headings. */
-function recordAnswer({ program, date, source, operator, question, answer }) {
+/** Append a dated, citable decision to the program index without rewriting existing entries. */
+export function recordAnswer({ program, date, source, operator, question, answer, verifiedAuthorization = false }) {
   if (!program || path.basename(program) !== "rulings.md" || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")
       || !source || !/^(?:operator message|AskUserQuestion):\s*\S/.test(source) || /[()\r\n]/.test(source) || !question?.trim() || !answer?.trim()) {
     throw new Error("--record-answer needs --program <rulings.md>, --date YYYY-MM-DD, --source <channel: locator>, --question and --answer");
   }
-  const entry = `- Ruling ${date} (${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}`;
+  // Only the native question transcript reader requests the direct authorization form.
+  const decision = verifiedAuthorization ? `"${answer}"` : `Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}`;
+  const entry = `- Ruling ${date} (${source}): ${decision}`;
   const { problem } = readOperatorRuling(entry, { operator });
   if (problem) throw new Error(problem);
   const read = () => readFileSync(program, "utf8");

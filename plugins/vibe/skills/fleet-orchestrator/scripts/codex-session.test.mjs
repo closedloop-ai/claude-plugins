@@ -111,7 +111,7 @@ test('parseCli rejects bad commands, names and option combinations', () => {
   rejects(['steer', 'state', 'w1', '--prompt-file', 'p', '--ticket', 'ISS-1'], /--ticket applies to turn only/);
   rejects(['end', 'state', 'w1'], /end needs --reason stopped\|merged/);
   rejects(['end', 'state', 'w1', '--reason', 'done'], /end needs --reason/);
-  rejects(['end', 'state', 'w1', '--reason', 'merged', '--prompt-file', 'p'], /--prompt-file applies to turn and steer only/);
+  rejects(['end', 'state', 'w1', '--reason', 'merged', '--prompt-file', 'p'], /--prompt-file applies to turn, steer and fresh only/);
   rejects(['turn', 'state', 'w1', '--prompt-file', 'p', '--reason', 'merged'], /--reason applies to end only/);
 });
 
@@ -236,6 +236,26 @@ test("a writer started on another host takes the lead's binding from --lead-prov
   assert.throws(() => turn('--lead-provider', '{"state":"bound","name":"Bad Name","capabilities":[]}'), /neither a bound provider nor none/);
   assert.throws(() => turn('--lead-provider', 'not json'), /JSON provider\.mjs show prints/);
   assert.throws(() => parseCli(['last', dir, 'w1', '--lead-provider', '{"state":"none"}']), /applies to turn only/);
+});
+
+test('an incomplete experiment search is refused before any request', async (t) => {
+  const { dir: stateDir, promptFile } = workDir();
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  writeFileSync(promptFile, "$vibe resume.\nExperiment: rerun the sample\nRulings and ledger searched: rulings haven't been searched; ledger hasn’t been checked.\n");
+  const client = stubClient({});
+  await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
+    '--model', 'fixture-model', '--effort', 'medium'])), /Rulings and ledger searched/);
+  assert.deepEqual(client.calls, []);
+});
+
+test('an explicit noncompletion is refused even with both completed search labels', async (t) => {
+  const { dir: stateDir, promptFile } = workDir();
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  writeFileSync(promptFile, "$vibe resume.\nExperiment: rerun the sample\nRulings and ledger searched: rulings completed: no search was performed; ledger completed: no search was performed\n");
+  const client = stubClient({});
+  await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
+    '--model', 'fixture-model', '--effort', 'medium'])), /Rulings and ledger searched/);
+  assert.deepEqual(client.calls, []);
 });
 
 test('an empty prompt file is refused before any request', async () => {
@@ -1232,4 +1252,79 @@ test('a root is verified against the enabled install of this vibe\'s own name, n
   const other = OWN_PLUGIN === 'vibe' ? 'vibe-generic' : 'vibe';
   assert.equal(sessions.verifiedPluginRoot(undefined, { list: () => ({ installed: [row(OWN_PLUGIN), row(other)] }) }), root);
   assert.throws(() => sessions.verifiedPluginRoot(undefined, { list: () => ({ installed: [row(other)] }) }), /cannot establish one verified installed root/);
+});
+
+test("acknowledges an updated installed root after a previous reload was queued", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(f.promptFile, 'resume the retained work');
+  await run(server.client, f.options('turn'), f.lockDirs);
+  server.ack(); server.finish();
+  const updated = join(f.dir, 'updated-install');
+  mkdirSync(join(updated, '.codex-plugin'), { recursive: true });
+  mkdirSync(join(updated, 'skills/vibe'), { recursive: true });
+  writeFileSync(join(updated, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'vibe', version: '1.1.49' }));
+  writeFileSync(join(updated, 'skills/vibe/SKILL.md'), 'updated definition');
+  const pump = () => sessions.deliverReload({ stateDir: f.dir, name: 'w1', pluginRoot: updated }, { client: server.client, ...f.lockDirs });
+  await pump();
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.38');
+  server.ack(); server.finish();
+  assert.equal((await pump()).complete, true);
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.pluginRoot, realpathSync(updated));
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.49');
+  server.finish();
+  await run(server.client, { ...f.options('turn'), pluginRoot: updated }, f.lockDirs);
+  assert.match(server.sent().at(-1), /^resume the retained work/);
+});
+
+test("a Codex stale evidence refusal identifies the fleet recovery command", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  await assert.rejects(run(server.client, f.options('steer'), f.lockDirs),
+    error => /session fresh w1/.test(error.message) && !/writer-state.mjs migrate/.test(error.message));
+});
+
+test("a fresh fleet thread preserves the Vibe session and archives the old state", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  const recordPath = join(f.dir, '.git/vibe-session.json');
+  writeFileSync(recordPath, JSON.stringify({ ...JSON.parse(readFileSync(recordPath, 'utf8')), ticket: f.saved.ticket }));
+  const record = readFileSync(recordPath, 'utf8');
+  writeFileSync(f.promptFile, '$vibe fixture-ticket\nResume work in the existing session.');
+  const client = { request: async (method, params) => {
+    if (method === 'thread/start') return { thread: { id: 'T2' } };
+    if (method === 'thread/name/set') return {};
+    if (method === 'turn/start') {
+      assert.equal(params.threadId, 'T2');
+      assert.equal(realpathSync(params.cwd), realpathSync(f.dir));
+      return { turn: { id: 'U2' } };
+    }
+    return server.client.request(method, params);
+  } };
+  const options = { ...f.options('turn'), command: 'fresh' };
+  const original = readFileSync(f.promptFile, 'utf8');
+  writeFileSync(f.promptFile, '$vibe #999\nResume work in the existing session.');
+  await assert.rejects(run(client, options, f.lockDirs), /original session and ticket/);
+  assert.equal(loadState(f.dir, 'w1').threadId, f.saved.threadId);
+  writeFileSync(f.promptFile, original);
+  await run(client, options, f.lockDirs);
+  assert.equal(loadState(f.dir, 'w1').threadId, 'T2');
+  assert.equal(loadState(f.dir, 'w1').cwd, f.saved.cwd);
+  assert.equal(readFileSync(recordPath, 'utf8'), record);
+  const archive = readdirSync(join(f.dir, 'archive'));
+  assert.equal(archive.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(f.dir, 'archive', archive[0]), 'utf8')), f.saved);
+});
+
+test("reconciles a replacement whose first turn was accepted before the state write", async (t) => {
+  const f = reloadFixture(t);
+  const loadedSkill = loadedSkillEvidence('T2', 'codex', f.pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn);
+  const journal = join(f.dir, 'w1.launch.json');
+  writeFileSync(journal, JSON.stringify({ phase: 'thread-created', cwd: f.dir, replacesThreadId: 'T1',
+    threadId: 'T2', loadedSkill, promptFile: f.promptFile, launcher: { pid: spawnSync('true').pid, identity: 'exited launcher' } }));
+  const client = stubClient({
+    'thread/read': { thread: { id: 'T2', status: { type: 'active' } } },
+    'thread/turns/list': { data: [{ id: 'U2', status: 'inProgress' }] },
+  });
+  assert.match(await run(client, f.options('turn'), f.lockDirs), /w1 recovered T2 U2/);
+  assert.equal(loadState(f.dir, 'w1').threadId, 'T2');
+  assert.equal(existsSync(journal), false);
+  assert.deepEqual(client.calls.map(({ method }) => method), ['thread/read', 'thread/turns/list']);
 });

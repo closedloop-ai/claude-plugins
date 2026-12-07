@@ -176,3 +176,10 @@ Also behind: <every other flag this behavior already sits behind, or none>
 Instead: <existing key it could reuse, or why no flag would do>
 Recommendation: <one option>
 ```
+
+
+## Experiment briefs
+
+Name the proposed experiment on an `Experiment:` line. Before dispatch, search the program rulings and its experiment ledger. Use `Rulings and ledger searched: rulings completed: 0 matches; ledger completed: 2 matches` with the actual counts for each search. Include any previous result that rules out repeating the run.
+
+For full package and end-to-end validation through a heavy slot, use `pre-pr-lanes.mjs run` with the lane report, exact head, and command so the PR hook can read its witness. Independent testers using the repository's native lane runner supply package evidence through a passing executed lane paired with that run's GitHub `local-ci/validated` status on the PR head. For an independent Desktop run, use `pre-pr-lanes.mjs native-capture` on the displayless validation host with the worktree and exact head. Save the printed capture ID and use `pre-pr-lanes.mjs native-attach` with the worktree, head and capture ID once GitHub shows the matching status. Attachment runs no tests. A one-step `pre-pr-lanes.mjs witness` also captures and attaches the native run. The exact native execution command can also run through a fleet heavy slot or through `pre-pr-lanes.mjs run` with fleet placement. Native execution requires the displayless Desktop harness because Vibe cannot verify the planner's Desktop decision before execution. The fleet worker verifies its live heavy slot and returns the witnessed row to the PR checkout, which verifies the matching GitHub status. Only a full executed Desktop lane in that native run clears whole-lane debt.

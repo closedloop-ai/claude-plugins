@@ -1,29 +1,28 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { absoluteGitDir, git } from "../../../lib/vibe/scripts/session-record.mjs";
-import { sameSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
+import { sameSource, sourceIdentity, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { replayedJobStatus, WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
 
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
+import { attestedNativeLanes, nativeLaneRows, nativeWitnessPath } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { regularJson, writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+export { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
+import { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 
 const COMMIT = /^[a-f0-9]{40}$/;
 const NO_DIFF = createHash("sha256").digest("hex");
-
-/** Controls that turn a whole E2E command into a subset without changing its argv. */
-export const E2E_SELECTION_KEYS = Object.freeze([
-  "E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_SHARD",
-  "DESKTOP_E2E_CHANGED_SPECS", "DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_SHARD",
-  "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
-]);
 
 /** The actual tested commit, including an external proof commit when the local record names a same-tree head. */
 export function laneRunCommit(record) {
@@ -60,6 +59,60 @@ export function witnessRun(values, source) {
   return witnessedLaneRun(values, source).status ?? 1;
 }
 
+/** Execute the repository's own lane runner and retain only selector state and the unique new ledger row. */
+export function captureNativeRun(worktree, source, { argv, command }, { attach, transport }) {
+  if (source.diffSha256 !== NO_DIFF) throw new Error("the native runner needs a clean checkout at the requested head");
+  const before = new Set(nativeLaneRows(worktree, source.head).map(({ id }) => id));
+  const env = { ...process.env };
+  // The one-step witness retains its prior whole-suite intent. Independent capture records the tester's own selection.
+  if (attach) for (const key of E2E_SELECTION_KEYS) env[key] = "";
+  const dir = witnessDirectory(worktree);
+  const selection = path.join(dir, "selectors.json");
+  const boundary = fileURLToPath(new URL("./native-run-boundary.mjs", import.meta.url));
+  delete env.DISPLAY;
+  delete env.WAYLAND_DISPLAY;
+  // The DBus, keyring and Xvfb route used by the repository's committed Desktop workflow.
+  const launcher = 'set -o pipefail; printf %s "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || exit; exec xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"';
+  const bin = "dbus-run-session";
+  const args = ["--", "bash", "-c", launcher, "vibe-native-desktop", process.execPath, boundary, selection, ...argv];
+  let selectors;
+  try {
+    const result = withStableSource(worktree, (current) => {
+      if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before the native runner started");
+      return spawnSync(bin, args, { cwd: worktree, env, stdio: "inherit" });
+    }, { head: source.head });
+    if (result.error) throw result.error;
+    if (result.status !== 0) return result.status ?? 1;
+    selectors = regularJson(selection);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+  const own = nativeLaneRows(worktree, source.head).filter(({ row, id }) => row.gitDir === gitDir && !before.has(id));
+  if (own.length !== 1) throw new Error("the native run did not leave a unique fresh ledger row in this worktree");
+  const [{ id, line }] = own;
+  const receipt = { head: source.head, row: id, command, displayless: true, selectors, selectorAtRunner: true };
+  if (transport) {
+    transport({ ...receipt, ledgerLine: line });
+    return 0;
+  }
+  writeAtomic(nativeWitnessPath(worktree, id, true), receipt);
+  if (attach) attachNativeRun(worktree, source.head, id, command);
+  else process.stdout.write(`NATIVE-CAPTURE ${id}\n`);
+  return 0;
+}
+
+/** Attach captured execution evidence after GitHub has the matching clean-head attestation. Runs no tests. */
+export function attachNativeRun(worktree, head, id, command) {
+  const receipt = regularJson(nativeWitnessPath(worktree, id, true));
+  if (receipt.selectorAtRunner !== true || receipt.head !== head || receipt.row !== id || receipt.command !== command ||
+      !attestedNativeLanes(worktree, head).some(candidate => candidate.id === id)) {
+    throw new Error("the native capture and GitHub local-ci/validated attestation do not match the requested head");
+  }
+  writeAtomic(nativeWitnessPath(worktree, id), receipt);
+  return 0;
+}
+
 /** Execute a local lane and return the evidence the lane recorder can attach directly. */
 export function witnessedLaneRun(values, source) {
   const command = values.command.trim();
@@ -86,7 +139,7 @@ export function witnessedLaneRun(values, source) {
 }
 
 /** Stream the heavy-host output to the caller and retain the exact bytes beside the runner's completion facts. */
-export async function witnessWorkflowRun({ bin, args }, worktree, source, command) {
+export async function witnessWorkflowRun({ bin, args, witnessNonce }, worktree, source, command) {
   const dir = witnessDirectory(worktree);
   const logPath = path.join(dir, "lane.log");
   const fd = openSync(logPath, "wx", 0o600);
@@ -106,16 +159,18 @@ export async function witnessWorkflowRun({ bin, args }, worktree, source, comman
     });
     [status, signal] = await once(child, "close");
   } finally { closeSync(fd); }
-  const marker = (trailingOutput + decoder.end()).split("\n").filter((line) => line.startsWith(WORKFLOW_WITNESS)).at(-1);
+  const prefix = WORKFLOW_WITNESS + (witnessNonce ? `${witnessNonce} ` : "");
+  const marker = (trailingOutput + decoder.end()).split("\n").filter((line) => line.startsWith(prefix)).at(-1);
   if (!marker) {
     if (status === 0) throw new Error("the remote workflow completed without a run witness; update the runner's installed plugin");
     return { status, signal };
   }
-  const result = JSON.parse(marker.slice(WORKFLOW_WITNESS.length));
+  const result = JSON.parse(marker.slice(prefix.length));
   const gitTree = git(worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   if (result.head !== source.head || result.gitTree !== gitTree || result.command !== command ||
+      (witnessNonce && result.source?.treeSha256 !== source.treeSha256) ||
       !Number.isInteger(result.exitCode) || replayedJobStatus(result.exitCode) !== status || !result.environment || Array.isArray(result.environment) ||
-      Object.values(result.environment).some((value) => typeof value !== "string")) {
+      Object.values(result.environment).some((value) => value !== null && typeof value !== "string")) {
     throw new Error("the remote workflow's run witness differs from the requested source, command or exit");
   }
   const witnessPath = path.join(dir, "lane.json");
@@ -177,4 +232,24 @@ export function remoteRun(values, source, cloudEvidence) {
   const tree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   if (tree !== values["git-tree"]) throw new Error(`record --git-tree ${values["git-tree"]} is not HEAD's Git tree ${tree}`);
   return { host: values["ran-on"], proofCommit: values["proof-commit"], gitTree: tree, command: values.command.trim() };
+}
+
+/** Run inside the heavy slot and return evidence captured against the caller's requested tree. */
+function witnessSlotLane([action, head, tree, nonce, encoded]) {
+  if (action !== "slot-run" || !COMMIT.test(head ?? "") || !/^[a-f0-9]{64}$/.test(tree ?? "")
+    || !/^[a-f0-9-]{36}$/.test(nonce ?? "") || !encoded) throw new Error("invalid fleet lane witness request");
+  const worktree = process.cwd();
+  const source = sourceIdentity(worktree, head);
+  if (source.head !== head || source.treeSha256 !== tree) throw new Error("fleet lane source differs from the requested tree");
+  const command = Buffer.from(encoded, "base64url").toString("utf8");
+  const run = witnessedLaneRun({ worktree, command }, source);
+  const witness = JSON.parse(readEvidence(run.recorded.witness.path, run.recorded.witness).text);
+  process.stdout.write(readEvidence(witness.log.path, witness.log, LANE_LOG_MAX_BYTES).text);
+  process.stdout.write(`\n${WORKFLOW_WITNESS}${nonce} ${JSON.stringify({ ...witness, log: undefined })}\n`);
+  return replayedJobStatus(witness.exitCode);
+}
+
+if (isEntryPoint(import.meta.url)) {
+  try { process.exitCode = witnessSlotLane(process.argv.slice(2)); }
+  catch (error) { process.stderr.write(`fleet lane witness: ${error.message}\n`); process.exitCode = 1; }
 }
