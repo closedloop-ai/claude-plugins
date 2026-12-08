@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
+- Keep fleet brief routing independent of tracker-specific ticket prefixes when applying experiment search checks.
 - ISS-15204: Recover fleet writers after plugin updates, verify package and fleet lane evidence for the PR head, keep path exceptions tied to exact ticket criteria and operator rulings, and report all outstanding PR checks together.
 - Fix question and ruling recording, waiting writer alerts, background prompt input, watcher startup, and program instructions after compaction.
 - Keep lockfile entry names in handoff refusals, support attached short options in worker launches, and restore skills named in plain-text rulings.
