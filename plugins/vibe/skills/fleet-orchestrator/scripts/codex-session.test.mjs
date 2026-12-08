@@ -277,6 +277,7 @@ test('an incomplete experiment search is refused before any request', async (t) 
     "$vibe Run the unit tests (for startup after login), the retention experiment, and the build.",
     "$vibe Run the unit tests (for startup after login) first and the retention experiment second.",
     "$vibe #1 Run the unit tests (for startup after login) in sequence and the retention experiment last.",
+    "$vibe OPS7-321 Run the retention experiment.",
     "$vibe Run the unit tests in sequence and the retention experiment last.",
     "$vibe #1 Run the unit tests (slow) (for startup after login) and the retention experiment.",
     "$vibe Run the unit tests (smoke) (for startup after login), the build, and the retention experiment.",

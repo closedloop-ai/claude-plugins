@@ -32,7 +32,8 @@ const SEQUENTIAL_OBJECT = /(?:\s+and)?(?:\s*,\s*|\s+)(?:then\s+|(?:after\s+(?:th
 const NUMBERED_MARKER = String.raw`\(\d{1,9}\)\s+`;
 const NUMBERED_TASK = String.raw`(?:^|[\s,:;])${NUMBERED_MARKER}`;
 const NUMBERED_OBJECT = new RegExp(NUMBERED_TASK, "g");
-const VIBE_ROUTE = /^\$vibe\b(?:[ \t]+(?:resume|(?:ISS|FEA|PRD|PLN)-[0-9]+|#[0-9]+))?[ \t]*[.:]?[ \t]*/i;
+// Ignore the work-item token in the route before classifying the instruction.
+const VIBE_ROUTE = /^\$vibe\b(?:[ \t]+(?:resume|[A-Z][A-Z0-9]*-\d+|#\d+))?[ \t]*[.:]?[ \t]*/i;
 // Punctuation inside an inline numbered list separates items without ending the governing action.
 const CLAUSE_BOUNDARY = new RegExp(String.raw`(?:[;!?]|\.(?=\s|$))(?!\s*${NUMBERED_MARKER})`, "g");
 const SEARCH = /^Rulings and ledger searched\s*:\s*(.*)$/i;
