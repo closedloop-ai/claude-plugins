@@ -1,8 +1,8 @@
 // A new PR in scope needs witnessed checks or a user decision for that head.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,14 +10,15 @@ import { fileURLToPath } from "node:url";
 import { prCreateGuard } from "./pr-create-guard.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 import { ciRepository, recordLanes } from "../lib/handoff/scripts/full-ci-fixture.mjs";
-import { passingPnpmPath, bindProvider, SYMPHONY_REMOTE } from "../skills/vibe/scripts/test-fixtures.mjs";
+import { passingPnpmPath, bindProvider, desktopHarnessFixture, SYMPHONY_REMOTE } from "../skills/vibe/scripts/test-fixtures.mjs";
 import { REFUSING_CHECKS } from "../lib/handoff/scripts/refusing-checks.mjs";
-import { fixture as fleetFixture, remoteConfig, startFleet, waitFor } from "../skills/fleet-orchestrator/scripts/fleet-test-support.mjs";
+import { fixture as fleetFixture, remoteConfig, waitFor } from "../skills/fleet-orchestrator/scripts/fleet-test-support.mjs";
 import { testedSource } from "../lib/vibe/scripts/tested-head.mjs";
 import { answerQuestion, startupFile } from "../skills/vibe/scripts/session-questions.mjs";
 
 const FULL_CI = fileURLToPath(new URL("../lib/handoff/scripts/full-ci-check.mjs", import.meta.url));
 const LANES = fileURLToPath(new URL("../skills/vibe/scripts/pre-pr-lanes.mjs", import.meta.url));
+const NATIVE_SLOT = fileURLToPath(new URL("../skills/vibe/scripts/native-fleet-witness.mjs", import.meta.url));
 const QUESTIONS = fileURLToPath(new URL("../skills/vibe/scripts/session-questions.mjs", import.meta.url));
 
 function ciQuestion(t, { codex = false } = {}) {
@@ -149,10 +150,11 @@ function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
     type: "user", message: { role: "user", content } }) + "\n");
   const guard = (command, cwd = r.worktree) => prCreateGuard({ cwd, session_id: "fleet-lanes", transcript_path: transcript,
     tool_input: { command } }, home);
-  const env = { ...process.env, HOME: home, PATH: passingPnpmPath(home), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
+  const env = desktopHarnessFixture(home, { ...process.env, HOME: home, PATH: passingPnpmPath(home), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
   const run = (script, ...args) => spawnSync(process.execPath, [script, ...args, "--worktree", r.worktree], { encoding: "utf8", env });
-  const report = run(FULL_CI, "report");
+  let report;
   const runWhole = (...commands) => {
+    report ??= run(FULL_CI, "report");
     assert.equal(report.status, 1, report.stderr);
     const file = /^REPORT (.+)$/m.exec(report.stdout)[1];
     for (const command of commands) {
@@ -166,30 +168,73 @@ function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
 const FULL_TEST = "pnpm turbo run test --filter=api --force";
 const COMPATIBILITY = "pnpm --filter=api test:compatibility";
 
-function nativeRunFixture(t, r) {
-  if (!r.git("remote").split("\n").includes("origin")) r.git("remote", "add", "origin", "https://github.com/fixture/repo.git");
+const NATIVE_CONTEXT = "local-ci/vibe-receipt-v1";
+const NATIVE_DIR = "vibe-lane-receipts";
+const fixtureIssuer = { provider: "github", login: "independent-tester", id: 42019 };
+const cleanSelection = { mode: "full", specs: [], selectors: {}, shard: null };
+const completedLeg = (leg, changes = {}) => ({ id: leg.id, mode: "executed", exitCode: 0, selection: leg.selection, ...changes });
+const packageLeg = (script = "test", id = script, shard = null, packageName = "api") => ({
+  id, script, surface: "package", packages: [packageName], selection: { ...cleanSelection, shard },
+});
+const surfaceLeg = surface => ({ id: surface, script: "test:e2e", surface, packages: [], selection: cleanSelection });
+const receiptHash = bytes => createHash("sha256").update(bytes).digest("hex");
+const receiptBytes = receipt => Buffer.from(JSON.stringify(receipt) + "\n");
+
+function nativeRunFixture(t, r, repository = "fixture/repo") {
+  if (!r.git("remote").split("\n").includes("origin")) r.git("remote", "add", "origin", `https://github.com/${repository}.git`);
   const bin = path.join(r.home, "native-bin");
   mkdirSync(bin);
-  const file = path.join(r.git("rev-parse", "--path-format=absolute", "--git-common-dir"), "local-ci-telemetry.jsonl");
-  const status = path.join(bin, "statuses.json");
-  writeFileSync(path.join(bin, "gh"), `#!/bin/sh\ncat '${status}'\n`, { mode: 0o700 });
+  const statuses = path.join(bin, "statuses.json");
+  const authority = path.join(bin, "permission.json");
+  const gitDir = r.git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const directory = path.join(gitDir, NATIVE_DIR);
+  writeFileSync(authority, JSON.stringify({ permission: "write", user: fixtureIssuer }));
+  const statusQuery = `api --paginate --slurp repos/${repository}/commits/${r.head()}/statuses?per_page=100`;
+  writeFileSync(path.join(bin, "gh"), `#!/bin/sh
+case "$*" in
+  '${statusQuery} --hostname github.com'|'${statusQuery}') cat '${statuses}';;
+  'api repos/${repository}/collaborators/${fixtureIssuer.login}/permission --hostname github.com') cat '${authority}';;
+  *) exit 3;;
+esac
+`, { mode: 0o700 });
   const original = process.env.PATH;
   process.env.PATH = bin + path.delimiter + original;
   t.after(() => { process.env.PATH = original; });
-  const formattedStatus = (row) => JSON.stringify(row ? [{ state: "success", context: "local-ci/validated",
-    creator: { login: "independent-tester" }, description: `lanes:${row.laneSetHash} ledger:${row.ts}@${row.machine}` }] : []);
-  const putStatus = row => writeFileSync(status, formattedStatus(row));
-  putStatus(null);
-  const makeRow = (laneSet, headSha = r.head(), executed = laneSet) => ({ schema: 1, kind: "test-lanes", headSha,
-    outcome: "pass", ts: new Date().toISOString().replace(/\.\d+Z$/, "Z"), machine: "fixture",
-    gitDir: r.git("rev-parse", "--absolute-git-dir"), laneSet,
-    laneSetHash: createHash("sha256").update(JSON.stringify([...laneSet].sort())).digest("hex"),
-    lanes: laneSet.map(lane => ({ lane, outcome: "green", mode: executed.includes(lane) ? "executed" : "replayed" })) });
-  const writeRow = (row, attested) => {
-    writeFileSync(file, JSON.stringify(row) + "\n");
-    putStatus(attested ? row : null);
+  const githubStatus = (bytes, creator = fixtureIssuer) => ({
+    state: "success", context: NATIVE_CONTEXT, creator, description: `sha256:${receiptHash(bytes)}`,
+  });
+  const putStatus = (...entries) => writeFileSync(statuses, JSON.stringify([entries]));
+  putStatus();
+  const make = (planned, { executed = planned.map(leg => completedLeg(leg)), git = r.git, issuer = fixtureIssuer } = {}) => {
+    const head = git("rev-parse", "HEAD");
+    return { schema: "vibe.lane-receipt/1", recipe: "native:test-lanes", repository, issuer, runId: randomUUID(),
+      source: { head, tree: git("rev-parse", "HEAD^{tree}"), base: git("rev-parse", "refs/remotes/origin/main"),
+        headAtEnd: head, cleanAtStart: true, cleanAtEnd: true }, planned, executed };
   };
-  return { bin, file, formattedStatus, makeRow, putStatus, status, writeRow };
+  const install = (receipt) => {
+    const bytes = receiptBytes(receipt);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, `${receiptHash(bytes)}.json`), bytes);
+    putStatus(githubStatus(bytes));
+  };
+  const run = (args, { cwd = r.worktree, env = {}, script = LANES } = {}) => spawnSync(process.execPath, [script, ...args],
+    { encoding: "utf8", cwd, env: { ...process.env, HOME: r.home, CODEX_THREAD_ID: "fleet-lanes", CLAUDE_CODE_SESSION_ID: "", ...env } });
+  const importFile = (file) => run(["native-import", "--worktree", r.worktree, "--head", r.head(), "--receipt", file]);
+  return { bin, directory, statuses, authority, githubStatus, putStatus, make, install, run, importFile, repository };
+}
+
+function cloneLaneSource(r, directory, repository) {
+  const cloned = spawnSync("git", ["clone", "--local", r.worktree, directory], { encoding: "utf8" });
+  assert.equal(cloned.status, 0, cloned.stderr);
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", directory, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git("remote", "set-url", "origin", `https://github.com/${repository}.git`);
+  git("update-ref", "refs/remotes/origin/main", r.base);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  return git;
 }
 
 test("one decision lists and can waive both workflow jobs and package lanes when a repository declares both", (t) => {
@@ -254,44 +299,51 @@ test("a fetched remote-only head cannot bypass new-PR checks from a plain fleet 
   assert.match(r.guard("gh pr create --head remote-only-topic --fill")?.reason ?? "", /CI decision required.*pnpm turbo run test --filter=api/);
 });
 
-test("ISS-15204 accepts only an executed passing package ledger lane for the PR head", (t) => {
+test("ISS-15204 a package receipt needs an executed pass and the exact clean head", (t) => {
   const r = packagePr(t);
-  r.runWhole(COMPATIBILITY);
   const native = nativeRunFixture(t, r);
-  const lane = "turbo test api";
+  const leg = packageLeg();
+  const compatibility = packageLeg("test:compatibility");
+  const plan = [leg, compatibility];
   const missing = () => r.guard("gh pr create --fill")?.reason ?? "";
   assert.match(missing(), /pre-pr-lanes\.mjs run.*pnpm turbo run test/s);
-  native.writeRow(native.makeRow([lane], r.head(), []), true);
-  assert.match(missing(), /pnpm turbo run test/);
-  native.writeRow(native.makeRow([lane], r.base), true);
-  assert.match(missing(), /pnpm turbo run test/);
-  native.writeRow(native.makeRow(["turbo test api-other"]), true);
-  assert.match(missing(), /pnpm turbo run test/);
-  const dirty = path.join(r.worktree, "untracked-input");
-  const touch = () => writeFileSync(dirty, "different test source");
-  const clean = () => r.git("status", "--porcelain=v1") === "";
-  const head = r.head();
-  const simulatedRun = (duringRun) => {
-    const startedClean = clean();
-    duringRun();
-    // The producer records the starting head even when its subsequent source check refuses.
-    native.writeRow(native.makeRow([lane], head), startedClean && clean() && r.head() === head);
-  };
-  touch();
-  simulatedRun(() => unlinkSync(dirty));
-  assert.match(missing(), /pnpm turbo run test/, "dirty start");
-  simulatedRun(touch);
-  unlinkSync(dirty);
-  assert.match(missing(), /pnpm turbo run test/, "dirty finish");
-  simulatedRun(() => r.git("commit", "--allow-empty", "-m", "changed head during the run"));
-  r.git("reset", "--hard", head);
-  assert.match(missing(), /pnpm turbo run test/, "HEAD moved");
-  const row = native.makeRow([lane]);
-  native.writeRow(row, true);
-  native.putStatus({ ...row, ts: "2026-01-01T01:00:00Z" });
-  assert.match(missing(), /pnpm turbo run test/, "another clean run cannot attest this row");
-  native.putStatus(row);
+  for (const mode of ["replayed", "not-run"]) {
+    native.install(native.make(plan, { executed: [completedLeg(leg, { mode, exitCode: mode === "not-run" ? null : 0 }), completedLeg(compatibility)] }));
+    assert.match(missing(), /pnpm turbo run test/, mode);
+  }
+  native.install(native.make(plan, { executed: [] }));
+  assert.match(missing(), /pnpm turbo run test/, "zero executed legs");
+  native.install(native.make([packageLeg("test", "other", null, "api-other"), compatibility]));
+  assert.match(missing(), /pnpm turbo run test/, "unrelated package");
+  for (const [key, value] of [["cleanAtStart", false], ["cleanAtEnd", false], ["headAtEnd", r.base], ["head", r.base]]) {
+    const receipt = native.make(plan);
+    receipt.source[key] = value;
+    native.install(receipt);
+    assert.match(missing(), /pnpm turbo run test/, key);
+  }
+  const receipt = native.make(plan);
+  native.install(receipt);
+  native.putStatus(native.githubStatus(receiptBytes({ ...receipt, runId: randomUUID() })));
+  assert.match(missing(), /pnpm turbo run test/, "another clean run cannot attest this receipt");
+  native.putStatus(native.githubStatus(receiptBytes(receipt)));
   assert.equal(r.guard("gh pr create --fill"), null);
+});
+
+test("a legacy native lane locator leaves the package owed and names the supported recipe", (t) => {
+  const r = packagePr(t);
+  const native = nativeRunFixture(t, r);
+  const lanes = ["turbo test api", COMPATIBILITY];
+  const timestamp = "2026-01-01T00:00:00Z";
+  const laneSetHash = receiptHash(JSON.stringify([...lanes].sort()));
+  const oldRow = { schema: 1, kind: "test-lanes", headSha: r.head(), outcome: "pass", ts: timestamp,
+    machine: "fixture", laneSet: lanes, laneSetHash, lanes: lanes.map(lane => ({ lane, outcome: "green", mode: "executed" })) };
+  const common = r.git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  writeFileSync(path.join(common, "local-ci-telemetry.jsonl"), JSON.stringify(oldRow) + "\n");
+  native.putStatus({ context: "local-ci/validated", state: "success", creator: fixtureIssuer,
+    description: `lanes:${laneSetHash} ledger:${timestamp}@fixture` });
+  const refusal = r.guard("gh pr create --fill");
+  assert.equal(refusal?.decision, "deny");
+  assert.match(refusal.reason, /Missing witnessed checks: pnpm turbo run test.*pnpm test:lanes --exec/s);
 });
 
 test("ISS-15204 lists package checks and required E2E together on the first refusal", (t) => {
@@ -318,7 +370,7 @@ test("a corrupt lane ledger remains a blocker without E2E debt and lists owed pa
   assert.match(refusal, /Missing witnessed checks:.*pnpm turbo run test/);
   assert.doesNotMatch(refusal, /e2e/);
   const native = nativeRunFixture(t, r);
-  native.writeRow(native.makeRow(["turbo test api", COMPATIBILITY]), true);
+  native.install(native.make([packageLeg(), packageLeg("test:compatibility")]));
   const attested = r.guard("gh pr create --fill")?.reason ?? "";
   assert.match(attested, /lane ledger.*could not be read/);
   assert.doesNotMatch(attested, /Missing witnessed checks/);
@@ -339,341 +391,200 @@ test("ISS-15204 PR creation from main compares the base to the explicit feature 
   assert.equal(named, current);
 });
 
-test("ISS-15204 a split native package pass witnesses every declared suite together", (t) => {
+test("ISS-15204 a split native package pass needs every declared suite and all shards", (t) => {
   const r = packagePr(t, { testScript: "pnpm test:preflight && pnpm test:node && pnpm test:renderer" });
-  r.runWhole(COMPATIBILITY);
   const native = nativeRunFixture(t, r);
-  const preflight = "pnpm --filter api run test:preflight";
-  const node = [1, 2, 3].map(shard => `TEST_SHARD='${shard}/3' pnpm --filter api run build:prereqs && pnpm --filter api run test:node`);
-  const renderer = "pnpm --filter api run build:prereqs && pnpm --filter api run test:renderer";
-  const laneSet = [preflight, ...node, renderer];
-  const record = (executed, declared = laneSet) => native.writeRow(native.makeRow(declared, r.head(), executed), true);
-  record(laneSet, [preflight, node[1], renderer]);
-  assert.match(r.guard("gh pr create --fill")?.reason ?? "", /Missing witnessed checks: pnpm turbo run test/);
-  record([preflight, node[0], node[1], renderer]);
-  assert.match(r.guard("gh pr create --fill")?.reason ?? "", /Missing witnessed checks: pnpm turbo run test/);
-  record(laneSet);
+  const preflight = packageLeg("test:preflight");
+  const node = [1, 2, 3].map(index => packageLeg("test:node", `node-${index}`, { index, total: 3 }));
+  const renderer = packageLeg("test:renderer");
+  const plan = [preflight, ...node, renderer, packageLeg("test:compatibility")];
+  const owed = () => r.guard("gh pr create --fill")?.reason ?? "";
+  const missingShard = plan.filter(leg => leg.id !== "node-2");
+  native.install(native.make(missingShard));
+  assert.match(owed(), /Missing witnessed checks: pnpm turbo run test/, "omitting a shard from the plan does not satisfy it");
+  native.install(native.make(plan, { executed: missingShard.map(leg => completedLeg(leg)) }));
+  assert.match(owed(), /Missing witnessed checks: pnpm turbo run test/, "an unexecuted planned shard remains owed");
+  native.install(native.make(plan));
   assert.equal(r.guard("gh pr create --fill"), null);
 });
 
-
-function nativeLaunchFixture(t, packageWitness = true) {
+function nativeLaunchFixture(t) {
   const r = packagePr(t);
-  r.runWhole(...(packageWitness ? [FULL_TEST, COMPATIBILITY] : [COMPATIBILITY]));
   bindProvider(r.home, { conversation: "fleet-lanes" });
   r.git("remote", "add", "origin", SYMPHONY_REMOTE);
   r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  const native = nativeRunFixture(t, r);
-  const preload = path.join(r.home, "platform.cjs");
-  const run = (platform, args, extra = {}) => {
-    writeFileSync(preload, `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });\n`);
-    const scope = args[0] === "native-slot-run" ? [] : ["--worktree", r.worktree, "--head", r.head()];
-    return spawnSync(process.execPath, [LANES, ...args, ...scope],
-      { encoding: "utf8", cwd: r.worktree, env: { ...process.env, HOME: r.home, CODEX_THREAD_ID: "fleet-lanes",
-        CLAUDE_CODE_SESSION_ID: "", NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, ...extra } });
-  };
+  const native = nativeRunFixture(t, r, "closedloop-ai/symphony-alpha");
   const executable = (name, script) => writeFileSync(path.join(native.bin, name), "#!/bin/sh\n" + script, { mode: 0o700 });
-  return { r, native, run, executable };
-}
-
-test("native Desktop execution refuses an unsupported host before starting the runner", t => {
-  const { r, run, executable } = nativeLaunchFixture(t);
-  const started = path.join(r.home, "started");
-  executable("pnpm", `touch '${started}'\n`);
-  const result = run("darwin", ["witness", "--command", "pnpm test:lanes --exec"]);
-  assert.equal(existsSync(started), false);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /displayless Linux Electron harness/);
-});
-
-function standaloneDesktopFixture(t, lane = "pnpm --dir apps/desktop test:e2e") {
-  const { r, native, run, executable } = nativeLaunchFixture(t);
-  const fleet = fleetFixture("");
-  t.after(() => rmSync(fleet.root, { recursive: true, force: true }));
-  const bin = path.join(fleet.root, "bin");
-  const node = path.join(bin, "node");
-  writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
-    `#!/usr/bin/env bash\nif [[ "$1" == *lane-run-witness.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
-  const started = path.join(r.home, "standalone-desktop-started");
-  executable("pnpm", `printf '%s\n' "$DISPLAY:$DBUS_FIXTURE" >> '${started}'\n`);
-  executable("dbus-run-session", '[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 7; shift; DBUS_FIXTURE=yes BASH_ENV="$FIXTURE_STARTUP" exec "$@"\n');
-  executable("gnome-keyring-daemon", 'cat >/dev/null\n');
-  executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
-  const source = testedSource(r.worktree, r.head());
-  const env = { HOME: r.home, LOCAL_HEAVY_BARRED: "", SLOT_LOCK_DIR: path.join(fleet.root, "locks"),
-    PATH: [native.bin, bin, process.env.PATH].join(path.delimiter) };
-  const slot = ["slot-run", source.head, source.treeSha256, "123e4567-e89b-42d3-a456-426614174000", Buffer.from(lane).toString("base64url")];
-  const report = path.join(r.home, "standalone-desktop-lanes.txt");
-  writeFileSync(report, `    ${lane}\n`);
-  const worker = fileURLToPath(new URL("../skills/vibe/scripts/lane-run-witness.mjs", import.meta.url));
-  const runSlot = (platform, { admitted = false, ...extra } = {}) => {
-    const preload = path.join(r.home, "standalone-platform.cjs");
-    writeFileSync(preload, `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });\n`);
-    const workerEnv = { ...env, ...extra, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
-    if (admitted) return fleet.run(["local", "slot", "heavy", "w1", r.worktree, "--expected-head", source.head,
-      "--installed-plugin-script", "skills/vibe/scripts/lane-run-witness.mjs", ...slot], workerEnv);
-    return spawnSync(process.execPath, [worker, ...slot], { encoding: "utf8", cwd: r.worktree, env: { ...process.env, ...workerEnv } });
-  };
-  const local = (platform, action, extra = {}) => run(platform, [action, "--command", lane,
-    ...(action === "run" ? ["--report", report] : [])], { ...env, ...extra });
-  return { r, started, local, runSlot };
-}
-
-test("standalone Desktop witness and fleet worker require displayless launching", t => {
-  const { r, started, local, runSlot } = standaloneDesktopFixture(t);
-  for (const result of [local("darwin", "witness"), local("darwin", "run"), runSlot("darwin", { admitted: true })]) {
-    assert.equal(existsSync(started), false);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /displayless Linux Electron harness/);
-  }
-  const startup = path.join(r.home, "standalone-startup");
-  writeFileSync(startup, "export DESKTOP_E2E_SHARD=2/3\n");
-  const supported = runSlot("linux", { admitted: true, DISPLAY: ":42", WAYLAND_DISPLAY: "interactive", FIXTURE_STARTUP: startup });
-  assert.equal(supported.status, 0, supported.stderr + supported.stdout);
-  assert.equal(readFileSync(started, "utf8").trim(), ":99:yes");
-  const result = /^VIBE_WORKFLOW_WITNESS [^ ]+ (.*)$/m.exec(supported.stdout);
-  assert.ok(result, supported.stdout);
-  assert.equal(JSON.parse(result[1]).environment.DESKTOP_E2E_SHARD, "2/3");
-});
-
-test("quoted Desktop workspace selectors cannot start outside the displayless harness", t => {
-  const { started, local, runSlot } = standaloneDesktopFixture(t, 'pnpm --filter "desktop" test:e2e');
-  for (const result of [local("darwin", "witness"), local("darwin", "run"), runSlot("darwin", { admitted: true })]) {
-    assert.equal(existsSync(started), false);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /displayless Linux Electron harness/);
-  }
-});
-
-test("standalone Desktop owes E2E when shell startup exits before the runner", t => {
-  const { r, started, local, runSlot } = standaloneDesktopFixture(t);
-  const startup = path.join(r.home, "standalone-early-exit");
-  writeFileSync(startup, "exit 0\n");
-  for (const result of [local("linux", "run", { FIXTURE_STARTUP: startup }),
-    runSlot("linux", { admitted: true, FIXTURE_STARTUP: startup })]) {
-    assert.equal(existsSync(started), false);
-    assert.notEqual(result.status, 0, result.stdout);
-    assert.match(result.stderr, /Desktop runner.*selector receipt/);
-    assert.doesNotMatch(result.stdout, /^VIBE_WORKFLOW_WITNESS/m);
-  }
-  assert.match(r.guard("gh pr create --fill")?.reason ?? "", /required desktop e2e/);
-});
-
-test("standalone fleet Desktop worker refuses without live heavy-slot admission", t => {
-  const { started, runSlot } = standaloneDesktopFixture(t);
-  const result = runSlot("linux", { LOCAL_HEAVY_BARRED: "1" });
-  assert.equal(existsSync(started), false);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /verified heavy-slot admission/);
-  assert.doesNotMatch(result.stdout, /^VIBE_WORKFLOW_WITNESS/m);
-});
-
-function nativeDesktopChange(r, pattern) {
-  mkdirSync(path.join(r.worktree, ".github/workflows"), { recursive: true });
-  writeFileSync(path.join(r.worktree, ".github/workflows/e2e-test.yml"), `jobs:
-  changes:
-    steps:
-      - id: filter
-        with:
-          filters: |
-            desktop_e2e:
-              - '${pattern}'
-            desktop_e2e_specs:
-              - 'apps/desktop/test/e2e/**'
-      - id: desktop-changed-specs
-        env:
-          DESKTOP_SPEC_FILES: \${{ steps.filter.outputs.desktop_e2e_specs_files }}
-          EVENT_NAME: \${{ github.event_name }}
-        run: echo suite
-`);
-  mkdirSync(path.join(r.worktree, "apps/desktop/src"), { recursive: true });
-  writeFileSync(path.join(r.worktree, "apps/desktop/src/index.ts"), "export const changed = 1;\n");
-  r.git("add", ".");
-  r.git("commit", "-qm", "change Desktop");
-}
-
-test("a native Desktop extglob requires the harness before pnpm starts", t => {
-  const { r, run, executable } = nativeLaunchFixture(t);
-  nativeDesktopChange(r, "apps/@(desktop|desktop-next)/**");
-  const started = path.join(r.home, "extglob-started");
-  executable("pnpm", `touch '${started}'\n`);
-  const result = run("darwin", ["witness", "--command", "pnpm test:lanes --exec"]);
-  assert.equal(existsSync(started), false);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /displayless Linux Electron harness/);
-});
-
-test("a dot-prefixed native Desktop filter requires the harness before pnpm starts", t => {
-  const { r, run, executable } = nativeLaunchFixture(t);
-  nativeDesktopChange(r, "./apps/desktop/**");
-  const started = path.join(r.home, "dot-prefix-started");
-  executable("pnpm", `touch '${started}'\n`);
-  const result = run("darwin", ["witness", "--command", "pnpm test:lanes --exec"]);
-  assert.equal(existsSync(started), false);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /displayless Linux Electron harness/);
-});
-
-test("the native slot worker refuses to start pnpm without a verified heavy slot", t => {
-  const { r, run, executable } = nativeLaunchFixture(t);
-  executable("dbus-run-session", 'shift; exec "$@"\n');
-  executable("gnome-keyring-daemon", 'cat >/dev/null\n');
-  executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
-  const started = path.join(r.home, "unadmitted-started");
-  executable("pnpm", `touch '${started}'\n`);
-  const source = testedSource(r.worktree, r.head());
-  const result = run("linux", ["native-slot-run", source.head, source.treeSha256, "123e4567-e89b-42d3-a456-426614174000",
-    "closedloop-ai/symphony-alpha", "pnpm test:lanes --exec"], { LOCAL_HEAVY_BARRED: "1", SLOT_LOCK_DIR: path.join(r.home, "locks") });
-  assert.equal(existsSync(started), false);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /verified heavy.slot admission/);
-});
-
-test("an independent native run attaches Desktop evidence once without rerunning", (t) => {
-  const { r, native, run, executable } = nativeLaunchFixture(t);
+  const planned = [packageLeg(), packageLeg("test:compatibility"), surfaceLeg("desktop"), surfaceLeg("web")];
   const owed = () => r.guard("gh pr create --fill")?.reason ?? "";
-  const lane = "DESKTOP_E2E_SMOKE_TAG='' DESKTOP_E2E_CHANGED_SPECS='' pnpm --dir apps/desktop test:e2e";
-  native.writeRow(native.makeRow([lane]), true);
+  return { r, native, executable, planned, owed };
+}
+
+test("the PR hook verifies all fields of an independent exact-head receipt imported without rerunning", (t) => {
+  const { r, native, executable, planned, owed } = nativeLaunchFixture(t);
+  const clone = path.join(r.home, "independent-clone");
+  const cloneGit = cloneLaneSource(r, clone, native.repository);
+  const receipt = native.make(planned, { git: cloneGit });
+  const bytes = receiptBytes(receipt);
+  const sourceDirectory = path.join(cloneGit("rev-parse", "--absolute-git-dir"), NATIVE_DIR);
+  mkdirSync(sourceDirectory);
+  const evidence = path.join(sourceDirectory, `${receiptHash(bytes)}.json`);
+  writeFileSync(evidence, bytes);
+  const started = path.join(r.home, "started");
+  executable("pnpm", `touch '${started}'; exit 9\n`);
+  native.putStatus(native.githubStatus(bytes));
+  assert.match(owed(), /Missing witnessed checks:.*pnpm turbo run test/);
   assert.match(owed(), /required desktop e2e/);
-  // Give Bash noninteractive stdin without the socket supplied by the Node test harness.
-  executable("dbus-run-session", 'shift; DBUS_FIXTURE=yes exec "$@" </dev/null\n');
-  executable("gnome-keyring-daemon", 'cat >/dev/null\n');
-  executable("xauth", 'exit 0\n');
-  executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
-  const started = path.join(r.home, "runs");
-  let runNumber = 0;
-  const capture = (lane, executed, selectors = {}) => {
-    const row = native.makeRow([lane], r.head(), executed ? [lane] : []);
-    row.machine = `captured-${++runNumber}`;
-    native.putStatus(null);
-    executable("pnpm", `[ "$*" = "test:lanes --exec" ] || exit 9
-[ "$DISPLAY:$DBUS_FIXTURE" = ":99:yes" ] || exit 8
-if [ -n "$BASH_ENV" ] && [ "$DESKTOP_E2E_SHARD" != "2/3" ]; then
-  echo "fixture Bash startup did not export the shard" >&2
-  exit 7
-fi
-echo ran >> '${started}'
-printf '%s\n' '${JSON.stringify(row).replaceAll("'", "'\\''")}' >> '${native.file}'
-printf '%s\n' '${native.formattedStatus(row)}' > '${native.status}'
-`);
-    const result = run("linux", ["native-capture"], selectors);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(owed(), /required desktop e2e/, "capture does not attach itself");
-    const token = /^NATIVE-CAPTURE ([a-f0-9]{64})$/m.exec(result.stdout)?.[1];
-    assert.ok(token, result.stdout);
-    native.putStatus(null);
-    const unattested = run("linux", ["native-attach", "--capture-id", token]);
-    assert.notEqual(unattested.status, 0);
-    assert.match(unattested.stderr, /attestation/);
-    native.putStatus(row);
-    const attach = run("linux", ["native-attach", "--capture-id", token]);
-    assert.equal(attach.status, 0, attach.stderr);
-    assert.equal(readFileSync(started, "utf8").trim().split("\n").length, runNumber, "attachment does not start pnpm");
-  };
-  capture(lane, false);
-  assert.match(owed(), /required desktop e2e/);
-  capture(lane.replace("SMOKE_TAG=''", "SMOKE_TAG='@smoke'"), true);
-  assert.match(owed(), /required desktop e2e/);
-  capture(lane, true, { DESKTOP_E2E_SHARD: "1/3" });
-  assert.match(owed(), /required desktop e2e/);
-  const startup = path.join(r.home, "bash-startup");
-  writeFileSync(startup, "export DESKTOP_E2E_SHARD=2/3\n");
-  capture(lane, true, { BASH_ENV: startup, DESKTOP_E2E_SHARD: "" });
-  assert.match(owed(), /required desktop e2e/, "a shard set during shell startup does not cover the whole lane");
-  capture(lane, true);
-  const remaining = owed();
-  assert.match(remaining, /required web e2e/);
-  assert.doesNotMatch(remaining, /required desktop e2e/);
+  assert.notEqual(sourceDirectory, native.directory);
+
+  const imported = native.importFile(evidence);
+  assert.equal(imported.status, 0, imported.stderr + imported.stdout);
+  assert.equal(r.guard("gh pr create --fill"), null, "the externally authenticated native run clears package and E2E debt");
+  const installed = path.join(native.directory, path.basename(evidence));
+  const originalInode = statSync(installed).ino;
+  const again = native.importFile(evidence);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.deepEqual(readdirSync(native.directory), [path.basename(evidence)]);
+  assert.equal(statSync(installed).ino, originalInode, "repeat import keeps the already verified receipt");
+  assert.equal(existsSync(started), false, "reading and importing a completed run never starts pnpm");
+
+  const desktop = receipt.executed.findIndex(leg => leg.id === "desktop");
+  const variants = [
+    ["mode", candidate => { candidate.executed[desktop].mode = "replayed"; }],
+    ["selector", candidate => { candidate.executed[desktop].selection.selectors = { DESKTOP_E2E_SMOKE_TAG: "@smoke" }; }],
+    ["shard", candidate => { candidate.executed[desktop].selection.shard = { index: 1, total: 3 }; }],
+    ["exit", candidate => { candidate.executed[desktop].exitCode = 1; }],
+    ["issuer", candidate => { candidate.issuer.id += 1; }],
+    ["source", candidate => { candidate.source.tree = r.git("rev-parse", `${r.base}^{tree}`); }],
+  ];
+  for (const [field, change] of variants) {
+    const candidate = JSON.parse(bytes);
+    change(candidate);
+    writeFileSync(installed, receiptBytes(candidate));
+    assert.match(owed(), /required desktop e2e/, `an attestation for the original bytes cannot credit a changed ${field}`);
+  }
+  writeFileSync(installed, bytes);
+  native.putStatus(native.githubStatus(bytes, { ...fixtureIssuer, id: fixtureIssuer.id + 1 }));
+  assert.match(owed(), /required desktop e2e/, "digest equality does not substitute for provider-attested issuer identity");
+  native.putStatus(native.githubStatus(bytes));
+  writeFileSync(native.authority, JSON.stringify({ permission: "read", user: fixtureIssuer }));
+  assert.match(owed(), /required desktop e2e/, "read-only identities cannot attest repository execution");
+  writeFileSync(native.authority, JSON.stringify({ permission: "write", user: fixtureIssuer }));
+  assert.equal(r.guard("gh pr create --fill"), null);
+  assert.equal(existsSync(started), false);
 });
 
-test("the real remote fleet slot returns native evidence from a separate clone to the PR guard", { timeout: 110_000 }, async t => {
-  const { r, native, run, executable } = nativeLaunchFixture(t, false);
+test("authenticated targeted and partial native Desktop runs cannot satisfy full debt", (t) => {
+  const { native, planned, owed } = nativeLaunchFixture(t);
+  const partials = [
+    { ...cleanSelection, mode: "targeted", specs: ["test/e2e/settings.spec.ts"], selectors: { DESKTOP_E2E_CHANGED_SPECS: "test/e2e/settings.spec.ts" } },
+    { ...cleanSelection, shard: { index: 1, total: 2 } },
+  ];
+  for (const selection of partials) {
+    const selected = planned.map(leg => leg.surface === "desktop" ? { ...leg, selection } : leg);
+    native.install(native.make(selected));
+    assert.match(owed(), /required desktop e2e/);
+    assert.doesNotMatch(owed(), /Missing witnessed checks|required web e2e/);
+  }
+  native.install(native.make(planned));
+  assert.equal(owed(), "");
+});
+
+test("the typed native slot entry will not start a planner or runner without live admission", (t) => {
+  const { r, native, executable } = nativeLaunchFixture(t);
+  const started = path.join(r.home, "unadmitted-started");
+  executable("pnpm", `touch '${started}'; exit 9\n`);
+  const head = r.head();
+  const request = { recipe: "native:test-lanes", repository: native.repository, head,
+    tree: testedSource(r.worktree, head).treeSha256, base: r.base, selection: "planned", nonce: randomUUID() };
+  const run = native.run([Buffer.from(JSON.stringify(request)).toString("base64url")],
+    { script: NATIVE_SLOT, env: { SLOT_LOCK_DIR: path.join(r.home, "empty-lock-root") } });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /requires verified heavy-slot admission/);
+  assert.equal(existsSync(started), false);
+});
+
+test("standalone command-name passes are not full Desktop evidence", (t) => {
+  const { r, owed } = nativeLaunchFixture(t);
+  r.record(["pnpm --dir apps/desktop test:e2e", "pnpm --dir apps/desktop config get test:e2e"]);
+  assert.match(owed(), /required desktop e2e/);
+});
+
+test("the remote heavy slot resolves the recipe in a separate clone and returns its native receipt to the PR hook", { timeout: 150_000 }, async (t) => {
+  const { r, native, executable, planned, owed } = nativeLaunchFixture(t);
   const fleet = fleetFixture();
   t.after(() => rmSync(fleet.root, { recursive: true, force: true }));
   writeFileSync(path.join(fleet.orch, "config.env"), remoteConfig(fleet.root, "REMOTE_HEAVY_SLOTS=2\n"));
   const bin = path.join(fleet.root, "bin");
   const node = path.join(bin, "node");
   writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
-    `#!/usr/bin/env bash\nif [[ "$1" == *pre-pr-lanes.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
+    `#!/usr/bin/env bash\ncase "$1" in *native-fleet-witness.mjs|*heavy-payload.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\n`));
   const remote = path.join(fleet.root, "validation");
-  const cloned = spawnSync("git", ["clone", "--local", r.worktree, remote], { encoding: "utf8" });
-  assert.equal(cloned.status, 0, cloned.stderr);
-  const remoteGit = (...args) => spawnSync("git", ["-C", remote, ...args], { encoding: "utf8" });
-  assert.equal(remoteGit("remote", "set-url", "origin", SYMPHONY_REMOTE).status, 0);
-  assert.equal(remoteGit("update-ref", "refs/remotes/origin/main", r.base).status, 0);
-  const remoteGitDir = remoteGit("rev-parse", "--absolute-git-dir").stdout.trim();
-  const remoteLedger = path.join(remoteGitDir, "local-ci-telemetry.jsonl");
-  const preload = path.join(fleet.root, "validation-platform.cjs");
-  const ssh = path.join(bin, "ssh");
-  writeFileSync(ssh, `#!/usr/bin/env bash
-command=\${@: -1}
-from='${r.worktree}'
-to='${remote}'
-command=\${command//"$from"/"$to"}
-NODE_OPTIONS='--require ${preload}' exec bash -c "$command"
-`, { mode: 0o755 });
-  executable("dbus-run-session", 'shift; DBUS_FIXTURE=yes exec "$@"\n');
+  const remoteGit = cloneLaneSource(r, remote, native.repository);
+  const preload = path.join(fleet.root, "platform.cjs");
+  const isolatePlatform = (platform) => {
+    writeFileSync(preload, `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });\n`);
+  };
+  executable("dbus-run-session", '[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 12; shift; DBUS_FIXTURE=yes exec "$@"\n');
   executable("gnome-keyring-daemon", 'cat >/dev/null\n');
   executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
-  const started = path.join(r.home, "remote-started");
-  const env = { HOME: r.home, CODEX_THREAD_ID: "fleet-lanes", PATH: [bin, native.bin, process.env.PATH].join(path.delimiter),
-    FLEET_HOME: "", LOCAL_HEAVY_BARRED: "" };
-  const directArgs = ["remote", "slot", "heavy", "w1", r.worktree, "pnpm", "test:lanes", "--exec"];
-  const direct = () => fleet.run(directArgs, env);
-  const owed = () => r.guard("gh pr create --fill")?.reason ?? "";
-  assert.match(owed(), /Missing witnessed checks: pnpm turbo run test/);
-  const desktop = "pnpm --dir apps/desktop test:e2e";
+  const started = path.join(r.home, "started");
   const inFlight = path.join(r.home, "native-in-flight");
   const release = path.join(r.home, "release-native");
-  const pnpm = (machine, publish = true, overlap = false) => {
-    const row = { ...native.makeRow([desktop, "turbo test api"]), machine, gitDir: remoteGitDir };
-    native.putStatus(null);
-    executable("pnpm", `[ "$*" = "test:lanes --exec" ] || exit 9
-[ "$(pwd -P)" = "${remoteGitDir.slice(0, -5)}" ] || exit 8
+  const receipt = native.make(planned, { git: remoteGit });
+  const bytes = receiptBytes(receipt);
+  const plan = { schema: "vibe.lane-plan/1", head: r.head(), base: r.base, desktop: true };
+  executable("pnpm", `[ "$(pwd -P)" = "${remoteGit("rev-parse", "--show-toplevel")}" ] || exit 8
 [ "$DISPLAY:$DBUS_FIXTURE" = ":99:yes" ] || exit 7
-[ -d "$SLOT_LOCK_DIR/heavy-1.lock" ] || exit 6
-echo ran >> '${started}'
-${overlap ? `if mkdir '${inFlight}' 2>/dev/null; then
-  while [ ! -f '${release}' ]; do sleep 0.1; done
-fi` : ""}
-printf '%s\n' '${JSON.stringify(row)}' >> '${remoteLedger}'
-${publish ? `printf '%s\n' '${native.formattedStatus(row)}' > '${native.status}'` : ""}
+[ -f "$SLOT_LOCK_DIR/heavy-1.lock/admission.json" ] || exit 6
+printf '%s:%s\n' "$2" "$DISPLAY" >> '${started}'
+case "$*" in
+  "test:lanes --plan-json") printf '%s\n' '${JSON.stringify(plan)}';;
+  "test:lanes --exec")
+    touch '${inFlight}'
+    while [ ! -f '${release}' ]; do sleep 0.1; done
+    printf '%s\n' '${JSON.stringify([ [native.githubStatus(bytes)] ])}' > '${native.statuses}'
+    printf 'VIBE_LANE_RECEIPT %s\n' '${bytes.toString("base64url")}';;
+  *) exit 9;;
+esac
 `);
-  };
-  pnpm("unsupported-host");
-  writeFileSync(preload, 'Object.defineProperty(process, "platform", { value: "darwin" });\n');
-  const blocked = direct();
-  assert.notEqual(blocked.status, 0);
-  assert.match(blocked.stderr, /displayless Linux Electron harness/);
-  assert.equal(existsSync(started), false);
-  writeFileSync(preload, 'Object.defineProperty(process, "platform", { value: "linux" });\n');
-  pnpm("unattested", false);
-  const unattested = direct();
-  assert.notEqual(unattested.status, 0);
-  assert.match(unattested.stderr, /attestation/);
+  const env = { ...process.env, HOME: r.home, CODEX_THREAD_ID: "fleet-lanes", CLAUDE_CODE_SESSION_ID: "",
+    PATH: [bin, native.bin, process.env.PATH].join(path.delimiter), FLEET_HOME: "", LOCAL_HEAVY_BARRED: "",
+    DISPLAY: ":42", WAYLAND_DISPLAY: "inherited", SLOT_LOCK_DIR: path.join(fleet.root, "locks"),
+    NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
+  const args = [LANES, "run", "--worktree", r.worktree, "--head", r.head(), "--command", "pnpm test:lanes --exec",
+    "--fleet-where", "remote", "--fleet-orch", fleet.orch, "--fleet-owner", "w1", "--fleet-worktree", remote];
+  isolatePlatform("darwin");
+  const refused = spawnSync(process.execPath, args, { cwd: r.worktree, env, encoding: "utf8" });
+  assert.notEqual(refused.status, 0, refused.stderr + refused.stdout);
+  assert.match(refused.stderr, /displayless Linux Electron harness/);
+  assert.equal(existsSync(started), false, "an unsupported validation host starts no planner or test child");
   assert.match(owed(), /required desktop e2e/);
-  pnpm("fleet-direct", true, true);
-  const first = startFleet(fleet, directArgs, env);
+
+  isolatePlatform("linux");
+  const first = spawn(process.execPath, args, { cwd: r.worktree, env });
+  first.stdin.end();
+  let output = "";
+  first.stdout.on("data", chunk => { output += chunk; });
+  first.stderr.on("data", chunk => { output += chunk; });
+  let closed = false;
+  const firstExit = new Promise((resolve, reject) => {
+    first.once("error", reject);
+    first.once("close", code => { closed = true; resolve(code); });
+  });
+  let exit;
   try {
-    await waitFor(() => existsSync(inFlight), 25_000);
-    const duplicate = direct();
+    await waitFor(() => closed || existsSync(inFlight), 60_000);
+    assert.equal(existsSync(inFlight), true, output);
+    const duplicate = spawnSync(process.execPath, args, { cwd: r.worktree, env, encoding: "utf8", timeout: 30_000 });
     assert.equal(duplicate.status, 75, duplicate.stderr + duplicate.stdout);
     assert.match(duplicate.stderr, /duplicate heavy work/);
   } finally {
     writeFileSync(release, "");
-    await first.exited;
+    exit = await firstExit;
   }
-  const slotted = await first.exited;
-  assert.equal(slotted.code, 0, slotted.stderr + slotted.stdout);
-  assert.equal(readFileSync(started, "utf8").trim().split("\n").length, 2, "the overlapping retry never starts pnpm");
-  assert.equal(existsSync(remoteLedger), true);
-  assert.equal(existsSync(native.file), false, "the runner never wrote into the PR clone's native telemetry");
-  assert.match(owed(), /required web e2e/);
-  assert.doesNotMatch(owed(), /required desktop e2e|Missing witnessed checks/);
-
-  pnpm("fleet-run");
-  const replay = run("darwin", ["run", "--command", "pnpm test:lanes --exec", "--fleet-where", "remote",
-    "--fleet-orch", fleet.orch, "--fleet-owner", "w1"], { ...env, SLOT_LOCK_DIR: path.join(fleet.root, "locks") });
-  assert.equal(replay.status, 0, replay.stderr + replay.stdout);
-  assert.doesNotMatch(owed(), /required desktop e2e/);
+  assert.equal(exit, 0, output);
+  assert.deepEqual(readFileSync(started, "utf8").trim().split("\n"), ["--plan-json::99", "--exec::99"]);
+  assert.deepEqual(readdirSync(native.directory), [`${receiptHash(bytes)}.json`]);
+  assert.equal(r.guard("gh pr create --fill"), null);
 });

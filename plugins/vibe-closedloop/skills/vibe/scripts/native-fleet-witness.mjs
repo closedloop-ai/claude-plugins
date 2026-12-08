@@ -1,60 +1,155 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { nativeCiRecipe, acceptTransportedNativeRun } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { nativeCiRecipe, importNativeReceipt } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 import { git } from "../../../lib/vibe/scripts/session-record.mjs";
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
+import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { sameSource, testedSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
-import { E2E_SELECTION_KEYS, captureNativeRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { laneWriteRefusal } from "./lane-record-store.mjs";
+import { displaylessElectronLaunch } from "./displayless-electron.mjs";
+import { runBoundedDetailed } from "./run-bounded.mjs";
+import { witnessWorkflowRun } from "./lane-run-witness.mjs";
 
+const RECIPE = "native:test-lanes";
 const NO_DIFF = createHash("sha256").digest("hex");
-const originRepo = worktree => githubRepository(git(worktree, ["config", "--get", "remote.origin.url"]));
+const HEAD = /^[a-f0-9]{40}$/;
+const DIGEST = /^[a-f0-9]{64}$/;
+const NONCE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const RESULT = "VIBE_LANE_RECEIPT ";
+const originRepo = worktree => githubRepository(git(worktree, ["config", "--get", "remote.origin.url"]))?.toLowerCase();
+const baseAt = worktree => fetchedDefaultBranch((...args) => git(worktree, args))?.oid;
 
-/** Dispatch the native recipe as the slot payload and verify its transported evidence in the PR clone. */
-export async function nativeFleetRun(values, source, recipe, fleetScript) {
-  const { worktree, "fleet-where": where, "fleet-orch": program, "fleet-owner": owner } = values;
-  if (!["local", "remote"].includes(where) || !path.isAbsolute(program ?? "") ||
-      !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(owner ?? "")) {
-    throw new Error("native fleet run needs a placement, absolute program path and slot owner");
-  }
+function nativeRequest(worktree, source) {
   const repository = originRepo(worktree);
-  if (source.diffSha256 !== NO_DIFF || !repository) throw new Error("the native fleet runner needs a clean GitHub checkout at the requested head");
-  const witnessNonce = randomUUID();
-  const invocation = { bin: "bash", args: [fleetScript, program, where, "slot", "heavy", owner, worktree,
-    "--expected-head", source.head, "--installed-plugin-script", "skills/vibe/scripts/pre-pr-lanes.mjs",
-    "native-slot-run", source.head, source.treeSha256, witnessNonce, repository, recipe.command], witnessNonce };
+  const base = baseAt(worktree);
+  if (source.diffSha256 !== NO_DIFF || !repository || !base) throw new Error("native lane execution needs a clean GitHub checkout and its fetched default branch");
+  return { recipe: RECIPE, repository, head: source.head, tree: source.treeSha256, base, selection: "planned", nonce: randomUUID() };
+}
+
+function readRequest(encoded) {
+  if (!/^[a-zA-Z0-9_-]{1,2048}$/.test(encoded ?? "")) throw new Error("invalid fleet lane recipe");
+  const value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  const { recipe, repository, head, tree, base, selection, nonce } = value ?? {};
+  if (recipe !== RECIPE || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repository ?? "") || !HEAD.test(head ?? "") ||
+      !DIGEST.test(tree ?? "") || !HEAD.test(base ?? "") || selection !== "planned" || !NONCE.test(nonce ?? "")) {
+    throw new Error("invalid fleet lane recipe identity or selection");
+  }
+  return { recipe, repository, head, tree, base, selection, nonce };
+}
+
+/** The coordinator deduplicates the recipe, source and selection, independent of its transport nonce. */
+export function nativeRecipeIdentity(encoded) {
+  const { nonce, ...identity } = readRequest(encoded);
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+function runIsolated(worktree, args) {
+  const launch = displaylessElectronLaunch(args[0], args.slice(1));
+  const result = spawnSync(launch.bin, launch.args, { cwd: worktree, env: launch.env,
+    encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 32 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function receiptFrom(stdout) {
+  const markers = stdout.split("\n").filter(line => line.startsWith(RESULT));
+  if (markers.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(markers[0].slice(RESULT.length))) throw new Error("the native runner has no authenticated completion receipt; update the repository runner and run pnpm test:lanes --exec");
+  return markers[0].slice(RESULT.length);
+}
+
+/** Resolve and execute the committed recipe on the host that owns the actual checkout. */
+function runRecipe(worktree, source, request, recipe) {
+  return withStableSource(worktree, async current => {
+    if (!sameSource(current, source) || request.base !== baseAt(worktree)) throw new Error("native lane source moved before planning");
+    // The planner is repository code. Its subprocess is also isolated before it starts.
+    const planner = runIsolated(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
+    if (planner.status !== 0) throw new Error("cannot resolve the checked-out test:lanes planner; update the repository runner");
+    const plan = JSON.parse(planner.stdout.trim().split("\n").at(-1));
+    if (plan.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base || typeof plan.desktop !== "boolean") {
+      throw new Error("the repository lane plan does not match the requested committed source");
+    }
+    if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
+    // Even when the planner owes no Desktop lane, a package child is opaque.
+    const launch = displaylessElectronLaunch(recipe.argv[0], recipe.argv.slice(1));
+    const result = await runBoundedDetailed(launch.bin, launch.args, { cwd: worktree, env: launch.env,
+      seconds: null, capture: true, captureBytes: 2 * 1024 * 1024, replaceEnv: true, drainGroup: true });
+    if (request.base !== baseAt(worktree)) throw new Error("native lane base moved during execution");
+    return { status: result.code, encoded: result.code === 0 ? receiptFrom(result.output) : null, plan };
+  }, { head: source.head });
+}
+
+/** Execute the same native recipe locally without a separate selector-capture protocol. */
+function importPlannedReceipt(worktree, source, run) {
+  const bytes = Buffer.from(run.encoded, "base64url");
+  const candidate = JSON.parse(bytes.toString("utf8"));
+  if (!Array.isArray(candidate?.planned) || candidate.planned.some(leg => leg?.surface === "desktop") !== run.plan.desktop) {
+    throw new Error("the native receipt differs from the repository planner's Desktop decision");
+  }
+  return importNativeReceipt(worktree, source.head, bytes);
+}
+
+export async function nativeLocalRun(worktree, source, recipe) {
+  const run = await runRecipe(worktree, source, nativeRequest(worktree, source), recipe);
+  if (run.status === 0) importPlannedReceipt(worktree, source, run);
+  return run.status;
+}
+
+/** Dispatch the typed recipe once, and verify the returned completion in the PR checkout. */
+export async function nativeFleetRun(values, source, recipe, fleetScript) {
+  const { worktree, "fleet-where": where, "fleet-orch": program, "fleet-owner": owner, "fleet-worktree": target = worktree } = values;
+  if (!["local", "remote"].includes(where) || !path.isAbsolute(program ?? "") || !path.isAbsolute(target) ||
+      (where !== "remote" && target !== worktree) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(owner ?? "")) {
+    throw new Error("native fleet run needs a placement, absolute program/checkout paths and slot owner");
+  }
+  const request = nativeRequest(worktree, source);
+  const encoded = Buffer.from(JSON.stringify(request)).toString("base64url");
+  const invocation = { bin: "bash", args: [fleetScript, program, where, "slot", "heavy", owner, target, "--lane-recipe", encoded],
+    witnessNonce: request.nonce };
   const result = await withStableSource(worktree, current => {
     if (!sameSource(current, source)) throw new Error("SOURCE-MOVED before fleet native execution");
     return witnessWorkflowRun(invocation, worktree, source, recipe.command);
   }, { head: source.head });
   if (result.status !== 0) return result.status ?? 1;
   const witness = JSON.parse(readEvidence(result.recorded.witness.path, result.recorded.witness).text);
-  if (witness.repository !== repository) throw new Error("the fleet native run used a different GitHub repository");
-  acceptTransportedNativeRun(worktree, source.head, recipe.command, E2E_SELECTION_KEYS, witness.native);
+  if (witness.repository !== request.repository) throw new Error("the fleet native run used a different GitHub repository");
+  importNativeReceipt(worktree, source.head, Buffer.from(witness.nativeReceipt, "base64url"));
   return 0;
 }
 
-/** Runs after heavy-slot admission on the validation host, where Desktop admission actually applies. */
-export function nativeFleetSlot([head, tree, nonce, repository, command], { writeRefusal, desktopAdmission }) {
-  if (!/^[a-f0-9]{40}$/.test(head ?? "") || !/^[a-f0-9]{64}$/.test(tree ?? "") ||
-      !/^[a-f0-9-]{36}$/.test(nonce ?? "")) throw new Error("invalid fleet native witness request");
-  const worktree = process.cwd();
-  if (!hasAdmittedHeavySlot(worktree)) throw new Error("native worker requires verified heavy-slot admission");
+/** A typed request is accepted only inside a live heavy slot at the intended source. */
+async function nativeFleetSlot(encoded) {
+  const request = readRequest(encoded);
+  const cwd = process.cwd();
+  if (!hasAdmittedHeavySlot(cwd)) throw new Error("native worker requires verified heavy-slot admission");
+  const worktree = git(cwd, ["rev-parse", "--show-toplevel"]);
   const recipe = nativeCiRecipe(worktree);
-  if (!recipe || recipe.command !== command || !repository || originRepo(worktree) !== repository) {
-    throw new Error("the fleet native recipe or repository differs from the validation checkout");
+  if (!recipe || originRepo(worktree) !== request.repository || baseAt(worktree) !== request.base) {
+    throw new Error("the fleet native recipe, base or repository differs from the validation checkout");
   }
-  const refusal = writeRefusal(worktree);
+  const refusal = laneWriteRefusal(worktree);
   if (refusal) throw new Error(refusal);
-  const source = testedSource(worktree, head);
-  if (source.treeSha256 !== tree || source.diffSha256 !== NO_DIFF) throw new Error("fleet native source differs from the requested clean head");
-  desktopAdmission();
-  const gitTree = git(worktree, ["rev-parse", "--verify", `${head}^{tree}`]);
-  return captureNativeRun(worktree, source, recipe, { attach: true, transport: native => {
-    process.stdout.write(`\n${WORKFLOW_WITNESS}${nonce} ${JSON.stringify({
-      repository, head, gitTree, command, source, exitCode: 0, environment: native.selectors, native,
-    })}\n`);
-  } });
+  const source = testedSource(worktree, request.head);
+  if (source.treeSha256 !== request.tree || source.diffSha256 !== NO_DIFF) throw new Error("fleet native source differs from the requested clean head");
+  const run = await runRecipe(worktree, source, request, recipe);
+  if (run.status !== 0) return run.status;
+  importPlannedReceipt(worktree, source, run);
+  const nativeReceipt = run.encoded;
+  const gitTree = git(worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
+  process.stdout.write(`\n${WORKFLOW_WITNESS}${request.nonce} ${JSON.stringify({
+    repository: request.repository, head: source.head, gitTree, command: recipe.command, source, exitCode: 0, environment: {}, nativeReceipt,
+  })}\n`);
+  return 0;
+}
+
+if (isEntryPoint(import.meta.url)) {
+  const [action, encoded] = process.argv.slice(2);
+  try {
+    if (action === "identity") process.stdout.write(`${nativeRecipeIdentity(encoded)}\n`);
+    else process.exitCode = await nativeFleetSlot(action);
+  } catch (error) { process.stderr.write(`fleet native lane: ${error.message}\n`); process.exitCode = 1; }
 }

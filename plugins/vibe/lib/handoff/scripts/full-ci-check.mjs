@@ -16,12 +16,13 @@ import { hostCiDefinition, pipelineEvidenceProblem } from "../../vibe/scripts/bi
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
 import { fetchedDefaultBranch } from "../../vibe/scripts/fetched-default.mjs";
+import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
 import { laneRunCommit, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
-import { attestedNativeLanes } from "./native-lane-evidence.mjs";
+import { nativeReceiptCoversPackage, verifiedNativeReceipts } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -110,50 +111,18 @@ export function packageLaneRequirements(worktree, head) {
   return { lanes };
 }
 
-/**
- * Witness commands from passing repository test lane rows. The common Git directory allows the tester
- * to use another worktree at the same SHA. In-graph names list complete workspace package names.
- */
-function ledgerLanePasses(worktree, head, required) {
-  const passes = new Set();
-  for (const { row } of attestedNativeLanes(worktree, head)) {
-    const executed = new Set(row.lanes.filter(lane => lane.mode === "executed").map(({ lane }) => lane));
-    for (const name of executed) {
-      if (!name.startsWith("turbo test ")) {
-        if (fullPackageLaneCommand(name)) passes.add(name);
-        continue;
-      }
-      const packages = name.slice("turbo test ".length).split(" ");
-      if (packages.every((name) => NAMES.test(name))) packages.forEach((name) => passes.add(fullTest(name)));
-    }
-    for (const { command, packageName, sublanes } of required) {
-      if (sublanes?.every((script) => {
-        const suffix = `pnpm --filter ${packageName} run ${script}`;
-        const prerequisite = `pnpm --filter ${packageName} run build:prereqs && `;
-        const variants = row.laneSet.filter((lane) => {
-          const shell = lane.replace(/^(?:[A-Z][A-Z0-9_]*='[^']*' )+/u, "");
-          return shell === suffix || shell === prerequisite + suffix;
-        });
-        return completeSuiteVariants(variants, executed);
-      })) passes.add(command);
-    }
-  }
-  return passes;
-}
-
-/** A split suite needs each advertised matrix leg, while a single unsharded run covers it in full. */
-function completeSuiteVariants(variants, executed) {
-  if (!variants.length || !variants.every(lane => executed.has(lane))) return false;
-  const shards = variants.map(lane => /(?:^| )[A-Z0-9_]*SHARD='(\d+)\/(\d+)'(?= )/u.exec(lane));
-  if (shards.every(shard => !shard)) return true;
-  const total = Number(shards[0]?.[2]);
-  return total > 0 && variants.length === total && new Set(shards.map(shard => Number(shard?.[1]))).size === total
-    && shards.every(shard => Number(shard?.[2]) === total && Number(shard?.[1]) >= 1 && Number(shard?.[1]) <= total);
+/** Credit the committed packages and declared suites covered by an authenticated native receipt. */
+function nativeLanePasses(worktree, head, required) {
+  const receipts = verifiedNativeReceipts(worktree, head);
+  return new Set(required.filter(({ name, sublanes }) => {
+    const [packageName, script] = name.split("#");
+    return receipts.some(receipt => nativeReceiptCoversPackage(receipt, { packageName, script, sublanes }));
+  }).map(({ command }) => command));
 }
 
 function missingPackageLanes(worktree, head, lanes, ledger) {
   if (!lanes.length) return lanes;
-  const executed = ledgerLanePasses(worktree, head, lanes);
+  const executed = nativeLanePasses(worktree, head, lanes);
   const records = ledger.records.filter((record) => record?.head === head && laneRunCommit(record) === head
     && record.result === "pass" && record.targeted === undefined);
   const source = committedSourceIdentity(worktree, head);
@@ -186,7 +155,12 @@ export function declaredWorkflowLanes(worktree, head) {
   try { source = capturedJson(git(worktree, ["show", `${head}:vibe-handoff-paths.json`])).laneSource; }
   catch { return null; }
   if (source?.kind !== "github-workflow" || typeof source.path !== "string") return null;
-  return { path: source.path, lanes: workflowLaneDefinitions(git(worktree, ["show", `${head}:${source.path}`])) };
+  const content = git(worktree, ["show", `${head}:${source.path}`]);
+  return {
+    path: source.path,
+    source: { kind: source.kind, path: source.path, commit: head, sha256: createHash("sha256").update(content).digest("hex") },
+    lanes: workflowLaneDefinitions(content),
+  };
 }
 
 /** The lane records pre-pr-lanes.mjs keeps in the worktree's git dir. */
@@ -207,9 +181,21 @@ export function unrunCiLanes(worktree, head, { exactCommit = false, declared = d
   records ??= laneRecords(worktree).records;
   if (!records.length) return declared.lanes;
   const tree = committedSourceIdentity(worktree, head).treeSha256;
-  return declared.lanes.filter(({ command }) => !records.some((record) => record?.command === command && record.result === "pass"
+  const cloudCheckout = records.some(record => record?.ranOn?.source === "cloud-worker") ? cloudWorkflowCheckout(worktree, head) : null;
+  return declared.lanes.filter(({ name, command }) => !records.some((record) => record?.command === command && record.result === "pass"
     && (!exactCommit || (record.head === head && record.source?.head === head && laneRunCommit(record) === head))
-    && record.targeted === undefined && record.source?.treeSha256 === tree && !witnessProblem(record)));
+    && record.targeted === undefined && record.source?.treeSha256 === tree
+    && (record.ranOn?.source === "cloud-worker" ? cloudCheckout : record.witness)
+    && !witnessProblem(record, { workflow: {
+      ...cloudCheckout, lane: name, source: { ...declared.source, commit: record.head },
+    } })));
+}
+
+function cloudWorkflowCheckout(worktree, head) {
+  try {
+    const repository = githubRepository(git(worktree, ["config", "--get", "remote.origin.url"]));
+    return repository ? { repository, gitTree: git(worktree, ["rev-parse", "--verify", `${head}^{tree}`]).toString().trim() } : null;
+  } catch { return null; }
 }
 
 function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, branch } = {}) {
@@ -258,9 +244,8 @@ export function fullCiProblem(worktree, head, { bodyText = "", binding = null, b
 export function writeWorkflowLaneReport(worktree, head) {
   const declared = declaredWorkflowLanes(worktree, head);
   if (!declared) throw new Error("the repository declares no github-workflow lane source in vibe-handoff-paths.json");
-  const content = git(worktree, ["show", `${head}:${declared.path}`]);
   const file = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]).trim(), "vibe-ci-lane-report.json");
-  writeFileSync(file, `${JSON.stringify({ source: { kind: "github-workflow", path: declared.path, commit: head, sha256: createHash("sha256").update(content).digest("hex") },
+  writeFileSync(file, `${JSON.stringify({ source: declared.source,
     matches: declared.lanes.map(({ name, command }) => ({ name, command })) }, null, 2)}\n`);
   return file;
 }

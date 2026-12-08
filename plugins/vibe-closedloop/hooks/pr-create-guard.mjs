@@ -361,7 +361,7 @@ function prReadinessProblem(call, target, binding, event, home) {
         if (choice === "run") next = "The user chose to run the missing checks.";
         if (transcriptUnavailable) next = "Retry from the chat with a readable transcript to record the user's choice.";
         const guidance = missing.some(({ kind }) => kind === "package")
-          ? `Native lane evidence needs a passing executed row matched to its GitHub local-ci/validated status. Run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${missing.find(({ kind }) => kind === "package").command}'.`
+          ? `Run pnpm test:lanes --exec with a receipt-capable repository runner. For a separate clone, use pre-pr-lanes.mjs native-import with that run receipt. For a forced package lane, run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${missing.find(({ kind }) => kind === "package").command}'.`
           : "Use full-ci-check.mjs report for the run commands.";
         const result = refuse([`CI decision required for ${headCommit.slice(0, 12)}. Missing witnessed checks: ${lanes}. ${next} ${guidance}`, ...outstanding].join("\n"));
         return question ? { ...result, systemMessage: question } : result;

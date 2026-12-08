@@ -1,16 +1,28 @@
-// The native runner posts this status only after attesting its clean, unchanged head.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { git } from "../../vibe/scripts/session-record.mjs";
-import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
-import { regularJson, writeAtomic } from "../../vibe/scripts/owned-state.mjs";
-import { boundWith, installedProviders, sessionBinding } from "../../vibe/scripts/provider.mjs";
+import { TextDecoder } from "node:util";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
+import { fetchedDefaultBranch } from "../../vibe/scripts/fetched-default.mjs";
+import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
+import { boundWith, installedProviders, sessionBinding } from "../../vibe/scripts/provider.mjs";
+import { git } from "../../vibe/scripts/session-record.mjs";
+import { laneExecutionProblem } from "./lane-execution-evidence.mjs";
 
-const CONTEXT = "local-ci/validated";
-const MAX_LEDGER_BYTES = 64 * 1024 * 1024;
+export const NATIVE_RECEIPT_SCHEMA = "vibe.lane-receipt/1";
+export const NATIVE_RECEIPT_CONTEXT = "local-ci/vibe-receipt-v1";
+export const NATIVE_RECEIPT_RECIPE = "native:test-lanes";
+export const NATIVE_RECEIPT_DIRECTORY = "vibe-lane-receipts";
+const MAX_RECEIPT_BYTES = 1024 * 1024;
+const SHA = /^[a-f0-9]{40}$/;
+const DIGEST = /^[a-f0-9]{64}$/;
+const RUN_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const LOGIN = /^[a-z0-9][a-z0-9-]{0,38}$/i;
+const PACKAGE = /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i;
+const WRITE_PERMISSIONS = new Set(["write", "maintain", "admin"]);
+const SURFACES = new Set(["package", "desktop", "web", "other"]);
+const MODES = new Set(["executed", "replayed", "not-run"]);
 
 /** The provider already declares its native lane planner and Desktop lane. */
 export function nativeCiRecipe(worktree, binding) {
@@ -32,114 +44,204 @@ export function nativeCiRecipe(worktree, binding) {
   return null;
 }
 
-const digest = text => createHash("sha256").update(text).digest("hex");
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const nonempty = value => typeof value === "string" && value.trim() !== "";
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 
-function nativeRow(line, head) {
-  try {
-    const row = JSON.parse(line);
-    if (row?.schema !== 1 || row.kind !== "test-lanes" || row.headSha !== head || row.outcome !== "pass" ||
-        !Array.isArray(row.lanes) || !Array.isArray(row.laneSet) || !row.laneSet.every(name => typeof name === "string") ||
-        !/^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\dZ$/.test(row.ts ?? "") || !row.machine?.trim()) return null;
-    const lanes = [...row.laneSet].sort();
-    const hash = digest(JSON.stringify(lanes));
-    if (row.laneSetHash !== hash || new Set(lanes).size !== lanes.length || row.lanes.length !== lanes.length ||
-        row.lanes.map(lane => lane?.lane).sort().some((lane, i) => lane !== lanes[i]) ||
-        !row.lanes.every(lane => lane.outcome === "green")) return null;
-    return { row, line, id: digest(line), locator: `lanes:${hash} ledger:${row.ts}@${row.machine}`.slice(0, 140) };
-  } catch { return null; }
+function sameIssuer(value, issuer) {
+  return value?.id === issuer.id && typeof value.login === "string"
+    && value.login.toLowerCase() === issuer.login.toLowerCase();
 }
 
-/** Read the runner's own passing rows while retaining the exact bytes used to identify each row. */
-export function nativeLaneRows(worktree, head) {
-  const file = path.join(commonGitDir(worktree), "local-ci-telemetry.jsonl");
-  try {
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.size > MAX_LEDGER_BYTES) return [];
-    return readFileSync(file, "utf8").split("\n").map(line => nativeRow(line, head)).filter(Boolean);
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
+function validSpec(name) {
+  return nonempty(name) && !name.includes("\0") && !name.includes("\\")
+    && !path.posix.isAbsolute(name) && name === path.posix.normalize(name) && !name.split("/").includes("..");
+}
+
+function validSelection(value) {
+  if (!object(value) || (value.mode !== "full" && value.mode !== "targeted")
+      || !object(value.selectors) || !Object.values(value.selectors).every(entry => typeof entry === "string")
+      || !Array.isArray(value.specs) || !value.specs.every(validSpec) || new Set(value.specs).size !== value.specs.length
+      || (value.mode === "full" && (value.specs.length !== 0 || Object.keys(value.selectors).length !== 0))) return false;
+  const shard = value.shard;
+  return shard === null || (object(shard) && positiveInteger(shard.index) && positiveInteger(shard.total)
+    && shard.index <= shard.total);
+}
+
+function validPlan(leg) {
+  return object(leg) && nonempty(leg.id) && SURFACES.has(leg.surface) && nonempty(leg.script)
+    && Array.isArray(leg.packages) && leg.packages.every(name => typeof name === "string" && PACKAGE.test(name))
+    && new Set(leg.packages).size === leg.packages.length && (leg.surface !== "package" || leg.packages.length > 0)
+    && validSelection(leg.selection);
+}
+
+function validResult(leg, planIds) {
+  return object(leg) && planIds.has(leg.id) && MODES.has(leg.mode) && validSelection(leg.selection)
+    && (leg.exitCode === null || (Number.isSafeInteger(leg.exitCode) && leg.exitCode >= 0))
+    && (leg.mode !== "not-run" || leg.exitCode === null);
+}
+
+function parseReceipt(bytes, checkout) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_RECEIPT_BYTES) {
+    throw new Error("native receipt must contain bounded JSON bytes");
   }
+  // Decode strictly so the verified bytes have exactly one UTF-8 interpretation.
+  const receipt = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const { repository, source, issuer, runId, planned, executed } = receipt ?? {};
+  if (receipt?.schema !== NATIVE_RECEIPT_SCHEMA || !object(source) ||
+      laneExecutionProblem({
+        repository: checkout.repository, recipe: NATIVE_RECEIPT_RECIPE, head: checkout.head, headAtEnd: checkout.head,
+        tree: checkout.tree, base: checkout.base, cleanAtStart: true, cleanAtEnd: true,
+      }, { ...source, repository, recipe: receipt.recipe })) {
+    throw new Error("native receipt differs from the clean committed repository, head, tree or base");
+  }
+  if (issuer?.provider !== "github" || !positiveInteger(issuer.id) || typeof issuer.login !== "string" || !LOGIN.test(issuer.login)
+      || typeof runId !== "string" || !RUN_ID.test(runId)) {
+    throw new Error("native receipt needs a valid GitHub issuer and run ID");
+  }
+  if (!Array.isArray(planned) || !planned.every(validPlan) || !Array.isArray(executed)) {
+    throw new Error("native receipt needs a valid plan and results");
+  }
+  const planIds = new Set(planned.map(leg => leg.id));
+  if (planIds.size !== planned.length || !executed.every(leg => validResult(leg, planIds))
+      || new Set(executed.map(leg => leg.id)).size !== executed.length) {
+    throw new Error("native receipt has duplicate or unplanned run results");
+  }
+  return receipt;
 }
 
-const commonGitDir = worktree => git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-const transportedRuns = (worktree, head) => path.join(commonGitDir(worktree), "vibe-native-ci-transport", head);
-const transportedRunPath = (worktree, head, id) => path.join(transportedRuns(worktree, head), `${id}.json`);
+function nativeCheckout(worktree, head) {
+  if (typeof head !== "string" || !SHA.test(head)) throw new Error("native receipt needs an exact PR head");
+  const repository = githubRepository(git(worktree, ["config", "--get", "remote.origin.url"]))?.toLowerCase();
+  const tree = git(worktree, ["rev-parse", "--verify", `${head}^{tree}`]);
+  const fetched = fetchedDefaultBranch((...args) => git(worktree, args));
+  if (!repository || !SHA.test(tree) || !fetched || !SHA.test(fetched.oid)) {
+    throw new Error("native receipt needs a GitHub checkout with a fetched default branch");
+  }
+  git(worktree, ["merge-base", "--is-ancestor", fetched.oid, head]);
+  const common = git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return { worktree, head, tree, repository, base: fetched.oid, directory: path.join(common, NATIVE_RECEIPT_DIRECTORY) };
+}
 
-function transportedRows(worktree, head) {
-  const dir = transportedRuns(worktree, head);
+function githubJson({ worktree }, args) {
+  const result = spawnSync("gh", ["api", ...args, "--hostname", "github.com"], {
+    cwd: worktree, encoding: "utf8", timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  if (result.status !== 0) throw new Error("native receipt could not be verified with GitHub");
+  return capturedJson(result.stdout);
+}
+
+function nativeStatuses(checkout) {
+  // GitHub orders newest first. A later failure for these exact bytes withdraws credit.
+  const pages = githubJson(checkout, ["--paginate", "--slurp",
+    `repos/${checkout.repository}/commits/${checkout.head}/statuses?per_page=100`]);
+  if (!Array.isArray(pages) || !pages.every(Array.isArray)) throw new Error("invalid GitHub status result for the native receipt");
+  const entries = new Map();
+  for (const status of pages.flat()) {
+    const parts = /^sha256:([a-f0-9]{64})$/.exec(status?.description);
+    if (status?.context === NATIVE_RECEIPT_CONTEXT && parts && !entries.has(parts[1])) entries.set(parts[1], status);
+  }
+  return entries;
+}
+
+function attestReceipt(checkout, bytes, { entries, issuers }) {
+  const receipt = parseReceipt(bytes, checkout);
+  const status = entries.get(hash(bytes));
+  if (status?.state !== "success") throw new Error("native receipt digest lacks a matching successful GitHub status");
+  if (!sameIssuer(status.creator, receipt.issuer)) throw new Error("native receipt issuer differs from the GitHub status creator");
+  const { id, login } = receipt.issuer;
+  const actor = `${id}:${login.toLowerCase()}`;
+  if (!issuers.has(actor)) {
+    const permission = githubJson(checkout, [`repos/${checkout.repository}/collaborators/${login}/permission`]);
+    issuers.set(actor, sameIssuer(permission?.user, receipt.issuer) && WRITE_PERMISSIONS.has(permission.permission));
+  }
+  if (!issuers.get(actor)) throw new Error("native receipt issuer lacks repository write authority");
+  return receipt;
+}
+
+function receiptPath(directory, digest) {
+  if (!DIGEST.test(digest)) throw new Error("invalid native receipt digest");
+  return path.join(directory, `${digest}.json`);
+}
+
+function readReceiptBytes(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    return readdirSync(dir).flatMap(name => {
-      if (!/^[a-f0-9]{64}\.json$/.test(name)) return [];
+    const stat = fstatSync(fd);
+    const { size } = stat;
+    if (!stat.isFile() || size <= 0 || size > MAX_RECEIPT_BYTES) throw new Error("invalid native receipt file");
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0) break;
+      offset += count;
+    }
+    if (offset !== size) throw new Error("native receipt changed while reading");
+    return bytes.subarray(0, offset);
+  } finally { closeSync(fd); }
+}
+
+/** The GitHub issuer and current repository identity are verified again whenever these bytes grant credit. */
+export function verifiedNativeReceipts(worktree, head) {
+  try {
+    const checkout = nativeCheckout(worktree, head);
+    if (!lstatSync(checkout.directory).isDirectory()) return [];
+    const trust = { entries: nativeStatuses(checkout), issuers: new Map() };
+    return [...trust.entries].flatMap(([digest, status]) => {
+      if (status.state !== "success") return [];
       try {
-        const receipt = regularJson(path.join(dir, name));
-        const candidate = nativeRow(receipt.ledgerLine, head);
-        return candidate && name === `${candidate.id}.json` && receipt.row === candidate.id ? [candidate] : [];
+        const bytes = readReceiptBytes(receiptPath(checkout.directory, digest));
+        return hash(bytes) === digest ? [attestReceipt(checkout, bytes, trust)] : [];
       } catch { return []; }
     });
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
-}
-
-/** Return only a unique ledger row identified by the head's latest successful native status. */
-export function attestedNativeLanes(worktree, head, incoming = null) {
-  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return [];
-  let rows;
-  try {
-    const local = nativeLaneRows(worktree, head);
-    const transported = new Map(transportedRows(worktree, head).map(candidate => [candidate.id, candidate]));
-    if (incoming) transported.set(incoming.id, incoming);
-    for (const { id } of local) transported.delete(id);
-    rows = [...local, ...transported.values()];
-  } catch { return []; }
-  if (!rows.length) return [];
-  let repository;
-  try { repository = githubRepository(git(worktree, ["config", "--get", "remote.origin.url"])); } catch { return []; }
-  if (!repository) return [];
-  const queried = spawnSync("gh", ["api", "--paginate", "--slurp", `repos/${repository}/commits/${head}/statuses?per_page=100`],
-    { cwd: worktree, encoding: "utf8", timeout: 10_000, maxBuffer: 4 * 1024 * 1024 });
-  if (queried.status !== 0) return [];
-  try {
-    const all = capturedJson(queried.stdout);
-    if (!Array.isArray(all)) return [];
-    const status = all.flat().find(entry => entry?.context === CONTEXT);
-    if (status?.state !== "success" || typeof status.creator?.login !== "string") return [];
-    const witnessed = rows.filter(({ locator }) => locator === status.description);
-    return witnessed.length === 1 ? witnessed : [];
   } catch { return []; }
 }
 
-export function nativeWitnessPath(worktree, id, capture = false) {
-  if (!/^[a-f0-9]{64}$/.test(id ?? "")) throw new Error("a native capture ID is required");
-  return path.join(commonGitDir(worktree), capture ? "vibe-native-ci-captures" : "vibe-native-ci", `${id}.json`);
+/** Accept exact attested bytes from any clone. Repeated imports recheck authority and keep the existing file. */
+export function importNativeReceipt(worktree, head, bytes) {
+  if (typeof bytes === "string") bytes = Buffer.from(bytes);
+  const checkout = nativeCheckout(worktree, head);
+  const trust = { entries: nativeStatuses(checkout), issuers: new Map() };
+  const receipt = attestReceipt(checkout, bytes, trust);
+  mkdirSync(checkout.directory, { recursive: true, mode: 0o700 });
+  if (!lstatSync(checkout.directory).isDirectory()) throw new Error("native receipt directory is not a directory");
+  const file = receiptPath(checkout.directory, hash(bytes));
+  const temp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
+  try {
+    try { linkSync(temp, file); }
+    catch (error) {
+      if (error.code !== "EEXIST" || !readReceiptBytes(file).equals(bytes)) throw error;
+    }
+  } finally { rmSync(temp, { force: true }); }
+  return receipt;
 }
 
-function selectorReceipt(receipt, head, id, command, keys) {
-  return receipt?.head === head && receipt.row === id && receipt.command === command &&
-    receipt.selectorAtRunner === true && typeof receipt.displayless === "boolean" &&
-    keys.every(key => Object.hasOwn(receipt.selectors ?? {}, key) &&
-      (receipt.selectors[key] === null || typeof receipt.selectors[key] === "string"));
+/** Return legs that actually executed the attested planned selection and exited successfully. */
+export function verifiedExecutedLegs(receipt) {
+  const results = new Map(receipt.executed.map(leg => [leg.id, leg]));
+  return receipt.planned.flatMap(leg => {
+    const result = results.get(leg.id);
+    return result && !laneExecutionProblem({ selection: leg.selection }, result, { requirePass: true })
+      ? [{ ...leg, result }] : [];
+  });
 }
 
-/** Record a transported row and its selectors together after verifying GitHub from the PR checkout. */
-export function acceptTransportedNativeRun(worktree, head, command, keys, receipt) {
-  const candidate = nativeRow(receipt?.ledgerLine, head);
-  if (!candidate || !selectorReceipt(receipt, head, candidate.id, command, keys) ||
-      !attestedNativeLanes(worktree, head, candidate).some(({ id }) => id === candidate.id)) {
-    throw new Error("the fleet native run and GitHub local-ci/validated attestation do not match the requested head");
-  }
-  writeAtomic(transportedRunPath(worktree, head, candidate.id), receipt);
+function coversCompleteLegs(planned, passed) {
+  if (!planned.length || !planned.every(leg => passed.has(leg.id) && leg.selection.mode === "full")) return false;
+  const shards = planned.map(leg => leg.selection.shard);
+  if (shards.every(shard => shard === null)) return true;
+  const total = shards[0]?.total;
+  return total === shards.length && shards.every(shard => shard?.total === total)
+    && new Set(shards.map(shard => shard.index)).size === total;
 }
 
-/** A native status does not attest the ambient selector values. They come from the witnessing launcher. */
-export function nativeSelectorWitness(worktree, head, id, command, keys) {
-  for (const file of [nativeWitnessPath(worktree, id), transportedRunPath(worktree, head, id)]) {
-    try {
-      const receipt = regularJson(file);
-      if (selectorReceipt(receipt, head, id, command, keys) && receipt.displayless) return receipt.selectors;
-    } catch { /* Missing or malformed selector evidence proves nothing. */ }
-  }
-  return null;
+/** Match package and suite ownership, then require complete executed shard coverage. */
+export function nativeReceiptCoversPackage(receipt, { packageName, script, sublanes = [] }) {
+  const passed = new Set(verifiedExecutedLegs(receipt).map(leg => leg.id));
+  const own = receipt.planned.filter(leg => leg.surface === "package" && leg.packages.includes(packageName));
+  const covers = suite => coversCompleteLegs(own.filter(leg => leg.script === suite), passed);
+  return covers(script) || (sublanes.length > 0 && sublanes.every(covers));
 }

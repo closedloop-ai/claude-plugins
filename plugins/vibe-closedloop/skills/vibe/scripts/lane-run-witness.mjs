@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { absoluteGitDir, git } from "../../../lib/vibe/scripts/session-record.mjs";
 import { sameSource, sourceIdentity, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
@@ -13,18 +12,20 @@ import { replayedJobStatus, WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/w
 
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
-import { attestedNativeLanes, nativeLaneRows, nativeWitnessPath } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
-import { hasAdmittedHeavySlot, regularJson, writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-export { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
-import { E2E_SELECTION_KEYS, readDesktopRunnerSelectors } from "./native-run-boundary.mjs";
-import { displaylessElectronLaunch, isDesktopE2eLane, requireDisplaylessElectronHarness } from "./displayless-electron.mjs";
+import { displaylessElectronLaunch } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 
-const COMMIT = /^[a-f0-9]{40}$/;
+export const E2E_SELECTION_KEYS = Object.freeze([
+  "E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_SHARD",
+  "DESKTOP_E2E_CHANGED_SPECS", "DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_SHARD",
+  "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
+]);
+
 const NO_DIFF = createHash("sha256").digest("hex");
-const RUN_BOUNDARY = fileURLToPath(new URL("./native-run-boundary.mjs", import.meta.url));
+const COMMIT = /^[a-f0-9]{40}$/;
 
 /** The actual tested commit, including an external proof commit when the local record names a same-tree head. */
 export function laneRunCommit(record) {
@@ -61,65 +62,14 @@ export function witnessRun(values, source) {
   return witnessedLaneRun(values, source).status ?? 1;
 }
 
-/** Execute the repository's own lane runner and retain only selector state and the unique new ledger row. */
-export function captureNativeRun(worktree, source, { argv, command }, { attach, transport }) {
-  if (source.diffSha256 !== NO_DIFF) throw new Error("the native runner needs a clean checkout at the requested head");
-  const before = new Set(nativeLaneRows(worktree, source.head).map(({ id }) => id));
-  const env = { ...process.env };
-  // The one-step witness retains its prior whole-suite intent. Independent capture records the tester's own selection.
-  if (attach) for (const key of E2E_SELECTION_KEYS) env[key] = "";
-  const dir = witnessDirectory(worktree);
-  const selection = path.join(dir, "selectors.json");
-  const launch = displaylessElectronLaunch(process.execPath, [RUN_BOUNDARY, selection, ...argv], env);
-  let selectors;
-  try {
-    const result = withStableSource(worktree, (current) => {
-      if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before the native runner started");
-      return spawnSync(launch.bin, launch.args, { cwd: worktree, env: launch.env, stdio: "inherit" });
-    }, { head: source.head });
-    if (result.error) throw result.error;
-    if (result.status !== 0) return result.status ?? 1;
-    selectors = readDesktopRunnerSelectors(selection);
-  } finally {
-    rmSync(dir, { force: true, recursive: true });
-  }
-  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
-  const own = nativeLaneRows(worktree, source.head).filter(({ row, id }) => row.gitDir === gitDir && !before.has(id));
-  if (own.length !== 1) throw new Error("the native run did not leave a unique fresh ledger row in this worktree");
-  const [{ id, line }] = own;
-  const receipt = { head: source.head, row: id, command, displayless: true, selectors, selectorAtRunner: true };
-  if (transport) {
-    transport({ ...receipt, ledgerLine: line });
-    return 0;
-  }
-  writeAtomic(nativeWitnessPath(worktree, id, true), receipt);
-  if (attach) attachNativeRun(worktree, source.head, id, command);
-  else process.stdout.write(`NATIVE-CAPTURE ${id}\n`);
-  return 0;
-}
-
-/** Attach captured execution evidence after GitHub has the matching clean-head attestation. Runs no tests. */
-export function attachNativeRun(worktree, head, id, command) {
-  const receipt = regularJson(nativeWitnessPath(worktree, id, true));
-  if (receipt.selectorAtRunner !== true || receipt.head !== head || receipt.row !== id || receipt.command !== command ||
-      !attestedNativeLanes(worktree, head).some(candidate => candidate.id === id)) {
-    throw new Error("the native capture and GitHub local-ci/validated attestation do not match the requested head");
-  }
-  writeAtomic(nativeWitnessPath(worktree, id), receipt);
-  return 0;
-}
-
 /** Execute a local lane and return the evidence the lane recorder can attach directly. */
 export function witnessedLaneRun(values, source) {
   const command = values.command.trim();
-  const desktop = isDesktopE2eLane(command);
-  if (desktop) requireDisplaylessElectronHarness();
   const outcomes = values.outcomes && path.resolve(values.outcomes);
   if (outcomes && existsSync(outcomes)) throw new Error(`--outcomes ${outcomes} already exists; move an earlier run's report away, so the file is the one this run writes`);
   const stem = path.join(witnessDirectory(values.worktree), "lane");
   const startedAt = new Date().toISOString();
-  const selection = desktop ? `${stem}.selectors.json` : null;
-  const launch = desktop ? displaylessElectronLaunch(process.execPath, [RUN_BOUNDARY, selection, "sh", "-c", command]) : null;
+  const launch = displaylessElectronLaunch("sh", ["-c", command]);
   const effectiveEnv = { ...process.env };
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
@@ -129,19 +79,10 @@ export function witnessedLaneRun(values, source) {
     result = withStableSource(values.worktree, (current) => {
       if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before lane startup");
       const options = { cwd: values.worktree, stdio: ["ignore", log, log] };
-      return launch
-        ? spawnSync(launch.bin, launch.args, { ...options, env: launch.env })
-        : spawnSync(command, { ...options, shell: true });
+      return spawnSync(launch.bin, launch.args, { ...options, env: launch.env });
     }, { head: source.head });
-    if (selection && (result.status === 0 || existsSync(selection))) {
-      for (const [key, value] of Object.entries(readDesktopRunnerSelectors(selection))) {
-        if (value === null) delete effectiveEnv[key];
-        else effectiveEnv[key] = value;
-      }
-    }
   } finally {
     closeSync(log);
-    if (selection) rmSync(selection, { force: true });
   }
   if (result.error) throw result.error;
   const environment = witnessEnvironment(values.env ?? [], effectiveEnv);
@@ -162,7 +103,7 @@ export async function witnessWorkflowRun({ bin, args, witnessNonce }, worktree, 
   let status, signal;
   try {
     child.stdout.on("data", (chunk) => {
-      trailingOutput = (trailingOutput + decoder.write(chunk)).slice(-128 * 1024);
+      trailingOutput = (trailingOutput + decoder.write(chunk)).slice(-2 * 1024 * 1024);
       writeSync(fd, chunk);
       process.stdout.write(chunk);
     });

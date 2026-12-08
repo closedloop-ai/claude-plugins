@@ -27,10 +27,10 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
-import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
+import { laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
-import { DESKTOP_RUN_ELSEWHERE, desktopTestInvocation, isDesktopE2eLane, isWebE2eLane, targetsDesktop } from "./displayless-electron.mjs";
-import { attestedNativeLanes, nativeCiRecipe, nativeSelectorWitness } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { DESKTOP_RUN_ELSEWHERE, desktopTestInvocation, isDesktopE2eLane, isWebE2eLane } from "./displayless-electron.mjs";
+import { verifiedNativeReceipts, verifiedExecutedLegs } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 
 const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -118,29 +118,16 @@ function specReason(row) {
 export { isDesktopE2eLane, isWebE2eLane };
 
 /** The e2e surface a recorded lane command runs, or null: the web Playwright lane or its containerized form, or the Desktop one. */
-export function laneSurface(command) {
-  if (desktopTestInvocation(command)) return E2eSurface.Desktop;
-  if (isWebE2eLane(command) || (!targetsDesktop(command) && containerizedIntent("sh", ["-c", command]))) return E2eSurface.Web;
+export function laneSurface(command, desktopRecipe) {
+  if (desktopTestInvocation(command, desktopRecipe)) return E2eSurface.Desktop;
+  if (isWebE2eLane(command) || containerizedIntent("sh", ["-c", command])) return E2eSurface.Web;
   return null;
-}
-
-/** A plain full-lane name is insufficient when the command or its witnessed environment filters the run. */
-function ranWholeE2e({ command, environment, targeted }) {
-  if (targeted || /\btest:web-smoke\b/.test(command)) return false;
-  // A Desktop script can take a bare Playwright filter as well as a named spec or flag.
-  if (desktopTestInvocation(command)?.selected) return false;
-  const args = /(?:^|\s)(?:--(?:grep(?:-invert)?|project|shard|last-failed|only-changed|list)|-g)(?=\s|=|$)/;
-  if (args.test(command) || /\btest:e2e\b.*\s[^\s]*\.spec\.[cm]?[jt]sx?/.test(command)) return false;
-  return !E2E_SELECTION_KEYS.some((key) => {
-    const assignment = new RegExp(`(?:^|\\s)${key}=(?:"([^"]*)"|'([^']*)'|([^\\s]*))`).exec(command);
-    return Boolean(assignment ? (assignment[1] ?? assignment[2] ?? assignment[3]) : environment?.[key]);
-  });
 }
 
 /**
  * The e2e evidence pre-pr-lanes.mjs recorded for `head` (default: the worktree's HEAD) in the session's lane records.
- * `receipts`: one per witnessed e2e lane run that `check` accepts as run (`pass`, `env-skip`, `main-preexisting`), `full`
- * when it ran without a spec, tag, shard or project filter, with the known specs otherwise. `notRun`: the e2e lanes recorded not-run, with the record's reason
+ * `receipts`: verified native execution legs and separately recorded targeted or exceptional outcomes.
+ * Only a verified matching execution leg can establish full suite coverage. `notRun`: the e2e lanes recorded not-run, with the record's reason
  * and the skip ruling it quotes (`{ id, source }`, else null); only a quoted ruling lets one stand in for a run. `graphSelection`: the union of the graph selections the targeted records carry,
  * null when none does. No records (a worktree outside a vibe session) is empty evidence; an unparseable file throws.
  */
@@ -153,24 +140,26 @@ export function recordedE2eEvidence(worktree, { head, native = false, binding } 
   const records = JSON.parse(text);
   if (!Array.isArray(records)) throw new Error(`${file} is not a list of lane records`);
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
-  const current = records.filter((record) => record?.head === at && typeof record.command === "string" && laneSurface(record.command));
+  const desktopRecipe = declaredRecipes(worktree, binding)?.e2e?.desktopLane;
+  const surface = command => laneSurface(command, desktopRecipe);
+  const current = records.filter((record) => record?.head === at && typeof record.command === "string" && surface(record.command));
   const ran = current.filter((record) => RAN_RESULTS.has(record.result) && laneRunCommit(record) === at && !witnessProblem(record));
-  const receipts = ran.map((record) => ({ surface: laneSurface(record.command), lane: record.command, result: record.result,
-    full: ranWholeE2e(record), specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [] }));
-  const recipe = native && !receipts.some(receipt => receipt.surface === E2eSurface.Desktop && receipt.full)
-    ? nativeCiRecipe(worktree, binding ?? undefined) : null;
-  if (recipe?.desktop) {
-    for (const { row, id } of attestedNativeLanes(worktree, at)) {
-      const environment = nativeSelectorWitness(worktree, at, id, recipe.command, E2E_SELECTION_KEYS);
-      if (!environment) continue;
-      for (const { lane, mode } of row.lanes) {
-        if (mode !== "executed" || lane.replace(/^(?:DESKTOP_E2E_(?:SMOKE_TAG|CHANGED_SPECS|SHARD)='' )*/, "") !== recipe.desktop ||
-            !ranWholeE2e({ command: lane, environment })) continue;
-        receipts.push({ surface: E2eSurface.Desktop, lane, result: "pass", full: true, specs: [] });
+  // Legacy witness logs and command strings can establish an explicit exception,
+  // but cannot establish that a successful test covered a whole E2E suite.
+  const receipts = ran.filter(record => record.result !== "pass" || record.targeted).map(record => ({
+    surface: surface(record.command), lane: record.command, result: record.result, full: false,
+    specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [],
+  }));
+  if (native) {
+    for (const receipt of verifiedNativeReceipts(worktree, at)) {
+      for (const { id, surface, selection } of verifiedExecutedLegs(receipt)) {
+        if (surface !== E2eSurface.Desktop && surface !== E2eSurface.Web) continue;
+        receipts.push({ surface, lane: id, result: "pass",
+          full: selection.mode === "full" && selection.shard === null, specs: selection.shard === null ? selection.specs : [] });
       }
     }
   }
-  const notRun = current.filter((record) => record.result === "not-run").map((record) => ({ surface: laneSurface(record.command),
+  const notRun = current.filter((record) => record.result === "not-run").map((record) => ({ surface: surface(record.command),
     lane: record.command, reason: record.reason ?? null, ruling: quotedRuling(record) }));
   let graphSelection = null;
   for (const result of ran.map((record) => record.targeted?.graph?.result).filter(Boolean)) {
@@ -187,16 +176,20 @@ export function recordedE2eEvidence(worktree, { head, native = false, binding } 
  * The `recipes.e2eRequirement` block of the provider serving this worktree's origin (its `memory.repository.remote`),
  * or null: the bound provider's in a session, else each installed one's.
  */
-function declaredRequirement(worktree, binding, providers) {
+function declaredRecipes(worktree, binding, providers) {
   let origin = "";
   try { origin = git(worktree, ["config", "--get", "remote.origin.url"]); } catch { return null; }
   const contracts = binding ? [boundWith(binding, "recipes")?.contract] : (providers ?? installedProviders({ cwd: worktree })).map((item) => item.contract);
   for (const contract of contracts) {
     const remote = contract?.data?.memory?.repository?.remote;
     const block = contract?.data?.recipes?.e2eRequirement;
-    if (block && typeof remote === "string" && new RegExp(remote).test(origin)) return block;
+    if (block && typeof remote === "string" && new RegExp(remote).test(origin)) return contract.data.recipes;
   }
   return null;
+}
+
+function declaredRequirement(worktree, binding, providers) {
+  return declaredRecipes(worktree, binding, providers)?.e2eRequirement ?? null;
 }
 
 /** Whether a provider (the bound one, else each installed one) declares e2e lanes for this repository's origin. */

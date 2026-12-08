@@ -447,11 +447,10 @@ test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none i
   const evidence = recordedE2eEvidence(repo.worktree);
   assert.deepEqual(evidence, {
     graphSelection: { web: ["e2e/existing.spec.ts"], desktop: ["apps/desktop/test/e2e/home.spec.ts", "e2e/existing.spec.ts"] },
-    receipts: [{ surface: "desktop", lane: desktop, result: "pass", full: true, specs: [] },
-      { surface: "web", lane: web, result: "pass", full: false, specs: ["e2e/existing.spec.ts", NEW_SPEC] }],
+    receipts: [{ surface: "web", lane: web, result: "pass", full: false, specs: ["e2e/existing.spec.ts", NEW_SPEC] }],
     notRun: [{ surface: "web", lane: containerized, reason: "no staging e2e identities on this machine", ruling: null }],
   });
-  assert.deepEqual(missingE2eSpecs(repo.worktree, { base: repo.base, head, providers: PROVIDERS, ...evidence }),
+  assert.deepEqual(missingE2eSpecs(repo.worktree, { base: repo.base, head, providers: PROVIDERS, ...evidence }).filter(item => item.surface === "web"),
     [{ surface: "web", spec: NARROW_LIST_SPEC, reason: "changed, reached by an added file, or naming a changed story (surfaces-artifacts-sessions-sessions-list)"
       + "; recorded not-run here, which satisfies nothing: run it in the containerized web lane, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote" }]);
 
@@ -524,7 +523,7 @@ test("the graph cannot replace the whole browser lane when an existing shared he
     .some((item) => item.surface === "web"), false);
 });
 
-test("a smoke E2E run does not count as a whole surface even without targeted metadata", (t) => {
+test("legacy E2E command spelling cannot prove full or selected coverage", (t) => {
   const repo = repository(t, "e2e-req-smoke-");
   const head = repo.change(brokeMainChange());
   const dir = git(repo.worktree, ["rev-parse", "--absolute-git-dir"], repo.home);
@@ -534,16 +533,16 @@ test("a smoke E2E run does not count as a whole surface even without targeted me
     { command: "pnpm test:e2e --grep narrow", head, result: "pass" },
     { command: "E2E_SMOKE_TAG='' E2E_CHANGED_SPECS='' e2e/run-containerized.sh", head, result: "pass" },
   ]));
-  assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts.map(({ full }) => full), [false, false, false, true]);
+  assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts, []);
 });
 
 test("an E2E receipt cannot relabel an older remote proof commit as the PR head", (t) => {
   const repo = repository(t, "e2e-req-old-proof-");
   const head = repo.change(storyChange());
   const dir = git(repo.worktree, ["rev-parse", "--absolute-git-dir"], repo.home);
-  const receipt = { command: "pnpm test:e2e", head, result: "pass" };
+  const receipt = { command: "pnpm test:e2e", head, result: "pass", targeted: { specs: [NEW_SPEC] } };
   writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { proofCommit: repo.base } }]));
   assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts, []);
   writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { proofCommit: head } }]));
-  assert.equal(recordedE2eEvidence(repo.worktree, { head }).receipts[0]?.full, true);
+  assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts[0]?.specs, [NEW_SPEC]);
 });

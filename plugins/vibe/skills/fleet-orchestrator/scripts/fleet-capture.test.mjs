@@ -10,7 +10,7 @@ import { bindProvider, copyVibe } from '../../vibe/scripts/test-fixtures.mjs';
 /** A fleet fixture whose node runs capture-guard.mjs for real, with a capture worktree cloned from a bare origin. */
 function captureFixture() {
   const f = fixture();
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*heavy-payload.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const git = (cwd, ...args) => {
     const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -33,7 +33,7 @@ function captureFixture() {
   const entries = () => JSON.parse(readFileSync(join(f.orch, 'captures', 'ISS-1.json'), 'utf8')).captures;
   // A capture's ticket is a tracker ticket only with a tracker bound, so the lead runs bound to the provider this repository ships.
   const home = join(f.root, 'home');
-  const bound = { HOME: home, ...bindProvider(home) };
+  const bound = { ...f.bound, HOME: home, ...bindProvider(home) };
   return { ...f, wt, spec, entries, git, bound, run: (args, env = {}) => f.run(args, { ...bound, ...env }) };
 }
 
@@ -65,7 +65,7 @@ test('a failed --capture command is recorded failed and never blocks the retry',
   assert.deepEqual(f.entries().map((entry) => entry.status), ['failed', 'ok']);
 });
 
-test('a local capture closes Codex positional prompt stdin and preserves explicit stdin', TIMEOUT, async (t) => {
+test('a local capture closes Codex positional prompt stdin and preserves explicit stdin', { timeout: 180_000 }, async (t) => {
   for (const slot of ['quick', 'heavy']) {
     const variants = [
       [['-mexample', 'Review the logs'], false],

@@ -8,6 +8,8 @@ import { e2eLaneRequirement, e2eRequirementDeclared, FULL_LANE, missingE2eSpecs,
 import { quotedRulingOverride } from "./gate-override.mjs";
 
 /** The override check name an e2e skip uses: `Vibe gate override: <ticket>: e2e lane: <reason quoting the ruling>`. */
+import { nativeCiRecipe } from "./native-lane-evidence.mjs";
+
 export const E2E_LANE_OVERRIDE = "e2e lane";
 
 const NOT_RUN = /\bnot\s+(?:been\s+)?run\b/i;
@@ -79,7 +81,11 @@ export function e2eGateProblems(worktree, { base, head = null, bodyText: body = 
   const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at, native: Boolean(head), binding }) }) : [];
   const missing = missingSpecProblems(owed);
   const notRun = notRunE2eSurfaces(bodyText).size ? notRunE2eProblems(bodyText, e2eLaneRequirement(worktree, scope), binding) : [];
-  return [...missing, ...notRun];
+  const native = missing.length && nativeCiRecipe(worktree, binding ?? undefined);
+  const importGuidance = native
+    ? [`Run ${native.command} with the receipt-capable repository runner. For a separate checkout, use pre-pr-lanes.mjs native-import --worktree <worktree> --head ${at} --receipt <run receipt JSON>.`]
+    : [];
+  return [...missing, ...notRun, ...importGuidance];
 }
 
 const git = (worktree, args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();

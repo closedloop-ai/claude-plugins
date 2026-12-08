@@ -498,13 +498,14 @@ esac'
 
 slot() {
   [ $# -ge 4 ] || usage
-  local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head=
+  local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head= lane_recipe=
   shift 3
   if [ "${1:-}" = --fleet-admitted ]; then admitted=1; shift; fi
   local admission_args=("$@")
   while :; do
     case "${1:-}" in
       --full-corpus) full_corpus=1; shift ;;
+      --lane-recipe) lane_recipe=${2:-}; [ -n "$lane_recipe" ] || usage; shift 2 ;;
       --expected-head)
         expected_head=${2:-}
         [[ "$expected_head" =~ ^[0-9a-f]{40}$ ]] || usage
@@ -537,16 +538,16 @@ slot() {
     echo "fleet: installed plugin script must be a lib/ or skills/ mjs path, without --shipped-plugin-script" >&2
     return 2
   fi
-  [ $# -ge 1 ] || usage
-  if [ "$name" = heavy ] && [ "$1" = pnpm ] && [ -z "$admitted$plugin_entry$installed_entry" ]; then
-    local witness_status=0
-    local direct_action=fleet-direct
-    if [ -n "$capture$full_corpus$stack$stack_ticket$typed" ]; then direct_action=fleet-direct-fallback; fi
-    node "$skills/vibe/scripts/pre-pr-lanes.mjs" "$direct_action" "$dir" "$where" "$orch" "$owner" "$expected_head" "$@" || witness_status=$?
-    # 64 means the original slot payload is safe to dispatch without a lane witness.
-    if [ "$witness_status" -ne 64 ]; then return "$witness_status"; fi
+  if [ -n "$lane_recipe" ]; then
+    if [ "$name" != heavy ] || [ "$#" -ne 0 ] || [ -n "$plugin_entry$installed_entry$capture$stack$typed$full_corpus" ]; then
+      echo "fleet: a lane recipe replaces argv and takes an ordinary heavy slot" >&2
+      return 2
+    fi
+    installed_entry=skills/vibe/scripts/native-fleet-witness.mjs
+    set -- "$lane_recipe"
   fi
-  if [ "$name" = heavy ] && [ -z "$admitted" ]; then
+  [ $# -ge 1 ] || usage
+  if [ "$name" = heavy ]; then
     local admission_kind=ordinary tree lane_key joined=" $* "
     if [ -n "$full_corpus" ] \
       || { [[ "$joined" == *"plugins/vibe/evals/codex/run.py"* ]] && [[ "$joined" != *" --case "* ]]; }; then
@@ -559,15 +560,23 @@ slot() {
     if [ -n "$plugin_entry" ]; then entry="skills/$plugin_entry"; fi
     if [ -n "$installed_entry" ]; then entry=$installed_entry; fi
     local lane_args=("$@")
-    if [ "$entry" = skills/vibe/scripts/pre-pr-lanes.mjs ] && [ "$1" = native-slot-run ] && [ "$#" -eq 6 ]; then
-      # The coordinator already keys on the Git tree. Head, source fingerprint and nonce travel with the payload.
-      lane_args=("$1" "$5" "$6")
+    if [ -n "$lane_recipe" ]; then
+      lane_args=()
+      lane_key=$(node "$skills/vibe/scripts/native-fleet-witness.mjs" identity "$lane_recipe") || return "$?"
     elif [ "$entry" = skills/vibe/scripts/lane-run-witness.mjs ] && [ "$1" = slot-run ] && [ "$#" -eq 5 ]; then
       lane_args=("$1" "$5")
     fi
-    lane_key=$(printf '%s\0' "$entry" "${lane_args[@]}" | shasum -a 256 | awk '{print $1}')
-    exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \
-      bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" --fleet-admitted "${admission_args[@]}"
+    if [ -z "$lane_recipe" ]; then lane_key=$(printf '%s\0' "$entry" "${lane_args[@]}" | shasum -a 256 | awk '{print $1}'); fi
+    if [ -z "$admitted" ]; then
+      exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \
+        bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" --fleet-admitted "${admission_args[@]}"
+    fi
+    local admission_key lock_pid
+    admission_key=$(printf '%s\0' "$owner" "$tree" "$lane_key" | shasum -a 256 | awk '{print $1}')
+    if ! IFS= read -r lock_pid <"$orch/.fleet-admission/work-$admission_key.lock/pid" || [ "$lock_pid" != "$PPID" ]; then
+      echo "fleet: heavy-slot re-entry requires the live coordinator admission" >&2
+      return 78
+    fi
   fi
   local command_args=("$@")
   if [ -n "$plugin_entry" ]; then command_args=(node "$skills/$plugin_entry" "$@"); fi
@@ -632,6 +641,9 @@ slot() {
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
     if [ -n "$lock_option" ]; then slot_args+=("$lock_option" "$skills/vibe/scripts/e2e-lock.mjs"); fi
+    if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+      command_args=(node "$here/heavy-payload.mjs" "${command_args[@]}")
+    fi
     if [ -n "$expected_head" ]; then
       command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" bash "$here/slot-lock.sh" --run-payload "${command_args[@]}")
     fi
@@ -690,6 +702,11 @@ slot() {
     remote_base=(node "$remote_entry" "$@")
     remote_command_args=("${remote_base[@]}")
     present+="node $(printf %q "$remote_preflight") $(printf %q "$remote_dir") $(printf %q "$expected_vibe") || $refusal_action 78; "
+  fi
+  if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+    ship+=("skills/fleet-orchestrator/scripts/heavy-payload.mjs")
+    present+="test -f $(printf %q "$remote_scripts/heavy-payload.mjs") || { printf 'fleet: remote display boundary is missing; lane not started\n' >&2; $refusal_action 78; }; "
+    remote_command_args=(node "$remote_scripts/heavy-payload.mjs" "${remote_command_args[@]}")
   fi
   if [ -n "$expected_head" ]; then
     remote_command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" bash "$remote_scripts/slot-lock.sh" --run-payload "${remote_command_args[@]}")

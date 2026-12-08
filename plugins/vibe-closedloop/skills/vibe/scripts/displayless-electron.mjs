@@ -1,48 +1,62 @@
 import { spawnSync } from "node:child_process";
+import path from "node:path";
 import { commandSegments } from "../../../hooks/command-segments.mjs";
 
-const E2E_LANE = /\b(?:test:e2e|test:web-smoke)\b/;
-const DESKTOP_TARGET = /(?:^|[\s/=:])desktop(?=$|[\s/:'"])/;
 const HARNESS_TOOLS = ["dbus-run-session", "xvfb-run", "gnome-keyring-daemon"];
-const LAUNCHER = 'set -o pipefail; printf %s "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || exit; exec xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"';
+const LAUNCHER = `set -o pipefail
+runtime=$(mktemp -d "\${TMPDIR:-/tmp}/vibe-private-display.XXXXXX") || exit
+trap 'rm -rf -- "$runtime"' EXIT
+export XDG_RUNTIME_DIR="$runtime"
+printf %s "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || exit
+xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"`;
 
 export const DESKTOP_RUN_ELSEWHERE = "in cloud validation, which runs the whole Desktop suite, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote";
 export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness on this machine and vibe never launches Electron natively; recorded not-run here, which satisfies nothing: run it ${DESKTOP_RUN_ELSEWHERE}`;
 
-/** Identify the Desktop path, workspace selector, or script suffix. */
-export function targetsDesktop(lane) {
-  return DESKTOP_TARGET.test(lane) || commandSegments(lane, { expandShellPayloads: true }).some(({ words, env }) =>
-    [...words, ...Object.values(env)].some(word => DESKTOP_TARGET.test(word)));
-}
-
-/** Read the pnpm script position after workspace selection. Only an actual Desktop test can earn evidence. */
-export function desktopTestInvocation(lane) {
+// Only an actual package-manager E2E script in one unambiguous workspace can earn evidence.
+function e2eTestInvocation(lane) {
+  if (typeof lane !== "string") return null;
   const [segment, ...other] = commandSegments(lane);
-  if (!segment || other.length || segment.words[0] !== "pnpm") return null;
+  if (!segment || other.length || !["pnpm", "npm", "yarn"].includes(path.basename(segment.words[0] ?? ""))) return null;
   const { words } = segment;
   let index = 1;
-  let desktop = false;
+  let scope;
   for (; index < words.length; index++) {
-    const selector = /^(?:-C|-F|--dir|--filter(?:-prod)?)(?:=(.*))?$/.exec(words[index]);
+    const selector = /^(-C|-F|--dir|--filter(?:-prod)?)(?:=(.*))?$/.exec(words[index]);
     if (!selector) break;
-    const target = selector[1] ?? words[++index];
-    if (!target) return null;
-    desktop ||= DESKTOP_TARGET.test(target);
+    const target = selector[2] ?? words[++index];
+    if (!target || scope) return null;
+    const directory = selector[1] === "-C" || selector[1] === "--dir";
+    if (directory && (path.posix.isAbsolute(target) || target.split("/").includes(".."))) return null;
+    scope = directory
+      ? { directory: path.posix.normalize(target).replace(/\/$/, ""), desktop: path.posix.basename(target) === "desktop" }
+      : { workspace: target, desktop: /^(?:@[\w.-]+\/)?desktop$/.test(target) };
   }
   if (words[index] === "run") index++;
   const script = words[index];
-  return script === "test:e2e:desktop" || (desktop && script === "test:e2e")
-    ? { selected: words.length > index + 1 } : null;
+  if (!["test:e2e", "test:e2e:desktop", "test:web-smoke"].includes(script)) return null;
+  if (script === "test:e2e:desktop" && scope && !scope.desktop) return null;
+  return { scope, script, desktop: !!scope?.desktop || script === "test:e2e:desktop", selected: words.length > index + 1 };
 }
 
-/** Identify commands that might need the Desktop harness, including commands outside the evidence recipe. */
+/** Verify the script and, for repository-bound evidence, the declared Desktop workspace. */
+export function desktopTestInvocation(lane, recipe) {
+  const test = e2eTestInvocation(lane);
+  if (!test?.desktop) return null;
+  if (!recipe) return test;
+  const directory = path.posix.normalize(recipe.dir).replace(/\/$/, "");
+  const matches = test.scope?.directory === directory || test.scope?.workspace === path.posix.basename(directory);
+  return test.script === recipe.script && matches ? test : null;
+}
+
+/** Classify an explicit test recipe label for legacy diagnostics, independent of process admission. */
 export function isDesktopE2eLane(lane) {
-  return E2E_LANE.test(lane) && targetsDesktop(lane);
+  return desktopTestInvocation(lane) !== null;
 }
 
-/** Identify the local web Playwright lane. */
+/** Identify an actual web Playwright test script. */
 export function isWebE2eLane(lane) {
-  return E2E_LANE.test(lane) && !targetsDesktop(lane);
+  return e2eTestInvocation(lane)?.desktop === false;
 }
 
 export function commandOnPath(tool) {
@@ -64,5 +78,10 @@ export function displaylessElectronLaunch(bin, args, inheritedEnv = process.env)
   const env = { ...inheritedEnv };
   delete env.DISPLAY;
   delete env.WAYLAND_DISPLAY;
+  delete env.WAYLAND_SOCKET;
+  delete env.XAUTHORITY;
+  delete env.DBUS_SESSION_BUS_ADDRESS;
+  delete env.BASH_ENV;
+  delete env.ENV;
   return { bin: "dbus-run-session", args: ["--", "bash", "-c", LAUNCHER, "vibe-desktop", bin, ...args], env };
 }

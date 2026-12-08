@@ -21,7 +21,8 @@ const HOST_SCRIPTS = "plugins/vibe/lib/vibe/scripts";
 const PR_CREATE = "plugins/vibe/hooks/pr-create-guard.mjs";
 const FETCHED_DEFAULT = `${HOST_SCRIPTS}/fetched-default.mjs`;
 const PROOF_FILES = [`${HANDOFF}/proof-receipts.mjs`, `${HANDOFF}/proof-scope.mjs`, `${HANDOFF}/proof-parsers.mjs`, FETCHED_DEFAULT];
-const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-record-store.mjs`, `${LANE_SCRIPTS}/lane-run-witness.mjs`];
+const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-record-store.mjs`,
+  `${LANE_SCRIPTS}/lane-run-witness.mjs`, `${LANE_SCRIPTS}/lane-witness-check.mjs`, `${HANDOFF}/lane-execution-evidence.mjs`];
 const NATIVE_LANES = `${HANDOFF}/native-lane-evidence.mjs`;
 const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, NATIVE_LANES, ...LANE_RECORDERS];
 

@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- Apply the displayless harness to standalone Desktop test lanes, including quoted selectors, directory shorthand and selected specs. Require an actual Desktop test script, a runner receipt, and verified fleet admission, keep selected runs partial, and deduplicate retries for the same lane. Refuse direct Desktop launches when the coordinator cannot verify the source checkout.
+- Resolve native test recipes on the execution host and isolate heavy commands from the interactive display. Credit native lanes only from authenticated completion receipts that bind the tested source, executed legs and effective test selection.
 - Keep fleet brief routing independent of tracker-specific ticket prefixes when applying experiment search checks.
 - ISS-15204: Recover fleet writers after plugin updates, verify package and fleet lane evidence for the PR head, keep path exceptions tied to exact ticket criteria and operator rulings, and report all outstanding PR checks together.
 - Fix question and ruling recording, waiting writer alerts, background prompt input, watcher startup, and program instructions after compaction.

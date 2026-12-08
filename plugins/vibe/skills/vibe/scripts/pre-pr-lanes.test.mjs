@@ -59,7 +59,7 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   writeFileSync(report, REPORT);
   const env = { ...process.env, HOME: home, PATH: passingPnpmPath(root) };
   const harnessEnv = desktopHarnessFixture(root, env);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: args[0] === "witness" ? harnessEnv : env });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: ["witness", "run"].includes(args[0]) ? harnessEnv : env });
   const refused = run("check", "--worktree", worktree, "--report", report);
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
@@ -496,7 +496,7 @@ test("without the staging e2e identities the local web e2e lane is recorded not 
   const run = (extra = {}) => spawnSync(process.execPath, [SCRIPT, "check", "--worktree", worktree, "--report", report], { encoding: "utf8", env: { ...env, ...extra } });
   assert.equal(run().status, HARNESS ? 1 : 0, "the Desktop e2e lane is required only where the displayless harness exists");
   const harnessEnv = desktopHarnessFixture(root, env);
-  const lanes = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: args[0] === "witness" ? harnessEnv : env });
+  const lanes = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: ["witness", "run"].includes(args[0]) ? harnessEnv : env });
   lanes("record", "--worktree", worktree, "--head", head, "--command", DESKTOP_E2E, "--result", "pass", "--report", report, ...witnessArgs(lanes, worktree, head, DESKTOP_E2E));
   const skipped = run();
   assert.equal(skipped.status, 0, skipped.stdout);

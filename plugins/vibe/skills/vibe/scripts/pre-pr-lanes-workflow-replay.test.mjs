@@ -134,8 +134,8 @@ function remoteFleet(t) {
 function runRemote(repo, f, env = {}) {
   return spawnSync(process.execPath, [SCRIPT, "run", "--worktree", repo.worktree, "--head", repo.head, "--command", repo.recipe, "--report", repo.report,
     "--fleet-where", "remote", "--fleet-orch", f.orch, "--fleet-owner", "w1"], { encoding: "utf8", timeout: 110_000,
-    env: { ...process.env, HOME: repo.home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", CLAUDECODE: "1",
-      PATH: [path.join(f.root, "bin"), path.dirname(process.execPath), process.env.PATH].join(path.delimiter), SLOT_LOCK_DIR: path.join(f.root, "locks"), ...env } });
+    env: { ...process.env, ...f.bound, HOME: repo.home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", CLAUDECODE: "1",
+      PATH: [f.bound.PATH, path.dirname(process.execPath), process.env.PATH].join(path.delimiter), SLOT_LOCK_DIR: path.join(f.root, "locks"), ...env } });
 }
 
 const records = (repo) => {
@@ -246,7 +246,7 @@ test("a replayed step fetches from the worktree whatever its origin, and a cloud
   }
 });
 
-test("ISS-15204 remote package runs and direct heavy slot jobs record whole-lane witnesses", TIMEOUT, (t) => {
+test("ISS-15204 remote package recipes keep witnesses and opaque heavy commands do not claim a lane", TIMEOUT, (t) => {
   const f = remoteFleet(t);
   const repo = workflowRepo(t, path.join(f.root, "unused.txt"));
   const command = "pnpm turbo run test --filter=api --force";
@@ -263,5 +263,5 @@ test("ISS-15204 remote package runs and direct heavy slot jobs record whole-lane
   const direct = f.run(["remote", "slot", "heavy", "w1", repo.worktree, ...command.split(" ")],
     { HOME: repo.home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "" });
   assert.equal(direct.status, 0, direct.stdout + direct.stderr);
-  assert.notEqual(records(repo)[0].witness.path, record.witness.path);
+  assert.equal(records(repo)[0].witness.path, record.witness.path);
 });
