@@ -3,6 +3,7 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { codexResponse, resumedCodexReply } from "./codex-reply-test-fixtures.mjs";
 import { ciRepository } from "../lib/handoff/scripts/full-ci-fixture.mjs";
 import { prCiDecision, startupFile } from "../skills/vibe/scripts/session-questions.mjs";
 
@@ -41,35 +42,6 @@ test("Codex's user-message event can answer a CI question", (t) => {
   assert.equal(r.decision().choice, "open");
 });
 
-// The rollout envelope and content provenance match Codex CLI's resumed user turn.
-function codexResponse(text, { role = "user", provenance = role } = {}) {
-  return {
-    timestamp: "2026-01-01T00:01:00.000Z",
-    ordinal: 12,
-    type: "response_item",
-    payload: {
-      type: "message",
-      id: "fixture-message",
-      role,
-      content: [{ type: "input_text", text }],
-      internal_chat_message_metadata_passthrough: {
-        turn_id: "fixture-turn",
-        create_time: 1767225660,
-        content_item_kinds: ["unknown"],
-        content_item_metadata: [{ provenance: { type: provenance } }],
-      },
-    },
-    metadata: {
-      history_sequence: 4,
-      sampled_through_sequence: 3,
-      retained_source: { id: { message_id: "fixture-message", turn_id: "fixture-turn", role },
-        revision: "fixture-revision", complete: true },
-      client_authored: false,
-      user_input_order: 1,
-    },
-  };
-}
-
 test("Codex's response item can answer a CI question in a new session", (t) => {
   const r = ciQuestion(t);
   const open = openReply(r.decision());
@@ -84,10 +56,7 @@ test("Codex's response item can answer a CI question in a new session", (t) => {
 test("a response-only user reply after resuming the same Codex rollout opens the PR", (t) => {
   const r = ciQuestion(t);
   const open = openReply(r.decision());
-  r.addRecord({ type: "event_msg", payload: { type: "thread_settings_applied" } });
-  r.addRecord({ type: "event_msg", payload: { type: "task_started", turn_id: "fixture-turn" } });
-  r.addRecord({ type: "turn_context", payload: { turn_id: "fixture-turn" } });
-  r.addRecord(codexResponse(open));
+  resumedCodexReply(open).forEach(r.addRecord);
   assert.equal(r.decision().choice, "open");
   assert.equal(r.decisionRecord().questions[0].answer, open);
 });
