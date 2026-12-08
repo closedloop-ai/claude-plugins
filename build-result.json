@@ -1,0 +1,7 @@
+{
+  "source_head": "de2d762e870d5a8700dd9822d7c706e29990c726",
+  "input_patch_sha256": "718e40340fa002177672bd1ec0b34f33cc4d1ffdf94f1f67533b59265cd8e5c2",
+  "output_patch_sha256": "3139f9352f11d52ec78d39e131b8ee904b04d92903187b509f234f1d61bc67ea",
+  "build_exit": 0,
+  "build_command": "npm ci && npm run build"
+}
