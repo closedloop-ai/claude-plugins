@@ -79,12 +79,34 @@ export function makeHome(prefix) {
   return { root, home, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/** Point account-home lookups at a fixture without making production trust environment overrides. */
+export function nativeHomeFixture(home) {
+  const preload = path.join(home, "native-home.cjs");
+  writeFileSync(preload, `const os = require('node:os'); const original = os.userInfo; os.userInfo = (...args) => ({ ...original(...args), homedir: ${JSON.stringify(home)} });\n`);
+  return { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
+}
+
 /** A PATH whose `pnpm` exits 0, so a fixture's lane commands run and pass under `pre-pr-lanes.mjs witness`. */
 export function passingPnpmPath(root) {
   const bin = path.join(root, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   return `${bin}${path.delimiter}${process.env.PATH}`;
+}
+
+/** Give a fake package runner a Linux displayless harness without starting a display server. */
+export function desktopHarnessFixture(root, env) {
+  const bin = path.join(root, "fixture-desktop-harness");
+  mkdirSync(bin, { recursive: true });
+  for (const [name, script] of Object.entries({
+    "dbus-run-session": 'shift; exec "$@"',
+    "gnome-keyring-daemon": "cat >/dev/null",
+    "xvfb-run": 'shift 2; DISPLAY=:99 exec "$@"',
+  })) writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const platform = path.join(bin, "platform.cjs");
+  writeFileSync(platform, 'Object.defineProperty(process, "platform", { value: "linux" });\n');
+  const options = [env.NODE_OPTIONS, `--require ${JSON.stringify(platform)}`].filter(Boolean).join(" ");
+  return { ...env, PATH: `${bin}${path.delimiter}${env.PATH}`, NODE_OPTIONS: options };
 }
 
 /** The `--witness` arguments for `lane` run under `pre-pr-lanes.mjs witness`, through `run` (a recorded pass needs its run's witness). */

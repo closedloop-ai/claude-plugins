@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -10,7 +10,7 @@ import { bindProvider, copyVibe } from '../../vibe/scripts/test-fixtures.mjs';
 /** A fleet fixture whose node runs capture-guard.mjs for real, with a capture worktree cloned from a bare origin. */
 function captureFixture() {
   const f = fixture();
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*heavy-payload.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const git = (cwd, ...args) => {
     const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -33,7 +33,7 @@ function captureFixture() {
   const entries = () => JSON.parse(readFileSync(join(f.orch, 'captures', 'ISS-1.json'), 'utf8')).captures;
   // A capture's ticket is a tracker ticket only with a tracker bound, so the lead runs bound to the provider this repository ships.
   const home = join(f.root, 'home');
-  const bound = { HOME: home, ...bindProvider(home) };
+  const bound = { ...f.bound, HOME: home, ...bindProvider(home) };
   return { ...f, wt, spec, entries, git, bound, run: (args, env = {}) => f.run(args, { ...bound, ...env }) };
 }
 
@@ -63,6 +63,34 @@ test('a failed --capture command is recorded failed and never blocks the retry',
   const retry = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'true']);
   assert.equal(retry.status, 0, retry.stderr);
   assert.deepEqual(f.entries().map((entry) => entry.status), ['failed', 'ok']);
+});
+
+test('a local capture closes Codex positional prompt stdin and preserves explicit stdin', { timeout: 180_000 }, async (t) => {
+  for (const slot of ['quick', 'heavy']) {
+    const variants = [
+      [['-mexample', 'Review the logs'], false],
+      [['-mexample', '-'], true],
+      [['-mexample', 'resume', '--last', 'Review the logs'], false],
+      [['resume', 'saved-session', '-'], true],
+      [['-i', 'one.png', 'two.png', '--', 'Review the logs'], false],
+      [['--image', 'one.png', 'two.png'], true],
+      [['--image=one.png', 'Review the logs'], false],
+      [['-ione.png', 'Review the logs'], false],
+      [['Review the logs'], false, ['-i', 'one.png', 'two.png', '-C', '.']],
+    ];
+    for (const [args, readsInput, global = []] of variants) {
+      const f = captureFixture();
+      t.after(() => rmSync(f.root, { recursive: true, force: true }));
+      const codex = join(f.root, 'bin', 'codex');
+      writeFileSync(codex, '#!/bin/sh\ncat\n', { mode: 0o755 });
+      const run = startFleet(f, ['local', 'slot', slot, 'writer', f.wt, '--capture', f.spec({}),
+        codex, ...global, 'exec', ...args]);
+      run.child.stdin.end('input sentinel\n');
+      const result = await run.exited;
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout.includes('input sentinel'), readsInput, `${slot} slot, ${JSON.stringify(args)}`);
+    }
+  }
 });
 
 test('AC-4 a remote --capture slot refuses an over-budget capture before the remote slot runs', TIMEOUT, () => {
@@ -208,13 +236,18 @@ test('a SIGTERM before the remote slot starts keeps it from starting and records
 test('a remote capture whose command ignores the stop and exits 0 is recorded ok', { timeout: 40_000 }, async () => {
   const f = captureFixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const wrapperStopped = join(f.root, 'wrapper-stopped');
+  writeFileSync(join(f.root, 'fixture-desktop-harness', 'dbus-run-session'),
+    `#!/usr/bin/env bash\nshift\ntrap 'touch "${wrapperStopped}"; exit 143' TERM\n"$@" &\nwait "$!"\n`);
   const pidFile = join(f.root, 'stubborn.pid');
-  const run = startFleet(f, ['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', `trap '' TERM; echo $$ > ${pidFile}; sleep 2; exit 0`]);
+  const run = startFleet(f, ['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c',
+    `trap '' TERM; echo $$ > ${pidFile}; end=$((SECONDS+15)); while [ ! -e "${wrapperStopped}" ]; do ((SECONDS < end)) || exit 9; sleep 0.05; done; exit 0`]);
   await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
   assert.ok(run.child.pid > 1);
   run.child.kill('SIGTERM');
-  const { code } = await run.exited;
-  assert.equal(code, 0, 'the real remote exit is recorded, not an assumed failure');
+  const { code, stderr } = await run.exited;
+  assert.ok(existsSync(wrapperStopped), stderr);
+  assert.equal(code, 0, `the real remote exit is recorded, not an assumed failure: ${stderr}`);
   assert.deepEqual(f.entries().map((entry) => entry.status), ['ok']);
 });
 
