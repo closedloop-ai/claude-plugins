@@ -211,12 +211,18 @@ def test_hygiene_only_exits_at_gate_a(tmp_path: Path) -> None:
     assert "spawn.json" not in run.snapshots
 
 
-def test_empty_diff_refuses_at_parse_diff(tmp_path: Path) -> None:
+def test_empty_diff_refuses_at_parse_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """ISS-11126: base-only repo → empty diff → run-prefix stops at parse-diff.
 
     An empty diff used to walk the fast path to a clean review of nothing,
     which is what a review resolved against the wrong checkout looks like.
+    The refused run leaves no parseable artifacts, so snapshotting is skipped.
     """
+    import prefix_golden_harness
+
+    monkeypatch.setattr(prefix_golden_harness, "collect_snapshots", lambda *_a: {})
     _snapshots, statuses = run_prefix_fixture_via_runner(tmp_path, empty_diff_fixture())
     assert [(s["next_action"], s["failed_stage"]) for s in statuses] == [
         ("error", "stage_05_parse_diff"),
