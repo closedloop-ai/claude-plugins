@@ -1,0 +1,7 @@
+{
+  "source_head": "de2d762e870d5a8700dd9822d7c706e29990c726",
+  "input_patch_sha256": "c28fa7f0e304241b1280c9df499327db4e78e7b5abf47877127ae0af72852d4e",
+  "output_sha256": "a173cc0d90548dbaeae5c039bdd288ef813c4beb3135975274b6609a7d5da813",
+  "build_exit": 0,
+  "build_command": "npm run build (from tools/vibe-closedloop-build)"
+}
