@@ -158,7 +158,7 @@ test("ISS-15030 AC-8 a fleet chat launches read-only and operational workers, an
   const rulings = path.join(fleetHome, "programs", "bugs", "rulings.md");
   const transcript = path.join(root, "transcript.jsonl");
   writeFileSync(transcript, JSON.stringify({ type: "user", message: { content: "Base directory for this skill: /cache/vibe/1.1.119/skills/fleet-orchestrator" } }) + "\n");
-  const env = { FLEET_HOME: fleetHome, HOME: root };
+  const env = { FLEET_HOME: fleetHome, HOME: root, FIXTURE_SUBJECT: "lane log" };
   const launch = (prompt) => fleetLaunchGuard({ tool_name: "Agent", session_id: "chat-fixture", transcript_path: transcript, cwd: root,
     tool_input: { subagent_type: "general-purpose", prompt } }, root, env);
   const denied = (result) => result?.decision === "deny";
@@ -189,6 +189,21 @@ test("ISS-15030 AC-8 a fleet chat launches read-only and operational workers, an
     assert.match(direct(`codex ${subcommand} 'Tickets: ISS-15031\nFix the check.'`)?.reason, /ISS-15031 outside vibe/);
     assert.match(direct(`codex ${subcommand} 'Fix the check.'`)?.reason, /writer.*Tickets:/);
   }
+  assert.equal(direct('codex exec "Worker role: read-only\nRead the $FIXTURE_SUBJECT."'), null);
+  assert.equal(direct('codex exec -mexample "Worker role: read-only\nRead the logs."'), null);
+  assert.equal(direct('codex exec --json resume --last "Worker role: read-only\nRead the logs."'), null);
+  assert.equal(direct('codex exec fork old-session "Worker role: read-only\nRead the logs."'), null);
+  assert.match(direct('codex exec resume "Worker role: read-only"')?.reason, /writer.*Tickets:/);
+  assert.equal(direct('codex exec -i one.png two.png -- "Worker role: read-only\nRead the logs."'), null);
+  assert.match(direct('codex exec -i one.png "Worker role: read-only"')?.reason, /writer.*Tickets:/);
+  assert.equal(direct('codex exec --image=one.png "Worker role: read-only\nRead the logs."'), null);
+  assert.equal(direct('codex -i one.png two.png -C . exec "Worker role: read-only\nRead the logs."'), null);
+  assert.match(direct('codex --image one.png two.png -C . exec "Fix the check."')?.reason, /writer.*Tickets:/);
+  assert.match(direct('codex exec -m"Worker role: read-only" "Fix the check."')?.reason, /writer.*Tickets:/);
+  assert.equal(direct('codex exec "Worker role: ${UNSET_FIXTURE_ROLE:-read-only}\nRead the logs."'), null);
+  assert.match(direct('maybe && UNSET_FIXTURE_ROLE=writer; codex exec "Worker role: ${UNSET_FIXTURE_ROLE:-read-only}\nRead the logs."')?.reason, /writer.*Tickets:/);
+  assert.equal(direct('UNSET_FIXTURE_ROLE=""; codex exec "Worker role: ${UNSET_FIXTURE_ROLE:-read-only}\nRead the logs."'), null);
+  assert.match(direct('codex exec "Worker role: $UNKNOWN_ROLE\nRead the logs."')?.reason, /writer.*Tickets:/);
   assert.match(direct("codex exec --output-last-message 'Worker role: read-only' 'Fix the check.'")?.reason, /writer.*Tickets:/);
   assert.match(direct("codex exec 'Worker role: operational' && codex exec 'Fix the check.'")?.reason, /writer.*Tickets:/);
 

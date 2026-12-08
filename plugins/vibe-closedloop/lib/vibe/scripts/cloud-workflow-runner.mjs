@@ -426,6 +426,11 @@ if (runsAsScript(import.meta.url)) {
     const needsBase = definition.job.steps.some(step => step.run?.includes(BASE_REF));
     const base = needsBase ? pullRequestBase(checkout) : null;
     workflowCheckoutHistory(checkout, definition, base, commit);
+    const baseFile = path.join(plan, "base-commit");
+    if (base && existsSync(baseFile) &&
+        git(checkout, ["rev-parse", "--verify", `refs/remotes/origin/${base}^{commit}`]).trim() !== readFileSync(baseFile, "utf8")) {
+      refuse("workflow default branch moved before this lane fetched it");
+    }
     outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base, repaired: repair?.partlyInstalled ?? [], log }).exitCode };
   } catch (error) {
     const reason = redactUserinfo(String(error.message).replace(/\s+/g, " ").slice(0, 300));

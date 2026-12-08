@@ -126,7 +126,7 @@ function remoteFleet(t) {
   writeFileSync(path.join(f.orch, "config.env"), remoteConfig(f.root));
   const shim = path.join(f.root, "bin", "node");
   writeFileSync(shim, readFileSync(shim, "utf8").replace("#!/usr/bin/env bash\n",
-    `#!/usr/bin/env bash\nif [[ "$1" == *workflow-lane-replay.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
+    `#!/usr/bin/env bash\nif [[ "$1" == *workflow-lane-replay.mjs || "$1" == *lane-run-witness.mjs || "$1" == *pre-pr-lanes.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
   writeFileSync(path.join(f.root, "bin", "uv"), "#!/bin/sh\nprintf 'fixture uv\\n'\n", { mode: 0o755 });
   return f;
 }
@@ -134,8 +134,8 @@ function remoteFleet(t) {
 function runRemote(repo, f, env = {}) {
   return spawnSync(process.execPath, [SCRIPT, "run", "--worktree", repo.worktree, "--head", repo.head, "--command", repo.recipe, "--report", repo.report,
     "--fleet-where", "remote", "--fleet-orch", f.orch, "--fleet-owner", "w1"], { encoding: "utf8", timeout: 110_000,
-    env: { ...process.env, HOME: repo.home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", CLAUDECODE: "1",
-      PATH: [path.join(f.root, "bin"), path.dirname(process.execPath), process.env.PATH].join(path.delimiter), SLOT_LOCK_DIR: path.join(f.root, "locks"), ...env } });
+    env: { ...process.env, ...f.bound, HOME: repo.home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", CLAUDECODE: "1",
+      PATH: [f.bound.PATH, path.dirname(process.execPath), process.env.PATH].join(path.delimiter), SLOT_LOCK_DIR: path.join(f.root, "locks"), ...env } });
 }
 
 const records = (repo) => {
@@ -244,4 +244,24 @@ test("a replayed step fetches from the worktree whatever its origin, and a cloud
     const cloud = runWorkflowLane({ checkout: repo.worktree, commit: repo.head, definition, work, base: "main" });
     assert.deepEqual([cloud.exitCode, readFileSync(seen, "utf8").trim()], [128, origin], origin);
   }
+});
+
+test("ISS-15204 remote package recipes keep witnesses and opaque heavy commands do not claim a lane", TIMEOUT, (t) => {
+  const f = remoteFleet(t);
+  const repo = workflowRepo(t, path.join(f.root, "unused.txt"));
+  const command = "pnpm turbo run test --filter=api --force";
+  writeFileSync(repo.report, `    ${command}\n`);
+  writeFileSync(path.join(f.root, "bin", "pnpm"), "#!/bin/sh\nprintf 'ran the exact package test\\n'\n", { mode: 0o755 });
+  const result = runRemote({ ...repo, recipe: command }, f);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const [record] = records(repo);
+  assert.equal(record.command, command);
+  assert.equal(record.result, "pass");
+  const witness = JSON.parse(readFileSync(record.witness.path, "utf8"));
+  assert.equal(witness.head, repo.head);
+  assert.match(readFileSync(witness.log.path, "utf8"), /ran the exact package test/);
+  const direct = f.run(["remote", "slot", "heavy", "w1", repo.worktree, ...command.split(" ")],
+    { HOME: repo.home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "" });
+  assert.equal(direct.status, 0, direct.stdout + direct.stderr);
+  assert.equal(records(repo)[0].witness.path, record.witness.path);
 });

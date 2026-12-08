@@ -276,6 +276,8 @@ and any migration), the backend checks when it did. If a later inventory run
 reports `backendChanged` true (a fix or a behavior answer added backend code),
 use the backend checks from then on and update the internal checklist.
 Its `serverOnly` true skips step 4, Desktop runs and visual QA (record why).
+A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and include its inventory disclosure in the PR body.
+
 The checklist stops immediately when `blocking.forbiddenPaths` is false
 (every `forbidden` or `outsideAllowed` path; only inventory-proven
 `shrinkOnlyAllowlists` entries are exempt) or `blocking.diffRulesClear` is

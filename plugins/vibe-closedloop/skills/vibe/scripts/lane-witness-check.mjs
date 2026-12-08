@@ -1,12 +1,13 @@
-import { isDeepStrictEqual } from "node:util";
 import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+import { laneExecutionProblem } from "../../../lib/handoff/scripts/lane-execution-evidence.mjs";
+import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { environmentalSkipProblem, readLaneOutcomes } from "./lane-outcomes.mjs";
 
 export const LANE_LOG_MAX_BYTES = 100 * 1024 * 1024;
 
 /** Why a lane record no longer matches its run witness, or null when its head, tree, command and environment do. */
-export function witnessProblem(record) {
-  if (record?.ranOn?.source === "cloud-worker" && record.result === "pass") return cloudWitnessProblem(record);
+export function witnessProblem(record, { workflow } = {}) {
+  if (record?.ranOn?.source === "cloud-worker" && record.result === "pass") return cloudWitnessProblem(record, workflow);
   if (!record?.witness) {
     if (record?.result !== "env-skip" && (record?.recordedBy !== "record" || record.result !== "pass")) return null;
     return "it has no run witness";
@@ -27,25 +28,40 @@ export function witnessProblem(record) {
   } catch (error) {
     return `its witness or log changed or cannot be read: ${error.message}`;
   }
-  if (witness.head !== (record.ranOn?.proofCommit ?? record.head) || record.head !== record.source?.head) return "head differs from its witness";
-  if (witness.source?.treeSha256 !== record.source?.treeSha256 || (record.ranOn && witness.gitTree !== record.ranOn.gitTree)) return "tree differs from its witness";
-  if (witness.command !== record.command || (record.ranOn && witness.command !== record.ranOn.command)) return "command differs from its witness";
-  if (!isDeepStrictEqual(witness.environment ?? {}, record.environment ?? {})) return "environment differs from its witness";
-  if (record.result === "pass" && witness.exitCode !== 0) return `the witnessed run exited ${witness.exitCode}, not a pass`;
-  return null;
+  if (record.head !== record.source?.head) return "head differs from its witness";
+  if (record.ranOn && witness.gitTree !== record.ranOn.gitTree) return "tree differs from its witness";
+  if (record.ranOn && witness.command !== record.ranOn.command) return "command differs from its witness";
+  return laneExecutionProblem({
+    head: record.ranOn?.proofCommit ?? record.head, tree: record.source?.treeSha256,
+    recipe: record.command, selection: record.environment ?? {},
+  }, {
+    head: witness.head, tree: witness.source?.treeSha256, recipe: witness.command, selection: witness.environment ?? {},
+    mode: witness.mode ?? "executed", exitCode: witness.exitCode,
+  }, { requirePass: record.result === "pass" });
 }
 
 /** A cloud workflow recipe carries its environment in the committed recipe, and its log hash in the host result. */
-function cloudWitnessProblem({ cloudEvidence, runLog, ranOn, source, head, command, environment }) {
+function cloudWitnessProblem({ cloudEvidence, runLog, ranOn, source, head, command, environment }, workflow) {
   try {
     const result = JSON.parse(readEvidence(cloudEvidence.path, cloudEvidence).text);
-    if (result.commit !== head || head !== ranOn.proofCommit || head !== source.head) return "head differs from its witness";
-    if (result.provenance?.gitTree !== ranOn.gitTree) return "tree differs from its witness";
-    if (result.provenance.host !== ranOn.host || result.repository !== ranOn.repository) return "runner differs from its witness";
+    if (head !== ranOn.proofCommit || head !== source.head || head !== result.provenance?.commit) return "head differs from its witness";
+    if (command !== ranOn.command) return "command differs from its witness";
+    if (result.provenance?.remote !== "true" || githubRepository(result.provenance.origin) !== ranOn.repository) {
+      return "runner differs from its witness";
+    }
+    if (workflow && (workflow.gitTree !== ranOn.gitTree || workflow.repository !== ranOn.repository || workflow.lane !== ranOn.lane)) {
+      return "committed workflow checkout or lane differs from its witness";
+    }
     const lane = result.lanes.find((item) => item.name === ranOn.lane);
-    if (lane?.command !== command || command !== ranOn.command) return "command differs from its witness";
-    if (environment && Object.keys(environment).length) return "environment differs from its witness";
-    if (lane.exitCode !== 0) return `the witnessed run exited ${lane.exitCode}, not a pass`;
+    const problem = laneExecutionProblem({
+      head, tree: ranOn.gitTree, issuer: ranOn.host, repository: ranOn.repository, recipe: command,
+      selection: environment ?? {}, ...(workflow ? { workflow: workflow.source } : {}),
+    }, {
+      head: result.commit, tree: result.provenance.gitTree, issuer: result.provenance.host,
+      repository: result.repository, recipe: lane?.command, selection: {}, workflow: result.laneSource,
+      mode: lane?.mode ?? (lane?.passed === true ? "executed" : null), exitCode: lane?.exitCode,
+    }, { requirePass: true });
+    if (problem) return problem;
     const streams = [...Object.values(lane.privateStreams ?? {}), lane.combinedOutput].filter(Boolean);
     if (!streams.some((stream) => stream.sha256 === runLog.sha256) ||
         evidenceFingerprint(runLog.path, LANE_LOG_MAX_BYTES).sha256 !== runLog.sha256) return "its log differs from the witnessed cloud output";

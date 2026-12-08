@@ -107,9 +107,8 @@
 // not running: a watcher left unarmed overnight let writers' questions sit
 // unanswered for 7 hours.
 
-import { branchComparisonBase, ghHead, ghOid, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem, releaseSuiteProblem } from "./board-release.mjs";
-import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
-export { readyVisualQaProblem, releaseSuiteProblem };
+import { branchComparisonBase, ghHead, ghOid, unreadyCommits, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem, releaseSuiteProblem } from "./board-release.mjs";
+export { unreadyCommits, readyVisualQaProblem, releaseSuiteProblem };
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
@@ -309,37 +308,6 @@ function pushedHeads(board, texts) {
     }
   }
   return pushed;
-}
-
-/** Inspect active writers' ahead commits, excluding their target base and fetched default ancestry. */
-export function unreadyCommits(board, pushed = {}, pullState = (row) => ghOid(row, "state")) {
-  const problems = [];
-  for (const [name, row] of Object.entries(board.writers)) {
-    if (!row.worktree || row.where === 'remote' || row.retiredAt || row.status?.trim().toUpperCase() === "DONE") continue;
-    if (row.pr && row.repo && pullState(row) === "MERGED") continue;
-    const git = (...args) => repositoryGit(row.worktree, args);
-    try {
-      let base = pushed[name];
-      if (!base) {
-        try { base = git('rev-parse', '@{upstream}'); }
-        catch { base = null; }
-      }
-      const declared = new Set([...(row.readyHeads ?? []), row.ready].filter(Boolean).flatMap(sha => {
-        try { return [git('rev-parse', '--verify', `${sha}^{commit}`)]; }
-        catch { return []; }
-      }));
-      const trusted = trustedBaseOid(row, git, base);
-      if (!trusted) throw new Error('Cannot establish the repository default or a recorded trusted base');
-      if (!base) base = git('merge-base', 'HEAD', trusted);
-      const inherited = [...new Set([trusted, fetchedDefaultBranch(git)?.oid].filter(Boolean))];
-      for (const sha of git('rev-list', `${base}..HEAD`, '--not', ...inherited).split('\n').filter(Boolean)) {
-        if (!declared.has(sha)) problems.push(`UNREADY-COMMIT ${name} ${sha}: local commit ahead of ${base} was not declared push-ready`);
-      }
-    } catch {
-      problems.push(`PUSH-READY-UNKNOWN ${name}: cannot inspect local history or resolve its pushed base; restore the worktree/base before pushing`);
-    }
-  }
-  return problems;
 }
 
 /** Warn once a locally finished single writer has spent fifteen minutes without a published branch or recorded PR. */
@@ -568,7 +536,7 @@ async function main(argv) {
       pr: { type: "string" }, repo: { type: "string" }, head: { type: "string" }, status: { type: "string" }, deps: { type: "string" },
       to: { type: "string" }, kind: { type: "string" }, reference: { type: "string" },
       pushed: { type: "string", multiple: true }, threads: { type: "string", multiple: true }, now: { type: "string" },
-      runtime: { type: "string" }, owner: { type: "string" }, text: { type: "string" }, ready: { type: "string" }, id: { type: "string" },
+      runtime: { type: "string" }, owner: { type: "string" }, text: { type: "string" }, ready: { type: "string" }, id: { type: "string" }, "waiting-on-operator": { type: "boolean" },
       worktree: { type: "string" }, base: { type: "string" }, where: { type: "string" }, tickets: { type: "string" }, writer: { type: "string" }, closed: { type: "string" },
       evidence: { type: "string" }, "keep-local": { type: "string" }, "ruling-source": { type: "string" },
       "scope-locked": { type: "string" },
@@ -783,15 +751,22 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const change = board.deliveries[values.id];
     if (action === "question") {
       if (!values.text?.trim()) throw new Error("question needs --text <the question and the default you proceed on>.");
-      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at };
+      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at,
+        ...(values["waiting-on-operator"] ? { waitingOnOperator: true } : {}) };
     } else if (action === "ack" && !board.questions[key] && change?.kind === "scope" && change.to.includes(name)) {
       change.acked = { ...change.acked, [name]: at };
     } else if (!board.questions[key]) {
       throw new Error(`no question or scope change ${values.id} for ${name} is recorded.`);
     } else if (action === "answered") {
+      if (board.questions[key].waitingOnOperator && !values.text?.trim()) {
+        throw new Error("record the operator's answer with --text.");
+      }
       board.questions[key].answeredAt = at;
       if (values.text?.trim()) board.questions[key].answer = values.text.trim();
     } else {
+      if (board.questions[key].waitingOnOperator && !board.questions[key].answeredAt) {
+        throw new Error(`record an answer to ${values.id} before acknowledging it.`);
+      }
       delete board.questions[key];
     }
     write(orchDir, board, `${name} ${action} ${values.id}`, at);

@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { lanesTouchedSince } from "./pre-pr-lanes.mjs";
-import { git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
 
 // A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.
 delete process.env.VIBE_LAUNCHED_AGENT;
@@ -31,8 +31,8 @@ function fixture(t) {
   };
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, REPORT);
-  const pnpmPath = passingPnpmPath(root);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: pnpmPath } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home, PATH: passingPnpmPath(root) });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
   // AC-5: a recorded pass needs its run's witness, so each pass is witnessed first.
   const pass = (head, lane) => run("record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report, ...witnessArgs(run, worktree, head, lane));
   const request = (boundary, files) => {

@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProvider, PROVIDER_BINDING } from "./test-fixtures.mjs";
 import { fleetLaneInvocation, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
-import { git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
 import { graphSelectionFromItem } from "./lane-graph.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -57,7 +57,9 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   git(worktree, ["commit", "--quiet", "-m", "base"], home);
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, REPORT);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: passingPnpmPath(root) } });
+  const env = { ...process.env, HOME: home, PATH: passingPnpmPath(root) };
+  const harnessEnv = desktopHarnessFixture(root, env);
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: ["witness", "run"].includes(args[0]) ? harnessEnv : env });
   const refused = run("check", "--worktree", worktree, "--report", report);
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
@@ -289,7 +291,8 @@ function witnessFixture(t, prefix) {
   const lane = "node --version";
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, `    ${lane}\n`);
-  const run = (env, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, ...env } });
+  const harnessEnv = desktopHarnessFixture(root, { ...process.env, HOME: home });
+  const run = (env, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...harnessEnv, ...env } });
   const records = path.join(gitDir, "vibe-lane-results.json");
   return { root, worktree, head, gitDir, lane, report, run, records };
 }
@@ -421,7 +424,8 @@ test("a result names the commit it ran: a run refuses another HEAD or a modified
   const old = git(worktree, ["rev-parse", "HEAD"], home).trim();
   git(worktree, ["commit", "--quiet", "--allow-empty", "-m", "the PR head"], home);
   const intended = git(worktree, ["rev-parse", "HEAD"], home).trim();
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
   const pass = 'node -e "process.exit(0)"';
   const movedCommand = `node -e "require('node:child_process').execFileSync('git',['checkout','--quiet','${old}'])"`;
   const report = path.join(root, "lanes.txt");
@@ -466,7 +470,8 @@ test('a lane detects uncommitted edits during a run and invalidates stale eviden
   const mutation = `node -e "require('fs').writeFileSync('a.txt','changed')"`;
   const report = path.join(root, 'lanes.txt');
   writeFileSync(report, `    ${pass}\n    ${mutation}\n`);
-  const run = (action, ...args) => spawnSync(process.execPath, [SCRIPT, action, '--worktree', wt, '--report', report, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home });
+  const run = (action, ...args) => spawnSync(process.execPath, [SCRIPT, action, '--worktree', wt, '--report', report, ...args], { encoding: 'utf8', env });
   assert.equal(run('run', '--head', head, '--command', pass).status, 0);
   const changed = run('run', '--head', head, '--command', mutation);
   assert.equal(changed.status, 1, changed.stdout);
@@ -493,7 +498,8 @@ test("without the staging e2e identities the local web e2e lane is recorded not 
   delete env[STAGING_IDENTITY_KEY];
   const run = (extra = {}) => spawnSync(process.execPath, [SCRIPT, "check", "--worktree", worktree, "--report", report], { encoding: "utf8", env: { ...env, ...extra } });
   assert.equal(run().status, HARNESS ? 1 : 0, "the Desktop e2e lane is required only where the displayless harness exists");
-  const lanes = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
+  const harnessEnv = desktopHarnessFixture(root, env);
+  const lanes = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: ["witness", "run"].includes(args[0]) ? harnessEnv : env });
   lanes("record", "--worktree", worktree, "--head", head, "--command", DESKTOP_E2E, "--result", "pass", "--report", report, ...witnessArgs(lanes, worktree, head, DESKTOP_E2E));
   const skipped = run();
   assert.equal(skipped.status, 0, skipped.stdout);
@@ -555,7 +561,8 @@ test("two failed exit codes need matching assertions before a lane is main-preex
   writeFileSync(report, `OUTSIDE THE TURBO GRAPH: 1 lane(s).\n    ${lane}      (1 changed path(s))\n`);
   const sessionReport = path.join(root, "session-lane.txt");
   writeFileSync(sessionReport, `OUTSIDE THE TURBO GRAPH: 1 lane(s).\n    ${sessionCommand}\n`);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
   assert.deepEqual(missingLanes([lane], [{ command: lane, head, laneKey: "scope1", result: "main-preexisting", mainSha }], { laneKey: "scope1" }), [lane], "a shared exit status proves no assertion");
   assert.deepEqual(missingLanes([lane], [{ command: lane, head, laneKey: "scope1", result: "main-preexisting" }], { laneKey: "scope1" }), [lane], "it names the main it failed on");
   const records = path.join(worktree, ".git", "vibe-lane-results.json");
@@ -586,8 +593,9 @@ test("lanes of one pool finishing together all keep their records", async (t) =>
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, `${lanes.map((lane) => `    ${lane}`).join("\n")}\n`);
   const { spawn } = await import("node:child_process");
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home });
   const runs = lanes.map((lane) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [SCRIPT, "run", "--worktree", worktree, "--head", head, "--command", lane, "--report", report], { env: { ...process.env, HOME: home }, stdio: "ignore" });
+    const child = spawn(process.execPath, [SCRIPT, "run", "--worktree", worktree, "--head", head, "--command", lane, "--report", report], { env, stdio: "ignore" });
     child.on("close", resolve);
   }));
   assert.deepEqual(await Promise.all(runs), lanes.map(() => 0));
@@ -615,7 +623,8 @@ test("a changed story in a package with no typecheck script adds the story typec
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\ncat "${bin}/output"\nexit "$(cat "${bin}/status")"\n`, { mode: 0o755 });
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: worktree, env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: worktree, env });
   const lane = `node ${JSON.stringify(path.join(path.dirname(SCRIPT), "story-typecheck.mjs"))} --worktree . --base ${base}`;
   const refused = run("check", "--worktree", worktree, "--report", report);
   assert.equal(refused.status, 1);
@@ -659,7 +668,8 @@ function ranOnFixture(t) {
   const pass = 'node -e "process.exit(0)"';
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, `    ${pass}\n`);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
   git(slot, ["checkout", "--quiet", "--detach", proof], home);
   const witnessed = run("witness", "--worktree", slot, "--head", proof, "--command", pass, "--env", "E2E_CHANGED_SPECS");
   assert.equal(witnessed.status, 0, witnessed.stderr);

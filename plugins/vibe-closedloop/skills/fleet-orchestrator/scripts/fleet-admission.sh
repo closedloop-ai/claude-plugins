@@ -42,7 +42,7 @@ for lock in "${locks[@]}"; do
   printf '%s\n' "$tree" >"$lock/tree"
   held+=("$lock")
 done
-"$@" &
+"$@" <&0 &
 child=$!
 set +e
 wait "$child"

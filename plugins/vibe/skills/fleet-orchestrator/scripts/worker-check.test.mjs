@@ -515,3 +515,21 @@ test('a failing sweep never fails the pass, and only the loop command sweeps', a
   assert.match(readFileSync(path.join(quiet.dir, CLEANUP_EVENT), 'utf8'), /^- local: RETIRED gone: worktree .*gone no longer exists/m,
     'the loop command runs the real local sweep');
 });
+
+test("waiting on an operator question suppresses only idle warnings until answered", (t) => {
+  const { dir, env } = program(t);
+  const quiet = working({ updatedAt: ago(31) });
+  writeBoard(dir, { writers: { w1: quiet } });
+  const boardScript = fileURLToPath(new URL('./board.mjs', import.meta.url));
+  const change = (action, ...args) => spawnSync(process.execPath, [boardScript, dir, action, 'w1', '--id', 'approval', ...args], { env, encoding: 'utf8' });
+  const current = () => JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  const check = () => findings({ board: current(), activity: () => NOW - 31 * 60_000 });
+  assert.equal(change('question', '--text', 'Approval?', '--waiting-on-operator').status, 0);
+  assert.deepEqual(check(), []);
+  assert.match(change('ack').stderr, /answer/);
+  assert.deepEqual(check(), []);
+  assert.equal(change('answered', '--text', 'Approved.').status, 0);
+  assert.deepEqual(check().map(line => line.split(" ")[0]), ["WRITER-QUIET", "NOTHING-RUNNING"]);
+  assert.equal(change('ack').status, 0);
+  assert.equal(current().questions['w1/approval'], undefined);
+});

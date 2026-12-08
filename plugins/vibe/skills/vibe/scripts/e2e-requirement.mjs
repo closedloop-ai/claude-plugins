@@ -27,8 +27,10 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
-import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
+import { laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
+import { DESKTOP_RUN_ELSEWHERE, desktopTestInvocation, isDesktopE2eLane, isWebE2eLane } from "./displayless-electron.mjs";
+import { verifiedNativeReceipts, verifiedExecutedLegs } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 
 const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -36,10 +38,6 @@ const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provi
 export const E2eSurface = Object.freeze({ Web: "web", Desktop: "desktop" });
 export const NO_GRAPH = "no graph test selection for this change: the changes job's changed-spec union applies";
 export const FULL_LANE = "full";
-// The repo's web Playwright lanes (`pnpm test:e2e`, `pnpm test:web-smoke`); a lane naming desktop is the Electron one.
-const WEB_E2E_LANE = /\b(?:test:e2e|test:web-smoke)\b/;
-// Match the desktop path, workspace selector, or the npm script suffix used by the runners.
-const DESKTOP_LANE = /(?:^|[\s/=:])desktop(?=$|[\s/:'"])/;
 const STORY = /\.stories\.[cm]?[jt]sx?$/;
 const SPEC = /\.spec\.[cm]?[jt]sx?$/;
 const STORY_URL = `iframe.html${"?id="}`;
@@ -56,7 +54,7 @@ const GREP_BUFFER = 256 * 1024 * 1024;
 // Where a lane this machine recorded not-run does run (orchestrator ruling).
 export const RUN_ELSEWHERE = Object.freeze({
   [E2eSurface.Web]: "in the containerized web lane, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote",
-  [E2eSurface.Desktop]: "in cloud validation, which runs the whole Desktop suite, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote",
+  [E2eSurface.Desktop]: DESKTOP_RUN_ELSEWHERE,
 });
 // Lane results pre-pr-lanes.mjs check accepts as a run of the lane (a cached record is not one; not-run is left to CI).
 const RAN_RESULTS = new Set(["pass", "env-skip", "main-preexisting"]);
@@ -117,55 +115,51 @@ function specReason(row) {
   return ids.length ? `changed, reached by an added file, or naming a changed story (${ids.join(", ")})` : "changed or reached by an added file";
 }
 
-/** Whether a lane is the repo's local web e2e lane. */
-export function isWebE2eLane(lane) {
-  return WEB_E2E_LANE.test(lane) && !DESKTOP_LANE.test(lane);
-}
-
-/** Whether a lane is the repo's Desktop Electron e2e lane. */
-export function isDesktopE2eLane(lane) {
-  return WEB_E2E_LANE.test(lane) && DESKTOP_LANE.test(lane);
-}
+export { isDesktopE2eLane, isWebE2eLane };
 
 /** The e2e surface a recorded lane command runs, or null: the web Playwright lane or its containerized form, or the Desktop one. */
-export function laneSurface(command) {
-  if (isDesktopE2eLane(command)) return E2eSurface.Desktop;
-  if (isWebE2eLane(command) || (!DESKTOP_LANE.test(command) && containerizedIntent("sh", ["-c", command]))) return E2eSurface.Web;
+export function laneSurface(command, desktopRecipe) {
+  if (desktopTestInvocation(command, desktopRecipe)) return E2eSurface.Desktop;
+  if (isWebE2eLane(command) || containerizedIntent("sh", ["-c", command])) return E2eSurface.Web;
   return null;
-}
-
-/** A plain full-lane name is insufficient when the command or its witnessed environment filters the run. */
-function ranWholeE2e({ command, environment, targeted }) {
-  if (targeted || /\btest:web-smoke\b/.test(command)) return false;
-  const args = /(?:^|\s)(?:--(?:grep(?:-invert)?|project|shard|last-failed|only-changed|list)|-g)(?=\s|=|$)/;
-  if (args.test(command) || /\btest:e2e\b.*\s[^\s]*\.spec\.[cm]?[jt]sx?/.test(command)) return false;
-  return !E2E_SELECTION_KEYS.some((key) => {
-    const assignment = new RegExp(`(?:^|\\s)${key}=(?:"([^"]*)"|'([^']*)'|([^\\s]*))`).exec(command);
-    return Boolean(assignment ? (assignment[1] ?? assignment[2] ?? assignment[3]) : environment?.[key]);
-  });
 }
 
 /**
  * The e2e evidence pre-pr-lanes.mjs recorded for `head` (default: the worktree's HEAD) in the session's lane records.
- * `receipts`: one per witnessed e2e lane run that `check` accepts as run (`pass`, `env-skip`, `main-preexisting`), `full`
- * when it ran without a spec, tag, shard or project filter, with the known specs otherwise. `notRun`: the e2e lanes recorded not-run, with the record's reason
+ * `receipts`: verified native execution legs and separately recorded targeted or exceptional outcomes.
+ * Only a verified matching execution leg can establish full suite coverage. `notRun`: the e2e lanes recorded not-run, with the record's reason
  * and the skip ruling it quotes (`{ id, source }`, else null); only a quoted ruling lets one stand in for a run. `graphSelection`: the union of the graph selections the targeted records carry,
  * null when none does. No records (a worktree outside a vibe session) is empty evidence; an unparseable file throws.
  */
-export function recordedE2eEvidence(worktree, { head } = {}) {
+export function recordedE2eEvidence(worktree, { head, native = false, binding } = {}) {
   const empty = { graphSelection: null, receipts: [], notRun: [] };
   let file;
   try { file = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), LANE_RECORDS_FILE); } catch { return empty; }
   let text;
-  try { text = readFileSync(file, "utf8"); } catch (error) { if (error?.code === "ENOENT") return empty; throw error; }
+  try { text = readFileSync(file, "utf8"); } catch (error) { if (error?.code !== "ENOENT") throw error; text = "[]"; }
   const records = JSON.parse(text);
   if (!Array.isArray(records)) throw new Error(`${file} is not a list of lane records`);
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
-  const current = records.filter((record) => record?.head === at && typeof record.command === "string" && laneSurface(record.command));
+  const desktopRecipe = declaredRecipes(worktree, binding)?.e2e?.desktopLane;
+  const surface = command => laneSurface(command, desktopRecipe);
+  const current = records.filter((record) => record?.head === at && typeof record.command === "string" && surface(record.command));
   const ran = current.filter((record) => RAN_RESULTS.has(record.result) && laneRunCommit(record) === at && !witnessProblem(record));
-  const receipts = ran.map((record) => ({ surface: laneSurface(record.command), lane: record.command, result: record.result,
-    full: ranWholeE2e(record), specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [] }));
-  const notRun = current.filter((record) => record.result === "not-run").map((record) => ({ surface: laneSurface(record.command),
+  // Legacy witness logs and command strings can establish an explicit exception,
+  // but cannot establish that a successful test covered a whole E2E suite.
+  const receipts = ran.filter(record => record.result !== "pass" || record.targeted).map(record => ({
+    surface: surface(record.command), lane: record.command, result: record.result, full: false,
+    specs: Array.isArray(record.targeted?.specs) ? [...record.targeted.specs] : [],
+  }));
+  if (native) {
+    for (const receipt of verifiedNativeReceipts(worktree, at)) {
+      for (const { id, surface, selection } of verifiedExecutedLegs(receipt)) {
+        if (surface !== E2eSurface.Desktop && surface !== E2eSurface.Web) continue;
+        receipts.push({ surface, lane: id, result: "pass",
+          full: selection.mode === "full" && selection.shard === null, specs: selection.shard === null ? selection.specs : [] });
+      }
+    }
+  }
+  const notRun = current.filter((record) => record.result === "not-run").map((record) => ({ surface: surface(record.command),
     lane: record.command, reason: record.reason ?? null, ruling: quotedRuling(record) }));
   let graphSelection = null;
   for (const result of ran.map((record) => record.targeted?.graph?.result).filter(Boolean)) {
@@ -182,16 +176,20 @@ export function recordedE2eEvidence(worktree, { head } = {}) {
  * The `recipes.e2eRequirement` block of the provider serving this worktree's origin (its `memory.repository.remote`),
  * or null: the bound provider's in a session, else each installed one's.
  */
-function declaredRequirement(worktree, binding, providers) {
+function declaredRecipes(worktree, binding, providers) {
   let origin = "";
   try { origin = git(worktree, ["config", "--get", "remote.origin.url"]); } catch { return null; }
   const contracts = binding ? [boundWith(binding, "recipes")?.contract] : (providers ?? installedProviders({ cwd: worktree })).map((item) => item.contract);
   for (const contract of contracts) {
     const remote = contract?.data?.memory?.repository?.remote;
     const block = contract?.data?.recipes?.e2eRequirement;
-    if (block && typeof remote === "string" && new RegExp(remote).test(origin)) return block;
+    if (block && typeof remote === "string" && new RegExp(remote).test(origin)) return contract.data.recipes;
   }
   return null;
+}
+
+function declaredRequirement(worktree, binding, providers) {
+  return declaredRecipes(worktree, binding, providers)?.e2eRequirement ?? null;
 }
 
 /** Whether a provider (the bound one, else each installed one) declares e2e lanes for this repository's origin. */
@@ -547,7 +545,10 @@ export function parseFilters(text) {
     if (name) { key = name[1]; filters[key] = []; continue; }
     const item = /^\s+-\s+(.+?)\s*$/.exec(line);
     if (!item || key === null) throw new Error(`unrecognized filter line "${line.trim()}"`);
-    filters[key].push(globMatcher(scalar(item[1])));
+    const glob = scalar(item[1]);
+    // Outside this subset the workflow read cannot prove the native planner will skip Desktop.
+    if (!/^[A-Za-z0-9._/@*?-]+$/.test(glob)) throw new Error(`unsupported glob ${glob}`);
+    filters[key].push(globMatcher(glob));
   }
   return filters;
 }

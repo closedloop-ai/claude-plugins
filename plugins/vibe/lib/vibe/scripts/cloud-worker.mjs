@@ -9,6 +9,7 @@
  *        cloud-worker.mjs check|pin [--request <json>]
  *        cloud-worker.mjs check --probe --request <canonical capability request>
  *        cloud-worker.mjs validate --rerun --request <original canceled request>
+ *        cloud-worker.mjs publish-workflow-receipt --request <local publication request>
  *        cloud-worker.mjs routines [--adopt <routine id>] [--retire <routine id>] [--confirm] [--request <json>]
  * Claude runs reuse this machine's one standing routine (cloud-routines.mjs); `routines` prints its ledger,
  * `--adopt` records an existing "vibe cloud worker" routine as it, `--retire` queues a routine whose `get` name
@@ -31,7 +32,7 @@
  * `validate` needs no Vibe session or ticket: its request names branch, full
  * commit, model and worktree (a local checkout, for its origin and receipt). Lanes are
  * either caller-safe [{name, command}] entries or named [{name}] recipes with
- * laneSource {kind:"github-workflow",path,commit,sha256}; the latter are resolved
+ * laneSource {kind:"github-workflow",path,commit,sha256,base?}; the latter are resolved
  * from the immutable workflow at the requested commit, never from caller shell. The
  * request may also name repository and install
  * (cloud-repository.mjs resolves them; no repository is named in the plugin). An optional
@@ -81,6 +82,8 @@ import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./p
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
+import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
+import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
 
 // One Sonnet session on the pinned environment ran 117 minutes with no cutoff (cse_01H58iagWGazkKdUCDGCUQEh,
 // 2026-12-02, 13 nine-minute tool calls, stopped by request); no longer session was tried, so 117 is a floor, not the
@@ -691,6 +694,7 @@ async function main(argv) {
   }
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
+  if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
   if (action === "validate") {
     if (raw.provider === "claude") requireOrganizationPin(raw);
     return validateCommit(raw, { rerun: values.rerun === true });
@@ -758,7 +762,7 @@ async function main(argv) {
     return result;
   }
   if (action === "ready") return readyForPr(request, { bodyFile: values["body-file"], title: values.title });
-  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, abandon, routines or check");
+  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, abandon, routines or check");
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
@@ -777,9 +781,10 @@ export function validationLanes(request) {
   }
   if (request.frozenRender !== undefined) throw new Error("frozenRender cannot be combined with workflow lanes");
   const source = request.laneSource;
-  if (!source || Object.keys(source).some((key) => !["kind", "path", "commit", "sha256"].includes(key))
+  if (!source || Object.keys(source).some((key) => !["kind", "path", "commit", "sha256", "base"].includes(key))
     || source.kind !== "github-workflow" || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(source.path ?? "")
-    || source.commit !== request.commit || !/^[0-9a-f]{64}$/.test(source.sha256 ?? "")) {
+    || source.commit !== request.commit || !/^[0-9a-f]{64}$/.test(source.sha256 ?? "")
+    || (source.base !== undefined && !/^[0-9a-f]{40}$/.test(source.base))) {
     throw new Error("laneSource must name the committed GitHub workflow path, validation commit and SHA-256");
   }
   if (request.lanes.some((lane) => !lane || Object.keys(lane).length !== 1 || typeof lane.name !== "string")) {
@@ -1044,6 +1049,53 @@ function withOverflowArtifact(request, count, digest) {
 }
 
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
+
+/** Re-read a completed provider outcome using its original request key. This path never launches a validation. */
+function readCompletedWorkflow(request, remote) {
+  validateValidationRequest(request);
+  if (!request.laneSource?.base) throw new Error("workflow receipt publication requires a base-bound validation request");
+  requireOrganizationPin(request);
+  const key = sha256(JSON.stringify(request));
+  const saved = regularJson(validationReceiptPath(request, key));
+  if (saved?.status !== "completed" || saved.logFetched !== true || saved.provider !== "claude" ||
+      saved.outcomeTransport !== MACHINE_OUTCOMES || saved.commit !== request.commit ||
+      saved.requestDigest !== key || !saved.sessionId) {
+    throw new Error("workflow receipt publication requires the exact completed Claude validation receipt");
+  }
+  const repository = verifyRepository(request.worktree, request.repository);
+  const routed = withOverflowArtifact({ ...request, repository }, request.lanes.length, key);
+  const log = remote("get_run_log", { session_id: saved.sessionId });
+  if (log?.session_id && log.session_id !== saved.sessionId) throw new Error("workflow outcome belongs to another Claude session");
+  return parseValidationResult(logText(log), routed, { outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
+}
+
+/** Publish through the local GitHub CLI only after the complete workflow is independently read back. */
+function publishCompletedWorkflow({ worktree, commit, requests }) {
+  if (process.env.CLAUDE_CODE_REMOTE === "true") throw new Error("publish the workflow receipt through the local GitHub login");
+  if (typeof worktree !== "string" || !/^[a-f0-9]{40}$/.test(commit ?? "") ||
+      !Array.isArray(requests) || requests.length === 0 || !requests.every(file => typeof file === "string" && path.isAbsolute(file))) {
+    throw new Error("publish-workflow-receipt needs a worktree, exact commit and absolute original request files");
+  }
+  const declared = declaredWorkflowLanes(worktree, commit);
+  if (!declared) throw new Error("this commit declares no CI workflow to publish");
+  const keepHead = () => {
+    if (git(worktree, ["rev-parse", "HEAD"]) !== commit || git(worktree, ["status", "--porcelain"])) {
+      throw new Error("workflow receipt publication requires the clean checkout of the exact branch head");
+    }
+  };
+  keepHead();
+  const inputs = requests.map(file => JSON.parse(readFileSync(file, "utf8")));
+  if (!inputs.every(request => request.commit === commit && path.resolve(request.worktree ?? "") === path.resolve(worktree)
+      && request.branch === inputs[0].branch)) throw new Error("workflow requests differ from the exact worktree, branch or head");
+  const remote = cliRemote(worktree);
+  const outcomes = inputs.map(request => readCompletedWorkflow(request, remote));
+  keepHead();
+  const ref = `refs/heads/${inputs[0].branch}`;
+  if (git(worktree, ["ls-remote", "--refs", "origin", ref]) !== `${commit}\t${ref}`) {
+    throw new Error("the pushed branch moved before workflow receipt publication");
+  }
+  return publishWorkflowReceipt(worktree, commit, declared, outcomes);
+}
 
 /** Require an enrolled organization for CLI actions that can launch or resume provider work. */
 function requireOrganizationPin(request) {

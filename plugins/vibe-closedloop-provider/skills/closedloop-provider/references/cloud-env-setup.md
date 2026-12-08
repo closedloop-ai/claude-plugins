@@ -41,13 +41,15 @@ The hosted GitHub proxy can authenticate `gh api user` and still deny a commit-s
 route restriction. GitHub also requires the publisher to have Commit statuses write permission on the repository.
 Keep credentials outside the setup script.
 
-When this route is unavailable, retain the cloud run's private exact-head outcome. The native producer must first
-export the verified run data independently of `gh api user` and the status write. A separately authorized
-publisher must verify the repository, commit, tree, base, lane selection and outcome. It then derives the issuer
-from its actual short-lived GitHub identity and hashes the final receipt before publication. The PR hook also
-checks the creator's identity and repository write permission. A GitHub App or Actions identity requires explicit
-consumer support if it cannot satisfy that user check. Receipt publication needs this handoff in the native
-producer and PR hook before a red status write can be recovered.
+For a declared GitHub workflow, include the fetched default-branch commit as `laneSource.base` in each
+`cloud-worker.mjs validate` request. After every lane passes, run
+`cloud-worker.mjs publish-workflow-receipt --request <publication.json>` from the laptop.
+The publication JSON contains `worktree`, the full `commit` SHA, and a `requests` array of absolute
+paths to the original validation JSON files. Publication re-reads the completed Claude outcomes, then
+uses the local `gh` login to attest to the exact repository, head, tree, base, and full set of lane recipes.
+The PR CI gate verifies the receipt digest, status creator, and repository write permission.
+
+Native package and E2E runs use the repository's native receipt producer and its separate authenticated contract.
 
 ```bash
 #!/bin/bash

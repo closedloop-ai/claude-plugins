@@ -92,7 +92,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
     }
     if (words.length === 0) {
       for (const [name, value] of Object.entries(env)) {
-        assign(state, name, uncertainWrite || appended.includes(name) ? null : valueOfAssignment(value, assignmentInfo?.[name]), !!scopeEntry);
+        assign(state, name, uncertainWrite || appended.includes(name) ? UNKNOWN_VALUE : valueOfAssignment(value, assignmentInfo?.[name]) ?? UNKNOWN_VALUE, !!scopeEntry);
       }
       continue;
     }
@@ -116,7 +116,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
     if (words[0] === "export" && words.length > 1) {
       for (const [offset, word] of words.slice(1).entries()) {
         const assignment = ASSIGNMENT.exec(word);
-        if (assignment) assign(state, assignment[1], uncertainWrite || assignment[2] === "+=" ? null : valueOfAssignment(assignment[3], argumentInfo?.[offset + 1]), true);
+        if (assignment) assign(state, assignment[1], uncertainWrite || assignment[2] === "+=" ? UNKNOWN_VALUE : valueOfAssignment(assignment[3], argumentInfo?.[offset + 1]) ?? UNKNOWN_VALUE, true);
         else if (NAME.test(word) && Object.hasOwn(state.variables, word)) assign(state, word, state.variables[word], true);
       }
       continue;
@@ -124,7 +124,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
     if (words[0] === "unset") {
       if (!words.includes("-f")) {
         for (const name of words.slice(1).filter((word) => NAME.test(word))) {
-          state.variables[name] = null;
+          state.variables[name] = uncertainWrite ? UNKNOWN_VALUE : null;
           state.exported[name] = uncertainWrite ? UNKNOWN_VALUE : null;
         }
       }
@@ -153,8 +153,9 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
       else { state.cwd = state.directoryStack.pop(); state.uncertainCwd = false; state.unresolvedTarget = null; }
       continue;
     }
-    const executable = (trackArguments ? argumentValue(words[0], argumentInfo?.[0], state.variables, base, true)
-      : variableValueFromWord(words[0], state.variables, base)) ?? words[0];
+    const namedExecutable = trackArguments ? argumentValue(words[0], argumentInfo?.[0], state.variables, base, true)
+      : variableValueFromWord(words[0], state.variables, base);
+    const executable = typeof namedExecutable === "string" ? namedExecutable : words[0];
     const variables = Object.assign(Object.create(null), state.variables);
     const exported = Object.assign(Object.create(null), state.exported);
     for (const key of segments[index].unset ?? []) exported[key] = null;
@@ -236,10 +237,26 @@ function wordValue(word, variables, environment) {
 function argumentValue(word, info, variables, environment, maySplit = false) {
   if (typeof word !== 'string' || word.includes('\0')) return null;
   if (info?.literalExpansion) return info.expandable ? null : word;
-  const value = wordValue(word, variables, environment);
+  // One fully double-quoted argument keeps spaces and newlines in the same argv entry.
+  const value = info?.expandable && info.bare === "" ? doubleQuotedValue(word, variables, environment) : wordValue(word, variables, environment);
   if (info?.expandable && value?.includes('VIBE_UNKNOWN_PRINTF_VALUE')) return null;
   if (maySplit && info?.expandable && /[$`]/.test(info.bare) && /[\s*?\[\]]/.test(value ?? '')) return null;
   return value;
+}
+
+/** Resolve simple variable references in a fully quoted word without executing shell syntax. */
+function doubleQuotedValue(word, variables, environment) {
+  const variable = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^{}$`\\]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+  if (/[$`]/.test(word.replace(variable, ""))) return null;
+  let unknown = false;
+  const value = word.replace(variable, (_, braced, fallback, bare) => {
+    const resolved = variableValue(braced ?? bare, variables, environment);
+    if (fallback !== undefined && (resolved == null || resolved === "")) return fallback;
+    if (typeof resolved === "string") return resolved;
+    unknown = true;
+    return "";
+  });
+  return unknown ? null : value;
 }
 
 /** Resolve only literal, single-command substitution output without executing it. */

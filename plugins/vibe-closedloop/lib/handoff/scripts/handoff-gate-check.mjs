@@ -18,6 +18,8 @@ import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session
 import { BodyFileError, readPrBodyFile } from "./gate-override.mjs";
 import { decisionTableProblems } from "./decision-table-gate.mjs";
 import { proofGateProblems, proofTicketText } from "./proof-receipts.mjs";
+import { currentLiveTicket, fingerprintedReader } from "../../../skills/handoff/scripts/path-citations.mjs";
+import { hasObservedTrackerRead } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
 
 const GATE_FILE = "vibe-handoff-gate.json";
 export const EVIDENCE_KEYS = Object.freeze(["body", "runs", "ticket", "rulings", "audit", "matrix", "review"]);
@@ -42,8 +44,8 @@ function git(worktree, args) {
 }
 
 /** Resolve an explicit base or the fetched origin default, rejecting the feature branch and HEAD. */
-export function resolvePrBase(worktree, base) {
-  const branch = git(worktree, ["branch", "--show-current"]);
+export function resolvePrBase(worktree, base, head) {
+  const branch = head ? head.split(":").at(-1).replace(/^refs\/heads\//, "") : git(worktree, ["branch", "--show-current"]);
   let name = base;
   if (!name) {
     const symbolic = git(worktree, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
@@ -77,6 +79,20 @@ export function pathCitationProblem(worktree, citations = [], evidence = []) {
   }
   if (!evidence.length || evidence.some(saved => evidenceFingerprint(saved.path).sha256 !== saved.sha256)) {
     return "path citation evidence changed since inventory";
+  }
+  if (citations.some(row => row.ruling)) {
+    const consumed = [];
+    const read = file => {
+      const text = fingerprintedReader(consumed)(file);
+      const actual = consumed.at(-1);
+      if (!evidence.some(saved => saved.path === actual.path && saved.sha256 === actual.sha256)) throw new Error("tracker evidence changed");
+      return text;
+    };
+    try {
+      const live = currentLiveTicket(worktree, sessionLiveTicket(session), read);
+      if (live && hasObservedTrackerRead(worktree, live, read)) return null;
+    } catch { /* A missing or unreadable read cannot authorize publication. */ }
+    return "protected path citations need a current tracker read from the ticket worker; refresh it and rerun inventory";
   }
   return null;
 }
