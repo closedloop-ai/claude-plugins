@@ -358,7 +358,11 @@ SUMMARY_EOF
 **Status:** [Approved | Changes Requested | Needs Attention]
 
 **Reviewed commit:** [render-reviewed-commit output]
+
+**Verification:** {verification.status}[ ({verification.reason}) when reason is non-null] — {verification.verifier_outputs} of {verification.verifiers_expected} verifier outputs landed · {verification.pending_count} pending · {verification.unverified_count} not verified
 ```
+
+**Verification line (ISS-11126).** MANDATORY on every run, read from `<CR_DIR>/review_result.json` → `verification`. Render the status and reason verbatim; never omit the line, never summarize a `not_verified` or `partially_verified` run as verified, and never present `verified[]` findings as independently verified when `status` is not `verified`. If the envelope has no `verification` block, render `**Verification:** not_verified (verification_outcome_unrecorded)`.
 
 **Reviewed commit line (ISS-9137).** Do NOT hand-author it. Run the renderer and embed its output verbatim, on its own line, immediately after the **Status** line:
 

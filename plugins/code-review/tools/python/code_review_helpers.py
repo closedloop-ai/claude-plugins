@@ -1316,6 +1316,12 @@ def cmd_parse_diff(args: argparse.Namespace) -> int:
     # 1. --name-only
     name_only_raw = _run_git(["diff", "--name-only"] + scope_args, workdir)
     files_to_review = [f for f in name_only_raw.strip().splitlines() if f.strip()]
+    refusal = _diff_scope_refusal(
+        args.scope, files_to_review, getattr(args, "scope_json", None), workdir,
+    )
+    if refusal:
+        print(f"Error: {refusal}", file=sys.stderr)
+        return REVIEW_ROOT_EXIT_CODE
 
     # 2. --name-status
     name_status_raw = _run_git(["diff", "--name-status"] + scope_args, workdir)
@@ -1365,6 +1371,45 @@ def cmd_parse_diff(args: argparse.Namespace) -> int:
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0
+
+
+def _diff_scope_refusal(
+    scope: str,
+    files_to_review: list[str],
+    scope_json: str | None,
+    workdir: str | None,
+) -> str | None:
+    """Why ``parse-diff`` must refuse this diff, or None to proceed (ISS-11126).
+
+    An empty diff reads downstream as a clean review of nothing, which is
+    what a review resolved against the wrong checkout produces. When
+    ``resolve-scope`` pinned a head it recorded the file count of the pinned
+    range; a different count here means this process diffed another tree.
+    """
+    where = os.path.realpath(workdir or os.getcwd())
+    if not files_to_review:
+        return (
+            f"diff scope {scope!r} resolved to zero changed files in {where}. "
+            "An empty diff is not a clean review: the scope or the checkout "
+            "is wrong. Re-run with --repo <worktree> and --base <ref>, or "
+            "commit the change under review first."
+        )
+    scope_meta = _read_optional_json(Path(scope_json), {}) if scope_json else {}
+    if not isinstance(scope_meta, dict):
+        return None
+    expected = scope_meta.get("pinned_file_count")
+    if (
+        isinstance(expected, int)
+        and scope_meta.get("diff_scope") == scope
+        and expected != len(files_to_review)
+    ):
+        return (
+            f"diff scope {scope!r} resolved to {len(files_to_review)} file(s) "
+            f"in {where}, but the pinned range "
+            f"{scope_meta.get('pinned_head')} holds {expected}. This process "
+            "is diffing a different tree than the one resolve-scope pinned."
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2917,6 +2962,25 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 VERIFY_MAX_VERIFICATIONS = 50
 
+# ISS-11126: the verifier fleet's outcome. ``verify-prepare`` records the
+# first two on the manifest; ``verify-consolidate`` resolves the last three and
+# every later artifact (findings_verified.json, review_result.json, the verdict
+# output) carries that resolution, so a fleet that never ran reads as
+# ``not_verified`` everywhere instead of as an empty, clean verification.
+VERIFICATION_DISPATCH_REQUIRED = "dispatch_required"
+VERIFICATION_NO_DISPATCH_NEEDED = "no_dispatch_needed"
+VERIFICATION_VERIFIED = "verified"
+VERIFICATION_PARTIAL = "partially_verified"
+VERIFICATION_NOT_VERIFIED = "not_verified"
+
+NOT_VERIFIED_NO_FINDINGS = "no_findings"
+NOT_VERIFIED_BELOW_TIER = "no_finding_met_verification_tier"
+NOT_VERIFIED_NO_OUTPUT = "verifier_fleet_produced_no_output"
+NOT_VERIFIED_MANIFEST_MISSING = "verify_manifest_missing"
+NOT_VERIFIED_CONSOLIDATE_SKIPPED = "verify_consolidate_did_not_run"
+NOT_VERIFIED_OUTCOME_UNRECORDED = "verification_outcome_unrecorded"
+PARTIAL_PENDING = "findings_pending_verification"
+
 # Severity → weight for ranking when MAX_VERIFICATIONS is exceeded. Higher
 # = more likely to retain a verification slot.
 _VERIFY_SEVERITY_WEIGHT: dict[str, float] = {
@@ -3634,8 +3698,23 @@ def cmd_verify_prepare(args: argparse.Namespace) -> int:
             "output_path": str(output_path),
         })
 
+    verification_status, not_verified_reason = _verify_manifest_status(
+        findings, to_verify, cache_hits, override_hits,
+    )
+    if verification_status == VERIFICATION_NOT_VERIFIED:
+        print(
+            f"Warning: no verifier will run ({not_verified_reason}); "
+            f"{len(findings)} finding(s) are recorded as not verified.",
+            file=sys.stderr,
+        )
+
     manifest = {
         "to_verify": to_verify,
+        # ISS-11126: an empty to_verify[] is "nothing was verified", never
+        # coverage. Every downstream reader keys off this field instead of
+        # inferring from the list's length.
+        "verification_status": verification_status,
+        "not_verified_reason": not_verified_reason,
         "skipped_no_verification": skipped,
         "deferred_budget": deferred,
         "cache_hits": cache_hits,
@@ -3669,6 +3748,74 @@ def cmd_verify_prepare(args: argparse.Namespace) -> int:
     json.dump(manifest, sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0
+
+
+def _verify_manifest_status(
+    findings: list[dict[str, Any]],
+    to_verify: list[dict[str, Any]],
+    cache_hits: list[str],
+    override_hits: list[str],
+) -> tuple[str, str | None]:
+    """Return ``(verification_status, not_verified_reason)`` for the manifest."""
+    if to_verify:
+        return VERIFICATION_DISPATCH_REQUIRED, None
+    if cache_hits or override_hits:
+        return VERIFICATION_NO_DISPATCH_NEEDED, None
+    if not findings:
+        return VERIFICATION_NOT_VERIFIED, NOT_VERIFIED_NO_FINDINGS
+    return VERIFICATION_NOT_VERIFIED, NOT_VERIFIED_BELOW_TIER
+
+
+def _verification_outcome(
+    *,
+    manifest_present: bool,
+    finding_count: int,
+    expected: int,
+    landed: int,
+    pending_count: int,
+    unverified_count: int,
+) -> dict[str, Any]:
+    """Resolve the run's verification block from what verify-consolidate saw.
+
+    ``expected`` counts findings routed to a verifier (fresh, cached, or
+    override); ``landed`` counts those whose verdict file was read.
+    ``unverified_count`` counts findings that reached ``verified[]`` without
+    any verifier verdict (tier-skipped or absent from the manifest).
+    """
+    reason: str | None
+    if not manifest_present:
+        status, reason = VERIFICATION_NOT_VERIFIED, NOT_VERIFIED_MANIFEST_MISSING
+    elif expected == 0:
+        status = VERIFICATION_NOT_VERIFIED
+        reason = NOT_VERIFIED_NO_FINDINGS if finding_count == 0 else NOT_VERIFIED_BELOW_TIER
+    elif landed == 0:
+        status, reason = VERIFICATION_NOT_VERIFIED, NOT_VERIFIED_NO_OUTPUT
+    elif pending_count:
+        status, reason = VERIFICATION_PARTIAL, PARTIAL_PENDING
+    else:
+        status, reason = VERIFICATION_VERIFIED, None
+    return {
+        "status": status,
+        "reason": reason,
+        "verifiers_expected": expected,
+        "verifier_outputs": landed,
+        "pending_count": pending_count,
+        "unverified_count": unverified_count,
+    }
+
+
+def _not_verified_block(
+    reason: str, *, pending_count: int = 0, unverified_count: int = 0,
+) -> dict[str, Any]:
+    """A ``not_verified`` block for a run whose verifier outcome is unknown."""
+    return {
+        "status": VERIFICATION_NOT_VERIFIED,
+        "reason": reason,
+        "verifiers_expected": 0,
+        "verifier_outputs": 0,
+        "pending_count": pending_count,
+        "unverified_count": unverified_count,
+    }
 
 
 # PLN-774: Operator-tunable code-review behavior settings (currently the
@@ -3985,7 +4132,6 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
 
     manifest = _read_optional_json(manifest_path, {})
     to_verify_ids: set[str] = set()
-    skipped_ids: set[str] = set()
     deferred_ids: set[str] = set()
     cache_hit_ids: set[str] = set()
     override_hit_ids: set[str] = set()
@@ -3998,10 +4144,6 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
             to_verify_ids.add(fid)
             if isinstance(e.get("model"), str):
                 to_verify_models[fid] = e["model"]
-        skipped_ids = {
-            str(fid) for fid in manifest.get("skipped_no_verification", [])
-            if isinstance(fid, str)
-        }
         deferred_ids = {
             str(fid) for fid in manifest.get("deferred_budget", [])
             if isinstance(fid, str)
@@ -4035,22 +4177,29 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
     force_human_review = False
     # FEA-3154: count BLOCKING/HIGH findings whose verifier produced no output.
     missing_high_or_blocking = 0
+    finding_count = 0
+    verifiers_expected = 0
+    verifier_outputs = 0
+    unverified_count = 0
 
     for raw in validated:
         if not isinstance(raw, dict):
             continue
+        finding_count += 1
         finding = dict(raw)  # shallow copy
         fid = str(finding.get("id", ""))
         if not fid:
             # Unkeyed finding — straight to verified[] without a verifier
             # round-trip. Anchors validate's discard policy: anything that
             # makes it past validate is real even if upstream forgot an id.
+            unverified_count += 1
             verified.append(finding)
             continue
 
         file_path = finding.get("file") if isinstance(finding.get("file"), str) else None
 
         if fid in to_verify_ids or fid in cache_hit_ids or fid in override_hit_ids:
+            verifiers_expected += 1
             output_path = _agent_verifier_output_path(cr_dir, fid)
             verdict_data = _read_verifier_output(output_path)
             if verdict_data is None:
@@ -4069,6 +4218,7 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
                     missing_high_or_blocking += 1
                 pending.append(finding)
                 continue
+            verifier_outputs += 1
             _merge_verifier_fields(finding, verdict_data)
             # Cache write-back for fresh verdicts. Skip cache hits (came
             # from cache) AND override hits (synthesized stub — never
@@ -4091,10 +4241,10 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
             )
             pending.append(finding)
             continue
-        elif fid in skipped_ids:
-            # Tier-skipped: verifier_verdict stays None. Land in verified[].
-            pass
-        # else: not in any manifest list → treat as skipped (no manifest)
+        else:
+            # Tier-skipped (or absent from the manifest): verifier_verdict
+            # stays None and the finding lands in verified[] unverified.
+            unverified_count += 1
 
         # Sensitive-path escalation
         if _matches_any_glob(file_path, gates["mandatory_human_review_paths"]):
@@ -4217,10 +4367,28 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
             ],
         )
 
+    verification = _verification_outcome(
+        manifest_present=isinstance(manifest, dict) and "to_verify" in manifest,
+        finding_count=finding_count,
+        expected=verifiers_expected,
+        landed=verifier_outputs,
+        pending_count=len(pending),
+        unverified_count=unverified_count,
+    )
+    if verification["status"] != VERIFICATION_VERIFIED:
+        print(
+            f"Warning: verification {verification['status']} "
+            f"({verification['reason']}): {verifier_outputs} of "
+            f"{verifiers_expected} verifier output(s) landed, "
+            f"{len(pending)} finding(s) pending verification.",
+            file=sys.stderr,
+        )
+
     output = {
         "verified": verified,
         "rejected": rejected,
         "pending_verification": pending,
+        "verification": verification,
         # PLN-721: justified[] bucket exposed at the consolidate boundary
         # so cmd_finalize_result can route directly into the envelope's
         # justified[] surface without re-deriving from verifier_verdict.
@@ -6215,6 +6383,16 @@ def cmd_resolve_scope(args: argparse.Namespace) -> int:
     # kind is pinned by review_root_sha and emits no tree.
     review_root_tree = _git_index_tree(review_root) if scope_kind == "staged" else None
 
+    pinned, pin_error = _pin_review_head(
+        str(getattr(args, "pin_head", "") or "").strip(),
+        review_root, review_root_sha, diff_scope,
+    )
+    if pin_error:
+        if worktree_path:
+            _remove_pr_head_worktree(worktree_path)
+        print(f"Error: {pin_error}", file=sys.stderr)
+        return REVIEW_ROOT_EXIT_CODE
+
     result_out = {
         "diff_scope": diff_scope,
         "base_ref": base_ref,
@@ -6232,6 +6410,7 @@ def cmd_resolve_scope(args: argparse.Namespace) -> int:
     }
     if review_root_tree is not None:
         result_out["review_root_tree"] = review_root_tree
+    result_out.update(pinned)
     # ISS-9137: the PR head this scope reviews, for provenance. Kept apart from
     # ``head_sha``, which github mode must leave empty (it re-routes
     # ``_file_content_hash`` and the inline-comment ``commit_id``) even though
@@ -6242,6 +6421,41 @@ def cmd_resolve_scope(args: argparse.Namespace) -> int:
     json.dump(result_out, sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0
+
+
+def _pin_review_head(
+    pin_head: str, review_root: str, review_root_sha: str, diff_scope: str,
+) -> tuple[dict[str, Any], str | None]:
+    """Prove *review_root* is at the pinned head (ISS-11126).
+
+    Returns ``(scope fields, error)``. With no pin there is nothing to prove.
+    With a pin, the review root's HEAD must BE that commit, and the pinned
+    range's file count is recorded so ``parse-diff`` can refuse a diff taken
+    from a different tree.
+    """
+    if not pin_head:
+        return {}, None
+    try:
+        pinned_sha = _run_git(
+            ["rev-parse", "--verify", "--quiet", f"{pin_head}^{{commit}}"], review_root,
+        ).strip()
+    except subprocess.CalledProcessError:
+        pinned_sha = ""
+    if not pinned_sha or pinned_sha != review_root_sha:
+        return {}, (
+            f"the review root {review_root!r} is at "
+            f"{review_root_sha or '<unresolvable>'}, not the pinned head "
+            f"{pin_head!r} ({pinned_sha or 'unresolvable there'}). Reviewing "
+            "it would read a different tree than the one pinned. Pass --repo "
+            "<worktree that holds the pinned commit>; when the branch has an "
+            "open PR, push the pinned commit first, since the PR head is what "
+            "gets reviewed."
+        )
+    fields: dict[str, Any] = {"pinned_head": pinned_sha}
+    if diff_scope:
+        names = _run_git(["diff", "--name-only"] + _parse_scope(diff_scope), review_root)
+        fields["pinned_file_count"] = len([n for n in names.splitlines() if n.strip()])
+    return fields, None
 
 
 # ---------------------------------------------------------------------------
@@ -6349,6 +6563,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         suffix = random.randint(10000, 99999)
         cr_dir = f"{cr_dir_prefix}{suffix}"
         os.makedirs(cr_dir, exist_ok=True)
+        # Under --worktree the caller's cwd is not this process's, so a
+        # relative cr_dir would resolve somewhere else on the caller's side.
+        if getattr(args, "review_worktree", ""):
+            cr_dir = os.path.abspath(cr_dir)
         output["cr_dir"] = cr_dir
 
     json.dump(output, sys.stdout, indent=2)
@@ -6507,6 +6725,17 @@ def cmd_auto_incremental(args: argparse.Namespace) -> int:  # noqa: PLR0911
                 file=sys.stderr,
             )
             return 1
+        try:
+            nothing_new = _run_git(["diff", "--name-only", f"{last_sha}...{diff_tip}"]).strip() == ""
+        except subprocess.CalledProcessError:
+            nothing_new = False
+        if nothing_new:
+            print(
+                f"ERROR: --since-last-review: nothing changed since the last review "
+                f"at {last_sha}; run without --since-last-review to review the full diff",
+                file=sys.stderr,
+            )
+            return 1
         new_scope = f"{last_sha}...{diff_tip}"
         json.dump(
             {
@@ -6587,8 +6816,10 @@ def cmd_auto_incremental(args: argparse.Namespace) -> int:  # noqa: PLR0911
             try:
                 name_only = _run_git(["diff", "--name-only", f"{last_sha}...{diff_tip}"])
                 incr_files = len([ln for ln in name_only.strip().splitlines() if ln.strip()])
+                increment_is_empty = incr_files == 0
             except subprocess.CalledProcessError:
                 incr_files = 0
+                increment_is_empty = False
 
             try:
                 shortstat = _run_git(["diff", "--shortstat", f"{last_sha}...{diff_tip}"])
@@ -6600,6 +6831,16 @@ def cmd_auto_incremental(args: argparse.Namespace) -> int:  # noqa: PLR0911
             max_files = int(os.environ.get("CR_INCREMENTAL_MAX_FILES", "30"))
             max_loc = int(os.environ.get("CR_INCREMENTAL_MAX_LOC", "1500"))
 
+            if increment_is_empty:
+                json.dump(
+                    {
+                        "diff_scope": None,
+                        "review_mode_line": "Review mode: Auto incremental skipped: reason=no net changes since last review, using full diff",
+                    },
+                    sys.stdout,
+                )
+                sys.stdout.write("\n")
+                return 0
             if incr_files <= max_files and incr_loc <= max_loc:
                 new_scope = f"{last_sha}...{diff_tip}"
                 json.dump(
@@ -11359,6 +11600,7 @@ def cmd_verdict(args: argparse.Namespace) -> int:
 
     canonical_verdict: str | None = None
     reason = ""
+    verification: dict[str, Any] = _not_verified_block(NOT_VERIFIED_OUTCOME_UNRECORDED)
 
     # Prefer review_result.json when present.
     if review_result_path and Path(review_result_path).is_file():
@@ -11366,6 +11608,8 @@ def cmd_verdict(args: argparse.Namespace) -> int:
         if isinstance(envelope, dict):
             canonical_verdict = envelope.get("verdict")
             reason = str(envelope.get("verdict_reason", ""))[:_VERDICT_REASON_MAX]
+            if isinstance(envelope.get("verification"), dict):
+                verification = envelope["verification"]
 
     # Fallback: re-derive from findings_validated.json.
     if canonical_verdict is None:
@@ -11408,6 +11652,7 @@ def cmd_verdict(args: argparse.Namespace) -> int:
             "verdict": legacy_verdict,
             "canonical_verdict": canonical_verdict,
             "reason": reason,
+            "verification": verification,
         },
         sys.stdout,
         indent=2,
@@ -11444,6 +11689,7 @@ _STAGES_TEMPLATE_KEYS: frozenset[str] = frozenset({
     "flags_full_review",
     "flags_since_last_review",
     "flags_hygiene_only",
+    "flags_pin_head",
     "depth",
 })
 
@@ -11606,6 +11852,7 @@ def _build_run_plan_stages(
       {flags_full_review}         -- "true" | "false"
       {flags_since_last_review}   -- "true" | "false"
       {flags_hygiene_only}        -- "true" | "false"
+      {flags_pin_head}            -- flags["pin_head"] or ""
 
     Special arg marker resolved here:
       @pr_flag                    -- splat: ["--pr-number", str(pr_number)] when pr_number is truthy, else []
@@ -11624,6 +11871,7 @@ def _build_run_plan_stages(
         "flags_full_review": "true" if flags.get("full_review") else "false",
         "flags_since_last_review": "true" if flags.get("since_last_review") else "false",
         "flags_hygiene_only": "true" if flags.get("hygiene_only") else "false",
+        "flags_pin_head": flags.get("pin_head", "") or "",
         "depth": depth,
     }
     # argparse declares --pr-number as type=int, which rejects empty strings.
@@ -12572,6 +12820,7 @@ def cmd_prepare_run(args: argparse.Namespace) -> int:
         "full_review": _flag("full_review"),
         "base_ref_override": args.base_ref_override or "",
         "scope_args": args.scope_args or "",
+        "pin_head": getattr(args, "pin_head", "") or "",
         "pr_number": args.pr_number,
         "depth": depth,
     }
@@ -14991,12 +15240,22 @@ def cmd_finalize_result(args: argparse.Namespace) -> int:
         # missing field.
         raw_justified: list[dict[str, Any]] = consolidated.get("justified", []) or []
         force_human_review = bool(consolidated.get("force_human_review", False))
+        verification = consolidated.get("verification")
+        if not isinstance(verification, dict):
+            # findings_verified.json written before ISS-11126 carries no
+            # block; a missing block is not evidence that anything verified.
+            verification = _not_verified_block(
+                NOT_VERIFIED_OUTCOME_UNRECORDED, pending_count=len(raw_pending),
+            )
     else:
         raw_verified = findings_validated.get("validated", []) or []
         raw_rejected = []
         raw_pending = []
         raw_justified = []
         force_human_review = False
+        verification = _not_verified_block(
+            NOT_VERIFIED_CONSOLIDATE_SKIPPED, unverified_count=len(raw_verified),
+        )
 
     # Promote findings to canonical schema (defensive — collect-findings
     # should already have done this, but cached producers may bypass it).
@@ -15115,6 +15374,7 @@ def cmd_finalize_result(args: argparse.Namespace) -> int:
         "justified": justified,
         "rejected": rejected,
         "pending_verification": pending,
+        "verification": verification,
         "coverage_plan": coverage_plan,
         "coverage_gaps": coverage_gaps,
         "verdict": canonical_verdict,
@@ -15144,6 +15404,8 @@ def cmd_finalize_result(args: argparse.Namespace) -> int:
             "verified_count": len(verified),
             "rejected_count": len(rejected),
             "pending_verification_count": len(pending),
+            "verification_status": verification.get("status"),
+            "verification_reason": verification.get("reason"),
             "justified_count": len(justified),
             "coverage_gaps_count": len(coverage_gaps),
             "force_human_review": force_human_review,
@@ -15421,15 +15683,43 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Code review deterministic helpers"
     )
+    parser.add_argument(
+        "--worktree", dest="review_worktree", default="",
+        help=(
+            "Run against this git worktree root instead of the current "
+            "directory (ISS-11126). Every git call and relative path resolves "
+            "there."
+        ),
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
     _register_subparsers(subparsers)
 
     args = parser.parse_args()
+    worktree_error = _enter_review_worktree(args.review_worktree)
+    if worktree_error:
+        print(f"Error: {worktree_error}", file=sys.stderr)
+        return REVIEW_ROOT_EXIT_CODE
     try:
         return args.func(args)
     except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+
+
+def _enter_review_worktree(worktree: str) -> str | None:
+    """chdir to *worktree* when given; return an error string if it is unusable.
+
+    A review scoped by the session's ambient cwd reviews whichever checkout
+    that cwd happens to be (ISS-11126), so an explicit worktree must be the
+    root of a real git worktree, never a guess.
+    """
+    if not worktree:
+        return None
+    resolved = os.path.realpath(worktree)
+    if _git_toplevel(resolved) != resolved:
+        return f"--worktree {worktree!r} is not the root of a git worktree."
+    os.chdir(resolved)
+    return None
 
 
 if __name__ == "__main__":
