@@ -8,6 +8,7 @@ import { makeCheckout, makeHome, mainSyncRecipeFiles, nativeHomeFixture, runNode
 import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { fleetLaunchGuard } from "../../../hooks/agent-guard.mjs";
 import { recordHookSkill } from "../../../hooks/hook-session-scope.mjs";
+import { resumedCodexReply } from "../../../hooks/codex-reply-test-fixtures.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const QUESTIONS = path.join(DIR, "session-questions.mjs");
@@ -159,7 +160,7 @@ test("a question never holds a pull request (#9118)", () => {
 });
 
 
-test("ISS-15204 records only the operator's actual writer authorization from the question chat", (t) => {
+function checkOperatorRuling(t, { resumed = false } = {}) {
   const fixture = makeHome("ruling-question-");
   t.after(fixture.cleanup);
   const { home } = fixture;
@@ -203,7 +204,9 @@ test("ISS-15204 records only the operator's actual writer authorization from the
   append(row("user_message", answer));
   assert.notEqual(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer).status, 0);
   assert.notEqual(record().status, 0, "an unkeyed answer cannot resolve either registered question");
-  append(row("user_message", `Question: writer\n${answer}`));
+  const keyedReply = `Question: writer\n${answer}`;
+  const replyRecords = resumed ? resumedCodexReply(keyedReply) : [row("user_message", keyedReply)];
+  replyRecords.forEach(append);
   assert.notEqual(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer).status, 0);
   const recorded = record();
   assert.equal(ask.status, 0, ask.json.error);
@@ -213,4 +216,12 @@ test("ISS-15204 records only the operator's actual writer authorization from the
   assert.match(saved, /operator message: chat.*"Authorize writer: ISS-15204"/);
   assert.equal(record().status, 0);
   assert.equal(readFileSync(rulings, "utf8"), saved, "retry is idempotent");
+}
+
+test("ISS-15204 records only the operator's actual writer authorization from the question chat", (t) => {
+  checkOperatorRuling(t);
+});
+
+test("the ruling CLI records a keyed response-only reply in a resumed Codex rollout", (t) => {
+  checkOperatorRuling(t, { resumed: true });
 });

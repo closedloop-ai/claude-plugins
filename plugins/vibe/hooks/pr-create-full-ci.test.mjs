@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { prCreateGuard } from "./pr-create-guard.mjs";
+import { resumedCodexReply } from "./codex-reply-test-fixtures.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 import { ciRepository, recordLanes } from "../lib/handoff/scripts/full-ci-fixture.mjs";
 import { passingPnpmPath, bindProvider, desktopHarnessFixture, SYMPHONY_REMOTE } from "../skills/vibe/scripts/test-fixtures.mjs";
@@ -33,11 +34,12 @@ function ciQuestion(t, { codex = false } = {}) {
   writeFileSync(body, 'Vibe gate override: #12: ci lanes: "open without checks"\n');
   const create = () => prCreateGuard({ cwd: r.worktree, session_id: chat, transcript_path: transcript,
     ...(codex ? { model: "test" } : {}), tool_input: { command: `gh pr create --base main --body-file ${body}` } }, home);
-  const addTurn = (answer, role = "user") => appendFileSync(transcript, JSON.stringify(codex
+  const addRecord = (record) => appendFileSync(transcript, JSON.stringify(record) + "\n");
+  const addTurn = (answer, role = "user") => addRecord(codex
     ? { type: "event_msg", payload: { type: role === "user" ? "user_message" : "agent_message", message: answer } }
-    : { sessionId: chat, type: role, message: { role, content: answer } }) + "\n");
+    : { sessionId: chat, type: role, message: { role, content: answer } });
   const decisionRecord = () => JSON.parse(readFileSync(startupFile(home), "utf8"));
-  return { ...r, home, create, addTurn, decisionRecord };
+  return { ...r, home, create, addTurn, addRecord, decisionRecord };
 }
 
 const openReply = (result) => {
@@ -94,6 +96,19 @@ test("Codex's user-message event can answer to open or to run the missing checks
   assert.match(r.decisionRecord().questions[0].answer, /^Run the missing checks /);
   r.addTurn(open);
   assert.equal(r.create(), null);
+});
+
+test("the PR guard accepts a response-only reply in a resumed Codex rollout", (t) => {
+  const r = ciQuestion(t, { codex: true });
+  const pending = r.create();
+  assert.equal(pending?.decision, "deny");
+  const open = openReply(pending);
+  resumedCodexReply(open).forEach(r.addRecord);
+  const result = r.create();
+  assert.equal(result, null, result?.reason);
+  const [decision] = r.decisionRecord().questions;
+  assert.equal(decision.answer, open);
+  assert.equal(decision.prCi.head, r.head);
 });
 
 test("a fully witnessed PR does not ask or create a question record", (t) => {

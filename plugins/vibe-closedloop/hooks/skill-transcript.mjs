@@ -94,14 +94,31 @@ export function* transcriptLines(file, position) {
   }
 }
 
+/** Read either Codex user-message record. Role-user response items can also carry injected context. */
+export function codexUserMessage(row) {
+  const payload = row?.payload;
+  if (row?.type === "event_msg" && payload?.type === "user_message") return { event: payload };
+  if (row?.type !== "response_item" || payload?.type !== "message" || payload.role !== "user"
+      || !Array.isArray(payload.content)) return null;
+  const metadata = payload.internal_chat_message_metadata_passthrough?.content_item_metadata;
+  // Older rollouts omit provenance. When present, use it to exclude instructions and hook output.
+  const content = metadata === undefined ? payload.content : payload.content.filter(
+    (_, index) => metadata?.[index]?.provenance?.type === "user",
+  );
+  return { content };
+}
+
 /** Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context. */
 export function* userReplies(file, position, chat, runtime) {
   for (const line of transcriptLines(file, position)) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (runtime === "codex") {
-      if (row?.type === "event_msg" && row.payload?.type === "user_message" && typeof row.payload.message === "string") {
-        yield row.payload.message.trim();
+      const message = codexUserMessage(row);
+      if (typeof message?.event?.message === "string") yield message.event.message.trim();
+      const content = message?.content;
+      if (content?.length === 1 && content[0]?.type === "input_text" && typeof content[0].text === "string") {
+        yield content[0].text.trim();
       }
       continue;
     }

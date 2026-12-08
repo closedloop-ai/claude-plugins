@@ -4,6 +4,13 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.129
+
+#### Fixed
+
+- ISS-15260: Recognize user replies to the pull request CI question in resumed Codex CLI sessions. The CI question and reference-image reader share Codex user-message parsing. Regression tests cover resumed replies through the pull request guard and the operator-ruling CLI. The README and version checks track the 1.1.129 release.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.128. The count excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.128
 
 #### Changed
