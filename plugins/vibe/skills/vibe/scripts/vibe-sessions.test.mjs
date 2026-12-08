@@ -394,7 +394,8 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   assert.equal(alias.json.session.liveTicket, "ISS-11");
   const bad = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ticket 11"], home);
   assert.equal(bad.status, 1);
-  assert.equal(runNode(SCRIPT, ["list"], home).json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
+  let listed = runNode(SCRIPT, ["list"], home);
+  assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
   const file = recordFile(worktree, home);
   const legacy = JSON.parse(readFileSync(file, "utf8"));
   for (const key of ["liveTicket", "mode", "vercel", "flagSnapshot", "codexSessions"]) {
@@ -402,10 +403,9 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   }
   legacy.handoffTicket = "ISS-12";
   writeFileSync(file, JSON.stringify(legacy));
-  const listed = runNode(SCRIPT, ["list"], home);
+  listed = runNode(SCRIPT, ["list"], home);
   assert.equal(listed.json.sessions[0].liveTicket, "ISS-12");
-  assert.equal(listed.json.sessions[0].mode, null);
-  assert.equal(listed.json.sessions[0].vercel, null);
+  assert.deepEqual([listed.json.sessions[0].mode, listed.json.sessions[0].vercel], [null, null]);
   const touched = runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "again"], home);
   assert.equal(touched.json.session.liveTicket, "ISS-12");
   assert.equal("handoffTicket" in JSON.parse(readFileSync(file, "utf8")), false);

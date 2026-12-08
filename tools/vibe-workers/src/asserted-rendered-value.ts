@@ -13,7 +13,16 @@ export function assertedRenderedValues(file: string, source: string, read: (file
     moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext };
   const contents = new Map<string, string | null | undefined>([[entry, source]]);
   const readFile = (name: string) => {
-    if (!contents.has(name)) contents.set(name, read(name.replace(/^\//, "")));
+    if (!contents.has(name)) {
+      try {
+        contents.set(name, read(name.replace(/^\//, "")));
+      } catch (error) {
+        // Module resolution probes optional files even when the imported source exists.
+        if (!error || typeof error !== "object" || !("code" in error)
+          || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) throw error;
+        contents.set(name, null);
+      }
+    }
     return contents.get(name) ?? undefined;
   };
   const host: ts.CompilerHost = {
