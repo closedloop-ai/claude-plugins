@@ -1,4 +1,6 @@
 {
+ "f55e1a0eb5ffc5e3a07a": "Handoff inventory tests still use the same checkout and path policy fixtures. Shared setup is in plugins/vibe/skills/handoff/scripts/handoff-inventory-test-support.mjs and mutation preload moved with its caller to handoff-inventory-paths.test.mjs.",
+ "ae193f4637593968e1eb": "The unchanged allowlist fixture builder is exported from plugins/vibe/skills/handoff/scripts/handoff-inventory-test-support.mjs for both inventory suites.",
  "283e81a06acd8fc69f2c": "Skill discovery still calls the core-owned skills/list API with the existing client identity. Its timeout now reflects the measured inventory stage and its diagnostic names skills/list: plugins/vibe/skills/cl-sweep/scripts/resolve-core-skill.mjs",
  "001414250b9d832d49ad": "moved to the provider: plugins/vibe/skills/handoff/scripts/diff-rules.mjs:610 (documents, packages/app/documents/components/document-detail-header.tsx)",
  "005f1bb7343123b148bf": "test or eval rewritten with a bound provider fixture or generic twin: plugins/vibe/skills/handoff/scripts/live-ticket-check.test.mjs",

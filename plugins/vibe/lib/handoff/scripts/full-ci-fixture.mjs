@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { workflowLaneDefinitions } from "../../vibe/scripts/workflow-lane-definitions.mjs";
+import { evidenceFingerprint } from "./handoff-evidence.mjs";
 
 // The jobs CI ran on #457 that its writer did not: the version bump check and the whole Node suite.
 const WORKFLOW = JSON.stringify({ on: "pull_request", jobs: {
@@ -24,10 +25,22 @@ export function writeCiDeclaration(worktree, { declared = true } = {}) {
 export const CI_LANES = workflowLaneDefinitions(WORKFLOW);
 
 /** Replace the worktree's lane records with passes of `commands` at `head`, as pre-pr-lanes.mjs run writes them. */
-export function recordLanes(worktree, head, commands, { treeSha256 = committedSourceIdentity(worktree, head).treeSha256, ...extra } = {}) {
+export function recordLanes(worktree, head, commands, { treeSha256 = committedSourceIdentity(worktree, head).treeSha256, retained = true, ...extra } = {}) {
   const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
-  writeFileSync(path.join(gitDir, "vibe-lane-results.json"), JSON.stringify(commands.map((command) => ({
-    command, head, source: { head, treeSha256 }, laneKey: "0123456789abcdef", result: "pass", provenance: "fresh", recordedBy: "run", ...extra }))));
+  const records = commands.map((command, index) => {
+    const source = { head, treeSha256 };
+    let witness;
+    if (retained) {
+      const log = path.join(gitDir, `fixture-lane-${index}.log`);
+      const file = path.join(gitDir, `fixture-lane-${index}.json`);
+      writeFileSync(log, `executed ${command}\n`);
+      writeFileSync(file, JSON.stringify({ head, source, command, exitCode: 0, log: evidenceFingerprint(log) }));
+      witness = evidenceFingerprint(file);
+    }
+    return { command, head, source, laneKey: "0123456789abcdef", result: "pass", provenance: "fresh",
+      recordedBy: "run", ...(witness ? { witness } : {}), ...extra };
+  });
+  writeFileSync(path.join(gitDir, "vibe-lane-results.json"), JSON.stringify(records));
 }
 
 /** A repository declaring its CI workflow as its lane source, on a non-vibe branch with one commit past main. */

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { askQuestion, asksLeaveForInScopeWork, waitsForPerson } from "./session-questions.mjs";
-import { makeCheckout, makeHome, mainSyncRecipeFiles, runNode } from "./test-fixtures.mjs";
+import { makeCheckout, makeHome, mainSyncRecipeFiles, nativeHomeFixture, runNode } from "./test-fixtures.mjs";
+import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { fleetLaunchGuard } from "../../../hooks/agent-guard.mjs";
+import { recordHookSkill } from "../../../hooks/hook-session-scope.mjs";
+import { resumedCodexReply } from "../../../hooks/codex-reply-test-fixtures.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const QUESTIONS = path.join(DIR, "session-questions.mjs");
@@ -153,4 +157,71 @@ test("a question never holds a pull request (#9118)", () => {
     assert.throws(() => askQuestion([], { key: "board-sort", question, ...fallback }), /never holds a pull request/, question);
   }
   assert.equal(askQuestion([], { key: "board-sort", question: "Sort by rank or updated? The PR ships with rank; the other order is a follow-up.", ...fallback }).result.ask, true);
+});
+
+
+function checkOperatorRuling(t, { resumed = false } = {}) {
+  const fixture = makeHome("ruling-question-");
+  t.after(fixture.cleanup);
+  const { home } = fixture;
+  const chat = "ruling-question-chat";
+  const fleet = path.join(home, "fleet");
+  const program = path.join(fleet, "programs", "delivery");
+  const rulings = path.join(program, "rulings.md");
+  mkdirSync(program, { recursive: true });
+  bindChat(chat, fleet, "delivery", { HOME: home });
+  recordHookSkill(chat, "vibe:fleet-orchestrator", home);
+  writeFileSync(rulings, "# Rulings\n");
+  const directory = path.join(home, ".codex", "sessions", "2026", "12", "07");
+  mkdirSync(directory, { recursive: true });
+  const transcript = path.join(directory, "rollout-2026-12-07T11-00-00-" + chat + ".jsonl");
+  const append = row => writeFileSync(transcript, JSON.stringify(row) + "\n", { flag: "a" });
+  append({ type: "session_meta", payload: { id: chat } });
+  const answer = "Authorize writer: ISS-15204";
+  const row = (type, message) => ({ timestamp: "2026-12-07T11:10:00Z", type: "event_msg", payload: { type, message } });
+  append(row("user_message", answer));
+  const env = { HOME: home, CODEX_THREAD_ID: chat, CLAUDE_CODE_SESSION_ID: "", CODEX_HOME: "", ...nativeHomeFixture(home) };
+  const cli = (...args) => runNode(QUESTIONS, args, home, env);
+  const alternate = path.join(home, "caller-store", "sessions", path.basename(transcript));
+  mkdirSync(path.dirname(alternate), { recursive: true });
+  writeFileSync(alternate, readFileSync(transcript));
+  const redirected = runNode(QUESTIONS, ["ask", "--key", "redirected", "--question", "Authorize a plain writer for ISS-15204?",
+    "--default", "keep the launch blocked", "--deadline-minutes", "5", "--transcript", alternate],
+  home, { ...env, CODEX_HOME: path.dirname(path.dirname(alternate)) });
+  assert.match(redirected.json.error ?? "", /native transcript/);
+  const ask = cli("ask", "--key", "writer", "--question", "Authorize a plain writer for ISS-15204?",
+    "--default", "keep the launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
+  const other = cli("ask", "--key", "other", "--question", "Authorize a different writer for ISS-15204?",
+    "--default", "keep the other launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
+  assert.equal(other.json.ask, true);
+  const record = () => cli("record-ruling", "--key", "writer", "--ticket", "ISS-15204", "--answer", answer);
+  assert.notEqual(record().status, 0, "a reply before the question does not count");
+  append(row("agent_message", answer));
+  assert.notEqual(record().status, 0, "orchestrator text does not count");
+  const guard = () => fleetLaunchGuard({ tool_name: "Agent", session_id: chat, transcript_path: transcript, cwd: home,
+    tool_input: { prompt: "Worker role: writer\nTickets: ISS-15204\nImplement." } }, home, env);
+  assert.equal(guard()?.decision, "deny");
+  append(row("user_message", answer));
+  assert.notEqual(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer).status, 0);
+  assert.notEqual(record().status, 0, "an unkeyed answer cannot resolve either registered question");
+  const keyedReply = `Question: writer\n${answer}`;
+  const replyRecords = resumed ? resumedCodexReply(keyedReply) : [row("user_message", keyedReply)];
+  replyRecords.forEach(append);
+  assert.notEqual(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer).status, 0);
+  const recorded = record();
+  assert.equal(ask.status, 0, ask.json.error);
+  assert.equal(recorded.status, 0, recorded.json.error);
+  assert.equal(guard(), null, "agent-guard accepts the CLI's actual recorded line");
+  const saved = readFileSync(rulings, "utf8");
+  assert.match(saved, /operator message: chat.*"Authorize writer: ISS-15204"/);
+  assert.equal(record().status, 0);
+  assert.equal(readFileSync(rulings, "utf8"), saved, "retry is idempotent");
+}
+
+test("ISS-15204 records only the operator's actual writer authorization from the question chat", (t) => {
+  checkOperatorRuling(t);
+});
+
+test("the ruling CLI records a keyed response-only reply in a resumed Codex rollout", (t) => {
+  checkOperatorRuling(t, { resumed: true });
 });

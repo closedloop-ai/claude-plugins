@@ -11,7 +11,7 @@ import { fixture as fleetFixture, remoteConfig } from "../../fleet-orchestrator/
 import { environmentalSkipProblem, laneRunOutcome, laneWaste, readLaneOutcomes, rerunOf } from "./lane-outcomes.mjs";
 import * as processIdentity from "../../../shared/process-identity.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
-import { git, makeHome } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, git, makeHome } from "./test-fixtures.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const WORKER_CHECK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/worker-check.mjs", import.meta.url));
@@ -32,7 +32,7 @@ function lanes(t, lanes, { files = {} } = {}) {
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, lanes.map((lane) => `    ${lane}\n`).join(""));
-  const baseEnv = { ...process.env, HOME: home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
+  const baseEnv = desktopHarnessFixture(root, { ...process.env, HOME: home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
   const cli = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 50_000, env: { ...baseEnv, ...env } });
   const run = (command, extra = [], env = {}) => cli(["run", "--worktree", worktree, "--head", head, "--command", command, "--report", report, ...extra], env);
   const check = (env = {}) => cli(["check", "--worktree", worktree, "--report", report], env);
@@ -320,7 +320,7 @@ function witnessedOutcomes(repo, lane, outcomes) {
   writeFileSync(path.join(repo.root, "next.json"), JSON.stringify(outcomes));
   writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\ncp '${path.join(repo.root, "next.json")}' '${file}'\nexit 1\n`, { mode: 0o755 });
   const run = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane, "--outcomes", file],
-    { PATH: `${bin}:${process.env.PATH}` });
+    { PATH: `${bin}${path.delimiter}${repo.baseEnv.PATH}` });
   assert.equal(run.status, 1, run.stdout + run.stderr);
   return { file, witness: /^witness (\S+)$/m.exec(run.stdout)[1] };
 }
@@ -349,11 +349,12 @@ test("AC-5 an environmental skip is bound to the witnessed run that wrote its ou
   const mine = path.join(repo.root, "mine.json");
   writeFileSync(mine, JSON.stringify([...good, { id: "c", status: "pass" }]));
   refused(skipArgs(repo, lane, ["a"], mine, witness), /outcomes differ from its witness/);
-  const bare = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane], { PATH: `${path.join(repo.root, "bin")}:${process.env.PATH}` });
+  const fixturePath = `${path.join(repo.root, "bin")}${path.delimiter}${repo.baseEnv.PATH}`;
+  const bare = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane], { PATH: fixturePath });
   refused(skipArgs(repo, lane, ["a"], file, /^witness (\S+)$/m.exec(bare.stdout)[1]), /outcomes differ from its witness/);
   const other = witnessedOutcomes(repo, "pnpm test:other", good);
   refused(skipArgs(repo, lane, ["a"], other.file, other.witness), /command differs from its witness/);
-  const early = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane, "--outcomes", mine], { PATH: `${path.join(repo.root, "bin")}:${process.env.PATH}` });
+  const early = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane, "--outcomes", mine], { PATH: fixturePath });
   assert.equal(early.status, 2, "outcomes written before the run are not the run's");
   assert.match(early.stderr, /--outcomes .* already exists/);
   const only = witnessedOutcomes(repo, lane, [{ id: "a", status: "timeout" }]);

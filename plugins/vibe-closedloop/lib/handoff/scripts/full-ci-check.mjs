@@ -16,11 +16,13 @@ import { hostCiDefinition, pipelineEvidenceProblem } from "../../vibe/scripts/bi
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
 import { fetchedDefaultBranch } from "../../vibe/scripts/fetched-default.mjs";
+import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
-import { laneRunCommit, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
+import { laneRunCommit, PACKAGE_SELECTION_KEYS, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
+import { nativeReceiptCoversPackage, verifiedNativeReceipts } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -98,19 +100,34 @@ export function packageLaneRequirements(worktree, head) {
     const compatibility = typeof scripts?.[COMPATIBILITY_TASK] === "string" && scripts[COMPATIBILITY_TASK].trim();
     if (!test && !compatibility) continue;
     if (!NAMES.test(name ?? "")) throw new Error(`invalid workspace package name in ${directory}/package.json`);
-    if (test) lanes.push({ name: `${name}#test`, command: fullTest(name) });
+    if (test) {
+      const scriptsInOrder = test.split(/\s*&&\s*/u);
+      const sublanes = scriptsInOrder.length > 1 && scriptsInOrder.every((step) => /^pnpm test:[a-z0-9:-]+$/u.test(step))
+        ? scriptsInOrder.map((step) => step.slice("pnpm ".length)) : [];
+      lanes.push({ name: `${name}#test`, command: fullTest(name), ...(sublanes.length ? { sublanes, packageName: name } : {}) });
+    }
     if (compatibility) lanes.push({ name: `${name}#${COMPATIBILITY_TASK}`, command: compatibilityTest(name) });
   }
   return { lanes };
 }
 
-function missingPackageLanes(worktree, head, lanes) {
-  if (!lanes.length) return [];
-  const records = laneRecords(worktree).filter((record) => record?.head === head && laneRunCommit(record) === head
-    && record.result === "pass" && record.targeted === undefined);
-  if (!records.length) return lanes;
+/** Credit the committed packages and declared suites covered by an authenticated native receipt. */
+function nativeLanePasses(worktree, head, required) {
+  const receipts = verifiedNativeReceipts(worktree, head);
+  return new Set(required.filter(({ name, sublanes }) => {
+    const [packageName, script] = name.split("#");
+    return receipts.some(receipt => nativeReceiptCoversPackage(receipt, { packageName, script, sublanes }));
+  }).map(({ command }) => command));
+}
+
+function missingPackageLanes(worktree, head, lanes, ledger) {
+  if (!lanes.length) return lanes;
+  const executed = nativeLanePasses(worktree, head, lanes);
+  const records = ledger.records.filter((record) => record?.head === head && laneRunCommit(record) === head
+    && record.result === "pass" && record.targeted === undefined
+    && PACKAGE_SELECTION_KEYS.every(key => record.environment?.[key] === null || record.environment?.[key] === ""));
   const source = committedSourceIdentity(worktree, head);
-  return lanes.filter(({ command }) => !records.some((record) => record.command === command
+  return lanes.filter(({ command }) => !executed.has(command) && !records.some((record) => record.command === command
     && record.source?.head === head && record.source.treeSha256 === source.treeSha256
     && record.source.diffSha256 === source.diffSha256 && record.witness && !witnessProblem(record)));
 }
@@ -118,7 +135,10 @@ function missingPackageLanes(worktree, head, lanes) {
 /** The package requirements and remaining work. This computation never runs a test or writes a record. */
 export function packageLaneStatus(worktree, head) {
   const requirements = packageLaneRequirements(worktree, head);
-  return requirements && { ...requirements, missing: missingPackageLanes(worktree, head, requirements.lanes) };
+  if (!requirements) return null;
+  const ledger = requirements.lanes.length ? laneRecords(worktree) : { records: [] };
+  return { ...requirements, problem: [requirements.problem, ledger.problem].filter(Boolean).join("\n") || null,
+    missing: missingPackageLanes(worktree, head, requirements.lanes, ledger) };
 }
 
 /** Readiness text for the same package lanes at PR create and in advisory checks. */
@@ -136,26 +156,47 @@ export function declaredWorkflowLanes(worktree, head) {
   try { source = capturedJson(git(worktree, ["show", `${head}:vibe-handoff-paths.json`])).laneSource; }
   catch { return null; }
   if (source?.kind !== "github-workflow" || typeof source.path !== "string") return null;
-  return { path: source.path, lanes: workflowLaneDefinitions(git(worktree, ["show", `${head}:${source.path}`])) };
+  const content = git(worktree, ["show", `${head}:${source.path}`]);
+  return {
+    path: source.path,
+    source: { kind: source.kind, path: source.path, commit: head, sha256: createHash("sha256").update(content).digest("hex") },
+    lanes: workflowLaneDefinitions(content),
+  };
 }
 
 /** The lane records pre-pr-lanes.mjs keeps in the worktree's git dir. */
 function laneRecords(worktree) {
   const file = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]).trim(), LANE_RECORDS_FILE);
-  if (!existsSync(file)) return [];
-  const records = JSON.parse(readFileSync(file, "utf8"));
-  return Array.isArray(records) ? records : [];
+  try {
+    const records = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(records)) throw new Error("expected a JSON array");
+    return { records };
+  } catch (error) {
+    return { records: [], ...(error.code === "ENOENT" ? {} : { problem: `lane ledger ${file} could not be read: ${error.message}` }) };
+  }
 }
 
 /** The declared workflow lanes with no witnessed passing run of `head`'s tree, as `[{ name, command }]`; [] when none are declared. */
-export function unrunCiLanes(worktree, head, { exactCommit = false, declared = declaredWorkflowLanes(worktree, head) } = {}) {
+export function unrunCiLanes(worktree, head, { exactCommit = false, declared = declaredWorkflowLanes(worktree, head), records } = {}) {
   if (!declared) return [];
-  const records = laneRecords(worktree);
+  records ??= laneRecords(worktree).records;
   if (!records.length) return declared.lanes;
   const tree = committedSourceIdentity(worktree, head).treeSha256;
-  return declared.lanes.filter(({ command }) => !records.some((record) => record?.command === command && record.result === "pass"
+  const cloudCheckout = records.some(record => record?.ranOn?.source === "cloud-worker") ? cloudWorkflowCheckout(worktree, head) : null;
+  return declared.lanes.filter(({ name, command }) => !records.some((record) => record?.command === command && record.result === "pass"
     && (!exactCommit || (record.head === head && record.source?.head === head && laneRunCommit(record) === head))
-    && record.targeted === undefined && record.source?.treeSha256 === tree && !witnessProblem(record)));
+    && record.targeted === undefined && record.source?.treeSha256 === tree
+    && (record.ranOn?.source === "cloud-worker" ? cloudCheckout : record.witness)
+    && !witnessProblem(record, { workflow: {
+      ...cloudCheckout, lane: name, source: { ...declared.source, commit: record.head },
+    } })));
+}
+
+function cloudWorkflowCheckout(worktree, head) {
+  try {
+    const repository = githubRepository(git(worktree, ["config", "--get", "remote.origin.url"]));
+    return repository ? { repository, gitTree: git(worktree, ["rev-parse", "--verify", `${head}^{tree}`]).toString().trim() } : null;
+  } catch { return null; }
 }
 
 function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, branch } = {}) {
@@ -169,7 +210,9 @@ function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, bra
     const covered = pipeline && quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE);
     return { declared, bitbucket: true, problem: covered ? null : pipeline, missing: [] };
   }
-  return { declared, problem: null, missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared }) };
+  const ledger = declared ? laneRecords(worktree) : { records: [] };
+  return { declared, problem: ledger.problem ?? null,
+    missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared, records: ledger.records }) };
 }
 
 /** Get the chat decision lanes, or the existing evidence requirement for direct Bitbucket publication. */
@@ -180,7 +223,7 @@ export function prCiLaneStatus(worktree, head, options) {
   }
   const packages = packageLaneStatus(worktree, head);
   return {
-    problem: workflow.problem ?? packages?.problem,
+    problem: [...new Set([workflow.problem, packages?.problem].filter(Boolean))].join("\n") || null,
     missing: [...workflow.missing.map((lane) => ({ ...lane, kind: "workflow" })),
       ...(packages?.missing ?? []).map((lane) => ({ ...lane, kind: "package" }))],
   };
@@ -202,9 +245,8 @@ export function fullCiProblem(worktree, head, { bodyText = "", binding = null, b
 export function writeWorkflowLaneReport(worktree, head) {
   const declared = declaredWorkflowLanes(worktree, head);
   if (!declared) throw new Error("the repository declares no github-workflow lane source in vibe-handoff-paths.json");
-  const content = git(worktree, ["show", `${head}:${declared.path}`]);
   const file = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]).trim(), "vibe-ci-lane-report.json");
-  writeFileSync(file, `${JSON.stringify({ source: { kind: "github-workflow", path: declared.path, commit: head, sha256: createHash("sha256").update(content).digest("hex") },
+  writeFileSync(file, `${JSON.stringify({ source: declared.source,
     matches: declared.lanes.map(({ name, command }) => ({ name, command })) }, null, 2)}\n`);
   return file;
 }

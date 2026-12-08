@@ -3,6 +3,8 @@
 # after HEARTBEAT_SECONDS (config.env or environment, default 1800) with none, so an armed watcher wakes its
 # orchestrator at least that often to read teammate messages: writers' questions once sat unread for 7 hours.
 # <workDir> resolves through work-dir.mjs, so a fleet home watches its active program's dir.
+# The watch loop uses zsh glob qualifiers even when the caller invokes this file with bash.
+if [ -z "${ZSH_VERSION:-}" ]; then exec zsh "$0" "$@"; fi
 K=${0:A:h}; I=${2:-120}; H=${HEARTBEAT_SECONDS:-}
 env_lines=$(node $K/work-dir.mjs sh ${1:?workDir}) || exit 2; eval "$env_lines"
 H=${H:-${HEARTBEAT_SECONDS:-1800}}; T=$(( H / I )); (( T < 1 )) && T=1

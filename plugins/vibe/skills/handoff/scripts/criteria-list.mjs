@@ -1,14 +1,12 @@
 // A ticket's acceptance criteria, read from its body: the template's
 // `- Acceptance criteria:` checklist, or the checkboxes under an `Acceptance
 // criteria` heading. criteria-audit.mjs and unit-review.mjs both read them;
-// criteria-audit.mjs re-exports these for its other importers. A checkbox that
-// reads as a criterion but that the reader does not read is reported, never
-// dropped silently: one in another list form (`+`, `1.`, `1)`) or another
-// position (under a sub-heading, a nested criteria heading or a list label)
-// inside a criteria section of either form, one at list level right after the
-// template list, and one elsewhere whose heading or list label names criteria
-// or whose text leads with a criterion id. What is read, and so every id, is
-// unchanged. The criteria audit reads through auditedCriteria, which adds to
+// criteria-audit.mjs re-exports these for its other importers. The heading
+// reader also accepts numbered boxes with an explicit criterion ID. Criteria
+// are returned in source order, so reading a previously skipped box can shift
+// later generated IDs. Other criteria-looking boxes that the reader cannot
+// interpret are reported, including unsupported list forms and positions.
+// The criteria audit reads through auditedCriteria, which adds to
 // these boxes their own ids (AC-6a, bold or not), the lines nested under them,
 // and a ticket's numbered list when it has no boxes, and reports what it cannot
 // read there (a line inside the list or a stray lettered box); the readers
@@ -27,8 +25,9 @@ export const REVIEW_CRITERIA_START = new RegExp(CRITERIA_START, "i");
 export const isReviewCriteriaHeading = line => CRITERIA_HEADING.test(line) || REVIEW_CRITERIA_ALIAS.test(line);
 const HEADING = /^(#{1,6})\s/;
 const CHECKBOX = /^\s+-\s*\[([ xX])\]\s*(\S.*)$/;
-// The boxes read under an Acceptance criteria heading: - and * only, so the criterion ids do not move.
+// Ordered boxes are read at the heading level. Indented ordered examples still need an explicit criterion.
 const TOP_CHECKBOX = /^\s*[-*]\s*\[([ xX])\]\s*(\S.*)$/;
+const NUMBERED_CHECKBOX = /^ {0,3}\d+[.)]\s+\[([ xX])\]\s+(?=(?:\*\*)?(?:AC-\d+|[A-Z]+\d+)(?:[a-z])?(?:\*\*|:|\s))(\S.*)$/;
 // Any list marker: -, *, + or an ordered 1. or 1). A box in a form the sections do not read is reported, never dropped.
 const ANY_CHECKBOX = /^\s*(?:[-*+]|\d+[.)])\s*\[([ xX])\]\s*(\S.*)$/;
 const LIST_LABEL = /^\s*[-*]\s+([^[\s].*?):\s*$/;
@@ -288,7 +287,7 @@ function checkboxes(ticket, { forReview = false } = {}) {
       listHeadingLevel = outer && listHeadingLevel ? Math.min(listHeadingLevel, lastHeadingLevel) : lastHeadingLevel;
       continue;
     }
-    const item = inList ? CHECKBOX.exec(line) : headingLevel ? TOP_CHECKBOX.exec(line) : null;
+    const item = inList ? CHECKBOX.exec(line) : headingLevel ? TOP_CHECKBOX.exec(line) ?? NUMBERED_CHECKBOX.exec(line) : null;
     if (item) {
       found.push({ read: true, text: item[2], checked: item[1] !== " ", line: at });
       continue;

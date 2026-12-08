@@ -178,6 +178,8 @@ The build loop stays lean (`quality-loop.md`, "Lean build loop"):
 
 > Provider `recipes` (block `scripts-exception` of `vibe/guardrails.md`)
 
+Scope intake can admit an otherwise forbidden file when the current ticket criterion names the exact file and the bound program records the operator's quoted path authorization. Check the intake result before treating that file as forbidden.
+
 <!-- generic: forbidden-path -->
 When a request genuinely needs a change in a Never path (a source gate, a
 workflow under `.github/**`, a rule in an `AGENTS.md`), that part is engineering's. The writer never edits

@@ -37,8 +37,12 @@ export function gapFixture(t, { flat = false, unsetFleetHome = flat, defaultFlee
   writeFileSync(join(home, 'status'), '0');
   writeFileSync(join(home, 'os'), 'Darwin');
   writeFileSync(join(home, 'log'), '');
+  // Keep gap publication deterministic on busy hosts while still exercising the configured load threshold.
+  const load = join(home, 'load.cjs');
+  writeFileSync(load, "require('node:os').loadavg = () => [1, 1, 1];\n");
   const env = { ...process.env, HOME: home, FLEET_HOME: fleetHome, TZ: 'America/Chicago', HEARTBEAT_SECONDS: '120',
     CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: 'watcher-owner',
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require ${JSON.stringify(load)}`,
     PATH: `${bin}:${process.env.PATH}`, WATCH_SNAPSHOT: join(home, 'snapshot.sh') };
   if (unsetFleetHome) delete env.FLEET_HOME;
   const watch = (start, end, heartbeat = '120', expectedExit = 0, watchDir = program) => {

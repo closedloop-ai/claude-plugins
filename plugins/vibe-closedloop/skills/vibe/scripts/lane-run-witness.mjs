@@ -6,24 +6,29 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isDeepStrictEqual } from "node:util";
 import { absoluteGitDir, git } from "../../../lib/vibe/scripts/session-record.mjs";
-import { sameSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
+import { sameSource, sourceIdentity, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { replayedJobStatus, WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
 
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
+import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { displaylessElectronLaunch } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 
-const COMMIT = /^[a-f0-9]{40}$/;
-const NO_DIFF = createHash("sha256").digest("hex");
-
-/** Controls that turn a whole E2E command into a subset without changing its argv. */
 export const E2E_SELECTION_KEYS = Object.freeze([
   "E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_SHARD",
   "DESKTOP_E2E_CHANGED_SPECS", "DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_SHARD",
   "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
 ]);
+
+export const PACKAGE_SELECTION_KEYS = Object.freeze(["VITEST_SHARD", "NODE_TEST_SHARD", "AFFECTED_SCRIPT_SUITES"]);
+
+const WHOLE_PACKAGE_COMMAND = /^pnpm (?:turbo run test --filter=\S+ --force|--filter=\S+ test:compatibility)$/u;
+const NO_DIFF = createHash("sha256").digest("hex");
+const COMMIT = /^[a-f0-9]{40}$/;
 
 /** The actual tested commit, including an external proof commit when the local record names a same-tree head. */
 export function laneRunCommit(record) {
@@ -67,7 +72,7 @@ export function witnessedLaneRun(values, source) {
   if (outcomes && existsSync(outcomes)) throw new Error(`--outcomes ${outcomes} already exists; move an earlier run's report away, so the file is the one this run writes`);
   const stem = path.join(witnessDirectory(values.worktree), "lane");
   const startedAt = new Date().toISOString();
-  const environment = witnessEnvironment(values.env ?? []);
+  const launch = displaylessElectronLaunch("sh", ["-c", command]);
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
   let result;
@@ -75,10 +80,15 @@ export function witnessedLaneRun(values, source) {
   try {
     result = withStableSource(values.worktree, (current) => {
       if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before lane startup");
-      return spawnSync(command, { cwd: values.worktree, shell: true, stdio: ["ignore", log, log] });
+      const options = { cwd: values.worktree, stdio: ["ignore", log, log] };
+      return spawnSync(launch.bin, launch.args, { ...options, env: launch.env });
     }, { head: source.head });
-  } finally { closeSync(log); }
+  } finally {
+    closeSync(log);
+  }
   if (result.error) throw result.error;
+  const packageKeys = WHOLE_PACKAGE_COMMAND.test(command) ? PACKAGE_SELECTION_KEYS : [];
+  const environment = witnessEnvironment([...(values.env ?? []), ...packageKeys], launch.env);
   const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });
@@ -86,7 +96,7 @@ export function witnessedLaneRun(values, source) {
 }
 
 /** Stream the heavy-host output to the caller and retain the exact bytes beside the runner's completion facts. */
-export async function witnessWorkflowRun({ bin, args }, worktree, source, command) {
+export async function witnessWorkflowRun({ bin, args, witnessNonce }, worktree, source, command) {
   const dir = witnessDirectory(worktree);
   const logPath = path.join(dir, "lane.log");
   const fd = openSync(logPath, "wx", 0o600);
@@ -96,7 +106,7 @@ export async function witnessWorkflowRun({ bin, args }, worktree, source, comman
   let status, signal;
   try {
     child.stdout.on("data", (chunk) => {
-      trailingOutput = (trailingOutput + decoder.write(chunk)).slice(-128 * 1024);
+      trailingOutput = (trailingOutput + decoder.write(chunk)).slice(-2 * 1024 * 1024);
       writeSync(fd, chunk);
       process.stdout.write(chunk);
     });
@@ -106,16 +116,18 @@ export async function witnessWorkflowRun({ bin, args }, worktree, source, comman
     });
     [status, signal] = await once(child, "close");
   } finally { closeSync(fd); }
-  const marker = (trailingOutput + decoder.end()).split("\n").filter((line) => line.startsWith(WORKFLOW_WITNESS)).at(-1);
+  const prefix = WORKFLOW_WITNESS + (witnessNonce ? `${witnessNonce} ` : "");
+  const marker = (trailingOutput + decoder.end()).split("\n").filter((line) => line.startsWith(prefix)).at(-1);
   if (!marker) {
     if (status === 0) throw new Error("the remote workflow completed without a run witness; update the runner's installed plugin");
     return { status, signal };
   }
-  const result = JSON.parse(marker.slice(WORKFLOW_WITNESS.length));
+  const result = JSON.parse(marker.slice(prefix.length));
   const gitTree = git(worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   if (result.head !== source.head || result.gitTree !== gitTree || result.command !== command ||
+      (witnessNonce && result.source?.treeSha256 !== source.treeSha256) ||
       !Number.isInteger(result.exitCode) || replayedJobStatus(result.exitCode) !== status || !result.environment || Array.isArray(result.environment) ||
-      Object.values(result.environment).some((value) => typeof value !== "string")) {
+      Object.values(result.environment).some((value) => value !== null && typeof value !== "string")) {
     throw new Error("the remote workflow's run witness differs from the requested source, command or exit");
   }
   const witnessPath = path.join(dir, "lane.json");
@@ -177,4 +189,25 @@ export function remoteRun(values, source, cloudEvidence) {
   const tree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   if (tree !== values["git-tree"]) throw new Error(`record --git-tree ${values["git-tree"]} is not HEAD's Git tree ${tree}`);
   return { host: values["ran-on"], proofCommit: values["proof-commit"], gitTree: tree, command: values.command.trim() };
+}
+
+/** Run inside the heavy slot and return evidence captured against the caller's requested tree. */
+function witnessSlotLane([action, head, tree, nonce, encoded]) {
+  if (action !== "slot-run" || !COMMIT.test(head ?? "") || !/^[a-f0-9]{64}$/.test(tree ?? "")
+    || !/^[a-f0-9-]{36}$/.test(nonce ?? "") || !encoded) throw new Error("invalid fleet lane witness request");
+  const worktree = process.cwd();
+  if (!hasAdmittedHeavySlot(worktree)) throw new Error("fleet lane worker requires verified heavy-slot admission");
+  const source = sourceIdentity(worktree, head);
+  if (source.head !== head || source.treeSha256 !== tree) throw new Error("fleet lane source differs from the requested tree");
+  const command = Buffer.from(encoded, "base64url").toString("utf8");
+  const run = witnessedLaneRun({ worktree, command }, source);
+  const witness = JSON.parse(readEvidence(run.recorded.witness.path, run.recorded.witness).text);
+  process.stdout.write(readEvidence(witness.log.path, witness.log, LANE_LOG_MAX_BYTES).text);
+  process.stdout.write(`\n${WORKFLOW_WITNESS}${nonce} ${JSON.stringify({ ...witness, log: undefined })}\n`);
+  return replayedJobStatus(witness.exitCode);
+}
+
+if (isEntryPoint(import.meta.url)) {
+  try { process.exitCode = witnessSlotLane(process.argv.slice(2)); }
+  catch (error) { process.stderr.write(`fleet lane witness: ${error.message}\n`); process.exitCode = 1; }
 }

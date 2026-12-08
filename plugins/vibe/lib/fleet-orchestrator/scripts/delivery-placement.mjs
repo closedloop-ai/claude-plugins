@@ -7,7 +7,9 @@ import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MARKER = /^\s*(?:[-*]\s+)?Delivery placement:\s*(.+?)\s*$/;
-const HELP = "record one Delivery placement line naming an open unit, an open PR, or why the work is unrelated to the in-flight units";
+const HELP = "record one Delivery placement line using one of these forms: "
+  + "`Delivery placement: unit <name>`, `Delivery placement: open PR #<number>`, or "
+  + "`Delivery placement: unrelated: fixes the CLI and does not affect the composer unit`.";
 
 /** GitHub identity of the target checkout, with no network access. */
 export function deliveryRepository(cwd) {

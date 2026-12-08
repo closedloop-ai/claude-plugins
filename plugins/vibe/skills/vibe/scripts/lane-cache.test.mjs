@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { CACHED_RESULT, cachedRecord, findReusable, laneCacheKey, Provenance, scopeHash } from "./lane-cache.mjs";
-import { git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
 
 // A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.
 delete process.env.VIBE_LAUNCHED_AGENT;
@@ -63,8 +63,8 @@ function session(t) {
   const reportB = path.join(root, "lanes-b.txt");
   writeFileSync(reportA, "    pnpm test:lane (1 changed path(s))\n");
   writeFileSync(reportB, "    pnpm test:lane (2 changed path(s))\n");
-  const pnpmPath = passingPnpmPath(root);
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, HOME: home, PATH: pnpmPath } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home, PATH: passingPnpmPath(root) });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env });
   const head = () => git(worktree, ["rev-parse", "HEAD"], home).trim();
   // AC-5: a recorded pass needs its run's witness.
   const witnessed = () => witnessArgs(run, worktree, head(), "pnpm test:lane");

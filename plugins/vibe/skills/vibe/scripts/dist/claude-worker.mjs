@@ -5463,7 +5463,7 @@ function isRecord(value) {
 
 // vibe-core:lib/vibe/scripts/worker-scope.mjs
 var module9 = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
-var { launcherWorker, recordWorkerScope } = module9;
+var { launcherWorker, readWorkerScope, recordWorkerScope } = module9;
 
 // src/main-sync-state.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
@@ -6503,7 +6503,7 @@ async function runWorker(rawInput) {
     `Read-only role ${input.agentName} has no persistent continuation. Relaunch that same role fresh with a new requestId and input; do not continue the session writer.`
   );
   else if (!input.input) throw new WorkerRefusal("REVIEWER_INPUT_REQUIRED", "A read-only role requires fresh input.");
-  recordWorkerScope(workerId, place.root);
+  recordWorkerScope(workerId, place.root, void 0, void 0, input.agentName);
   const turnId = randomUUID3();
   const definitionFile = join11(place.dir, `vibe-agent-${turnId}.json`);
   const tracePath = join11(place.dir, `vibe-worker-${turnId}.jsonl`);

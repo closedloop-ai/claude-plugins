@@ -8,6 +8,8 @@ import { e2eLaneRequirement, e2eRequirementDeclared, FULL_LANE, missingE2eSpecs,
 import { quotedRulingOverride } from "./gate-override.mjs";
 
 /** The override check name an e2e skip uses: `Vibe gate override: <ticket>: e2e lane: <reason quoting the ruling>`. */
+import { nativeCiRecipe } from "./native-lane-evidence.mjs";
+
 export const E2E_LANE_OVERRIDE = "e2e lane";
 
 const NOT_RUN = /\bnot\s+(?:been\s+)?run\b/i;
@@ -76,9 +78,13 @@ export function e2eGateProblems(worktree, { base, head = null, bodyText: body = 
   const since = git(worktree, ["merge-base", typeof base === "function" ? base() : base, at]);
   const scope = { base: since, head: at, binding, ...(head ? {} : { files: worktreeChanges(worktree, since) }) };
   // The lane records are read only when the change owes something, so a repository no provider declares never reads them.
-  const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at }) }) : [];
+  const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at, native: Boolean(head), binding }) }) : [];
   const missing = missingSpecProblems(owed);
   const notRun = notRunE2eSurfaces(bodyText).size ? notRunE2eProblems(bodyText, e2eLaneRequirement(worktree, scope), binding) : [];
+  const native = missing.length && nativeCiRecipe(worktree, binding ?? undefined);
+  if (native) {
+    missing[0] += `. Run ${native.command} with the receipt-capable repository runner. For a separate checkout, use pre-pr-lanes.mjs native-import --worktree <worktree> --head ${at} --receipt <run receipt JSON>.`;
+  }
   return [...missing, ...notRun];
 }
 

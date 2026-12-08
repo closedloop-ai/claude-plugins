@@ -1,11 +1,13 @@
-import { capturedJson } from "../lib/vibe/scripts/captured-json.mjs";
 import os from "node:os";
+import { realpathSync } from "node:fs";
 import { readSessionRecord } from "../lib/vibe/scripts/session-record.mjs";
 import { installedProviders, providerDataOr, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { projectWriteProblem, readTicketProjectEvidence, recordTicketProjectObservation } from "../skills/vibe/scripts/ticket-project.mjs";
 import { conversationSkill, hookActivated } from "./hook-session-scope.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { inVibeSession } from "./foreground-guard.mjs";
+import { readWorkerScope } from "../lib/vibe/scripts/worker-scope.mjs";
+import { observeBoundTrackerRead, trackerToolPayload } from "../skills/handoff/scripts/ruling-evidence.mjs";
 
 const ISSUE = /^(?:ISSUE|FEATURE)$/;
 
@@ -33,20 +35,19 @@ function actionFor(event, home) {
   return Object.keys(tracker?.operations ?? {}).find((key) => tracker.operations[key] === operation) ?? null;
 }
 
-function payload(value) {
-  if (typeof value === "string") {
-    try { return payload(capturedJson(value)); } catch { return null; }
-  }
-  if (Array.isArray(value) && value[0]?.type === "text") return payload(value[0].text);
-  if (!value || typeof value !== "object" || value.isError === true) return null;
-  return value.structuredContent ?? (value.content ? payload(value.content) : value);
-}
-
 /** Record only tracker-owned project/person/status observations for this active Vibe conversation. */
 export function observeTicketProject(event, home = os.homedir()) {
   const action = actionFor(event, home);
   if (!["identity", "projects", "project", "ticket"].includes(action)) return null;
-  const data = payload(event.tool_response);
+  const data = trackerToolPayload(event.tool_response);
+  if (action === "ticket" && data) {
+    const worker = readWorkerScope(event.session_id, home);
+    const cwd = eventCwd(event);
+    if (worker?.agent === "vibe-ticket-worker" && realpathSync(worker.worktree) === realpathSync(cwd)) {
+      observeBoundTrackerRead(cwd, data.document ?? data, event.tool_input ?? {},
+        { worker: worker.sessionId, file: event.transcript_path, tool: event.tool_name, call: event.tool_use_id }, home);
+    }
+  }
   if (data) recordTicketProjectObservation(event.session_id, action, event.tool_input ?? {},
     data.project ?? data.document ?? data.user ?? data, { home });
   return null;

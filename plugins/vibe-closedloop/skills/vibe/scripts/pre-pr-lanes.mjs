@@ -7,6 +7,7 @@
 // Usage:
 //   pre-pr-lanes.mjs run    [--background] --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>) [--main-worktree <checkout of captured main> --main-sha <sha>]
 //   pre-pr-lanes.mjs witness --worktree <path> --head <sha> --command "<lane command>" [--env KEY]... [--outcomes <file the run writes>]
+//   pre-pr-lanes.mjs native-import --worktree <path> --head <sha> --receipt <native JSON file>
 //   pre-pr-lanes.mjs record [--source <external source JSON; required for uncommitted inputs>] --worktree <path> --head <sha the run tested> --command "<lane command>" --result pass|fail [--witness <witness JSON> [--env KEY=VALUE]...] (--report <initial lane report> | --impact <qa-impact JSON>) [--targeted-specs '<JSON list>' --graph-query '<exact tool arguments JSON>' --graph-session <native thread> --graph-turn <completed turn>]
 //   pre-pr-lanes.mjs record --result main-preexisting --main-sha <origin/main commit it also fails on> --failures <JSON {branch, main}: [{id, assertion}] each> --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>)
 //   pre-pr-lanes.mjs record --ran-on <host> --proof-commit <remote HEAD> --git-tree <remote Git tree> [--witness <remote witness JSON> --run-log <remote log>; required for a pass] --worktree <path> --head <clean local HEAD> --command "<lane command>" --result pass|fail (--report <initial lane report> | --impact <qa-impact JSON>)
@@ -117,8 +118,8 @@ import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID, createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { credentialLimitation } from "./engineering-limitation.mjs";
@@ -130,13 +131,17 @@ import { targetedTestsRuling } from "../../handoff/scripts/targeted-tests-ruling
 import { reviewRolePlan } from "../../handoff/scripts/review-impact.mjs";
 import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } from "./lane-cache.mjs";
 import { storyTypecheckLane } from "./story-typecheck.mjs";
-import { launchedReviewerOrVerifier } from "./agent-models.mjs";
+import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLock, writeRecords } from "./lane-record-store.mjs";
+export { laneWriteRefusal, readRecords };
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
-import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, laneSurface, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
-import { declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessEnvironment, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
+import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
+import { commandOnPath, displaylessElectronLaunch, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
+import { declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
+import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
+import { importNativeReceipt, nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 export { witnessProblem };
-import { environmentalSkipProblem, interruptedRuns, LANE_RECORDS_FILE, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
+import { environmentalSkipProblem, interruptedRuns, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -166,9 +171,6 @@ export const stagingIdentity = (binding = sessionBinding()) => {
 };
 const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
 export const NOT_RUN_NO_IDENTITY = "no staging e2e identities on this machine; the containerized or CI run covers it";
-export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness on this machine and vibe never launches Electron natively; recorded not-run here, which satisfies nothing: run it ${RUN_ELSEWHERE[E2eSurface.Desktop]}`;
-const HARNESS_TOOLS = ["dbus-run-session", "xvfb-run", "gnome-keyring-daemon"];
-
 /** The lane commands a lane report names, or null when it names none and does not say nothing changed. */
 export function reportLanes(report) {
   const all = [...new Set(report.split("\n").map(line => {
@@ -181,22 +183,14 @@ export function reportLanes(report) {
   return all;
 }
 
-export { isDesktopE2eLane, isWebE2eLane };
-
-/** Whether this machine can run the Desktop lane displayless: Linux with dbus, Xvfb and the keyring daemon. */
-export function hasDisplaylessElectronHarness(platform = process.platform, onPath = commandOnPath) {
-  return platform === "linux" && HARNESS_TOOLS.every((tool) => onPath(tool));
-}
-
-function commandOnPath(tool) {
-  return spawnSync("sh", ["-c", `command -v ${tool}`], { stdio: "ignore" }).status === 0;
-}
+export { isDesktopE2eLane, isWebE2eLane, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS };
 
 /** Known host blockers for the whole lanes offered by the new-PR question. No lane is started. */
 export function prLaneLocalLimitation(lane, worktree) {
   if (lane.kind === "workflow") return "use the CI runner or remote workflow replay";
   if (fleetHeavyPolicy(process.env, undefined, worktree).barred) return "use a machine that can run heavy checks";
   if (!commandOnPath("pnpm")) return "pnpm is unavailable";
+  if (!hasDisplaylessElectronHarness()) return "use a displayless Linux validation host with pre-pr-lanes.mjs run --fleet-where remote";
   return null;
 }
 
@@ -248,6 +242,15 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
   }
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
   admission.push("--expected-head", source.head);
+  if (fullPackageLaneCommand(values.command.trim())) {
+    const witnessNonce = randomUUID();
+    return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
+      values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []),
+      "--installed-plugin-script", "skills/vibe/scripts/lane-run-witness.mjs", "slot-run", source.head, source.treeSha256,
+      witnessNonce, Buffer.from(values.command.trim()).toString("base64url")], witnessNonce,
+    receipt: { where: values["fleet-where"], owner: values["fleet-owner"], head: source.head } };
+  }
+
   return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
     values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []), "sh", "-lc", values.command], receipt: { where: values["fleet-where"], owner: values["fleet-owner"], head: source.head } };
 }
@@ -275,92 +278,6 @@ export function notRunLanes(lanes, records, selection, { identity, harness, work
     if (!harness && isDesktopE2eLane(lane)) return [{ lane, reason: NOT_RUN_NO_DESKTOP_HARNESS }];
     return [];
   });
-}
-
-function recordsFile(worktree) {
-  return path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), LANE_RECORDS_FILE);
-}
-
-const LOCK_STALE_MS = 30_000;
-const LOCK_WAIT_MS = 60_000;
-
-/** Writes the records through a temp file and a rename, so a reader never sees half a file. */
-function writeRecords(worktree, records) {
-  const file = recordsFile(worktree);
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(records, null, 2)}\n`);
-  renameSync(temp, file);
-}
-
-/** Runs `change` holding the records lock (an atomic mkdir beside the file); a lock older than LOCK_STALE_MS is a dead holder's and is taken over. */
-function withRecordsLock(worktree, change) {
-  const lock = `${recordsFile(worktree)}.lock`;
-  const started = Date.now();
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      break;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
-      } catch {
-        // The holder released it between the two calls.
-      }
-      if (Date.now() - started > LOCK_WAIT_MS) throw new Error(`the lane records lock ${lock} stayed held for ${LOCK_WAIT_MS / 1000}s`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  try {
-    return change();
-  } finally {
-    rmSync(lock, { recursive: true, force: true });
-  }
-}
-
-/** Who owns the session's lane records, for a refusal: the writer recorded in the git dir, by worker id when known. */
-function laneRecordOwner(worktree) {
-  try {
-    const ledger = JSON.parse(readFileSync(path.join(path.dirname(recordsFile(worktree)), "vibe-writer.json"), "utf8"));
-    if (typeof ledger?.workerId === "string" && ledger.workerId) return `the session's writer (${ledger.workerId})`;
-  } catch {
-    // No writer is recorded for this worktree.
-  }
-  return "the session's writer";
-}
-
-/**
- * Why this process may not write lane records, or null: a launched reviewer or verifier, or a git dir it cannot
- * write (a read-only sandbox, such as a Codex reviewer thread's).
- */
-export function laneWriteRefusal(worktree, env = process.env) {
-  const tell = "; report the lane to the writer, who runs, witnesses and records it";
-  const agent = launchedReviewerOrVerifier(env);
-  if (agent) return `${agent} cannot write lane records: they belong to ${laneRecordOwner(worktree)}${tell}`;
-  const probe = `${recordsFile(worktree)}.probe-${process.pid}`;
-  try {
-    mkdirSync(probe);
-    rmSync(probe, { recursive: true, force: true });
-    return null;
-  } catch (error) {
-    if (!["EACCES", "EPERM", "EROFS"].includes(error?.code)) throw error;
-    return `this process cannot write the session's lane records (${error.code}): they belong to ${laneRecordOwner(worktree)}${tell}`;
-  }
-}
-
-/** Writes `check`'s records, or leaves them to the writer when this process may not write them. */
-function storeRecords(values, records) {
-  if (values.recordsRefusal) {
-    values.recordsLeft = true;
-    return;
-  }
-  writeRecords(values.worktree, records);
-}
-
-/** The session's recorded lane results (`vibe-lane-results.json` in the worktree's git dir), or [] when none exist. */
-export function readRecords(worktree) {
-  const file = recordsFile(worktree);
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
 }
 
 /** The lanes a cached result covers for the selection, with the head each was reused from; a new match is recorded and a cached record whose key no longer matches is replaced or dropped. */
@@ -670,16 +587,36 @@ async function main(argv) {
     "reuse-cache": { type: "boolean" }, "reuse-unaffected": { type: "string" }, base: { type: "string" }, config: { type: "string", multiple: true },
     "ran-on": { type: "string" }, "proof-commit": { type: "string" }, "git-tree": { type: "string" },
     "cloud-result": { type: "string" }, "run-log": { type: "string" },
-    "fleet-where": { type: "string" }, "fleet-orch": { type: "string" }, "fleet-owner": { type: "string" },
+    "fleet-where": { type: "string" }, "fleet-orch": { type: "string" }, "fleet-owner": { type: "string" }, "fleet-worktree": { type: "string" },
     targeted: { type: "string" }, "targeted-ruling-id": { type: "string" }, "targeted-ruling-source": { type: "string" },
     "targeted-specs": { type: "string" }, "graph-query": { type: "string" }, "graph-session": { type: "string" }, "graph-turn": { type: "string" }, "graph-launcher-result": { type: "string" },
     ticket: { type: "string" }, rulings: { type: "string" }, witness: { type: "string" }, env: { type: "string", multiple: true },
     background: { type: "boolean" }, "timed-out": { type: "string" }, outcomes: { type: "string" },
+    receipt: { type: "string" },
   } });
   if (!values.worktree) throw new Error("--worktree is required");
-  if (["run", "record", "witness"].includes(command)) {
+  if (["run", "record", "witness", "native-import"].includes(command)) {
     const refusal = laneWriteRefusal(values.worktree);
     if (refusal) throw new Error(refusal);
+  }
+  if (command === "native-import") {
+    if (!values.head || !values.receipt) throw new Error("native-import needs --head and --receipt from the completed repository run");
+    importNativeReceipt(values.worktree, values.head, readFileSync(values.receipt));
+    return 0;
+  }
+  const recipe = ["witness", "run"].includes(command) ? nativeCiRecipe(values.worktree) : null;
+  if (recipe && values.command?.trim() === recipe.command) {
+    if (!values.head) throw new Error("native lane execution needs an exact --head");
+    const source = testedSource(values.worktree, values.head);
+    if (["fleet-where", "fleet-orch", "fleet-owner", "fleet-worktree"].some(key => values[key] !== undefined)) {
+      if (command !== "run") throw new Error("native fleet execution takes fleet options on run");
+      return nativeFleetRun(values, source, recipe, FLEET_SCRIPT);
+    }
+    if (fleetHeavyPolicy(process.env, undefined, values.worktree).barred) {
+      process.stderr.write(`REFUSED-LANE ${recipe.command}: ${HEAVY_BAR_MESSAGE}; nothing recorded\n`);
+      return HEAVY_BAR_EXIT;
+    }
+    return nativeLocalRun(values.worktree, source, recipe);
   }
   const fleetFlag = command === "witness" && ["fleet-where", "fleet-orch", "fleet-owner"].find((key) => values[key] !== undefined);
   if (fleetFlag) throw new Error(`witness runs here and takes no --${fleetFlag}`);
@@ -784,12 +721,14 @@ async function main(argv) {
         const run = !fleet && wholePackage ? witnessedLaneRun({ ...values, worktree: tree }, expected)
           : await withStableSource(tree, (current) => {
             if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
-            if (values.recipe) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());
+            if (values.recipe || fleet?.witnessNonce) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());
             if (fleet) return spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' });
-            return spawnSync(values.command, { cwd: tree, shell: true, stdio: 'inherit' });
+            const launch = displaylessElectronLaunch("sh", ["-c", values.command.trim()]);
+            const local = spawnSync(launch.bin, launch.args, { cwd: tree, env: launch.env, stdio: "inherit" });
+            if (local.error) throw local.error;
+            return local;
           }, { head: expected.head });
-        const environment = !fleet && !run.recorded && laneSurface(values.command) ? witnessEnvironment([]) : null;
-        return { status: run.status, recorded: run.recorded ?? (environment && { environment }),
+        return { status: run.status, recorded: run.recorded,
           outcome: laneRunOutcome(run, { fleet: Boolean(fleet?.receipt) && !run.recorded }), fleet: fleet?.receipt };
       };
       const lane = { command: values.command.trim(), head: tested, source, laneKey: selected.laneKey };
