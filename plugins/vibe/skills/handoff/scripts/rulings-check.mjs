@@ -14,10 +14,10 @@
 //        rulings-check.mjs --record-answer --program <rulings.md> --date <YYYY-MM-DD> --source <channel: locator>
 //          --question <recorded question> --answer <verbatim answer> [--operator <configured name>]
 //        rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words>
-//        rulings-check.mjs --require --orch-dir <program> --action <action>[,<action>] --target <name>[,<name>] [--launch <what>]
+//        rulings-check.mjs --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>] [--launch <what>] [--worktree <checkout>]
 //
 // `--lookup` prints every matching program, standing and repo-memory ruling with its source line and writes the
-// dated receipt the fleet launchers require; `--require` is that gate for shell launchers (exit 3 on refusal).
+// dated lookup receipt. Shell launchers call `--require` to do a fresh lookup (exit 3 on refusal).
 // lib/fleet-orchestrator/scripts/rulings-lookup.mjs holds both.
 //
 // A ruling in a record is a line `Ruling <anything>: <decision>` (the resume
@@ -54,7 +54,7 @@ import { issueKey, requirementsKey, trackerKey } from "../../vibe/scripts/tracke
 import { criteriaStates, visibleMarkdownLines } from "./criteria-list.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { lookupLines, lookupRulings, requireRulingsReceipt } from "../../../lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { lookupLines, lookupRulings, requireLaunchRulings } from "../../../lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
 
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -548,20 +548,21 @@ export function recordAnswer({ program, date, source, operator, question, answer
   return { ok: true, line: read().split(/\r?\n/).indexOf(entry) + 1 };
 }
 
-/** Run the fleet lookup or verify a launch receipt. */
+/** Run a standalone lookup or the shell launcher admission check. */
 function rulingsLookupMain(values) {
-  const keys = ["lookup", "require", "orch-dir", "action", "target", "query", "launch"];
+  const keys = ["lookup", "require", "orch-dir", "action", "target", "query", "launch", "worktree"];
   if (Object.keys(values).some(key => !keys.includes(key)) || (values.lookup && values.require) || !values["orch-dir"] || !values.action || !values.target) {
-    throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action <a>[,<b>] --target <name>[,<name>]");
+    throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>]");
   }
-  if (values.lookup) {
-    const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query, match: questionRulings });
-    process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
-    return 0;
-  }
-  const split = text => text.split(",").map(word => word.trim()).filter(Boolean);
   try {
-    requireRulingsReceipt({ orchDir: values["orch-dir"], actions: split(values.action), names: split(values.target), launch: values.launch ?? "launch" });
+    if (values.lookup) {
+      const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query });
+      process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
+    } else {
+      if (values.query !== undefined) throw new Error("Launch admission derives its own query.");
+      const names = values.target.split(",").map(word => word.trim()).filter(Boolean);
+      requireLaunchRulings({ orchDir: values["orch-dir"], action: values.action, names, launch: values.launch, cwd: values.worktree });
+    }
   } catch (error) {
     if (!/^RULINGS_/.test(error.code ?? "")) throw error;
     process.stderr.write(`${error.message}\n`);
@@ -579,7 +580,7 @@ function main(argv) {
     "record-answer": { type: "boolean" }, date: { type: "string" }, source: { type: "string" }, operator: { type: "string" },
     question: { type: "string" }, answer: { type: "string" },
     lookup: { type: "boolean" }, require: { type: "boolean" }, "orch-dir": { type: "string" }, action: { type: "string" },
-    target: { type: "string" }, query: { type: "string" }, launch: { type: "string" },
+    target: { type: "string" }, query: { type: "string" }, launch: { type: "string" }, worktree: { type: "string" },
   } });
   if (values.lookup || values.require) return rulingsLookupMain(values);
   if (values["record-answer"]) {
