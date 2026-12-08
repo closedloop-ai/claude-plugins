@@ -4,6 +4,19 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.130
+
+#### Added
+
+- ISS-15268: `rulings-check.mjs --lookup --action review|worker|retry|claim --target <ticket or writer> --query <words>` searches the program `rulings.md`, the fleet home's `standing-rulings.md` and repo memory (`RULINGS_MEMORY_COMMAND` in `config.env`), prints each matching ruling verbatim with its source line, and writes a dated receipt under `<program>/rulings-lookups/`. A review lookup always includes the rulings that limit review rounds.
+- ISS-15268: A `rulings-claim-guard` PreToolUse guard refuses a SendMessage to the operator's liaison (`OPERATOR_LIAISON` in `config.env`, else a recipient named liaison or operator) that states a rule or limit ("vibe allows", "no limit", "the rule is", "is allowed", "not allowed") until a `claim` lookup from the last 15 minutes is on record.
+
+#### Changed
+
+- ISS-15268: In a program that keeps a `rulings.md`, `codex-reviewer.mjs run`, `fleet.sh` session `turn` for a new writer, `fresh` and `reload --retry` (exit 76), `remote review run`, `claude-worker.mjs` new launches from a chat bound to a fleet program, and `helpers.mjs start` refuse without a matching lookup receipt from the last `RULINGS_RECEIPT_MINUTES` (default 60); each refusal names the lookup command. A review of a target that already has an accepted review is refused while a cited ruling limits review rounds, unless an operator ruling naming the target allows another round.
+- ISS-15268: `board.mjs status` and `worker-check.mjs run` report `RULINGS-UNCHECKED` for each live writer or helper launched with no matching receipt.
+- The fleet-orchestrator skill's dispatch-time rulings check is replaced by the enforced lookup. Across all plugin Markdown, including eval prompts and graders, the release is about 5 words shorter than v1.1.128. The count excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.128
 
 #### Changed

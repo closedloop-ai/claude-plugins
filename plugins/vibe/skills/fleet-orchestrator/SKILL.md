@@ -18,6 +18,8 @@ Finish the [product-question research order](../vibe/references/quality-loop.md#
 
    Before **every operator question**, in chat or through a tool, run `session-questions.mjs ask --product --code-evidence <file>:<line>`. Send its exact path-free question only on `ask: true`. Keep `checked in code: <file>:<line>` private. Apply cited rulings; to reopen one, put the uncovered fact in the question and `--new-fact`. Outside a session pass the latest full tracker response with `--ticket-record`. Bring conflicting human sources to the operator with a recommendation. Record the answer and source as `- Ruling (<who>): <decision>` in the resume log, on the ticket with amended criteria, and on the relevant thread. Technical and test-evidence decisions are `(orchestrator)`; put remaining engineer-only checks in the PR’s Engineering review.
 
+   Before a launch, a retry or stating any rule or limit in chat, run `rulings-check.mjs --lookup --action review|worker|retry|claim --target <ticket or writer> --query <words>`; launchers refuse without it.
+
    The PR-create hook records its own question about unwitnessed CI or package checks. The person's chat reply decides whether to run them or open that head without the listed results.
 
    Route analysis through `dist/claude-worker.mjs` with `vibe-requirements-worker` and sessionless startup. Verify saved results with `node dist/claude-worker.mjs check-analysis <checkout> <request-id> < result.json`; replace refused results. Route reviews and visual QA through `dist/codex-reviewer.mjs`, assigned work through fleet writer turns.
@@ -100,7 +102,6 @@ For one writer on one PR, or nobody writing code (design, research, analysis): `
 Decide from evidence, not guesses (vibe's [repository-intelligence reference](../vibe/references/repository-intelligence.md)).
 
 - Before assigning work or ruling between PRs, check the open PRs that touch the same files (`gh pr list` and each PR's changed files). Shared files count as overlap; assign one owner or an explicit merge order.
-- Before dispatching an item, and in every QA-prep brief, check `rulings.md` and the operator's recorded answers for a newer ruling on the same capability; on a hit, stop and ask the operator.
 - Before a shared change, read its callers and importers (`rg`).
 <!-- end generic: research -->
 > Provider `graph+tickets` (block `research` of `fleet-skill.md`)

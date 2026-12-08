@@ -13,6 +13,12 @@
 //          --links <confirmed BLOCKS links JSON> [--pr-tickets <PR-number-to-ticket JSON>]
 //        rulings-check.mjs --record-answer --program <rulings.md> --date <YYYY-MM-DD> --source <channel: locator>
 //          --question <recorded question> --answer <verbatim answer> [--operator <configured name>]
+//        rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words>
+//        rulings-check.mjs --require --orch-dir <program> --action <action>[,<action>] --target <name>[,<name>] [--launch <what>]
+//
+// `--lookup` prints every matching program, standing and repo-memory ruling with its source line and writes the
+// dated receipt the fleet launchers require; `--require` is that gate for shell launchers (exit 3 on refusal).
+// lib/fleet-orchestrator/scripts/rulings-lookup.mjs holds both.
 //
 // A ruling in a record is a line `Ruling <anything>: <decision>` (the resume
 // log's `- Ruling (operator): ...`, or the same line in a QA record). The
@@ -529,6 +535,29 @@ export function recordAnswer({ program, date, source, operator, question, answer
   return { ok: true, line: read().split(/\r?\n/).indexOf(entry) + 1 };
 }
 
+/** --lookup and --require; the lookup module imports this checker's matcher, so it loads only here. */
+async function rulingsLookupMain(values) {
+  const keys = ["lookup", "require", "orch-dir", "action", "target", "query", "launch"];
+  if (Object.keys(values).some(key => !keys.includes(key)) || (values.lookup && values.require) || !values["orch-dir"] || !values.action || !values.target) {
+    throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action <a>[,<b>] --target <name>[,<name>]");
+  }
+  const { lookupLines, lookupRulings, requireRulingsReceipt } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+  if (values.lookup) {
+    const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query, match: questionRulings });
+    process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
+    return 0;
+  }
+  const split = text => text.split(",").map(word => word.trim()).filter(Boolean);
+  try {
+    requireRulingsReceipt({ orchDir: values["orch-dir"], actions: split(values.action), names: split(values.target), launch: values.launch ?? "launch" });
+  } catch (error) {
+    if (!/^RULINGS_/.test(error.code ?? "")) throw error;
+    process.stderr.write(`${error.message}\n`);
+    return 3;
+  }
+  return 0;
+}
+
 function main(argv) {
   const { values } = parseArgs({ args: argv, options: {
     ticket: { type: "string" }, program: { type: "string" }, record: { type: "string", multiple: true },
@@ -537,7 +566,10 @@ function main(argv) {
     "record-sequencing": { type: "string" }, "pr-tickets": { type: "string" }, links: { type: "string" },
     "record-answer": { type: "boolean" }, date: { type: "string" }, source: { type: "string" }, operator: { type: "string" },
     question: { type: "string" }, answer: { type: "string" },
+    lookup: { type: "boolean" }, require: { type: "boolean" }, "orch-dir": { type: "string" }, action: { type: "string" },
+    target: { type: "string" }, query: { type: "string" }, launch: { type: "string" },
   } });
+  if (values.lookup || values.require) return rulingsLookupMain(values);
   if (values["record-answer"]) {
     if (Object.keys(values).some(key => !["record-answer", "program", "date", "source", "operator", "question", "answer"].includes(key))) {
       throw new Error("--record-answer cannot be combined with other checks");
@@ -594,7 +626,7 @@ function main(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exit(await main(process.argv.slice(2)));
   } catch (error) {
     process.exit(failScript(error, 2));
   }

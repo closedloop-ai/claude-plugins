@@ -5914,6 +5914,10 @@ function mustStopForUsage(rateLimit, allowCredits) {
   return rateLimit.status === RATE_LIMIT_REJECTED || rateLimit.isUsingOverage === true;
 }
 
+// vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
+var module10 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+var { CLAIM_MINUTES, DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, RULE_STATEMENT, boundProgramDir, claimProblem, completedReviews, gateApplies, lookupCommand, lookupLines, lookupRulings, matchingRulings, queryRepoMemory, readReceipts, receiptMinutes, requireRulingsReceipt, roundLimitProblem, rulingSources, uncheckedLaunches } = module10;
+
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync8, writeFileSync as writeFileSync4 } from "node:fs";
@@ -6046,8 +6050,8 @@ function signalFailure(pid, error) {
 }
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
-var module10 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module10;
+var module11 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module11;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6406,8 +6410,26 @@ function pushPolicy(input) {
   }
   return "Never start another implementation writer, commit, or push. ";
 }
+var reviewRoles = /* @__PURE__ */ new Set(["vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-verify-worker"]);
+function requireLaunchRulings(input) {
+  const orchDir = input.input ? boundProgramDir() : null;
+  if (!orchDir) return;
+  try {
+    requireRulingsReceipt({
+      orchDir,
+      actions: [reviewRoles.has(input.agentName) ? "review" : "worker"],
+      launch: "claude-worker",
+      names: [input.requestId, basename3(input.worktree)]
+    });
+  } catch (error) {
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
+    if (code.startsWith("RULINGS_")) throw new WorkerRefusal(code, error.message);
+    throw error;
+  }
+}
 async function runWorker(rawInput) {
   const input = launchSchema.parse(rawInput);
+  requireLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== void 0) {
