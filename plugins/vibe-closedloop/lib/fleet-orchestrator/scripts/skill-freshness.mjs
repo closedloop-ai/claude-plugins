@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { compareSkillVersions, isSkillReload, loadedSkillEvidenceProblem, loadedSkillRequired, reloadableSkill, SKILL_RELOAD } from "../../vibe/scripts/loaded-skill.mjs";
+import { harnessActor } from "../../vibe/scripts/harness-identity.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { installedPluginVersion, pluginScriptProblems } from "../../vibe/scripts/plugin-script-references.mjs";
 import { providerProbeProblem, sessionBinding } from "../../vibe/scripts/provider.mjs";
@@ -45,7 +46,7 @@ export function promptProblems(record, text, options = {}) {
   const probe = reload ? null : providerProbeProblem(options.provider ?? record?.provider ?? sessionBinding(options.worktree));
   const smoke = smokeProbeProblem(text);
   const experiment = experimentBriefProblem(text);
-  return [...(experiment ? [experiment] : []), ...(freshness && !reload ? [freshness] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
+  return [...(experiment ? [experiment] : []), ...(freshness && !reload && !options.deferFreshness ? [freshness] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
     ...pluginScriptProblems(text, options.pluginRoot ?? vibeRoot(options.worktree ?? process.cwd()), options.worktree, { reviewSource: options.reviewSource })];
 }
 
@@ -86,7 +87,12 @@ async function main(argv) {
   const actorId = values.actor ?? actorState?.threadId;
   // Preflight delegates the idle check to codex-session; it must dispatch only a reload turn,
   // retaining this brief until the current definition has actually been delivered.
-  const migration = values.command === 'turn' && !actorState?.reload && reloadableSkill(record?.loadedSkill, {
+  const migration = values.command === 'turn' && reloadableSkill(record?.loadedSkill, {
+    actorId, pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()),
+  });
+  // The actor-side command owns any one-call approval for an older, correctly
+  // identified installed skill. Preflight still enforces every other check.
+  const deferFreshness = values.command === 'steer' && actorState && !actorState.reload && harnessActor() && reloadableSkill(record?.loadedSkill, {
     actorId, pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()),
   });
   const smoke = smokeProbeProblem(prompt);
@@ -95,7 +101,7 @@ async function main(argv) {
     ...(values["expected-version"] && (expectedOrder === null || expectedOrder < 0)
       ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
     ...(bootstrap || legacyThread ? pluginScriptProblems(prompt, values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree)
-      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree })),
+      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree, deferFreshness })),
     ...(migration ? pluginScriptProblems(prompt, values['plugin-root'] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree) : []),
   ];
   if (problems.length) throw new Error(problems.join("; "));

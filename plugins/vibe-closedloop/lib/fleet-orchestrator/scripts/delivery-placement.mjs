@@ -4,6 +4,7 @@ import path from "node:path";
 import { defaultHome } from "./fleet-home.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
+import { boundWriterProgram, chatBinding } from "./chat-binding.mjs";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MARKER = /^\s*(?:[-*]\s+)?Delivery placement:\s*(.+?)\s*$/;
@@ -30,12 +31,13 @@ function openPullRequest(repository, number) {
 }
 
 /** Resolve this chat's own fleet board. Unknown or corrupt program state is not an empty board. */
-function readDeliveryBoard(chat, env = process.env) {
+function readDeliveryBoard(chat, env = process.env, worktree) {
+  const writerProgram = !chatBinding(chat, env) && boundWriterProgram(worktree, chat, env);
   const home = defaultHome(env, chat);
-  if (!existsSync(home)) return {};
-  const { dir } = resolveWorkDir(home, { chat, env });
+  if (!writerProgram && !existsSync(home)) return {};
+  const { dir } = writerProgram || resolveWorkDir(home, { chat, env });
   const file = path.join(dir, "board.json");
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  return writerProgram || existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 }
 
 /** Whether the fleet board for this chat already has a pull request on this checkout or repository branch. */
@@ -43,7 +45,7 @@ export function fleetRowHasPullRequest({ cwd, branch, chat, env = process.env })
   try {
     const worktree = realpathSync(cwd);
     const repository = deliveryRepository(cwd)?.toLowerCase();
-    const { writers } = readDeliveryBoard(chat, env);
+    const { writers } = readDeliveryBoard(chat, env, worktree);
     return Object.values(writers ?? {}).some((row) => {
       if (!row?.pr || row.retiredAt) return false;
       if (branch && row.branch === branch && repository && row.repo?.toLowerCase() === repository) return true;
@@ -71,7 +73,7 @@ function recordedPlacements(content) {
 
 /** The single creation boundary for tracker issues and new PRs in a delivery session. */
 export function deliveryPlacementProblem({ content, repository, sourceRepository, operation, board,
-  chat, env = process.env, isOpenPullRequest = openPullRequest }) {
+  chat, env = process.env, worktree, isOpenPullRequest = openPullRequest }) {
   const placements = recordedPlacements(content);
   if (placements.length !== 1) return HELP;
   if (!REPO.test(repository ?? "")) return "delivery placement needs the target GitHub repository";
@@ -82,7 +84,7 @@ export function deliveryPlacementProblem({ content, repository, sourceRepository
   const crossRepositoryIssue = operation === "issue" && REPO.test(sourceRepository ?? "") && sourceRepository.toLowerCase() !== repo;
   if (crossRepositoryIssue && reason) return null;
 
-  try { board ??= readDeliveryBoard(chat, env); }
+  try { board ??= readDeliveryBoard(chat, env, worktree); }
   catch { return "the current fleet board could not be read; verify delivery placement against the bound program"; }
 
   const units = Object.entries(board.units ?? {}).filter(([, unit]) => {

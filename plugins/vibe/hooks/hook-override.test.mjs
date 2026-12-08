@@ -130,6 +130,22 @@ test("a resumed Codex rollout may carry a newer approval for the same session", 
   assert.equal(f.run(retry), null);
 });
 
+test("a resumed Codex retry can use approval saved in the original rollout", (t) => {
+  const f = fixture(t);
+  const reply = f.issue();
+  const next = path.join(path.dirname(f.event.transcript_path), `rollout-resumed-${CODEX}.jsonl`);
+  f.append({ type: "session_meta", payload: { id: CODEX, source: "cli" } }, next);
+  const retry = { transcript_path: next, turn_id: "turn-2" };
+  f.append(resumed(reply, "user", "user", BEFORE));
+  assert.equal(f.permission(f.run(retry)), "deny");
+
+  f.append(resumed(reply));
+  assert.equal(f.run(retry), null);
+  const receipt = readdirSync(f.stateDir).find(name => name.endsWith(".approved.json"));
+  assert.equal(JSON.parse(readFileSync(path.join(f.stateDir, receipt), "utf8")).source.transcriptPath,
+    f.event.transcript_path);
+});
+
 test("an unavailable approval store preserves the refusal without offering an unusable code", (t) => {
   const f = fixture(t);
   writeFileSync(f.stateDir, "approval state requires a directory");
@@ -139,6 +155,23 @@ test("an unavailable approval store preserves the refusal without offering an un
   assert.match(decision.permissionDecisionReason, /^Policy refused this command\n/);
   assert.match(decision.permissionDecisionReason, /could not save its approval state/i);
   assert.doesNotMatch(decision.permissionDecisionReason, /Override code:/);
+});
+
+test("a failed receipt write does not ask again for an approval already verified", (t) => {
+  const f = fixture(t);
+  const reply = f.issue();
+  f.append(resumed(reply));
+  const pending = readdirSync(f.stateDir).find(name => name.endsWith(".pending.json"));
+  const code = reply.split(" ").at(-1);
+  const tempReceipt = path.join(f.stateDir, `${pending.replace(/\.pending\.json$/, "")}-${code}.approved.json.${process.pid}`);
+  mkdirSync(tempReceipt);
+
+  const { hookSpecificOutput: decision } = f.run();
+  assert.equal(decision.permissionDecision, "deny");
+  assert.match(decision.permissionDecisionReason, /could not save its approval state/);
+  assert.doesNotMatch(decision.permissionDecisionReason, /Override code:/);
+  rmSync(tempReceipt, { recursive: true });
+  assert.equal(f.run(), null, "the already-verified reply still works once storage is restored");
 });
 
 test("before-block, assistant, developer, system, tool, injected, wrong-code, and wrong-command records refuse", (t) => {

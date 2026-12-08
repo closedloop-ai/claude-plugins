@@ -122,11 +122,33 @@ export function fleetWriterRegistrations(env = process.env) {
   return [...programs].flatMap((program) => {
     try {
       const board = JSON.parse(readFileSync(path.join(program, "board.json"), "utf8"));
-      return Object.values(board?.writers ?? {}).map((writer) => ({ program, writer }));
+      return Object.entries(board?.writers ?? {}).map(([name, writer]) => ({ program, name, writer }));
     } catch {
       return [];
     }
   });
+}
+
+/** The unique bound program shared by this checkout's writer and the program holder. This grants no writes. */
+export function boundWriterProgram(worktree, chat, env = process.env) {
+  if (!worktree || !validChat(chat) || takenOver(chat, env)) return null;
+  let checkout;
+  try { checkout = realpathSync(worktree); } catch { return null; }
+  const matches = new Map();
+  for (const { program, name, writer } of fleetWriterRegistrations(env)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || !writer?.worktree || writer.retiredAt || writer.where === "remote") continue;
+    try {
+      if (realpathSync(writer.worktree) !== checkout) continue;
+      const stateFile = path.join(program, "sessions", `${name}.json`);
+      if (realpathSync(stateFile) !== stateFile || !lstatSync(stateFile).isFile()) continue;
+      const state = JSON.parse(readFileSync(stateFile, "utf8"));
+      const actor = validChat(state.threadId ?? state.sessionId);
+      if (state.ended || !actor || realpathSync(state.cwd ?? state.worktree) !== checkout) continue;
+      const holder = claimHolder(path.dirname(path.dirname(program)), path.basename(program), env);
+      if (holder && (actor === chat || holder.chat === chat)) matches.set(`${program}\0${actor}`, { dir: program, chat: holder.chat, writer: actor });
+    } catch { /* An absent, invalid or moved writer cannot use a program's binding. */ }
+  }
+  return matches.size === 1 ? matches.values().next().value : null;
 }
 
 /** Every fleet program whose board registers the checkout. */

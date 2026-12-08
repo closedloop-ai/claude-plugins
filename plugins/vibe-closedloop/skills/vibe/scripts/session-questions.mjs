@@ -47,20 +47,20 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
-import { nativeSessionTranscript } from "../../../lib/vibe/scripts/native-session-transcript.mjs";
+import { nativeReplyTranscripts, nativeSessionTranscript } from "../../../lib/vibe/scripts/native-session-transcript.mjs";
 import { writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { boundProgramRulings, boundProgramRulingsFile, currentTrackerBody } from "../../handoff/scripts/ruling-evidence.mjs";
 import { questionRulings, recordAnswer, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
 import { waitsForPerson } from "./question-wait-policy.mjs";
 import { sessionPlanEvidencePaths } from "./session-plan.mjs";
-import { transcriptLines, transcriptPosition, userReplies } from "../../../hooks/skill-transcript.mjs";
+import { transcriptLines, transcriptPosition, userReplies, userReplyRecords } from "../../../hooks/skill-transcript.mjs";
 
 export { waitsForPerson };
 
 const { escalation, isSandboxRefusal } = await vibeCore("lib/vibe/scripts/sandbox-refusal.mjs");
 const { readSessionRecord, sessionLiveTicket, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { commandChat } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+const { boundWriterProgram, commandChat } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
 
 const KEY_PATTERN = /^[a-z0-9]+(?:[-:][a-z0-9]+)*$/;
@@ -131,13 +131,29 @@ export function answerQuestion(questions, { key, answer, now = new Date().toISOS
   return { questions: questions.map((entry) => (entry.key === key ? updated : entry)), result: updated };
 }
 
-/** Record a PR's required decision with the usual question ledger. The hook's transcript is the authority for replies. */
-export function prCiDecision({ worktree, head, lanes, chat, transcript, runtime, localLimitation, home }) {
+/** Read only user-authored replies from the program holder's native transcript. A ruling may cite that reply but cannot create it. */
+function orchestratorCiReply(bound, existing, replies, home) {
+  const before = Date.parse(existing.askedAt);
+  if (!bound || !Number.isFinite(before)) return null;
+  let latest;
+  for (const { file, runtime } of nativeReplyTranscripts({ home, env: {}, chat: bound.chat, notBefore: before })) {
+    for (const record of userReplyRecords(file, undefined, bound.chat, runtime, { interactiveOnly: true })) {
+      const when = Date.parse(record.timestamp);
+      if (!(when > before) || !replies.includes(record.text)) continue;
+      // A later decision supersedes an earlier reply even across native files.
+      if (!latest || when > latest.when || when === latest.when && record.text.startsWith("Run ")) latest = { when, answer: record.text };
+    }
+  }
+  return latest?.answer ?? null;
+}
+
+/** Record a PR's required decision with the usual question ledger and verify it against a native user reply. */
+export function prCiDecision({ worktree, head, lanes, chat, transcript, runtime, localLimitation, home = os.homedir() }) {
   const root = realpathSync(worktree);
   const scope = lanes.map(({ kind, name, command }) => ({
     kind, name, fingerprint: createHash("sha256").update(command).digest("hex"),
   }));
-  const keyFor = (checks) => "pr-ci:" + createHash("sha256").update(JSON.stringify([chat, root, head, checks])).digest("hex").slice(0, 20);
+  const keyFor = (checks, actor = chat) => "pr-ci:" + createHash("sha256").update(JSON.stringify([actor, root, head, checks])).digest("hex").slice(0, 20);
   const choiceText = (key) => ({
     run: `Run the missing checks ${key.slice("pr-ci:".length)}`,
     open: `Open without these results ${key.slice("pr-ci:".length)}`,
@@ -155,22 +171,26 @@ export function prCiDecision({ worktree, head, lanes, chat, transcript, runtime,
   ].join("\n");
   const position = transcriptPosition(transcript);
   const key = keyFor(scope);
-  if (!chat || !position) return { choice: null, transcriptUnavailable: true };
+  if (!chat) return { choice: null, transcriptUnavailable: true };
+  const bound = boundWriterProgram(root, chat, { ...process.env, HOME: home });
   // Plain fleet worktrees use the existing startup record, scoped by chat and worktree in the key.
   const owner = readSessionRecord(worktree) ? worktree : null;
   const questions = load(owner, home);
-  const [device, inode, length] = position.split("-");
+  const [device, inode, length] = (position ?? "").split("-");
+  const localPosition = (entry) => {
+    const [savedDevice, savedInode, start] = /^(\d+)-(\d+)-(\d+)$/.exec(entry.prCi?.position ?? "")?.slice(1) ?? [];
+    return entry.chat === chat && savedDevice === device && savedInode === inode && Number(start) <= Number(length);
+  };
   const existing = questions.findLast((entry) => {
     const saved = entry.prCi;
-    if (entry.chat !== chat || saved?.head !== head || !Array.isArray(saved.lanes)
-        || entry.key !== keyFor(saved.lanes)) return false;
-    const [savedDevice, savedInode, start] = /^(\d+)-(\d+)-(\d+)$/.exec(saved.position ?? "")?.slice(1) ?? [];
-    if (savedDevice !== device || savedInode !== inode || Number(start) > Number(length)) return false;
+    if (saved?.head !== head || !Array.isArray(saved.lanes) || entry.key !== keyFor(saved.lanes, entry.chat)) return false;
+    if (!localPosition(entry) && (!bound || ![bound.chat, bound.writer].includes(entry.chat))) return false;
     // Passing a check after asking does not invalidate the decision for the others.
     return scope.every(({ kind, name, fingerprint }) => saved.lanes.some((lane) =>
       lane.kind === kind && lane.name === name && lane.fingerprint === fingerprint));
   });
   if (!existing) {
+    if (!position) return { choice: null, transcriptUnavailable: true };
     const result = askQuestion(questions.filter((entry) => entry.key !== key), {
       key, question: PR_CI_QUESTION, chat, prCi: { head, lanes: scope, position },
     });
@@ -180,9 +200,12 @@ export function prCiDecision({ worktree, head, lanes, chat, transcript, runtime,
   }
   const { run, open } = choiceText(existing.key);
   let answer = null;
-  for (const reply of userReplies(transcript, existing.prCi.position, chat, runtime)) {
-    if (reply === run || reply === open) answer = reply;
+  if (localPosition(existing)) {
+    for (const reply of userReplies(transcript, existing.prCi.position, chat, runtime)) {
+      if (reply === run || reply === open) answer = reply;
+    }
   }
+  answer ??= orchestratorCiReply(bound, existing, [run, open], home);
   if (!answer) return { choice: null };
   if (existing.answer !== answer || !existing.prCi.confirmedInTranscript) {
     const updated = answerQuestion(questions, { key: existing.key, answer });

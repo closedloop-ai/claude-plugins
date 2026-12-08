@@ -2,18 +2,17 @@
 // immutable tool input in one session. Only the harness can decide native
 // prompts or supply a transcript that contains a person-authored reply.
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { harnessOfCommand, processAncestry } from "../lib/vibe/scripts/harness-identity.mjs";
 import { absoluteGitDir } from "../lib/vibe/scripts/session-record.mjs";
 import { CONVERSATION_ID, readJson, startupDir } from "../lib/vibe/scripts/startup-record.mjs";
-import { transcriptLines, transcriptPosition, userReplyRecords } from "./skill-transcript.mjs";
+import { transcriptPosition, userReplyRecords } from "./skill-transcript.mjs";
+
+import { nativeReplyTranscripts, safeTranscript } from "../lib/vibe/scripts/native-session-transcript.mjs";
 
 const OVERRIDE_DIR = "hook-overrides";
-const UUID_PATTERN = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const CODEX_ROLLOUT = new RegExp(`^rollout-.*-(${UUID_PATTERN})\\.jsonl$`, "i");
-const CLAUDE_ROLLOUT = new RegExp(`^(${UUID_PATTERN})\\.jsonl$`, "i");
 const CODE = /^[a-f0-9]{12}$/;
 
 function hash(value) {
@@ -97,60 +96,12 @@ function publishOnce(state, file, value) {
 }
 
 function writeReceipt(state, pending, source, messageTimestamp, via) {
-  try {
-    // Exclusive creation consumes the challenge once even if two retries
-    // simultaneously read the same genuine reply.
-    return publishOnce(state, receiptFile(state, pending.code), {
-      commandHash: state.commandHash, code: pending.code, source, messageTimestamp,
-      time: state.time, blockedAt: pending.time, toolUseId: state.toolUseId, promptId: state.promptId, via,
-    });
-  } catch {
-    return false;
-  }
-}
-
-function safeTranscript(file, notBefore) {
-  try {
-    const stat = lstatSync(file);
-    return stat.isFile() && stat.mtimeMs >= notBefore && (stat.mode & 0o022) === 0 &&
-      (!process.getuid || stat.uid === process.getuid());
-  } catch { return false; }
-}
-
-/** Only visit harness-owned transcript layouts and files modified since the challenge. */
-function* localTranscripts(root, matcher, runtime, notBefore, depth) {
-  let entries;
-  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return; }
-  for (const entry of entries) {
-    const file = path.join(root, entry.name);
-    if (depth > 0 && entry.isDirectory()) {
-      yield* localTranscripts(file, matcher, runtime, notBefore, depth - 1);
-    } else if (entry.isFile()) {
-      const chat = matcher.exec(entry.name)?.[1];
-      if (chat && safeTranscript(file, notBefore)) yield { runtime, chat, file };
-    }
-  }
-}
-
-function* relayTranscripts(state, notBefore) {
-  const codex = state.env.CODEX_HOME || path.join(state.home, ".codex");
-  const claude = state.env.CLAUDE_CONFIG_DIR || path.join(state.home, ".claude");
-  const sessions = canonicalPath(path.join(codex, "sessions"));
-  const archived = canonicalPath(path.join(codex, "archived_sessions"));
-  const projects = canonicalPath(path.join(claude, "projects"));
-  if (sessions) yield* localTranscripts(sessions, CODEX_ROLLOUT, "codex", notBefore, 3);
-  if (projects) yield* localTranscripts(projects, CLAUDE_ROLLOUT, "claude", notBefore, 1);
-  if (archived) yield* localTranscripts(archived, CODEX_ROLLOUT, "codex", notBefore, 0);
-}
-
-function codexSessionMatches(file, chat) {
-  for (const line of transcriptLines(file)) {
-    let row;
-    try { row = JSON.parse(line); } catch { return false; }
-    return row?.type === "session_meta" && row.payload?.id === chat &&
-      (row.payload.source === "cli" || row.payload.source === "vscode");
-  }
-  return false;
+  // A competing receipt is distinct from an I/O error. Only the first case
+  // can be resolved by reading the winner's record.
+  return publishOnce(state, receiptFile(state, pending.code), {
+    commandHash: state.commandHash, code: pending.code, source, messageTimestamp,
+    time: state.time, blockedAt: pending.time, toolUseId: state.toolUseId, promptId: state.promptId, via,
+  });
 }
 
 function verifiedApproval(state, pending) {
@@ -162,13 +113,15 @@ function verifiedApproval(state, pending) {
       if (approved(record)) return record;
     }
   }
-  for (const { runtime, chat, file } of relayTranscripts(state, after)) {
-    if (file === pending.transcript) continue;
+  for (const { runtime, chat, file } of nativeReplyTranscripts({ env: state.env, home: state.home, notBefore: after })) {
+    // If the retry moved, the original rollout still has its saved byte
+    // boundary. Read it only when the native store identifies this session.
+    const original = file === pending.transcript;
+    if (original && (file === state.current || !pending.position || chat !== state.chat || runtime !== state.runtime)) continue;
     // A resumed invocation can supply a different rollout path. As the
     // current transcript it must still identify this invocation's session.
     if (file === state.current && (chat !== state.chat || runtime !== state.runtime)) continue;
-    if (runtime === "codex" && !codexSessionMatches(file, chat)) continue;
-    for (const record of userReplyRecords(file, undefined, chat, runtime, { interactiveOnly: true })) {
+    for (const record of userReplyRecords(file, original ? pending.position : undefined, chat, runtime, { interactiveOnly: true })) {
       if (approved(record)) return record;
     }
   }
@@ -271,7 +224,7 @@ export function applyHookOverride(event, output, options = {}) {
     if (!created) code = readJson(active.file)?.code;
     return CODE.test(code ?? "") ? refusal(output, code, interactive) : refusal(output, null, false);
   } catch {
-    // A prompt requires a persisted challenge so the retry can verify it.
+    // Both issuing a challenge and consuming approval require durable state.
     return refusal(output, null, false);
   }
 }
