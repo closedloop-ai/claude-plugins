@@ -4,7 +4,7 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.129
+### vibe v1.1.130
 
 #### Added
 
@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
+- ISS-15268: Check program rulings, standing rulings, and repo memory before fleet launches, retries, and process claims. Dispatchers require a fresh lookup receipt. A completed final review blocks another round unless a sourced operator ruling authorizes it. Fleet status reports launches with missing evidence.
+- ISS-14152: Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
 - Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
 - New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
@@ -24,13 +25,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Release tests retain the hosted preview URL assertion, cover the legacy session record, and check malformed remotes independently of runner URL rewrites.
 
-- Across all plugin Markdown, including eval prompts and graders, the release is about 111 words longer than v1.1.128. The count excludes the generated ClosedLoop edition.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 108 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.14
 
 #### Added
 
 - Read linked branches and blocking ticket links to verify branch adoption and post-merge criteria.
+
+### vibe v1.1.129
+
+#### Fixed
+
+- ISS-15260: Recognize user replies to the pull request CI question in resumed Codex CLI sessions. The CI question and reference-image reader share Codex user-message parsing. Regression tests cover resumed replies through the pull request guard and the operator-ruling CLI. The README and version checks track the 1.1.129 release.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.128. The count excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.128
 

@@ -33,6 +33,8 @@
 // ready); `told` marks one recipient told. Every write re-renders
 // <orchDir>/board.md, the page every writer reads, with a log line.
 //
+// `status` prints `RULINGS-UNCHECKED writer|helper <name>` for a live writer or
+// helper launched with no matching rulings lookup receipt (rulings-lookup.mjs).
 // `status` prints `STALE <writer> board head <a>, pushed <b>` for a row whose
 // head differs from the PR's pushed head (`--pushed`, or `gh pr view` for rows
 // with a PR and repo; `BOARD_GH` overrides the gh binary), and
@@ -139,6 +141,7 @@ const { acquireLedgerLock } = await vibeCore("lib/fleet-orchestrator/scripts/hel
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { homeProblems, programShape, Shape } = await vibeCore("lib/fleet-orchestrator/scripts/fleet-home.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
 const { fullCiProblem, pushCheckAsksPrePrChecks } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
 const { failScript, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -649,6 +652,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       return problem ? [`VISUAL-QA-MISSING ${writer} ${row.ready}: ${problem}; it is not ready`] : [];
     });
     for (const line of visual) process.stdout.write(`${line}\n`);
+    const unchecked = uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now });
+    for (const line of unchecked) process.stdout.write(`${line}\n`);
     const asked = [...unanswered, ...unacked, ...scope.unacked, ...scope.notStarted];
     const watched = ["sessions.txt", "prs.txt"].some((file) => existsSync(path.join(orchDir, file)));
     const watcher = watched ? watcherState(orchDir, now) : { ok: true };
@@ -656,7 +661,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const home = watched || resolveWorkDir(workDir).home ? homeProblems(orchDir) : [];
     for (const line of home) process.stdout.write(`${line}\n`);
     process.stdout.write(`board: ${Object.keys(board.writers).length} writers, ${stale.length} stale, ${open.length} untold, ${slow.length} slow, ${duties.length + missing.length} unowned duties, ${unanswered.length} unanswered, ${unacked.length} unacked, ${scope.unacked.length} scope unacked, ${scope.notStarted.length} scope not started, ${usage.length} usage problems, ${cloud.length} cloud validation gaps, ${members.length} unit member problems, ${reviews.length} units unreviewed${watcher.ok ? "" : ", watcher missing"}${home.length > 0 ? `, ${home.length} outside the fleet home` : ""}\n`);
-    return ticketFindings.length + signals.length + cloud.length + visual.length + members.length + reviews.length + commits.length + holds.length + stale.length + open.length + slow.length + duties.length + missing.length + asked.length + usage.length + home.length + (watcher.ok ? 0 : 1) === 0 ? 0 : 1;
+    return unchecked.length + ticketFindings.length + signals.length + cloud.length + visual.length + members.length + reviews.length + commits.length + holds.length + stale.length + open.length + slow.length + duties.length + missing.length + asked.length + usage.length + home.length + (watcher.ok ? 0 : 1) === 0 ? 0 : 1;
   }
   const [name, recipient] = positionals;
   if (!name) {

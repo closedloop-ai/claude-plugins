@@ -943,6 +943,15 @@
       }
     },
     "memory": {
+      "rulingsQuery": {
+        "command": [
+          "workflow-memory",
+          "query",
+          "--audience",
+          "orchestrator"
+        ],
+        "envFile": ".workflow/.env"
+      },
       "precedent": {
         "product": "Asana"
       },
