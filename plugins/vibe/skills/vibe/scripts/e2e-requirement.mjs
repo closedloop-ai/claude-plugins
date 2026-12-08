@@ -127,6 +127,8 @@ export function laneSurface(command) {
 /** A plain full-lane name is insufficient when the command or its witnessed environment filters the run. */
 function ranWholeE2e({ command, environment, targeted }) {
   if (targeted || /\btest:web-smoke\b/.test(command)) return false;
+  // A Desktop script can take a bare Playwright filter as well as a named spec or flag.
+  if (isDesktopE2eLane(command) && /\btest:e2e(?::desktop)?['"]?\s+\S/.test(command)) return false;
   const args = /(?:^|\s)(?:--(?:grep(?:-invert)?|project|shard|last-failed|only-changed|list)|-g)(?=\s|=|$)/;
   if (args.test(command) || /\btest:e2e\b.*\s[^\s]*\.spec\.[cm]?[jt]sx?/.test(command)) return false;
   return !E2E_SELECTION_KEYS.some((key) => {

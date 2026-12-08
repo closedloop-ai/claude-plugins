@@ -580,18 +580,23 @@ function withStoryTypecheck(values, lanes) {
 }
 
 /**
- * A literal whole lane handed to the fleet heavy slot takes the same witnessed path as run.
- * Return 64 for other argv so the slot can preserve the existing command and its stdin.
+ * Whole lanes and Desktop selections go through the witnessed path.
+ * Only unrelated commands can fall through to the original argv and stdin.
  */
 async function fleetDirectLane([worktree, where, program, owner, expectedHead, ...args]) {
-  if (args[0] !== "pnpm" || !args.every((word) => /^[A-Za-z0-9_@./:=,-]+$/.test(word))) return 64;
+  if (args[0] !== "pnpm") return 64;
   const command = args.join(" ");
+  const desktop = isDesktopE2eLane(command);
+  if (!args.every((word) => /^[A-Za-z0-9_@./:=,-]+$/.test(word))) {
+    if (desktop) throw new Error("Desktop lane arguments cannot be preserved by the direct fleet runner; pass the explicit lane to pre-pr-lanes.mjs run");
+    return 64;
+  }
   if (command.endsWith(" --exec") && command === nativeCiRecipe(worktree)?.command) {
     return main(["run", "--worktree", worktree, "--head", expectedHead || git(worktree, ["rev-parse", "HEAD"]),
       "--command", command, "--fleet-where", where, "--fleet-orch", program, "--fleet-owner", owner]);
   }
   const wholeE2e = /^pnpm(?: (?:--filter|--dir)(?:=| )[A-Za-z0-9_@./-]+)?(?: run)? test:(?:e2e(?::desktop)?|web-smoke)$/.test(command);
-  if (!fullPackageLaneCommand(command) && !wholeE2e) return 64;
+  if (!desktop && !fullPackageLaneCommand(command) && !wholeE2e) return 64;
   const head = expectedHead || git(worktree, ["rev-parse", "HEAD"]);
   const file = path.join(path.dirname(recordsFile(worktree)), `vibe-slot-report-${randomUUID()}.txt`);
   writeFileSync(file, `    ${command}\n`, { flag: "wx", mode: 0o600 });
