@@ -124,7 +124,7 @@ test("class B: a plain worker's PR in a fleet conversation asks for a decision u
   assert.equal(create(`gh pr create --base main --body-file ${body}`), null, "every job ran on the head's tree");
 });
 
-function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
+function packagePr(t, { declared = false, testScript = "vitest run", selection = {} } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), "pr-package-lanes-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   recordHookSkill("fleet-lanes", "vibe:fleet-orchestrator", home);
@@ -150,7 +150,7 @@ function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
     type: "user", message: { role: "user", content } }) + "\n");
   const guard = (command, cwd = r.worktree) => prCreateGuard({ cwd, session_id: "fleet-lanes", transcript_path: transcript,
     tool_input: { command } }, home);
-  const env = desktopHarnessFixture(home, { ...process.env, HOME: home, PATH: passingPnpmPath(home), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
+  const env = desktopHarnessFixture(home, { ...process.env, ...selection, HOME: home, PATH: passingPnpmPath(home), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
   const run = (script, ...args) => spawnSync(process.execPath, [script, ...args, "--worktree", r.worktree], { encoding: "utf8", env });
   let report;
   const runWhole = (...commands) => {
@@ -275,6 +275,16 @@ test("a new PR needs the full Turbo task and compatibility command for a touched
   writeFileSync(file, JSON.stringify(records.map((record) => record.command === FULL_TEST
     ? { ...record, targeted: { specs: ["changed.test.ts"] } } : record)));
   assert.match(r.guard("gh pr create --fill")?.reason ?? "", /pnpm turbo run test --filter=api/);
+});
+
+test("the forced package witness credits an unsharded pass but not a passing partial shard", (t) => {
+  for (const shard of [undefined, "1/2"]) {
+    const r = packagePr(t, { selection: { VITEST_SHARD: shard } });
+    r.runWhole(FULL_TEST, COMPATIBILITY);
+    const refusal = r.guard("gh pr create --fill");
+    if (shard) assert.match(refusal?.reason ?? "", /pnpm turbo run test --filter=api/);
+    else assert.equal(refusal, null);
+  }
 });
 
 test("a later origin/main invalidates lane evidence even when the merged head has the same tree", (t) => {
@@ -524,9 +534,19 @@ test("native execution cannot import a full pass when the planner selected Deskt
     selectors: { DESKTOP_E2E_CHANGED_SPECS: "test/e2e/settings.spec.ts" }, shard: null,
   } } : leg);
   const plan = { schema: "vibe.lane-plan/1", head: r.head(), base: r.base, desktop: true, planned: targetedPlan };
+  const publishedStatus = path.join(native.directory, `${receiptHash(bytes)}.json`);
+  const expectedArgument = `--expected-plan-sha256=${receiptHash(JSON.stringify(planned))}`;
   executable("pnpm", `case "$*" in
   "test:lanes --plan-json") printf '%s\\n' '${JSON.stringify(plan)}';;
-  "test:lanes --exec") printf 'VIBE_LANE_RECEIPT %s\\n' '${bytes.toString("base64url")}';;
+  "test:lanes --exec"*)
+    if [ -n "$3" ] && [ "$3" != '${expectedArgument}' ]; then
+      echo 'native receipt differs from the repository planner’s legs and selections' >&2
+      exit 7
+    fi
+    mkdir -p '${native.directory}'
+    printf '%s' '${bytes.toString("utf8").trim()}' > '${publishedStatus}'
+    printf '\\n' >> '${publishedStatus}'
+    printf 'VIBE_LANE_RECEIPT %s\\n' '${bytes.toString("base64url")}';;
   *) exit 9;;
 esac
 `);
@@ -535,7 +555,7 @@ esac
     FLEET_HOME: "", LOCAL_HEAVY_BARRED: "" });
   const run = native.run(["run", "--worktree", r.worktree, "--head", r.head(), "--command", "pnpm test:lanes --exec"], { env });
   assert.notEqual(run.status, 0, run.stderr + run.stdout);
-  assert.match(run.stderr, /receipt differs from the repository planner's legs and selections/);
+  assert.match(run.stderr, /receipt differs from the repository planner.s legs and selections/);
   assert.equal(existsSync(native.directory), false);
   assert.match(owed(), /required desktop e2e/);
 });
@@ -590,7 +610,7 @@ test("the remote heavy slot resolves the recipe in a separate clone and returns 
 printf '%s:%s\n' "$2" "$DISPLAY" >> '${started}'
 case "$*" in
   "test:lanes --plan-json") printf '%s\n' '${JSON.stringify(plan)}';;
-  "test:lanes --exec")
+  "test:lanes --exec --expected-plan-sha256="*)
     touch '${inFlight}'
     while [ ! -f '${release}' ]; do sleep 0.1; done
     printf '%s\n' '${JSON.stringify([ [native.githubStatus(bytes)] ])}' > '${native.statuses}'

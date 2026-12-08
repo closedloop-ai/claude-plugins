@@ -80,7 +80,8 @@ function runRecipe(worktree, source, request, recipe) {
     }
     if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
     // Even when the planner owes no Desktop lane, a package child is opaque.
-    const launch = displaylessElectronLaunch(recipe.argv[0], recipe.argv.slice(1));
+    const expectedPlan = createHash("sha256").update(JSON.stringify(plan.planned)).digest("hex");
+    const launch = displaylessElectronLaunch(recipe.argv[0], [...recipe.argv.slice(1), `--expected-plan-sha256=${expectedPlan}`]);
     const result = await runBoundedDetailed(launch.bin, launch.args, { cwd: worktree, env: launch.env,
       seconds: null, capture: true, captureBytes: 2 * 1024 * 1024, replaceEnv: true, drainGroup: true });
     if (request.base !== baseAt(worktree)) throw new Error("native lane base moved during execution");

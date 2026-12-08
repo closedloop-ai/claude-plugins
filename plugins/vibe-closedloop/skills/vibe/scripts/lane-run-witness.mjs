@@ -24,6 +24,9 @@ export const E2E_SELECTION_KEYS = Object.freeze([
   "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
 ]);
 
+export const PACKAGE_SELECTION_KEYS = Object.freeze(["VITEST_SHARD", "NODE_TEST_SHARD", "AFFECTED_SCRIPT_SUITES"]);
+
+const WHOLE_PACKAGE_COMMAND = /^pnpm (?:turbo run test --filter=\S+ --force|--filter=\S+ test:compatibility)$/u;
 const NO_DIFF = createHash("sha256").digest("hex");
 const COMMIT = /^[a-f0-9]{40}$/;
 
@@ -70,7 +73,6 @@ export function witnessedLaneRun(values, source) {
   const stem = path.join(witnessDirectory(values.worktree), "lane");
   const startedAt = new Date().toISOString();
   const launch = displaylessElectronLaunch("sh", ["-c", command]);
-  const effectiveEnv = { ...process.env };
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
   let result;
@@ -85,7 +87,8 @@ export function witnessedLaneRun(values, source) {
     closeSync(log);
   }
   if (result.error) throw result.error;
-  const environment = witnessEnvironment(values.env ?? [], effectiveEnv);
+  const packageKeys = WHOLE_PACKAGE_COMMAND.test(command) ? PACKAGE_SELECTION_KEYS : [];
+  const environment = witnessEnvironment([...(values.env ?? []), ...packageKeys], launch.env);
   const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });

@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- Resolve native test recipes on the execution host and isolate heavy commands from the interactive display. Match authenticated completion receipts against the committed lane plan, including effective spec selections, shard coverage and child exits. Include the native command in the owed lane's diagnostic. Preserve the command's exit when the capture harness receives a stop.
+- Resolve native test recipes on the execution host and isolate heavy commands from the interactive display. Match authenticated completion receipts against the committed lane plan, including effective spec selections, shard coverage and child exits. Check the admitted plan before publishing receipts and require complete package coverage from recorded executions. Include the native command in the owed lane's diagnostic. Preserve the command's exit when the capture harness receives a stop.
 - Keep fleet brief routing independent of tracker-specific ticket prefixes when applying experiment search checks.
 - ISS-15204: Recover fleet writers after plugin updates, verify package and fleet lane evidence for the PR head, keep path exceptions tied to exact ticket criteria and operator rulings, and report all outstanding PR checks together.
 - Fix question and ruling recording, waiting writer alerts, background prompt input, watcher startup, and program instructions after compaction.

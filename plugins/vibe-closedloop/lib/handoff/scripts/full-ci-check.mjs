@@ -20,7 +20,7 @@ import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
 import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
-import { laneRunCommit, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
+import { laneRunCommit, PACKAGE_SELECTION_KEYS, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
 import { nativeReceiptCoversPackage, verifiedNativeReceipts } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
@@ -124,7 +124,8 @@ function missingPackageLanes(worktree, head, lanes, ledger) {
   if (!lanes.length) return lanes;
   const executed = nativeLanePasses(worktree, head, lanes);
   const records = ledger.records.filter((record) => record?.head === head && laneRunCommit(record) === head
-    && record.result === "pass" && record.targeted === undefined);
+    && record.result === "pass" && record.targeted === undefined
+    && PACKAGE_SELECTION_KEYS.every(key => record.environment?.[key] === null || record.environment?.[key] === ""));
   const source = committedSourceIdentity(worktree, head);
   return lanes.filter(({ command }) => !executed.has(command) && !records.some((record) => record.command === command
     && record.source?.head === head && record.source.treeSha256 === source.treeSha256
