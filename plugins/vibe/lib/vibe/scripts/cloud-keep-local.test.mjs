@@ -35,7 +35,7 @@ test("only a never-created dispatch with this worktree's operator keep-local rul
   const board = (placements = {}, owned = worktree) => writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { writer: { worktree: owned } }, placements }));
   const rulings = text => writeFileSync(path.join(program, "rulings.md"), text);
   const receipt = { provider: "claude", status: "abandoned", routineId: "trig_fixture", resultBranch: "cloud/fixture",
-    taskId: "cse_fixture", runId: "cse_fixture", sessionId: "cse_fixture" };
+    taskId: "cse_fixture", runId: "cse_fixture", sessionId: "cse_fixture", startedAt: "2020-01-01T00:00:00.000Z" };
   saveReceipt(worktree, ticket, receipt);
   board({ [ticket]: decision });
   rulings(`- Ruling ${source}: "${quote}"\n`);
@@ -47,6 +47,7 @@ test("only a never-created dispatch with this worktree's operator keep-local rul
     throw Object.assign(new Error("Session not found"), { httpStatus: 404 });
   };
   assert.throws(() => retireUncreatedDispatch(request, { confirm: true, remote: () => ({ data: [{ id: "run_actual", session_id: receipt.sessionId }] }) }), /provider lists this dispatch/);
+  assert.throws(() => retireUncreatedDispatch(request, { confirm: true, remote: missing, now: () => Date.parse(receipt.startedAt) + 1000 }), /dispatch window/);
   assert.throws(() => retireUncreatedDispatch(request, { confirm: true, remote: () => ({ data: [] }) }), /still recognizes this cloud session/);
   git(origin, ["update-ref", "refs/heads/cloud/fixture", "HEAD"], fixture.home);
   assert.throws(() => retireUncreatedDispatch(request, { confirm: true, remote: missing }), /cloud result branch exists/);
