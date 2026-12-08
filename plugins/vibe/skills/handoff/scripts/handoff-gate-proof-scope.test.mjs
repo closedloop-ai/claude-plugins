@@ -76,7 +76,15 @@ test("the handoff gate asks about a case pushed by a redeploy after its last pas
 test("ISS-15204 inventory blockers survive unrelated GitHub CLI hints", (t) => {
   const f = fixture(t);
   f.commit("source.txt", "changed\n");
-  const stdout = JSON.stringify({ ok: false, blocking: { forbiddenPaths: false } });
+  const fix = "Declare each as a recipe report output, or have its test or build command clean it";
+  const publicationProblem = "the preview source does not match the prototype";
+  const stdout = JSON.stringify({ ok: false, blocking: { forbiddenPaths: false, runLeftoversCleared: false,
+    localPlansUntracked: false, prototypePublicationCurrent: false },
+    unexplainedLockfileEntries: ["packages/0@1.0.0"], runLeftovers: { paths: ["out/runner"], fix },
+    trackedLocalPlans: [".closedloop-ai/plans/local.md"], publicationProblem });
   assert.throws(() => f.mark(() => {}, { status: 1, stdout, stderr: "hint: gh event listen" }),
-    error => /forbiddenPaths/.test(error.message) && !/event listen/.test(error.message));
+    error => /forbiddenPaths/.test(error.message) && error.message.includes("packages/0@1.0.0")
+      && error.message.includes("out/runner") && error.message.includes(fix)
+      && error.message.includes(".closedloop-ai/plans/local.md") && error.message.includes(publicationProblem)
+      && !/event listen/.test(error.message));
 });

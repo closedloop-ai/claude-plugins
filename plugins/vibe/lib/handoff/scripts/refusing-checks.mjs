@@ -21,7 +21,7 @@ const HOST_SCRIPTS = "plugins/vibe/lib/vibe/scripts";
 const PR_CREATE = "plugins/vibe/hooks/pr-create-guard.mjs";
 const FETCHED_DEFAULT = `${HOST_SCRIPTS}/fetched-default.mjs`;
 const PROOF_FILES = [`${HANDOFF}/proof-receipts.mjs`, `${HANDOFF}/proof-scope.mjs`, `${HANDOFF}/proof-parsers.mjs`, FETCHED_DEFAULT];
-const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-run-witness.mjs`];
+const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lane-record-store.mjs`, `${LANE_SCRIPTS}/lane-run-witness.mjs`];
 const NATIVE_LANES = `${HANDOFF}/native-lane-evidence.mjs`;
 const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, NATIVE_LANES, ...LANE_RECORDERS];
 
@@ -74,6 +74,7 @@ export const GATE_SOURCES = Object.freeze([
   { path: "plugins/vibe/skills/handoff/scripts/handoff-gate.mjs" }, { path: `${HANDOFF}/handoff-gate-check.mjs` },
   { path: "plugins/vibe/skills/fleet-orchestrator/scripts/push-proof.mjs" }, { path: "plugins/vibe/hooks/pr-create-guard.mjs" },
   { path: "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs", prefixesOnly: true },
+  { path: "plugins/vibe/skills/fleet-orchestrator/scripts/board-release.mjs", prefixesOnly: true },
 ]);
 
 const PRODUCER = /\b([a-z][A-Za-z0-9]*Problems?)\(/g;

@@ -990,7 +990,7 @@ test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) =
   const codex = join(f.root, "bin", "codex");
   writeFileSync(codex, "#!/bin/sh\ncat\n");
   const result = spawnSync("bash", [FLEET, f.orch, "local", "slot", "quick", "writer", f.root,
-    "--expected-head", git("rev-parse", "HEAD").stdout.trim(), codex, "exec", "--oss", "Review logs"], {
+    "--expected-head", git("rev-parse", "HEAD").stdout.trim(), codex, "exec", "-mexample", "Review logs"], {
     encoding: "utf8", input: "open input\n",
     env: { ...process.env, SLOT_LOCK_DIR: join(f.root, "slot-locks") },
   });

@@ -1,14 +1,12 @@
 // A ticket's acceptance criteria, read from its body: the template's
 // `- Acceptance criteria:` checklist, or the checkboxes under an `Acceptance
 // criteria` heading. criteria-audit.mjs and unit-review.mjs both read them;
-// criteria-audit.mjs re-exports these for its other importers. A checkbox that
-// reads as a criterion but that the reader does not read is reported, never
-// dropped silently: one in another list form (`+`, `1.`, `1)`) or another
-// position (under a sub-heading, a nested criteria heading or a list label)
-// inside a criteria section of either form, one at list level right after the
-// template list, and one elsewhere whose heading or list label names criteria
-// or whose text leads with a criterion id. What is read, and so every id, is
-// unchanged. The criteria audit reads through auditedCriteria, which adds to
+// criteria-audit.mjs re-exports these for its other importers. The heading
+// reader also accepts numbered boxes with an explicit criterion ID. Criteria
+// are returned in source order, so reading a previously skipped box can shift
+// later generated IDs. Other criteria-looking boxes that the reader cannot
+// interpret are reported, including unsupported list forms and positions.
+// The criteria audit reads through auditedCriteria, which adds to
 // these boxes their own ids (AC-6a, bold or not), the lines nested under them,
 // and a ticket's numbered list when it has no boxes, and reports what it cannot
 // read there (a line inside the list or a stray lettered box); the readers

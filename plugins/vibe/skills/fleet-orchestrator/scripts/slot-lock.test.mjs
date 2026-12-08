@@ -196,10 +196,26 @@ test("closes inherited stdin for a Codex exec with a positional prompt", (t) => 
   const codex = join(root, "codex");
   writeFileSync(codex, "#!/bin/sh\ncat\n");
   chmodSync(codex, 0o700);
-  const result = runSync(root, ["heavy", "writer", codex, "exec", "--oss", "Review the log"], "open input\n");
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "");
-  const explicit = runSync(root, ["heavy", "writer", codex, "exec", "--oss", "-"], "explicit input\n");
-  assert.equal(explicit.status, 0, explicit.stderr);
-  assert.equal(explicit.stdout, "explicit input\n");
+  const variants = [
+    [["--oss", "Review the log"], false],
+    [["--oss", "-"], true],
+    [["--json", "resume", "--last", "--all", "Review the log"], false],
+    [["resume", "saved-session", "Review the log"], false],
+    [["resume", "saved-session", "-"], true],
+    [["resume", "saved-session"], true],
+    [["resume", "--last", "-"], true],
+    [["fork", "saved-session", "Review the log"], false],
+    [["--image", "one.png", "two.png", "--", "Review the log"], false],
+    [["-i", "one.png", "two.png"], true],
+    [["--image=one.png", "Review the log"], false],
+    [["-ione.png", "Review the log"], false],
+    [["Review the log"], false, ["-i", "one.png", "two.png", "-C", "."]],
+    [["-"], true, ["--image", "one.png", "two.png", "-C", "."]],
+    [["resume", "--last", "-i", "one.png", "Review the log"], false],
+  ];
+  for (const [args, readsInput, global = []] of variants) {
+    const result = runSync(root, ["heavy", "writer", codex, ...global, "exec", ...args], "open input\n");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, readsInput ? "open input\n" : "", JSON.stringify(args));
+  }
 });

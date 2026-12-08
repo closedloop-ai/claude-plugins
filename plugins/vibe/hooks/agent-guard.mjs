@@ -56,7 +56,7 @@ export function fleetLaunchGuard(event, home, env = process.env) {
     const args = words.map((word, index) => valueAt(index, word));
     const launch = codexLaunchAt(args.map((arg, index) => arg ?? words[index]));
     if (launch < 0) continue;
-    const problem = plainWriterProblem(codexBrief(args.slice(launch + 1)).split("\n"), event, env);
+    const problem = plainWriterProblem(codexBrief(args.slice(launch + 1), args[launch]).split("\n"), event, env);
     if (problem) return deny(`${problem} ${FLEET_ROUTES}`);
   }
   return null;

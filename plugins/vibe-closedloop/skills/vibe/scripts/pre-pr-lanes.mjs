@@ -120,7 +120,7 @@ import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admis
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { credentialLimitation } from "./engineering-limitation.mjs";
@@ -132,7 +132,8 @@ import { targetedTestsRuling } from "../../handoff/scripts/targeted-tests-ruling
 import { reviewRolePlan } from "../../handoff/scripts/review-impact.mjs";
 import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } from "./lane-cache.mjs";
 import { storyTypecheckLane } from "./story-typecheck.mjs";
-import { launchedReviewerOrVerifier } from "./agent-models.mjs";
+import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLock, writeRecords } from "./lane-record-store.mjs";
+export { laneWriteRefusal, readRecords };
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, laneSurface, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
 import { attachNativeRun, captureNativeRun, declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessEnvironment, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
@@ -140,7 +141,7 @@ import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/
 import { nativeFleetSlot, nativeFleetRun } from "./native-fleet-witness.mjs";
 import { nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 export { witnessProblem };
-import { environmentalSkipProblem, interruptedRuns, LANE_RECORDS_FILE, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
+import { environmentalSkipProblem, interruptedRuns, laneRunOutcome, readLaneOutcomes, rerunOf, runningRecord, startLaneInBackground } from "./lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -293,92 +294,6 @@ export function notRunLanes(lanes, records, selection, { identity, harness, work
     if (!harness && isDesktopE2eLane(lane)) return [{ lane, reason: NOT_RUN_NO_DESKTOP_HARNESS }];
     return [];
   });
-}
-
-function recordsFile(worktree) {
-  return path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), LANE_RECORDS_FILE);
-}
-
-const LOCK_STALE_MS = 30_000;
-const LOCK_WAIT_MS = 60_000;
-
-/** Writes the records through a temp file and a rename, so a reader never sees half a file. */
-function writeRecords(worktree, records) {
-  const file = recordsFile(worktree);
-  const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(records, null, 2)}\n`);
-  renameSync(temp, file);
-}
-
-/** Runs `change` holding the records lock (an atomic mkdir beside the file); a lock older than LOCK_STALE_MS is a dead holder's and is taken over. */
-function withRecordsLock(worktree, change) {
-  const lock = `${recordsFile(worktree)}.lock`;
-  const started = Date.now();
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      break;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
-      } catch {
-        // The holder released it between the two calls.
-      }
-      if (Date.now() - started > LOCK_WAIT_MS) throw new Error(`the lane records lock ${lock} stayed held for ${LOCK_WAIT_MS / 1000}s`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-    }
-  }
-  try {
-    return change();
-  } finally {
-    rmSync(lock, { recursive: true, force: true });
-  }
-}
-
-/** Who owns the session's lane records, for a refusal: the writer recorded in the git dir, by worker id when known. */
-function laneRecordOwner(worktree) {
-  try {
-    const ledger = JSON.parse(readFileSync(path.join(path.dirname(recordsFile(worktree)), "vibe-writer.json"), "utf8"));
-    if (typeof ledger?.workerId === "string" && ledger.workerId) return `the session's writer (${ledger.workerId})`;
-  } catch {
-    // No writer is recorded for this worktree.
-  }
-  return "the session's writer";
-}
-
-/**
- * Why this process may not write lane records, or null: a launched reviewer or verifier, or a git dir it cannot
- * write (a read-only sandbox, such as a Codex reviewer thread's).
- */
-export function laneWriteRefusal(worktree, env = process.env) {
-  const tell = "; report the lane to the writer, who runs, witnesses and records it";
-  const agent = launchedReviewerOrVerifier(env);
-  if (agent) return `${agent} cannot write lane records: they belong to ${laneRecordOwner(worktree)}${tell}`;
-  const probe = `${recordsFile(worktree)}.probe-${process.pid}`;
-  try {
-    mkdirSync(probe);
-    rmSync(probe, { recursive: true, force: true });
-    return null;
-  } catch (error) {
-    if (!["EACCES", "EPERM", "EROFS"].includes(error?.code)) throw error;
-    return `this process cannot write the session's lane records (${error.code}): they belong to ${laneRecordOwner(worktree)}${tell}`;
-  }
-}
-
-/** Writes `check`'s records, or leaves them to the writer when this process may not write them. */
-function storeRecords(values, records) {
-  if (values.recordsRefusal) {
-    values.recordsLeft = true;
-    return;
-  }
-  writeRecords(values.worktree, records);
-}
-
-/** The session's recorded lane results (`vibe-lane-results.json` in the worktree's git dir), or [] when none exist. */
-export function readRecords(worktree) {
-  const file = recordsFile(worktree);
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
 }
 
 /** The lanes a cached result covers for the selection, with the head each was reused from; a new match is recorded and a cached record whose key no longer matches is replaced or dropped. */

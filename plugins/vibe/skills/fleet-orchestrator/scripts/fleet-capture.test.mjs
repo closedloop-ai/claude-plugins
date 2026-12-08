@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -63,6 +63,34 @@ test('a failed --capture command is recorded failed and never blocks the retry',
   const retry = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'true']);
   assert.equal(retry.status, 0, retry.stderr);
   assert.deepEqual(f.entries().map((entry) => entry.status), ['failed', 'ok']);
+});
+
+test('a local capture closes Codex positional prompt stdin and preserves explicit stdin', TIMEOUT, async (t) => {
+  for (const slot of ['quick', 'heavy']) {
+    const variants = [
+      [['-mexample', 'Review the logs'], false],
+      [['-mexample', '-'], true],
+      [['-mexample', 'resume', '--last', 'Review the logs'], false],
+      [['resume', 'saved-session', '-'], true],
+      [['-i', 'one.png', 'two.png', '--', 'Review the logs'], false],
+      [['--image', 'one.png', 'two.png'], true],
+      [['--image=one.png', 'Review the logs'], false],
+      [['-ione.png', 'Review the logs'], false],
+      [['Review the logs'], false, ['-i', 'one.png', 'two.png', '-C', '.']],
+    ];
+    for (const [args, readsInput, global = []] of variants) {
+      const f = captureFixture();
+      t.after(() => rmSync(f.root, { recursive: true, force: true }));
+      const codex = join(f.root, 'bin', 'codex');
+      writeFileSync(codex, '#!/bin/sh\ncat\n', { mode: 0o755 });
+      const run = startFleet(f, ['local', 'slot', slot, 'writer', f.wt, '--capture', f.spec({}),
+        codex, ...global, 'exec', ...args]);
+      run.child.stdin.end('input sentinel\n');
+      const result = await run.exited;
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout.includes('input sentinel'), readsInput, `${slot} slot, ${JSON.stringify(args)}`);
+    }
+  }
 });
 
 test('AC-4 a remote --capture slot refuses an over-budget capture before the remote slot runs', TIMEOUT, () => {

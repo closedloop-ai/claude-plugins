@@ -82,7 +82,7 @@
 // conversation's record is outdated with no choice, and the vibe hooks refuse
 // worker launches in Claude Code while it is (hooks/plugin-version-guard.mjs).
 
-import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
@@ -94,6 +94,9 @@ import { codexHookApproval, FIRST_SPLIT_VIBE, HookApproval, hookApprovalLine } f
 import { BUNDLED_CODEX, findCli, installedPlugins, listPlugins, MARKETPLACE, OWN_PLUGIN } from "./plugin-cli.mjs";
 import { Choice, Connection, runWithoutVibeCore } from "./plugin-version-bootstrap.mjs";
 import { contextLines, sessionContext } from "./session-context.mjs";
+
+import { CLI_TIMEOUT_MS, migrateStrandedWriters, writersBoundBefore } from "./plugin-writer-migration.mjs";
+export { migrateStrandedWriters, StrandedMigration, writersBoundBefore } from "./plugin-writer-migration.mjs";
 
 const UPDATE_TARGET = "update-target";
 
@@ -118,8 +121,6 @@ export { BUNDLED_CODEX, findCli, installedPlugins, MARKETPLACE };
 export const LATEST_BASE = "https://raw.githubusercontent.com/closedloop-ai/claude-plugins/main";
 export { Harness };
 export { Choice, Connection };
-export const StrandedMigration = Object.freeze({ Migrated: "migrated", OnResume: "on-resume", Failed: "failed" });
-const VIBE_BRANCH = "vibe/";
 const MANIFEST = Object.freeze({ claude: ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json" });
 const CATALOG = Object.freeze({ claude: ".claude-plugin/marketplace.json", codex: ".agents/plugins/marketplace.json" });
 const CHOOSERS = Object.freeze(["person", "opening-message"]);
@@ -141,7 +142,6 @@ const REQUIRED_FROM = Object.freeze(Object.fromEntries(VIBE_PLUGIN_NAMES.map((na
 export const CheckConflict = Object.freeze({ BothInstalled: "both-installed" });
 const DEFAULT_TIMEOUT_MS = 5_000;
 export const ESCALATION_JUSTIFICATION = "Check whether vibe is up to date";
-const CLI_TIMEOUT_MS = 30_000;
 const UPDATE_TIMEOUT_MS = 180_000;
 const STARTUP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const SAFE_WORD = /^[\w@%+=:,./-]+$/;
@@ -849,101 +849,6 @@ if (isEntryPoint(import.meta.url)) {
     process.stdout.write(`${JSON.stringify(command === "check" ? { ...failed, print: true, block: statusBlock(failed, {}) }
       : { ok: false, error: error.message })}\n`);
     process.exitCode = command === "check" ? 0 : scriptExitCode(error, 1);
-  }
-}
-
-/**
- * Vibe sessions in the remembered checkout whose persistent writer is bound to a vibe
- * release older than `latest`. An update removes that release from the plugin cache, which strands the
- * writer until it is migrated. Never throws: an unreadable checkout or record lists nothing.
- */
-export function writersBoundBefore(latest, home = os.homedir()) {
-  const repo = readJson(path.join(home, ".codex", "vibe", "config.json"))?.repo;
-  if (typeof repo !== "string" || !existsSync(repo)) {
-    return [];
-  }
-  const sessions = [];
-  for (const entry of vibeWorktrees(repo)) {
-    const ledger = readLedger(entry.worktree);
-    const agentRoot = ledger?.binding?.agentRoot;
-    if (typeof agentRoot !== "string" || !isVibePlugin(path.basename(path.dirname(agentRoot)))) {
-      continue;
-    }
-    const recordedVersion = path.basename(agentRoot);
-    if (compareVersions(recordedVersion, latest) !== -1) {
-      continue;
-    }
-    sessions.push({
-      slug: entry.branch.slice(VIBE_BRANCH.length), worktree: entry.worktree, runtime: ledger.runtime,
-      workerId: ledger.workerId, digest: ledger.binding.digest, agentRoot, recordedVersion,
-      running: Boolean(ledger.active?.lease), blocked: ledger.active?.status === "BLOCKED",
-    });
-  }
-  return sessions.sort((a, b) => a.slug.localeCompare(b.slug));
-}
-
-/**
- * Migrates each stranded writer it can with the updated release's own `writer-state.mjs migrate`, found
- * beside the recorded release in the same plugin cache; the rest migrate when their session resumes
- * (vibe quality loop, "Recorded definition migration"). Never throws.
- */
-export function migrateStrandedWriters(sessions, afterVersion) {
-  return sessions.map((session) => {
-    const named = { slug: session.slug, worktree: session.worktree, runtime: session.runtime,
-      recordedVersion: session.recordedVersion, blocked: session.blocked };
-    const onResume = (reason) => ({ ...named, migration: StrandedMigration.OnResume, reason });
-    if (session.running) {
-      return onResume("a writer turn is still running");
-    }
-    if (session.runtime !== Harness.Claude) {
-      return onResume("a Codex writer needs the new held writer its session starts");
-    }
-    const agentRoot = path.join(path.dirname(session.agentRoot), afterVersion ?? "");
-    const command = path.join(agentRoot, "skills", "vibe", "scripts", "dist", "writer-state.mjs");
-    if (!afterVersion || !existsSync(command)) {
-      return onResume(`vibe ${afterVersion ?? "(unknown)"} is not beside ${session.recordedVersion} in the plugin cache`);
-    }
-    try {
-      const output = execFileSync(process.execPath, [command, "migrate"], {
-        input: JSON.stringify({ worktree: session.worktree, runtime: session.runtime, agentRoot, agentName: "vibe-change-worker",
-          previousWorkerId: session.workerId, previousDigest: session.digest }),
-        encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"],
-      });
-      return { ...named, migration: StrandedMigration.Migrated, workerId: capturedJson(output).workerId };
-    } catch (error) {
-      const reason = firstLine(error.stderr) || error.message;
-      // The recorded release is still installed, so its writer still runs until it is removed.
-      return reason.includes("present and matching") ? onResume(reason) : { ...named, migration: StrandedMigration.Failed, reason };
-    }
-  });
-}
-
-function vibeWorktrees(repo) {
-  let porcelain;
-  try {
-    porcelain = execFileSync("git", ["-C", repo, "worktree", "list", "--porcelain"], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return [];
-  }
-  const entries = [];
-  let current = null;
-  for (const line of porcelain.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      current = { worktree: line.slice("worktree ".length), branch: null };
-      entries.push(current);
-    } else if (current && line.startsWith("branch refs/heads/")) {
-      current.branch = line.slice("branch refs/heads/".length);
-    }
-  }
-  return entries.filter((entry) => entry.branch?.startsWith(VIBE_BRANCH) && existsSync(entry.worktree));
-}
-
-function readLedger(worktree) {
-  try {
-    const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return readJson(path.join(gitDir, "vibe-writer.json"));
-  } catch {
-    return null;
   }
 }
 
