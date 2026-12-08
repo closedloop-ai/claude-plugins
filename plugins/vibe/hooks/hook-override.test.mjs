@@ -113,6 +113,34 @@ for (const [label, row] of [["user-message event", codexEvent], ["resumed Codex 
   });
 }
 
+test("a resumed Codex rollout may carry a newer approval for the same session", (t) => {
+  const f = fixture(t);
+  const reply = f.issue();
+  const next = path.join(path.dirname(f.event.transcript_path), `rollout-resumed-${CODEX}.jsonl`);
+  f.append({ type: "session_meta", payload: { id: RELAY, source: "cli" } }, next);
+  f.append(resumed(reply), next);
+  const retry = { transcript_path: next, turn_id: "turn-2" };
+  assert.equal(f.permission(f.run(retry)), "deny", "rollout metadata must identify the requester");
+
+  writeFileSync(next, "");
+  f.append({ type: "session_meta", payload: { id: CODEX, source: "cli" } }, next);
+  f.append(resumed(reply, "user", "user", BEFORE), next);
+  assert.equal(f.permission(f.run(retry)), "deny", "a resumed rollout cannot promote a stale approval");
+  f.append(resumed(reply), next);
+  assert.equal(f.run(retry), null);
+});
+
+test("an unavailable approval store preserves the refusal without offering an unusable code", (t) => {
+  const f = fixture(t);
+  writeFileSync(f.stateDir, "approval state requires a directory");
+
+  const { hookSpecificOutput: decision } = f.run();
+  assert.equal(decision.permissionDecision, "deny");
+  assert.match(decision.permissionDecisionReason, /^Policy refused this command\n/);
+  assert.match(decision.permissionDecisionReason, /could not save its approval state/i);
+  assert.doesNotMatch(decision.permissionDecisionReason, /Override code:/);
+});
+
 test("before-block, assistant, developer, system, tool, injected, wrong-code, and wrong-command records refuse", (t) => {
   const f = fixture(t);
   const reply = f.issue();

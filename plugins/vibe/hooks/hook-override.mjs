@@ -163,7 +163,10 @@ function verifiedApproval(state, pending) {
     }
   }
   for (const { runtime, chat, file } of relayTranscripts(state, after)) {
-    if (file === pending.transcript || file === state.current && pending.position) continue;
+    if (file === pending.transcript) continue;
+    // A resumed invocation can supply a different rollout path. As the
+    // current transcript it must still identify this invocation's session.
+    if (file === state.current && (chat !== state.chat || runtime !== state.runtime)) continue;
     if (runtime === "codex" && !codexSessionMatches(file, chat)) continue;
     for (const record of userReplyRecords(file, undefined, chat, runtime, { interactiveOnly: true })) {
       if (approved(record)) return record;
@@ -178,7 +181,10 @@ function refusal(output, code, interactive) {
   const instructions = interactive
     ? "Decide whether to proceed in this permission prompt."
     : `Present this block and code to the user and ask them to reply with “Approve vibe override ${code}”. Retry only the exact tool call after they approve. The reply can be in this session or another local session.`;
-  const reason = `${permission ? detail.decision.message : detail.permissionDecisionReason}\nOverride code: ${code}. ${instructions}`;
+  const approval = code
+    ? `Override code: ${code}. ${instructions}`
+    : "The hook could not save its approval state. Restore access to the session state and retry the tool call.";
+  const reason = `${permission ? detail.decision.message : detail.permissionDecisionReason}\n${approval}`;
   return {
     ...output,
     hookSpecificOutput: permission
@@ -235,11 +241,10 @@ export function applyHookOverride(event, output, options = {}) {
   const detail = output?.hookSpecificOutput;
   if (detail?.permissionDecision !== "deny" && detail?.decision?.behavior !== "deny") return output;
   let code = hash(JSON.stringify([event?.tool_name, event?.tool_input, randomBytes(16).toString("hex")])).slice(0, 12);
-  let interactive = false;
   try {
     const state = overrideState(event, options);
-    if (!state) return refusal(output, code, false);
-    interactive = state.runtime === "claude" && detail.hookEventName === "PreToolUse" &&
+    if (!state) return refusal(output, null, false);
+    const interactive = state.runtime === "claude" && detail.hookEventName === "PreToolUse" &&
       (options.interactive ?? interactiveClaude());
     const active = interactive ? { file: nativePendingFile(state) }
       : challenge(state, detail.hookEventName === "PermissionRequest");
@@ -263,12 +268,12 @@ export function applyHookOverride(event, output, options = {}) {
       code, time: state.time, transcript: state.current, position: transcriptPosition(state.current),
       ...(interactive ? { commandHash: state.commandHash, request: state.request, tool: event.tool_name } : {}),
     });
-    if (!created) code = readJson(active.file).code;
+    if (!created) code = readJson(active.file)?.code;
+    return CODE.test(code ?? "") ? refusal(output, code, interactive) : refusal(output, null, false);
   } catch {
-    // Unreadable or unwritable approval state must never turn a refusal into permission.
-    interactive = false;
+    // A prompt requires a persisted challenge so the retry can verify it.
+    return refusal(output, null, false);
   }
-  return refusal(output, code, interactive);
 }
 
 /** A Claude tool which ran after a forced native prompt leaves an approval receipt keyed by its tool call id. */

@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-15263: Vibe hook refusals identify the exact tool call and offer a user override. Interactive Claude Code uses its permission prompt. Codex and non-interactive Claude Code accept a user reply recorded after the refusal, including replies from another local session. Override receipts record their approval source.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
 
+#### Fixed
+
+- A resumed Codex session that writes to a new rollout file can now approve a refused tool call from that rollout. The hook accepts the approval only when the rollout's session metadata matches the requesting session and the reply was recorded after the refusal.
+- When the hook cannot save its approval state, the refusal no longer shows an override code that could never be approved. It keeps the original refusal and says the approval state could not be saved, so the user can restore access and retry.
+
 ### vibe-core v1.0.17
 
 #### Changed
