@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -305,6 +305,56 @@ function readTail(fd) {
   const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(4096, size));
   readSync(fd, bytes, 0, bytes.length, size - bytes.length);
   return bytes.toString("utf8");
+}
+
+/** Inspect only the executable header. A Turbo parent can run successfully and still fail to spawn a child. */
+function executableFormat(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) return "not a regular file";
+    const header = Buffer.alloc(64);
+    const length = readSync(fd, header, 0, header.length, 0);
+    if (length >= 2 && header[0] === 0x23 && header[1] === 0x21) return "script with shebang";
+    const magic = length >= 4 ? header.readUInt32BE(0) : 0;
+    if (length >= 20 && magic === 0x7f454c46 && [1, 2].includes(header[5])) {
+      const machine = header[5] === 1 ? header.readUInt16LE(18) : header.readUInt16BE(18);
+      const arch = ({ 3: "ia32", 40: "arm", 62: "x64", 183: "arm64", 243: "riscv64" })[machine];
+      return `ELF ${arch ?? `e_machine=${machine}`}${arch && process.platform === "linux" && arch !== process.arch ? " (architecture differs from lane host)" : ""}`;
+    }
+    if ([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe].includes(magic)) {
+      return `Mach-O${process.platform === "darwin" ? "" : " (operating system differs from lane host)"}`;
+    }
+    if (length === header.length && header.readUInt16BE(0) === 0x4d5a) {
+      const offset = header.readUInt32LE(60);
+      const signature = Buffer.alloc(4);
+      if (offset >= header.length && offset <= 1024 * 1024 &&
+          readSync(fd, signature, 0, signature.length, offset) === signature.length && signature.readUInt32BE(0) === 0x50450000) {
+        return `Windows PE${process.platform === "win32" ? "" : " (operating system differs from lane host)"}`;
+      }
+    }
+    return "unrecognized executable format";
+  } finally { closeSync(fd); }
+}
+
+/** Collect bounded candidate paths while the exact lane checkout and actor home still exist. */
+function execFormatDiagnosis(result, command, options) {
+  if (result.exitCode === 0 || !/Exec format error|\bENOEXEC\b/i.test(`${result.stderrTail}\n${result.stdoutTail}\n${result.diagnosis}`)) return null;
+  const directories = [
+    path.join(options.cwd, "node_modules", ".bin"),
+    ...String(options.env.PATH ?? "").split(path.delimiter).filter(Boolean),
+  ];
+  const names = [...new Set([path.basename(command), "pnpm", "node", "turbo"])];
+  const candidates = names.map(name => {
+    for (const directory of directories) {
+      try {
+        const file = realpathSync(path.resolve(options.cwd, directory, name));
+        if (!(statSync(file).mode & 0o111)) continue;
+        return `${name} ${file}: ${executableFormat(file)}`;
+      } catch { /* This candidate disappeared or was unreadable; inspect the next PATH entry. */ }
+    }
+    return `${name}: not found`;
+  });
+  return redactSecrets(`CLOUD_EXEC_FORMAT: Exec format error on ${process.platform}/${process.arch}; candidate executables: ${candidates.join("; ")}`);
 }
 
 /** Direct lane streams into private files so verbose output never terminates the child or masks its exit. */
@@ -620,6 +670,11 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
         ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
         : streams ? runLane(...validCommand, options, streams, index, laneLimits) : run(...validCommand, options);
+      const execFormat = execFormatDiagnosis(includingBrowser, command, options);
+      if (execFormat) {
+        includingBrowser.diagnosis = execFormat;
+        if (includingBrowser.streamFiles) appendFileSync(includingBrowser.streamFiles.stderr, `\n${execFormat}\n`);
+      }
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {
         includingBrowser.diagnosis = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2";

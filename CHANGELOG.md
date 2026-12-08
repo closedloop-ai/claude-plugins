@@ -4,6 +4,19 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.128
+
+#### Fixed
+
+- ISS-14023: Keep cloud setup alive during package outages, retain executable-format details on failed child launches, and verify cleanup without treating a zombie as a running process.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.14
+
+#### Fixed
+
+- ISS-14023: Let cloud lane capability checks report tools missing after package outages, and document the authenticated receipt handoff required when the GitHub proxy denies a commit-status write.
+
 ### vibe v1.1.127
 
 #### Fixed

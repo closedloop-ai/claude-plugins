@@ -77,6 +77,51 @@ test("ISS-14874 AC-5 vibe's template keeps what any repository needs; a provider
   assert.deepEqual(built.checks, ["zsh", "uv", "python313", "node24", "pnpm", "chromium1254", "display"]);
 });
 
+test("ISS-14023 an apt mirror outage does not abort either setup script", (t) => {
+  const f = makeHome("vibe-cloud-apt-outage-");
+  t.after(f.cleanup);
+  const bin = path.join(f.root, "bin");
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  fake("dpkg", "exit 0");
+  fake("dpkg-query", "exit 0");
+  fake("id", "echo 1000");
+  fake("apt-get", 'echo "HTTP 503: mirror unavailable" >&2; exit 100');
+  fake("sudo", 'case "$1" in apt-get|env) exec "$@";; *) exit 1;; esac');
+  for (const name of ["curl", "uv", "corepack", "npx", "pnpm"]) fake(name, "exit 1");
+  const scripts = [cloudSetupScript({ recipe: {} }).text, providerSetup().text];
+  for (const script of scripts) {
+    const ran = spawnSync("bash", [], { input: script, encoding: "utf8", env: { HOME: f.home, PATH: `${bin}:/usr/bin:/bin` } });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stderr, /apt update failed/);
+    assert.match(ran.stderr, /Xvfb, xauth and D-Bus install failed/);
+  }
+});
+
+test("ISS-14023 CI retries via apt and installs zsh from an independent source when apt is unavailable", (t) => {
+  const f = makeHome("vibe-ci-zsh-outage-");
+  t.after(f.cleanup);
+  const bin = path.join(f.root, "bin"), log = path.join(f.root, "log");
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> "$LOG"\n${body}\n`, { mode: 0o755 });
+  fake("sudo", "exit 100");
+  fake("brew", '[[ $1 == "--prefix" ]] && printf "%s\\n" "$WORK"\nexit 0');
+  const workflow = readFileSync(new URL("../../../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const step = /- name: Install zsh for the shell script tests\n([\s\S]*?)\n      - name:/.exec(workflow)[1];
+  const body = step.replace(/^        run:(?: \|)?\s*/m, "");
+  // The fake zsh binary exercises the fallback's version check without being on the setup PATH.
+  mkdirSync(path.join(f.root, "fallback", "bin"), { recursive: true });
+  writeFileSync(path.join(f.root, "fallback", "bin", "zsh"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  const githubPath = path.join(f.root, "github-path");
+  const ran = spawnSync("/bin/bash", ["-c", body], { encoding: "utf8",
+    env: { PATH: bin, WORK: path.join(f.root, "fallback"), LOG: log, GITHUB_PATH: githubPath } });
+  assert.equal(ran.status, 0, ran.stderr);
+  const calls = readFileSync(log, "utf8");
+  assert.match(calls, /sudo apt-get .*Acquire::Retries=3 .*update/);
+  assert.match(calls, /brew install zsh/);
+  assert.equal(readFileSync(githubPath, "utf8"), `${f.root}/fallback/bin\n`);
+});
+
 test("ISS-14874 AC-1 the setup scripts install Xvfb, xauth, Chromium's system dependencies and GTK 3, and the provider's carries vibe's display block verbatim", (t) => {
   const generic = cloudSetupScript({ recipe: {} }).text;
   const display = generic.slice(generic.indexOf("  # BEGIN display stack"), generic.indexOf("  # END display stack"));
@@ -109,7 +154,7 @@ test("ISS-14874 AC-1 the setup scripts install Xvfb, xauth, Chromium's system de
   ]);
 });
 
-test("ISS-14874 AC-1 AC-5 the provider's script installs libnotify4, libxss1 and libsecret-1-0 after the keyring and stops when that install fails", (t) => {
+test("ISS-14874 AC-1 AC-5 the provider installs the Desktop libraries after the keyring and reports an unavailable package", (t) => {
   const provider = providerSetup().text;
   const block = provider.slice(provider.indexOf("  # BEGIN display stack"), provider.indexOf("  # Install the shared browser"));
   assert.ok(block.includes("gnome-keyring"), "the block runs through the provider's own Desktop packages");
@@ -130,8 +175,8 @@ test("ISS-14874 AC-1 AC-5 the provider's script installs libnotify4, libxss1 and
   assert.equal(passed.stdout, "done\n");
   assert.deepEqual(passed.installs.slice(-2), ["apt-get install -y --no-install-recommends gnome-keyring", "apt-get install -y --no-install-recommends libnotify4 libxss1 libsecret-1-0"]);
   const failed = setup({ LIBS_FAIL: "1" });
-  assert.equal(failed.status, 1);
-  assert.equal(failed.stdout, "", "the setup stops at the failed install");
+  assert.equal(failed.status, 0);
+  assert.equal(failed.stdout, "done\n", "the setup can still start the session");
   assert.match(failed.stderr, /libnotify4, libxss1 and libsecret-1-0 install failed/);
 });
 
@@ -188,7 +233,7 @@ test("AC-102 measures selected executables and exact required language versions;
   assert.equal((await observe([stdout[0], stdout[1], warning, ...stdout.slice(3)])).python313, false);
 });
 
-test("ISS-14476 setup finishes interrupted dpkg configuration with no prompt, installs zsh unless both packages are configured, and fails loudly", (t) => {
+test("ISS-14476 setup finishes interrupted dpkg configuration with no prompt, installs zsh unless both packages are configured, and reports failures", (t) => {
   const f = makeHome("vibe-zsh-setup-");
   t.after(f.cleanup);
   const template = providerSetup().text.split("\n");
@@ -218,12 +263,18 @@ test("ISS-14476 setup finishes interrupted dpkg configuration with no prompt, in
   assert.deepEqual(setup(""), { status: 0, stdout: "done\n", stderr: "", log: [configure, "apt-get update frontend=", install] }, "absent packages are installed");
   assert.deepEqual(setup("install ok installed\n"), { status: 0, stdout: "done\n", stderr: "", log: [configure, "apt-get update frontend=", install] },
     "zsh without zsh-common is installed again");
-  assert.deepEqual(setup(unpacked, { CONFIGURE_FAILS: "1" }), { status: 1, stdout: "", stderr: "dpkg --configure -a failed\n", log: [configure] });
-  assert.deepEqual(setup("", { APT_FAILS: "1" }), { status: 1, stdout: "", stderr: "zsh install failed\n", log: [configure, "apt-get update frontend=", install] });
-  assert.deepEqual(setup("", { LEAVES: "unpacked" }), { status: 1, stdout: "", stderr: "zsh is not configured: install ok unpacked install ok unpacked \n",
-    log: [configure, "apt-get update frontend=", install] }, "an install that leaves zsh unconfigured fails the setup");
-  assert.deepEqual(setup(unpacked, { CONFIGURE_LEAVES: "1" }), { status: 1, stdout: "", stderr: "dpkg left packages partly installed: zsh:unpacked zsh-common:unpacked \n",
-    log: [configure] }, "a configure that leaves any package partly installed fails the setup before any install");
+  for (const [before, env, diagnostic] of [
+    [unpacked, { CONFIGURE_FAILS: "1" }, /dpkg --configure -a failed/],
+    ["", { APT_FAILS: "1" }, /zsh install failed/],
+    ["", { LEAVES: "unpacked" }, /zsh is not configured: install ok unpacked install ok unpacked/],
+    [unpacked, { CONFIGURE_LEAVES: "1" }, /dpkg left packages partly installed: zsh:unpacked zsh-common:unpacked/],
+  ]) {
+    const result = setup(before, env);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, "done\n");
+    assert.match(result.stderr, diagnostic);
+    assert.deepEqual(result.log, [configure, "apt-get update frontend=", install]);
+  }
 });
 
 test("ISS-14476 the template runs the validation host's package repair verbatim, before it installs zsh", () => {

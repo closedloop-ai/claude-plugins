@@ -12,6 +12,29 @@ installPnpmHelpFixture();
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
 
+test("ISS-14023 ENOEXEC retains the host platform and candidate executable formats before checkout cleanup", t => {
+  const f = fixture(t);
+  const bin = path.join(f.checkout, "node_modules", ".bin");
+  mkdirSync(bin, { recursive: true });
+  const bad = path.join(bin, "pnpm");
+  writeFileSync(bad, "missing interpreter marker", { mode: 0o755 });
+  const mach = Buffer.alloc(32);
+  mach.writeUInt32BE(0xfeedfacf);
+  writeFileSync(path.join(bin, "turbo"), mach, { mode: 0o755 });
+  const pe = Buffer.alloc(68);
+  pe.writeUInt16BE(0x4d5a);
+  pe.writeUInt32LE(64, 60);
+  pe.writeUInt32BE(0x50450000, 64);
+  writeFileSync(path.join(bin, "node"), pe, { mode: 0o755 });
+  const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "test:lint", command: "pnpm test:lint" }],
+    provisioned: true, environment: { PATH: bin }, run: () => ({ ...FAIL, stderrTail: "probe: Exec format error (os error 8)" }) });
+  assert.match(result.diagnosis, /CLOUD_EXEC_FORMAT.*pnpm.*unrecognized executable format/);
+  assert.ok(result.diagnosis.includes(`${process.platform}/${process.arch}`));
+  assert.match(result.diagnosis, /turbo .*: Mach-O/);
+  assert.match(result.diagnosis, /node .*: Windows PE/);
+  if (process.platform === "linux") assert.equal(result.diagnosis.match(/operating system differs from lane host/g)?.length, 2);
+});
+
 function fixture(t) {
   const f = makeHome("vibe-validation-host-");
   t.after(f.cleanup);

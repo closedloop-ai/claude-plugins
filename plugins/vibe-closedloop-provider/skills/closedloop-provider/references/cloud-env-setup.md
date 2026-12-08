@@ -4,6 +4,10 @@ The Setup script for the Claude cloud environment that runs ClosedLoop's vibe cl
 claude-plugins). `cloud-worker.mjs check` prints this script when the pinned environment lacks a tool it installs;
 paste the whole block below into the environment's **Setup script** at https://claude.ai/code and save.
 
+The script logs individual provisioning failures and exits successfully. Ubuntu mirror errors or partial package setup
+can leave a tool missing. Keeping the session alive lets the capability probe report the affected tool and lets
+unrelated lanes run. The managed validation host still verifies package integrity and lane prerequisites.
+
 It holds vibe's generic setup (package repair, the virtual display, GTK 3, D-Bus and Chromium's system dependencies;
 the block between `BEGIN display stack` and `END display stack` is vibe's template verbatim) and the ClosedLoop
 repositories' own needs:
@@ -15,6 +19,21 @@ repositories' own needs:
 - `libnotify4` and `libxss1`, Electron libraries the passing symphony-alpha Desktop E2E cloud run installed, and
   `libsecret-1-0`, which symphony-alpha's Desktop E2E job installs with `gnome-keyring`.
 - The pinned Chromium headless shell 1254 in `/opt/pw-browsers` (the browser lanes).
+
+## Publishing a validation receipt
+
+The hosted GitHub proxy can authenticate `gh api user` and still deny a commit-status write with HTTP 403 and
+`Write access to this GitHub API path is not permitted through this proxy.` That response identifies a proxy
+route restriction. GitHub also requires the publisher to have Commit statuses write permission on the repository.
+Keep credentials outside the setup script.
+
+When this route is unavailable, retain the cloud run's private exact-head outcome. The native producer must first
+export the verified run data independently of `gh api user` and the status write. A separately authorized
+publisher must verify the repository, commit, tree, base, lane selection and outcome. It then derives the issuer
+from its actual short-lived GitHub identity and hashes the final receipt before publication. The PR hook also
+checks the creator's identity and repository write permission. A GitHub App or Actions identity requires explicit
+consumer support if it cannot satisfy that user check. Receipt publication needs this handoff in the native
+producer and PR hook before a red status write can be recovered.
 
 ```bash
 #!/bin/bash
@@ -32,6 +51,7 @@ repositories' own needs:
   # installed; then zsh and zsh-common must both be configured.
   ZSH_OK="$(printf 'install ok installed\ninstall ok installed')"
   zsh_state() { dpkg-query -W -f='${Status}\n' zsh zsh-common 2>/dev/null; }
+  (
   partly() {
     dpkg-query -W -f='${Status} ${binary:Package}\n' \
       | awk 'NF && ($2 != "ok" || ($3 != "installed" && $3 != "config-files" && $3 != "not-installed")) { print $4 ":" $3 }'
@@ -42,14 +62,15 @@ repositories' own needs:
     || { echo "dpkg --configure -a failed" >&2; exit 1; }
   [ -z "$(partly)" ] \
     || { echo "dpkg left packages partly installed: $(partly | tr '\n' ' ')" >&2; exit 1; }
+  ) || echo "package repair incomplete; validation will check the tools it needs" >&2
   if [ "$(zsh_state)" != "$ZSH_OK" ]; then
-    $SUDO apt-get update </dev/null || { echo "apt update failed" >&2; exit 1; }
+    $SUDO apt-get update </dev/null || echo "apt update failed; trying cached package indexes" >&2
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-      zsh </dev/null || { echo "zsh install failed" >&2; exit 1; }
+      zsh </dev/null || echo "zsh install failed" >&2
   fi
   [ "$(zsh_state)" = "$ZSH_OK" ] \
-    || { echo "zsh is not configured: $(zsh_state | tr '\n' ' ')" >&2; exit 1; }
+    || echo "zsh is not configured: $(zsh_state | tr '\n' ' ')" >&2
 
   # uv + Python 3.13 (Python lanes)
   if ! command -v uv >/dev/null 2>&1; then
@@ -78,14 +99,21 @@ repositories' own needs:
   # Node 24 and the repo's pinned pnpm as the agent's defaults.
   # The agent's shell never reads .bashrc; its PATH has ~/.local/bin ahead of /opt/node22/bin.
   mkdir -p "$HOME/.local/bin"
-  for b in node npm npx corepack; do
-    ln -sf "$HOME/.node24/bin/$b" "$HOME/.local/bin/$b"
-  done
+  if [ -x "$HOME/.node24/bin/node" ]; then
+    for b in node npm npx corepack; do
+      [ ! -x "$HOME/.node24/bin/$b" ] || ln -sf "$HOME/.node24/bin/$b" "$HOME/.local/bin/$b"
+    done
+  else
+    echo "Node 24 is unavailable; keeping the image's Node installation" >&2
+  fi
   # The image's pnpm self-switch leaves pnpm 12 as an unrunnable placeholder that
   # turbo can't start ("Exec format error"); corepack installs a working one.
   export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-  "$HOME/.node24/bin/corepack" enable --install-directory "$HOME/.local/bin" pnpm || echo "corepack failed"
-  rm -rf "$HOME/.local/share/pnpm/.tools"
+  if corepack enable --install-directory "$HOME/.local/bin" pnpm; then
+    rm -rf "$HOME/.local/share/pnpm/.tools"
+  else
+    echo "corepack failed; keeping the existing pnpm installation" >&2
+  fi
 
   # BEGIN display stack
   # The virtual display and Electron's runtime: Xvfb, xvfb-run and xauth for displayless Desktop E2E lanes
@@ -96,29 +124,31 @@ repositories' own needs:
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null
   }
-  $SUDO apt-get update </dev/null || { echo "apt update failed" >&2; exit 1; }
-  apt_install xvfb xauth dbus || { echo "Xvfb, xauth and D-Bus install failed" >&2; exit 1; }
+  $SUDO apt-get update </dev/null || echo "apt update failed; trying cached package indexes" >&2
+  apt_install xvfb xauth dbus || echo "Xvfb, xauth and D-Bus install failed" >&2
   # Ubuntu 24.04 names GTK 3 libgtk-3-0t64; earlier releases name it libgtk-3-0.
-  apt_install libgtk-3-0t64 || apt_install libgtk-3-0 || { echo "GTK 3 install failed" >&2; exit 1; }
+  apt_install libgtk-3-0t64 || apt_install libgtk-3-0 || echo "GTK 3 install failed" >&2
   for tool in Xvfb xvfb-run xauth dbus-run-session; do
-    command -v "$tool" >/dev/null || { echo "$tool is missing after install" >&2; exit 1; }
+    command -v "$tool" >/dev/null || echo "$tool is missing after install" >&2
   done
   # Chromium's (and so Electron's) system libraries and fonts, as Playwright installs them for this distribution.
   $SUDO env PATH="$PATH" npx --yes playwright@1.65.0 install-deps chromium </dev/null \
-    || { echo "Chromium system dependencies install failed" >&2; exit 1; }
+    || echo "Chromium system dependencies install failed" >&2
   # END display stack
 
   # symphony-alpha's Desktop E2E job runs its suite inside `dbus-run-session` with an unlocked
   # `gnome-keyring-daemon`, so specs that use safe storage behave as in CI.
-  apt_install gnome-keyring || { echo "gnome-keyring install failed" >&2; exit 1; }
-  command -v gnome-keyring-daemon >/dev/null || { echo "gnome-keyring-daemon is missing after install" >&2; exit 1; }
+  apt_install gnome-keyring || echo "gnome-keyring install failed" >&2
+  command -v gnome-keyring-daemon >/dev/null || echo "gnome-keyring-daemon is missing after install" >&2
   # Electron's notification and screen-saver libraries, which the only passing symphony-alpha Desktop E2E cloud run
   # installed beside Xvfb and xauth, and libsecret, which symphony-alpha's Desktop E2E job installs with gnome-keyring.
-  apt_install libnotify4 libxss1 libsecret-1-0 || { echo "libnotify4, libxss1 and libsecret-1-0 install failed" >&2; exit 1; }
+  apt_install libnotify4 libxss1 libsecret-1-0 || echo "libnotify4, libxss1 and libsecret-1-0 install failed" >&2
 
   # Install the shared browser required by the pinned browser lanes.
   $SUDO mkdir -p /opt/pw-browsers
-  $SUDO env PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers PATH="$PATH" pnpm --package=playwright@1.65.0 dlx playwright install chromium || exit 1
-  test -x /opt/pw-browsers/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell || exit 1
+  $SUDO env PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers PATH="$PATH" pnpm --package=playwright@1.65.0 dlx playwright install chromium \
+    || echo "Chromium install failed" >&2
+  test -x /opt/pw-browsers/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell \
+    || echo "pinned Chromium headless shell is missing after install" >&2
   exit 0
 ```
