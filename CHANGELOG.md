@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- ISS-15260: Recognize user replies to the pull request CI question in resumed Codex CLI sessions. The CI question and reference-image reader share Codex user-message parsing.
+- ISS-15260: Recognize user replies to the pull request CI question in resumed Codex CLI sessions. The CI question and reference-image reader share Codex user-message parsing. The README and version checks track the 1.1.128 release.
 
 - Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
 
