@@ -19,10 +19,12 @@ export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 export { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
 import { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
+import { displaylessElectronLaunch, isDesktopE2eLane, requireDisplaylessElectronHarness } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 
 const COMMIT = /^[a-f0-9]{40}$/;
 const NO_DIFF = createHash("sha256").digest("hex");
+const RUN_BOUNDARY = fileURLToPath(new URL("./native-run-boundary.mjs", import.meta.url));
 
 /** The actual tested commit, including an external proof commit when the local record names a same-tree head. */
 export function laneRunCommit(record) {
@@ -68,18 +70,12 @@ export function captureNativeRun(worktree, source, { argv, command }, { attach, 
   if (attach) for (const key of E2E_SELECTION_KEYS) env[key] = "";
   const dir = witnessDirectory(worktree);
   const selection = path.join(dir, "selectors.json");
-  const boundary = fileURLToPath(new URL("./native-run-boundary.mjs", import.meta.url));
-  delete env.DISPLAY;
-  delete env.WAYLAND_DISPLAY;
-  // The DBus, keyring and Xvfb route used by the repository's committed Desktop workflow.
-  const launcher = 'set -o pipefail; printf %s "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || exit; exec xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"';
-  const bin = "dbus-run-session";
-  const args = ["--", "bash", "-c", launcher, "vibe-native-desktop", process.execPath, boundary, selection, ...argv];
+  const launch = displaylessElectronLaunch(process.execPath, [RUN_BOUNDARY, selection, ...argv], env);
   let selectors;
   try {
     const result = withStableSource(worktree, (current) => {
       if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before the native runner started");
-      return spawnSync(bin, args, { cwd: worktree, env, stdio: "inherit" });
+      return spawnSync(launch.bin, launch.args, { cwd: worktree, env: launch.env, stdio: "inherit" });
     }, { head: source.head });
     if (result.error) throw result.error;
     if (result.status !== 0) return result.status ?? 1;
@@ -116,11 +112,15 @@ export function attachNativeRun(worktree, head, id, command) {
 /** Execute a local lane and return the evidence the lane recorder can attach directly. */
 export function witnessedLaneRun(values, source) {
   const command = values.command.trim();
+  const desktop = isDesktopE2eLane(command);
+  if (desktop) requireDisplaylessElectronHarness();
   const outcomes = values.outcomes && path.resolve(values.outcomes);
   if (outcomes && existsSync(outcomes)) throw new Error(`--outcomes ${outcomes} already exists; move an earlier run's report away, so the file is the one this run writes`);
   const stem = path.join(witnessDirectory(values.worktree), "lane");
   const startedAt = new Date().toISOString();
-  const environment = witnessEnvironment(values.env ?? []);
+  const selection = desktop ? `${stem}.selectors.json` : null;
+  const launch = desktop ? displaylessElectronLaunch(process.execPath, [RUN_BOUNDARY, selection, "sh", "-c", command]) : null;
+  const effectiveEnv = { ...process.env };
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
   let result;
@@ -128,10 +128,23 @@ export function witnessedLaneRun(values, source) {
   try {
     result = withStableSource(values.worktree, (current) => {
       if (!sameSource(source, current)) throw new Error("SOURCE-MOVED before lane startup");
-      return spawnSync(command, { cwd: values.worktree, shell: true, stdio: ["ignore", log, log] });
+      const options = { cwd: values.worktree, stdio: ["ignore", log, log] };
+      return launch
+        ? spawnSync(launch.bin, launch.args, { ...options, env: launch.env })
+        : spawnSync(command, { ...options, shell: true });
     }, { head: source.head });
-  } finally { closeSync(log); }
+    if (selection && existsSync(selection)) {
+      for (const [key, value] of Object.entries(regularJson(selection))) {
+        if (value === null) delete effectiveEnv[key];
+        else effectiveEnv[key] = value;
+      }
+    }
+  } finally {
+    closeSync(log);
+    if (selection) rmSync(selection, { force: true });
+  }
   if (result.error) throw result.error;
+  const environment = witnessEnvironment(values.env ?? [], effectiveEnv);
   const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });

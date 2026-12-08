@@ -136,6 +136,7 @@ import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLo
 export { laneWriteRefusal, readRecords };
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, laneSurface, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
+import { commandOnPath, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS, requireDisplaylessElectronHarness } from "./displayless-electron.mjs";
 import { attachNativeRun, captureNativeRun, declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessEnvironment, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { nativeFleetSlot, nativeFleetRun } from "./native-fleet-witness.mjs";
@@ -171,9 +172,6 @@ export const stagingIdentity = (binding = sessionBinding()) => {
 };
 const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
 export const NOT_RUN_NO_IDENTITY = "no staging e2e identities on this machine; the containerized or CI run covers it";
-export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness on this machine and vibe never launches Electron natively; recorded not-run here, which satisfies nothing: run it ${RUN_ELSEWHERE[E2eSurface.Desktop]}`;
-const HARNESS_TOOLS = ["dbus-run-session", "xvfb-run", "gnome-keyring-daemon"];
-
 /** The lane commands a lane report names, or null when it names none and does not say nothing changed. */
 export function reportLanes(report) {
   const all = [...new Set(report.split("\n").map(line => {
@@ -186,21 +184,7 @@ export function reportLanes(report) {
   return all;
 }
 
-export { isDesktopE2eLane, isWebE2eLane };
-
-/** Whether this machine can run the Desktop lane displayless: Linux with dbus, Xvfb and the keyring daemon. */
-export function hasDisplaylessElectronHarness(platform = process.platform, onPath = commandOnPath) {
-  return platform === "linux" && HARNESS_TOOLS.every((tool) => onPath(tool));
-}
-
-function commandOnPath(tool) {
-  return spawnSync("sh", ["-c", `command -v ${tool}`], { stdio: "ignore" }).status === 0;
-}
-
-/** Vibe cannot verify the native Desktop decision before execution, so every native launch uses the harness. */
-function requireNativeDesktopHarness() {
-  if (!hasDisplaylessElectronHarness()) throw new Error(NOT_RUN_NO_DESKTOP_HARNESS);
-}
+export { isDesktopE2eLane, isWebE2eLane, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS };
 
 /** Known host blockers for the whole lanes offered by the new-PR question. No lane is started. */
 export function prLaneLocalLimitation(lane, worktree) {
@@ -624,7 +608,7 @@ async function main(argv) {
   if (argv[0] === "native-slot-run") {
     return nativeFleetSlot(argv.slice(1), {
       writeRefusal: laneWriteRefusal,
-      desktopAdmission: requireNativeDesktopHarness,
+      desktopAdmission: requireDisplaylessElectronHarness,
     });
   }
   const [command, ...rest] = argv;
@@ -657,7 +641,7 @@ async function main(argv) {
       return nativeFleetRun(values, source, recipe, FLEET_SCRIPT);
     }
     if (command === "native-attach") return attachNativeRun(values.worktree, source.head, values["capture-id"], recipe.command);
-    requireNativeDesktopHarness();
+    requireDisplaylessElectronHarness();
     if (fleetHeavyPolicy(process.env, undefined, values.worktree).barred) {
       process.stderr.write(`REFUSED-LANE ${recipe.command}: ${HEAVY_BAR_MESSAGE}; nothing recorded\n`);
       return HEAVY_BAR_EXIT;
@@ -764,7 +748,7 @@ async function main(argv) {
         const preflight = lanePreflightProblem(values.command);
         if (preflight) throw new Error(preflight);
         const fleet = fleetLaneInvocation(values, expected, tree, ticket);
-        const run = !fleet && wholePackage ? witnessedLaneRun({ ...values, worktree: tree }, expected)
+        const run = !fleet && (wholePackage || isDesktopE2eLane(values.command)) ? witnessedLaneRun({ ...values, worktree: tree }, expected)
           : await withStableSource(tree, (current) => {
             if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
             if (values.recipe || fleet?.witnessNonce) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());

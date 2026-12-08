@@ -94,6 +94,21 @@ export function passingPnpmPath(root) {
   return `${bin}${path.delimiter}${process.env.PATH}`;
 }
 
+/** Give a fake package runner a Linux displayless harness without starting a display server. */
+export function desktopHarnessFixture(root, env) {
+  const bin = path.join(root, "fixture-desktop-harness");
+  mkdirSync(bin, { recursive: true });
+  for (const [name, script] of Object.entries({
+    "dbus-run-session": 'shift; exec "$@"',
+    "gnome-keyring-daemon": "cat >/dev/null",
+    "xvfb-run": 'shift 2; DISPLAY=:99 exec "$@"',
+  })) writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const platform = path.join(bin, "platform.cjs");
+  writeFileSync(platform, 'Object.defineProperty(process, "platform", { value: "linux" });\n');
+  const options = [env.NODE_OPTIONS, `--require ${JSON.stringify(platform)}`].filter(Boolean).join(" ");
+  return { ...env, PATH: `${bin}${path.delimiter}${env.PATH}`, NODE_OPTIONS: options };
+}
+
 /** The `--witness` arguments for `lane` run under `pre-pr-lanes.mjs witness`, through `run` (a recorded pass needs its run's witness). */
 export function witnessArgs(run, worktree, head, lane) {
   const witnessed = run("witness", "--worktree", worktree, "--head", head, "--command", lane);

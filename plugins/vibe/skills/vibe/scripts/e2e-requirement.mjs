@@ -29,6 +29,7 @@ import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admis
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
 import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
+import { DESKTOP_RUN_ELSEWHERE, isDesktopE2eLane, isWebE2eLane, targetsDesktop } from "./displayless-electron.mjs";
 import { attestedNativeLanes, nativeCiRecipe, nativeSelectorWitness } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 
 const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -37,10 +38,6 @@ const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provi
 export const E2eSurface = Object.freeze({ Web: "web", Desktop: "desktop" });
 export const NO_GRAPH = "no graph test selection for this change: the changes job's changed-spec union applies";
 export const FULL_LANE = "full";
-// The repo's web Playwright lanes (`pnpm test:e2e`, `pnpm test:web-smoke`); a lane naming desktop is the Electron one.
-const WEB_E2E_LANE = /\b(?:test:e2e|test:web-smoke)\b/;
-// Match the desktop path, workspace selector, or the npm script suffix used by the runners.
-const DESKTOP_LANE = /(?:^|[\s/=:])desktop(?=$|[\s/:'"])/;
 const STORY = /\.stories\.[cm]?[jt]sx?$/;
 const SPEC = /\.spec\.[cm]?[jt]sx?$/;
 const STORY_URL = `iframe.html${"?id="}`;
@@ -57,7 +54,7 @@ const GREP_BUFFER = 256 * 1024 * 1024;
 // Where a lane this machine recorded not-run does run (orchestrator ruling).
 export const RUN_ELSEWHERE = Object.freeze({
   [E2eSurface.Web]: "in the containerized web lane, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote",
-  [E2eSurface.Desktop]: "in cloud validation, which runs the whole Desktop suite, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote",
+  [E2eSurface.Desktop]: DESKTOP_RUN_ELSEWHERE,
 });
 // Lane results pre-pr-lanes.mjs check accepts as a run of the lane (a cached record is not one; not-run is left to CI).
 const RAN_RESULTS = new Set(["pass", "env-skip", "main-preexisting"]);
@@ -118,20 +115,12 @@ function specReason(row) {
   return ids.length ? `changed, reached by an added file, or naming a changed story (${ids.join(", ")})` : "changed or reached by an added file";
 }
 
-/** Whether a lane is the repo's local web e2e lane. */
-export function isWebE2eLane(lane) {
-  return WEB_E2E_LANE.test(lane) && !DESKTOP_LANE.test(lane);
-}
-
-/** Whether a lane is the repo's Desktop Electron e2e lane. */
-export function isDesktopE2eLane(lane) {
-  return WEB_E2E_LANE.test(lane) && DESKTOP_LANE.test(lane);
-}
+export { isDesktopE2eLane, isWebE2eLane };
 
 /** The e2e surface a recorded lane command runs, or null: the web Playwright lane or its containerized form, or the Desktop one. */
 export function laneSurface(command) {
   if (isDesktopE2eLane(command)) return E2eSurface.Desktop;
-  if (isWebE2eLane(command) || (!DESKTOP_LANE.test(command) && containerizedIntent("sh", ["-c", command]))) return E2eSurface.Web;
+  if (isWebE2eLane(command) || (!targetsDesktop(command) && containerizedIntent("sh", ["-c", command]))) return E2eSurface.Web;
   return null;
 }
 

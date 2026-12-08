@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { e2eLaneRequirement, globMatcher, metaTitle, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence, storybookId } from "./e2e-requirement.mjs";
 import { targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
-import { bindProvider, bindProviderInProcess, git, makeHome, passingPnpmPath, PROVIDER_BINDING, PROVIDER_ROOT, SYMPHONY_REMOTE, witnessArgs } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, bindProvider, bindProviderInProcess, git, makeHome, passingPnpmPath, PROVIDER_BINDING, PROVIDER_ROOT, SYMPHONY_REMOTE, witnessArgs } from "./test-fixtures.mjs";
 
 const PRE_PR_LANES = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const CONTRACT = JSON.parse(readFileSync(path.join(PROVIDER_ROOT, "provider.json"), "utf8"));
@@ -421,7 +421,8 @@ test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none i
   const report = path.join(repo.root, "lanes.txt");
   writeFileSync(report, `    ${web}\n    ${desktop}\n`);
   const env = { ...process.env, HOME: repo.home, PATH: passingPnpmPath(repo.root), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
-  const run = (...args) => spawnSync(process.execPath, [PRE_PR_LANES, ...args], { encoding: "utf8", env });
+  const harnessEnv = desktopHarnessFixture(repo.root, env);
+  const run = (...args) => spawnSync(process.execPath, [PRE_PR_LANES, ...args], { encoding: "utf8", env: args[0] === "witness" ? harnessEnv : env });
   for (const lane of [web, desktop]) {
     const recorded = run("record", "--worktree", repo.worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report,
       ...witnessArgs(run, repo.worktree, head, lane));

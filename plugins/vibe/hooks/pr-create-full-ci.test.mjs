@@ -386,6 +386,45 @@ test("native Desktop execution refuses an unsupported host before starting the r
   assert.match(result.stderr, /displayless Linux Electron harness/);
 });
 
+test("standalone Desktop witness and fleet worker require displayless launching", t => {
+  const { r, native, run, executable } = nativeLaunchFixture(t);
+  const started = path.join(r.home, "standalone-desktop-started");
+  const lane = "pnpm --dir apps/desktop test:e2e";
+  executable("pnpm", `printf '%s\n' "$DISPLAY:$DBUS_FIXTURE" >> '${started}'\n`);
+  const source = testedSource(r.worktree, r.head());
+  const env = { PATH: [native.bin, process.env.PATH].join(path.delimiter) };
+  const slot = ["slot-run", source.head, source.treeSha256, "123e4567-e89b-42d3-a456-426614174000", Buffer.from(lane).toString("base64url")];
+  const report = path.join(r.home, "standalone-desktop-lanes.txt");
+  writeFileSync(report, `    ${lane}\n`);
+  const worker = fileURLToPath(new URL("../skills/vibe/scripts/lane-run-witness.mjs", import.meta.url));
+  const runSlot = (platform, extra = {}) => {
+    const preload = path.join(r.home, "standalone-platform.cjs");
+    writeFileSync(preload, `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });\n`);
+    return spawnSync(process.execPath, [worker, ...slot], { encoding: "utf8", cwd: r.worktree,
+      env: { ...process.env, ...env, ...extra, HOME: r.home, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` } });
+  };
+  for (const result of [
+    run("darwin", ["witness", "--command", lane], env),
+    run("darwin", ["run", "--command", lane, "--report", report], env),
+    runSlot("darwin"),
+  ]) {
+    assert.equal(existsSync(started), false);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /displayless Linux Electron harness/);
+  }
+  executable("dbus-run-session", '[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 7; shift; DBUS_FIXTURE=yes exec "$@"\n');
+  executable("gnome-keyring-daemon", 'cat >/dev/null\n');
+  executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
+  const startup = path.join(r.home, "standalone-startup");
+  writeFileSync(startup, "export DESKTOP_E2E_SHARD=2/3\n");
+  const supported = runSlot("linux", { DISPLAY: ":42", WAYLAND_DISPLAY: "interactive", BASH_ENV: startup });
+  assert.equal(supported.status, 0, supported.stderr);
+  assert.equal(readFileSync(started, "utf8").trim(), ":99:yes");
+  const result = /^VIBE_WORKFLOW_WITNESS [^ ]+ (.*)$/m.exec(supported.stdout);
+  assert.ok(result, supported.stdout);
+  assert.equal(JSON.parse(result[1]).environment.DESKTOP_E2E_SHARD, "2/3");
+});
+
 function nativeDesktopChange(r, pattern) {
   mkdirSync(path.join(r.worktree, ".github/workflows"), { recursive: true });
   writeFileSync(path.join(r.worktree, ".github/workflows/e2e-test.yml"), `jobs:
