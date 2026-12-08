@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Fixed
 - ISS-11126: an empty or skipped verifier fleet no longer reads as a verified review. `verify-prepare` records `verification_status` (`dispatch_required`, `no_dispatch_needed`, `not_verified`) and `not_verified_reason` on `verify_manifest.json`; `verify-consolidate` resolves a `verification` block (`verified`, `partially_verified`, `not_verified`, with the reason and counts) that `findings_verified.json`, `review_result.json`, and the `verdict` output all carry, and both stages warn on stderr when verification is incomplete. The local and GitHub presenters render a mandatory `Verification:` line.
 - ISS-11126: `parse-diff` refuses (exit 3) a diff with zero changed files, and a diff whose file count differs from the range `resolve-scope` pinned, instead of reporting a clean review.
+- ISS-11126: an increment with no net changes no longer reaches that refusal. Auto-incremental falls back to the full diff, and `--since-last-review` with nothing new since the last review fails with that reason. A `--head` refusal removes the PR-head worktree it created and says to push the pinned commit when the branch has an open PR.
 
 ### vibe v1.1.127
 

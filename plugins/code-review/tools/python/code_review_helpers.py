@@ -6388,6 +6388,8 @@ def cmd_resolve_scope(args: argparse.Namespace) -> int:
         review_root, review_root_sha, diff_scope,
     )
     if pin_error:
+        if worktree_path:
+            _remove_pr_head_worktree(worktree_path)
         print(f"Error: {pin_error}", file=sys.stderr)
         return REVIEW_ROOT_EXIT_CODE
 
@@ -6445,7 +6447,9 @@ def _pin_review_head(
             f"{review_root_sha or '<unresolvable>'}, not the pinned head "
             f"{pin_head!r} ({pinned_sha or 'unresolvable there'}). Reviewing "
             "it would read a different tree than the one pinned. Pass --repo "
-            "<worktree that holds the pinned commit>."
+            "<worktree that holds the pinned commit>; when the branch has an "
+            "open PR, push the pinned commit first, since the PR head is what "
+            "gets reviewed."
         )
     fields: dict[str, Any] = {"pinned_head": pinned_sha}
     if diff_scope:
@@ -6721,6 +6725,17 @@ def cmd_auto_incremental(args: argparse.Namespace) -> int:  # noqa: PLR0911
                 file=sys.stderr,
             )
             return 1
+        try:
+            nothing_new = _run_git(["diff", "--name-only", f"{last_sha}...{diff_tip}"]).strip() == ""
+        except subprocess.CalledProcessError:
+            nothing_new = False
+        if nothing_new:
+            print(
+                f"ERROR: --since-last-review: nothing changed since the last review "
+                f"at {last_sha}; run without --since-last-review to review the full diff",
+                file=sys.stderr,
+            )
+            return 1
         new_scope = f"{last_sha}...{diff_tip}"
         json.dump(
             {
@@ -6801,8 +6816,10 @@ def cmd_auto_incremental(args: argparse.Namespace) -> int:  # noqa: PLR0911
             try:
                 name_only = _run_git(["diff", "--name-only", f"{last_sha}...{diff_tip}"])
                 incr_files = len([ln for ln in name_only.strip().splitlines() if ln.strip()])
+                increment_is_empty = incr_files == 0
             except subprocess.CalledProcessError:
                 incr_files = 0
+                increment_is_empty = False
 
             try:
                 shortstat = _run_git(["diff", "--shortstat", f"{last_sha}...{diff_tip}"])
@@ -6814,6 +6831,16 @@ def cmd_auto_incremental(args: argparse.Namespace) -> int:  # noqa: PLR0911
             max_files = int(os.environ.get("CR_INCREMENTAL_MAX_FILES", "30"))
             max_loc = int(os.environ.get("CR_INCREMENTAL_MAX_LOC", "1500"))
 
+            if increment_is_empty:
+                json.dump(
+                    {
+                        "diff_scope": None,
+                        "review_mode_line": "Review mode: Auto incremental skipped: reason=no net changes since last review, using full diff",
+                    },
+                    sys.stdout,
+                )
+                sys.stdout.write("\n")
+                return 0
             if incr_files <= max_files and incr_loc <= max_loc:
                 new_scope = f"{last_sha}...{diff_tip}"
                 json.dump(
