@@ -82,10 +82,10 @@ export function e2eGateProblems(worktree, { base, head = null, bodyText: body = 
   const missing = missingSpecProblems(owed);
   const notRun = notRunE2eSurfaces(bodyText).size ? notRunE2eProblems(bodyText, e2eLaneRequirement(worktree, scope), binding) : [];
   const native = missing.length && nativeCiRecipe(worktree, binding ?? undefined);
-  const importGuidance = native
-    ? [`Run ${native.command} with the receipt-capable repository runner. For a separate checkout, use pre-pr-lanes.mjs native-import --worktree <worktree> --head ${at} --receipt <run receipt JSON>.`]
-    : [];
-  return [...missing, ...notRun, ...importGuidance];
+  if (native) {
+    missing[0] += `. Run ${native.command} with the receipt-capable repository runner. For a separate checkout, use pre-pr-lanes.mjs native-import --worktree <worktree> --head ${at} --receipt <run receipt JSON>.`;
+  }
+  return [...missing, ...notRun];
 }
 
 const git = (worktree, args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
