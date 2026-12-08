@@ -323,6 +323,27 @@ test("the check command derives the live account itself and fails a changed or u
   assert.equal(check().row?.ok, true, "the pinned account and environment match");
 });
 
+test("ISS-14023 the same account cannot dispatch from the wrong organization", async (t) => {
+  const { home, cleanup } = makeHome("vibe-cloud-organization-");
+  t.after(cleanup);
+  const organizationUuid = "11111111-1111-4111-8111-111111111111";
+  const other = "22222222-2222-4222-8222-222222222222";
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT, organizationUuid });
+  let called = false;
+  await assert.rejects(runOnStanding({ home, environment: { id: ENV }, ccr: {}, brief: "read only",
+    account: () => ({ accountUuid: ACCOUNT, organizationUuid: other }),
+    remote: () => { called = true; throw new Error("provider must not be called"); } }),
+    /CLOUD_ACCOUNT_PIN_MISMATCH.*organization/i);
+  assert.equal(called, false);
+  assert.equal(readLedger(home).environmentPin.organizationUuid, organizationUuid);
+  const state = readLedger(home);
+  writeFileSync(ledgerPath(home), JSON.stringify({ ...state, standing: { id: "original" } }));
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT, organizationUuid: other });
+  assert.equal(readLedger(home).standing, null, "another organization cannot reuse the standing routine");
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT, organizationUuid });
+  assert.equal(readLedger(home).standing.id, "original", "re-pinning restores only that organization's routine");
+});
+
 // ISS-15038: every launch on a machine runs its one standing routine, and a routine may start 30 runs an hour; past that
 // the provider fails the run. The thirty-first launch waits for the window when it can, and otherwise says why.
 test("ISS-15038 a routine that started 41 runs in the last hour still launches: the platform's own refusal is the only limit", async (t) => {

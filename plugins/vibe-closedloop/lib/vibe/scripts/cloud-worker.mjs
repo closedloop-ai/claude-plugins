@@ -7,6 +7,8 @@
  *        refresh-import and ready also take --title <PR title>
  *        cloud-worker.mjs complete-from-commit|import-from-git --request <json> --commit <sha> [--confirm]
  *        cloud-worker.mjs check|pin [--request <json>]
+ *        cloud-worker.mjs check --probe --request <canonical capability request>
+ *        cloud-worker.mjs validate --rerun --request <original canceled request>
  *        cloud-worker.mjs routines [--adopt <routine id>] [--retire <routine id>] [--confirm] [--request <json>]
  * Claude runs reuse this machine's one standing routine (cloud-routines.mjs); `routines` prints its ledger,
  * `--adopt` records an existing "vibe cloud worker" routine as it, `--retire` queues a routine whose `get` name
@@ -61,11 +63,12 @@ import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
-import { currentClaudeAccount } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, currentClaudeIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { dispatchReceiptName, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
-import { directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
+import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
+import { regularJson } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, validationRuntimeAdmission } from "./cloud-validation-environment.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary } from "./cloud-validation-report.mjs";
@@ -356,7 +359,11 @@ function triggerAnswer(action, sent, result, timeout) {
       http.providerMessage = redactedLine(redactSecrets(providerMessage)).slice(0, 400);
     }
     if (action === "create" && status === 400 && codes.includes("environment_not_found")) http.apiCode = "environment_not_found";
-    throw Object.assign(new Error(`RemoteTrigger ${action} failed: ${firstLine(body)}${details}`), http);
+    const failure = Object.assign(new Error(`RemoteTrigger ${action} failed: ${firstLine(body)}${details}`), http);
+    if (["create", "update", "run"].includes(action) && codes.includes("environment_archived")) {
+      throw createRefusal(Object.assign(failure, { apiCode: "environment_archived" }));
+    }
+    throw failure;
   }
   // The provider authenticates a status line and one JSON header. Additional lines belong to its transport.
   const parsed = parseJsonOutput(jsonLine, `RemoteTrigger ${action}`);
@@ -379,7 +386,7 @@ function triggerAnswer(action, sent, result, timeout) {
  * then for each run its job_config is updated (connectors cleared, or set to the allow list) and it is run under
  * the machine lock. The run is bound by the id the run call returns.
  */
-export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeAccount, requestKey, beforeRun, afterRun } = {}) {
+export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeIdentity, requestKey, beforeRun, afterRun } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
   const ccr = {
     environment_id: environment.id,
@@ -648,19 +655,28 @@ export async function routinesCommand({ adopt, retire, confirm, worktree, home =
 
 async function main(argv) {
   const [action, ...rest] = argv;
-  const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" } } });
+  const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" }, probe: { type: "boolean" }, rerun: { type: "boolean" } } });
+  if (values.probe && action !== "check") throw new Error("--probe requires check");
+  if (values.rerun && action !== "validate") throw new Error("--rerun requires validate");
   if (action === "pin") {
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
-    return recordEnvironmentPin({ environmentId: resolveClaudeEnvironment(request).id, accountUuid: currentClaudeAccount() });
+    const identity = currentClaudeIdentity();
+    if (!identity.organizationUuid) throw new Error(`CLOUD_ACCOUNT_UNVERIFIED: the current Claude organization is unavailable. ${REPIN_CLAUDE_ENV}`);
+    return recordEnvironmentPin({ environmentId: resolveClaudeEnvironment(request).id, ...identity });
   }
   if (action === "check") {
+    if (values.probe && !values.request) throw new Error("check --probe requires --request with the canonical cloud-capabilities lane");
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
+    const probe = values.probe ? await probeEnvironmentSetup(request) : null;
     let account;
-    try { account = { uuid: currentClaudeAccount() }; } catch (error) { account = { error }; }
+    try {
+      const { accountUuid, organizationUuid } = currentClaudeIdentity();
+      account = { uuid: accountUuid, organizationUuid };
+    } catch (error) { account = { error }; }
     const { ledger, problem } = ledgerForCheck(os.homedir());
     const pending = ledger && pendingCount(ledger) > 0 ? pendingLine(pendingCount(ledger)) : null;
     const result = checkCloudSetup(request, { remote: cliRemote(request.worktree), standing: ledger?.standing ?? null,
-      pending, ledgerProblem: problem, githubTokenMissingAt: ledger?.githubTokenMissingAt, account, environmentPin: ledger?.environmentPin });
+      pending, ledgerProblem: problem, githubTokenMissingAt: ledger?.githubTokenMissingAt, account, environmentPin: ledger?.environmentPin, probe });
     if (values["fleet-dir"]) recordCloudCheck(resolveWorkDir(values["fleet-dir"]).dir, result);
     if (!result.ok) process.exitCode = 1;
     return result;
@@ -671,7 +687,10 @@ async function main(argv) {
   }
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
-  if (action === "validate") return validateCommit(raw);
+  if (action === "validate") {
+    if (raw.provider === "claude") requireOrganizationPin(raw);
+    return validateCommit(raw, { rerun: values.rerun === true });
+  }
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
   if (action === "record-evidence") {
     if (!values["evidence-file"]) throw new Error("--evidence-file <json> is required");
@@ -698,7 +717,10 @@ async function main(argv) {
     if (!started) {
       if (action === "poll") throw new Error("no cloud task exists to poll");
       hydrateCloudRequest(raw, { requireCurrentSource: true });
-      if (request.provider === "claude") await sweepRemovals({ remote: cliRemote(request.worktree), worktree: request.worktree });
+      if (request.provider === "claude") {
+        requireOrganizationPin(request);
+        await sweepRemovals({ remote: cliRemote(request.worktree), worktree: request.worktree });
+      }
       started = request.provider === "claude" ? await startClaude(routed, brief, { remote: cliRemote(request.worktree) }) : startCodex(routed, brief, { cwd: request.worktree });
       started = { ...started, requestDigest: requestDigest(request), reservedVersion: request.reservedVersion, followups: 0 };
       saveReceipt(request.worktree, request.ticket, started);
@@ -991,7 +1013,7 @@ function archivedInitError(remote, sessionId) {
 }
 
 // Both wordings the Claude CLI returns when its permission check refuses a tool call.
-const PERMISSION_DENIAL = /Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason: [^\n]+/;
+const PERMISSION_DENIAL = /(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason: |\bpermission_denied\s+)[^\n]+|Destructive or Unwanted Actions/i;
 
 /** A result that never arrived because the session was denied permission names that denial as the cause. */
 function deniedResult(log, error) {
@@ -1012,6 +1034,64 @@ function withOverflowArtifact(request, count, digest) {
 }
 
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
+
+/** Require an enrolled organization for CLI actions that can launch or resume provider work. */
+function requireOrganizationPin(request) {
+  const environment = resolveClaudeEnvironment(request);
+  const pin = readLedger(os.homedir()).environmentPin;
+  if (!pin?.organizationUuid) throw new Error(`CLOUD_ACCOUNT_PIN_REQUIRED: the selected environment has no organization pin. ${REPIN_CLAUDE_ENV}`);
+  const mismatch = checkEnvironmentPin(environment, pin, currentClaudeIdentity());
+  if (mismatch) throw mismatch;
+}
+
+/** Run the canonical setup and capability lane once with no source or result branch writes. */
+export async function probeEnvironmentSetup(request, { validate = validateCommit } = {}) {
+  const lane = request?.lanes?.[0];
+  if (request?.lanes?.length !== 1 || lane?.name !== CLOUD_CAPABILITIES_LANE ||
+      (lane.command !== undefined && lane.command !== CLOUD_CAPABILITIES_COMMAND) ||
+      ["laneSource", "resultArtifact", "cloudProof", "install"].some(key => Object.hasOwn(request, key))) {
+    throw new Error("check --probe needs the canonical read-only cloud-capabilities lane, with no install or artifact write");
+  }
+  try {
+    const result = await validate(request, { freshProbe: true });
+    const measured = result.lanes?.find(item => item.name === CLOUD_CAPABILITIES_LANE);
+    if (measured?.exitCode !== 0 || result.passed !== true) return { ok: false, code: "CLOUD_ENV_PROBE_FAILED",
+      detail: `The capability probe did not pass${Number.isInteger(measured?.exitCode) ? ` (exit ${measured.exitCode})` : ""}.` };
+    return { ok: true, detail: "A fresh read-only capability probe reached a worker turn and completed environment setup.",
+      ...(result.receipt ? { receipt: result.receipt } : {}) };
+  } catch (error) {
+    return { ok: false, code: error.code ?? "CLOUD_ENV_PROBE_FAILED", detail: redactedLine(redactSecrets(error.message)) };
+  }
+}
+
+const CANCELLED = new Set(["canceled", "cancelled"]);
+
+/** Derive a separate receipt key only after the provider confirms this exact run ended by cancellation. */
+export async function validationRerunKey(request, { home, remote, currentAccount = currentClaudeIdentity }) {
+  const original = sha256(JSON.stringify(request));
+  const env = resolveClaudeEnvironment(request);
+  const state = readLedger(home);
+  const file = boundProbeReceipt(validationReceiptPath(request, original), validationLanes(withRepository(request)).lanes, state, env);
+  const receipt = existsSync(file) ? regularJson(file) : null;
+  if (receipt?.provider !== "claude" || receipt.requestDigest !== original || receipt.commit !== request.commit ||
+      receipt.environment?.id !== env.id || !CANCELLED.has(receipt.status) || receipt.logFetched !== true ||
+      !receipt.runId || !receipt.routineId || !receipt.sessionId) {
+    throw new Error("--rerun requires the exact original request with a provider-confirmed canceled validation receipt. Use ordinary validate to resume polling an active run.");
+  }
+  const pin = state.environmentPin;
+  if (pin || receipt.accountUuid) {
+    const mismatch = !pin || pin.accountUuid !== receipt.accountUuid || pin.organizationUuid !== receipt.organizationUuid ||
+      checkEnvironmentPin(env, pin, currentAccount({ home }));
+    if (mismatch) throw new Error("--rerun requires the original account, organization and environment pin");
+  }
+  const { run } = await visibleRun(remote, receipt, { waitForVisibility: false });
+  if (!CANCELLED.has(String(run?.status ?? "").toLowerCase()) || run.session_id !== receipt.sessionId) {
+    throw new Error("the provider did not confirm that the original session was canceled");
+  }
+  const log = logText(remote("get_run_log", { session_id: receipt.sessionId })).trim();
+  if (!log || PERMISSION_DENIAL.test(log)) throw new Error("--rerun cannot replace a permission review or a missing run log");
+  return sha256(JSON.stringify({ original, canceledRun: receipt.runId }));
+}
 
 /** Retry only provider-proven refusals, outside the routine lock and inside the request's launch window. */
 export async function retryValidationLaunch(start, { launchRefused, timeoutMs, signal, now = Date.now,
@@ -1044,9 +1124,10 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
 }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
-export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeAccount } = {}) {
+export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity, freshProbe = false, rerun = false } = {}) {
   validateValidationRequest(request);
-  const digest = sha256(JSON.stringify(request));
+  const digest = rerun ? await validationRerunKey(request, { home, remote, currentAccount })
+    : sha256(JSON.stringify(request));
   const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
   const routed = withOverflowArtifact(verified, validationLanes(verified).lanes.length, digest);
   const file = validationReceiptPath(request, digest);
@@ -1060,8 +1141,8 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
-  const resume = `run the same cloud-worker.mjs validate --request again; its receipt ${selected} resumes this poll`;
-  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, remote, signal, warnings, timeoutMs: DEFAULT_WALL_MS,
+  const resume = `run the same cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request again; its receipt ${selected} resumes this poll`;
+  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, remote, signal, warnings, freshProbe, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
       if (outcomeArtifact(routed) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+routed.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");

@@ -30,7 +30,7 @@ import { acquire, release } from "./e2e-lock.mjs";
 import { legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
-import { checkEnvironmentPin, currentClaudeAccount } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, currentClaudeIdentity } from "./cloud-account-pin.mjs";
 import { TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
 export const ROUTINE_NAME = "vibe cloud worker";
@@ -117,22 +117,24 @@ function writeLedger(home, ledger) {
   writeAtomic(ledgerPath(home), { ...ledger, runs: ledger.runs.slice(-KEEP_RUNS) });
 }
 
-/** Record an explicitly selected environment's authenticated account under the routine lock. */
-export async function recordEnvironmentPin({ home = os.homedir(), environmentId, accountUuid, waitMs = 15_000 }) {
-  const invalid = checkEnvironmentPin({ id: environmentId }, null, accountUuid);
+/** Record an explicitly selected environment's authenticated account and organization under the routine lock. */
+export async function recordEnvironmentPin({ home = os.homedir(), environmentId, accountUuid, organizationUuid, waitMs = 15_000 }) {
+  const identity = { accountUuid, ...(organizationUuid === undefined ? {} : { organizationUuid }) };
+  const invalid = checkEnvironmentPin({ id: environmentId }, null, identity);
   if (invalid) throw invalid;
   return withRoutineLock(home, waitMs, () => {
     let ledger = readLedger(home);
-    const previous = ledger.environmentPin?.accountUuid;
-    if (previous && previous !== accountUuid) {
-      // A different account cannot use or retire the previous account's routine.
-      // Keep its exact state so re-pinning the former account can safely resume it.
+    const scopeKey = ({ accountUuid: account, organizationUuid: org }) => org ? `${account}/${org}` : account;
+    const previous = ledger.environmentPin && scopeKey(ledger.environmentPin);
+    const current = scopeKey(identity);
+    if (previous && previous !== current) {
+      // Preserve the prior scope's routine for its owner. An unverified legacy scope cannot be adopted as a verified one.
       const { environmentAccounts, ...previousAccount } = ledger;
       const archived = { ...environmentAccounts, [previous]: previousAccount };
-      ledger = { ...emptyLedger(), ...archived[accountUuid], environmentAccounts: archived };
-      delete archived[accountUuid];
+      ledger = { ...emptyLedger(), ...archived[current], environmentAccounts: archived };
+      delete archived[current];
     }
-    ledger.environmentPin = { environmentId, accountUuid, pinnedAt: new Date().toISOString() };
+    ledger.environmentPin = { environmentId, ...identity, pinnedAt: new Date().toISOString() };
     writeLedger(home, ledger);
     return { ok: true, environmentId, accountBound: true };
   });
@@ -252,7 +254,7 @@ function confirmConnectors(updated, allowlist) {
  * run it, and record the run's session id in the ledger before the lock is released. `afterRun` receives the
  * launch with the acknowledged run and session ids before the ledger is written.
  */
-export async function runOnStanding({ remote, home = os.homedir(), environment, ccr, brief, allowlist = [], label, waitMs, refusal, account = currentClaudeAccount, requestKey, beforeRun, afterRun }) {
+export async function runOnStanding({ remote, home = os.homedir(), environment, ccr, brief, allowlist = [], label, waitMs, refusal, account = currentClaudeIdentity, requestKey, beforeRun, afterRun }) {
   return withRoutineLock(home, waitMs, async () => {
     const ledger = readLedger(home);
     requireLedgerPin(ledger, environment, home, account);
@@ -279,7 +281,8 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       }
       return allowed;
     };
-    const binding = ledger.environmentPin ? {accountUuid:ledger.environmentPin.accountUuid,environmentId:environment.id} : {};
+    const { accountUuid, organizationUuid } = ledger.environmentPin ?? {};
+    const binding = accountUuid ? { accountUuid, environmentId: environment.id, ...(organizationUuid ? { organizationUuid } : {}) } : {};
     const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(),...binding} : null;
     if (launch) brief = brief.replace(/^[^\n]*/, opening =>
       opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
@@ -329,7 +332,8 @@ export async function restoreValidationRun(home,entry,run,waitMs) {
   if (!launch?.launchToken || run.launchToken !== launch.launchToken || run.routineId !== launch.routineId) return;
   await withRoutineLock(home,waitMs,() => {
     const ledger = readLedger(home);
-    if (launch.accountUuid !== ledger.environmentPin?.accountUuid || launch.environmentId !== ledger.environmentPin?.environmentId) return;
+    if (launch.accountUuid !== ledger.environmentPin?.accountUuid || launch.organizationUuid !== ledger.environmentPin?.organizationUuid ||
+        launch.environmentId !== ledger.environmentPin?.environmentId) return;
     if (ledger.runs.some(row => row.runId === run.runId && row.routineId === run.routineId)) return;
     ledger.runs.push({...launch,runId:run.runId,sessionId:run.sessionId,requestKey:entry.key,status:"started",maxWallMs:waitMs});
     writeLedger(home,ledger);
@@ -520,7 +524,7 @@ export const NO_EXECUTOR = null;
  * (except one still serving a run, or inside its backoff window), prove again, and record each failure for the
  * next run. Never throws: a removal problem never stops a cloud run.
  */
-export async function sweepRemovals({ home = os.homedir(), remote, worktree, executor = chromeRemoval(), waitMs = 60_000, now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeAccount } = {}) {
+export async function sweepRemovals({ home = os.homedir(), remote, worktree, executor = chromeRemoval(), waitMs = 60_000, now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeIdentity } = {}) {
   const outcome = { proved: [], pending: 0 };
   try {
     let queued = [];

@@ -11,7 +11,7 @@ import { TERMINAL } from "./cloud-receipts.mjs";
 import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
 import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
-import { checkEnvironmentPin } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, claudeIdentity } from "./cloud-account-pin.mjs";
 import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 
@@ -40,7 +40,8 @@ const quoted = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 function proofPath(home, pin) {
-  return path.join(home, ".codex", "vibe", "cloud", "runtime-proof", `${digest(`${pin.environmentId}\0${pin.accountUuid}`)}.json`);
+  const scope = [pin.environmentId, pin.accountUuid, pin.organizationUuid].filter(Boolean).join("\0");
+  return path.join(home, ".codex", "vibe", "cloud", "runtime-proof", `${digest(scope)}.json`);
 }
 
 export function validTool(tool) {
@@ -54,6 +55,7 @@ function matchingProof(home, pin, tool, now, maxAge = PROOF_MAX_MS) {
   let record;
   try { record = regularJson(file); } catch { return null; }
   if (record?.schema !== PROOF_SCHEMA || record.environmentId !== pin.environmentId || record.accountUuid !== pin.accountUuid ||
+    record.organizationUuid !== pin.organizationUuid ||
     !validTool(record.tool) || (tool && (record.tool.commit !== tool.commit || record.tool.ref !== tool.ref)) || typeof record.sessionId !== "string" || !record.sessionId ||
     !Number.isFinite(record.at) || record.at > now || now - record.at > maxAge) return null;
   return record;
@@ -211,9 +213,13 @@ export function validationRuntimeAdmission(lanes, { home, env, ledger, currentAc
   const pin = ledger().environmentPin;
   let account;
   if (pin) {
-    try { account = currentAccount({ home }); } catch { /* Match no account; refuse by lane name. */ }
+    try { account = claudeIdentity(currentAccount({ home })); } catch { /* Match no account; refuse by lane name. */ }
+    if (account) {
+      const problem = checkEnvironmentPin(env, pin, account);
+      if (problem) throw problem;
+    }
   }
-  return admitCloudEnvironment(lanes, { home, environmentId: env.id, pin, currentAccount: account, tool });
+  return admitCloudEnvironment(lanes, { home, environmentId: env.id, pin, currentAccount: account?.accountUuid, tool });
 }
 
 /** Persist only a canonical completed capability lane's exact tool, performing account and observed checks. */
@@ -250,8 +256,9 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
   const launch = runs.find((run) => run.runId === finished.runId && run.routineId === finished.routineId);
   const at = Date.parse(launch?.startedAt);
   if (!pin || launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== pin.environmentId ||
+    launch.organizationUuid !== pin.organizationUuid ||
     finished.status !== "completed" || (launch.sessionId && launch.sessionId !== finished.sessionId) ||
-    !Number.isFinite(at) || currentAccount({ home }) !== pin.accountUuid) return;
+    !Number.isFinite(at) || checkEnvironmentPin({ id: pin.environmentId }, pin, currentAccount({ home }))) return;
   confirmCloudEnvironment({ home, pin, environmentId: finished.environment?.id, sessionId: finished.sessionId, completed: true, now: at,
     tool: { commit: result.commit, ref: finished.proof?.ref ?? `refs/heads/${branch}` }, outcome });
 }
@@ -292,7 +299,8 @@ function receiptBinding(receipt, state) {
   const launch = state.runs.find(run => run.runId === receipt.runId && run.routineId === receipt.routineId && run.requestKey === receipt.requestDigest);
   const accountUuid = receipt.accountUuid ?? launch?.accountUuid;
   const environmentId = receipt.environment?.id ?? launch?.environmentId;
-  return accountUuid && environmentId ? {accountUuid, environmentId} : null;
+  const organizationUuid = receipt.organizationUuid ?? launch?.organizationUuid;
+  return accountUuid && environmentId ? { accountUuid, organizationUuid, environmentId } : null;
 }
 
 /** Scope canonical probes to the measured account and environment, retaining verifiably owned legacy receipts. */
@@ -302,14 +310,14 @@ export function boundProbeReceipt(file, lanes, state, env) {
   if (!pin) throw new Error("Capability validation requires a verified account and environment pin; run cloud-worker.mjs pin, then check");
   if (existsSync(file)) {
     const old = receiptBinding(regularJson(file), state);
-    if (old?.accountUuid === pin.accountUuid && old.environmentId === env.id) return file;
+    if (old?.accountUuid === pin.accountUuid && old.environmentId === env.id && old.organizationUuid === pin.organizationUuid) return file;
   }
-  return file + "." + digest(pin.accountUuid + "\0" + env.id) + ".json";
+  return file + "." + digest([pin.accountUuid, env.id, pin.organizationUuid].filter(Boolean).join("\0")) + ".json";
 }
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
 export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, signal, remote, timeoutMs,
-  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [] }) {
+  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [], freshProbe = false }) {
   const state = ledger();
   const pin = state.environmentPin;
   file = boundProbeReceipt(file, lanes, state, env);
@@ -321,7 +329,8 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     const problem = checkEnvironmentPin(env, pin, currentAccount({home}));
     if (problem) throw problem;
     const latest = ledger().environmentPin;
-    if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId) throw new Error("validation account or environment changed during admission");
+    if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId ||
+        latest?.organizationUuid !== pin.organizationUuid) throw new Error("validation account, organization or environment changed during admission");
   };
   verifyAccount();
   const enter = (action) => withCloudValidationAdmission({ home, key: digest, receipt: file, signal,
@@ -341,25 +350,32 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       started = regularJson(file);
       if (started.requestDigest !== digest) throw new Error("validation receipt belongs to another request; refusing replay");
       const owner = receiptBinding(started, ledger());
-      if ((pin || owner || requiredCloudEnvironment(lanes).length) && (!pin || owner?.accountUuid !== pin.accountUuid || owner.environmentId !== env.id)) {
+      if ((pin || owner || requiredCloudEnvironment(lanes).length) && (!pin || owner?.accountUuid !== pin.accountUuid ||
+          owner.environmentId !== env.id || owner.organizationUuid !== pin.organizationUuid)) {
         throw new Error("validation receipt account or environment differs from the current verified pin");
       }
-      if (TERMINAL.has(started.status) && started.status !== "completed") throw new Error(`cloud validation already ended: ${endedDetail(started)}`);
-      if (canonicalProbe(lanes) && started.status === "completed" && started.validationReport &&
-          !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS)) {
-        renameSync(file,file+".previous");
+      const safeSetupRetry = freshProbe && started.status === "archived" && /^Setup script failed with exit code \d+/i.test(started.initError ?? "");
+      const refreshMeasurement = started.status === "completed" && started.validationReport &&
+          (freshProbe || !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS));
+      if (canonicalProbe(lanes) && (safeSetupRetry || refreshMeasurement)) {
+        const history = freshProbe ? ".previous." + digest(started.runId ?? started.startedAt) : ".previous";
+        renameSync(file, file + history);
         started = undefined;
+      } else if (TERMINAL.has(started.status) && started.status !== "completed") {
+        throw validationEnded(started, endedDetail, true);
       }
     }
     if (!started) {
       started = await start((launch,requirements) => {
         // The provider builds this binding under its routine lock. A repin before dispatch cannot move the run.
-        if (pin ? launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== env.id : launch?.accountUuid !== undefined) {
+        if (pin ? launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== env.id ||
+            launch?.organizationUuid !== pin.organizationUuid : launch?.accountUuid !== undefined) {
           throw new Error("validation account or environment changed before launch");
         }
         return launching(launch,requirements);
       }, launchRefused);
-      started = { ...started, ...(pin ? {accountUuid: pin.accountUuid} : {}), requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
+      const pinBinding = pin ? { accountUuid: pin.accountUuid, organizationUuid: pin.organizationUuid } : {};
+      started = { ...started, ...pinBinding, requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
     }
@@ -367,7 +383,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     if (finished.status === "archived" && finished.sessionId && finished.initError === undefined) finished.initError = archiveProblem(finished.sessionId);
     writeAtomic(file, { ...finished, laneKeys });
     if (started.status !== finished.status) await mark(finished);
-    if (finished.status !== "completed") throw new Error(`cloud validation ended ${endedDetail(finished)}`);
+    if (finished.status !== "completed") throw validationEnded(finished, endedDetail);
     let result = finished.validationReport;
     if (!result) {
       result = await parse(finished);
@@ -381,4 +397,12 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
       ...(warnings.length ? { warnings } : {}), ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
+}
+
+/** Surface archived setup failures under the same named error as the setup check. */
+function validationEnded(receipt, detail, saved = false) {
+  const message = `cloud validation ${saved ? "already ended: " : "ended "}${detail(receipt)}`;
+  return receipt.status === "archived" && receipt.initError
+    ? Object.assign(new Error(message), { code: "CLOUD_ENV_SETUP_FAILED" })
+    : new Error(message);
 }

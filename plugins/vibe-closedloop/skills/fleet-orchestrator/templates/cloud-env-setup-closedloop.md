@@ -8,6 +8,17 @@ The script logs individual provisioning failures and exits successfully. Ubuntu 
 can leave a tool missing. Keeping the session alive lets the capability probe report the affected tool and lets
 unrelated lanes run. The managed validation host still verifies package integrity and lane prerequisites.
 
+Run `cloud-worker.mjs pin` while the Claude CLI is signed in to the organization owning this environment.
+Older account-only pins need to be re-recorded before a new dispatch. Ordinary `check` reports historical
+setup evidence. Run `cloud-worker.mjs check --probe --request <cloud-capabilities request>` to prove startup
+with the canonical validation lane on an exact pushed tooling commit. If the routine API does not report this
+environment's archive state, verify it in the owning organization's Claude Code environment settings.
+
+For an interrupted local poll, repeat `cloud-worker.mjs validate --request <original request>`. When the provider
+confirms that the exact remote session was canceled and its log contains no permission denial, use
+`cloud-worker.mjs validate --rerun --request <original request>`. This retains the original receipt and submits a
+separate run through the ordinary provider review. An ambiguous run or a permission denial requires review.
+
 It holds vibe's generic setup (package repair, the virtual display, GTK 3, D-Bus and Chromium's system dependencies;
 the block between `BEGIN display stack` and `END display stack` is vibe's template verbatim) and the ClosedLoop
 repositories' own needs:
