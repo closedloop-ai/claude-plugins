@@ -246,6 +246,8 @@ function remoteState(read) {
 export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], remoteHolders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null }) {
   const interval = intervalSeconds * 1000;
   const lines = [];
+  const waiting = new Set(Object.values(board.questions ?? {}).filter(question =>
+    question.waitingOnOperator === true && !question.answeredAt).map(question => question.writer));
   for (const name of Object.keys(board.writers).sort()) {
     const row = board.writers[name];
     if (!isLive(row)) continue;
@@ -264,8 +266,8 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
     const related = [...holders.map(({ owner, cwd }) => ({ owner, inside: Boolean(local && within(cwd, row.worktree)) })),
       ...remoteHolders.map(({ owner }) => ({ owner, inside: false })), ...(away?.holders ?? [])]
       .filter((holder) => holder.inside || holder.owner.split(/\s+/)[0] === name);
-    if (!row.ready && now - last > 2 * interval) lines.push(`WRITER-QUIET ${name}: no board update, head move or worktree change for over ${2 * intervalSeconds / 60}m; check the writer is alive`);
-    if ((local || away) && !row.ready && related.length === 0 && (touched === null || now - touched > interval)) {
+    if (!waiting.has(name) && !row.ready && now - last > 2 * interval) lines.push(`WRITER-QUIET ${name}: no board update, head move or worktree change for over ${2 * intervalSeconds / 60}m; check the writer is alive`);
+    if (!waiting.has(name) && (local || away) && !row.ready && related.length === 0 && (touched === null || now - touched > interval)) {
       lines.push(`NOTHING-RUNNING ${name}: no slot-held step and no worktree change for over ${intervalSeconds / 60}m; check work is running for it`);
     }
     if (related.some((holder) => holder.inside) && (away ?? tree(row.worktree))?.clean === false) {

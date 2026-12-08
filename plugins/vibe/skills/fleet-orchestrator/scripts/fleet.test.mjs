@@ -89,7 +89,7 @@ test('local turn, steer and reload send the target Codex installed root to skill
   }
   const unresolved = f.run(['local', 'session', 'reload', 'w1', '--prompt-file', f.prompt], { FAKE_REMOTE_PLUGIN_ROOT: join(f.root, 'missing') });
   assert.equal(unresolved.status, 2);
-  assert.match(unresolved.stderr, /cannot verify the active Codex plugin\. Stop any owned retry with fleet\.sh <program> local stop-owned <recorded-pid>\. For an updated writer, run writer-state\.mjs migrate, reload the installed skill, then relaunch the same writer\./,
+  assert.match(unresolved.stderr, /cannot verify the active Codex plugin\. Stop any owned retry with fleet\.sh <program> local stop-owned <recorded-pid>\. Update or enable the target Codex installation, then run fleet\.sh <program> local session reload <name>\. If reload cannot complete, use session fresh with a resume brief\./,
     "a version mismatch names the version-independent stop, migration, reload and same-writer relaunch");
   assert.deepEqual(f.argv(unresolved), []);
 });
@@ -961,4 +961,39 @@ test('LOCAL_HEAVY_BARRED=1 refuses a local heavy slot with 78 and points at the 
   const remote = f.run(['remote', 'slot', 'heavy', 'w2 typecheck', f.root, 'echo', 'ran']);
   assert.equal(remote.status, 0, remote.stderr);
   assert.match(remote.stdout, /^ran$/m, 'the bar is for this machine only');
+});
+
+test("fleet forwards only the recorded update choice to the target updater", TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  const denied = f.run(["remote", "plugin-update"]);
+  assert.equal(denied.status, 2, denied.stderr);
+  assert.match(denied.stderr, /record the operator choice/);
+  assert.equal(existsSync(join(f.root, "ssh-args")), false);
+  const node = join(f.root, "bin", "node");
+  writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
+    '#!/usr/bin/env bash\nif [[ "$1" == *plugin-version.mjs && "$2" == update-target ]]; then cat "$4"; exit; fi\n'));
+  writeFileSync(join(f.orch, "plugin-version.json"),
+    JSON.stringify({ choice: { choice: "update", note: "local decision note" }, unrelated: "local only" }));
+  const updated = f.run(["remote", "plugin-update"]);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.deepEqual(JSON.parse(updated.stdout), { choice: { choice: "update" } });
+});
+
+test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", ["-C", f.root, ...args], { encoding: "utf8" });
+  assert.equal(git("init", "-q").status, 0);
+  assert.equal(git("-c", "user.name=Test", "-c", "user.email=fixture", "commit", "--allow-empty", "-qm", "base").status, 0);
+  const codex = join(f.root, "bin", "codex");
+  writeFileSync(codex, "#!/bin/sh\ncat\n");
+  const result = spawnSync("bash", [FLEET, f.orch, "local", "slot", "quick", "writer", f.root,
+    "--expected-head", git("rev-parse", "HEAD").stdout.trim(), codex, "exec", "-mexample", "Review logs"], {
+    encoding: "utf8", input: "open input\n",
+    env: { ...process.env, SLOT_LOCK_DIR: join(f.root, "slot-locks") },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
 });

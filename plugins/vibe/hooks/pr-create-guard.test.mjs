@@ -290,6 +290,8 @@ test("vibe PR creation requires a current handoff witness and delivery placement
   assert.match(mergeabilityProblem(worktree, "HEAD") ?? "", /name the fetched default/);
   assert.match(mergeabilityProblem(worktree, "vibe/example") ?? "", /cannot be the current feature branch/);
   assert.equal(resolvePrBase(worktree).name, "main");
+  assert.equal(resolvePrBase(worktree, "main", "other:topic").name, "main");
+  assert.throws(() => resolvePrBase(worktree, "main", "main"), /current feature branch/);
   const source = sourceIdentity(worktree);
   assert.deepEqual(reviewFindingProblems({ source, findings: [{ id: "F1", blocking: true, disposition: "waived" }] }, source), [
     "blocking review finding F1 remains on the current source",

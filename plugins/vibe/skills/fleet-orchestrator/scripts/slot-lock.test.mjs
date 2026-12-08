@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -187,5 +187,35 @@ test('rejects bad arguments with usage and exit 2', TIMEOUT, () => {
     const result = runSync(root, args);
     assert.equal(result.status, 2, `args ${JSON.stringify(args)}`);
     assert.match(result.stderr, /Usage: slot-lock\.sh/);
+  }
+});
+
+test("closes inherited stdin for a Codex exec with a positional prompt", (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const codex = join(root, "codex");
+  writeFileSync(codex, "#!/bin/sh\ncat\n");
+  chmodSync(codex, 0o700);
+  const variants = [
+    [["--oss", "Review the log"], false],
+    [["--oss", "-"], true],
+    [["--json", "resume", "--last", "--all", "Review the log"], false],
+    [["resume", "saved-session", "Review the log"], false],
+    [["resume", "saved-session", "-"], true],
+    [["resume", "saved-session"], true],
+    [["resume", "--last", "-"], true],
+    [["fork", "saved-session", "Review the log"], false],
+    [["--image", "one.png", "two.png", "--", "Review the log"], false],
+    [["-i", "one.png", "two.png"], true],
+    [["--image=one.png", "Review the log"], false],
+    [["-ione.png", "Review the log"], false],
+    [["Review the log"], false, ["-i", "one.png", "two.png", "-C", "."]],
+    [["-"], true, ["--image", "one.png", "two.png", "-C", "."]],
+    [["resume", "--last", "-i", "one.png", "Review the log"], false],
+  ];
+  for (const [args, readsInput, global = []] of variants) {
+    const result = runSync(root, ["heavy", "writer", codex, ...global, "exec", ...args], "open input\n");
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, readsInput ? "open input\n" : "", JSON.stringify(args));
   }
 });

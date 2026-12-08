@@ -23,13 +23,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Release tests retain hosted preview URL coverage and check malformed remotes independently of runner URL rewrites.
 
-- Across all plugin Markdown, including eval prompts and graders, the release is about 111 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 111 words longer than v1.1.128. The count excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.14
 
 #### Added
 
 - Read linked branches and blocking ticket links to verify branch adoption and post-merge criteria.
+
+### vibe v1.1.128
+
+#### Changed
+
+- Separate fleet reload checks, release catch-up, writer migration, and lane record storage into focused modules.
+
+#### Fixed
+
+- Resolve native test recipes on the execution host and isolate heavy commands from the interactive display. Match authenticated completion receipts against the committed lane plan, including effective spec selections, shard coverage and child exits. Check the admitted plan before publishing receipts and require complete package coverage from recorded executions. Include the native command in the owed lane's diagnostic. Preserve the command's exit when the capture harness receives a stop.
+- Keep fleet brief routing independent of tracker-specific ticket prefixes when applying experiment search checks.
+- ISS-15204: Recover fleet writers after plugin updates, verify package and fleet lane evidence for the PR head, keep path exceptions tied to exact ticket criteria and operator rulings, and report all outstanding PR checks together.
+- Fix question and ruling recording, waiting writer alerts, background prompt input, watcher startup, and program instructions after compaction.
+- Keep lockfile entry names in handoff refusals, support attached short options in worker launches, and restore skills named in plain-text rulings.
+- Run lane cache, reuse, outcome, and witness fixtures with a test displayless harness so they exercise the lane behavior on CI hosts without Electron infrastructure.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 359 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
 
 ### vibe v1.1.127
 

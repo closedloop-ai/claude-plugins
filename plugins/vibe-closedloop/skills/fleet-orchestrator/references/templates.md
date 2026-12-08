@@ -176,3 +176,10 @@ Also behind: <every other flag this behavior already sits behind, or none>
 Instead: <existing key it could reuse, or why no flag would do>
 Recommendation: <one option>
 ```
+
+
+## Experiment briefs
+
+Name the proposed experiment on an `Experiment:` line. Before dispatch, search the program rulings and its experiment ledger. Use `Rulings and ledger searched: rulings completed: 0 matches; ledger completed: 2 matches` with the actual counts for each search. Include any previous result that rules out repeating the run.
+
+For full package and end-to-end validation through a heavy slot, use `pre-pr-lanes.mjs run` with the exact head and lane command. For an ordinary package command also pass the lane report. Independent testers use the native command named in the PR hook's refusal with the receipt-capable repository runner. From a separate checkout, import its completed receipt using `pre-pr-lanes.mjs native-import --worktree <pr checkout> --head <head> --receipt <receipt JSON>`. Import runs no tests. Vibe verifies the receipt's GitHub issuer, digest, clean source, executed legs, and effective selection before giving credit. For the native command through fleet, use `pre-pr-lanes.mjs run --fleet-where remote` with the fleet program and owner. The admitted host resolves the committed plan in the displayless harness, matches its legs and selections to the completion receipt, and returns the receipt to the PR checkout. Only a full executed Desktop lane clears whole-lane debt.

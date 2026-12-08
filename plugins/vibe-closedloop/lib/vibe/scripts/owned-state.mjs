@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
+import { processAncestorRecords } from './harness-identity.mjs';
 import { MACHINE_SLOT, machineSlotHolder } from './machine-stack-slot.mjs';
 
 export const OWNERSHIP_VERSION = 1;
@@ -116,6 +117,29 @@ export async function waitForReloadFence(worktree, { recordFile, owner, slotRoot
     if (Date.now() >= deadline) return { ready: false, fence: fence.owner?.token ?? 'unknown' };
     await delay(Math.min(pollMs, Math.max(1, deadline - Date.now())), undefined, { signal });
   }
+}
+
+/** A native worker can run only inside its own admitted, still-live heavy slot for this checkout. */
+export function hasAdmittedHeavySlot(worktree) {
+  try {
+    const root = machineSlotLockDir();
+    const canonical = canonicalWorktree(worktree);
+    const ancestors = new Set(processAncestorRecords()
+      .filter(({ command }) => /^(?:[^\s]+\/)?bash\s+.+\/slot-lock\.sh(?:\s|$)/.test(command))
+      .map(({ pid }) => pid));
+    return readdirSync(root, { withFileTypes: true }).some(entry => {
+      if (!entry.isDirectory() || !/^heavy-[1-9][0-9]*\.lock$/.test(entry.name)) return false;
+      const slot = path.join(root, entry.name);
+      try {
+        const owner = regularJson(path.join(slot, 'admission.json'));
+        return owner.admission === 'admitted' && owner.worktree === canonical &&
+          owner.identityKind === 'start' && ancestors.has(owner.pid) &&
+          Number(readFileSync(path.join(slot, 'pid'), 'utf8')) === owner.pid &&
+          readFileSync(path.join(slot, 'process-start'), 'utf8').trim() === owner.identity &&
+          readProcessStart(owner.pid) === owner.identity;
+      } catch { return false; }
+    });
+  } catch { return false; }
 }
 
 /** The machine-wide E2E lock path for one home directory. */

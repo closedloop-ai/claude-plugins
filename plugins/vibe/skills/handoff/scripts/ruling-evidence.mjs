@@ -1,17 +1,31 @@
 // Independent sources shared by the question, live-ticket and PR gates.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { nativeSessionTranscript } from "../../../lib/vibe/scripts/native-session-transcript.mjs";
+import { transcriptLines } from "../../../hooks/skill-transcript.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
-const { chatBinding, commandChat } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+const { chatBinding, commandChat, worktreePrograms } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+
+/** Locate the rulings of this chat's program or the unique program registering its writer worktree. */
+export function boundProgramRulingsFile(chat = commandChat(), home = os.homedir(), worktree = null) {
+  const binding = chatBinding(chat, { HOME: home });
+  const bound = binding && path.join(binding.home, "programs", binding.program);
+  const registered = worktree ? worktreePrograms(worktree, { ...process.env, HOME: home }) : [];
+  const programs = new Set([...registered, ...(bound ? [bound] : [])].map(directory => realpathSync(directory)));
+  return programs.size === 1 ? path.join([...programs][0], "rulings.md") : null;
+}
 
 /** Read only the program independently bound to this harness conversation. */
 export function boundProgramRulings(chat = commandChat(), home = os.homedir()) {
-  const binding = chatBinding(chat, { HOME: home });
-  return binding ? readFileSync(path.join(binding.home, "programs", binding.program, "rulings.md"), "utf8") : null;
+  const file = boundProgramRulingsFile(chat, home);
+  return file ? readFileSync(file, "utf8") : null;
 }
 
 /** Return the complete latest tracker body only when the snapshot identifies the expected ticket. */
@@ -21,6 +35,61 @@ export function currentTrackerBody(snapshot, ticket) {
       || snapshot.latestVersion < 1 || version?.version !== snapshot.latestVersion || version.contentTruncated
       || typeof version.content !== "string" || !version.content.trim()) return null;
   return version.content;
+}
+
+const liveReadPath = (worktree, home) => path.join(sessionPlanEvidencePaths(worktree, home).root, "observed-tracker-read.json");
+const bodyDigest = body => createHash("sha256").update(body).digest("hex");
+
+/** Persist the current ticket worker's tracker response as observed by the harness hook. */
+export function observeBoundTrackerRead(worktree, document, input, { worker, file, tool, call }, home) {
+  const ticket = sessionLiveTicket(readSessionRecord(worktree) ?? {});
+  if (!ticket || ![ticket, document?.id].includes(input.documentId) || !input.includeContent) return;
+  const body = currentTrackerBody(document, ticket);
+  writeAtomic(liveReadPath(worktree, home), { ticket, version: document?.latestVersion,
+    digest: body === null ? null : bodyDigest(body), worker, file, tool, call, observedAt: Date.now() });
+}
+
+/** Decode the provider response as represented by hook events and native tool result rows. */
+export function trackerToolPayload(value) {
+  if (typeof value === "string") {
+    try { return trackerToolPayload(capturedJson(value)); } catch { return null; }
+  }
+  if (Array.isArray(value) && value[0]?.type === "text") return trackerToolPayload(value[0].text);
+  if (!value || typeof value !== "object" || value.isError === true) return null;
+  return value.structuredContent ?? (value.content ? trackerToolPayload(value.content) : value);
+}
+
+/** Verify the saved read against the native tool use and its actual response in the ticket worker's transcript. */
+function trackerReadInTranscript(evidence, doc) {
+  if (typeof evidence.call !== "string" || !evidence.call || typeof evidence.tool !== "string") return false;
+  const transcript = nativeSessionTranscript(evidence.file, { id: evidence.worker, runtime: "claude" });
+  let matched = false;
+  for (const line of transcriptLines(transcript)) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (row.sessionId !== evidence.worker || row.isSidechain === true || !Array.isArray(row.message?.content)) continue;
+    for (const content of row.message.content) {
+      if (row.type === "assistant" && row.message.role === "assistant" && content.type === "tool_use" &&
+          content.id === evidence.call && content.name === evidence.tool &&
+          [doc.slug, doc.id].filter(Boolean).includes(content.input?.documentId) && content.input?.includeContent === true) matched = true;
+      if (matched && row.type === "user" && row.message.role === "user" && content.type === "tool_result" &&
+          content.tool_use_id === evidence.call && content.is_error !== true) {
+        const payload = trackerToolPayload(content.content);
+        const result = payload?.document ?? payload;
+        const body = currentTrackerBody(result, doc.slug);
+        return body !== null && result.latestVersion === doc.latestVersion && bodyDigest(body) === evidence.digest;
+      }
+    }
+  }
+  return false;
+}
+
+/** A protected path needs the body seen in the ticket worker's live read, not just two matching copies. */
+export function hasObservedTrackerRead(worktree, current, read, home = os.homedir()) {
+  const evidence = JSON.parse(read(liveReadPath(worktree, home)));
+  const age = Date.now() - evidence.observedAt;
+  return age >= 0 && age <= 30 * 60_000 && evidence.ticket === current.doc.slug && evidence.version === current.doc.latestVersion &&
+    evidence.digest === bodyDigest(current.body) && trackerReadInTranscript(evidence, current.doc);
 }
 
 /** A candidate ticket, PR draft, or caller-supplied text cannot create its own settlement authority. */

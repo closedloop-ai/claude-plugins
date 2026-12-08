@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { repositoryLaneReportProblems } from "../../../skills/handoff/scripts/ci-job-shape.mjs";
 import { CI_LANES_OVERRIDE, fullCiProblem, packageLaneRequirements, unrunCiLanes } from "./full-ci-check.mjs";
 import { ciRepository, recordLanes } from "./full-ci-fixture.mjs";
+import { evidenceFingerprint } from "./handoff-evidence.mjs";
 
 test("class B: a head whose only recorded run is its focused test files has every CI job unrun, the version bump check included", (t) => {
   const r = ciRepository(t);
@@ -22,10 +24,15 @@ test("class B: each job needs a passing run of the head's exact tree with a witn
   assert.deepEqual(unrunCiLanes(r.worktree, r.head).map(({ name }) => name), ["node-tests"]);
   r.record([bump, node], "0".repeat(64));
   assert.equal(unrunCiLanes(r.worktree, r.head).length, 2, "a run of another tree is not a run of this head");
-  r.record([bump, node], undefined, { recordedBy: "record" });
+  r.record([bump, node], undefined, { retained: false, recordedBy: "record" });
   assert.equal(unrunCiLanes(r.worktree, r.head).length, 2, "a typed pass with no run witness does not count");
+  r.record([bump, node], undefined, { retained: false });
+  assert.equal(unrunCiLanes(r.worktree, r.head).length, 2, "a stale run record without its retained witness does not cover a workflow job");
   r.record([bump, node], undefined, { result: "fail" });
   assert.equal(unrunCiLanes(r.worktree, r.head).length, 2);
+  r.record([bump, node]);
+  writeFileSync(path.join(r.git("rev-parse", "--absolute-git-dir"), "fixture-lane-0.log"), "different output");
+  assert.deepEqual(unrunCiLanes(r.worktree, r.head).map(({ name }) => name), ["plugin-version-bump"]);
   r.record([bump, node]);
   assert.deepEqual(unrunCiLanes(r.worktree, r.head), []);
   assert.equal(fullCiProblem(r.worktree, r.head), null);
@@ -38,6 +45,45 @@ test("class B: only a ticketed override for ci lanes that quotes its ruling cove
   assert.ok(fullCiProblem(r.worktree, r.head, { bodyText: `Vibe gate override: #12: visual QA: "a ruling"\n` }), "an override for another check covers nothing");
   const undeclared = ciRepository(t, { declared: false });
   assert.deepEqual(unrunCiLanes(undeclared.worktree, undeclared.head), []);
+});
+
+test("ISS-15204 cloud workflow credit binds the retained result to the committed workflow source and repository", t => {
+  const r = ciRepository(t);
+  const repository = "example/fixture";
+  r.git("remote", "add", "origin", `https://github.com/${repository}.git`);
+  const [job] = r.lanes;
+  const workflow = ".github/workflows/ci.yml";
+  const sha256Of = bytes => createHash("sha256").update(bytes).digest("hex");
+  const log = path.join(r.git("rev-parse", "--absolute-git-dir"), "result.log");
+  const receiptFile = path.join(path.dirname(log), "cloud-result.json");
+  writeFileSync(log, "completed committed workflow\n");
+  const gitTree = r.git("rev-parse", "HEAD^{tree}");
+  const baseline = {
+    commit: r.head, repository,
+    provenance: { commit: r.head, origin: `https://github.com/${repository}.git`, gitTree, host: "cloud-1", remote: "true" },
+    laneSource: { kind: "github-workflow", path: workflow, commit: r.head,
+      sha256: sha256Of(readFileSync(path.join(r.worktree, workflow))) },
+    lanes: [{ name: job.name, command: job.command, passed: true, exitCode: 0,
+      privateStreams: { stdout: { sha256: sha256Of(readFileSync(log)) } } }],
+  };
+  function record(result) {
+    writeFileSync(receiptFile, JSON.stringify(result));
+    r.record([job.command], undefined, {
+      retained: false, recordedBy: "record", cloudEvidence: evidenceFingerprint(receiptFile), runLog: evidenceFingerprint(log),
+      ranOn: { host: result.provenance.host, repository: result.repository, gitTree: result.provenance.gitTree,
+        proofCommit: r.head, lane: job.name, command: job.command, source: "cloud-worker" },
+    });
+  }
+  record(baseline);
+  assert.deepEqual(unrunCiLanes(r.worktree, r.head).map(lane => lane.name), ["node-tests"]);
+  for (const change of [
+    { laneSource: { ...baseline.laneSource, sha256: "f".repeat(64) } },
+    { repository: "example/other", provenance: { ...baseline.provenance, origin: "https://github.com/example/other.git" } },
+    { provenance: { ...baseline.provenance, gitTree: "f".repeat(40) } },
+  ]) {
+    record({ ...baseline, ...change });
+    assert.deepEqual(unrunCiLanes(r.worktree, r.head).map(lane => lane.name), r.lanes.map(lane => lane.name), JSON.stringify(change));
+  }
 });
 
 test("class B: the report command writes the lane report pre-pr-lanes.mjs verifies and names each job still to run", (t) => {
