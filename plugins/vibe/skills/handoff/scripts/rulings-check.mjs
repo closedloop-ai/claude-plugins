@@ -316,6 +316,18 @@ export function readOperatorRuling(line, { operator = null } = {}) {
   return { ruling: { date, channel, source, decision, quote, ...(exchange ? { question: exchange.question } : {}) } };
 }
 
+/** Read a ruling from a live ticket body, including dated legacy records with a named chat source. */
+export function readRecordedTicketRuling(line, { operator } = {}) {
+  const parsed = readOperatorRuling(line, { operator });
+  if (parsed.ruling) return parsed;
+  const legacy = /^\s*[-*]\s*Ruling\s+([A-Z0-9-]+)\s+(\d{4}-\d{2}-\d{2})\s+\(([^)]+)\):\s*(.+)$/.exec(line);
+  if (!legacy || !operator) return parsed;
+  const [, , date, source, decision] = legacy;
+  const namedSource = source.toLowerCase().startsWith(`${operator.toLowerCase()},`);
+  if (!namedSource || !operatorSource(source, operator) || !/\bchat\s+~?\d{1,2}:\d{2}/i.test(source)) return parsed;
+  return { ruling: { date, source, quote: decision } };
+}
+
 /** Decode only the named answer/question fields of an exchange, keeping either string verbatim. */
 function recordedExchange(decision) {
   const match = EXCHANGE.exec(decision);

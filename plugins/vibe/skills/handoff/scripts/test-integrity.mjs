@@ -9,7 +9,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { escapeRegExp } from "./source-imports.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
-import { expectArgumentSpan, literalTextSpans, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
@@ -314,28 +314,6 @@ function testHelperImplementation(filePath, source, assertion, read) {
   return { standIn: moduleExportReturnsOnlyNull(helperPath, read(helperPath), imported) === true };
 }
 
-const QUERY_METHOD = /^(?:(?:get|query|find)(?:All)?By(?:Role|Text|LabelText|TestId|Placeholder(?:Text)?|DisplayValue|AltText|Title)|querySelector(?:All)?|getElement\w*|locator|\$\$?)\s*\(/;
-
-/** Identify a query on the asserted expression's receiver chain, ignoring strings and nested call arguments. */
-function renderedQuery(expression, before) {
-  let receiver = codeOnly(expression).trim().replace(/^await\s+/, "");
-  const identifier = /^[A-Za-z_$][\w$]*$/.exec(receiver)?.[0];
-  if (identifier) {
-    const assignment = [...before.matchAll(new RegExp(`\\bconst\\s+${escapeRegExp(identifier)}\\s*=\\s*([^;\\n]+)`, "g"))].at(-1);
-    if (!assignment) return false;
-    receiver = assignment[1].trim().replace(/^await\s+/, "");
-  }
-  // Each balanced call is consumed as a unit, so a query inside a callback or an argument does not label the result.
-  let found = QUERY_METHOD.test(receiver) || /^waitFor\s*\(/.test(receiver)
-    && /\.(?:get|query|find)(?:All)?By[A-Z]/.test(receiver);
-  for (let i = 0; i < receiver.length; i += 1) {
-    if (receiver[i] === "." && QUERY_METHOD.test(receiver.slice(i + 1).trimStart())) found = true;
-    if (receiver[i] === "(") i = matchingParenthesis(receiver, i);
-    if (i < 0) return false;
-  }
-  return found;
-}
-
 /** Candidates in changed test/story code that need failing-mutation proof. */
 export function testIntegrityCandidates(files, read) {
   const found = [];
@@ -348,17 +326,17 @@ export function testIntegrityCandidates(files, read) {
     const parsedMatches = parsedAssertions(source, changedLines);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
     const helpers = new Map(allAbsenceMatches.map(match => [match, testHelperImplementation(file.path, source, match, read)]));
-    const beforeAssertion = codeOnly(source);
+    const classification = assertedRenderedValues(file.path, source, read);
+    const rendered = match => classification?.rendered.get(match.start) ?? false;
     const proofMatches = parsedMatches.filter(match => match.absence ? !helpers.get(match)?.standIn
-      : match.method === "toBeNull" && isTestFile(file.path) && !renderedQuery(match.expectArgument, beforeAssertion.slice(0, match.start)));
-    let literals;
+      : match.method === "toBeNull" && isTestFile(file.path) && !rendered(match));
     const perLineCount = new Map();
     for (const match of proofMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
     const perLineOrdinal = new Map();
     for (const match of proofMatches) {
       const ordinal = (perLineOrdinal.get(match.line) ?? 0) + 1;
       perLineOrdinal.set(match.line, ordinal);
-      const isUi = renderedQuery(match.expectArgument, beforeAssertion.slice(0, match.start))
+      const isUi = rendered(match)
         || helpers.get(match) || ["toHaveCount", "toBeHidden", "toBeInTheDocument", "toBeAttached"].includes(match.method) || /\(\s*(?:screen|page|canvas|document|container)\s*\)$/.test(codeOnly(match.expectArgument));
       const value = !match.absence || !isUi;
       const claim = !match.absence ? "changed assertion claims a value is present"
@@ -376,23 +354,25 @@ export function testIntegrityCandidates(files, read) {
       const inParsedAssertion = allAbsenceMatches.some((match) => entry.line >= match.line && entry.line <= match.endLine)
         || onlyPositiveAssertionText(source, entry.line, parsedMatches);
       if (!inParsedAssertion && (ABSENCE_ASSERTION.test(executableEntry)
-        || (QUERY_ASSERTION.test(executableEntry) && /(?:toBeNull|not\.toBe|toHaveCount\(\s*0)/.test(executableContext)))) {
+        || (QUERY_ASSERTION.test(executableEntry) && (/\bexpect\b.*\.toBeFalsy\s*\(/.test(executableEntry) || /not\.toBeNull/.test(executableContext))))) {
         found.push(candidate("absence", file.path, entry.line, caseName,
           "changed assertion claims an element is absent", entry.text.trim(), "",
           `${file.path}:${entry.line}:${entry.text.search(/\S/) + 1}`));
       }
-      const countText = COUNT_ONE.test(entry.text)
-        ? withoutQuotedCounts(entry, sourceLines, (literals ??= literalTextSpans(file.path, source) ?? false) || []) : "";
-      if (COUNT_ONE.test(countText) && !busyStateCount(countAssertionText(countText))
+      if (!classification && COUNT_ONE.test(entry.text) && !busyStateCount(countAssertionText(entry.text))
         && LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, entry.line, 16)}`)) {
-        const assertion = countAssertionText(countText);
-        const open = assertion.indexOf("(");
-        const close = matchingParenthesis(codeOnly(assertion), open);
-        const value = literals !== false && !/\.toHaveCount\s*\(/.test(assertion) && close >= 0 && !renderedQuery(assertion.slice(open + 1, close),
-          beforeAssertion.slice(0, sourceOffset(source, entry.line, 1)));
-        found.push(candidate(value ? "value" : "layout", file.path, entry.line, caseName,
-          value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
+        found.push(candidate("layout", file.path, entry.line, caseName, "card, metric, or summary coverage asserts only one element"));
       }
+    }
+    for (const count of classification?.counts ?? []) {
+      const line = lineNumberAt(source, count.matcher);
+      const start = lineNumberAt(source, count.start);
+      const end = lineNumberAt(source, count.end - 1);
+      if (!changedLines.some(entry => entry.line >= start && entry.line <= end) || busyStateCount(count.text)
+        || !LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, line, 16)}`)) continue;
+      const value = !count.rendered && !count.locatorCount;
+      found.push(candidate(value ? "value" : "layout", file.path, line, nearestCase(sourceLines, line),
+        value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
     }
   }
   return [...new Map(found.map((entry) => [entry.id, entry])).values()];
@@ -935,18 +915,4 @@ function countAssertionText(text) {
   if (!count) return text;
   const start = text.lastIndexOf("expect", count.index);
   return text.slice(Math.max(start, 0), count.index + count[0].length);
-}
-
-/**
- * The line with each single-element count inside a string or template literal blanked: a test fixture's text asserts
- * nothing. Lexing the line alone would read an apostrophe in JSX text as a quote and lose a real assertion, so the
- * spans come from the parsed file; a file it cannot parse has none and keeps every count.
- */
-function withoutQuotedCounts(entry, sourceLines, literals) {
-  if (sourceLines[entry.line - 1] !== entry.text) return entry.text;
-  const lineStart = sourceLines.slice(0, entry.line - 1).reduce((offset, line) => offset + line.length + 1, 0);
-  return entry.text.replace(new RegExp(COUNT_ONE.source, "g"), (count, index) => {
-    const start = lineStart + index;
-    return literals.some((span) => span.start <= start && start + count.length <= span.end) ? " ".repeat(count.length) : count;
-  });
 }

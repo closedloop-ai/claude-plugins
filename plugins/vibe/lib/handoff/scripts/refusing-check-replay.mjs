@@ -32,9 +32,7 @@ const receiptPath = (worktree) => path.join(git(worktree, ["rev-parse", "--absol
 
 /** Each replayed check's refusals for one target at its accepted head, `{ worktree, head, refusals: { [check]: string[] } }`. */
 export function replayTarget(worktree, head, checks) {
-  let base;
-  try { base = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"]); }
-  catch { base = git(worktree, ["rev-parse", "--verify", `${comparisonRef((...args) => git(worktree, args))}^{commit}`]); }
+  const base = git(worktree, ["rev-parse", "--verify", `${comparisonRef((...args) => git(worktree, args))}^{commit}`]);
   const input = { worktree, base, head, pushed: [head], passed: passedGateHeads(worktree), bodyText: "", binding: null };
   return { worktree, head, refusals: Object.fromEntries(checks.map((name) => [name, REFUSING_CHECKS[name].replay(input)])) };
 }

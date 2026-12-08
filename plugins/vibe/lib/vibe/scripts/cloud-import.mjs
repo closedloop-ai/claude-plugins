@@ -20,7 +20,7 @@ import { CloudSetupError } from "./cloud-environment.mjs";
 import { findRun } from "./cloud-validation-admission.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
-import { sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
+import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
 import { COMMAND_MS, MAX_WALL_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
   runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
 
@@ -195,6 +195,21 @@ function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
     && witness.receiptSha256 === sha256(receiptBytes) && /^[a-f0-9]{64}$/.test(witness.result?.diffSha256 ?? "")
     && (receipt.provider !== "claude" || /^[a-f0-9]{40}$/.test(witness.result?.commit ?? ""))
     && validSourceIdentity(witness.importedSource);
+}
+
+/** Return cloud evidence proven to belong to the recorded merged PR, ready for archival. */
+export function importedBranchState(worktree, ticket, head) {
+  const witnessFile = importWitnessPath(worktree);
+  const receiptFile = ticket ? receiptPath(worktree, ticket) : null;
+  if (!existsSync(witnessFile) && !(receiptFile && existsSync(receiptFile))) return [];
+  if (!receiptFile || !existsSync(witnessFile)) throw new Error("Branch move needs the prior cloud dispatch and import witness together.");
+  const receiptBytes = readFileSync(receiptFile);
+  const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
+  if (!importMatchesReceipt(witness, JSON.parse(receiptBytes), ticket, receiptBytes)
+    || !validSourceIdentity(witness.reviewedSource) || !sameSource(witness.reviewedSource, committedSourceIdentity(worktree, head))) {
+    throw new Error("Branch move cannot archive cloud evidence for a different pull request head.");
+  }
+  return [receiptFile, witnessFile];
 }
 
 /**

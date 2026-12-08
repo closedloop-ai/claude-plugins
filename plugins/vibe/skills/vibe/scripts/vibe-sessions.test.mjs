@@ -394,13 +394,8 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   assert.equal(alias.json.session.liveTicket, "ISS-11");
   const bad = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ticket 11"], home);
   assert.equal(bad.status, 1);
-
-  {
-    const listed = runNode(SCRIPT, ["list"], home);
-    assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
-  }
-
-  // A record written before the live ticket existed.
+  const hosted = runNode(SCRIPT, ["list"], home).json.sessions[0];
+  assert.equal(hosted.vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
   const file = recordFile(worktree, home);
   const legacy = JSON.parse(readFileSync(file, "utf8"));
   for (const key of ["liveTicket", "mode", "vercel", "flagSnapshot", "codexSessions"]) {
@@ -1135,8 +1130,7 @@ test("link builds the person's story and page links from the session record, and
   }
 });
 
-// ISS-13834: writers on claude-plugins tickets ran `new --worktree <claude-plugins path>` and
-// got a symphony-alpha session from the remembered checkout (ISS-13773, ISS-13846).
+// ISS-13834: use the requested checkout's recipe even when the remembered repo is hosted.
 const PLUGINS_REMOTE = "git@github.com:closedloop-ai/claude-plugins.git";
 
 function pluginsCheckout(root, home) {
@@ -1154,8 +1148,7 @@ test("new derives the repository from a --worktree path in a different repositor
     "--worktree", requested, ...OPERATOR_ARGS], home);
   assert.equal(created.status, 0, created.stderr || JSON.stringify(created.json));
   assert.equal(created.json.session.worktree, requested);
-  assert.equal(created.json.session.mode, null);
-  assert.equal(created.json.session.vercel, null);
+  assert.deepEqual([created.json.session.mode, created.json.session.vercel], [null, null]);
   assert.equal(git(requested, ["config", "--get", "remote.origin.url"], home), PLUGINS_REMOTE);
   assert.equal(existsSync(path.join(checkout, ".claude", "worktrees", "vibe-nested-slot")), false);
   assert.equal(git(checkout, ["branch", "--list", "vibe/nested-slot"], home), "");

@@ -4647,7 +4647,7 @@ import { join as join4, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module4 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
+var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, isSessionFollowUpBranch, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);

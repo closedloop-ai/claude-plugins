@@ -224039,7 +224039,7 @@ var NEVER = INVALID;
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module3 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module3;
+var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, isSessionFollowUpBranch, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module3;
 
 // vibe-core:lib/vibe/scripts/heavy-bar.mjs
 var module4 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");

@@ -1,3 +1,4 @@
+import { importedBranchState } from "../../../lib/vibe/scripts/cloud-import.mjs";
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
@@ -14,7 +15,7 @@ import { validateOperator, validEnvironmentOrgId, vercelAliases } from "./vibe-s
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs";
 
-const { git, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { git, isSessionFollowUpBranch, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { bindForRepository, ProviderState, providerDataOr, sessionBinding, UNPROBED_REFUSAL } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
@@ -364,6 +365,7 @@ export async function moveBranch(worktree, readPr = currentPr) {
   const privateDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
   const newHead = git(worktree, ["rev-parse", "HEAD"]);
   requireOwnedSession(worktree, { ...record, branch }, "Branch move");
+  if (!isSessionFollowUpBranch(branch)) throw new Error("The follow-up does not match canonical Vibe branch history.");
   const oldPr = record.pullRequest;
   if (!oldPr || !Number.isSafeInteger(oldPr.number) || !/^[a-f0-9]{40}$/i.test(oldPr.head ?? "") || isOwnedPrototypeSession(record) || branch === record.branch || !branch.startsWith(BRANCH_PREFIX)) {
     throw new Error("Branch move requires a different checked-out Vibe branch and the previous session pull request.");
@@ -401,12 +403,13 @@ export async function moveBranch(worktree, readPr = currentPr) {
   delete updated.lastRequestId;
   delete updated.prBodyStale;
   delete updated.mainMerge;
-  archiveBranchState(privateDir, record.branch, oldPr, () => writeVibeSessionRecord(worktree, updated));
+  archiveBranchState(privateDir, record.branch, oldPr, () => importedBranchState(worktree, sessionLiveTicket(record), oldPr.head),
+    () => writeVibeSessionRecord(worktree, updated));
   return { worktree, ...updated };
 }
 
 /** Move branch-bound evidence aside while keeping it available for the merged PR. */
-function archiveBranchState(privateDir, branch, pullRequest, commit) {
+function archiveBranchState(privateDir, branch, pullRequest, cloudState, commit) {
   const lock = path.join(privateDir, "vibe-writer.lock");
   mkdirSync(lock, { mode: 0o700 });
   const writer = path.join(privateDir, "vibe-writer.json");
@@ -418,8 +421,9 @@ function archiveBranchState(privateDir, branch, pullRequest, commit) {
         throw new Error("Close the existing writer turn and queue before moving the session branch.");
       }
     }
-    for (const name of ["vibe-main-sync", "vibe-writer"]) {
-      const current = path.join(privateDir, `${name}.json`);
+    const state = ["vibe-main-sync", "vibe-writer"].map(name => [path.join(privateDir, `${name}.json`), name]);
+    for (const file of cloudState()) state.push([file, `branch-${path.basename(file, ".json")}`]);
+    for (const [current, name] of state) {
       if (!existsSync(current)) continue;
       const archive = path.join(privateDir, `${name}-${pullRequest.number}-${pullRequest.head}.json`);
       if (existsSync(archive)) throw new Error(`The old ${name} evidence already has an archive.`);

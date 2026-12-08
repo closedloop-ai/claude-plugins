@@ -57,7 +57,9 @@ import { EVIDENCE_TYPES } from "../../vibe/scripts/spec-card.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { auditedCriteria, criteriaStates, memberCriteria, ticketCriteria, visibleMarkdownLines } from "./criteria-list.mjs";
 import { auditRows, EvidenceAt, missingTestProblem, needsRunningSurface, noSurfaceLine, noSurfaceMarks, testFileExists, testRef } from "./criterion-surface.mjs";
-import { readOperatorRuling } from "./rulings-check.mjs";
+import { readOperatorRuling, readRecordedTicketRuling } from "./rulings-check.mjs";
+import { worktreePrograms } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import path from "node:path";
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { escapeRegExp } from "./source-imports.mjs";
 import { workItemKey } from "../../vibe/scripts/tracker-key.mjs";
@@ -155,7 +157,15 @@ function waitingRowProblems(id, row, { passingOn, statuses, postMerge, worktree 
 const OPEN_TICKET = new Set(["TRIAGE", "BACKLOG", "TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED"]);
 
 /** Verify each waiting criterion against the operator's words, the PR body and a live directed ticket edge. */
-export async function verifyPostMergeWaiting({ audit, body, program, lead, operator, worktree, tracker }) {
+export async function verifyPostMergeWaiting({ audit, body, lead, operator, worktree, tracker }) {
+  let program = "";
+  if (worktree) {
+    const programs = worktreePrograms(worktree);
+    if (programs.length === 1) {
+      try { program = readFileSync(path.join(programs[0], "rulings.md"), "utf8"); }
+      catch { /* A missing program record carries no ruling. */ }
+    }
+  }
   const approved = new Map();
   if (!lead || !body) return approved;
   const memo = new Map();
@@ -173,8 +183,9 @@ export async function verifyPostMergeWaiting({ audit, body, program, lead, opera
     if (source?.slug !== owner || !source.id) continue;
     const callsPostMerge = text => new RegExp(`\\b${escapeRegExp(criterion)}(?![\\w-])`).test(text) && /\bpost[ -]merge\b/i.test(text);
     const ruled = (text, requireOwner) => visibleMarkdownLines(text ?? "").some(line => {
-      const { ruling } = readOperatorRuling(line, { operator });
-      return ruling && callsPostMerge(ruling.quote) && (!requireOwner
+      const { ruling } = requireOwner ? readOperatorRuling(line, { operator })
+        : readRecordedTicketRuling(line, { operator });
+      return ruling?.source && callsPostMerge(ruling.quote) && (!requireOwner
         || new RegExp(`(?:^|[^\\w#-])${escapeRegExp(owner)}(?![\\w-])`).test(ruling.quote));
     });
     if (!ruled(program, true) && !ruled(source.version?.content ?? source.latestVersionContent, false)) continue;
@@ -230,7 +241,7 @@ async function main(argv) {
   // The parent gate sends its authenticated PR body first in the evidence manifest.
   const bodyFile = manifest?.[0]?.[0] ?? values.body;
   const postMerge = values["passing-on"] || !bodyFile ? new Map() : await verifyPostMergeWaiting({
-    audit, body: read(bodyFile), program: values.rulings ? read(values.rulings) : "",
+    audit, body: read(bodyFile),
     lead: session?.liveTicket ?? session?.ticket ?? values.slug, operator: session?.operator?.name,
     worktree: values.worktree, tracker: trackerArtifacts(values.worktree),
   });

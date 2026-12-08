@@ -2090,30 +2090,3 @@ test("ISS-14152 a plain function result is a value, not a UI absence or a card l
   delete elsewhere[0].assertionLocation;
   assert.match(problems(elsewhere).join("\n"), /assertionLocation must match the changed assertion/);
 });
-
-test("ISS-14152 file context alone does not make asserted values UI queries", () => {
-  const ts = "packages/app/owner.test.ts";
-  const body = lines => ["import { expect, it } from \"vitest\";", ...lines].join("\n");
-  const value = ['it("summary", async () => {', "  expect(await owner()).toBeNull();", "  expect(rows).toHaveLength(1);", "});"];
-  for (const [source, sources, why] of [
-    [body(['import { screen } from "@testing-library/react";', ...value]), {}, "the test imports a UI test library"],
-    [body(['import { owner } from "./owner";', ...value]), { "packages/app/owner.tsx": "export const owner = () => null;" }, "it imports a component file"],
-    [body(['import { owner } from "./support/banner";', ...value]),
-      { "packages/app/support/banner.ts": 'export const owner = () => document.querySelector(".banner");' }, "a helper queries the page"],
-    [body(['import { owner } from "./support/banner";', ...value]), {}, "a helper that cannot be read is not proven plain"],
-    [body(['import { owner } from "./support/index";', ...value]),
-      { "packages/app/support/index.ts": 'export { owner } from "./banner";',
-        "packages/app/support/banner.ts": 'export const owner = () => screen.queryByRole("status");' }, "a re-exported helper queries the screen"],
-    [body(['import { owner } from "./owner";', ...value]),
-      { "packages/app/owner.ts": 'import { find } from "./dom";\nexport const owner = () => find();',
-        "packages/app/dom.ts": 'export const find = () => document.querySelector(".banner");' }, "a module two imports away queries the page"],
-    [body(['import { owner } from "@repo/test-support/owner";', ...value]), {}, "a workspace helper that cannot be read is not proven plain"],
-    [body(["const owner = () => root.querySelector('.banner');", ...value]), {}, "the test queries a root itself"],
-    [body(["const { container } = setup();", ...value]), {}, "the test holds a rendered container"],
-  ]) assert.deepEqual(kindsOf(ts, source, sources), ["value", "value"], why);
-  for (const file of ["packages/app/owner.test.tsx", "e2e/summary.spec.ts", "packages/app/owner.stories.ts", "apps/desktop/test/e2e/owner.test.ts"]) {
-    assert.deepEqual(kindsOf(file, body(value)), ["value", "value"], file);
-  }
-  assert.deepEqual(kindsOf(ts, body(['it("gone", () => {', "  expect(banner).toBeHidden();", "  expect(rows).toHaveCount(1);", "});", "// summary"])),
-    ["absence", "layout"], "a matcher only a UI value has is never plain");
-});

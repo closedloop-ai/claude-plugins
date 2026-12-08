@@ -114,11 +114,16 @@ export function sessionLiveTicket(record) {
   return record.liveTicket ?? record.handoffTicket ?? null;
 }
 
+/** A follow-up branch that can be stored in canonical session history. */
+export function isSessionFollowUpBranch(branch) {
+  return /^vibe\/[a-z0-9][a-z0-9/-]*$/.test(branch ?? "");
+}
+
 /** Check that each recorded move continues from the original branch to the current one. */
 function recordedSessionBranch(session) {
   let branch = `vibe/${session.slug}`;
   for (const move of session.branchHistory ?? []) {
-    if (move?.from !== branch || !/^vibe\/[a-z0-9][a-z0-9/-]*$/.test(move.to ?? "")
+    if (move?.from !== branch || !isSessionFollowUpBranch(move.to)
       || !/^[a-f0-9]{40}$/i.test(move.pullRequest?.head ?? "") || !Number.isFinite(Date.parse(move.movedAt))) return false;
     branch = move.to;
   }

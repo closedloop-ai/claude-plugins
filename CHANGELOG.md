@@ -12,11 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- Handoff distinguishes plain assertions from rendered element checks and stops requiring test runs for files that the diff deletes and records as retired.
-- Criteria audit accepts disclosed post-merge work when a sourced operator ruling and a live dependency link support it.
+- Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions no longer require targeted runs or E2E tier coverage.
+- Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
 - New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
-- Handoff fetches and verifies the repository's resolved default branch. Changed plain non-null assertions require value mutation evidence.
+- Handoff and refusal replay use the repository's configured or resolved default branch. Changed plain non-null assertions require value mutation evidence.
+- Branch moves validate the follow-up name against session history and archive verified cloud import evidence with the merged pull request.
 - An abandoned Claude acknowledgement can be retired after its dispatch window elapses and provider and Git checks show it produced no work, with an operator keep-local ruling on the owning board.
 
 #### Changed

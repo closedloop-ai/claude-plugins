@@ -8,6 +8,8 @@
 // CI and must pass locally.
 
 import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
+export { isMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
@@ -21,7 +23,7 @@ import { isLocalPlanPath, sessionLocalPlanPrefix } from "../../vibe/scripts/loca
 import { pointerProblems } from "../../vibe/scripts/publishable-text.mjs";
 import { playVerdictProblems } from "../../vibe/scripts/story-play-verdict.mjs";
 import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
-import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords, verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes.mjs";
+import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation, engineeringBodyProblems } from "../../vibe/scripts/engineering-limitation.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
 import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
@@ -38,7 +40,7 @@ import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worke
 import { QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
 import { proofSourceAt, testIntegrityProblems } from "./test-integrity.mjs";
 import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
-import { pathFilteredPullRequestWorkflows, readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
+import { readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
 import { assertionChanges, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -194,20 +196,6 @@ export function requiredLanes(changed, touchFlows = [], areas = GENERIC_AREAS) {
   }
   if (changed.some(isE2ePath)) lanes.push("e2e");
   return lanes;
-}
-
-/**
- * A run that failed the same way on the main the session captured: the
- * session did not cause it, so it never stops the pull request, and the body
- * lists it under Known main failures. `mainSha` is the captured
- * main the same command also failed on.
- */
-export function isMainPreexisting(run) {
-  return run?.status === "main-preexisting" && verifiedMainFailureEvidence(run);
-}
-
-function passedOrMainPreexisting(run) {
-  return run?.status === "passed" || isMainPreexisting(run);
 }
 
 /**
@@ -617,14 +605,14 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
   const readCandidates = options.readCandidates ?? (worktree ? file => {
     try { return readFileSync(path.join(worktree, file), "utf8"); } catch { return null; }
   } : readSource);
-  const specs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
-    .filter(entry => entry?.kind === "e2e").map(entry => entry.path);
   const ruling = targetedTestsRuling(evidence, options);
   const testRuns = Array.isArray(evidence?.testRuns) ? evidence.testRuns : [];
   const inventoryTests = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
     .filter((entry) => testRuns.some((run) => run?.path === entry?.path && run.status === "passed" && run.commit === (entry.resultCommit ?? commit))).length;
   const rules = prRules(worktree ?? null);
   const retired = retiredDeletionPaths(files, worktree);
+  const specs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
+    .filter(entry => entry?.kind === "e2e" && !retired.has(entry.path)).map(entry => entry.path);
   return [
     ...ruling.problems,
     ...(ruling.id && inventoryTests === 0 ? [`targeted-tests ruling ${ruling.id} needs at least one targeted inventory test that passed on the published commit`] : []),
@@ -977,37 +965,9 @@ function ruledByRuling(runs, test, rulingId, commit, mustRun) {
   return !mustRun.has(test) && runs.some((run) => run?.path === test && leftByRuling(run, rulingId, commit));
 }
 
-// A step that is exactly a dependency install or tool setup checks nothing; one that reads `${{ }}` expressions or the
-// runner's files cannot run locally as written.
-const SETUP_COMMAND = /^(?:corepack\s+enable|(?:pnpm|npm|yarn|bun)\s+(?:install|ci|i|fetch|setup)|uv\s+(?:sync|pip\s+install)|pip\s+install|npx\s+playwright\s+install)(?=\s|$)[^\n;&|]*$/;
-const RUNNER_BOUND = /\$\{?(?:GITHUB|RUNNER)_[A-Z_]+|\$\{\{/;
-
 /** The session's own branch names: the local branch and the origin branch it is set to push to, when that name differs. */
 export function ownBranches(worktree, branch) {
   return new Set([branch, upstreamBranchName(worktree, branch)].filter(Boolean));
-}
-
-/**
- * A pull_request workflow whose path filter the diff satisfies runs in CI whatever the repository's lane selector names.
- * Every run step of its jobs that can run on a passing pull request needs a passing (or main-preexisting) run of exactly
- * that command on the tested commit, so no preparing step can stand in for the check; only an exact install is exempt.
- * A step that cannot run locally as written (it reads `${{ }}` expressions or the runner's files), or a job with no run
- * step, may instead carry a `not-run` row on the tested commit naming the command (or `<workflow> job <job>`) with its
- * reason, so the gap stays visible. The declared workflow lane source is checked lane by lane elsewhere.
- */
-export function pathWorkflowProblems(runsFile, changed, workflows, commit) {
-  const declared = runsFile?.targetedInventory?.laneReport?.source?.path;
-  const onCommit = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => Boolean(commit) && run?.commit === commit);
-  const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(text).map((command) => command.trim()));
-  const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && text(run.reason)).map((run) => run.command).filter(text).map((command) => command.trim()));
-  return pathFilteredPullRequestWorkflows(workflows.filter((workflow) => workflow.path !== declared), changed)
-    .flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
-      const name = command ?? `${workflow.path} job ${job}`;
-      if (command !== null && SETUP_COMMAND.test(command)) return [];
-      if (ran.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
-      const how = command === null || RUNNER_BOUND.test(command) ? "a passing run, or a not-run row with its reason," : "a passing run";
-      return [`${workflow.path} job ${job} runs on this pull request (its path filter matches ${workflow.matchedFiles.slice(0, 3).join(", ")}); record ${how} on the tested commit for \`${name}\``];
-    }));
 }
 
 /** Every workflow file under `.github/workflows` at `commit`, read strictly: a git failure throws rather than reading as none. */
