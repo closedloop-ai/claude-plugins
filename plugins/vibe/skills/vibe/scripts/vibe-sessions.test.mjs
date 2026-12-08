@@ -394,8 +394,7 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   assert.equal(alias.json.session.liveTicket, "ISS-11");
   const bad = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ticket 11"], home);
   assert.equal(bad.status, 1);
-  const hosted = runNode(SCRIPT, ["list"], home).json.sessions[0];
-  assert.equal(hosted.vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
+  assert.equal(runNode(SCRIPT, ["list"], home).json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
   const file = recordFile(worktree, home);
   const legacy = JSON.parse(readFileSync(file, "utf8"));
   for (const key of ["liveTicket", "mode", "vercel", "flagSnapshot", "codexSessions"]) {
@@ -1130,7 +1129,8 @@ test("link builds the person's story and page links from the session record, and
   }
 });
 
-// ISS-13834: use the requested checkout's recipe even when the remembered repo is hosted.
+// ISS-13834: writers on claude-plugins tickets ran `new --worktree <claude-plugins path>` and
+// got a symphony-alpha session from the remembered checkout (ISS-13773, ISS-13846).
 const PLUGINS_REMOTE = "git@github.com:closedloop-ai/claude-plugins.git";
 
 function pluginsCheckout(root, home) {

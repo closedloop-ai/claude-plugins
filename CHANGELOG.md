@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions no longer require targeted runs or E2E tier coverage.
+- Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
 - Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
 - New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.

@@ -31,8 +31,8 @@ const RUNNER_BOUND = /\$\{?(?:GITHUB|RUNNER)_[A-Z_]+|\$\{\{/;
 export function pathWorkflowProblems(runsFile, changed, workflows, commit) {
   const declared = runsFile?.targetedInventory?.laneReport?.source?.path;
   const onCommit = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => Boolean(commit) && run?.commit === commit);
-  const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(text).map((command) => command.trim()));
-  const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && text(run.reason)).map((run) => run.command).filter(text).map((command) => command.trim()));
+  const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
+  const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && hasEvidenceText(run.reason)).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
   return pathFilteredPullRequestWorkflows(workflows.filter((workflow) => workflow.path !== declared), changed)
     .flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
       const name = command ?? `${workflow.path} job ${job}`;
@@ -43,6 +43,7 @@ export function pathWorkflowProblems(runsFile, changed, workflows, commit) {
     }));
 }
 
-function text(value) {
+/** Whether the evidence supplies a nonblank text field. */
+export function hasEvidenceText(value) {
   return typeof value === "string" && value.trim() !== "";
 }

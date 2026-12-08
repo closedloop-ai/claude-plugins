@@ -8,7 +8,7 @@
 // CI and must pass locally.
 
 import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
-import { isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
+import { hasEvidenceText, isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
 export { isMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
@@ -323,8 +323,8 @@ const FOLLOW_UP_QA_LANES = new Set([...RULING_HOST_LANES, "webkit-iphone", "chro
 
 /** An exact prior published QA run may carry only across a recomputed non-rendering delta. */
 function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
-  if (run?.status !== "not-run" || !FOLLOW_UP_QA_LANES.has(run.lane) || !text(run.reason)
-    || !text(run.command) || run.commit !== commit || !worktree) return false;
+  if (run?.status !== "not-run" || !FOLLOW_UP_QA_LANES.has(run.lane) || !hasEvidenceText(run.reason)
+    || !hasEvidenceText(run.command) || run.commit !== commit || !worktree) return false;
   const prior = readSessionRecord(worktree)?.pullRequest;
   const from = prior?.head;
   if (!Number.isSafeInteger(prior?.number) || !/^[a-f0-9]{40}$/.test(from ?? "") || from === commit
@@ -332,7 +332,7 @@ function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
   if (leftByRuling(run, rulingId, commit)) return true;
   if (run.carriedFrom !== from || evidence.qaImpactRequest?.lastQa?.boundary !== from
     || !evidence.runs.some((entry) => entry?.lane === run.lane && entry.command === run.command
-      && entry.commit === from && entry.status === "passed" && text(entry.outcome))) return false;
+      && entry.commit === from && entry.status === "passed" && hasEvidenceText(entry.outcome))) return false;
   try {
     git(worktree, ["merge-base", "--is-ancestor", from, commit]);
     return qaImpactDirectCommitScope(worktree, evidence.qaImpactRequest, commit).outcome === QaImpact.None;
@@ -790,7 +790,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   const laneMatches = Array.isArray(inventory.laneReport?.matches) ? inventory.laneReport.matches : [];
   for (const lane of laneMatches) {
     if (!lane?.name || !lane?.command) problems.push("each matching post-merge lane needs its repository name and exact command");
-    else if (!(lane.mentionOnly === true && text(lane.notRunReason))
+    else if (!(lane.mentionOnly === true && hasEvidenceText(lane.notRunReason))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId, commit))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command
         && (!impactKey || atHead(run) || run.laneKey === impactKey || recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)))
@@ -868,9 +868,9 @@ export function ciCheckProblems(runsFile, changed, commit) {
   if (!changed.some((file) => CI_CHECK_PATH.test(file))) return [];
   const repros = runsFile?.ciCheckRepros;
   if (!Array.isArray(repros)) return ["the diff changes a check or CI script: record ciCheckRepros from ci-job-shape.mjs (each job's tier, checkout and a passing run in that shape), or [] with noCiCheckReason"];
-  if (repros.length === 0) return text(runsFile.noCiCheckReason) ? [] : ["ciCheckRepros is empty without a noCiCheckReason"];
+  if (repros.length === 0) return hasEvidenceText(runsFile.noCiCheckReason) ? [] : ["ciCheckRepros is empty without a noCiCheckReason"];
   return repros.flatMap((repro) => {
-    if (!text(repro?.job) || !text(repro?.tier) || !text(repro?.checkout) || !text(repro?.command)) return [`ciCheckRepros entry ${repro?.job ?? "unknown"} needs job, tier, checkout and command`];
+    if (!hasEvidenceText(repro?.job) || !hasEvidenceText(repro?.tier) || !hasEvidenceText(repro?.checkout) || !hasEvidenceText(repro?.command)) return [`ciCheckRepros entry ${repro?.job ?? "unknown"} needs job, tier, checkout and command`];
     return repro.status === "passed" && repro.commit === commit ? [] : [`${repro.job}: no passing run in its CI checkout shape on ${commit}`];
   });
 }
@@ -883,7 +883,7 @@ export function ciCheckProblems(runsFile, changed, commit) {
  * in cloud validation or on the heavy host.
  */
 function desktopLeftForCi(run) {
-  return run?.status === "not-run" && isDesktopE2eLane(run.command ?? "") && text(run.reason);
+  return run?.status === "not-run" && isDesktopE2eLane(run.command ?? "") && hasEvidenceText(run.reason);
 }
 
 function acceptsEngineeringLimitation(run, evidence, worktree) {
@@ -915,10 +915,6 @@ function finalFileHash(inventory, worktree, file) {
     catch { return undefined; }
   }
   return inventory.fileHashes?.[file];
-}
-
-function text(value) {
-  return typeof value === "string" && value.trim() !== "";
 }
 
 /**
