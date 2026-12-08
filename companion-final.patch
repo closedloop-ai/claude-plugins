@@ -1,0 +1,1645 @@
+diff --git a/scripts/lint/browser-e2e-lane.ts b/scripts/lint/browser-e2e-lane.ts
+index 29ae8a94b8..4312b923d4 100644
+--- a/scripts/lint/browser-e2e-lane.ts
++++ b/scripts/lint/browser-e2e-lane.ts
+@@ -1,8 +1,9 @@
+-import { statSync } from "node:fs";
++import { lstatSync } from "node:fs";
+ import path from "node:path";
+ import { parse } from "yaml";
+ import { z } from "zod";
+ import { matchesGlob } from "../deploy/dockerized-apps.test-helpers.ts";
++import { SPECS_EXCLUDED_FROM_GENERAL_SUITE } from "../deploy/e2e-smoke-list.ts";
+ import {
+   classifierOutput,
+   dornyShellEscape,
+@@ -29,6 +30,8 @@ const PATHS_FILTER_ACTION = "dorny/paths-filter@";
+ const CLASSIFIER_STEP = "changed-specs";
+ const CHANGED_SPECS_OUTPUT = "e2e_changed_specs";
+ const SUITE_STEP = "run-e2e";
++export const CONTAINERIZED_WEB_E2E = "e2e/run-containerized.sh";
++const SELECTED_WEB_SPEC = /^(?:e2e\/)?([A-Za-z0-9._-]+\.spec\.ts)$/u;
+ 
+ const SELECTION_ENV = [
+   "E2E_SMOKE_TAG",
+@@ -97,10 +100,14 @@ export function browserE2eLane(
+     ])
+   );
+ 
++  const shell = suiteScript(suite?.run ?? "", repoRoot);
+   return {
+     ci: {
+       script: path.relative(REPO_ROOT, E2E_WORKFLOW),
+-      shell: suiteScript(suite?.run ?? "", repoRoot),
++      shell,
++      ...(shell === CONTAINERIZED_WEB_E2E
++        ? { coveredScript: CONTAINERIZED_WEB_E2E }
++        : {}),
+       env,
+       credentials: Object.entries(suite?.env ?? {})
+         .filter(
+@@ -110,12 +117,40 @@ export function browserE2eLane(
+         )
+         .map(([key]) => key),
+       e2e: true,
++      surface: "web",
+     },
+     paths,
+     filter: RUNS_FILTER,
+   };
+ }
+ 
++/** Return existing general-suite specs that the native runner explicitly adds to smoke. */
++export function selectedWebSpecs(
++  env: NodeJS.ProcessEnv,
++  repoRoot: string = REPO_ROOT
++): readonly string[] {
++  if (!env.E2E_SMOKE_TAG?.trim()) {
++    return [];
++  }
++  const candidates =
++    env.E2E_CHANGED_SPECS?.trim().split(WHITESPACE).filter(Boolean) ?? [];
++  const specs = new Set<string>();
++  for (const candidate of candidates) {
++    const name = SELECTED_WEB_SPEC.exec(candidate)?.[1];
++    if (!name || SPECS_EXCLUDED_FROM_GENERAL_SUITE.includes(name)) {
++      return [];
++    }
++    const spec = `e2e/${name}`;
++    if (
++      !lstatSync(path.join(repoRoot, spec), { throwIfNoEntry: false })?.isFile()
++    ) {
++      return [];
++    }
++    specs.add(spec);
++  }
++  return [...specs].sort();
++}
++
+ function changedSpecs(
+   workflow: Workflow,
+   specFiles: readonly string[],
+@@ -158,7 +193,7 @@ function suiteScript(run: string, repoRoot: string): string {
+     ...new Set(
+       run.split(WHITESPACE).filter(
+         (token) =>
+-          statSync(path.join(repoRoot, token), {
++          lstatSync(path.join(repoRoot, token), {
+             throwIfNoEntry: false,
+           })?.isFile() === true
+       )
+diff --git a/scripts/lint/desktop-e2e-lane.ts b/scripts/lint/desktop-e2e-lane.ts
+index 7096fd2ea9..6bb000fb06 100644
+--- a/scripts/lint/desktop-e2e-lane.ts
++++ b/scripts/lint/desktop-e2e-lane.ts
+@@ -81,7 +81,13 @@ export function desktopE2eLane(
+   );
+ 
+   return {
+-    ci: { script: "test:e2e", dir: "apps/desktop", env, e2e: true },
++    ci: {
++      script: "test:e2e",
++      dir: "apps/desktop",
++      env,
++      e2e: true,
++      surface: "desktop",
++    },
+     paths,
+     filter: RUNS_FILTER,
+   };
+diff --git a/scripts/lint/desktop-test-lanes.test.ts b/scripts/lint/desktop-test-lanes.test.ts
+index a88adc8a4b..fc5765a936 100644
+--- a/scripts/lint/desktop-test-lanes.test.ts
++++ b/scripts/lint/desktop-test-lanes.test.ts
+@@ -46,19 +46,27 @@ const TWO_STEPS = /exactly one .* found 2/;
+ describe("desktopTestCommands", () => {
+   it("runs each suite of desktop's test as its step, test:node once per matrix leg", () => {
+     expect(desktopTestCommands(fixture([1, 2]), TEST_SCRIPT)).toEqual([
+-      { script: PR_TEST_WORKFLOW_PATH, shell: PREFLIGHT, env: {} },
+       {
+         script: PR_TEST_WORKFLOW_PATH,
++        coveredScript: "test:preflight",
++        shell: PREFLIGHT,
++        env: {},
++      },
++      {
++        script: PR_TEST_WORKFLOW_PATH,
++        coveredScript: "test:node",
+         shell: `${PREREQS} && ${NODE}`,
+         env: { [SHARD_ENV]: "1/2", DD_TEST_SESSION_NAME: "node" },
+       },
+       {
+         script: PR_TEST_WORKFLOW_PATH,
++        coveredScript: "test:node",
+         shell: `${PREREQS} && ${NODE}`,
+         env: { [SHARD_ENV]: "2/2", DD_TEST_SESSION_NAME: "node" },
+       },
+       {
+         script: PR_TEST_WORKFLOW_PATH,
++        coveredScript: "test:renderer",
+         shell: `${PREREQS} && ${RENDERER}`,
+         env: {},
+       },
+diff --git a/scripts/lint/desktop-test-lanes.ts b/scripts/lint/desktop-test-lanes.ts
+index cc3a5d3a45..9926063c07 100644
+--- a/scripts/lint/desktop-test-lanes.ts
++++ b/scripts/lint/desktop-test-lanes.ts
+@@ -57,6 +57,7 @@ export function desktopTestCommands(
+     const legs = legsOf(job);
+     return legs.map((leg) => ({
+       script: PR_TEST_WORKFLOW_PATH,
++      coveredScript: suite,
+       shell,
+       env: resolvedEnv(step.env ?? {}, leg, legs.length),
+     }));
+diff --git a/scripts/lint/report-test-lanes-cli.test.ts b/scripts/lint/report-test-lanes-cli.test.ts
+index 45c92a331c..5a6a27d00d 100644
+--- a/scripts/lint/report-test-lanes-cli.test.ts
++++ b/scripts/lint/report-test-lanes-cli.test.ts
+@@ -1,4 +1,6 @@
+ import { spawnSync } from "node:child_process";
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import path from "node:path";
+ import { expect, it } from "vitest";
+ 
+@@ -22,9 +24,103 @@ it("refuses a path argument instead of reporting on the whole branch", {
+   expect(result.error).toBeUndefined();
+   expect(result.stdout).toBe("");
+   expect(result.stderr).toBe(
+-    `test:lanes takes no arguments but --exec or --lane-set-hash, got: ${PATH_ARGUMENT}\n` +
++    `test:lanes takes no arguments but --exec, --lane-set-hash or --plan-json, got: ${PATH_ARGUMENT}\n` +
+       "It always reports every path this branch changed against origin/main " +
+       "(committed, uncommitted and untracked) and cannot be narrowed to chosen paths.\n"
+   );
+   expect(result.status).toBe(1);
+ });
++
++it.each([
++  { change: "apps/desktop/src/main/app.ts", state: "", expected: true },
++  { change: "README.md", state: "", expected: false },
++  {
++    change: "apps/desktop/test/e2e/sessions-priority-group-link.spec.ts",
++    state: "",
++    expected: true,
++  },
++  { change: "apps/desktop/src/main/app.ts", state: "?? dirty", expected: null },
++])(
++  "plans the committed Desktop recipe for $change with state $state",
++  {
++    timeout: TEST_TIMEOUT_MS,
++  },
++  ({ change, state, expected }) => {
++    const bin = mkdtempSync(path.join(tmpdir(), "test-lane-plan-bin-"));
++    const head = "a".repeat(40);
++    const base = "b".repeat(40);
++    try {
++      writeFileSync(
++        path.join(bin, "git"),
++        `#!/bin/sh
++case "$*" in
++  'rev-parse --verify ${head}^{tree}') printf '%s\n' '${head}' ;;
++  'rev-parse --verify HEAD^{commit}') printf '%s\\n' '${head}' ;;
++  'rev-parse --verify origin/main^{commit}') printf '%s\\n' '${base}' ;;
++  'status --porcelain=v1 -z --untracked-files=normal') printf '%s' '${state}' ;;
++  'diff --name-only -z ${base}...${head}') printf '%s\\0' '${change}' ;;
++  'ls-files -z') exec /usr/bin/env -i PATH="$TEST_ORIGINAL_PATH" git "$@" ;;
++  'merge-base ${base} ${head}') printf '%s\n' '${base}' ;;
++  *) printf '%s\\n' "unexpected git: $*" >&2; exit 1 ;;
++esac
++`,
++        { mode: 0o755 }
++      );
++      writeFileSync(
++        path.join(bin, "pnpm"),
++        `#!/bin/sh\nprintf '%s\\n' '{"tasks":[]}'\n`,
++        { mode: 0o755 }
++      );
++      const result = spawnSync(
++        process.execPath,
++        ["--import", TSX_LOADER, CLI, "--plan-json"],
++        {
++          cwd: REPO_ROOT,
++          encoding: "utf8",
++          timeout: SPAWN_TIMEOUT_MS,
++          env: {
++            ...process.env,
++            TEST_ORIGINAL_PATH: process.env.PATH,
++            PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
++          },
++        }
++      );
++      expect(result.error).toBeUndefined();
++      if (expected === null) {
++        expect(result.status).toBe(1);
++        expect(result.stdout).toBe("");
++        expect(result.stderr).toContain("clean checkout");
++      } else {
++        expect(result.status, result.stderr).toBe(0);
++        const plan = JSON.parse(result.stdout);
++        expect(plan).toMatchObject({
++          schema: "vibe.lane-plan/1",
++          head,
++          base,
++          desktop: expected,
++        });
++        expect(plan.planned).toEqual(expect.any(Array));
++        const desktop = expect.objectContaining({
++          surface: "desktop",
++          selection: expect.objectContaining({
++            mode: "targeted",
++            specs: change.endsWith(".spec.ts")
++              ? expect.arrayContaining([change])
++              : expect.not.arrayContaining([
++                  "apps/desktop/test/e2e/sessions-priority-group-link.spec.ts",
++                ]),
++          }),
++        });
++        if (expected) {
++          expect(plan.planned).toContainEqual(desktop);
++        } else {
++          expect(plan.planned).not.toContainEqual(
++            expect.objectContaining({ surface: "desktop" })
++          );
++        }
++      }
++    } finally {
++      rmSync(bin, { recursive: true, force: true });
++    }
++  }
++);
+diff --git a/scripts/lint/report-test-lanes-e2e-env.test.ts b/scripts/lint/report-test-lanes-e2e-env.test.ts
+index 5db9571470..32f68d17bd 100644
+--- a/scripts/lint/report-test-lanes-e2e-env.test.ts
++++ b/scripts/lint/report-test-lanes-e2e-env.test.ts
+@@ -7,7 +7,13 @@
+  * and an unrelated variable reaches all three.
+  */
+ 
+-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import {
++  existsSync,
++  mkdtempSync,
++  readFileSync,
++  rmSync,
++  writeFileSync,
++} from "node:fs";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import { afterEach, beforeEach, describe, expect, it } from "vitest";
+@@ -30,12 +36,24 @@ const PERSONA_ENV = [
+   "SEED_SANDBOX_ORG_NAME",
+   "SEED_SANDBOX_USER_EMAIL",
+ ] as const;
+-const TOUCHED = ["PATH", UNRELATED, ...PERSONA_ENV] as const;
++const TOUCHED = [
++  "PATH",
++  UNRELATED,
++  "DISPLAY",
++  "WAYLAND_DISPLAY",
++  "XDG_RUNTIME_DIR",
++  "DESKTOP_E2E_SHARD",
++  "VITEST_SHARD",
++  ...PERSONA_ENV,
++] as const;
++const nativePlatform = process.platform;
+ 
+ describe("--exec keeps the e2e persona's variables out of non-e2e lanes", () => {
+   const saved = new Map<string, string | undefined>();
+   let dir = "";
+   let log = "";
++  let display = "";
++  let runtime = "";
+ 
+   beforeEach(() => {
+     for (const key of TOUCHED) {
+@@ -43,12 +61,14 @@ describe("--exec keeps the e2e persona's variables out of non-e2e lanes", () =>
+     }
+     dir = mkdtempSync(path.join(tmpdir(), "iss15009-"));
+     log = path.join(dir, "env.log");
++    display = path.join(dir, "display.log");
++    runtime = path.join(dir, "runtime.log");
+     const reads = [UNRELATED, ...PERSONA_ENV]
+       .map((key) => `\${${key}-${UNSET}}`)
+       .join("|");
+     writeFileSync(
+       path.join(dir, "pnpm"),
+-      `#!/bin/sh\nprintf '%s\\n' "${reads}" >> "${log}"\n`,
++      `#!/bin/sh\nprintf '%s\\n' "${reads}" >> "${log}"\nprintf '%s|%s\\n' "\${DISPLAY-}" "\${WAYLAND_DISPLAY-}" >> "${display}"\nprintf '%s\\n' "\${XDG_RUNTIME_DIR-}" >> "${runtime}"\n`,
+       { mode: 0o755 }
+     );
+     process.env.PATH = `${dir}${path.delimiter}${saved.get("PATH") ?? ""}`;
+@@ -59,6 +79,7 @@ describe("--exec keeps the e2e persona's variables out of non-e2e lanes", () =>
+   });
+ 
+   afterEach(() => {
++    Object.defineProperty(process, "platform", { value: nativePlatform });
+     for (const [key, value] of saved) {
+       if (value === undefined) {
+         Reflect.deleteProperty(process.env, key);
+@@ -85,12 +106,118 @@ describe("--exec keeps the e2e persona's variables out of non-e2e lanes", () =>
+     });
+   });
+ 
+-  it("spawns desktop-e2e with every one of them", () => {
++  it("attests the actual Vitest shard inherited by the package test child", () => {
++    process.env.VITEST_SHARD = "1/3";
++    expect(runLaneCommand({ script: "test:affected" })).toMatchObject({
++      status: 0,
++      selection: { shard: { index: 1, total: 3 } },
++    });
++  });
++
++  it.each(["unknown", " "])(
++    "preserves the inherited Vitest shard %j when the producer cannot resolve it",
++    (shard) => {
++      process.env.VITEST_SHARD = shard;
++      expect(runLaneCommand({ script: "test:affected" })).toMatchObject({
++        status: 0,
++        selection: {
++          mode: "targeted",
++          shard: null,
++          selectors: { VITEST_SHARD: shard },
++        },
++      });
++    }
++  );
++
++  it.each(["targeted", "full"] as const)(
++    "reports %s coverage from the browser recipe",
++    (mode) => {
++      const spec = "e2e/auth.spec.ts";
++      const changes = [
++        spec,
++        mode === "targeted"
++          ? API_SOURCE
++          : "e2e/helpers/agent-component-inventory-page.ts",
++      ];
++      writeFileSync(
++        path.join(dir, "bash"),
++        `#!/bin/sh
++if [ "$1" = "-ec" ] && [ "$2" = "e2e/run-containerized.sh" ]; then
++  exit 0
++fi
++exec /bin/bash "$@"
++`,
++        { mode: 0o755 }
++      );
++      const recipe = browserE2eLane(changes);
++      if (!recipe) {
++        throw new Error("the Browser planner did not select its recipe");
++      }
++      const run = runLaneCommand(recipe.ci);
++      expect(run).toMatchObject({
++        status: 0,
++        selection: {
++          mode,
++          specs: mode === "targeted" ? [spec] : [],
++          shard: null,
++          selectors: expect.objectContaining({
++            E2E_QUARANTINE_TAG: "@quarantine",
++            E2E_QUARANTINE_SIGNAL_PASS: "0",
++          }),
++        },
++      });
++    }
++  );
++
++  it("spawns desktop-e2e with its private display and every one of them", () => {
++    Object.defineProperty(process, "platform", { value: "linux" });
++    process.env.DISPLAY = ":42";
++    process.env.WAYLAND_DISPLAY = "interactive";
++    process.env.XDG_RUNTIME_DIR = dir;
++    process.env.DESKTOP_E2E_SHARD = "1/3";
++    writeFileSync(
++      path.join(dir, "dbus-run-session"),
++      '#!/bin/sh\nshift\nexec "$@"\n',
++      { mode: 0o755 }
++    );
++    writeFileSync(
++      path.join(dir, "gnome-keyring-daemon"),
++      "#!/bin/sh\ncat >/dev/null\n",
++      { mode: 0o755 }
++    );
++    writeFileSync(
++      path.join(dir, "xvfb-run"),
++      '#!/bin/sh\nshift 2\nDISPLAY=:99 exec "$@"\n',
++      { mode: 0o755 }
++    );
+     const lane = desktopE2eLane([DESKTOP_SOURCE]);
+     if (lane === undefined) {
+       throw new Error(`${DESKTOP_SOURCE} must match the desktop_e2e filter`);
+     }
+-    expect(spawned(lane.ci)).toEqual({ status: 0, env: persona });
++    const result = runLaneCommand(lane.ci);
++    expect(result).toMatchObject({
++      status: 0,
++      selection: { mode: "targeted", shard: { index: 1, total: 3 } },
++    });
++    expect(readFileSync(log, "utf8").trim()).toBe(persona);
++    expect(readFileSync(display, "utf8").trim()).toBe(":99|");
++    const privateRuntime = readFileSync(runtime, "utf8").trim();
++    expect(privateRuntime).not.toBe(dir);
++    expect(path.basename(privateRuntime).startsWith("desktop-lane-")).toBe(
++      true
++    );
++    expect(existsSync(privateRuntime)).toBe(false);
++  });
++
++  it("starts no Desktop test child on an unsupported host", () => {
++    Object.defineProperty(process, "platform", { value: "darwin" });
++    const lane = desktopE2eLane([DESKTOP_SOURCE]);
++    if (!lane) {
++      throw new Error("the Desktop planner did not select its recipe");
++    }
++    const run = runLaneCommand(lane.ci);
++    expect(existsSync(log)).toBe(false);
++    expect(run.error?.message).toContain("needs the displayless Linux");
+   });
+ 
+   it("spawns the browser e2e lane with every one of them", () => {
+diff --git a/scripts/lint/report-test-lanes.ts b/scripts/lint/report-test-lanes.ts
+index 9782c9fea1..43a11e4b73 100644
+--- a/scripts/lint/report-test-lanes.ts
++++ b/scripts/lint/report-test-lanes.ts
+@@ -8,7 +8,10 @@ import { execFileSync, spawnSync } from "node:child_process";
+ import path from "node:path";
+ import { pathToFileURL } from "node:url";
+ import { SCRIPT_LANES, selectSuites } from "../ci/affected-script-suites.ts";
+-import { LANE_SET_HASH_FLAG } from "../ci/local-ci-attestation.ts";
++import {
++  LANE_SET_HASH_FLAG,
++  workingTreeClean,
++} from "../ci/local-ci-attestation.ts";
+ import { execTurbo } from "../exec-turbo.ts";
+ import { splitGitNulPaths } from "../git-nul-paths.ts";
+ import { TEST_CACHED_EXCLUDED_PACKAGE } from "../test-cached.ts";
+@@ -41,7 +44,16 @@ import {
+ } from "./path-filtered-workflow-lanes.ts";
+ import { PR_TEST_WORKFLOW_PATH } from "./pr-test-path-filters.ts";
+ import { type ScriptsTscLane, scriptsTscLanes } from "./scripts-tsc-steps.ts";
++import { launchDesktopLane } from "./test-lanes-desktop-launch.ts";
+ import { runPrePr } from "./test-lanes-exec.ts";
++import {
++  captureLaneSource,
++  LANE_BASE_REF,
++  type LaneSource,
++  laneRevision,
++  laneSelection,
++  plannedReceiptLegs,
++} from "./test-lanes-receipt.ts";
+ import {
+   isE2eOnlyEnv,
+   type LanePlanInputs,
+@@ -54,11 +66,12 @@ import {
+ import { TIER_EXEMPTIONS } from "./test-tier-reachability.ts";
+ import { workspaceGroups } from "./workspace-groups.ts";
+ 
+-export const BASE_REF = "origin/main";
++export const BASE_REF = LANE_BASE_REF;
+ 
+ const PROBE_TIMEOUT_MS = 120_000;
+ 
+ const EXEC_FLAG = "--exec";
++const PLAN_JSON_FLAG = "--plan-json";
+ 
+ const SUITE_NARROWING_ENV = "AFFECTED_SCRIPT_SUITES";
+ 
+@@ -116,6 +129,8 @@ export type LaneCiCommand = {
+   readonly database?: CiDatabase;
+   /** e2e-test.yml's `e2e` or `desktop-e2e`: the only lanes `--exec` hands the e2e persona's variables ({@link isE2eOnlyEnv}). */
+   readonly e2e?: true;
++  readonly surface?: "desktop" | "web";
++  readonly coveredScript?: string;
+ };
+ 
+ export function formatLaneReport(report: LaneReport): string {
+@@ -444,17 +459,72 @@ export function readAffectedFilter(
+   );
+ }
+ 
++function committedChangedPaths(
++  source: Pick<LaneSource, "head" | "base">
++): string[] {
++  return gitPaths(
++    ["diff", "--name-only", "-z", `${source.base}...${source.head}`],
++    REPO_ROOT
++  );
++}
++
++function committedAffectedFilter(
++  source: Pick<LaneSource, "head" | "base">
++): string {
++  const base = execFileSync("git", ["merge-base", source.base, source.head], {
++    cwd: REPO_ROOT,
++    encoding: "utf8",
++  }).trim();
++  return `...[${base}]`;
++}
++
++function printCommittedLanePlan(source: LaneSource, report: LaneReport): void {
++  if (
++    laneRevision(REPO_ROOT, "HEAD^{commit}") !== source.head ||
++    laneRevision(REPO_ROOT, `${BASE_REF}^{commit}`) !== source.base ||
++    !workingTreeClean(REPO_ROOT)
++  ) {
++    throw new Error("test:lanes source changed during committed planning");
++  }
++  const planned = plannedReceiptLegs(
++    reportLanes(report, {
++      packageDirectories: workspacePackageDirectories(),
++      replayRefusal: undefined,
++      env: {},
++      caps: undefined,
++    }),
++    (ci) => laneSelection(ci, laneEnv(ci, {}))
++  );
++  process.stdout.write(
++    `${JSON.stringify({
++      schema: "vibe.lane-plan/1",
++      head: source.head,
++      base: source.base,
++      desktop: report.desktopE2e !== undefined,
++      planned,
++    })}\n`
++  );
++}
++
+ async function main(args: readonly string[]): Promise<void> {
++  const planOnly = args[0] === PLAN_JSON_FLAG && args.length === 1;
+   const unsupported = args.filter(
+     (arg) => arg !== EXEC_FLAG && arg !== LANE_SET_HASH_FLAG
+   );
+-  if (unsupported.length > 0) {
++  if (!planOnly && unsupported.length > 0) {
+     throw new Error(unsupportedArgumentsMessage(unsupported));
+   }
+   const laneSetOnly = args.includes(LANE_SET_HASH_FLAG);
+   const exec = args.includes(EXEC_FLAG);
+-
+-  const affected = readAffectedFilter();
++  const source = exec || planOnly ? captureLaneSource(REPO_ROOT) : null;
++  if (planOnly && source === null) {
++    throw new Error(
++      "test:lanes plan needs a clean checkout and a fetched origin/main"
++    );
++  }
++  const affected = source
++    ? { filter: committedAffectedFilter(source) }
++    : readAffectedFilter();
+   if ("reason" in affected) {
+     process.stdout.write(
+       `${affected.reason}, so no affected set can be computed.\n` +
+@@ -468,10 +538,14 @@ async function main(args: readonly string[]): Promise<void> {
+ 
+   const dryRun = probeTurboTest(affected.filter);
+   const report = laneReportFor({
+-    changedPaths: readChangedPaths(),
++    changedPaths: source ? committedChangedPaths(source) : readChangedPaths(),
+     inGraphPackages: executableTestPackages(dryRun),
+     lanes: await loadOutOfGraphLanes(),
+   });
++  if (planOnly && source !== null) {
++    printCommittedLanePlan(source, report);
++    return;
++  }
+ 
+   if (laneSetOnly) {
+     process.stdout.write(`${reportLaneSetHash(report)}\n`);
+@@ -482,7 +556,9 @@ async function main(args: readonly string[]): Promise<void> {
+   if (exec) {
+     process.exitCode = await runPrePr(report, databaseTestPackages(dryRun), {
+       plan: (host) => reportLanes(report, host),
++      source,
+       runCommand: runLaneCommand,
++      plannedSelection: (ci) => laneSelection(ci, laneEnv(ci, {})),
+     });
+   }
+ }
+@@ -548,7 +624,7 @@ if (
+ 
+ function unsupportedArgumentsMessage(args: readonly string[]): string {
+   return (
+-    `test:lanes takes no arguments but ${EXEC_FLAG} or ${LANE_SET_HASH_FLAG}, got: ${args.join(" ")}\n` +
++    `test:lanes takes no arguments but ${EXEC_FLAG}, ${LANE_SET_HASH_FLAG} or ${PLAN_JSON_FLAG}, got: ${args.join(" ")}\n` +
+     `It always reports every path this branch changed against ${BASE_REF} ` +
+     "(committed, uncommitted and untracked) and cannot be narrowed to chosen paths."
+   );
+@@ -616,13 +692,17 @@ export function runLaneCommand(ci: LaneCiCommand): LaneRun {
+     ci.shell === undefined
+       ? ["pnpm", pnpmArgs(ci)]
+       : ["bash", ["-ec", ci.shell]];
+-  const run = spawnSync(command, args, {
+-    cwd: REPO_ROOT,
+-    env: laneEnv(ci),
+-    stdio: "inherit",
+-  });
++  const env = laneEnv(ci);
++  Reflect.deleteProperty(env, "BASH_ENV");
++  Reflect.deleteProperty(env, "ENV");
++  const options = { cwd: REPO_ROOT, env, stdio: "inherit" } as const;
++  const run =
++    ci.surface === "desktop"
++      ? launchDesktopLane(command, args, options)
++      : spawnSync(command, args, options);
++  const selection = laneSelection(ci, env);
+   return run.error === undefined
+-    ? { status: run.status, signal: run.signal }
++    ? { status: run.status, signal: run.signal, selection }
+     : { status: run.status, signal: run.signal, error: run.error };
+ }
+ 
+diff --git a/scripts/lint/test-lane-caps.test.ts b/scripts/lint/test-lane-caps.test.ts
+index 4ddd60d48b..60c03bbcd9 100644
+--- a/scripts/lint/test-lane-caps.test.ts
++++ b/scripts/lint/test-lane-caps.test.ts
+@@ -72,6 +72,7 @@ describe("the heavy packages", () => {
+     expect(lanes).toEqual([
+       {
+         name: `turbo test ${LIB}`,
++        packages: [LIB],
+         mode: LaneMode.Executed,
+         command: {
+           script: "test:affected",
+@@ -84,11 +85,13 @@ describe("the heavy packages", () => {
+       },
+       ...desktopTestCommands().map((command) => ({
+         name: renderCiCommand(command),
++        packages: [TEST_CACHED_EXCLUDED_PACKAGE],
+         mode: LaneMode.Executed,
+         command,
+       })),
+       {
+         name: `turbo test ${STORYBOOK}`,
++        packages: [STORYBOOK],
+         mode: LaneMode.Replayed,
+         command: {
+           script: TEST_CACHED,
+@@ -113,11 +116,13 @@ describe("the heavy packages", () => {
+     expect(plan(report, CAPS)).toEqual([
+       {
+         name: `pnpm ${LINT}`,
++        packages: [SCRIPTS],
+         mode: LaneMode.Executed,
+         command: { script: LINT, args: [workersArg(5)] },
+       },
+       {
+         name: `pnpm ${HARNESS}`,
++        packages: [SCRIPTS],
+         mode: LaneMode.Executed,
+         command: { script: HARNESS },
+       },
+@@ -137,6 +142,7 @@ describe("the heavy packages", () => {
+ 
+     expect(plan(report, CAPS).at(-1)).toEqual({
+       name: `turbo test ${SCRIPTS}`,
++      packages: [SCRIPTS],
+       mode: LaneMode.Replayed,
+       command: {
+         script: TEST_CACHED,
+diff --git a/scripts/lint/test-lanes-desktop-launch.ts b/scripts/lint/test-lanes-desktop-launch.ts
+new file mode 100644
+index 0000000000..534ae6d408
+--- /dev/null
++++ b/scripts/lint/test-lanes-desktop-launch.ts
+@@ -0,0 +1,79 @@
++import { type SpawnSyncOptions, spawnSync } from "node:child_process";
++import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import path from "node:path";
++
++const DISPLAYLESS_SESSION = [
++  "set -eo pipefail",
++  'printf %s "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1',
++  'exec xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"',
++].join("\n");
++const HARNESS_TOOLS = ["dbus-run-session", "gnome-keyring-daemon", "xvfb-run"];
++const INTERACTIVE_SESSION = [
++  "DISPLAY",
++  "WAYLAND_DISPLAY",
++  "XAUTHORITY",
++  "XDG_RUNTIME_DIR",
++  "DBUS_SESSION_BUS_ADDRESS",
++  "BASH_ENV",
++  "ENV",
++  "PWDEBUG",
++];
++
++function available(tool: string, shellPath: string): boolean {
++  return shellPath
++    .split(path.delimiter)
++    .filter(Boolean)
++    .some((directory) => {
++      try {
++        accessSync(path.resolve(directory, tool), constants.X_OK);
++        return true;
++      } catch {
++        return false;
++      }
++    });
++}
++
++export function launchDesktopLane(
++  command: string,
++  args: readonly string[],
++  options: SpawnSyncOptions
++) {
++  const env = { ...options.env };
++  if (
++    process.platform !== "linux" ||
++    !HARNESS_TOOLS.every((tool) => available(tool, env.PATH ?? ""))
++  ) {
++    return {
++      status: null,
++      signal: null,
++      error: new Error(
++        "Desktop E2E needs the displayless Linux D-Bus, keyring and Xvfb harness. The runner did not start."
++      ),
++    };
++  }
++  for (const key of INTERACTIVE_SESSION) {
++    Reflect.deleteProperty(env, key);
++  }
++  const runtime = mkdtempSync(path.join(tmpdir(), "desktop-lane-"));
++  env.XDG_RUNTIME_DIR = runtime;
++  try {
++    return spawnSync(
++      "dbus-run-session",
++      [
++        "--",
++        "bash",
++        "--noprofile",
++        "--norc",
++        "-c",
++        DISPLAYLESS_SESSION,
++        "desktop-e2e",
++        command,
++        ...args,
++      ],
++      { ...options, env }
++    );
++  } finally {
++    rmSync(runtime, { recursive: true, force: true });
++  }
++}
+diff --git a/scripts/lint/test-lanes-exec.ts b/scripts/lint/test-lanes-exec.ts
+index 12ce8221c3..cf489fa97a 100644
+--- a/scripts/lint/test-lanes-exec.ts
++++ b/scripts/lint/test-lanes-exec.ts
+@@ -52,17 +52,26 @@ import {
+   runtimeFacts,
+   watchInterrupts,
+ } from "./test-lanes-attribution.ts";
++import {
++  captureLaneSource,
++  type LaneSelection,
++  type LaneSource,
++  laneSelection,
++  publishLaneReceipt,
++} from "./test-lanes-receipt.ts";
+ import {
+   attestRun,
+   credentialEnv,
+   diffGuardBaseSha,
+   exitStatus,
+   formatRunSummary,
++  LaneMode,
+   type LanePlanInputs,
+   type LaneRun,
+   type PlannedLane,
+   recordTestLanesRun,
+   replayedEveryTask,
++  TEST_AFFECTED,
+   TEST_CACHED,
+ } from "./test-lanes-run.ts";
+ 
+@@ -80,6 +89,8 @@ export type PrePrLanes = {
+     >
+   ) => PlannedLane[];
+   readonly runCommand: (ci: LaneCiCommand) => LaneRun;
++  readonly source?: LaneSource | null;
++  readonly plannedSelection?: (ci: LaneCiCommand) => LaneSelection;
+ };
+ 
+ /**
+@@ -90,7 +101,12 @@ export type PrePrLanes = {
+ export async function runPrePr(
+   report: { readonly inGraphPackages: readonly string[] },
+   databasePackages: readonly string[],
+-  { plan, runCommand }: PrePrLanes
++  {
++    plan,
++    runCommand,
++    source = captureLaneSource(REPO_ROOT),
++    plannedSelection = (ci) => laneSelection(ci, ci.env ?? {}),
++  }: PrePrLanes
+ ): Promise<number> {
+   const startedAt = new Date();
+   const loadAverage = loadavg();
+@@ -180,6 +196,16 @@ export async function runPrePr(
+     },
+     runGh
+   );
++  if (
++    interruptedBy === undefined &&
++    results.some((result) => result.mode === LaneMode.Executed) &&
++    exitStatus(results) === 0 &&
++    !publishLaneReceipt(REPO_ROOT, { source, lanes, results, plannedSelection })
++  ) {
++    process.stderr.write(
++      "test:lanes: no Vibe lane receipt was published. Run from an unchanged, clean head with a fetched origin/main and an authenticated GitHub user with commit status write access.\n"
++    );
++  }
+   return interruptedBy === undefined
+     ? exitStatus(results)
+     : interruptedExitStatus(interruptedBy);
+@@ -271,6 +297,9 @@ function runPrePrLane(
+   headSha: string,
+   runCommand: (ci: LaneCiCommand) => LaneRun
+ ): LaneRun {
++  if (ci.script === TEST_AFFECTED) {
++    return runCommand({ ...ci, args: [...(ci.args ?? []), "--force"] });
++  }
+   if (ci.script !== TEST_CACHED) {
+     return runCommand(ci);
+   }
+@@ -282,6 +311,7 @@ function runPrePrLane(
+     : "";
+   return {
+     ...run,
++    receiptMode: LaneMode.Replayed,
+     replayed: replayedEveryTask(appended, { sha: headSha, checkout, gitDir }),
+   };
+ }
+diff --git a/scripts/lint/test-lanes-receipt.test.ts b/scripts/lint/test-lanes-receipt.test.ts
+new file mode 100644
+index 0000000000..80cdbd88bd
+--- /dev/null
++++ b/scripts/lint/test-lanes-receipt.test.ts
+@@ -0,0 +1,253 @@
++import { spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
++import {
++  existsSync,
++  mkdtempSync,
++  readFileSync,
++  rmSync,
++  writeFileSync,
++} from "node:fs";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import {
++  commitAll,
++  git,
++  tempRepoWithMain,
++  writeRepoFile,
++} from "./temp-git-repo.test-helpers.ts";
++import { LaneMode } from "./test-lanes-run.ts";
++
++const fixture = vi.hoisted(() => ({ root: "" }));
++vi.mock("./affected-test-lanes.ts", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("./affected-test-lanes.ts")>()),
++  get REPO_ROOT() {
++    return fixture.root;
++  },
++}));
++vi.mock("./packaged-lanes.ts", () => ({
++  workspacePackageDirectories: () => new Map(),
++}));
++vi.mock("./ci-postgres.ts", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("./ci-postgres.ts")>()),
++  runLanesWithCiPostgres: async (
++    plan: (
++      reason: string | undefined
++    ) => import("./test-lanes-run.ts").PlannedLane[],
++    run: (
++      ci: import("./report-test-lanes.ts").LaneCiCommand
++    ) => import("./test-lanes-run.ts").LaneRun
++  ) => {
++    const { runLanes } = await import("./test-lanes-run.ts");
++    const lanes = plan(undefined);
++    return { lanes, results: runLanes(lanes, run) };
++  },
++  testShardDatabase: () => undefined,
++}));
++
++const owned: string[] = [];
++let ghLog: string;
++let head: string;
++let base: string;
++
++beforeEach(() => {
++  vi.resetModules();
++  fixture.root = tempRepoWithMain(owned, { "app.txt": "base" });
++  git(fixture.root, [
++    "remote",
++    "add",
++    "origin",
++    "https://github.com/acme/repo.git",
++  ]);
++  base = git(fixture.root, ["rev-parse", "origin/main"]);
++  writeRepoFile(fixture.root, "app.txt", "change");
++  commitAll(fixture.root, "change");
++  head = git(fixture.root, ["rev-parse", "HEAD"]);
++  const bin = mkdtempSync(path.join(tmpdir(), "vibe-receipt-bin-"));
++  owned.push(bin);
++  ghLog = path.join(bin, "gh-args");
++  writeFileSync(
++    path.join(bin, "gh"),
++    `#!/bin/sh
++printf '%s\\n' "$*" >> "${ghLog}"
++if [ "$2" = user ]; then printf '%s\\n' '{"id":42,"login":"reviewer"}'; fi
++`,
++    { mode: 0o755 }
++  );
++  vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
++});
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.restoreAllMocks();
++  for (const dir of owned.splice(0)) {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++function receiptDir() {
++  return path.join(fixture.root, ".git", "vibe-lane-receipts");
++}
++
++const fullSelection = {
++  mode: "full",
++  specs: [],
++  shard: null,
++  selectors: {},
++} as const;
++
++async function run(
++  change: () => void = () => undefined,
++  mode: LaneMode | "none" = LaneMode.Executed
++) {
++  const { runPrePr } = await import("./test-lanes-exec.ts");
++  return runPrePr({ inGraphPackages: [] }, [], {
++    plan: () =>
++      mode === "none"
++        ? []
++        : [
++            {
++              name: "turbo test @repo/app",
++              mode,
++              command: { script: "test:affected" },
++              packages: ["@repo/app"],
++            },
++          ],
++    runCommand: () => {
++      change();
++      return { status: 0, signal: null, selection: fullSelection };
++    },
++  });
++}
++
++it("executes each changed package instead of attesting a warm Turbo cache hit", async () => {
++  const { runPrePr } = await import("./test-lanes-exec.ts");
++  const { planLanes } = await import("./test-lanes-run.ts");
++  const marker = path.join(path.dirname(ghLog), "started");
++  const wrapper = path.join(import.meta.dirname, "..", "test-affected.sh");
++  writeFileSync(
++    path.join(path.dirname(ghLog), "turbo"),
++    `#!/bin/sh
++for arg in "$@"; do
++  if [ "$arg" = "--force" ]; then
++    printf '%s\n' started > "${marker}"
++  fi
++done
++exit 0
++`,
++    { mode: 0o755 }
++  );
++  const started = await runPrePr({ inGraphPackages: ["analytics"] }, [], {
++    plan: (host) =>
++      planLanes({
++        ...host,
++        changedPaths: ["packages/analytics/app.ts"],
++        inGraphPackages: ["analytics"],
++        packageDirectories: new Map([["analytics", "packages/analytics"]]),
++        ciLanes: [],
++        manualJobs: [],
++        packagedLanes: new Map(),
++      }),
++    runCommand: (ci) => {
++      const result = spawnSync("sh", [wrapper, ...(ci.args ?? [])], {
++        cwd: fixture.root,
++      });
++      return {
++        status: result.status,
++        signal: result.signal,
++        selection: fullSelection,
++      };
++    },
++  });
++  expect(started).toBe(0);
++  expect(existsSync(marker)).toBe(true);
++});
++
++it("publishes one exact source-bound receipt after test:lanes completes", async () => {
++  const output = vi.spyOn(process.stdout, "write");
++  const code = await run();
++  expect(code).toBe(0);
++  const prefix = "VIBE_LANE_RECEIPT ";
++  const lines = output.mock.calls.flatMap(([chunk]) =>
++    String(chunk).split("\n")
++  );
++  const [marker] = lines.filter((line) => line.startsWith(prefix));
++  if (!marker) {
++    throw new Error("test:lanes did not emit a receipt");
++  }
++  const bytes = Buffer.from(marker.slice(prefix.length), "base64url");
++  const digest = createHash("sha256").update(bytes).digest("hex");
++  expect(readFileSync(path.join(receiptDir(), `${digest}.json`))).toEqual(
++    bytes
++  );
++  expect(JSON.parse(bytes.toString("utf8"))).toEqual({
++    schema: "vibe.lane-receipt/1",
++    recipe: "native:test-lanes",
++    repository: "acme/repo",
++    issuer: { provider: "github", id: 42, login: "reviewer" },
++    source: {
++      head,
++      tree: git(fixture.root, ["rev-parse", "HEAD^{tree}"]),
++      base,
++      headAtEnd: head,
++      cleanAtStart: true,
++      cleanAtEnd: true,
++    },
++    runId: expect.any(String),
++    planned: [
++      {
++        id: "turbo test @repo/app",
++        surface: "package",
++        packages: ["@repo/app"],
++        script: "test",
++        selection: fullSelection,
++      },
++    ],
++    executed: [
++      {
++        id: "turbo test @repo/app",
++        mode: LaneMode.Executed,
++        exitCode: 0,
++        selection: fullSelection,
++      },
++    ],
++  });
++  expect(readFileSync(ghLog, "utf8")).toContain(
++    `repos/acme/repo/statuses/${head} -f state=success -f context=local-ci/vibe-receipt-v1 -f description=sha256:${digest}`
++  );
++});
++
++it.each(["dirty start", "dirty end", "moved head", "moved base"])(
++  "publishes no receipt with a %s",
++  async (condition) => {
++    if (condition === "dirty start") {
++      writeRepoFile(fixture.root, "dirty.txt", "dirty");
++    }
++    await run(() => {
++      if (condition === "dirty end") {
++        writeRepoFile(fixture.root, "dirty.txt", "dirty");
++      } else if (condition === "moved head") {
++        writeRepoFile(fixture.root, "other.txt", "new");
++        commitAll(fixture.root, "moved");
++      } else if (condition === "moved base") {
++        git(fixture.root, ["update-ref", "refs/remotes/origin/main", head]);
++      }
++    });
++    expect(existsSync(receiptDir())).toBe(false);
++    expect(
++      existsSync(ghLog) &&
++        readFileSync(ghLog, "utf8").includes("local-ci/vibe-receipt-v1")
++    ).toBe(false);
++  }
++);
++
++it.each(["none", LaneMode.Replayed] as const)(
++  "publishes no witness when no leg executes (%s)",
++  async (mode) => {
++    expect(await run(undefined, mode)).toBe(0);
++    expect(existsSync(receiptDir())).toBe(false);
++    expect(readFileSync(ghLog, "utf8")).not.toContain(
++      "local-ci/vibe-receipt-v1"
++    );
++  }
++);
+diff --git a/scripts/lint/test-lanes-receipt.ts b/scripts/lint/test-lanes-receipt.ts
+new file mode 100644
+index 0000000000..98c6f42cff
+--- /dev/null
++++ b/scripts/lint/test-lanes-receipt.ts
+@@ -0,0 +1,326 @@
++import { spawnSync } from "node:child_process";
++import { createHash, randomUUID } from "node:crypto";
++import { mkdirSync, writeFileSync } from "node:fs";
++import path from "node:path";
++import { VITEST_SHARD_ENV } from "@repo/vitest-config";
++import { z } from "zod";
++import { selectedSpecFiles } from "../../apps/desktop/test/e2e-selection.ts";
++import { workingTreeClean } from "../ci/local-ci-attestation.ts";
++import { parseRemoteRepository } from "../ci/merge-queue-remediation-policy.ts";
++import { execGit, spawnGit } from "../exec-git.ts";
++import { CONTAINERIZED_WEB_E2E, selectedWebSpecs } from "./browser-e2e-lane.ts";
++import type { LaneCiCommand } from "./report-test-lanes.ts";
++import {
++  LaneMode,
++  LaneOutcome,
++  type LaneResult,
++  type PlannedLane,
++} from "./test-lanes-run.ts";
++
++const OID = /^[0-9a-f]{40}$/u;
++const SHARD = /^(\d{1,3})\/(\d{1,3})$/u;
++const CONTEXT = "local-ci/vibe-receipt-v1";
++const RECEIPT_DIR = "vibe-lane-receipts";
++const ISSUER = z.object({
++  id: z.number().int().positive(),
++  login: z.string().min(1),
++});
++
++export type LaneSelection = {
++  readonly mode: "full" | "targeted";
++  readonly specs: readonly string[];
++  readonly shard: { readonly index: number; readonly total: number } | null;
++  readonly selectors: Readonly<Record<string, string>>;
++};
++
++export type LaneSource = {
++  readonly head: string;
++  readonly tree: string;
++  readonly base: string;
++};
++
++export const LANE_BASE_REF = "origin/main";
++
++export function laneRevision(
++  worktree: string,
++  ref: string
++): string | undefined {
++  const revision = spawnGit(["rev-parse", "--verify", ref], { cwd: worktree });
++  const value = revision.stdout?.trim();
++  return revision.status === 0 && value !== undefined && OID.test(value)
++    ? value
++    : undefined;
++}
++
++export function captureLaneSource(worktree: string): LaneSource | null {
++  if (!workingTreeClean(worktree)) {
++    return null;
++  }
++  const head = laneRevision(worktree, "HEAD^{commit}");
++  const base = laneRevision(worktree, `${LANE_BASE_REF}^{commit}`);
++  const tree = head && laneRevision(worktree, `${head}^{tree}`);
++  return head && base && tree ? { head, base, tree } : null;
++}
++
++function readShard(value: string | undefined): LaneSelection["shard"] {
++  const match = SHARD.exec(value?.trim() ?? "");
++  const index = Number(match?.[1]);
++  const total = Number(match?.[2]);
++  return index > 0 && index <= total ? { index, total } : null;
++}
++
++const DESKTOP_SELECTION = [
++  "DESKTOP_E2E_CHANGED_SPECS",
++  "DESKTOP_E2E_SMOKE_TAG",
++  "DESKTOP_E2E_SPECS",
++  "DESKTOP_E2E_PROJECTS",
++] as const;
++const WEB_SELECTION = [
++  "E2E_CHANGED_SPECS",
++  "E2E_SMOKE_TAG",
++  "E2E_QUARANTINE_TAG",
++  "E2E_QUARANTINE_SIGNAL_PASS",
++] as const;
++const SCRIPT_SELECTION = ["AFFECTED_SCRIPT_SUITES"] as const;
++
++const E2E_SELECTION = {
++  desktop: { keys: DESKTOP_SELECTION, shard: "DESKTOP_E2E_SHARD" },
++  web: { keys: WEB_SELECTION, shard: "E2E_SHARD" },
++} as const;
++
++function desktopSpecs(
++  ci: LaneCiCommand,
++  env: NodeJS.ProcessEnv
++): readonly string[] {
++  if (
++    ci.surface !== "desktop" ||
++    ci.args?.length ||
++    env.DESKTOP_E2E_SPECS?.trim() ||
++    env.DESKTOP_E2E_PROJECTS?.trim()
++  ) {
++    return [];
++  }
++  const smokeTag = env.DESKTOP_E2E_SMOKE_TAG;
++  const changedSpecs = env.DESKTOP_E2E_CHANGED_SPECS;
++  return (
++    selectedSpecFiles({
++      ...(smokeTag === undefined ? {} : { smokeTag }),
++      ...(changedSpecs === undefined ? {} : { changedSpecs }),
++    })
++      ?.map((file) => `apps/desktop/test/e2e/${file}`)
++      .sort() ?? []
++  );
++}
++
++export function laneSelection(
++  ci: LaneCiCommand,
++  env: NodeJS.ProcessEnv
++): LaneSelection {
++  const e2e = ci.surface === undefined ? undefined : E2E_SELECTION[ci.surface];
++  const keys = e2e?.keys ?? SCRIPT_SELECTION;
++  const selectors = Object.fromEntries(
++    keys.flatMap((key) => {
++      const value = env[key];
++      return value?.trim() ? [[key, value] as const] : [];
++    })
++  );
++  const shardEnv =
++    e2e?.shard ??
++    (ci.coveredScript === "test:node" ? "NODE_TEST_SHARD" : VITEST_SHARD_ENV);
++  const rawShard = env[shardEnv];
++  const shard = readShard(rawShard);
++  if (rawShard && (!shard || rawShard !== `${shard.index}/${shard.total}`)) {
++    selectors[shardEnv] = rawShard;
++  }
++  if (!e2e && shardEnv !== VITEST_SHARD_ENV && env[VITEST_SHARD_ENV]) {
++    selectors[VITEST_SHARD_ENV] = env[VITEST_SHARD_ENV];
++  }
++  if (e2e && ci.args?.length) {
++    selectors.argv = JSON.stringify(ci.args);
++  }
++  const webRecipe =
++    ci.surface === "web" &&
++    ci.coveredScript === CONTAINERIZED_WEB_E2E &&
++    ci.shell === CONTAINERIZED_WEB_E2E;
++  const selected = Object.keys(selectors).some((key) => {
++    if (!webRecipe) {
++      return true;
++    }
++    return !(
++      (key === "E2E_QUARANTINE_TAG" && selectors[key] === "@quarantine") ||
++      (key === "E2E_QUARANTINE_SIGNAL_PASS" && selectors[key] === "0")
++    );
++  });
++  const targeted =
++    selected ||
++    (ci.surface === "web" && !webRecipe) ||
++    (ci.shell !== undefined && ci.coveredScript === undefined);
++  return {
++    mode: targeted ? "targeted" : "full",
++    specs:
++      webRecipe && !ci.args?.length
++        ? selectedWebSpecs(env)
++        : desktopSpecs(ci, env),
++    shard,
++    selectors,
++  };
++}
++
++type ReceiptRun = {
++  readonly source: LaneSource | null;
++  readonly lanes: readonly PlannedLane[];
++  readonly results: readonly LaneResult[];
++  readonly plannedSelection: (ci: LaneCiCommand) => LaneSelection;
++};
++
++function github(worktree: string, args: readonly string[]) {
++  return spawnSync("gh", ["api", ...args, "--hostname", "github.com"], {
++    cwd: worktree,
++    encoding: "utf8",
++    timeout: 15_000,
++  });
++}
++
++function completeRun(
++  worktree: string,
++  { source, results, lanes }: ReceiptRun
++): boolean {
++  if (
++    source === null ||
++    !results.some(
++      (result) =>
++        (result.receiptMode ?? result.mode) === LaneMode.Executed &&
++        result.outcome === LaneOutcome.Green
++    ) ||
++    lanes.length !== results.length
++  ) {
++    return false;
++  }
++  const end = captureLaneSource(worktree);
++  return (
++    end?.head === source.head &&
++    end.tree === source.tree &&
++    end.base === source.base &&
++    results.every(
++      (result) =>
++        result.outcome === LaneOutcome.Green &&
++        result.status === 0 &&
++        result.selection !== undefined
++    )
++  );
++}
++
++/** Use one description of the committed planner legs in admission and receipts. */
++export function plannedReceiptLegs(
++  lanes: readonly PlannedLane[],
++  select: (ci: LaneCiCommand) => LaneSelection
++) {
++  return lanes.map((lane) => {
++    if (!("command" in lane)) {
++      return {
++        id: lane.name,
++        surface: "other",
++        packages: [],
++        script: "manual",
++        selection: {
++          mode: "full" as const,
++          specs: [],
++          shard: null,
++          selectors: {},
++        },
++      };
++    }
++    const ci = lane.fallback ?? lane.command;
++    return {
++      id: lane.name,
++      surface: ci.surface ?? (lane.packages?.length ? "package" : "other"),
++      packages: lane.packages ?? [],
++      script:
++        ci.coveredScript ??
++        (lane.packages?.length && ci.script === "test:affected"
++          ? "test"
++          : ci.script),
++      selection: select(ci),
++    };
++  });
++}
++
++export function publishLaneReceipt(worktree: string, run: ReceiptRun): boolean {
++  const { source, lanes, results } = run;
++  if (!completeRun(worktree, run) || source === null) {
++    return false;
++  }
++  try {
++    const remote = execGit(["remote", "get-url", "origin"], { cwd: worktree });
++    const repository = parseRemoteRepository(remote)?.toLowerCase();
++    if (!repository) {
++      return false;
++    }
++    const response = github(worktree, ["user"]);
++    if (response.status !== 0) {
++      return false;
++    }
++    const user = ISSUER.safeParse(JSON.parse(response.stdout));
++    if (!user.success) {
++      return false;
++    }
++
++    const planned = plannedReceiptLegs(lanes, run.plannedSelection);
++
++    const receipt = {
++      schema: "vibe.lane-receipt/1",
++      recipe: "native:test-lanes",
++      repository,
++      issuer: { provider: "github", ...user.data },
++      source: {
++        ...source,
++        headAtEnd: source.head,
++        cleanAtStart: true,
++        cleanAtEnd: true,
++      },
++      runId: randomUUID(),
++      planned,
++      executed: results.map((result) => ({
++        id: result.lane,
++        mode: result.receiptMode ?? result.mode ?? "not-run",
++        exitCode: result.status ?? null,
++        selection: result.selection,
++      })),
++    };
++    const bytes = Buffer.from(JSON.stringify(receipt), "utf8");
++    const digest = createHash("sha256").update(bytes).digest("hex");
++    const common = execGit(
++      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
++      {
++        cwd: worktree,
++      }
++    ).trim();
++    const directory = path.join(common, RECEIPT_DIR);
++    mkdirSync(directory, { recursive: true, mode: 0o700 });
++    writeFileSync(path.join(directory, `${digest}.json`), bytes, {
++      flag: "wx",
++      mode: 0o600,
++    });
++    const post = github(worktree, [
++      "--method",
++      "POST",
++      "--silent",
++      `repos/${repository}/statuses/${source.head}`,
++      "-f",
++      "state=success",
++      "-f",
++      `context=${CONTEXT}`,
++      "-f",
++      `description=sha256:${digest}`,
++    ]);
++    if (post.status !== 0) {
++      return false;
++    }
++    process.stdout.write(
++      `\nVIBE_LANE_RECEIPT ${bytes.toString("base64url")}\n`
++    );
++    return true;
++  } catch {
++    return false;
++  }
++}
+diff --git a/scripts/lint/test-lanes-run.test.ts b/scripts/lint/test-lanes-run.test.ts
+index f692aeb7b0..6cc5f5b7ed 100644
+--- a/scripts/lint/test-lanes-run.test.ts
++++ b/scripts/lint/test-lanes-run.test.ts
+@@ -159,6 +159,7 @@ describe("the in-graph lanes", () => {
+     expect(lanes).toEqual([
+       {
+         name: `turbo test ${LIB}`,
++        packages: [LIB],
+         mode: LaneMode.Executed,
+         command: {
+           script: "test:affected",
+@@ -168,6 +169,7 @@ describe("the in-graph lanes", () => {
+       },
+       {
+         name: `turbo test ${APP}`,
++        packages: [APP],
+         mode: LaneMode.Replayed,
+         command: { script: TEST_CACHED, args: [`--filter=${APP}`] },
+         fallback: {
+@@ -186,6 +188,7 @@ describe("the in-graph lanes", () => {
+     expect(lanes).toEqual([
+       {
+         name: `turbo test ${LIB}`,
++        packages: [LIB],
+         mode: LaneMode.Executed,
+         command: {
+           script: "test:affected",
+@@ -195,6 +198,7 @@ describe("the in-graph lanes", () => {
+       },
+       {
+         name: `turbo test ${APP}`,
++        packages: [APP],
+         mode: LaneMode.Executed,
+         command: {
+           script: "test:affected",
+@@ -222,6 +226,7 @@ describe("the in-graph lanes", () => {
+     ).toEqual([LaneMode.Executed, LaneMode.Replayed]);
+     const desktop = desktopTestCommands().map((command) => ({
+       name: renderCiCommand(command),
++      packages: [TEST_CACHED_EXCLUDED_PACKAGE],
+       mode: LaneMode.Executed,
+       command,
+     }));
+diff --git a/scripts/lint/test-lanes-run.ts b/scripts/lint/test-lanes-run.ts
+index 81c2e8f329..2c6c081d25 100644
+--- a/scripts/lint/test-lanes-run.ts
++++ b/scripts/lint/test-lanes-run.ts
+@@ -43,6 +43,7 @@ import {
+   type RunAttribution,
+   wasInterrupted,
+ } from "./test-lanes-attribution.ts";
++import type { LaneSelection } from "./test-lanes-receipt.ts";
+ 
+ export const LaneOutcome = {
+   Green: "green",
+@@ -68,6 +69,7 @@ export type PlannedLane =
+       readonly name: string;
+       readonly mode: LaneMode;
+       readonly command: LaneCiCommand;
++      readonly packages?: readonly string[];
+ 
+       readonly fallback?: LaneCiCommand;
+       readonly notRun?: string;
+@@ -119,6 +121,8 @@ export type LaneRun = {
+   readonly replayed?: boolean;
+   /** The lane's sampled peaks (`lane-resource-sampler.ts`); absent when nothing was sampled. */
+   readonly peak?: ResourcePeak;
++  readonly selection?: LaneSelection;
++  readonly receiptMode?: LaneMode;
+ };
+ 
+ export type LaneResult = {
+@@ -129,6 +133,8 @@ export type LaneResult = {
+   readonly wallSeconds: number;
+ 
+   readonly status?: number;
++  readonly selection?: LaneSelection;
++  readonly receiptMode?: LaneMode;
+ 
+   readonly replayStatus?: number | null;
+ 
+@@ -141,7 +147,7 @@ export type LaneResult = {
+   readonly peakCpuCores?: number;
+ };
+ 
+-const TEST_AFFECTED = "test:affected";
++export const TEST_AFFECTED = "test:affected";
+ export const TEST_CACHED = "test:cached";
+ const IN_GRAPH_LANE_PREFIX = "turbo test";
+ const MANUAL_JOB_REASON =
+@@ -189,6 +195,7 @@ function lightLanes(
+   if (executed.length > 0) {
+     lanes.push({
+       name: inGraphLaneName(executed),
++      packages: executed,
+       mode: LaneMode.Executed,
+       command: inGraphDatabase(
+         testAffectedWithout([...replayable, ...heavy]),
+@@ -207,6 +214,7 @@ function lightLanes(
+       inputs.replayRefusal === undefined
+         ? {
+             name: inGraphLaneName(replayable),
++            packages: replayable,
+             mode: LaneMode.Replayed,
+             command: inGraphDatabase(
+               {
+@@ -220,6 +228,7 @@ function lightLanes(
+           }
+         : {
+             name: inGraphLaneName(replayable),
++            packages: replayable,
+             mode: LaneMode.Executed,
+             command: fallback,
+           }
+@@ -249,6 +258,7 @@ function heavyLanes(name: string, inputs: LanePlanInputs): PlannedLane[] {
+       inputs.replayRefusal === undefined
+         ? {
+             name: laneName,
++            packages: [name],
+             mode: LaneMode.Replayed,
+             command: inGraphDatabase(
+               {
+@@ -261,15 +271,28 @@ function heavyLanes(name: string, inputs: LanePlanInputs): PlannedLane[] {
+             ),
+             fallback: alone,
+           }
+-        : { name: laneName, mode: LaneMode.Executed, command: alone },
++        : {
++            name: laneName,
++            packages: [name],
++            mode: LaneMode.Executed,
++            command: alone,
++          },
+     ];
+   }
+   const declared = inputs.packagedLanes.get(name) ?? [];
+   if (declared.length === 0) {
+-    return [{ name: laneName, mode: LaneMode.Executed, command: alone }];
++    return [
++      {
++        name: laneName,
++        packages: [name],
++        mode: LaneMode.Executed,
++        command: alone,
++      },
++    ];
+   }
+   return declared.map((lane) => ({
+     name: lane.name,
++    packages: [name],
+     mode: LaneMode.Executed,
+     command: cappedLane(lane.ci, inputs.caps),
+   }));
+@@ -354,6 +377,12 @@ export function runLanes(
+     const wallSeconds = Math.round((now() - startedAt) / 1000);
+     const outcome = laneOutcome(result);
+     const replay = {
++      ...(result.receiptMode === undefined
++        ? {}
++        : { receiptMode: result.receiptMode }),
++      ...(result.selection === undefined
++        ? {}
++        : { selection: result.selection }),
+       ...(replayStatus === undefined ? {} : { replayStatus }),
+       ...(result.peak === undefined
+         ? {}
+@@ -784,7 +813,12 @@ function withoutDatabase(
+     return lane;
+   }
+   return lane.fallback !== undefined && lane.fallback.database === undefined
+-    ? { name: lane.name, mode: LaneMode.Executed, command: lane.fallback }
++    ? {
++        name: lane.name,
++        mode: LaneMode.Executed,
++        command: lane.fallback,
++        ...(lane.packages === undefined ? {} : { packages: lane.packages }),
++      }
+     : { ...lane, notRun: refusal };
+ }
+ 
