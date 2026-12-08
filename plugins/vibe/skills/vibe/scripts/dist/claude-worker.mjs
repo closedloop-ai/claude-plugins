@@ -5916,7 +5916,7 @@ function mustStopForUsage(rateLimit, allowCredits) {
 
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
 var module10 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { CLAIM_MINUTES, DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, RULE_STATEMENT, boundProgramDir, claimProblem, completedReviews, gateApplies, lookupCommand, lookupLines, lookupRulings, matchingRulings, queryRepoMemory, readReceipts, receiptMinutes, requireRulingsReceipt, roundLimitProblem, rulingSources, uncheckedLaunches } = module10;
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, boundProgramDir, completedReviews, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module10;
 
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -6411,14 +6411,15 @@ function pushPolicy(input) {
   return "Never start another implementation writer, commit, or push. ";
 }
 var reviewRoles = /* @__PURE__ */ new Set(["vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-verify-worker"]);
-function requireLaunchRulings(input) {
+function checkFleetLaunchRulings(input) {
   const orchDir = input.input ? boundProgramDir() : null;
   if (!orchDir) return;
   try {
-    requireRulingsReceipt({
+    requireLaunchRulings({
       orchDir,
-      actions: [reviewRoles.has(input.agentName) ? "review" : "worker"],
+      action: reviewRoles.has(input.agentName) ? "review" : "worker",
       launch: "claude-worker",
+      cwd: input.worktree,
       names: [input.requestId, basename3(input.worktree)]
     });
   } catch (error) {
@@ -6429,7 +6430,7 @@ function requireLaunchRulings(input) {
 }
 async function runWorker(rawInput) {
   const input = launchSchema.parse(rawInput);
-  requireLaunchRulings(input);
+  checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== void 0) {

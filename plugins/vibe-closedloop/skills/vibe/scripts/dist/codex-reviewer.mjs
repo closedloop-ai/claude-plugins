@@ -129,7 +129,7 @@ function isModelName(value) {
 
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
 var module2 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { CLAIM_MINUTES, DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, RULE_STATEMENT, boundProgramDir, claimProblem, completedReviews, gateApplies, lookupCommand, lookupLines, lookupRulings, matchingRulings, queryRepoMemory, readReceipts, receiptMinutes, requireRulingsReceipt, roundLimitProblem, rulingSources, uncheckedLaunches } = module2;
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, boundProgramDir, completedReviews, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module2;
 
 // src/codex-reviewer.ts
 import { basename } from "node:path";
@@ -182,7 +182,7 @@ var usage = [
   "codex-reviewer.mjs accept --orch-dir DIR --helper NAME --report FILE",
   "codex-reviewer.mjs qa-guide --orch-dir DIR --helper NAME --worktree DIR --writer-thread ID --model MODEL --brief FILE",
   "Accept only after independently checking the final report.",
-  "run needs a review receipt from rulings-check.mjs --lookup --action review for the helper, worktree or --target."
+  "run consults current rulings before starting the review."
 ].join("\n");
 var stringOption = { type: "string" };
 async function main(argv) {
@@ -220,10 +220,11 @@ async function main(argv) {
       return 0;
     }
     const worktree = required("worktree");
-    requireRulingsReceipt({
+    requireLaunchRulings({
       orchDir,
-      actions: ["review"],
+      action: "review",
       launch: "review",
+      cwd: worktree,
       names: [helper, basename(worktree), ...values.target ? [values.target] : []]
     });
     console.log(JSON.stringify(await runManagedReviewer({
