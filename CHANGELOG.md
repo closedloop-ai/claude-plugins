@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
 - New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
 
+#### Changed
+
+- Release tests retain hosted preview URL coverage and check malformed remotes independently of runner URL rewrites.
+
 - Across all plugin Markdown, including eval prompts and graders, the release is about 111 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.14
