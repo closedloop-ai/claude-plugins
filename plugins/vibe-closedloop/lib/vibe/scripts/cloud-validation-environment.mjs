@@ -11,7 +11,7 @@ import { TERMINAL } from "./cloud-receipts.mjs";
 import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
 import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
-import { checkEnvironmentPin, claudeIdentity } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, checkOrganizationPin, claudeIdentity } from "./cloud-account-pin.mjs";
 import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 
@@ -322,11 +322,13 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
   const pin = state.environmentPin;
   file = boundProbeReceipt(file, lanes, state, env);
   const verifyAccount = () => {
-    if (!pin) {
+    if (!pin && !freshProbe) {
       if (ledger().environmentPin) throw new Error("validation account was pinned during admission; retry the exact request");
       return;
     }
-    const problem = checkEnvironmentPin(env, pin, currentAccount({home}));
+    const problem = freshProbe
+      ? checkOrganizationPin(env, pin, pin?.organizationUuid ? currentAccount({ home }) : null)
+      : checkEnvironmentPin(env, pin, currentAccount({ home }));
     if (problem) throw problem;
     const latest = ledger().environmentPin;
     if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId ||

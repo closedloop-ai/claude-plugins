@@ -7,6 +7,7 @@ import path from "node:path";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const CLOUD_ACCOUNT_UNVERIFIED = "CLOUD_ACCOUNT_UNVERIFIED";
 export const CLOUD_ACCOUNT_PIN_MISMATCH = "CLOUD_ACCOUNT_PIN_MISMATCH";
+export const CLOUD_ACCOUNT_PIN_REQUIRED = "CLOUD_ACCOUNT_PIN_REQUIRED";
 export const REPIN_CLAUDE_ENV = "Sign in to the organization that owns the environment. Re-pin the environment for this account and organization with cloud-worker.mjs pin, then run check.";
 
 const pinError = (code, detail) => Object.assign(new Error(`${code}: ${detail} ${REPIN_CLAUDE_ENV}`), { code });
@@ -43,11 +44,6 @@ export function currentClaudeIdentity({ home = os.homedir(), run = spawnSync, pr
   }
 }
 
-/** The account identifier used by callers that do not operate on an environment. */
-export function currentClaudeAccount(options) {
-  return currentClaudeIdentity(options).accountUuid;
-}
-
 /** Read a current identity or an account-only binding issued before organization pins existed. */
 export function claudeIdentity(identity) {
   return typeof identity === "string" ? { accountUuid: identity } : identity;
@@ -72,4 +68,13 @@ export function checkEnvironmentPin(environment, pin, identity) {
     return pinError(CLOUD_ACCOUNT_PIN_MISMATCH, "The current Claude organization differs from the recorded pin or the pin predates organization binding.");
   }
   return null;
+}
+
+/** Validate the organization-bound pin required by check and provider launch. */
+export function checkOrganizationPin(environment, pin, identity) {
+  if (!pin?.organizationUuid) return pinError(CLOUD_ACCOUNT_PIN_REQUIRED, "The selected environment has no organization pin.");
+  if (!UUID.test(claudeIdentity(identity)?.organizationUuid ?? "")) {
+    return pinError(CLOUD_ACCOUNT_UNVERIFIED, "The current Claude organization UUID could not be verified.");
+  }
+  return checkEnvironmentPin(environment, pin, identity);
 }

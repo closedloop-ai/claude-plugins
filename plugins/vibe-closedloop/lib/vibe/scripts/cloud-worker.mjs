@@ -63,7 +63,7 @@ import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
-import { checkEnvironmentPin, currentClaudeIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { dispatchReceiptName, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
@@ -667,7 +667,10 @@ async function main(argv) {
   if (action === "check") {
     if (values.probe && !values.request) throw new Error("check --probe requires --request with the canonical cloud-capabilities lane");
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
-    const probe = values.probe ? await probeEnvironmentSetup(request) : null;
+    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw, options) {
+      requireOrganizationPin(raw);
+      return validateCommit(raw, options);
+    } }) : null;
     let account;
     try {
       const { accountUuid, organizationUuid } = currentClaudeIdentity();
@@ -1039,8 +1042,7 @@ function validationReceiptPath(request, digest) { return path.join(gitDir(reques
 function requireOrganizationPin(request) {
   const environment = resolveClaudeEnvironment(request);
   const pin = readLedger(os.homedir()).environmentPin;
-  if (!pin?.organizationUuid) throw new Error(`CLOUD_ACCOUNT_PIN_REQUIRED: the selected environment has no organization pin. ${REPIN_CLAUDE_ENV}`);
-  const mismatch = checkEnvironmentPin(environment, pin, currentClaudeIdentity());
+  const mismatch = checkOrganizationPin(environment, pin, pin?.organizationUuid ? currentClaudeIdentity() : null);
   if (mismatch) throw mismatch;
 }
 
@@ -1088,7 +1090,13 @@ export async function validationRerunKey(request, { home, remote, currentAccount
   if (!CANCELLED.has(String(run?.status ?? "").toLowerCase()) || run.session_id !== receipt.sessionId) {
     throw new Error("the provider did not confirm that the original session was canceled");
   }
-  const log = logText(remote("get_run_log", { session_id: receipt.sessionId })).trim();
+  const result = remote("get_run_log", { session_id: receipt.sessionId });
+  if (result?.next_cursor || result?.truncated === true ||
+      (Number.isInteger(result?.events_fetched) && result.events_fetched > result.events_shown) ||
+      (result?.session_id !== undefined && result.session_id !== receipt.sessionId)) {
+    throw new Error("--rerun cannot use an incomplete run log or a log for another session");
+  }
+  const log = typeof result?.log === "string" ? result.log.trim() : "";
   if (!log || PERMISSION_DENIAL.test(log)) throw new Error("--rerun cannot replace a permission review or a missing run log");
   return sha256(JSON.stringify({ original, canceledRun: receipt.runId }));
 }

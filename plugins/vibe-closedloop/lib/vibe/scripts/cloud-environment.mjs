@@ -69,7 +69,7 @@ export const CloudSetupError = Object.freeze({
   ResultTooLarge: "CLOUD_RESULT_TOO_LARGE",
 });
 
-import { checkEnvironmentPin, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
+import { checkOrganizationPin, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 
 const ENV_ID = /^env_[A-Za-z0-9]+$/;
 const REFUSED = new Set([401, 403]);
@@ -161,8 +161,10 @@ export function sessionInitError(log) {
   const repeated = text.split("\n").map((line) => /\bassistant: (.+)$/.exec(line)?.[1]?.trim()).find((line) => line?.startsWith(error));
   const [summary, inlineOutput] = (repeated ?? error).split(/ Script output:\s*/, 2);
   const tail = Array.from(text.matchAll(/\benv\[(?:stdout|stderr)\]: ([^\n]+)/g), match => match[1]).slice(-3).join(" | ") || inlineOutput;
-  return [summary, tail ? `setup output tail: ${tail}` : "setup output tail unavailable in the provider log"]
-    .map(value => redactSecrets(value).replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 300)).join("; ");
+  const clean = value => redactSecrets(value).replace(/[\x00-\x1f\x7f]+/g, " ");
+  const exit = /\bexit code \d+\b/i.test(summary) ? "" : "; exit code unavailable in the provider log";
+  const output = tail ? `setup output tail: ${clean(tail).slice(-281)}` : "setup output tail unavailable in the provider log";
+  return clean(summary).slice(0, 300) + exit + "; " + output;
 }
 
 /** The api check for a failed call: a too-large reply is named as itself, never with sign-in or CLI advice. */
@@ -222,13 +224,11 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     checks.push({ check: "environment", ok: false, code: error.code, detail: error.message });
   }
   const accountProblem = account === undefined ? null
-    : account.error ?? (environment ? checkEnvironmentPin(environment, environmentPin,
+    : account.error ?? (environment ? checkOrganizationPin(environment, environmentPin,
       { accountUuid: account.uuid, organizationUuid: account.organizationUuid }) : null);
   if (accountProblem) checks.push({ check: "account-pin", ok: false, code: accountProblem.code, detail: accountProblem.message });
-  else if (account !== undefined && environmentPin) checks.push({ check: "account-pin", ok: true,
+  else if (account !== undefined && environment && environmentPin) checks.push({ check: "account-pin", ok: true,
     detail: "the exact environment and current account and organization match the recorded pin" });
-  else if (account?.organizationUuid && environment) checks.push({ check: "account-pin", ok: false, code: "CLOUD_ACCOUNT_PIN_REQUIRED",
-    detail: `the selected environment has no organization pin. ${REPIN_CLAUDE_ENV}` });
   let routines = null;
   const refusedAt = typeof githubTokenMissingAt === "string" && Number.isFinite(Date.parse(githubTokenMissingAt))
     ? new Date(githubTokenMissingAt).toISOString() : null;

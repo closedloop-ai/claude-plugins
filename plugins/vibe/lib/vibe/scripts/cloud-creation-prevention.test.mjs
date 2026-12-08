@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import test from "node:test";
 import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
-import { currentClaudeAccount } from "./cloud-account-pin.mjs";
+import { currentClaudeIdentity } from "./cloud-account-pin.mjs";
 import { confirmCloudEnvironment } from "./cloud-validation-environment.mjs";
 import { checkCloudSetup } from "./cloud-environment.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger, recordEnvironmentPin, runOnStanding } from "./cloud-routines.mjs";
@@ -14,24 +14,24 @@ import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/script
 
 const ACCOUNT = "a0a01111-1111-4111-a111-111111111111";
 const SWITCHED = "b0b02222-2222-4222-b222-222222222222";
+const ORG = "c0c03333-3333-4333-a333-333333333333";
 const ENV = "env_01LxFsf5RAQbZ2Yuuv7Bx4x8";
 const OTHER = "env_01DDp7GK2XnFsuEnwRx26ehW";
 const request = { claudeEnvironment: ENV };
-const pin = { environmentId: ENV, accountUuid: ACCOUNT };
+const pin = { environmentId: ENV, accountUuid: ACCOUNT, organizationUuid: ORG };
 const routine = (id, environment) => ({ id, job_config: { ccr: { environment_id: environment } } });
 
 test("ISS-14476 validates observed account and exact environment instead of accepting a stale pin", async (t) => {
   const { home, cleanup } = makeHome("vibe-account-pin-");
   t.after(cleanup);
-  assert.deepEqual(await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: ACCOUNT }),
-    { ok: true, environmentId: ENV, accountBound: true });
+  await recordEnvironmentPin({ home, ...pin });
   assert.equal(readLedger(home).environmentPin.accountUuid, ACCOUNT);
   const commit = "a".repeat(40);
   const checks = { workspace: true, nonRoot: true, ports: true, chromium: true, chromium1254:true, gitUtc: true,
     zsh: true, uv: true, python313: true, node24: true, pnpm: true, display: true };
   confirmCloudEnvironment({ home, pin, environmentId: ENV, tool: { commit, ref: "refs/heads/fixture" }, sessionId: "session",
     completed: true, outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit, checks }) } });
-  const current = { uuid: ACCOUNT };
+  const current = { uuid: ACCOUNT, organizationUuid: ORG };
   const check = (data, account = current, environment = request) =>
     checkCloudSetup(environment, { home, account, environmentPin: pin, remote: () => ({ data }) });
   assert.equal(check([routine("owned", ENV), routine("other", OTHER)]).ok, true);
@@ -41,7 +41,7 @@ test("ISS-14476 validates observed account and exact environment instead of acce
   assert.equal(unused.checks.find(({ check }) => check === "environment-use").ok, false);
   assert.match(unused.checks.find(({ check }) => check === "environment-use").detail, /Re-pin.*this account/);
   let lookedUp = 0;
-  const switched = checkCloudSetup(request, { account: { uuid: SWITCHED }, environmentPin: pin,
+  const switched = checkCloudSetup(request, { account: { ...current, uuid: SWITCHED }, environmentPin: pin,
     remote: () => { lookedUp += 1; return { data: [routine("wrong", ENV)] }; } });
   assert.equal(switched.ok, false);
   assert.match(switched.checks.find(({ check }) => check === "account-pin").detail, /differs from the recorded pin/);
@@ -62,13 +62,13 @@ test("ISS-14476 accepts OAuth UUID only for the active Claude profile", () => {
   };
   const run = (status) => () => ({ status: 0, stdout: JSON.stringify(status) });
   const profile = { accountUuid: ACCOUNT, emailAddress: verified.email };
-  assert.equal(currentClaudeAccount({ home, run: run(verified), profile: (file) => {
+  assert.deepEqual(currentClaudeIdentity({ home, run: run(verified), profile: (file) => {
     assert.equal(file, path.join(home, ".claude.json"));
     return profile;
-  } }), ACCOUNT);
-  assert.throws(() => currentClaudeAccount({ home, run: run(verified), profile: () => ({ ...profile, emailAddress: "different@example.invalid" }) }),
+  } }), { accountUuid: ACCOUNT });
+  assert.throws(() => currentClaudeIdentity({ home, run: run(verified), profile: () => ({ ...profile, emailAddress: "different@example.invalid" }) }),
     /current|active Claude login/);
-  assert.throws(() => currentClaudeAccount({ home, run: run({ ...verified, loggedIn: false }), profile: () => profile }),
+  assert.throws(() => currentClaudeIdentity({ home, run: run({ ...verified, loggedIn: false }), profile: () => profile }),
     /CLOUD_ACCOUNT_UNVERIFIED/);
 });
 
@@ -295,7 +295,7 @@ test("the check command derives the live account itself and fails a changed or u
   const { home, root, cleanup } = makeHome("vibe-check-account-");
   t.after(cleanup);
   const PINNED = "11111111-1111-4111-8111-111111111111", OTHER = "22222222-2222-4222-8222-222222222222", ENV = "env_01ALDURMXf2BZUpvBm512QbA";
-  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: PINNED });
+  await recordEnvironmentPin({ home, environmentId: ENV, accountUuid: PINNED, organizationUuid: ORG });
   const bin = path.join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const fake = (status) => {
@@ -309,7 +309,7 @@ test("the check command derives the live account itself and fails a changed or u
       { encoding: "utf8", cwd: root, env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, VIBE_CLOUD_CLAUDE_ENV: ENV } });
     return { status: result.status, row: JSON.parse(result.stdout).checks.find((entry) => entry.check === "account-pin"), raw: result.stdout + result.stderr };
   };
-  fake(`printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","storedClaudeAiLogin":true,"accountUuid":"${OTHER}"}'; exit 0`);
+  fake(`printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","storedClaudeAiLogin":true,"accountUuid":"${OTHER}","orgId":"${ORG}"}'; exit 0`);
   const changed = check();
   assert.equal(changed.status, 1, changed.raw);
   assert.equal(changed.row?.ok, false);
@@ -319,7 +319,7 @@ test("the check command derives the live account itself and fails a changed or u
   assert.equal(unverified.status, 1, unverified.raw);
   assert.equal(unverified.row?.ok, false, "an unreadable login is a failed check, never a skipped one");
   assert.equal(unverified.row?.code, "CLOUD_ACCOUNT_UNVERIFIED");
-  fake(`printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","storedClaudeAiLogin":true,"accountUuid":"${PINNED}"}'; exit 0`);
+  fake(`printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","storedClaudeAiLogin":true,"accountUuid":"${PINNED}","orgId":"${ORG}"}'; exit 0`);
   assert.equal(check().row?.ok, true, "the pinned account and environment match");
 });
 

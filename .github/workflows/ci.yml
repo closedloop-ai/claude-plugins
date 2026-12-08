@@ -156,10 +156,32 @@ jobs:
           if command -v zsh >/dev/null 2>&1; then
             exit 0
           fi
-          if sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq &&
-             sudo apt-get -o Acquire::Retries=3 install -y -qq zsh &&
-             command -v zsh >/dev/null 2>&1; then
-            exit 0
+          if apt_output=$(
+            export LC_ALL=C
+            {
+              sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq &&
+              sudo apt-get -o Acquire::Retries=3 install -y -qq zsh
+            } 2>&1
+          ); then
+            command -v zsh >/dev/null 2>&1
+            exit $?
+          else
+            apt_status=$?
+          fi
+          printf '%s\n' "$apt_output" >&2
+          mirror_failure=false
+          # Only a network diagnostic can admit the fallback. A hard error in the same output takes precedence.
+          while IFS= read -r line; do
+            case "$line" in
+              sudo:*|dpkg:*|"E: Sub-process "*) exit "$apt_status" ;;
+              *"Temporary failure resolving"*|*"Could not resolve"*|*"Could not connect"*|*"Connection timed out"*|*"Connection failed"*|*" 403 Forbidden"*|*" 429 Too Many Requests"*|*" 502 Bad Gateway"*|*" 503 Service Unavailable"*|*" 504 Gateway"*)
+                mirror_failure=true ;;
+              "E: Failed to fetch "*|"E: Some index files failed to download"*|"E: Unable to fetch some archives"*) ;;
+              E:*) exit "$apt_status" ;;
+            esac
+          done <<< "$apt_output"
+          if [[ "$mirror_failure" != true ]]; then
+            exit "$apt_status"
           fi
           echo "::warning::apt could not install zsh after retries. Trying the runner's Homebrew installation."
           export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
