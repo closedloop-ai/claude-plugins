@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { git, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 
@@ -11,6 +11,17 @@ installPnpmHelpFixture();
 
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
+
+/** Reporters verify the literal GitHub URL locally without inheriting hosted runner rewrites. */
+function reporterCheckout(fixture, repository) {
+  const worktree = path.join(fixture.root, "checkout");
+  const { origin } = makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/" + repository });
+  git(worktree, ["config", "--local", "--unset", `url.${origin}.insteadOf`], fixture.home);
+  const env = { ...gitEnv(fixture.home), GIT_CONFIG_GLOBAL: path.join(fixture.home, ".gitconfig"),
+    GIT_CONFIG_COUNT: "0", CLAUDE_CODE_REMOTE: "true" };
+  delete env.GIT_CONFIG_PARAMETERS;
+  return { worktree, env };
+}
 
 test("ISS-14023 ENOEXEC retains the host platform and candidate executable formats before checkout cleanup", t => {
   const f = fixture(t);
@@ -54,15 +65,13 @@ test("ISS-14023 the machine report prioritizes a redacted executable diagnosis o
   const { rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-cloud-exec-format-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "a".repeat(64);
   const request = { worktree, provider: "claude", model: "claude-sonnet-5-5", repository, branch: "main", commit,
     lanes: [{ name: "lint", command: "node lint.cjs" }] };
@@ -75,7 +84,7 @@ test("ISS-14023 the machine report prioritizes a redacted executable diagnosis o
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["lint"], combined: [], probe: -1, frozen: [] })).toString("base64url");
   const report = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true", TEST_SECRET: secret }, encoding: "utf8" });
+    { cwd: worktree, env: { ...env, TEST_SECRET: secret }, encoding: "utf8" });
   const [lane] = parseValidationResult(report, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key }).lanes;
   assert.equal(lane.exitCode, 1);
   assert.match(lane.stderrTail, /^CLOUD_EXEC_FORMAT: candidate pnpm \/tmp\/<redacted>\/pnpm is Mach-O$/);
@@ -456,15 +465,13 @@ test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-preflight-tails-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "c".repeat(64);
   const host = fixture(t);
   const preflight = { ...FAIL, stderrTail: ["Downloading Chromium", "proxy https://user:hunter2@proxy.invalid:3128",
@@ -478,7 +485,7 @@ test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["browser", "unit"], combined: [], probe: -1, frozen: [] })).toString("base64url");
   const output = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const printed = output.trim().split("\n");
   assert.match(printed[0], /^VIBE_OUTCOMES_V1 /, "the record stays first");
   assert.equal(printed.length, 2, "one failures line follows the record");
@@ -875,7 +882,6 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { hostReporter, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
@@ -883,9 +889,8 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-host-record-read-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "d".repeat(64);
   const request = { worktree, provider: "claude", model: "claude-opus-5-5", repository, branch: "main", commit,
     lanes: [{ name: "test-ci", command: "pnpm test:ci" }] };
@@ -899,7 +904,7 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: lanes.map(({ name }) => name), combined: [], probe: -1, frozen: [] })).toString("base64url");
   const record = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   assert.match(record, /^VIBE_OUTCOMES_V1 \S+$/);
   const tool = { commit: "2fc9d54e8c726c16a042eb129f8a1e99d0ecefbe", ref: "refs/heads/main" };
   const target = path.join(worktree, ".git", `vibe-validation-host-${tool.commit}.mjs`);
