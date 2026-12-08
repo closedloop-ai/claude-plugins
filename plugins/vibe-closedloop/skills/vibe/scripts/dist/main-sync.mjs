@@ -219982,7 +219982,7 @@ function vibeCore(relative9) {
 
 // vibe-core:lib/vibe/scripts/fetched-default.mjs
 var module = await vibeCore("lib/vibe/scripts/fetched-default.mjs");
-var { comparisonRef, defaultBranchName, fetchedDefaultBranch } = module;
+var { FALLBACK_BRANCH, comparisonRef, defaultBranchName, fetchedDefaultBranch } = module;
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
 var module2 = await vibeCore("lib/vibe/scripts/captured-json.mjs");

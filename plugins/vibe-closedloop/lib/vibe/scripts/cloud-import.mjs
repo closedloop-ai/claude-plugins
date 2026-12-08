@@ -3,6 +3,7 @@
 // (`complete-from-commit`), and hold PR progression until the import witness, handoff gate and independent review
 // match. cloud-worker.mjs re-exports every entry point here and owns the CLI.
 
+import { defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -235,7 +236,7 @@ export function verifyCloudImportPlacement(worktree, ticket, requestFile, laneRe
 }
 
 /** Bind the cloud import to the exact source that passed the existing local handoff gate. */
-export function refreshImportWitness(worktree, { bodyFile, title, base = "main", gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
+export function refreshImportWitness(worktree, { bodyFile, title, base = defaultBranchName((...args) => git(worktree, args)), gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
   const record = readSessionRecord(worktree);
   if (!record?.liveTicket) throw new Error("cloud import requires a Vibe ticket");
   requireVibeSession(worktree, record.liveTicket);
@@ -255,7 +256,7 @@ export function refreshImportWitness(worktree, { bodyFile, title, base = "main",
 }
 
 /** PR-hook admission for cloud work; ordinary Vibe sessions have no cloud receipt. */
-export function cloudPrProblem(worktree, { base = "main", bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
+export function cloudPrProblem(worktree, { base = defaultBranchName((...args) => git(worktree, args)), bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
   try {
     const record = readSessionRecord(worktree);
     const ticket = record?.liveTicket;
@@ -285,7 +286,7 @@ export function readyForPr(request, { bodyFile, title, gate = handoffGateProblem
   verifyRepository(request.worktree, request.repository);
   const receipt = receiptReader(request.worktree, request.ticket);
   if (receipt.provider !== request.provider || receipt.requestDigest !== requestDigest(request) || receipt.status !== "completed") throw new Error("PR refused: completed matching cloud receipt is missing");
-  const problem = cloudPrProblem(request.worktree, { base: "main", bodyFile, title, gate, reviews });
+  const problem = cloudPrProblem(request.worktree, { bodyFile, title, gate, reviews });
   if (problem) throw new Error(`PR refused: ${problem}`);
   return { ready: true, branch: record.branch };
 }

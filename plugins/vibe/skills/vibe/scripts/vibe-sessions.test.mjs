@@ -406,7 +406,7 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   const listed = runNode(SCRIPT, ["list"], home);
   assert.equal(listed.json.sessions[0].liveTicket, "ISS-12");
   assert.equal(listed.json.sessions[0].mode, null);
-  assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
+  assert.equal(listed.json.sessions[0].vercel, null);
   const touched = runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "again"], home);
   assert.equal(touched.json.session.liveTicket, "ISS-12");
   assert.equal("handoffTicket" in JSON.parse(readFileSync(file, "utf8")), false);
@@ -1145,10 +1145,12 @@ test("new derives the repository from a --worktree path in a different repositor
   rememberRepo(home, checkout);
   const plugins = pluginsCheckout(root, home);
   const requested = path.join(plugins, ".claude", "worktrees", "vibe-nested-slot");
-  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot", "--mode", "blank",
+  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot",
     "--worktree", requested, ...OPERATOR_ARGS], home);
   assert.equal(created.status, 0, created.stderr || JSON.stringify(created.json));
   assert.equal(created.json.session.worktree, requested);
+  assert.equal(created.json.session.mode, null);
+  assert.equal(created.json.session.vercel, null);
   assert.equal(git(requested, ["config", "--get", "remote.origin.url"], home), PLUGINS_REMOTE);
   assert.equal(existsSync(path.join(checkout, ".claude", "worktrees", "vibe-nested-slot")), false);
   assert.equal(git(checkout, ["branch", "--list", "vibe/nested-slot"], home), "");

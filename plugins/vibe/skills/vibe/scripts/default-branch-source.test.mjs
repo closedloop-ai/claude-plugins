@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { bodyProblems } from "../../handoff/scripts/pr-facts.mjs";
 
 const root = fileURLToPath(new URL("../../../../../", import.meta.url));
 const remaining = new Set([
@@ -27,4 +28,11 @@ test("avoid hard-coding main as a comparison branch in new Vibe call sites", () 
       ? [`${file}:${index + 1}`] : []);
   });
   assert.deepEqual(violations, []);
+});
+
+test("a PR against the repository's default branch does not require a stacked PR disclosure", () => {
+  const facts = { overlap: [], assertionChanges: [], contractChanges: [], refusals: [], asks: [] };
+  assert.deepEqual(bodyProblems("Fix the session lifecycle", facts, [], "master", "", null, null, "master"), []);
+  assert.match(bodyProblems("Fix the session lifecycle", facts, [], "vibe/dependency", "", null, null, "master").join("\n"),
+    /base is vibe\/dependency/);
 });

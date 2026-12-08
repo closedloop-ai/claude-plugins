@@ -7,7 +7,7 @@
 // `data.recipes.prEvidence`; without it a changed E2E spec cannot be left for
 // CI and must pass locally.
 
-import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
@@ -378,7 +378,7 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
 }
 
 /** What a drafted body gets wrong against the facts. */
-export function bodyProblems(body, facts, files, prBase, template = "", runsFile = null, planPrefix = null) {
+export function bodyProblems(body, facts, files, prBase, template = "", runsFile = null, planPrefix = null, defaultBase = FALLBACK_BRANCH) {
   const flat = body.replace(/\s+/g, " ");
   const moves = (facts.frozenStoryMoves ?? []).flatMap((move) => move.disclosures);
   const disclosures = new Set(facts.pathCitations?.length || moves.length ? visibleMarkdownLines(body).map(line => line.replace(/^- /, "")) : []);
@@ -402,7 +402,7 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
     ...facts.refusals.filter((refusal) => !body.includes(`${refusal.path}:${refusal.line}`))
       .map((refusal) => `new ${refusal.status} refusal ${refusal.path}:${refusal.line} is not listed`),
     ...facts.asks.filter((ask) => !flat.includes(ask)).map((ask) => `ticket ask not quoted and answered: ${ask}`),
-    ...(prBase !== "main" && !flat.includes(STACKED_BASE_STATEMENT) ? [`base is ${prBase}; add verbatim: ${STACKED_BASE_STATEMENT}`] : []),
+    ...(prBase !== defaultBase && !flat.includes(STACKED_BASE_STATEMENT) ? [`base is ${prBase}; add verbatim: ${STACKED_BASE_STATEMENT}`] : []),
     ...pointerProblems(body, planPrefix).map(({ line, kind }) => `body line ${line}: ${kind}`),
     ...prBodyClaimProblems(body, runsFile, facts.tree),
     ...engineeringBodyProblems(body, [runsFile?.runs, runsFile?.testRuns].flatMap(rows => Array.isArray(rows) ? rows : [])),
@@ -445,7 +445,7 @@ export function loadOpenPrs(worktree) {
 }
 
 /** The facts for the inventory's JSON, with the gates when a body or a runs file is given. */
-export function pullRequestFacts({ worktree, base, include, prs, ownBranch, ticketText, rulingsText, body, runs, commit, prBase = "main", requiredTests = [], pathCitations = [], frozenStoryMoves = [], template,
+export function pullRequestFacts({ worktree, base, include, prs, ownBranch, ticketText, rulingsText, body, runs, commit, prBase = defaultBranchName((...args) => git(worktree, args)), requiredTests = [], pathCitations = [], frozenStoryMoves = [], template,
   probeCapability = currentCapabilityProbe }) {
   return withStableSource(worktree, current => {
     const binding = runs?.source === undefined ? { testedCommit: commit, problems: [] }
@@ -482,7 +482,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ...facts,
       ...(body === undefined ? {} : { prBodyProblems: [
         ...settlementProblems(body, settlementSources(worktree)),
-        ...bodyProblems(body, { ...facts, tree: currentPrTreeFacts(worktree, base, current.head) }, files, prBase, template ?? readTemplate(worktree, base), runs, sessionLocalPlanPrefix(worktree)),
+        ...bodyProblems(body, { ...facts, tree: currentPrTreeFacts(worktree, base, current.head) }, files, prBase, template ?? readTemplate(worktree, base), runs, sessionLocalPlanPrefix(worktree),
+          defaultBranchName((...args) => git(worktree, args))),
         ...(runs === undefined ? [] : knownMainFailureProblems(body, runs)),
         ...(/^\s*(?:[-*]\s+)?Fix surface:/m.test(body) ? surfaceFixProblems(body, files, {
           head: (file) => proofSourceAt(worktree, file), headFiles: readGitInventory(worktree, ["ls-files", "-z"]).trim().split("\0"),
