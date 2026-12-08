@@ -395,6 +395,11 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   const bad = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ticket 11"], home);
   assert.equal(bad.status, 1);
 
+  {
+    const listed = runNode(SCRIPT, ["list"], home);
+    assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
+  }
+
   // A record written before the live ticket existed.
   const file = recordFile(worktree, home);
   const legacy = JSON.parse(readFileSync(file, "utf8"));
