@@ -60,15 +60,30 @@ test("a bound orchestrator can answer the writer's exact-head CI question", (t) 
   }) + "\n");
 
   const reply = openReply(r.decision());
+  const otherChat = "0198ba00-a7c5-4838-9d00-f6ad4e10279d";
+  const run = reply.replace("Open without these results", "Run the missing checks");
+  const rulings = path.join(program, "rulings.md");
   writeFileSync(path.join(program, "rulings.md"), `- Ruling (orchestrator): "${reply}"\n`);
-  append("0198ba00-a7c5-4838-9d00-f6ad4e10279d", reply);
+  append(otherChat, reply);
   append(holder, reply, { isMeta: true });
   assert.equal(r.decision().choice, null, "notes, unrelated chats and injected messages carry no approval");
+  const date = new Date().toISOString().slice(0, 10);
+  writeFileSync(rulings, `- Ruling ${date} (operator message: chat ${otherChat}): "${run}"\n`);
+  assert.equal(r.decision().choice, null, "a citation to different user words cannot authorize the decision");
+  writeFileSync(rulings, `- Ruling ${date} (operator message: chat ${otherChat}): "${reply}"\n`);
+  assert.equal(r.decision().choice, "open", "the program can cite the exact user reply from a different native chat");
+  rmSync(rulings);
   append(holder, reply);
   assert.equal(r.decision().choice, "open");
   assert.equal(prCiDecision({ worktree: r.worktree, head: r.head, lanes: r.lanes, chat: holder,
     transcript: path.join(project, `${holder}.jsonl`), runtime: "claude", localLimitation: () => null, home: r.home }).choice, "open",
   "the bound holder can publish using the same question, even when it was issued to the writer");
+  const stamp = Date.now();
+  r.addRecord({ ...codexResponse(reply), timestamp: new Date(stamp + 2000).toISOString() });
+  append(holder, run, { timestamp: new Date(stamp + 3000).toISOString() });
+  assert.equal(r.decision().choice, "run", "a newer holder reply supersedes an earlier writer reply");
+  r.addRecord({ ...codexResponse(reply), timestamp: new Date(stamp + 4000).toISOString() });
+  assert.equal(r.decision().choice, "open", "a newer writer reply supersedes an earlier holder reply");
   r.git("commit", "--allow-empty", "-qm", "later head");
   assert.equal(r.decision().choice, null, "the reply cannot authorize another head");
 });

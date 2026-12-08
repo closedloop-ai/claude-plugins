@@ -51,7 +51,7 @@ import { nativeReplyTranscripts, nativeSessionTranscript } from "../../../lib/vi
 import { writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { boundProgramRulings, boundProgramRulingsFile, currentTrackerBody } from "../../handoff/scripts/ruling-evidence.mjs";
-import { questionRulings, recordAnswer, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
+import { questionRulings, readOperatorRuling, recordAnswer, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
 import { waitsForPerson } from "./question-wait-policy.mjs";
 import { sessionPlanEvidencePaths } from "./session-plan.mjs";
 import { transcriptLines, transcriptPosition, userReplies, userReplyRecords } from "../../../hooks/skill-transcript.mjs";
@@ -131,20 +131,40 @@ export function answerQuestion(questions, { key, answer, now = new Date().toISOS
   return { questions: questions.map((entry) => (entry.key === key ? updated : entry)), result: updated };
 }
 
-/** Read only user-authored replies from the program holder's native transcript. A ruling may cite that reply but cannot create it. */
-function orchestratorCiReply(bound, existing, replies, home) {
+/** A program ruling may locate a native user reply. Its quote alone carries no authority. */
+function programCiSources(bound, replies) {
+  const sources = new Map([[bound.chat, new Set(replies)]]);
+  let rules;
+  try { rules = readFileSync(path.join(bound.dir, "rulings.md"), "utf8"); }
+  catch { return sources; }
+  for (const line of rules.split(/\r?\n/)) {
+    const locator = /\(operator message:\s*(chat\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))\s*\):/i.exec(line);
+    const chat = locator?.[2];
+    if (!chat) continue;
+    const { ruling } = readOperatorRuling(line.replace(locator[1], "chat"));
+    if (!ruling || !replies.includes(ruling.quote)) continue;
+    if (!sources.has(chat)) sources.set(chat, new Set());
+    sources.get(chat).add(ruling.quote);
+  }
+  return sources;
+}
+
+/** Compare the current chat's recorded reply with verified replies from the bound program. */
+function programCiReply(bound, existing, replies, home, latest) {
   const before = Date.parse(existing.askedAt);
-  if (!bound || !Number.isFinite(before)) return null;
-  let latest;
-  for (const { file, runtime } of nativeReplyTranscripts({ home, env: {}, chat: bound.chat, notBefore: before })) {
-    for (const record of userReplyRecords(file, undefined, bound.chat, runtime, { interactiveOnly: true })) {
-      const when = Date.parse(record.timestamp);
-      if (!(when > before) || !replies.includes(record.text)) continue;
-      // A later decision supersedes an earlier reply even across native files.
-      if (!latest || when > latest.when || when === latest.when && record.text.startsWith("Run ")) latest = { when, answer: record.text };
+  if (!bound || !Number.isFinite(before)) return latest?.text ?? null;
+  for (const [chat, choices] of programCiSources(bound, replies)) {
+    for (const { file, runtime } of nativeReplyTranscripts({ home, env: {}, chat, notBefore: before })) {
+      for (const record of userReplyRecords(file, undefined, chat, runtime, { interactiveOnly: true })) {
+        const when = Date.parse(record.timestamp);
+        if (!(when > before) || !choices.has(record.text)) continue;
+        const last = Date.parse(latest?.timestamp);
+        // Prefer running checks when differently worded decisions share a timestamp.
+        if (!Number.isFinite(last) || when > last || when === last && record.text === replies[0]) latest = record;
+      }
     }
   }
-  return latest?.answer ?? null;
+  return latest?.text ?? null;
 }
 
 /** Record a PR's required decision with the usual question ledger and verify it against a native user reply. */
@@ -199,13 +219,13 @@ export function prCiDecision({ worktree, head, lanes, chat, transcript, runtime,
     return { choice: null, question };
   }
   const { run, open } = choiceText(existing.key);
-  let answer = null;
+  let latest;
   if (localPosition(existing)) {
-    for (const reply of userReplies(transcript, existing.prCi.position, chat, runtime)) {
-      if (reply === run || reply === open) answer = reply;
+    for (const record of userReplyRecords(transcript, existing.prCi.position, chat, runtime)) {
+      if (record.text === run || record.text === open) latest = record;
     }
   }
-  answer ??= orchestratorCiReply(bound, existing, [run, open], home);
+  const answer = programCiReply(bound, existing, [run, open], home, latest);
   if (!answer) return { choice: null };
   if (existing.answer !== answer || !existing.prCi.confirmedInTranscript) {
     const updated = answerQuestion(questions, { key: existing.key, answer });

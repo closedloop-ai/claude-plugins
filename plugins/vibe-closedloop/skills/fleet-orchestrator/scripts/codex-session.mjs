@@ -767,7 +767,7 @@ function approvedStaleSteer({ saved, options, pluginRoot, prompt, reason, approv
   const home = approvalEnv?.HOME ?? os.userInfo().homedir;
   const current = [...nativeReplyTranscripts({ env: {}, home, chat: actor.id, notBefore: 0 })]
     .filter(file => file.runtime === actor.runtime)
-    .sort((left, right) => statSync(right.file).mtimeMs - statSync(left.file).mtimeMs)[0];
+    .sort((left, right) => statSync(right.file).mtimeMs - statSync(left.file).mtimeMs || left.file.localeCompare(right.file))[0];
   if (!current) return reason;
   const installed = loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged);
   const event = { session_id: actor.id, tool_use_id: randomUUID(), transcript_path: current.file,

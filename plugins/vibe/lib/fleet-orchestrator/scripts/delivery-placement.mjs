@@ -4,7 +4,7 @@ import path from "node:path";
 import { defaultHome } from "./fleet-home.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
-import { boundWriterProgram, chatBinding } from "./chat-binding.mjs";
+import { boundWriterProgram } from "./chat-binding.mjs";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MARKER = /^\s*(?:[-*]\s+)?Delivery placement:\s*(.+?)\s*$/;
@@ -32,7 +32,7 @@ function openPullRequest(repository, number) {
 
 /** Resolve this chat's own fleet board. Unknown or corrupt program state is not an empty board. */
 function readDeliveryBoard(chat, env = process.env, worktree) {
-  const writerProgram = !chatBinding(chat, env) && boundWriterProgram(worktree, chat, env);
+  const writerProgram = boundWriterProgram(worktree, chat, env, { requireBoard: true });
   const home = defaultHome(env, chat);
   if (!writerProgram && !existsSync(home)) return {};
   const { dir } = writerProgram || resolveWorkDir(home, { chat, env });

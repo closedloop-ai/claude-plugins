@@ -81,5 +81,13 @@ test("a registered fleet writer checks its orchestrator's board without taking i
   assert.equal(deliveryPlacementProblem({ ...input, chat: "writer" }), null);
   assert.match(deliveryPlacementProblem({ ...input, chat: "other" }), /current fleet board could not be read/);
   assert.equal(chatBinding("writer", env), null);
+  writeFileSync(path.join(root, "programs", "another", "board.json"), JSON.stringify({ units: {}, writers: {} }));
+  bindChat("writer", root, "another", env);
+  const overlapping = { ...input, content: "Delivery placement: unrelated: this changes release tooling." };
+  assert.match(deliveryPlacementProblem({ ...overlapping, chat: "writer" }), /composer/);
+  assert.equal(deliveryPlacementProblem({ ...input, chat: "writer" }), null);
+  assert.equal(chatBinding("writer", env).program, "another");
   assert.equal(chatBinding("owner", env).program, "program");
+  writeFileSync(path.join(dir, "board.json"), "unreadable program board");
+  assert.match(deliveryPlacementProblem({ ...input, env: { HOME: home }, chat: "writer" }), /current fleet board could not be read/);
 });
