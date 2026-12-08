@@ -11,7 +11,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -175,14 +175,8 @@ function setupNode(step, tools, hostPath, name) {
 
 /** astral-sh/setup-uv: copy the host's uv into the lane's tools and select the requested Python, as the action does. */
 function setupUv(step, tools, hostPath, name, env) {
-  const binary = onPath("uv", hostPath);
-  if (!binary) refuse(`${name}: this host has no uv`);
-  const target = path.join(tools, "uv");
-  mkdirSync(target, { recursive: true });
-  for (const tool of ["uv", "uvx"]) {
-    const source = path.join(path.dirname(binary), tool);
-    if (existsSync(source)) cpSync(source, path.join(target, tool));
-  }
+  const target = stageUvTools(path.join(tools, "uv"), hostPath);
+  if (!target) refuse(`${name}: this host has no uv`);
   if (step.with?.["python-version"] !== undefined) env.UV_PYTHON = String(step.with["python-version"]);
   return target;
 }

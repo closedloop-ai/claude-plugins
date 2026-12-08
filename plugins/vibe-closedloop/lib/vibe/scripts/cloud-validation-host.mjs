@@ -98,6 +98,19 @@ export function cloudHostEnvironment(current, home, registry) {
 export const HOST_NETWORK = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
   "NODE_USE_SYSTEM_CA", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
 
+/** Stage the host's uv executables in the private tools directory the lane actor can search. */
+export function stageUvTools(directory, hostPath) {
+  const binary = String(hostPath ?? "").split(path.delimiter).filter(path.isAbsolute)
+    .map(entry => path.join(entry, "uv")).find(file => existsSync(file) && statSync(file).isFile());
+  if (!binary) return null;
+  mkdirSync(directory, { recursive: true, mode: 0o755 });
+  const resolved = realpathSync(binary);
+  copyFileSync(resolved, path.join(directory, "uv"));
+  const uvx = path.join(path.dirname(resolved), "uvx");
+  if (existsSync(uvx)) copyFileSync(uvx, path.join(directory, "uvx"));
+  return directory;
+}
+
 /** The host's own registry trust and proxy settings from `current`, and nothing else. */
 export function hostNetworkEnvironment(current) {
   return Object.fromEntries(HOST_NETWORK.filter((key) => typeof current[key] === "string").map((key) => [key, current[key]]));
@@ -649,6 +662,12 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   // An ordinary lane's actor gets the host's CA and proxy settings as a workflow step's does (AC-10); each call stages
   // its own copies, because the setup and lane phases share the work directory.
   const actorNetwork = actorNetworkEnvironment(environment, path.join(work, `ca-${randomUUID()}`), actor, asRoot);
+  const tools = path.join(work, "portable-uv");
+  if (asRoot && !existsSync(tools) && (/\buv\s/.test(install ?? "") || lanes.some(lane => /^uv\s/.test(lane.command)))) {
+    stageUvTools(tools, environment.PATH);
+  }
+  const laneEnvironment = existsSync(tools) ? { ...environment, PATH: tools + path.delimiter + environment.PATH } : environment;
+
   const streams = run === execFile ? mkdtempSync(path.join(work,"streams-")) : null;
   if (streams) chmodSync(streams, 0o711);
   let prerequisiteFailure;
@@ -693,7 +712,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   const reserved = [];
   try {
     if (install && !prerequisiteFailure) {
-      const options = { cwd: root, env: { ...cloudHostEnvironment(environment, home, home), ...actorNetwork }, ...actor };
+      const options = { cwd: root, env: { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork }, ...actor };
       const result = run === execFile
         ? runLaneGroup("sh", ["-ec", install], { ...options, stdio: [NO_INPUT, "pipe", "pipe"], encoding: "utf8" }, { timeout: 20 * 60_000 })
         : run("sh", ["-ec", install], options);
@@ -716,7 +735,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const registry = path.join(home, `control-${index}-${ports.first}-${ports.last}`);
       mkdirSync(registry, { recursive: true, mode: 0o700 });
       if ((uid ?? process.getuid?.()) === 0) provision(registry, actor);
-      const env = { ...cloudHostEnvironment(environment, home, registry), ...actorNetwork };
+      const env = { ...cloudHostEnvironment(laneEnvironment, home, registry), ...actorNetwork };
       const read = file => readFileSync(path.join(root,file),"utf8");
       const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command), read);
       const [,program] = canonicalCloudArgv([command,...args]);
@@ -1037,9 +1056,10 @@ if (runsAsScript(import.meta.url)) {
             throw new Error("the legacy result artifact leaves its checkout");
           }
           const actor = validationHostActor();
-          const artifact = execFile("cat", ["--", source], { cwd: target, ...actor });
-          if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read the legacy result artifact");
-          JSON.parse(artifact.stdoutTail);
+          // Parse the authorized file as the actor before sending its bytes across the process boundary.
+          const readJson = 'const body = require("node:fs").readFileSync(process.argv[1], "utf8"); JSON.parse(body); process.stdout.write(body)';
+          const artifact = execFile("node", ["-e", readJson, "--", source], { cwd: target, ...actor });
+          if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read a valid legacy JSON result artifact");
           writeFileSync(output, artifact.stdoutTail, { flag: "wx", mode: 0o600 });
         }
         const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes);

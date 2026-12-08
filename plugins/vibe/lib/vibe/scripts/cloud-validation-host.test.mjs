@@ -115,6 +115,24 @@ test("ISS-14023 the machine report prioritizes a redacted executable diagnosis o
   assert.doesNotMatch(report + JSON.stringify(lane), /literal-test-secret-value/);
 });
 
+test("portable Python stages root-only uv where the actor can run it", t => {
+  const f = fixture(t);
+  const privateBin = path.join(f.directory, "root-tools");
+  mkdirSync(privateBin, { mode: 0o700 });
+  const uv = path.join(privateBin, "uv");
+  writeFileSync(uv, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const calls = [];
+  runCloudHostPlan({ ...f, uid: 0, gid: 0, install: "uv sync --frozen", provision: () => {},
+    lanes: [{ name: "python", command: "uv run pytest" }], environment: { PATH: privateBin },
+    run(command, args, options) { calls.push(options.env.PATH); return PASS; } });
+  assert.equal(calls.length, 2);
+  for (const searchPath of calls) {
+    const executable = path.join(searchPath.split(path.delimiter)[0], "uv");
+    assert.notEqual(executable, uv);
+    assert.equal(readFileSync(executable, "utf8"), "#!/bin/sh\nexit 0\n");
+  }
+});
+
 function fixture(t) {
   const f = makeHome("vibe-validation-host-");
   t.after(f.cleanup);

@@ -50,7 +50,7 @@ export function hostReporter(request, lanes, key) {
  */
 function reporterCommit(request) {
   if (validTool(request.runtimeTool)) return request.runtimeTool.commit;
-  return recordedCommit() ?? commitUnderTest(request);
+  return commitUnderTest(request) ?? recordedCommit();
 }
 
 function recordedCommit() {
