@@ -1,0 +1,147 @@
+diff --git a/plugins/vibe/hooks/pr-create-full-ci.test.mjs b/plugins/vibe/hooks/pr-create-full-ci.test.mjs
+index 9d8f2b26..03daf9f6 100644
+--- a/plugins/vibe/hooks/pr-create-full-ci.test.mjs
++++ b/plugins/vibe/hooks/pr-create-full-ci.test.mjs
+@@ -124,7 +124,7 @@ test("class B: a plain worker's PR in a fleet conversation asks for a decision u
+   assert.equal(create(`gh pr create --base main --body-file ${body}`), null, "every job ran on the head's tree");
+ });
+ 
+-function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
++function packagePr(t, { declared = false, testScript = "vitest run", selection = {} } = {}) {
+   const home = mkdtempSync(path.join(tmpdir(), "pr-package-lanes-home-"));
+   t.after(() => rmSync(home, { recursive: true, force: true }));
+   recordHookSkill("fleet-lanes", "vibe:fleet-orchestrator", home);
+@@ -150,7 +150,7 @@ function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
+     type: "user", message: { role: "user", content } }) + "\n");
+   const guard = (command, cwd = r.worktree) => prCreateGuard({ cwd, session_id: "fleet-lanes", transcript_path: transcript,
+     tool_input: { command } }, home);
+-  const env = desktopHarnessFixture(home, { ...process.env, HOME: home, PATH: passingPnpmPath(home), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
++  const env = desktopHarnessFixture(home, { ...process.env, ...selection, HOME: home, PATH: passingPnpmPath(home), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
+   const run = (script, ...args) => spawnSync(process.execPath, [script, ...args, "--worktree", r.worktree], { encoding: "utf8", env });
+   let report;
+   const runWhole = (...commands) => {
+@@ -277,6 +277,16 @@ test("a new PR needs the full Turbo task and compatibility command for a touched
+   assert.match(r.guard("gh pr create --fill")?.reason ?? "", /pnpm turbo run test --filter=api/);
+ });
+ 
++test("the forced package witness credits an unsharded pass but not a passing partial shard", (t) => {
++  for (const shard of [undefined, "1/2"]) {
++    const r = packagePr(t, { selection: { VITEST_SHARD: shard } });
++    r.runWhole(FULL_TEST, COMPATIBILITY);
++    const refusal = r.guard("gh pr create --fill");
++    if (shard) assert.match(refusal?.reason ?? "", /pnpm turbo run test --filter=api/);
++    else assert.equal(refusal, null);
++  }
++});
++
+ test("a later origin/main invalidates lane evidence even when the merged head has the same tree", (t) => {
+   const r = packagePr(t);
+   r.runWhole(FULL_TEST, COMPATIBILITY);
+@@ -524,9 +534,19 @@ test("native execution cannot import a full pass when the planner selected Deskt
+     selectors: { DESKTOP_E2E_CHANGED_SPECS: "test/e2e/settings.spec.ts" }, shard: null,
+   } } : leg);
+   const plan = { schema: "vibe.lane-plan/1", head: r.head(), base: r.base, desktop: true, planned: targetedPlan };
++  const publishedStatus = path.join(native.directory, `${receiptHash(bytes)}.json`);
++  const expectedArgument = `--expected-plan-sha256=${receiptHash(JSON.stringify(planned))}`;
+   executable("pnpm", `case "$*" in
+   "test:lanes --plan-json") printf '%s\\n' '${JSON.stringify(plan)}';;
+-  "test:lanes --exec") printf 'VIBE_LANE_RECEIPT %s\\n' '${bytes.toString("base64url")}';;
++  "test:lanes --exec"*)
++    if [ -n "$3" ] && [ "$3" != '${expectedArgument}' ]; then
++      echo 'native receipt differs from the repository planner’s legs and selections' >&2
++      exit 7
++    fi
++    mkdir -p '${native.directory}'
++    printf '%s' '${bytes.toString("utf8").trim()}' > '${publishedStatus}'
++    printf '\\n' >> '${publishedStatus}'
++    printf 'VIBE_LANE_RECEIPT %s\\n' '${bytes.toString("base64url")}';;
+   *) exit 9;;
+ esac
+ `);
+@@ -535,7 +555,7 @@ esac
+     FLEET_HOME: "", LOCAL_HEAVY_BARRED: "" });
+   const run = native.run(["run", "--worktree", r.worktree, "--head", r.head(), "--command", "pnpm test:lanes --exec"], { env });
+   assert.notEqual(run.status, 0, run.stderr + run.stdout);
+-  assert.match(run.stderr, /receipt differs from the repository planner's legs and selections/);
++  assert.match(run.stderr, /receipt differs from the repository planner.s legs and selections/);
+   assert.equal(existsSync(native.directory), false);
+   assert.match(owed(), /required desktop e2e/);
+ });
+@@ -590,7 +610,7 @@ test("the remote heavy slot resolves the recipe in a separate clone and returns
+ printf '%s:%s\n' "$2" "$DISPLAY" >> '${started}'
+ case "$*" in
+   "test:lanes --plan-json") printf '%s\n' '${JSON.stringify(plan)}';;
+-  "test:lanes --exec")
++  "test:lanes --exec --expected-plan-sha256="*)
+     touch '${inFlight}'
+     while [ ! -f '${release}' ]; do sleep 0.1; done
+     printf '%s\n' '${JSON.stringify([ [native.githubStatus(bytes)] ])}' > '${native.statuses}'
+diff --git a/plugins/vibe/lib/handoff/scripts/full-ci-check.mjs b/plugins/vibe/lib/handoff/scripts/full-ci-check.mjs
+index d7ad678c..d42e4867 100644
+--- a/plugins/vibe/lib/handoff/scripts/full-ci-check.mjs
++++ b/plugins/vibe/lib/handoff/scripts/full-ci-check.mjs
+@@ -20,7 +20,7 @@ import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
+ import { workflowLaneDefinitions, workspacePackages } from "../../vibe/scripts/workflow-lane-definitions.mjs";
+ import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+ import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
+-import { laneRunCommit, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
++import { laneRunCommit, PACKAGE_SELECTION_KEYS, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
+ import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
+ import { nativeReceiptCoversPackage, verifiedNativeReceipts } from "./native-lane-evidence.mjs";
+ import { quotedRulingOverride } from "./gate-override.mjs";
+@@ -124,7 +124,8 @@ function missingPackageLanes(worktree, head, lanes, ledger) {
+   if (!lanes.length) return lanes;
+   const executed = nativeLanePasses(worktree, head, lanes);
+   const records = ledger.records.filter((record) => record?.head === head && laneRunCommit(record) === head
+-    && record.result === "pass" && record.targeted === undefined);
++    && record.result === "pass" && record.targeted === undefined
++    && PACKAGE_SELECTION_KEYS.every(key => record.environment?.[key] === null || record.environment?.[key] === ""));
+   const source = committedSourceIdentity(worktree, head);
+   return lanes.filter(({ command }) => !executed.has(command) && !records.some((record) => record.command === command
+     && record.source?.head === head && record.source.treeSha256 === source.treeSha256
+diff --git a/plugins/vibe/skills/vibe/scripts/lane-run-witness.mjs b/plugins/vibe/skills/vibe/scripts/lane-run-witness.mjs
+index 15bddfdf..37646b68 100644
+--- a/plugins/vibe/skills/vibe/scripts/lane-run-witness.mjs
++++ b/plugins/vibe/skills/vibe/scripts/lane-run-witness.mjs
+@@ -24,6 +24,9 @@ export const E2E_SELECTION_KEYS = Object.freeze([
+   "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
+ ]);
+ 
++export const PACKAGE_SELECTION_KEYS = Object.freeze(["VITEST_SHARD", "NODE_TEST_SHARD", "AFFECTED_SCRIPT_SUITES"]);
++
++const WHOLE_PACKAGE_COMMAND = /^pnpm (?:turbo run test --filter=\S+ --force|--filter=\S+ test:compatibility)$/u;
+ const NO_DIFF = createHash("sha256").digest("hex");
+ const COMMIT = /^[a-f0-9]{40}$/;
+ 
+@@ -70,7 +73,6 @@ export function witnessedLaneRun(values, source) {
+   const stem = path.join(witnessDirectory(values.worktree), "lane");
+   const startedAt = new Date().toISOString();
+   const launch = displaylessElectronLaunch("sh", ["-c", command]);
+-  const effectiveEnv = { ...process.env };
+   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
+   const log = openSync(`${stem}.log`, "wx", 0o600);
+   let result;
+@@ -85,7 +87,8 @@ export function witnessedLaneRun(values, source) {
+     closeSync(log);
+   }
+   if (result.error) throw result.error;
+-  const environment = witnessEnvironment(values.env ?? [], effectiveEnv);
++  const packageKeys = WHOLE_PACKAGE_COMMAND.test(command) ? PACKAGE_SELECTION_KEYS : [];
++  const environment = witnessEnvironment([...(values.env ?? []), ...packageKeys], launch.env);
+   const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
+     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
+   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+diff --git a/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs b/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs
+index 6f2c2314..a267db4d 100644
+--- a/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs
++++ b/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs
+@@ -80,7 +80,8 @@ function runRecipe(worktree, source, request, recipe) {
+     }
+     if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
+     // Even when the planner owes no Desktop lane, a package child is opaque.
+-    const launch = displaylessElectronLaunch(recipe.argv[0], recipe.argv.slice(1));
++    const expectedPlan = createHash("sha256").update(JSON.stringify(plan.planned)).digest("hex");
++    const launch = displaylessElectronLaunch(recipe.argv[0], [...recipe.argv.slice(1), `--expected-plan-sha256=${expectedPlan}`]);
+     const result = await runBoundedDetailed(launch.bin, launch.args, { cwd: worktree, env: launch.env,
+       seconds: null, capture: true, captureBytes: 2 * 1024 * 1024, replaceEnv: true, drainGroup: true });
+     if (request.base !== baseAt(worktree)) throw new Error("native lane base moved during execution");
