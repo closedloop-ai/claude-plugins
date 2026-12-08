@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Criteria audit accepts disclosed post-merge work when a sourced operator ruling and a live dependency link support it.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
 - New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
+- Handoff fetches and verifies the repository's resolved default branch. Changed plain non-null assertions require value mutation evidence.
+- An abandoned Claude acknowledgement can be retired after the provider and Git confirm that it produced no work, with an operator keep-local ruling on the owning board.
 
 #### Changed
 

@@ -348,20 +348,23 @@ export function testIntegrityCandidates(files, read) {
     const parsedMatches = parsedAssertions(source, changedLines);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
     const helpers = new Map(allAbsenceMatches.map(match => [match, testHelperImplementation(file.path, source, match, read)]));
-    const absenceMatches = allAbsenceMatches.filter(match => !helpers.get(match)?.standIn);
     const beforeAssertion = codeOnly(source);
+    const proofMatches = parsedMatches.filter(match => match.absence ? !helpers.get(match)?.standIn
+      : match.method === "toBeNull" && isTestFile(file.path) && !renderedQuery(match.expectArgument, beforeAssertion.slice(0, match.start)));
     let literals;
     const perLineCount = new Map();
-    for (const match of absenceMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
+    for (const match of proofMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
     const perLineOrdinal = new Map();
-    for (const match of absenceMatches) {
+    for (const match of proofMatches) {
       const ordinal = (perLineOrdinal.get(match.line) ?? 0) + 1;
       perLineOrdinal.set(match.line, ordinal);
       const isUi = renderedQuery(match.expectArgument, beforeAssertion.slice(0, match.start))
         || helpers.get(match) || ["toHaveCount", "toBeHidden", "toBeInTheDocument", "toBeAttached"].includes(match.method) || /\(\s*(?:screen|page|canvas|document|container)\s*\)$/.test(codeOnly(match.expectArgument));
-      const value = !isUi;
+      const value = !match.absence || !isUi;
+      const claim = !match.absence ? "changed assertion claims a value is present"
+        : value ? "changed assertion claims a value is absent" : "changed assertion claims an element is absent";
       found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(sourceLines, match.line),
-        value ? "changed assertion claims a value is absent" : "changed assertion claims an element is absent", match.text,
+        claim, match.text,
         perLineCount.get(match.line) > 1 ? `:${ordinal}` : "",
         `${file.path}:${match.line}:${match.column}`));
     }

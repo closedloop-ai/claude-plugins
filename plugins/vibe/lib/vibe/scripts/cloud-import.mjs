@@ -16,6 +16,9 @@ import { reviewReceiptProblems, verifiedReviewModel } from "../../handoff/script
 import { provenanceProblem } from "./cloud-repository.mjs";
 import { validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { FABLE_REVIEW_MODELS } from "./review-models.mjs";
+import { CloudSetupError } from "./cloud-environment.mjs";
+import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
 import { COMMAND_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
   runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
@@ -265,9 +268,14 @@ export function cloudPrProblem(worktree, { base = defaultBranchName((...args) =>
     const witnessFile = importWitnessPath(worktree);
     if (!existsSync(receiptFile) && !existsSync(witnessFile)) return null;
     requireVibeSession(worktree, ticket);
-    if (!existsSync(receiptFile) || !existsSync(witnessFile)) return "completed cloud task has no imported source witness";
+    if (!existsSync(receiptFile)) return "completed cloud task has no imported source witness";
     const receiptBytes = readFileSync(receiptFile);
     const receipt = JSON.parse(receiptBytes);
+    if (!existsSync(witnessFile)) {
+      return receipt.status === "abandoned" && receipt.errorCode === CloudSetupError.RunNotCreated
+        && Number.isFinite(Date.parse(receipt.uncreatedVerifiedAt)) && canVerifyUncreatedDispatch(receipt) && hasKeepLocalRuling(worktree, ticket)
+        ? null : "completed cloud task has no imported source witness";
+    }
     const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
     if (!importMatchesReceipt(witness, receipt, ticket, receiptBytes)) return "cloud import witness does not match the completed provider result";
     if (!witness.reviewedSource || !sameSource(witness.reviewedSource, sourceIdentity(worktree))) return "cloud import witness is stale for the current source; refresh after handoff";
@@ -277,6 +285,27 @@ export function cloudPrProblem(worktree, { base = defaultBranchName((...args) =>
     if (problem) return problem;
     return independentReviewProblem(worktree, receipt.provider, reviews);
   } catch (error) { return `cloud PR readiness could not be verified: ${firstLine(error?.message ?? error)}`; }
+}
+
+/** An acknowledgement naming only a session can precede creation of an actual provider run. */
+export function canVerifyUncreatedDispatch(receipt) {
+  return receipt.provider === "claude" && !receipt.logFetched && !receipt.commit && !receipt.remoteStatus
+    && typeof receipt.routineId === "string" && receipt.routineId.length > 0
+    && /^cse_[A-Za-z0-9]+$/.test(receipt.sessionId ?? "") && receipt.sessionId === receipt.runId && receipt.runId === receipt.taskId;
+}
+
+/** Use the owning fleet board and its original operator quotation. */
+export function hasKeepLocalRuling(worktree, ticket) {
+  const programs = worktreePrograms(worktree);
+  if (programs.length !== 1) return false;
+  const [program] = programs;
+  const board = JSON.parse(readFileSync(path.join(program, "board.json"), "utf8"));
+  const decision = board.placements?.[ticket];
+  if (decision?.placement !== "cloud" || decision.imported || !decision.keepLocal) return false;
+  const rulings = path.join(program, "rulings.md");
+  return existsSync(rulings) && exactOperatorRuling(readFileSync(rulings, "utf8"), {
+    quote: decision.keepLocal.reason, source: decision.keepLocal.source, ticket,
+  });
 }
 
 /** Refuse PR progression until author, independent review and final handoff evidence match. */

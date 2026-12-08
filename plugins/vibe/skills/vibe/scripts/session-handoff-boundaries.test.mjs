@@ -7,8 +7,10 @@ import { prCreateGuard } from "../../../hooks/pr-create-guard.mjs";
 import { handoffGateProblem } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
 import { recordHandoffGate } from "../../handoff/scripts/handoff-gate.mjs";
 import { passingReviewReceipts } from "../../handoff/scripts/handoff-review-test-fixture.mjs";
+import { createEnvCtl } from "./env-ctl.mjs";
 import { git, makeCheckout, makeHome, runNode, seedAlignedDecisionTable } from "./test-fixtures.mjs";
 import { moveBranch } from "./vibe-session-worktrees.mjs";
+import { execCommand } from "./ws3-exec.mjs";
 
 const cli = fileURLToPath(new URL("./vibe-sessions.mjs", import.meta.url));
 const flags = fileURLToPath(new URL("./flag-keys.mjs", import.meta.url));
@@ -55,7 +57,7 @@ function fixture(t, defaultBranch) {
   };
   const guard = () => prCreateGuard({ cwd: worktree, tool_input: { command: `gh pr create --base ${defaultBranch} --body-file ${body}` } });
   const witnessProblem = () => handoffGateProblem(worktree, { base: defaultBranch, bodyFile: body, creatingPullRequest: true });
-  return { worktree, branch, baseCommit, session: created.json.session, privateDir, run, handoff, guard, witnessProblem };
+  return { worktree, branch, baseCommit, session: created.json.session, privateDir, body, run, handoff, guard, witnessProblem };
 }
 
 test("a moved session can record a handoff witness accepted by the PR guard", async t => {
@@ -74,8 +76,29 @@ test("a moved session can record a handoff witness accepted by the PR guard", as
   assert.equal(f.guard(), null);
 });
 
-test("a master-only checkout reaches the protected handoff fetch boundary", t => {
-  const fixtureMaster = fixture(t, "master");
-  assert.throws(() => fixtureMaster.run("ls-remote", "--exit-code", "--heads", "origin", "main"));
-  assert.throws(fixtureMaster.handoff, /current main fetch failed:.*refs\/heads\/main/);
+test("a checkout with master as its only base passes handoff and PR admission", t => {
+  const f = fixture(t, "master");
+  assert.match(f.run("ls-remote", "--heads", "origin"), /^[a-f0-9]+\s+refs\/heads\/master$/);
+  writeFileSync(join(f.worktree, "change.txt"), "Changes for master\n");
+  f.run("add", "change.txt");
+  f.run("commit", "-qm", "Change the fixture");
+  f.run("push", "-qu", "origin", f.branch);
+  assert.equal(f.guard()?.decision, "deny");
+  f.handoff();
+  assert.equal(f.witnessProblem(), null);
+  assert.equal(f.guard(), null);
+  const calls = [];
+  const url = "https://github.com/example/handoff/pull/42";
+  const controller = createEnvCtl({ run(command, args, options) {
+    if (command !== "gh") return execCommand(command, args, options);
+    calls.push(args);
+    if (args[1] === "list") return { status: 0, stdout: "[]" };
+    assert.equal(args[1], "create");
+    return { status: 0, stdout: url };
+  } });
+  const result = controller.openPullRequest({ worktree: f.worktree, branch: f.branch, commit: f.run("rev-parse", "HEAD"),
+    title: "Change the fixture", bodyFile: f.body, base: f.baseCommit });
+  assert.equal(result.created, true, JSON.stringify(result));
+  assert.equal(result.url, url);
+  assert.equal(calls[1][calls[1].indexOf("--base") + 1], "master");
 });

@@ -18,6 +18,7 @@ import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session
 import { BodyFileError, readPrBodyFile } from "./gate-override.mjs";
 import { decisionTableProblems } from "./decision-table-gate.mjs";
 import { proofGateProblems, proofTicketText } from "./proof-receipts.mjs";
+import { defaultBranchName } from "../../vibe/scripts/fetched-default.mjs";
 
 const GATE_FILE = "vibe-handoff-gate.json";
 export const EVIDENCE_KEYS = Object.freeze(["body", "runs", "ticket", "rulings", "audit", "matrix", "review"]);
@@ -44,11 +45,7 @@ function git(worktree, args) {
 /** Resolve an explicit base or the fetched origin default, rejecting the feature branch and HEAD. */
 export function resolvePrBase(worktree, base) {
   const branch = git(worktree, ["branch", "--show-current"]);
-  let name = base;
-  if (!name) {
-    const symbolic = git(worktree, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
-    name = symbolic.replace(/^refs\/remotes\/origin\//, "");
-  }
+  const name = base || handoffDefaultBranch(worktree);
   if (typeof name !== "string" || !/^[A-Za-z0-9._/-]+$/.test(name) || name === "HEAD" || name.startsWith("-") || name.startsWith("refs/") || name.includes("..")) {
     throw new Error("name the fetched default or explicit PR base branch");
   }
@@ -56,6 +53,12 @@ export function resolvePrBase(worktree, base) {
   if (branchName === branch) throw new Error("the PR base cannot be the current feature branch");
   const ref = `refs/remotes/origin/${branchName}`;
   return { name: branchName, ref, oid: git(worktree, ["rev-parse", "--verify", `${ref}^{commit}`]) };
+}
+
+/** Use the same checkout configuration and remote default for recording and rechecking handoff. */
+export function handoffDefaultBranch(worktree) {
+  const branch = defaultBranchName((...args) => git(worktree, args));
+  return git(worktree, ["check-ref-format", "--branch", branch]);
 }
 
 /** Private witness path belonging to the exact worktree, not the repository. */
@@ -100,11 +103,10 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
     const tableProblems = decisionTableProblems(worktree);
     if (tableProblems.length) return `handoff decision table needs reconciliation: ${tableProblems.join("; ")}`;
     if (base && base.replace(/^origin\//, "") !== record.base?.name) return "PR base does not match the handoff gate";
-    const currentBase = resolvePrBase(worktree, base);
+    const { base: currentBase, main: currentDefault } = mergeTargets(worktree, base);
     if (record.base?.name !== currentBase.name || record.base?.oid !== currentBase.oid) return "handoff gate is stale for the PR base";
-    if (currentBase.name !== "main") {
-      const currentMain = resolvePrBase(worktree, "main");
-      if (record.main?.oid !== currentMain.oid) return "handoff gate is stale for current main";
+    if (record.main?.oid !== currentDefault?.oid || record.main?.name !== currentDefault?.name) {
+      return `handoff gate is stale for current ${currentDefault?.name ?? currentBase.name}`;
     }
     if (!bodyFile || realpathSync(bodyFile) !== record.evidence?.body?.path) return "PR body file does not match the handoff gate";
     for (const key of EVIDENCE_KEYS) {
@@ -136,8 +138,9 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
 /** Resolve both refs once so the merge check and its witness use the same immutable commits. */
 export function mergeTargets(worktree, base) {
   const resolvedBase = resolvePrBase(worktree, base);
-  const resolvedMain = resolvedBase.name === "main" ? null : resolvePrBase(worktree, "main");
-  return { base: resolvedBase, main: resolvedMain };
+  const branch = handoffDefaultBranch(worktree);
+  // Keep the witness field name for readers of existing handoff receipts.
+  return { base: resolvedBase, main: resolvedBase.name === branch ? null : resolvePrBase(worktree, branch) };
 }
 
 /** Git's merge engine checks exact commits, never mutable remote ref names. */
@@ -150,10 +153,10 @@ export function checkedMergeProblem(worktree, targets) {
   return null;
 }
 
-/** A read-only preflight; publication uses recordHandoffGate, which fetches main first. */
+/** A read-only preflight; publication fetches the current default branch first. */
 export function mergeabilityProblem(worktree, base) {
   try { return checkedMergeProblem(worktree, mergeTargets(worktree, base)); }
-  catch (error) { return `current base or main cannot be verified: ${error.message}`; }
+  catch (error) { return `current base or default branch cannot be verified: ${error.message}`; }
 }
 
 /** A current blocking review finding must be fixed and independently rechecked. */

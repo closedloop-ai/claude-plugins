@@ -37,7 +37,7 @@ import { reusableReviewRoles } from "./review-impact.mjs";
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
+const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
@@ -46,11 +46,12 @@ const { passedGateHeads, proofGateProblems, proofTicketText, recordGatePass } = 
 const { e2eGateProblems } = await vibeCore("lib/handoff/scripts/e2e-gate-check.mjs");
 const { OVERRIDE_CHECKS, overriddenChecks, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
-/** Refresh the actual main branch before a publication witness can be recorded. */
-function fetchCurrentMain(worktree) {
-  const result = spawnSync("git", ["-C", worktree, "fetch", "--quiet", "origin", "refs/heads/main:refs/remotes/origin/main"], { encoding: "utf8" });
+/** Refresh the checkout's default comparison branch before recording a publication witness. */
+function fetchDefaultBranch(worktree) {
+  const branch = handoffDefaultBranch(worktree);
+  const result = spawnSync("git", ["-C", worktree, "fetch", "--quiet", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], { encoding: "utf8" });
   if (result.status !== 0) {
-    throw new Error(`current main fetch failed: ${String(result.stderr || result.error?.message || result.stdout).trim().split("\n")[0]}`);
+    throw new Error(`current ${branch} fetch failed: ${String(result.stderr || result.error?.message || result.stdout).trim().split("\n")[0]}`);
   }
 }
 
@@ -169,7 +170,7 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
 export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa }, { runScript = spawnSync, warn = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const witness = gatePath(worktree);
   if (existsSync(witness)) unlinkSync(witness);
-  fetchCurrentMain(worktree);
+  fetchDefaultBranch(worktree);
   const targets = mergeTargets(worktree, base);
   const mergeProblem = checkedMergeProblem(worktree, targets);
   if (mergeProblem) throw new Error(mergeProblem);
@@ -266,7 +267,9 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (finalMergeProblem) throw new Error(finalMergeProblem);
   const current = mergeTargets(worktree, base);
   if (current.base.oid !== targets.base.oid) throw new Error("PR base moved during the handoff gate");
-  if (current.main?.oid !== targets.main?.oid) throw new Error("current main moved during the handoff gate");
+  if (current.main?.oid !== targets.main?.oid || current.main?.name !== targets.main?.name) {
+    throw new Error(`current ${current.main?.name ?? current.base.name} moved during the handoff gate`);
+  }
   const citationProblem = pathCitationProblem(worktree, inventory.pathCitations, inventory.pathCitationEvidence);
   if (citationProblem) throw new Error(citationProblem);
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts,
