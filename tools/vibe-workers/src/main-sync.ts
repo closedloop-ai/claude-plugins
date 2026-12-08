@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
+import { defaultBranch } from "../../../plugins/vibe/lib/vibe/scripts/default-branch.mjs";
 import { heavyWorkBarred } from "../../../plugins/vibe/lib/vibe/scripts/heavy-bar.mjs";
 import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
@@ -161,7 +162,7 @@ export function prepareMainSync(raw: unknown) {
   });
   if (desktop.error || desktop.status !== 0) throw new MainSyncError("Could not verify the owned Desktop before changing its source");
   if (desktopSchema.parse(capturedJson(desktop.stdout)).running) throw new MainSyncError("Stop only this session's owned Desktop before main-sync", "NEEDS_DESKTOP_STOP");
-  try { git(root, ["fetch", "origin", "main"], { timeout: GIT_NETWORK_MS }); }
+  try { git(root, ["fetch", "origin", defaultBranch(root)], { timeout: GIT_NETWORK_MS }); }
   catch { throw new MainSyncError("Fresh main fetch failed; nothing was published"); }
   const fetchedMain = git(root, ["rev-parse", "FETCH_HEAD^{commit}"]);
   if (!scanned && !isAncestor(root, fetchedMain)) scan();
@@ -481,9 +482,9 @@ function isAncestor(root: string, commit: string) {
   try { git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]); return true; }
   catch { return false; }
 }
-/** The commit origin's main names, read without fetching; empty when it cannot be read, so the caller scans. */
+/** The commit origin's default branch names, read without fetching; empty when it cannot be read, so the caller scans. */
 function remoteMainSha(root: string) {
-  try { return remoteHead(root, "main"); }
+  try { return remoteHead(root, defaultBranch(root)); }
   catch { return ""; }
 }
 function remoteHead(root: string, branch: string) {

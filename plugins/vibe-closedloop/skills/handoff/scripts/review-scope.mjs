@@ -32,6 +32,7 @@ import { REVIEW_EFFECTIVE, validateManifest } from "../../vibe/scripts/vibe-tria
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultBranchRef } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -202,7 +203,7 @@ function main(argv) {
   if (!values.worktree) throw new Error("--worktree is required");
   const thresholds = resolveThresholds({ config: values.config ? JSON.parse(readFileSync(values.config, "utf8")) : {} });
   const head = git(values.worktree, ["rev-parse", "HEAD"]);
-  const base = values.base ?? git(values.worktree, ["merge-base", "HEAD", "origin/main"]);
+  const base = values.base ?? git(values.worktree, ["merge-base", "HEAD", defaultBranchRef(values.worktree)]);
   const diff = { ...measureDiff(values.worktree, base, thresholds.sharedPrefixes), backendChanged: null };
   if (values.inventory && existsSync(values.inventory)) {
     const inventory = JSON.parse(readFileSync(values.inventory, "utf8"));

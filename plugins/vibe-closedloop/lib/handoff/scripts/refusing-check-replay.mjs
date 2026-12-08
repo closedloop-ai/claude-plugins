@@ -20,6 +20,7 @@ import { passedGateHeads } from "./proof-receipts.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultBranchRef } from "../../vibe/scripts/default-branch.mjs";
 
 export const REPLAY_RECEIPT = "vibe-refusal-replay.json";
 const REGISTRY_PATH = "plugins/vibe/lib/handoff/scripts/refusing-checks.mjs";
@@ -31,9 +32,7 @@ const receiptPath = (worktree) => path.join(git(worktree, ["rev-parse", "--absol
 
 /** Each replayed check's refusals for one target at its accepted head, `{ worktree, head, refusals: { [check]: string[] } }`. */
 export function replayTarget(worktree, head, checks) {
-  let base;
-  try { base = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"]); }
-  catch { base = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]); }
+  const base = git(worktree, ["rev-parse", "--verify", `${defaultBranchRef(worktree)}^{commit}`]);
   const input = { worktree, base, head, pushed: [head], passed: passedGateHeads(worktree), bodyText: "", binding: null };
   return { worktree, head, refusals: Object.fromEntries(checks.map((name) => [name, REFUSING_CHECKS[name].replay(input)])) };
 }

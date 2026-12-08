@@ -4,44 +4,18 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { bindProvider, git, mainSyncAdmission, mainSyncRecipeFiles, makeCheckout, makeHome,
-  runNode as runFixtureNode } from "./test-fixtures.mjs";
+import { bindProvider, git, mainSyncAdmission, makeCheckout, makeHome } from "./test-fixtures.mjs";
+import { GENERIC, newSession as sharedNewSession, OPERATOR_ARGS, recordFile, rememberRepo, runNode, SCRIPT, setup as sharedSetup } from "./vibe-sessions-test-fixture.mjs";
 import { readAssembled } from "./skill-split.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "vibe-sessions.mjs");
 const PLUGIN_ROOT = path.resolve(path.dirname(SCRIPT), "..", "..", "..");
 const FLAG_KEYS = path.join(path.dirname(fileURLToPath(import.meta.url)), "flag-keys.mjs");
 const SPACED_CHECKOUT = ["Documents", "Closedloop.ai - Active Work", "symphony-alpha"];
-const OPERATOR_ARGS = ["--operator-id", "user-operator", "--operator-email", "operator@example.com", "--operator-name", "Sample Operator"];
-
-// The fixture runs sessions with the ClosedLoop provider bound; the generic tests pass `GENERIC` to run with none.
-const GENERIC = { CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
-// They run from the home folder, outside every checkout, so the remembered checkout is the one found.
-function runNode(script, args, home, extraEnv = {}, input, options = {}) {
-  return runFixtureNode(script, args, home, extraEnv, input, { cwd: home, ...options });
-}
-
-function rememberRepo(home, repo) {
-  const dir = path.join(home, ".codex", "vibe");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "config.json"), `${JSON.stringify({ repo }, null, 2)}\n`);
-}
-
-function setup(t) {
-  const fixture = makeHome("vibe-sessions-");
-  const cleanups = [];
-  t.after(() => { try { for (const cleanup of cleanups) cleanup(); } finally { fixture.cleanup(); } });
-  const checkout = path.join(fixture.home, ...SPACED_CHECKOUT);
-  makeCheckout({ root: fixture.root, home: fixture.home, checkout, files: mainSyncRecipeFiles() });
-  return { ...fixture, checkout, beforeCleanup: (cleanup) => cleanups.push(cleanup) };
-}
-
-function recordFile(worktree, home) {
-  return path.join(git(worktree, ["rev-parse", "--absolute-git-dir"], home), "vibe-session.json");
-}
+const setup = (t) => sharedSetup(t, SPACED_CHECKOUT);
+const newSession = (t, slug, extra = []) => sharedNewSession(t, slug, extra, setup(t));
 
 test("repo reports a missing remembered checkout instead of guessing", (t) => {
   const { home } = setup(t);
@@ -159,18 +133,6 @@ test("local-fix rejects paths outside the worktree and missing inputs", (t) => {
   const record = JSON.parse(readFileSync(recordFile(worktree, home), "utf8"));
   assert.deepEqual(record.localFixes, []);
 });
-
-function newSession(t, slug, extra = []) {
-  const fixture = setup(t);
-  rememberRepo(fixture.home, fixture.checkout);
-  const created = runNode(
-    SCRIPT,
-    ["new", "--slug", slug, "--summary", slug, "--mode", "blank", ...OPERATOR_ARGS, ...extra],
-    fixture.home
-  );
-  assert.equal(created.status, 0, created.stderr);
-  return { ...fixture, worktree: created.json.session.worktree };
-}
 
 /**
  * A `gh` first on PATH that logs each call's arguments and exits with
@@ -1145,7 +1107,8 @@ test("new derives the repository from a --worktree path in a different repositor
   rememberRepo(home, checkout);
   const plugins = pluginsCheckout(root, home);
   const requested = path.join(plugins, ".claude", "worktrees", "vibe-nested-slot");
-  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot", "--mode", "blank",
+  // This repository commits no recipe opt-in, so its session has no hosted environment and takes no mode.
+  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot",
     "--worktree", requested, ...OPERATOR_ARGS], home);
   assert.equal(created.status, 0, created.stderr || JSON.stringify(created.json));
   assert.equal(created.json.session.worktree, requested);

@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { bump, mergeHistory } from "./storybook-version-merge.mjs";
 import { git, makeHome, runNode } from "./test-fixtures.mjs";
+import { entry, history, HISTORY, pkg, SCRIPT, stagedMerge, VERSION_FILE } from "./storybook-version-merge-test-fixture.mjs";
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "storybook-version-merge.mjs");
-const VERSION_FILE = "apps/storybook/package.json";
-const HISTORY = "apps/storybook/stories/start-here-version-history.stories.tsx";
 const RULES = { release: { versionFile: VERSION_FILE, versionField: "version", historyFiles: ["apps/storybook/stories/start-here-version-history*"] } };
-const entry = (version, summary) => `  {\n    version: "${version}",\n    summary: "${summary}",\n  },\n`;
-const history = (...entries) => `const RELEASES = [\n${entries.join("")}];\n`;
-const pkg = (version) => `{\n  "name": "storybook",\n  "version": "${version}",\n  "private": true\n}\n`;
 
 test("bumps main's version by the session's own level", () => {
   assert.equal(bump("21.0.0", "minor"), "21.1.0");
@@ -54,28 +48,6 @@ test("a main sync that conflicts only on the Storybook release files settles its
   assert.equal(readFileSync(path.join(checkout, HISTORY), "utf8"), history(entry("21.1.0", "session"), entry("21.0.0", "main"), entry("20.0.0", "base")));
   assert.equal(run(["diff", "--name-only", "--diff-filter=U"]), "", "both files are resolved and staged");
 });
-
-/** A staged main merge where the session and main each committed `session` and `main` over `base`. */
-function stagedMerge(t, prefix, { base, session, main }) {
-  const home = makeHome(prefix);
-  t.after(home.cleanup);
-  const checkout = path.join(home.root, "wt");
-  const run = (args) => git(checkout, args, home.home);
-  const put = (files) => Object.entries(files).forEach(([file, text]) => {
-    mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
-    writeFileSync(path.join(checkout, file), text);
-  });
-  git(home.root, ["init", "--quiet", "--initial-branch=main", checkout], home.home);
-  put({ ".vibe/storybook-rules.json": JSON.stringify(RULES), ...base });
-  run(["add", "-A"]); run(["commit", "--quiet", "-m", "base"]);
-  run(["checkout", "--quiet", "-b", "vibe/session"]);
-  put(session); run(["add", "-A"]); run(["commit", "--quiet", "-m", "session release"]);
-  run(["checkout", "--quiet", "main"]);
-  put(main); run(["commit", "--quiet", "-am", "main release"]);
-  run(["checkout", "--quiet", "vibe/session"]);
-  try { run(["merge", "--no-commit", "--no-ff", "main"]); } catch { /* a conflict, when the case has one */ }
-  return { checkout, run, result: () => runNode(SCRIPT, ["--worktree", checkout], home.home) };
-}
 
 test("AC-21 a same-version clean merge of the version file bumps past main from the merge base, HEAD and MERGE_HEAD", (t) => {
   const merge = stagedMerge(t, "vibe-storybook-version-merge-same-", {

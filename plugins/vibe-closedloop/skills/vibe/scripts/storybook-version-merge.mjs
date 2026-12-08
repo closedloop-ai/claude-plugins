@@ -6,9 +6,12 @@
 // hand each time kept a publication from ever converging.
 //
 // It takes main's version, bumps it by the level the session bumped its own
-// base version (major, minor or patch), writes that into main's version file,
-// and in each Version History file keeps both entries, the session's on top
-// with the new version. It stages those files and changes nothing else; ROOT
+// base version (major, minor or patch), and writes that into the three-way
+// merge of the version file, so every other change either side made to it
+// (an added dependency) survives and only the version field is chosen here.
+// In each Version History file it keeps both entries, the session's on top
+// with the new version; a history file the session edited beyond that entry
+// is merged line by line the same way. It stages those files and changes nothing else; ROOT
 // still commits the merge. The session's entry keeps its own contents counts,
 // which the SAME writer updates to the merged tree before the commit.
 //
@@ -21,11 +24,12 @@
 // Usage: storybook-version-merge.mjs --worktree <path>
 // Prints {"ok":true,"version","main","session","level","files"}; exits 2 when
 // no merge is in progress, a conflict lies outside the release files, there is
-// neither a release-file conflict nor a version collision, or the session did
-// not bump its version (nothing it can settle mechanically).
+// neither a release-file conflict nor a version collision, the session did
+// not bump its version, or both sides changed the same lines of a release file
+// besides the version (nothing it can settle mechanically), naming the file.
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -59,6 +63,24 @@ export function mergeHistory(base, ours, theirs, sessionVersion, version) {
   if (insert.before.some((line, index) => t[index] !== line)) return null;
   const added = renumber(insert.added, sessionVersion, version);
   return [...t.slice(0, insert.before.length), added, ...t.slice(insert.before.length)].join("");
+}
+
+/**
+ * The merged Version History when the session both inserted its entry and edited other lines: those other edits are
+ * merged three ways with main's file first, then the session's entry goes on top as mergeHistory places it. Null when
+ * the session inserted nothing or the other edits touch the lines main changed.
+ */
+export function mergeHistoryEdits(worktree, base, ours, theirs, sessionVersion, version) {
+  const [b, o] = [base, ours].map(lines);
+  let prefix = 0;
+  while (prefix < b.length && prefix < o.length && b[prefix] === o[prefix]) prefix += 1;
+  for (let size = 1; prefix + size <= o.length; size += 1) {
+    if (prefix < b.length && o[prefix + size] !== b[prefix]) continue;
+    const insertOnly = [...b.slice(0, prefix), ...o.slice(prefix, prefix + size), ...b.slice(prefix)].join("");
+    const otherEdits = mergeText(worktree, base, [...o.slice(0, prefix), ...o.slice(prefix + size)].join(""), theirs);
+    return otherEdits === null ? null : mergeHistory(base, insertOnly, otherEdits, sessionVersion, version);
+  }
+  return null;
 }
 
 /**
@@ -99,6 +121,28 @@ export function setVersion(text, field, version) {
   return text.replace(pattern, `$1${version}$2`);
 }
 
+/**
+ * The three-way merge of `base`, `ours` and `theirs` (each the file's full text) by `git merge-file` on blobs written
+ * into the repository at `worktree`, or null when the two sides changed the same lines. The worktree is not touched.
+ */
+export function mergeText(worktree, base, ours, theirs) {
+  const [o, b, t] = [ours, base, theirs].map((text) => execFileSync("git", ["-C", worktree, "hash-object", "-w", "--stdin"],
+    { input: text, encoding: "utf8" }).trim());
+  const merged = spawnSync("git", ["-C", worktree, "merge-file", "--object-id", o, b, t], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (merged.error || merged.status !== 0) return null;
+  const blob = merged.stdout.trim();
+  return /^[0-9a-f]{40,64}$/.test(blob) ? execFileSync("git", ["-C", worktree, "cat-file", "blob", blob], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }) : null;
+}
+
+/**
+ * The merged version file: every change either side made, with only `field` chosen here (set to `version` on all
+ * three sides before merging). Null when the sides changed the same lines of any other part of the file.
+ */
+export function mergeVersionFile(worktree, base, ours, theirs, field, version) {
+  const [b, o, t] = [base, ours, theirs].map((text) => setVersion(text, field, version));
+  return mergeText(worktree, b, o, t);
+}
+
 function git(worktree, args) {
   return execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
 }
@@ -132,8 +176,9 @@ function main(argv) {
   const resolved = new Map();
   for (const file of conflicted.filter((item) => item !== release.versionFile)) {
     const [base, ours, theirs] = [":1", ":2", ":3"].map((stage) => show(stage, file));
-    const merged = mergeHistory(base, ours, theirs, session, version);
-    if (merged === null) return refuse(`${file}: the session did more than add its release entry; the writer resolves it`);
+    // An insert-only session entry goes on top of main's; any other edit merges line by line, never dropping either side.
+    const merged = mergeHistory(base, ours, theirs, session, version) ?? mergeHistoryEdits(worktree, base, ours, theirs, session, version);
+    if (merged === null) return refuse(`${file}: the session and main both changed the same lines besides the release entry; the writer resolves it`);
     resolved.set(file, merged);
   }
   if (collides) {
@@ -147,8 +192,14 @@ function main(argv) {
       resolved.set(file, merged);
     }
   }
-  const versionText = versionConflicted ? show(":3", release.versionFile) : readFileSync(path.join(worktree, release.versionFile), "utf8");
-  writeFileSync(path.join(worktree, release.versionFile), setVersion(versionText, field, version));
+  // A conflicted version file keeps every other change both sides made; only the version field is chosen here.
+  const versionText = versionConflicted
+    ? mergeVersionFile(worktree, ...[":1", ":2", ":3"].map((stage) => show(stage, release.versionFile)), field, version)
+    : setVersion(readFileSync(path.join(worktree, release.versionFile), "utf8"), field, version);
+  if (versionText === null) {
+    return refuse(`${release.versionFile}: the session and main both changed the same lines besides "${field}"; the writer resolves it`);
+  }
+  writeFileSync(path.join(worktree, release.versionFile), versionText);
   resolved.forEach((text, file) => writeFileSync(path.join(worktree, file), text));
   const files = [...new Set([...conflicted, release.versionFile, ...resolved.keys()])];
   git(worktree, ["add", "--", ...files]);

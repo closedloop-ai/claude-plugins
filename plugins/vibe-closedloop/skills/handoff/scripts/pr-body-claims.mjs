@@ -2,6 +2,7 @@
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { currentStorybookRelease } from "./story-coverage-rules.mjs";
+import { defaultBranchRef } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const CI_CLAIM = /\b(?:CI\s+(?:covers?|runs?)|covered\s+by\s+CI)\b/i;
 const CI_NEGATION = /\b(?:no\s+CI\s+runs?|CI\s+(?:does\s+not|doesn't|will\s+not|won't)\s+run|not\s+covered\s+by\s+CI)\b/i;
@@ -100,7 +101,7 @@ export function currentPrTreeFacts(worktree, base, sourceHead) {
   if (!head) return null;
   const compare = base
     ? gitRead(worktree, ["rev-parse", "--verify", base + "^{commit}"])?.trim()
-    : gitRead(worktree, ["merge-base", head, "refs/remotes/origin/main"])?.trim();
+    : gitRead(worktree, ["merge-base", head, defaultBranchRef(worktree)])?.trim();
   const files = compare ? gitRead(worktree, ["diff", "--name-only", "-z", "-M", compare, head, "--"]) : null;
   const read = (file) => gitRead(worktree, ["show", head + ":" + file]);
   let storybookPaths = [];

@@ -11,6 +11,8 @@
 //                                     --slug <slug> --summary <text>
 //                                     [--mode seeded|blank] [--ticket <tracker slug>]
 //                                     [--operator-id <id> --operator-email <email> [--operator-name <name>]]
+//   vibe-sessions.mjs new             --adopt-branch vibe/<slug> --ticket <its ticket> --summary <text> [--mode seeded|blank]
+//                                     [--repo <checkout>] [--operator-* as above]
 //   vibe-sessions.mjs new-prototype   same ownership/summary options, without --mode
 //   vibe-sessions.mjs prototype-result --worktree <path> --file <canonical result.json>
 //   vibe-sessions.mjs touch           --worktree <path> [--summary <text>] [--ticket <slug>]
@@ -23,6 +25,7 @@
 //                                     [--pr-repo <owner/repo> --pr-number <n> --pr-head <sha>]
 //                                     [--body-stale <the ruling that changed scope> | --body-refreshed]
 //                                     [--operator-id <id> --operator-email <email> [--operator-name <name>]]
+//   vibe-sessions.mjs move-branch     --worktree <path> --branch vibe/<follow-up>
 //   vibe-sessions.mjs flag-snapshot   --worktree <path> --file <snapshot.json> [--replace]
 //   vibe-sessions.mjs desktop-auth    --worktree <path> --file <auth-claim.json>
 //   vibe-sessions.mjs desktop-launched --worktree <path> --pid <launch pid> --log <launch log>
@@ -62,6 +65,21 @@
 // as `pluginVersion`. It refuses while that check found an outdated plugin and
 // the person has not chosen to update or proceed.
 //
+// `new --adopt-branch` takes over a vibe branch that was handed off with no pull
+// request: it checks the branch belongs to `--ticket` (its name carries the
+// ticket, or a commit on it since the default branch names the ticket), checks
+// it out at the session worktree path and records its merge base with the
+// default branch as `baseCommit`; a normal vibe turn then continues it.
+// `move-branch` continues a session after its pull request merged: the earlier
+// PR must be merged, the follow-up branch checked out in the session worktree
+// and based on the current default branch, and nothing unpushed left on the old
+// branch; the record names the new branch and lists the move in `branchHistory`.
+// `new` reads the provider recipe from the session worktree it creates, never
+// from a possibly stale `--repo` checkout. A session with no data mode never gets
+// hosted-environment fields: `dispatch-inputs` and `environment-result` refuse it
+// until `touch --mode seeded|blank` sets one, and `touch` names that repair for a
+// record that already holds them.
+//
 // `operator` is the person running the session: the bound provider's user
 // (`--operator-*`; `touch` sets it on an older record), else the GitHub login
 // `gh` reports with git's user email. A provider's live ticket is assigned to
@@ -87,7 +105,7 @@
 // snapshot, and Sessions sections from the record, with the branch's current
 // merge-base as its base commit. `dispatch-inputs` writes
 // the inputs for the provider's environment request workflow as a
-// JSON file for `gh workflow run <workflow> --ref main --json < <file>`, so no
+// JSON file for `gh workflow run <workflow> --ref <default branch> --json < <file>`, so no
 // JSON is ever quoted on a command line, with a fresh request id that names
 // the runs it starts. `touch --environment-org` records the stage org a seeded
 // session's person chose when they belong to more than one; every later
@@ -136,7 +154,7 @@ import {
   renderRecordSections,
   validateFlagSnapshot,
 } from "./vibe-session-data.mjs";
-import { baseBranch, createSessionWorktreeCommands, environmentRecipe, recordedTicketOk, requireRecord, trackerPattern, writeVibeSessionRecord } from "./vibe-session-worktrees.mjs";
+import { baseBranch, createSessionWorktreeCommands, environmentRecipe, recordedTicketOk, requireHostedMode, requireRecord, trackerPattern, writeVibeSessionRecord } from "./vibe-session-worktrees.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { STORY_FILE } from "../../handoff/scripts/diff-rules.mjs";
 import { liveTicketCriteria, moveCriterion, storyNames } from "../../handoff/scripts/frozen-story-moves.mjs";
@@ -159,6 +177,8 @@ const { positionals, values } = parseArgs({
     workspace: { type: "string" },
     worktree: { type: "string" },
     recover: { type: "boolean" },
+    "adopt-branch": { type: "string" },
+    branch: { type: "string" },
     slug: { type: "string" },
     summary: { type: "string" },
     ticket: { type: "string" },
@@ -255,6 +275,8 @@ async function run(command) {
       return { session: savePrototypePublication(requireOption("worktree"), requireOption("file")) };
     case "touch":
       return { session: await worktreeCommands.touchSession() };
+    case "move-branch":
+      return { session: worktreeCommands.moveBranch() };
     case "flag-snapshot":
       return { session: saveFlagSnapshot() };
     case "desktop-auth":
@@ -300,7 +322,7 @@ async function run(command) {
       return worktreeCommands.discardSession();
     default:
       throw new Error(
-        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
+        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, move-branch, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
       );
   }
 }
@@ -487,6 +509,7 @@ async function dispatchInputs() {
   if (!environment?.requestWorkflow) {
     throw new Error("This session has no hosted environment: no provider recipe names a request workflow for the repository.");
   }
+  requireHostedMode(worktree, record, "dispatch-inputs");
   // A snapshot is kept only when this session's previous
   // request published a verified result. A run that failed (perhaps before
   // posting the snapshot into a schema it built) gets it posted again.
@@ -517,7 +540,7 @@ async function dispatchInputs() {
   writeVibeSessionRecord(worktree, { ...record, lastRequestId: inputs[DispatchInput.RequestId] });
   return {
     workflow: environment.requestWorkflow,
-    ref: "main",
+    ref: baseBranch(worktree),
     out,
     requestId: inputs[DispatchInput.RequestId],
     runTitle: `Vibe environment ${record.branch} (${inputs[DispatchInput.RequestId]})`,
@@ -562,6 +585,7 @@ function recordEnvironmentResult() {
   const file = requireOption("file");
   const requestId = requireOption("request-id");
   const record = requireRecord(worktree);
+  requireHostedMode(worktree, record, "environment-result");
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(file, "utf8"));

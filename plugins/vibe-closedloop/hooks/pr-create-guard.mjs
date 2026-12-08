@@ -209,12 +209,8 @@ function carriesSessionWork(cwd, headCommit) {
   } catch { return false; }
 }
 
-function defaultBranchCommit(cwd) {
-  for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]) {
-    try { return git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]); } catch { /* Try the next ref. */ }
-  }
-  return null;
-}
+// The default branch's commit comes from the one shared resolver (vibe.baseRef, else origin/HEAD, else main).
+import { defaultBranchCommit } from "../lib/vibe/scripts/default-branch.mjs";
 
 function isAncestor(cwd, ancestor, descendant) {
   try { git(cwd, ["merge-base", "--is-ancestor", ancestor, descendant]); return true; }

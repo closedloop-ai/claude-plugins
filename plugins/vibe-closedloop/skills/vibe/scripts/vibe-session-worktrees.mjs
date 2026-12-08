@@ -1,4 +1,5 @@
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { defaultBranch } from "../../../lib/vibe/scripts/default-branch.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -13,7 +14,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs";
 
 const { git, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { ProviderState, providerDataOr, sessionBinding, UNPROBED_REFUSAL } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { bindForRepository, ProviderState, providerDataOr, sessionBinding, UNPROBED_REFUSAL } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { registerWorktreeRetirement, sweepOwnedCleanups } = await vibeCore("lib/vibe/scripts/owned-cleanup.mjs");
@@ -79,6 +80,7 @@ export function createSessionWorktreeCommands(values, requireOption) {
     listSessions,
     newSession: (options) => newSession(values, requireOption, options),
     touchSession: () => touchSession(values, requireOption),
+    moveBranch: () => moveSessionBranch(values, requireOption),
     stopSession: () => stopSession(requireOption),
     discardSession: () => discardSession(values, requireOption),
     sweepOwnedCleanups,
@@ -146,7 +148,27 @@ function vercelWithDefaults(record, worktree) {
   if (record.vercel) {
     return { deploymentIds: null, verifiedAt: null, ...record.vercel };
   }
+  // A session recorded with no data mode has no hosted environment, so no command writes environment URLs into its
+  // record; `touch --mode` gives it one. A record from before `mode` existed keeps its default URLs.
+  if (record.mode === null) return null;
   return record.branch ? vercelDefaults(record.branch, environmentRecipe(worktree)) : null;
+}
+
+/**
+ * Hosted-environment fields (a request, a deployment or a verification) recorded on a session with no data mode:
+ * the inconsistent record main-sync refuses. `touch --mode seeded|blank` repairs it.
+ */
+export function inconsistentHostedRecord(record) {
+  const vercel = record?.vercel;
+  return !isOwnedPrototypeSession(record) && !record?.mode && Boolean(record?.lastRequestId || vercel?.lastDeployedCommit
+    || vercel?.lastDeployedAt || vercel?.deploymentIds || vercel?.verifiedAt || vercel?.verifiedRequestId);
+}
+
+/** Refuses `command` writing hosted-environment fields into a session with no data mode, naming the repair. */
+export function requireHostedMode(worktree, record, command) {
+  if (record.mode) return;
+  throw new Error(`${command} records a hosted environment, and this session has no data mode; set it first with `
+    + `vibe-sessions.mjs touch --worktree ${worktree} --mode seeded|blank, then run ${command} again.`);
 }
 
 function parseWorktreeList(repo) {
@@ -197,7 +219,7 @@ function listSessions(repo) {
         livePlanStatus: record?.livePlanStatus ?? null,
         createdAt: record?.createdAt ?? null,
         lastActiveAt: record?.lastActiveAt ?? null,
-        vercel: isOwnedPrototypeSession(record) ? null : record?.vercel ?? vercelDefaults(entry.branch, environmentRecipe(entry.worktree)),
+        vercel: isOwnedPrototypeSession(record) ? null : record ? record.vercel : vercelDefaults(entry.branch, environmentRecipe(entry.worktree)),
         ...(isOwnedPrototypeSession(record) && record.prototype ? { prototype: record.prototype } : {}),
         flagSnapshotTakenAt: record?.flagSnapshot?.takenAt ?? null,
         flagKeys: listedFlagKeys(record?.flagKeys ?? null),
@@ -219,20 +241,20 @@ function compareLastActive(a, b) {
 }
 
 function newSession(values, requireOption, { prototype = false } = {}) {
-  const slug = requireOption("slug");
+  const adopt = values["adopt-branch"];
+  if (adopt && (prototype || values.recover)) throw new Error("--adopt-branch starts a vibe session; it goes without new-prototype and --recover.");
+  const slug = adopt ? adoptedSlug(adopt, values.slug) : requireOption("slug");
   const summary = requireOption("summary");
   if (prototype && (values.mode || !/^[a-z]/.test(slug))) {
     throw new Error("A prototype slug must start with a letter and has no seeded or blank mode.");
   }
+  if (values.mode) requireMode(values.mode);
   const startup = readStartupRecord(conversationId());
   const versionProblem = blockingProblem(startup);
   if (versionProblem) {
     throw new Error(`${versionProblem}; ask the person and record the answer with plugin-version.mjs choose before starting a session.`);
   }
   if (startup?.provider?.state === ProviderState.Unprobed) throw new Error(UNPROBED_REFUSAL);
-  // Before the record exists the binding is this conversation's.
-  const environment = prototype ? null : environmentRecipe(null);
-  const mode = sessionMode(environment, values, requireOption);
   const givenOperator = operatorFromArgs(values, { required: false });
   if (!SLUG_PATTERN.test(slug) || slug.length > MAX_SLUG_LENGTH) {
     throw new Error(
@@ -246,6 +268,7 @@ function newSession(values, requireOption, { prototype = false } = {}) {
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
   const base = baseBranch(repo);
   let baseCommit;
+  let created = false;
   if (values.recover) {
     if (prototype || !values.worktree || !values.ticket) throw new Error("new --recover requires the saved writer's --worktree and --ticket");
     assertRecoveryWorktree(worktree, slug);
@@ -255,15 +278,32 @@ function newSession(values, requireOption, { prototype = false } = {}) {
     try { baseRef = git(worktree, ["rev-parse", "--verify", `${remoteBase}^{commit}`]); }
     catch { baseRef = git(worktree, ["rev-parse", "--verify", `refs/heads/${base}^{commit}`]); }
     baseCommit = git(worktree, ["merge-base", "HEAD", baseRef]);
+  } else if (adopt) {
+    baseCommit = adoptBranchWorktree(repo, worktree, branch, base, values.ticket);
+    created = true;
   } else {
     if (existsSync(worktree)) throw new Error(`A session already exists at ${worktree}. Resume it or pick another slug.`);
     const branchExists = git(repo, ["branch", "--list", branch]) !== "" || git(repo, ["ls-remote", "--heads", "origin", branch]) !== "";
-    if (branchExists) throw new Error(`Branch ${branch} already exists. Pick another slug.`);
+    if (branchExists) {
+      throw new Error(`Branch ${branch} already exists. Pick another slug, or take over a handed-off branch with new --adopt-branch ${branch} --ticket <its ticket>.`);
+    }
     git(repo, ["fetch", "origin", base]);
     if (prototype) assertPrototypeSource(repo, `origin/${base}`, slug);
     excludeWorktrees(repo, worktree);
     git(repo, ["worktree", "add", "--no-track", "-b", branch, worktree, `origin/${base}`]);
     baseCommit = git(worktree, ["rev-parse", "HEAD"]);
+    created = true;
+  }
+  // The provider recipe comes from the tree the session worktree was created from (fresh origin or the named base),
+  // never from the --repo checkout's working tree, which may predate the repository's recipe opt-in.
+  let environment;
+  let mode;
+  try {
+    environment = prototype ? null : sessionEnvironment(worktree);
+    mode = sessionMode(environment, values, requireOption);
+  } catch (error) {
+    if (created) removeNewWorktree(repo, worktree, adopt ? null : branch);
+    throw error;
   }
   const now = new Date().toISOString();
   const record = {
@@ -290,12 +330,72 @@ function newSession(values, requireOption, { prototype = false } = {}) {
     claudeSessions: { orchestrators: [] },
     stack: null,
     localFixes: [],
+    ...(adopt ? { adoptedAt: now } : {}),
   };
   if (values.recover) writeAtomic(sessionRecordPath(worktree), record, { exclusive: true });
   else writeVibeSessionRecord(worktree, record);
   adoptStartupRecord(worktree);
   const questions = adoptStartupQuestions(worktree);
   return { worktree, ...record, ...(questions.length ? { questions } : {}) };
+}
+
+/** The bound provider's hosted environment recipe, with the recipe opt-in judged in the session worktree's own tree. */
+function sessionEnvironment(worktree) {
+  return providerDataOr(bindForRepository(sessionBinding(null), worktree), "recipes", "environment", null);
+}
+
+/** Undo a worktree `new` just added after a later check refused; `branch` is deleted too when `new` created it. */
+function removeNewWorktree(repo, worktree, branch) {
+  try { git(repo, ["worktree", "remove", "--force", worktree]); } catch { /* Nothing more to undo. */ }
+  if (branch) {
+    try { git(repo, ["branch", "-D", branch]); } catch { /* Nothing more to undo. */ }
+  }
+}
+
+/** The session slug of an adopted `vibe/<slug>` branch; a `--slug` given with it must be the same. */
+function adoptedSlug(branch, given) {
+  if (typeof branch !== "string" || !branch.startsWith(BRANCH_PREFIX)) {
+    throw new Error(`--adopt-branch takes a vibe handoff branch (${BRANCH_PREFIX}<slug>), not ${branch}.`);
+  }
+  const slug = branch.slice(BRANCH_PREFIX.length);
+  if (given && given !== slug) throw new Error(`--slug ${given} is not the adopted branch's slug ${slug}; drop --slug or adopt ${BRANCH_PREFIX}${given}.`);
+  return slug;
+}
+
+/**
+ * Checks out an existing vibe handoff branch at the session worktree path and returns its merge base with
+ * the default branch. The branch must belong to `ticket`: its name carries the ticket's key (a ticket-linked branch),
+ * or a commit on it since the default branch names the ticket (the handoff's own record of the work). Any other
+ * branch is refused before a worktree is made.
+ */
+function adoptBranchWorktree(repo, worktree, branch, base, ticket) {
+  if (!ticket) throw new Error("new --adopt-branch needs --ticket <the ticket the branch was handed off for>.");
+  if (existsSync(worktree)) throw new Error(`A session already exists at ${worktree}. Resume it instead of adopting ${branch}.`);
+  git(repo, ["fetch", "origin", base]);
+  const local = git(repo, ["branch", "--list", branch]) !== "";
+  let remote = false;
+  if (!local) {
+    try { git(repo, ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]); remote = true; }
+    catch { remote = false; }
+  }
+  if (!local && !remote) throw new Error(`Branch ${branch} is neither local nor on origin; there is no handoff branch to adopt.`);
+  const tip = git(repo, ["rev-parse", "--verify", `${local ? `refs/heads/${branch}` : `refs/remotes/origin/${branch}`}^{commit}`]);
+  const baseCommit = git(repo, ["merge-base", tip, `refs/remotes/origin/${base}`]);
+  if (!branchBelongsToTicket(repo, branch, baseCommit, tip, ticket)) {
+    throw new Error(`Branch ${branch} does not belong to ${ticket}: neither its name nor any of its commits since ${base} names ${ticket}. Adopt the branch handed off for that ticket.`);
+  }
+  excludeWorktrees(repo, worktree);
+  if (local) git(repo, ["worktree", "add", worktree, branch]);
+  else git(repo, ["worktree", "add", "--no-track", "-b", branch, worktree, `refs/remotes/origin/${branch}`]);
+  return baseCommit;
+}
+
+/** Whether the branch's name, or a commit message on it since `baseCommit`, names `ticket` as a whole token. */
+export function branchBelongsToTicket(repo, branch, baseCommit, tip, ticket) {
+  const token = new RegExp(`(?:^|[^A-Za-z0-9])${ticket.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "i");
+  if (token.test(branch)) return true;
+  if (baseCommit === tip) return false;
+  return token.test(git(repo, ["log", "--format=%B", `${baseCommit}..${tip}`]));
 }
 
 /** Prove a recordless worktree is linked at the session's canonical path on its expected branch. */
@@ -320,6 +420,10 @@ async function touchSession(values, requireOption) {
   }
   if (values.status && !Object.values(SessionStatus).includes(values.status)) {
     throw new Error(`--status must be one of: ${Object.values(SessionStatus).join(", ")}.`);
+  }
+  if (!values.mode && inconsistentHostedRecord(record)) {
+    throw new Error(`This session's record holds a hosted environment but no data mode, which main-sync refuses; repair it with `
+      + `vibe-sessions.mjs touch --worktree ${worktree} --mode seeded|blank (the mode its environment was requested with).`);
   }
   const liveTicket = values["live-ticket"] ?? values["handoff-ticket"];
   if (liveTicket !== undefined) requireTrackerSlug(worktree, liveTicket, "live-ticket", "tickets", "slugPattern");
@@ -421,6 +525,90 @@ async function touchSession(values, requireOption) {
 }
 
 /**
+ * Moves the session onto a follow-up branch after its earlier pull request merged: the earlier PR must be
+ * merged, `--branch` must be a vibe branch checked out in the session worktree and contain the fetched default branch,
+ * and the old branch must hold nothing that was neither pushed in that PR nor merged. The record then names the new
+ * branch, is active again with no pull request, takes its base from the new branch's merge base, and lists the move
+ * under `branchHistory`, so main-sync, the inventory, the handoff gate and the PR guard read the new branch as owned.
+ */
+function moveSessionBranch(values, requireOption) {
+  const worktree = requireOption("worktree");
+  const next = requireOption("branch");
+  const record = requireRecord(worktree);
+  if (isOwnedPrototypeSession(record)) throw new Error("A prototype session has no follow-up branch.");
+  const previous = record.branch;
+  const earlier = record.pullRequest;
+  if (!earlier?.repo || !earlier?.number) {
+    throw new Error(`move-branch needs the earlier pull request on the record; ${previous} has none, so keep working on it.`);
+  }
+  const state = pullRequestState(worktree, earlier);
+  if (state !== "MERGED") {
+    throw new Error(`The earlier pull request ${earlier.repo}#${earlier.number} is ${state}, not merged; keep working on ${previous} until it merges.`);
+  }
+  if (!next.startsWith(BRANCH_PREFIX) || next === previous) {
+    throw new Error(`--branch must be a new ${BRANCH_PREFIX}<name> branch, not ${next}.`);
+  }
+  const current = git(worktree, ["branch", "--show-current"]);
+  if (current !== next) throw new Error(`Check out ${next} in the session worktree first; it is on ${current || "a detached HEAD"}.`);
+  const base = baseBranch(worktree);
+  git(worktree, ["fetch", "origin", base]);
+  const mainCommit = git(worktree, ["rev-parse", "--verify", `refs/remotes/origin/${base}^{commit}`]);
+  if (!isAncestorOf(worktree, mainCommit, "HEAD")) {
+    throw new Error(`${next} is not based on current ${base} (${mainCommit.slice(0, 10)}); start it from origin/${base}.`);
+  }
+  const unpushed = unpushedOnBranch(worktree, previous, [earlier.head, mainCommit]);
+  if (unpushed) throw new Error(`${previous} still has ${unpushed} that is neither in the merged pull request nor on ${base}; push or move it first.`);
+  const now = new Date().toISOString();
+  const environment = record.mode ? environmentRecipe(worktree) : null;
+  const updated = {
+    ...record,
+    branch: next,
+    status: SessionStatus.Active,
+    pullRequest: null,
+    baseCommit: git(worktree, ["merge-base", "HEAD", mainCommit]),
+    vercel: record.vercel && environment ? vercelDefaults(next, environment) : record.vercel,
+    branchHistory: [...(record.branchHistory ?? []), { from: previous, to: next, pullRequest: earlier, movedAt: now }],
+    lastActiveAt: now,
+  };
+  delete updated.prBodyStale;
+  writeVibeSessionRecord(worktree, updated);
+  return { worktree, ...updated };
+}
+
+/** The live state of a recorded pull request: MERGED, OPEN or CLOSED. */
+function pullRequestState(worktree, pullRequest) {
+  const host = checkoutBitbucket(worktree);
+  if (host) {
+    if (host.repository !== pullRequest.repo) throw new Error("The recorded pull request's repository differs from the session origin.");
+    return String(host.pullRequest(pullRequest.number).state).toUpperCase();
+  }
+  const live = capturedJson(execFileSync("gh", ["api", `repos/${pullRequest.repo}/pulls/${pullRequest.number}`],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }));
+  if (live.number !== pullRequest.number) throw new Error("The returned pull request is not the recorded one.");
+  return live.merged_at ? "MERGED" : String(live.state).toUpperCase();
+}
+
+/** A description of the old branch's commits outside every `covered` commit and its origin branch, or null with none. */
+function unpushedOnBranch(worktree, branch, covered) {
+  let tip;
+  try { tip = git(worktree, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]); } catch { return null; }
+  const remote = (() => {
+    try { git(worktree, ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]); } catch { /* Deleted after merge. */ }
+    try { return git(worktree, ["rev-parse", "--verify", `refs/remotes/origin/${branch}^{commit}`]); } catch { return null; }
+  })();
+  const known = [...covered, remote].filter((commit) => typeof commit === "string" && /^[0-9a-f]{40}$/i.test(commit));
+  if (known.some((commit) => isAncestorOf(worktree, tip, commit))) return null;
+  const exclusions = known.filter((commit) => { try { git(worktree, ["cat-file", "-e", `${commit}^{commit}`]); return true; } catch { return false; } });
+  const count = git(worktree, ["rev-list", "--count", tip, ...exclusions.map((commit) => `^${commit}`)]);
+  return `${count} commit${count === "1" ? "" : "s"}`;
+}
+
+function isAncestorOf(worktree, ancestor, descendant) {
+  try { git(worktree, ["merge-base", "--is-ancestor", ancestor, descendant]); return true; }
+  catch { return false; }
+}
+
+/**
  * Stops the session's recorded Storybook and Desktop, each only after proving it is still the process the
  * session started (alive, that kind of command, running in this worktree); a stale or reused pid is left alone.
  */
@@ -484,7 +672,7 @@ async function discardSession(values, requireOption) {
   if (cleanupRequested) {
     execFileSync(
       "gh",
-      ["workflow", "run", cleanupWorkflow, "--repo", originRepository(worktree), "--ref", "main", "-f", `branch=${branch}`],
+      ["workflow", "run", cleanupWorkflow, "--repo", originRepository(worktree), "--ref", baseBranch(worktree), "-f", `branch=${branch}`],
       { stdio: ["ignore", "pipe", "pipe"] }
     );
   }
@@ -532,16 +720,11 @@ function requireOwnedSession(worktree, record, action) {
 }
 
 /**
- * The branch new sessions start from: `main`, unless the checkout sets git
- * config `vibe.baseRef` during the environment rollout. Unset it when the
- * default branch carries that environment.
+ * The branch new sessions start from: the shared default-branch resolver's answer (git config `vibe.baseRef` when the
+ * checkout sets it during an environment rollout, else the branch `origin/HEAD` names, else `main`).
  */
 export function baseBranch(cwd) {
-  try {
-    return git(cwd, ["config", "--get", "vibe.baseRef"]) || "main";
-  } catch {
-    return "main";
-  }
+  return defaultBranch(cwd);
 }
 
 function requireMode(mode) {

@@ -4,6 +4,23 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.129
+
+#### Added
+
+- ISS-14666: `vibe-sessions.mjs new` can adopt an existing vibe handoff branch that has no pull request, after checking the branch belongs to the ticket, with its base set to the merge base with the default branch. The fleet orchestrator documents this takeover path; pr-takeover still handles handoffs with a pull request.
+- ISS-14052: `vibe-sessions.mjs move-branch` moves a session to a follow-up branch once its earlier pull request merged. It refuses while that pull request is open, when the new branch is not on current main, or when the old branch holds unpushed work, and records both branches so main sync and the pull request guard accept the moved session.
+
+#### Fixed
+
+- ISS-14152: The test integrity gate classes a changed null or single-count assertion as a UI absence or card layout only when the asserted value comes from a DOM, screen, within() or locator query. A plain function result gets the plain mutation proof shape.
+- ISS-13999: A test file the diff deletes and the evidence records as retired is no longer reported as a selected test that must run.
+- ISS-14331: The criteria audit accepts a waiting row on a pull request when an operator ruling names the criterion as post-merge, the waited ticket is open and linked by BLOCKS, and the pull request body states the criterion is unmet. Every other waiting row is still refused.
+- ISS-13826: The Storybook release merge keeps every non-version change both sides made to the version file and the Version History, and refuses a real conflict in another field with a named reason.
+- ISS-14767: A new session reads the provider recipe from the tree its worktree is created from, not a stale checkout. Commands that record a hosted environment refuse a session with no data mode and name the `touch` repair.
+- ISS-14022: One default-branch resolver (the configured base, else the remote's default branch, else main), extracted from the pull request guard, now serves session creation, main sync, the guard and the review, preflight and cache scripts. Some call sites remain for a follow-up.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 158 words longer than v1.1.127. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.127
 
 #### Fixed

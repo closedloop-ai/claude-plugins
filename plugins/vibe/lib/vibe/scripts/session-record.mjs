@@ -82,7 +82,8 @@ export function proofSession(worktree, identity) {
 /** Capture only the proof identity from the originating session's own clean worktree. */
 export function exportProofSession(worktree) {
   const record = readSessionRecord(worktree);
-  if (!SESSION_ID.test(record?.slug ?? "") || git(worktree, ["branch", "--show-current"]) !== `vibe/${record.slug}`) {
+  const current = git(worktree, ["branch", "--show-current"]);
+  if (!SESSION_ID.test(record?.slug ?? "") || (current !== `vibe/${record.slug}` && !(ownedSessionBranch(record) && current === record.branch))) {
     throw new Error("proof session requires the originating vibe worktree");
   }
   if (git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
@@ -114,6 +115,17 @@ export function sessionLiveTicket(record) {
   return record.liveTicket ?? record.handoffTicket ?? null;
 }
 
+/**
+ * Whether the record's branch is the session's own: `vibe/<slug>`, or the follow-up vibe branch its last recorded
+ * `move-branch` (vibe-sessions.mjs, after the earlier pull request merged) moved it to.
+ */
+function ownedSessionBranch(session) {
+  if (typeof session?.branch !== "string") return false;
+  if (session.branch === `vibe/${session.slug}`) return true;
+  const moved = Array.isArray(session.branchHistory) ? session.branchHistory.at(-1) : null;
+  return /^vibe\/[^\s]+$/.test(session.branch) && moved?.to === session.branch;
+}
+
 /** Verify the linked, canonical worktree and private creation evidence written by `vibe new`. */
 export function assertVibeCreatedWorktree(worktree, record) {
   if (typeof worktree !== "string" || !path.isAbsolute(worktree)) throw new Error("an absolute Vibe worktree is required");
@@ -125,7 +137,7 @@ export function assertVibeCreatedWorktree(worktree, record) {
     throw new Error("a Vibe-created linked worktree is required");
   }
   const session = record ?? readSessionRecord(worktree);
-  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "") || session.branch !== `vibe/${session.slug}`) {
+  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "") || !ownedSessionBranch(session)) {
     throw new Error("a Vibe-created session record and branch are required");
   }
   const canonical = path.join(path.dirname(realpathSync(commonDir)), ".claude", "worktrees", `vibe-${session.slug}`);

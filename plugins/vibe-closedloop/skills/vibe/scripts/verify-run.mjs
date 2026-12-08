@@ -68,6 +68,7 @@ import { readRun, RunExit, startBackground, waitForRun, writeRecord } from "./ve
 import { execCommand, execCommandAsync, parseJson, stdoutOf, tailLines, toolDidNotRun } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultBranchRef } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -377,7 +378,7 @@ export function createVerifyRun({
     }
     const cacheFile = path.join(gitDir, "vibe-verify-cache.json");
     const cache = useCache ? loadCache(cacheFile) : {};
-    const baseRef = base ?? stdoutOf(run("git", ["-C", worktree, "merge-base", "HEAD", "origin/main"]), "git merge-base").trim();
+    const baseRef = base ?? stdoutOf(run("git", ["-C", worktree, "merge-base", "HEAD", defaultBranchRef(worktree)]), "git merge-base").trim();
     evidence.base = baseRef || null;
     const changed = stdoutOf(run("git", ["-C", worktree, "diff", "--name-only", "--diff-filter=AMR", `${baseRef}...HEAD`]), "git diff").split("\n").filter(Boolean);
     const state = { coveredByNoLane: null };

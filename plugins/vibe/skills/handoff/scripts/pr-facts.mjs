@@ -23,6 +23,7 @@ import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-p
 import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords, verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation, engineeringBodyProblems } from "../../vibe/scripts/engineering-limitation.mjs";
 import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
+import { readRetiredTests } from "../../vibe/scripts/retired-tests.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
 import { probeE2eCapability, remoteCapabilityProbe } from "./e2e-capability-probe.mjs";
 import { settlementSources } from "./ruling-evidence.mjs";
@@ -39,6 +40,7 @@ import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted
 import { pathFilteredPullRequestWorkflows, readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
 import { assertionChanges, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { defaultBranch } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -697,10 +699,12 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
     }
   }
   const mustRun = mustRunTests(requiredTests, files);
+  // A test file the diff deletes and the evidence records as retired cannot run; it is never a selected test.
+  const retired = retiredDeletions(runsFile, files, worktree);
   const selected = new Set([
     ...selection.filter((entry) => [...TEST_SELECTORS, graphSelector].includes(entry?.selector) && listed(entry)).flatMap((entry) => entry.tests),
     ...mustRun,
-  ]);
+  ].filter((test) => !retired.has(test)));
   const inventoryEntries = Array.isArray(runsFile?.targetedInventory?.entries) ? runsFile.targetedInventory.entries : [];
   const target = (test) => inventoryEntries.find((entry) => entry?.path === test);
   const unavailable = new Set(Array.isArray(runsFile?.e2eCapability?.unavailableSpecs) ? runsFile.e2eCapability.unavailableSpecs : []);
@@ -938,11 +942,7 @@ export function proofCorpusBase(worktree, comparisonOperand = () => localCompari
 }
 
 function localComparisonOperand(worktree) {
-  try {
-    const configured = git(worktree, ["config", "--get", "vibe.baseRef"]);
-    if (configured) return `origin/${configured}`;
-  } catch { /* No configured base. */ }
-  try { return git(worktree, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]); } catch { return "origin/main"; }
+  return `origin/${defaultBranch(worktree)}`;
 }
 
 /** The PR evidence rules (`data.recipes.prEvidence`) of the provider `binding` binds, or GENERIC_PR_RULES. */
@@ -954,6 +954,22 @@ export function prRulesFor(binding) {
 /** prRulesFor the session at `worktree`. */
 export function prRules(worktree) {
   return prRulesFor(sessionBinding(worktree));
+}
+
+/**
+ * Test files the diff deletes whose whole-file retirement is recorded: in the evidence's `retiredTests` (the handoff
+ * inventory's list) or in the session's private retired-test record (retired-tests.mjs). A record naming one case, or
+ * a recorded file the diff keeps, retires nothing here.
+ */
+function retiredDeletions(runsFile, files, worktree) {
+  const deleted = new Set(files.filter((file) => file.status === "D").map((file) => file.path));
+  if (deleted.size === 0) return new Set();
+  const records = Array.isArray(runsFile?.retiredTests) ? [...runsFile.retiredTests] : [];
+  if (worktree) {
+    try { records.push(...readRetiredTests(worktree)); } catch { /* An unreadable record retires nothing. */ }
+  }
+  return new Set(records.filter((entry) => typeof entry?.path === "string" && entry.case === undefined && deleted.has(entry.path))
+    .map((entry) => entry.path));
 }
 
 /** The tests no ruling may leave not run: the diff rules' required tests and every spec the branch edits. */

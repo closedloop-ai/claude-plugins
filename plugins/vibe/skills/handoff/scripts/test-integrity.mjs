@@ -326,6 +326,14 @@ const PLAIN_READ_LIMIT = 200;
  */
 function plainValueTest(file, read) {
   if (!PLAIN_TEST_FILE.test(file) || isE2ePath(file)) return false;
+  return plainImportGraph(file, read);
+}
+
+/**
+ * Whether neither `file` nor anything it imports, transitively, can reach something rendered. A component file, a
+ * relative or workspace import that cannot be read, or an import graph over the limit proves nothing.
+ */
+function plainImportGraph(file, read) {
   const files = { has: (target) => typeof read(target) === "string" };
   const seen = new Set([file]);
   for (const current of seen) {
@@ -339,6 +347,82 @@ function plainValueTest(file, read) {
     }
   }
   return true;
+}
+
+// A value a DOM, screen, within() or locator query produced: the assertion is about something rendered.
+const UI_QUERY = /\b(?:get|query|find)(?:All)?By[A-Z]\w*|\bquerySelector(?:All)?\b|\bgetElements?By\w*|\b(?:screen|page|canvas|canvasElement|container|document|window|wrapper|locator)\b|\bwithin\s*\(|\$\$?\s*\(/;
+// A package whose exports query or render a screen; any other package import is a plain function.
+const UI_PACKAGE = /^(?:@testing-library\/|@playwright\/|playwright|@storybook\/|storybook|cypress|enzyme|react-dom|react(?:\/|$)|electron(?:\/|$)|jsdom|happy-dom)/;
+// Built-ins whose results are never rendered elements.
+const PLAIN_GLOBALS = new Set(["Array", "BigInt", "Boolean", "Date", "JSON", "Map", "Math", "Number", "Object", "Promise", "Reflect",
+  "RegExp", "Set", "String", "Symbol", "URL", "WeakMap", "WeakSet", "decodeURIComponent", "encodeURIComponent", "parseFloat",
+  "parseInt", "structuredClone"]);
+const CALL_ROOT = /(?<![\w$.])([A-Za-z_$][\w$]*)(?:\s*\??\.\s*[A-Za-z_$][\w$]*)*\s*\(/g;
+
+/**
+ * Whether the value a changed assertion checks is a plain function result rather than a UI query: the
+ * expression, or the initializer of the variable it names, holds no DOM, screen, within() or locator query, and every
+ * function it calls is a built-in, an import from a package that renders nothing or from a module whose import graph
+ * reaches nothing rendered, or a helper this file defines whose body reaches nothing rendered. Anything else, a bare
+ * variable with no initializer here or a call to a function the file neither defines nor imports, keeps the UI class,
+ * and so does every assertion in an E2E spec.
+ */
+function plainAssertedValue(filePath, source, expression, read) {
+  // An E2E spec drives the running app, so even a helper's plain-looking result is read from it.
+  if (isE2ePath(filePath)) return false;
+  const code = codeOnly(source);
+  let value = codeOnly(expression ?? "").trim().replace(/^await\s+/, "");
+  if (/^[A-Za-z_$][\w$]*$/.test(value)) {
+    const held = new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(value)}\\s*=\\s*([^;\\n]+)`).exec(code);
+    if (!held) return false;
+    value = held[1].trim().replace(/^await\s+/, "");
+  }
+  if (!value || UI_QUERY.test(value)) return false;
+  const roots = [...new Set([...value.matchAll(CALL_ROOT)].map((match) => match[1]))];
+  if (roots.length === 0) return false;
+  return roots.every((root) => plainCallee(filePath, source, code, root, read));
+}
+
+/** Whether calling `name` in the test file at `filePath` can only produce a plain value. */
+function plainCallee(filePath, source, code, name, read) {
+  const local = localHelperBody(code, name);
+  if (local !== null) return !UI_REACH.test(local) && !UI_QUERY.test(local);
+  const binding = moduleNamedImport(filePath, source, name);
+  if (!binding) return PLAIN_GLOBALS.has(name);
+  const specifier = binding.specifier;
+  const files = { has: (target) => typeof read(target) === "string" };
+  const target = resolveImport(filePath, specifier, files);
+  if (target) return plainImportGraph(target, read);
+  return !/^[.@]/.test(specifier) && !UI_PACKAGE.test(specifier);
+}
+
+/** The body of a helper `name` the file itself defines (a function declaration or an arrow), or null with none. */
+function localHelperBody(code, name) {
+  const escaped = escapeRegExp(name);
+  const declaration = new RegExp(`\\b(?:async\\s+)?function\\s*\\*?\\s*${escaped}\\s*\\(`).exec(code);
+  if (declaration) {
+    const open = code.indexOf("{", matchingParenthesis(code, declaration.index + declaration[0].length - 1));
+    const close = open < 0 ? -1 : matchingBrace(code, open);
+    return close < 0 ? null : code.slice(open, close + 1);
+  }
+  const arrow = new RegExp(`\\b(?:const|let|var)\\s+${escaped}\\s*=\\s*(?:async\\s*)?(?:\\([^)]*\\)|[A-Za-z_$][\\w$]*)\\s*=>\\s*`).exec(code);
+  if (!arrow) return null;
+  const start = arrow.index + arrow[0].length;
+  if (code[start] === "{") {
+    const close = matchingBrace(code, start);
+    return close < 0 ? null : code.slice(start, close + 1);
+  }
+  const end = code.slice(start).search(/;|\n/);
+  return code.slice(start, end < 0 ? code.length : start + end);
+}
+
+/** The argument of the expect call in a single-line count assertion's own text, or null when it cannot be read. */
+function countExpectArgument(text) {
+  const call = /\bexpect(?:\s*\.\s*soft)?\s*\(/.exec(text);
+  if (!call) return null;
+  const open = call.index + call[0].length - 1;
+  const close = matchingParenthesis(text, open);
+  return close < 0 ? null : text.slice(open + 1, close);
 }
 
 /** Candidates in changed test/story code that need failing-mutation proof. */
@@ -362,7 +446,8 @@ export function testIntegrityCandidates(files, read) {
     for (const match of absenceMatches) {
       const ordinal = (perLineOrdinal.get(match.line) ?? 0) + 1;
       perLineOrdinal.set(match.line, ordinal);
-      const value = match.method === "toBeNull" && isPlain();
+      const value = match.method === "toBeNull"
+        && (isPlain() || plainAssertedValue(file.path, source, match.expectArgument, read));
       found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(sourceLines, match.line),
         value ? "changed assertion claims a value is null" : "changed assertion claims an element is absent", match.text,
         perLineCount.get(match.line) > 1 ? `:${ordinal}` : "",
@@ -385,7 +470,8 @@ export function testIntegrityCandidates(files, read) {
         ? withoutQuotedCounts(entry, sourceLines, literals ??= literalTextSpans(file.path, source) ?? []) : "";
       if (COUNT_ONE.test(countText) && !busyStateCount(countAssertionText(countText))
         && LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, entry.line, 16)}`)) {
-        const value = !/toHaveCount/.test(countText) && isPlain();
+        const value = !/toHaveCount/.test(countText)
+          && (isPlain() || plainAssertedValue(file.path, source, countExpectArgument(countAssertionText(countText)), read));
         found.push(candidate(value ? "value" : "layout", file.path, entry.line, caseName,
           value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
       }

@@ -21,6 +21,7 @@ import { isVisualBaseline, visualBaselineLedgerProblems } from "../../handoff/sc
 import { isDesktopE2eLane, isWebE2eLane, readRecords, witnessProblem } from "./pre-pr-lanes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultBranchCommit } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const { sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -94,7 +95,7 @@ if (isEntryPoint(import.meta.url)) {
  */
 export function testedCommitProblems(body, worktree, base) {
   const head = git(worktree, ["rev-parse", "HEAD"]);
-  const main = tryGit(worktree, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"]);
+  const main = defaultBranchCommit(worktree);
   // The pull request's own diff is measured from its current merge base, so files a main merge brought in are not its paths.
   const from = (main ? tryGit(worktree, ["merge-base", head, main]) : null) ?? base ?? null;
   const changed = from ? git(worktree, ["diff", "--name-only", "--no-renames", from, head, "--"]).split("\n").filter(Boolean) : null;

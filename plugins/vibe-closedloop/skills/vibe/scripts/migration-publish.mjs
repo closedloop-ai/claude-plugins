@@ -29,6 +29,7 @@ import { escapeRegExp } from "../../handoff/scripts/source-imports.mjs";
 import { isTestFile } from "./test-files.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultBranchRef } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -96,7 +97,7 @@ function main(argv) {
 function mainFiles(worktree, main) {
   let ref = main;
   if (!ref) {
-    try { ref = git(worktree, ["merge-base", "HEAD", "origin/main"]); } catch { return new Set(); }
+    try { ref = git(worktree, ["merge-base", "HEAD", defaultBranchRef(worktree)]); } catch { return new Set(); }
   }
   return new Set(readGitInventory(worktree, ["ls-tree", "-r", "--name-only", ref]).trim().split("\n").filter(Boolean));
 }

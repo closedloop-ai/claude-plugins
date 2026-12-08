@@ -521,6 +521,12 @@ Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
   When recording this sequence, name `vibe-guardrails-reviewer`, the pull
   request body, and the fixing commit explicitly rather than paraphrasing those
   required steps away.
+- A session whose pull request already merged continues on a follow-up
+  branch: check out a new `vibe/<name>` branch from current origin's default
+  branch in its worktree, then run `node scripts/vibe-sessions.mjs move-branch
+  --worktree "<wt>" --branch vibe/<name>`. It refuses while the earlier pull
+  request is open or the old branch holds unpushed work, and records both
+  branches, so main sync, handoff and the pull request guard accept the new one.
 
 > Provider `plans` (block `pln-executed` of `vibe-skill.md`)
 
@@ -1010,6 +1016,10 @@ When they say they are done, settle which ending from their own words:
   someone, usually design and then engineering, to finish? You can also keep
   it to come back to, or throw it away." Never ask for a name before they
   choose passing it on.
+
+When the session's earlier pull request already merged and the work goes on,
+move it to its follow-up branch with `vibe-sessions.mjs move-branch` (section
+2, "Finding a session to resume") before the handoff skill runs.
 
 If they are confused about what happens next (for example "oh i thought you
 were going to code it"), explain the two endings plainly in a line or two and

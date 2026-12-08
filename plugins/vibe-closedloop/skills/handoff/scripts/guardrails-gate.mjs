@@ -45,6 +45,7 @@ import { LINE_CEILING, lineCeilingFailure, sourceLineCount } from "./source-line
 import { parseUnifiedDiff, runDiffRules, untrackedAsAdded } from "./diff-rules.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { defaultBranchRef } from "../../../lib/vibe/scripts/default-branch.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -363,7 +364,7 @@ export function createGuardrailsGate({
   /** Runs every check and returns the findings report. */
   function gate({ worktree, base }) {
     const head = git(worktree, ["rev-parse", "HEAD"]).stdout.trim();
-    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", "origin/main"]).stdout.trim();
+    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", defaultBranchRef(worktree)]).stdout.trim();
     const report = {
       schema: FINDINGS_SCHEMA, head, base: baseSha, findings: [], checks_run: [], checks_skipped: [],
     };
