@@ -30,9 +30,56 @@ test("ISS-14023 ENOEXEC retains the host platform and candidate executable forma
     provisioned: true, environment: { PATH: bin }, run: () => ({ ...FAIL, stderrTail: "probe: Exec format error (os error 8)" }) });
   assert.match(result.diagnosis, /CLOUD_EXEC_FORMAT.*pnpm.*unrecognized executable format/);
   assert.ok(result.diagnosis.includes(`${process.platform}/${process.arch}`));
-  assert.match(result.diagnosis, /turbo .*: Mach-O/);
-  assert.match(result.diagnosis, /node .*: Windows PE/);
+  assert.match(result.diagnosis, /turbo: Mach-O/);
+  assert.match(result.diagnosis, /node: Windows PE/);
   if (process.platform === "linux") assert.equal(result.diagnosis.match(/operating system differs from lane host/g)?.length, 2);
+});
+
+test("ISS-14023 managed ENOEXEC detection survives verbose private output and a chunk boundary", t => {
+  const host = fixture(t);
+  writeFileSync(path.join(host.checkout, "emit.cjs"), `const fs = require("node:fs");
+fs.writeSync(2, " ".repeat(65531) + "Exec format error (os error 8)\\n");
+fs.writeSync(2, "FAIL unrelated fixture postamble\\n".repeat(400));
+process.exitCode = 17;
+`);
+  const [outcome] = runCloudHostPlan({ ...host, lanes: [{ name: "verbose", command: "node emit.cjs" }] });
+  assert.equal(outcome.exitCode, 17);
+  assert.doesNotMatch(outcome.stderrTail, /Exec format error/, "the marker is absent from the original last 4 KiB");
+  assert.match(outcome.diagnosis, /^CLOUD_EXEC_FORMAT:/);
+  assert.match(readFileSync(outcome.streamFiles.stderr, "utf8"), /CLOUD_EXEC_FORMAT:/);
+});
+
+test("ISS-14023 the machine report prioritizes a redacted executable diagnosis over ordinary failures", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const f = makeHome("vibe-cloud-exec-format-");
+  t.after(f.cleanup);
+  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
+  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "a".repeat(64);
+  const request = { worktree, provider: "claude", model: "claude-sonnet-5-5", repository, branch: "main", commit,
+    lanes: [{ name: "lint", command: "node lint.cjs" }] };
+  const secret = "literal-test-secret-value";
+  const diagnosis = `CLOUD_EXEC_FORMAT: candidate pnpm /tmp/${secret}/pnpm is Mach-O`;
+  const streamFiles = { stdout: path.join(f.root, "lint.stdout"), stderr: path.join(f.root, "lint.stderr") };
+  writeFileSync(streamFiles.stdout, "FAIL another ordinary stdout fixture\n");
+  writeFileSync(streamFiles.stderr, `FAIL ordinary stderr fixture\n${diagnosis}\n`);
+  const directory = writeHostLaneFiles(realpathSync(tmpdir()), [{ name: "lint", exitCode: 1, diagnosis, streamFiles }]);
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["lint"], combined: [], probe: -1, frozen: [] })).toString("base64url");
+  const report = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
+    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true", TEST_SECRET: secret }, encoding: "utf8" });
+  const [lane] = parseValidationResult(report, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key }).lanes;
+  assert.equal(lane.exitCode, 1);
+  assert.match(lane.stderrTail, /^CLOUD_EXEC_FORMAT: candidate pnpm \/tmp\/<redacted>\/pnpm is Mach-O$/);
+  assert.doesNotMatch(report + JSON.stringify(lane), /literal-test-secret-value/);
 });
 
 function fixture(t) {

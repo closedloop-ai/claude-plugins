@@ -307,6 +307,25 @@ function readTail(fd) {
   return bytes.toString("utf8");
 }
 
+const EXEC_FORMAT_ERROR = /Exec format error|\bENOEXEC\b/i;
+
+/** Check a failed lane's private stream without returning or buffering its contents. */
+function streamHasExecFormatError(fd) {
+  const size = fstatSync(fd).size;
+  const buffer = Buffer.alloc(Math.min(size, 64 * 1024));
+  let previous = "";
+  for (let offset = 0; offset < size;) {
+    const read = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+    if (!read) break;
+    offset += read;
+    const text = previous + buffer.toString("latin1", 0, read);
+    // Delay an apparent word boundary at the end of a chunk until the next byte is known.
+    if (EXEC_FORMAT_ERROR.test(offset < size ? text + "_" : text)) return true;
+    previous = text.slice(-32);
+  }
+  return false;
+}
+
 /** Inspect only the executable header. A Turbo parent can run successfully and still fail to spawn a child. */
 function executableFormat(file) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -337,8 +356,10 @@ function executableFormat(file) {
 }
 
 /** Collect bounded candidate paths while the exact lane checkout and actor home still exist. */
-function execFormatDiagnosis(result, command, options) {
-  if (result.exitCode === 0 || !/Exec format error|\bENOEXEC\b/i.test(`${result.stderrTail}\n${result.stdoutTail}\n${result.diagnosis}`)) return null;
+function execFormatDiagnosis(result, command, options, descriptors = []) {
+  if (result.exitCode === 0) return null;
+  const observed = EXEC_FORMAT_ERROR.test(`${result.stderrTail}\n${result.stdoutTail}\n${result.diagnosis}`);
+  if (!observed && !descriptors.toReversed().some(streamHasExecFormatError)) return null;
   const directories = [
     path.join(options.cwd, "node_modules", ".bin"),
     ...String(options.env.PATH ?? "").split(path.delimiter).filter(Boolean),
@@ -349,16 +370,19 @@ function execFormatDiagnosis(result, command, options) {
       try {
         const file = realpathSync(path.resolve(options.cwd, directory, name));
         if (!(statSync(file).mode & 0o111)) continue;
-        return `${name} ${file}: ${executableFormat(file)}`;
+        return { name, file, format: executableFormat(file) };
       } catch { /* This candidate disappeared or was unreadable; inspect the next PATH entry. */ }
     }
-    return `${name}: not found`;
+    return { name, format: "not found" };
   });
-  return redactSecrets(`CLOUD_EXEC_FORMAT: Exec format error on ${process.platform}/${process.arch}; candidate executables: ${candidates.join("; ")}`);
+  const formats = candidates.map(({ name, format }) => `${name}: ${format}`).join("; ");
+  const locations = candidates.filter(({ file }) => file).map(({ name, file }) => `${name}=${file}`).join("; ");
+  // Retain each candidate's format before path detail if the outcome reporter must shorten the diagnostic.
+  return redactSecrets(`CLOUD_EXEC_FORMAT: Exec format error on ${process.platform}/${process.arch}; candidate executables: ${formats}${locations ? `; paths: ${locations}` : ""}`);
 }
 
 /** Direct lane streams into private files so verbose output never terminates the child or masks its exit. */
-function runLane(command, args, options, directory, index, limits) {
+function runLane(command, args, options, directory, index, limits, requestedCommand) {
   const streamFiles = {};
   const descriptors = [];
   try {
@@ -369,6 +393,11 @@ function runLane(command, args, options, directory, index, limits) {
     }
     const result = runLaneGroup(command, args, { ...options, stdio: [NO_INPUT, ...descriptors] }, limits);
     for (const [position,channel] of ["stdout","stderr"].entries()) result[channel+"Tail"] = readTail(descriptors[position]);
+    const diagnosis = execFormatDiagnosis(result, requestedCommand, options, descriptors);
+    if (diagnosis) {
+      result.diagnosis = diagnosis;
+      appendFileSync(streamFiles.stderr, `\n${diagnosis}\n`);
+    }
     return {...result,streamFiles};
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor);
@@ -669,11 +698,10 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const includingBrowser = failedPreflight
         // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
         ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
-        : streams ? runLane(...validCommand, options, streams, index, laneLimits) : run(...validCommand, options);
-      const execFormat = execFormatDiagnosis(includingBrowser, command, options);
-      if (execFormat) {
-        includingBrowser.diagnosis = execFormat;
-        if (includingBrowser.streamFiles) appendFileSync(includingBrowser.streamFiles.stderr, `\n${execFormat}\n`);
+        : streams ? runLane(...validCommand, options, streams, index, laneLimits, command) : run(...validCommand, options);
+      if (!streams && !failedPreflight) {
+        const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
+        if (diagnosis) includingBrowser.diagnosis = diagnosis;
       }
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {

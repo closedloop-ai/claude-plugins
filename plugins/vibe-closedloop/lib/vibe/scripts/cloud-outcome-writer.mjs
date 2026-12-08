@@ -246,6 +246,10 @@ export function machineOutcomes(spec, directory) {
       evidence.privateStreams.stdout = retained.stream;
       tails.stdout = retained.diagnostic ?? "";
     }
+    // This managed-runner diagnostic is more specific than named test failures in the surrounding output.
+    if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {
+      tails.stderr = boundedDiagnostic(rec.diagnosis, secrets);
+    }
     if (tails.stdout || tails.stderr) diagnostics["lane" + index] = [tails.stdout, tails.stderr];
     if (spec.frozen?.includes(index) && rec.exitCode === 0 && evidence.frozen?.verdict !== 1)
       deny("missing successful frozen verdict");
