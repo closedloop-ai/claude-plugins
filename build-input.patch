@@ -1,0 +1,174 @@
+diff --git a/plugins/vibe/hooks/pr-create-guard.mjs b/plugins/vibe/hooks/pr-create-guard.mjs
+index 09b284a2..9039770e 100644
+--- a/plugins/vibe/hooks/pr-create-guard.mjs
++++ b/plugins/vibe/hooks/pr-create-guard.mjs
+@@ -34,6 +34,7 @@ import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from
+ import { declaresPackageLanes, declaredWorkflowLanes, prCiLaneStatus } from "../lib/handoff/scripts/full-ci-check.mjs";
+ import { refusalReplayProblem } from "../lib/handoff/scripts/refusing-check-replay.mjs";
+ import { e2eGateProblems } from "../lib/handoff/scripts/e2e-gate-check.mjs";
++import { nativeCiRecipe } from "../lib/handoff/scripts/native-lane-evidence.mjs";
+ import { prLaneLocalLimitation } from "../skills/vibe/scripts/pre-pr-lanes.mjs";
+ import { prCiDecision } from "../skills/vibe/scripts/session-questions.mjs";
+ 
+@@ -360,9 +361,14 @@ function prReadinessProblem(call, target, binding, event, home) {
+         let next = "Wait for the user's recorded reply.";
+         if (choice === "run") next = "The user chose to run the missing checks.";
+         if (transcriptUnavailable) next = "Retry from the chat with a readable transcript to record the user's choice.";
+-        const guidance = missing.some(({ kind }) => kind === "package")
+-          ? `Run pnpm test:lanes --exec with a receipt-capable repository runner. For a separate clone, use pre-pr-lanes.mjs native-import with that run receipt. For a forced package lane, run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${missing.find(({ kind }) => kind === "package").command}'.`
+-          : "Use full-ci-check.mjs report for the run commands.";
++        const firstPackage = missing.find(({ kind }) => kind === "package");
++        const native = firstPackage && nativeCiRecipe(worktree, binding ?? undefined);
++        const guidance = [
++          native && `Run ${native.command} with a receipt-capable repository runner. For a separate clone, use pre-pr-lanes.mjs native-import with that run receipt.`,
++          firstPackage
++            ? `For a forced package lane, run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${firstPackage.command}'.`
++            : "Use full-ci-check.mjs report for the run commands.",
++        ].filter(Boolean).join(" ");
+         const result = refuse([`CI decision required for ${headCommit.slice(0, 12)}. Missing witnessed checks: ${lanes}. ${next} ${guidance}`, ...outstanding].join("\n"));
+         return question ? { ...result, systemMessage: question } : result;
+       }
+diff --git a/plugins/vibe/lib/handoff/scripts/native-lane-evidence.mjs b/plugins/vibe/lib/handoff/scripts/native-lane-evidence.mjs
+index 177e1955..5a3de824 100644
+--- a/plugins/vibe/lib/handoff/scripts/native-lane-evidence.mjs
++++ b/plugins/vibe/lib/handoff/scripts/native-lane-evidence.mjs
+@@ -59,11 +59,15 @@ function validSpec(name) {
+     && !path.posix.isAbsolute(name) && name === path.posix.normalize(name) && !name.split("/").includes("..");
+ }
+ 
+-function validSelection(value) {
++function validSelection(value, surface) {
+   if (!object(value) || (value.mode !== "full" && value.mode !== "targeted")
+       || !object(value.selectors) || !Object.values(value.selectors).every(entry => typeof entry === "string")
+-      || !Array.isArray(value.specs) || !value.specs.every(validSpec) || new Set(value.specs).size !== value.specs.length
+-      || (value.mode === "full" && (value.specs.length !== 0 || Object.keys(value.selectors).length !== 0))) return false;
++      || !Array.isArray(value.specs) || !value.specs.every(validSpec) || new Set(value.specs).size !== value.specs.length) return false;
++  const selectorCount = Object.keys(value.selectors).length;
++  // The ordinary Web suite excludes the separately reported quarantine tests.
++  const defaultWebSelection = surface === "web" && selectorCount === 2
++    && value.selectors.E2E_QUARANTINE_TAG === "@quarantine" && value.selectors.E2E_QUARANTINE_SIGNAL_PASS === "0";
++  if (value.mode === "full" && (value.specs.length !== 0 || (selectorCount !== 0 && !defaultWebSelection))) return false;
+   const shard = value.shard;
+   return shard === null || (object(shard) && positiveInteger(shard.index) && positiveInteger(shard.total)
+     && shard.index <= shard.total);
+@@ -73,11 +77,16 @@ function validPlan(leg) {
+   return object(leg) && nonempty(leg.id) && SURFACES.has(leg.surface) && nonempty(leg.script)
+     && Array.isArray(leg.packages) && leg.packages.every(name => typeof name === "string" && PACKAGE.test(name))
+     && new Set(leg.packages).size === leg.packages.length && (leg.surface !== "package" || leg.packages.length > 0)
+-    && validSelection(leg.selection);
++    && validSelection(leg.selection, leg.surface);
+ }
+ 
+-function validResult(leg, planIds) {
+-  return object(leg) && planIds.has(leg.id) && MODES.has(leg.mode) && validSelection(leg.selection)
++/** The plan and the completion receipt use the same structured leg identity. */
++export function validNativePlan(legs) {
++  return Array.isArray(legs) && legs.every(validPlan) && new Set(legs.map(leg => leg.id)).size === legs.length;
++}
++
++function validResult(leg, plan) {
++  return object(leg) && plan.has(leg.id) && MODES.has(leg.mode) && validSelection(leg.selection, plan.get(leg.id).surface)
+     && (leg.exitCode === null || (Number.isSafeInteger(leg.exitCode) && leg.exitCode >= 0))
+     && (leg.mode !== "not-run" || leg.exitCode === null);
+ }
+@@ -100,11 +109,11 @@ function parseReceipt(bytes, checkout) {
+       || typeof runId !== "string" || !RUN_ID.test(runId)) {
+     throw new Error("native receipt needs a valid GitHub issuer and run ID");
+   }
+-  if (!Array.isArray(planned) || !planned.every(validPlan) || !Array.isArray(executed)) {
++  if (!validNativePlan(planned) || !Array.isArray(executed)) {
+     throw new Error("native receipt needs a valid plan and results");
+   }
+-  const planIds = new Set(planned.map(leg => leg.id));
+-  if (planIds.size !== planned.length || !executed.every(leg => validResult(leg, planIds))
++  const plan = new Map(planned.map(leg => [leg.id, leg]));
++  if (!executed.every(leg => validResult(leg, plan))
+       || new Set(executed.map(leg => leg.id)).size !== executed.length) {
+     throw new Error("native receipt has duplicate or unplanned run results");
+   }
+diff --git a/plugins/vibe/skills/fleet-orchestrator/references/templates.md b/plugins/vibe/skills/fleet-orchestrator/references/templates.md
+index d6db5416..fa2fda5c 100644
+--- a/plugins/vibe/skills/fleet-orchestrator/references/templates.md
++++ b/plugins/vibe/skills/fleet-orchestrator/references/templates.md
+@@ -195,4 +195,4 @@ Recommendation: <one option>
+ 
+ Name the proposed experiment on an `Experiment:` line. Before dispatch, search the program rulings and its experiment ledger. Use `Rulings and ledger searched: rulings completed: 0 matches; ledger completed: 2 matches` with the actual counts for each search. Include any previous result that rules out repeating the run.
+ 
+-For full package and end-to-end validation through a heavy slot, use `pre-pr-lanes.mjs run` with the lane report, exact head, and command so the PR hook can read its witness. Independent testers using the repository's native lane runner supply package evidence through a passing executed lane paired with that run's GitHub `local-ci/validated` status on the PR head. For an independent Desktop run, use `pre-pr-lanes.mjs native-capture` on the displayless validation host with the worktree and exact head. Save the printed capture ID and use `pre-pr-lanes.mjs native-attach` with the worktree, head and capture ID once GitHub shows the matching status. Attachment runs no tests. A one-step `pre-pr-lanes.mjs witness` also captures and attaches the native run. The exact native execution command can also run through a fleet heavy slot or through `pre-pr-lanes.mjs run` with fleet placement. Native execution requires the displayless Desktop harness because Vibe cannot verify the planner's Desktop decision before execution. The fleet worker verifies its live heavy slot and returns the witnessed row to the PR checkout, which verifies the matching GitHub status. Only a full executed Desktop lane in that native run clears whole-lane debt.
++For full package and end-to-end validation through a heavy slot, use `pre-pr-lanes.mjs run` with the exact head and lane command. For an ordinary package command also pass the lane report. Independent testers use the native command named in the PR hook's refusal with the receipt-capable repository runner. From a separate checkout, import its completed receipt using `pre-pr-lanes.mjs native-import --worktree <pr checkout> --head <head> --receipt <receipt JSON>`. Import runs no tests. Vibe verifies the receipt's GitHub issuer, digest, clean source, executed legs, and effective selection before giving credit. For the native command through fleet, use `pre-pr-lanes.mjs run --fleet-where remote` with the fleet program and owner. The admitted host resolves the committed plan in the displayless harness, matches its legs and selections to the completion receipt, and returns the receipt to the PR checkout. Only a full executed Desktop lane clears whole-lane debt.
+diff --git a/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs b/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs
+index ea58c872..645e6acf 100644
+--- a/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs
++++ b/plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs
+@@ -1,7 +1,8 @@
+ import { createHash, randomUUID } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import path from "node:path";
+-import { nativeCiRecipe, importNativeReceipt } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
++import { isDeepStrictEqual } from "node:util";
++import { nativeCiRecipe, importNativeReceipt, validNativePlan } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+ import { git } from "../../../lib/vibe/scripts/session-record.mjs";
+ import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
+ import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
+@@ -56,9 +57,11 @@ function runIsolated(worktree, args) {
+   return result;
+ }
+ 
+-function receiptFrom(stdout) {
++function receiptFrom(stdout, command) {
+   const markers = stdout.split("\n").filter(line => line.startsWith(RESULT));
+-  if (markers.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(markers[0].slice(RESULT.length))) throw new Error("the native runner has no authenticated completion receipt; update the repository runner and run pnpm test:lanes --exec");
++  if (markers.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(markers[0].slice(RESULT.length))) {
++    throw new Error(`the native runner has no authenticated completion receipt; update the repository runner and run ${command}`);
++  }
+   return markers[0].slice(RESULT.length);
+ }
+ 
+@@ -68,10 +71,11 @@ function runRecipe(worktree, source, request, recipe) {
+     if (!sameSource(current, source) || request.base !== baseAt(worktree)) throw new Error("native lane source moved before planning");
+     // The planner is repository code. Its subprocess is also isolated before it starts.
+     const planner = runIsolated(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
+-    if (planner.status !== 0) throw new Error("cannot resolve the checked-out test:lanes planner; update the repository runner");
++    if (planner.status !== 0) throw new Error(`cannot resolve the committed lane plan; update the repository runner and run ${recipe.command}`);
+     const plan = JSON.parse(planner.stdout.trim().split("\n").at(-1));
+-    if (plan.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base || typeof plan.desktop !== "boolean") {
+-      throw new Error("the repository lane plan does not match the requested committed source");
++    if (plan.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base
++        || !validNativePlan(plan.planned) || plan.desktop !== plan.planned.some(leg => leg.surface === "desktop")) {
++      throw new Error(`the repository lane plan lacks exact committed legs and selections; update the repository runner and run ${recipe.command}`);
+     }
+     if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
+     // Even when the planner owes no Desktop lane, a package child is opaque.
+@@ -79,16 +83,16 @@ function runRecipe(worktree, source, request, recipe) {
+     const result = await runBoundedDetailed(launch.bin, launch.args, { cwd: worktree, env: launch.env,
+       seconds: null, capture: true, captureBytes: 2 * 1024 * 1024, replaceEnv: true, drainGroup: true });
+     if (request.base !== baseAt(worktree)) throw new Error("native lane base moved during execution");
+-    return { status: result.code, encoded: result.code === 0 ? receiptFrom(result.output) : null, plan };
++    return { status: result.code, encoded: result.code === 0 ? receiptFrom(result.output, recipe.command) : null, plan };
+   }, { head: source.head });
+ }
+ 
+-/** Execute the same native recipe locally without a separate selector-capture protocol. */
++/** Only authenticate execution against the planner's exact leg and selector identities. */
+ function importPlannedReceipt(worktree, source, run) {
+   const bytes = Buffer.from(run.encoded, "base64url");
+   const candidate = JSON.parse(bytes.toString("utf8"));
+-  if (!Array.isArray(candidate?.planned) || candidate.planned.some(leg => leg?.surface === "desktop") !== run.plan.desktop) {
+-    throw new Error("the native receipt differs from the repository planner's Desktop decision");
++  if (!isDeepStrictEqual(candidate?.planned, run.plan.planned)) {
++    throw new Error("the native receipt differs from the repository planner's legs and selections");
+   }
+   return importNativeReceipt(worktree, source.head, bytes);
+ }
+diff --git a/plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs b/plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs
+index cef396eb..dc3106c6 100644
+--- a/plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs
++++ b/plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs
+@@ -190,6 +190,7 @@ export function prLaneLocalLimitation(lane, worktree) {
+   if (lane.kind === "workflow") return "use the CI runner or remote workflow replay";
+   if (fleetHeavyPolicy(process.env, undefined, worktree).barred) return "use a machine that can run heavy checks";
+   if (!commandOnPath("pnpm")) return "pnpm is unavailable";
++  if (!hasDisplaylessElectronHarness()) return "use a displayless Linux validation host with pre-pr-lanes.mjs run --fleet-where remote";
+   return null;
+ }
+ 
