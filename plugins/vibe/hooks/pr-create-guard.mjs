@@ -34,6 +34,7 @@ import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from
 import { declaresPackageLanes, declaredWorkflowLanes, prCiLaneStatus } from "../lib/handoff/scripts/full-ci-check.mjs";
 import { refusalReplayProblem } from "../lib/handoff/scripts/refusing-check-replay.mjs";
 import { e2eGateProblems } from "../lib/handoff/scripts/e2e-gate-check.mjs";
+import { nativeCiRecipe } from "../lib/handoff/scripts/native-lane-evidence.mjs";
 import { prLaneLocalLimitation } from "../skills/vibe/scripts/pre-pr-lanes.mjs";
 import { prCiDecision } from "../skills/vibe/scripts/session-questions.mjs";
 
@@ -293,7 +294,7 @@ function prVisualQaProblem({ cwd, head = null, base, binding, witnessWorktree = 
   let verdict;
   try {
     headCommit = run("rev-parse", "--verify", `${head ? prHeadRef(cwd, head) : "HEAD"}^{commit}`);
-    baseOid = resolvePrBase(cwd, base).oid;
+    baseOid = resolvePrBase(cwd, base, head).oid;
     verdict = visualQaRequired(binding, changedPaths(run, baseOid, headCommit));
   } catch {
     verdict = { required: true, reason: "the guard cannot read the PR diff, so it is treated as changing UI" };
@@ -343,7 +344,14 @@ function prReadinessProblem(call, target, binding, event, home) {
   try {
     const bodyText = () => call.bodyFile ? readPrBodyFile(call.bodyFile) : "";
     const { problem, missing } = prCiLaneStatus(worktree, headCommit, { bodyText, binding, branch: call.head ?? undefined });
-    if (problem) return refuse(problem);
+    const base = () => resolvePrBase(call.cwd, call.base, call.head).oid;
+    const check = (name, run) => {
+      try { return [run()].flat().filter(Boolean); }
+      catch (error) { return [`${name} could not be checked: ${error.message}`]; }
+    };
+    const scope = { base, head: headCommit, bodyText, binding };
+    const outstanding = [problem, ...check("e2e runs", () => e2eGateProblems(worktree, scope)),
+      ...check("refusing-check replays", () => refusalReplayProblem(worktree, scope))].filter(Boolean);
     if (missing.length) {
       const { choice, question, transcriptUnavailable } = prCiDecision({ worktree, head: headCommit, lanes: missing, home,
         chat: validChat(event.session_id), transcript: event.transcript_path, runtime: hookRuntime(event),
@@ -353,14 +361,19 @@ function prReadinessProblem(call, target, binding, event, home) {
         let next = "Wait for the user's recorded reply.";
         if (choice === "run") next = "The user chose to run the missing checks.";
         if (transcriptUnavailable) next = "Retry from the chat with a readable transcript to record the user's choice.";
-        const result = refuse(`CI decision required for ${headCommit.slice(0, 12)}. Missing witnessed checks: ${lanes}. ${next} Use full-ci-check.mjs report for the run commands.`);
+        const firstPackage = missing.find(({ kind }) => kind === "package");
+        const native = firstPackage && nativeCiRecipe(worktree, binding ?? undefined);
+        const guidance = [
+          native && `Run ${native.command} with a receipt-capable repository runner. For a separate clone, use pre-pr-lanes.mjs native-import with that run receipt.`,
+          firstPackage
+            ? `For a forced package lane, run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${firstPackage.command}'.`
+            : "Use full-ci-check.mjs report for the run commands.",
+        ].filter(Boolean).join(" ");
+        const result = refuse([`CI decision required for ${headCommit.slice(0, 12)}. Missing witnessed checks: ${lanes}. ${next} ${guidance}`, ...outstanding].join("\n"));
         return question ? { ...result, systemMessage: question } : result;
       }
     }
-    const base = () => resolvePrBase(call.cwd, call.base).oid;
-    const outstanding = (e2eGateProblems(worktree, { base, head: headCommit, bodyText, binding }).join("; ") || null)
-      ?? refusalReplayProblem(worktree, { base, head: headCommit, bodyText, binding });
-    return outstanding ? refuse(outstanding) : null;
+    return outstanding.length ? refuse(outstanding.join("\n")) : null;
   } catch (error) {
     if (error instanceof BodyFileError) return refuse(error.message);
     return refuse(`the PR head's CI workflow runs, e2e runs and refusing-check replays could not be checked: ${error.message}`);
@@ -447,8 +460,16 @@ function checkPublication(event, calls, home) {
     const readiness = creatingPullRequest
       ? prReadinessProblem(call, target, recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home }), event, home)
       : null;
-    if (readiness) return readiness;
-    if (target?.nonVibe) continue;
+    const report = (...checks) => {
+      const refusals = [readiness, ...checks].filter(Boolean);
+      if (!refusals.length) return null;
+      const [first, ...rest] = refusals;
+      return { ...first, reason: [first.reason, ...rest.map(({ reason }) => reason.replace(/^gh pr create refused: /, ""))].join("\n") };
+    };
+    if (target?.nonVibe) {
+      if (readiness) return readiness;
+      continue;
+    }
     let covered;
     try { covered = overriddenChecks(call.bodyFile ? readPrBodyFile(call.bodyFile) : "", recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home })); }
     catch (error) {
@@ -470,30 +491,34 @@ function checkPublication(event, calls, home) {
     };
     if (target?.unownedVibe || target?.uncertain) {
       if (override(OVERRIDE_CHECKS.HeadOwnership)) {
-        const problem = missingPlacement() ?? missingVisualQa(call.cwd, call.head);
+        const problem = report(missingPlacement(), missingVisualQa(call.cwd, call.head));
         if (problem) return problem;
         continue;
       }
-      return refuse(target.unownedVibe ? "no vibe session record for the PR head branch" : "PR head ownership cannot be verified", overrideHint(OVERRIDE_CHECKS.HeadOwnership));
+      return report(refuse(target.unownedVibe ? "no vibe session record for the PR head branch" : "PR head ownership cannot be verified", overrideHint(OVERRIDE_CHECKS.HeadOwnership)));
     }
-    if (!target) return refuse("PR head branch cannot be proved local and unrelated to a vibe session", LOCAL_RETRY);
+    if (!target) return report(refuse("PR head branch cannot be proved local and unrelated to a vibe session", LOCAL_RETRY));
     if (!inVibeSession(target.cwd)) {
-      if (vibeWorktree(target.cwd) === false) continue;
+      if (vibeWorktree(target.cwd) === false) {
+        if (readiness) return readiness;
+        continue;
+      }
       if (override(OVERRIDE_CHECKS.SessionRecord)) {
-        const problem = missingPlacement() ?? missingVisualQa(target.cwd, call.head);
+        const problem = report(missingPlacement(), missingVisualQa(target.cwd, call.head));
         if (problem) return problem;
         continue;
       }
-      return refuse("no vibe session record in the command worktree", overrideHint(OVERRIDE_CHECKS.SessionRecord));
+      return report(refuse("no vibe session record in the command worktree", overrideHint(OVERRIDE_CHECKS.SessionRecord)));
     }
     // Cloud import readiness, its own rerun of the handoff gate included, is a separate protection the override does not clear.
     const cloudProblem = cloudPrProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
-    if (cloudProblem) return refuse(cloudProblem, CLOUD_RETRY);
     const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title, creatingPullRequest });
-    if (problem && !override(OVERRIDE_CHECKS.HandoffGate)) return refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`);
-    // A named handoff override leaves visual QA active. Without a passing witness, verify the inline findings.
-    const placementProblem = missingPlacement() ?? missingVisualQa(target.cwd, null, problem ? null : target.cwd);
-    if (placementProblem) return placementProblem;
+    const handoff = problem && !override(OVERRIDE_CHECKS.HandoffGate)
+      ? refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`) : null;
+    // Without a passing handoff witness, verify inline visual findings separately.
+    const blocked = report(cloudProblem ? refuse(cloudProblem, CLOUD_RETRY) : null, handoff,
+      missingPlacement(), missingVisualQa(target.cwd, null, problem ? null : target.cwd));
+    if (blocked) return blocked;
   }
   return null;
 }

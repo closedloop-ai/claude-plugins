@@ -35,10 +35,10 @@ function fixture(t) {
   const body = path.join(gitDir, "body.md");
   writeFileSync(body, "PR body\n");
   const commit = (file, text) => { writeFileSync(path.join(worktree, file), text); git("add", "."); git("commit", "-qm", file); return git("rev-parse", "HEAD"); };
-  const mark = (warn) => {
+  const mark = (warn, inventoryResult) => {
     const receipts = passingReviewReceipts(worktree);
     return recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts }, {
-      warn, runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
+      warn, runScript: () => inventoryResult ?? ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
   };
   return { worktree, gitDir, git, body, commit, mark };
 }
@@ -71,4 +71,20 @@ test("the handoff gate asks about a case pushed by a redeploy after its last pas
   writeFileSync(gatePath(f.worktree), JSON.stringify({ ...witness, proofAccepted: undefined }));
   assert.match(handoffGateProblem(f.worktree, { base: "main", bodyFile: f.body, creatingPullRequest: true }) ?? "", /handoff proof receipts: test passed\.test\.mjs case "passed case" has no mutation proof/,
     "PR create counts only the passed heads the witness recorded");
+});
+
+test("ISS-15204 inventory blockers survive unrelated GitHub CLI hints", (t) => {
+  const f = fixture(t);
+  f.commit("source.txt", "changed\n");
+  const fix = "Declare each as a recipe report output, or have its test or build command clean it";
+  const publicationProblem = "the preview source does not match the prototype";
+  const stdout = JSON.stringify({ ok: false, blocking: { forbiddenPaths: false, runLeftoversCleared: false,
+    localPlansUntracked: false, prototypePublicationCurrent: false },
+    unexplainedLockfileEntries: ["packages/0@1.0.0"], runLeftovers: { paths: ["out/runner"], fix },
+    trackedLocalPlans: [".closedloop-ai/plans/local.md"], publicationProblem });
+  assert.throws(() => f.mark(() => {}, { status: 1, stdout, stderr: "hint: gh event listen" }),
+    error => /forbiddenPaths/.test(error.message) && error.message.includes("packages/0@1.0.0")
+      && error.message.includes("out/runner") && error.message.includes(fix)
+      && error.message.includes(".closedloop-ai/plans/local.md") && error.message.includes(publicationProblem)
+      && !/event listen/.test(error.message));
 });

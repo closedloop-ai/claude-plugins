@@ -11,12 +11,12 @@ const SESSION = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Records that the vibe launcher started worker session `sessionId` in `worktree`; returns the record's path. */
-export function recordWorkerScope(sessionId, worktree, home = os.homedir(), now = new Date()) {
+export function recordWorkerScope(sessionId, worktree, home = os.homedir(), now = new Date(), agent = null) {
   const file = workerScopePath(sessionId, home);
   if (!file) throw new Error(`unusable worker session id ${JSON.stringify(sessionId)}`);
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify({ sessionId, worktree, recordedAt: now.toISOString() })}\n`, { mode: 0o600 });
+  writeFileSync(temp, `${JSON.stringify({ sessionId, worktree, recordedAt: now.toISOString(), ...(agent ? { agent } : {}) })}\n`, { mode: 0o600 });
   renameSync(temp, file);
   sweep(path.dirname(file), now);
   return file;
@@ -36,16 +36,21 @@ function sweep(dir, now) {
 
 /** Whether the vibe launcher recorded `sessionId` as a worker it started within the last 7 days. */
 export function launcherWorker(sessionId, home = os.homedir(), now = new Date()) {
+  return readWorkerScope(sessionId, home, now) !== null;
+}
+
+/** The launcher identity and worktree of a current worker. */
+export function readWorkerScope(sessionId, home = os.homedir(), now = new Date()) {
   const file = workerScopePath(sessionId, home);
-  if (!file) return false;
+  if (!file) return null;
   try {
     const stat = lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return false;
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) return null;
     const record = JSON.parse(readFileSync(file, "utf8"));
     const age = now.getTime() - Date.parse(record.recordedAt ?? "");
-    return record.sessionId === sessionId && age >= 0 && age <= MAX_AGE_MS;
+    return record.sessionId === sessionId && age >= 0 && age <= MAX_AGE_MS ? record : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

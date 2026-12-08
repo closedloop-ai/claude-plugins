@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|recover-marker> <name> [codex-session.mjs options]
+# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [codex-session.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
 #        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | local stop-owned <pid> | remote stop-owned <pid> <owner>
+#        fleet.sh <orchDir> remote plugin-update
 #        fleet.sh <orchDir> remote scratch-run <name> <owner> <ticket> <session worktree> <proof worktree> <ttl-seconds> <compose file>
 # A heavy slot first runs load-check.sh on that machine and refuses (exit 4) when its load per core is over MAX_LOAD_PER_CORE;
 # a remote call whose shipment fails to unpack or install on REMOTE_HOST exits 74 before any command runs; both are retryable.
@@ -55,7 +56,7 @@ case "$where" in
 esac
 
 ship=(codex-fleet-monitor/scripts/liveness.mjs fleet-orchestrator/scripts/launch-check.mjs fleet-orchestrator/scripts/turn-end-check.mjs codex-fleet-monitor/scripts/watcher.mjs codex-fleet-monitor/scripts/thread-sidebar.mjs codex-fleet-monitor/scripts/work-dir.mjs fleet-orchestrator/scripts/codex-session.mjs fleet-orchestrator/scripts/fleet-remote-evidence.mjs fleet-orchestrator/scripts/skill-freshness.mjs fleet-orchestrator/scripts/writer-launch.mjs vibe/scripts/owned-state.mjs vibe/scripts/capture-guard.mjs fleet-orchestrator/scripts/slot-lock.sh fleet-orchestrator/scripts/load-check.sh fleet-orchestrator/scripts/request-visual.mjs fleet-orchestrator/scripts/fleet-admission.sh fleet-orchestrator/scripts/fleet-atomic-install.sh fleet-orchestrator/scripts/fleet-plugin-preflight.mjs)
-ship=("${ship[@]/#/skills/}")
+ship=("${ship[@]/#/skills/}" lib/fleet-orchestrator/scripts/codex-argv.mjs)
 extra=()
 
 # Runs a shell command line on REMOTE_HOST after unpacking the shipped scripts (and `extra`) into remote_dir.
@@ -169,7 +170,7 @@ session() {
   if [ "${1:-}" = --fleet-remote-locked ]; then locked=1; shift; fi
   # Keep one local decision maker for this name from pending admission through
   # remote result handling. The OS releases this lock even after SIGKILL.
-  if [ "$where" = remote ] && { [ "$command" = turn ] || [ "$command" = recover-marker ]; } && [ -z "$locked" ]; then
+  if [ "$where" = remote ] && { [ "$command" = turn ] || [ "$command" = fresh ] || [ "$command" = recover-marker ]; } && [ -z "$locked" ]; then
     mkdir -p "$orch/sessions"
     local lock="$orch/sessions/$name.remote.lock" lock_status
     if command -v lockf >/dev/null 2>&1; then
@@ -227,21 +228,21 @@ session() {
     # Board admission refuses an overlapping writer before any installed-plugin check can mask that refusal.
     if [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; then admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket"; fi
     case "$command" in
-      turn|steer|reload)
+      turn|steer|reload|fresh)
         if ! plugin_root=$(node "$here/codex-session.mjs" verified-plugin-root); then
-          echo "fleet: cannot verify the active Codex plugin. Stop any owned retry with fleet.sh <program> local stop-owned <recorded-pid>. For an updated writer, run writer-state.mjs migrate, reload the installed skill, then relaunch the same writer." >&2
+          echo "fleet: cannot verify the active Codex plugin. Stop any owned retry with fleet.sh <program> local stop-owned <recorded-pid>. Update or enable the target Codex installation, then run fleet.sh <program> local session reload <name>. If reload cannot complete, use session fresh with a resume brief." >&2
           return 2
         fi
         ;;
     esac
     mkdir -p "$state"
-    if [ -n "$prompt" ]; then
+    if [ -n "$prompt" ] && [ "$command" != fresh ]; then
       [ -f "$prompt" ] || { echo "fleet: no prompt file $prompt" >&2; exit 2; }
       local bootstrap=()
       if [ "$command" = turn ]; then bootstrap=(--bootstrap); fi
       node "$here/skill-freshness.mjs" "$orch" "$prompt" --runtime codex --command "$command" --actor-state "$state/$name.json" --plugin-root "$plugin_root" --worktree "${target_cwd:-$orch}" ${bootstrap[@]+"${bootstrap[@]}"} >/dev/null
     fi
-    case "$command" in turn|steer|reload) args+=(--plugin-root "$plugin_root") ;; esac
+    case "$command" in turn|steer|reload|fresh) args+=(--plugin-root "$plugin_root") ;; esac
     exec node "$here/codex-session.mjs" "$command" "$state" "$name" ${args[@]+"${args[@]}"}
   fi
   if [ -n "$prompt" ]; then
@@ -264,13 +265,13 @@ session() {
   # hidden by a later mocked or successful node command.
   local codex_check="command -v codex >/dev/null 2>&1 || { printf 'fleet: codex CLI is missing on remote host %s (PATH=%s); install Codex CLI on that host and make it available in REMOTE_SHELL\\n' $(printf %q "$REMOTE_HOST") \"\$PATH\" >&2; exit 127; }; "
   local preflight=
-  if [ -n "$prompt" ]; then
+  if [ -n "$prompt" ] && [ "$command" != fresh ]; then
     local remote_bootstrap=
     if [ "$command" = turn ]; then remote_bootstrap=--bootstrap; fi
     preflight="node $(printf %q "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/skill-freshness.mjs") remote $(printf %q "$remote_dir/$(basename "$prompt")") --runtime codex --command $(printf %q "$command") --actor-state $(printf %q "$REMOTE_STATE_DIR/$name.json") --plugin-root \"\$remote_root\" --expected-version $(printf %q "$expected_version") --worktree $(printf %q "${target_cwd:-$orch}") $remote_bootstrap"
   fi
   local plugin_arg=
-  case "$command" in turn|steer|reload) plugin_arg=' --plugin-root "$remote_root"' ;; esac
+  case "$command" in turn|steer|reload|fresh) plugin_arg=' --plugin-root "$remote_root"' ;; esac
   # The remote host has no chat of this lead's, so a new writer there gets the lead's binding with the launch.
   if [ "$command" = turn ]; then
     local lead_provider
@@ -278,6 +279,15 @@ session() {
     plugin_arg+=" --lead-provider $(printf %q "$lead_provider")"
   fi
   local pending= marker= legacy= attempt= owner_started= remote_command= stage= resumed=
+  if [ "$command" = fresh ]; then
+    marker="$orch/sessions/$name.remote.json"
+    pending="$orch/sessions/$name.remote.pending.json"
+    if [ -L "$marker" ] || [ ! -f "$marker" ] || [ -e "$pending" ] || [ -L "$pending" ] ||
+      ! jq -e --arg host "$REMOTE_HOST" --arg stateDir "$REMOTE_STATE_DIR" '.host == $host and .stateDir == $stateDir' "$marker" >/dev/null; then
+      echo "fleet: fresh needs an existing writer owned on this remote target without a pending launch" >&2
+      return 2
+    fi
+  fi
   # Publish complete ownership atomically before a remote turn can create a writer.
   # An incomplete private staging file never claims the pending name or blocks a retry.
   if [ "$command" = turn ]; then
@@ -488,13 +498,14 @@ esac'
 
 slot() {
   [ $# -ge 4 ] || usage
-  local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head=
+  local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head= lane_recipe=
   shift 3
   if [ "${1:-}" = --fleet-admitted ]; then admitted=1; shift; fi
   local admission_args=("$@")
   while :; do
     case "${1:-}" in
       --full-corpus) full_corpus=1; shift ;;
+      --lane-recipe) lane_recipe=${2:-}; [ -n "$lane_recipe" ] || usage; shift 2 ;;
       --expected-head)
         expected_head=${2:-}
         [[ "$expected_head" =~ ^[0-9a-f]{40}$ ]] || usage
@@ -527,8 +538,16 @@ slot() {
     echo "fleet: installed plugin script must be a lib/ or skills/ mjs path, without --shipped-plugin-script" >&2
     return 2
   fi
+  if [ -n "$lane_recipe" ]; then
+    if [ "$name" != heavy ] || [ "$#" -ne 0 ] || [ -n "$plugin_entry$installed_entry$capture$stack$typed$full_corpus" ]; then
+      echo "fleet: a lane recipe replaces argv and takes an ordinary heavy slot" >&2
+      return 2
+    fi
+    installed_entry=skills/vibe/scripts/native-fleet-witness.mjs
+    set -- "$lane_recipe"
+  fi
   [ $# -ge 1 ] || usage
-  if [ "$name" = heavy ] && [ -z "$admitted" ]; then
+  if [ "$name" = heavy ]; then
     local admission_kind=ordinary tree lane_key joined=" $* "
     if [ -n "$full_corpus" ] \
       || { [[ "$joined" == *"plugins/vibe/evals/codex/run.py"* ]] && [[ "$joined" != *" --case "* ]]; }; then
@@ -540,9 +559,24 @@ slot() {
     local entry=
     if [ -n "$plugin_entry" ]; then entry="skills/$plugin_entry"; fi
     if [ -n "$installed_entry" ]; then entry=$installed_entry; fi
-    lane_key=$(printf '%s\0' "$entry" "$@" | shasum -a 256 | awk '{print $1}')
-    exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \
-      bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" --fleet-admitted "${admission_args[@]}"
+    local lane_args=("$@")
+    if [ -n "$lane_recipe" ]; then
+      lane_args=()
+      lane_key=$(node "$skills/vibe/scripts/native-fleet-witness.mjs" identity "$lane_recipe") || return "$?"
+    elif [ "$entry" = skills/vibe/scripts/lane-run-witness.mjs ] && [ "$1" = slot-run ] && [ "$#" -eq 5 ]; then
+      lane_args=("$1" "$5")
+    fi
+    if [ -z "$lane_recipe" ]; then lane_key=$(printf '%s\0' "$entry" "${lane_args[@]}" | shasum -a 256 | awk '{print $1}'); fi
+    if [ -z "$admitted" ]; then
+      exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \
+        bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" --fleet-admitted "${admission_args[@]}"
+    fi
+    local admission_key lock_pid
+    admission_key=$(printf '%s\0' "$owner" "$tree" "$lane_key" | shasum -a 256 | awk '{print $1}')
+    if ! IFS= read -r lock_pid <"$orch/.fleet-admission/work-$admission_key.lock/pid" || [ "$lock_pid" != "$PPID" ]; then
+      echo "fleet: heavy-slot re-entry requires the live coordinator admission" >&2
+      return 78
+    fi
   fi
   local command_args=("$@")
   if [ -n "$plugin_entry" ]; then command_args=(node "$skills/$plugin_entry" "$@"); fi
@@ -607,8 +641,11 @@ slot() {
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
     if [ -n "$lock_option" ]; then slot_args+=("$lock_option" "$skills/vibe/scripts/e2e-lock.mjs"); fi
+    if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+      command_args=(node "$here/heavy-payload.mjs" "${command_args[@]}")
+    fi
     if [ -n "$expected_head" ]; then
-      command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" "${command_args[@]}")
+      command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" bash "$here/slot-lock.sh" --run-payload "${command_args[@]}")
     fi
     if [ -z "$capture" ]; then exec bash "$here/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${command_args[@]}"; fi
     slot_args+=(--drain-command)
@@ -666,8 +703,13 @@ slot() {
     remote_command_args=("${remote_base[@]}")
     present+="node $(printf %q "$remote_preflight") $(printf %q "$remote_dir") $(printf %q "$expected_vibe") || $refusal_action 78; "
   fi
+  if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+    ship+=("skills/fleet-orchestrator/scripts/heavy-payload.mjs")
+    present+="test -f $(printf %q "$remote_scripts/heavy-payload.mjs") || { printf 'fleet: remote display boundary is missing; lane not started\n' >&2; $refusal_action 78; }; "
+    remote_command_args=(node "$remote_scripts/heavy-payload.mjs" "${remote_command_args[@]}")
+  fi
   if [ -n "$expected_head" ]; then
-    remote_command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" "${remote_command_args[@]}")
+    remote_command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" bash "$remote_scripts/slot-lock.sh" --run-payload "${remote_command_args[@]}")
   fi
   if [ -n "$capture" ]; then
     slot_args+=(--drain-command)
@@ -776,7 +818,22 @@ scratch_run_remote() {
   run_remote "$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/helpers.mjs" "$REMOTE_STATE_DIR" scratch-run "$1" --owner "$2" --ticket "$3" --worktree "$5" --ttl-seconds "$6" --compose-file "$7" --carried-lease "$lease")"
 }
 
+# Ship only the recorded choice. The target discovers both of its installed runtimes.
+remote_plugin_update() {
+  [ "$where" = remote ] && [ "$#" -eq 0 ] || usage
+  local approval script body
+  approval=$(jq -ec 'select(.choice.choice == "update") | {choice: {choice: .choice.choice}}' "$orch/plugin-version.json") || {
+    echo 'fleet: record the operator choice to update before updating the target plugins' >&2
+    return 2
+  }
+  ship+=(skills/vibe/scripts/plugin-version.mjs)
+  script=$(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/plugin-version.mjs")
+  body=$(printf %q "$approval")
+  run_remote "umask 077; choice_file=\$(mktemp) || exit 2; trap 'rm -f "\$choice_file"' EXIT; printf '%s\n' $body > "\$choice_file" && node $script update-target --state "\$choice_file""
+}
+
 case "$action" in
+  plugin-update) remote_plugin_update "$@" ;;
   stop-owned) [ "$where" = remote ] || usage; stop_owned_remote "$@" ;;
   scratch-run) [ "$where" = remote ] || usage; scratch_run_remote "$@" ;;
   session) session "$@" ;;

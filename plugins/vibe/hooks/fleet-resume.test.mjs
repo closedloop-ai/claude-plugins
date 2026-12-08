@@ -71,3 +71,66 @@ test("the SessionStart hook routes to it, prints the context and is registered f
   assert.equal(output.hookEventName, "SessionStart");
   assert.match(output.additionalContext, /fleet-home\.mjs" resume/);
 });
+
+test("ISS-15204 compaction restores skills named by the active program's rulings", (t) => {
+  const { home, program, transcript } = fleetHome(t);
+  writeFileSync(path.join(program, "rulings.md"), [
+    '- Ruling 2026-12-07 (operator message: meeting): Invoke the `measurement-discipline` skill after compaction.',
+    '- Ruling 2026-12-07 (operator message: meeting): Invoke the plan-structure skill after compaction.',
+    '- Ruling 2026-12-07 (operator message: meeting): Never invoke the retired-review skill. After compaction, invoke the decision-table skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Before dispatch, use the review-diff skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): After compaction, do not invoke the outdated-review skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Do not use $old-skill, use $new-skill instead.',
+    '- Ruling 2026-12-07 (operator message: meeting): Do not use the inactive-review skill, but use the scope-review skill instead.',
+    '- Ruling 2026-12-07 (operator message: meeting): Use the first-check skill and then invoke the next-check skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Do not, under any circumstances, use the blocked-skill skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Do not (even temporarily) use the blocked-parenthetical skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Use $approved-review, not $excluded-review or $excluded-legacy, and then load $following-review.',
+    '```html',
+    '<!--',
+    '```',
+    '- Ruling 2026-12-07 (operator message: meeting): Use $after-fence.',
+    '- Ruling 2026-12-07 (operator message: meeting): The literal `<!--` is an example. Use $after-inline-code.',
+    '- Ruling 2026-12-07 (operator message: meeting): Use $before-inline-comment. <!-- Use $inside-inline-comment.',
+    '  -->',
+    '<details>',
+    '<!--',
+    '- Ruling 2026-12-07 (operator message: meeting): Use $inside-html-comment.',
+    '-->',
+    '</details>',
+    '',
+    '<pre><code>',
+    '- Ruling 2026-12-07 (operator message: meeting): Use $inside-preformatted-example.',
+    '</code></pre>',
+    '- Ruling 2026-12-07 (operator message: meeting): Load the chosen-review skill rather than invoke the superseded-review skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Do not use the first-old skill or invoke the second-old skill.',
+    '- Ruling 2026-12-07 (operator message: meeting): Never invoke the `retired-review` skill.',
+    '- Ruling 2026-12-07 (AskUserQuestion: rollout): Use `$repo-check`.',
+    '- Ruling 2026-12-07 (orchestrator message): Use `$untrusted-directive`.',
+    '- Ruling 2026-12-07 (operator message: orchestrator): Use `$untrusted-source`.',
+    '- Ruling 2026-12-07 (AskUserQuestion: chat 12:00 UTC): Answer: "Use $answer-skill and keep $HOME unchanged"; Question: "Use $question-only?"',
+    '<!--',
+    '- Ruling 2026-12-05 (operator message): Use `$hidden-example`.',
+    '-->',
+  ].join("\n"));
+  writeFileSync(path.join(home, "standing-rulings.md"),
+    '- Ruling 2026-12-06 (operator message): Use `/review-kit:review-notes` and `$repo-check`.\n');
+  const context = fleetResume({ source: "compact", transcript_path: transcript }, { FLEET_HOME: home })?.context ?? "";
+  assert.match(context, /invoke .*\$measurement-discipline/i);
+  assert.match(context, /invoke .*\$plan-structure/i);
+  assert.match(context, /invoke .*\$decision-table/i);
+  assert.match(context, /invoke .*\$review-diff/i);
+  assert.match(context, /invoke .*\$review-notes/i);
+  assert.equal(context.match(/\$repo-check/g)?.length, 1);
+  assert.match(context, /invoke .*\$answer-skill/i);
+  assert.match(context, /invoke .*\$new-skill/i);
+  assert.match(context, /invoke .*\$scope-review/i);
+  assert.match(context, /invoke .*\$approved-review/i);
+  assert.match(context, /invoke .*\$following-review/i);
+  assert.match(context, /invoke .*\$after-fence/i);
+  assert.match(context, /invoke .*\$after-inline-code/i);
+  assert.match(context, /invoke .*\$before-inline-comment/i);
+  assert.match(context, /invoke .*\$chosen-review/i);
+  assert.ok(context.indexOf("$first-check") >= 0 && context.indexOf("$first-check") < context.indexOf("$next-check"));
+  assert.doesNotMatch(context, /untrusted-directive|untrusted-source|question-only|hidden-example|outdated-review|retired-review|old-skill|inactive-review|blocked-skill|blocked-parenthetical|excluded-review|excluded-legacy|inside-inline-comment|inside-html-comment|inside-preformatted-example|superseded-review|first-old|second-old|\$home/);
+});
