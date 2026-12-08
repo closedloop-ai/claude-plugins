@@ -14,11 +14,11 @@ import { replayedJobStatus, WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/w
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
 import { attestedNativeLanes, nativeLaneRows, nativeWitnessPath } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
-import { regularJson, writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { hasAdmittedHeavySlot, regularJson, writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 export { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
-import { E2E_SELECTION_KEYS } from "./native-run-boundary.mjs";
+import { E2E_SELECTION_KEYS, readDesktopRunnerSelectors } from "./native-run-boundary.mjs";
 import { displaylessElectronLaunch, isDesktopE2eLane, requireDisplaylessElectronHarness } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 
@@ -79,7 +79,7 @@ export function captureNativeRun(worktree, source, { argv, command }, { attach, 
     }, { head: source.head });
     if (result.error) throw result.error;
     if (result.status !== 0) return result.status ?? 1;
-    selectors = regularJson(selection);
+    selectors = readDesktopRunnerSelectors(selection);
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
@@ -133,8 +133,8 @@ export function witnessedLaneRun(values, source) {
         ? spawnSync(launch.bin, launch.args, { ...options, env: launch.env })
         : spawnSync(command, { ...options, shell: true });
     }, { head: source.head });
-    if (selection && existsSync(selection)) {
-      for (const [key, value] of Object.entries(regularJson(selection))) {
+    if (selection && (result.status === 0 || existsSync(selection))) {
+      for (const [key, value] of Object.entries(readDesktopRunnerSelectors(selection))) {
         if (value === null) delete effectiveEnv[key];
         else effectiveEnv[key] = value;
       }
@@ -252,6 +252,7 @@ function witnessSlotLane([action, head, tree, nonce, encoded]) {
   if (action !== "slot-run" || !COMMIT.test(head ?? "") || !/^[a-f0-9]{64}$/.test(tree ?? "")
     || !/^[a-f0-9-]{36}$/.test(nonce ?? "") || !encoded) throw new Error("invalid fleet lane witness request");
   const worktree = process.cwd();
+  if (!hasAdmittedHeavySlot(worktree)) throw new Error("fleet lane worker requires verified heavy-slot admission");
   const source = sourceIdentity(worktree, head);
   if (source.head !== head || source.treeSha256 !== tree) throw new Error("fleet lane source differs from the requested tree");
   const command = Buffer.from(encoded, "base64url").toString("utf8");

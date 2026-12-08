@@ -386,43 +386,86 @@ test("native Desktop execution refuses an unsupported host before starting the r
   assert.match(result.stderr, /displayless Linux Electron harness/);
 });
 
-test("standalone Desktop witness and fleet worker require displayless launching", t => {
+function standaloneDesktopFixture(t, lane = "pnpm --dir apps/desktop test:e2e") {
   const { r, native, run, executable } = nativeLaunchFixture(t);
+  const fleet = fleetFixture("");
+  t.after(() => rmSync(fleet.root, { recursive: true, force: true }));
+  const bin = path.join(fleet.root, "bin");
+  const node = path.join(bin, "node");
+  writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
+    `#!/usr/bin/env bash\nif [[ "$1" == *lane-run-witness.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
   const started = path.join(r.home, "standalone-desktop-started");
-  const lane = "pnpm --dir apps/desktop test:e2e";
   executable("pnpm", `printf '%s\n' "$DISPLAY:$DBUS_FIXTURE" >> '${started}'\n`);
+  executable("dbus-run-session", '[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 7; shift; DBUS_FIXTURE=yes BASH_ENV="$FIXTURE_STARTUP" exec "$@"\n');
+  executable("gnome-keyring-daemon", 'cat >/dev/null\n');
+  executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
   const source = testedSource(r.worktree, r.head());
-  const env = { PATH: [native.bin, process.env.PATH].join(path.delimiter) };
+  const env = { HOME: r.home, LOCAL_HEAVY_BARRED: "", SLOT_LOCK_DIR: path.join(fleet.root, "locks"),
+    PATH: [native.bin, bin, process.env.PATH].join(path.delimiter) };
   const slot = ["slot-run", source.head, source.treeSha256, "123e4567-e89b-42d3-a456-426614174000", Buffer.from(lane).toString("base64url")];
   const report = path.join(r.home, "standalone-desktop-lanes.txt");
   writeFileSync(report, `    ${lane}\n`);
   const worker = fileURLToPath(new URL("../skills/vibe/scripts/lane-run-witness.mjs", import.meta.url));
-  const runSlot = (platform, extra = {}) => {
+  const runSlot = (platform, { admitted = false, ...extra } = {}) => {
     const preload = path.join(r.home, "standalone-platform.cjs");
     writeFileSync(preload, `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });\n`);
-    return spawnSync(process.execPath, [worker, ...slot], { encoding: "utf8", cwd: r.worktree,
-      env: { ...process.env, ...env, ...extra, HOME: r.home, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` } });
+    const workerEnv = { ...env, ...extra, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
+    if (admitted) return fleet.run(["local", "slot", "heavy", "w1", r.worktree, "--expected-head", source.head,
+      "--installed-plugin-script", "skills/vibe/scripts/lane-run-witness.mjs", ...slot], workerEnv);
+    return spawnSync(process.execPath, [worker, ...slot], { encoding: "utf8", cwd: r.worktree, env: { ...process.env, ...workerEnv } });
   };
-  for (const result of [
-    run("darwin", ["witness", "--command", lane], env),
-    run("darwin", ["run", "--command", lane, "--report", report], env),
-    runSlot("darwin"),
-  ]) {
+  const local = (platform, action, extra = {}) => run(platform, [action, "--command", lane,
+    ...(action === "run" ? ["--report", report] : [])], { ...env, ...extra });
+  return { r, started, local, runSlot };
+}
+
+test("standalone Desktop witness and fleet worker require displayless launching", t => {
+  const { r, started, local, runSlot } = standaloneDesktopFixture(t);
+  for (const result of [local("darwin", "witness"), local("darwin", "run"), runSlot("darwin", { admitted: true })]) {
     assert.equal(existsSync(started), false);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /displayless Linux Electron harness/);
   }
-  executable("dbus-run-session", '[ -z "$DISPLAY$WAYLAND_DISPLAY" ] || exit 7; shift; DBUS_FIXTURE=yes exec "$@"\n');
-  executable("gnome-keyring-daemon", 'cat >/dev/null\n');
-  executable("xvfb-run", 'shift 2; DISPLAY=:99 exec "$@"\n');
   const startup = path.join(r.home, "standalone-startup");
   writeFileSync(startup, "export DESKTOP_E2E_SHARD=2/3\n");
-  const supported = runSlot("linux", { DISPLAY: ":42", WAYLAND_DISPLAY: "interactive", BASH_ENV: startup });
-  assert.equal(supported.status, 0, supported.stderr);
+  const supported = runSlot("linux", { admitted: true, DISPLAY: ":42", WAYLAND_DISPLAY: "interactive", FIXTURE_STARTUP: startup });
+  assert.equal(supported.status, 0, supported.stderr + supported.stdout);
   assert.equal(readFileSync(started, "utf8").trim(), ":99:yes");
   const result = /^VIBE_WORKFLOW_WITNESS [^ ]+ (.*)$/m.exec(supported.stdout);
   assert.ok(result, supported.stdout);
   assert.equal(JSON.parse(result[1]).environment.DESKTOP_E2E_SHARD, "2/3");
+});
+
+test("quoted Desktop workspace selectors cannot start outside the displayless harness", t => {
+  const { started, local, runSlot } = standaloneDesktopFixture(t, 'pnpm --filter "desktop" test:e2e');
+  for (const result of [local("darwin", "witness"), local("darwin", "run"), runSlot("darwin", { admitted: true })]) {
+    assert.equal(existsSync(started), false);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /displayless Linux Electron harness/);
+  }
+});
+
+test("standalone Desktop owes E2E when shell startup exits before the runner", t => {
+  const { r, started, local, runSlot } = standaloneDesktopFixture(t);
+  const startup = path.join(r.home, "standalone-early-exit");
+  writeFileSync(startup, "exit 0\n");
+  for (const result of [local("linux", "run", { FIXTURE_STARTUP: startup }),
+    runSlot("linux", { admitted: true, FIXTURE_STARTUP: startup })]) {
+    assert.equal(existsSync(started), false);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /Desktop runner.*selector receipt/);
+    assert.doesNotMatch(result.stdout, /^VIBE_WORKFLOW_WITNESS/m);
+  }
+  assert.match(r.guard("gh pr create --fill")?.reason ?? "", /required desktop e2e/);
+});
+
+test("standalone fleet Desktop worker refuses without live heavy-slot admission", t => {
+  const { started, runSlot } = standaloneDesktopFixture(t);
+  const result = runSlot("linux", { LOCAL_HEAVY_BARRED: "1" });
+  assert.equal(existsSync(started), false);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /verified heavy-slot admission/);
+  assert.doesNotMatch(result.stdout, /^VIBE_WORKFLOW_WITNESS/m);
 });
 
 function nativeDesktopChange(r, pattern) {

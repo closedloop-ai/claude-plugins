@@ -561,6 +561,8 @@ slot() {
     if [ "$entry" = skills/vibe/scripts/pre-pr-lanes.mjs ] && [ "$1" = native-slot-run ] && [ "$#" -eq 6 ]; then
       # The coordinator already keys on the Git tree. Head, source fingerprint and nonce travel with the payload.
       lane_args=("$1" "$5" "$6")
+    elif [ "$entry" = skills/vibe/scripts/lane-run-witness.mjs ] && [ "$1" = slot-run ] && [ "$#" -eq 5 ]; then
+      lane_args=("$1" "$5")
     fi
     lane_key=$(printf '%s\0' "$entry" "${lane_args[@]}" | shasum -a 256 | awk '{print $1}')
     exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { commandSegments } from "../../../hooks/command-segments.mjs";
 
 const E2E_LANE = /\b(?:test:e2e|test:web-smoke)\b/;
 const DESKTOP_TARGET = /(?:^|[\s/=:])desktop(?=$|[\s/:'"])/;
@@ -10,7 +11,8 @@ export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness
 
 /** Identify the Desktop path, workspace selector, or script suffix. */
 export function targetsDesktop(lane) {
-  return DESKTOP_TARGET.test(lane);
+  return DESKTOP_TARGET.test(lane) || commandSegments(lane, { expandShellPayloads: true }).some(({ words, env }) =>
+    [...words, ...Object.values(env)].some(word => DESKTOP_TARGET.test(word)));
 }
 
 /** Identify the whole or selected Desktop Electron test lane. */

@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { regularJson } from "../../../lib/vibe/scripts/owned-state.mjs";
 
 /** Environment controls that can narrow the suite without changing the planned command. */
 export const E2E_SELECTION_KEYS = Object.freeze([
@@ -9,6 +10,19 @@ export const E2E_SELECTION_KEYS = Object.freeze([
   "DESKTOP_E2E_CHANGED_SPECS", "DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_SHARD",
   "DESKTOP_E2E_SPECS", "DESKTOP_E2E_PROJECTS",
 ]);
+
+/** Verify that the displayless launch reached the runner and captured every selector. */
+export function readDesktopRunnerSelectors(file) {
+  const message = "the Desktop runner did not leave a valid selector receipt";
+  let selectors;
+  try { selectors = regularJson(file); }
+  catch (error) { throw new Error(message, { cause: error }); }
+  if (!selectors || Object.keys(selectors).length !== E2E_SELECTION_KEYS.length ||
+      E2E_SELECTION_KEYS.some(key => selectors[key] !== null && typeof selectors[key] !== "string")) {
+    throw new Error(message);
+  }
+  return selectors;
+}
 
 if (isEntryPoint(import.meta.url)) {
   const [output, bin, ...args] = process.argv.slice(2);
