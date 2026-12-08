@@ -17,10 +17,11 @@ import { provenanceProblem } from "./cloud-repository.mjs";
 import { validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { FABLE_REVIEW_MODELS } from "./review-models.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
+import { findRun } from "./cloud-validation-admission.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
-import { COMMAND_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
+import { COMMAND_MS, MAX_WALL_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
   runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
 
 function requireClean(worktree) {
@@ -288,14 +289,14 @@ export function cloudPrProblem(worktree, { base = defaultBranchName((...args) =>
 }
 
 /** An acknowledgement naming only a session can precede creation of an actual provider run. */
-export function canVerifyUncreatedDispatch(receipt) {
+function canVerifyUncreatedDispatch(receipt) {
   return receipt.provider === "claude" && !receipt.logFetched && !receipt.commit && !receipt.remoteStatus
     && typeof receipt.routineId === "string" && receipt.routineId.length > 0
     && /^cse_[A-Za-z0-9]+$/.test(receipt.sessionId ?? "") && receipt.sessionId === receipt.runId && receipt.runId === receipt.taskId;
 }
 
 /** Use the owning fleet board and its original operator quotation. */
-export function hasKeepLocalRuling(worktree, ticket) {
+function hasKeepLocalRuling(worktree, ticket) {
   const programs = worktreePrograms(worktree);
   if (programs.length !== 1) return false;
   const [program] = programs;
@@ -306,6 +307,49 @@ export function hasKeepLocalRuling(worktree, ticket) {
   return existsSync(rulings) && exactOperatorRuling(readFileSync(rulings, "utf8"), {
     quote: decision.keepLocal.reason, source: decision.keepLocal.source, ticket,
   });
+}
+
+/** Retire an abandoned acknowledgement after checking its provider, Git result branch and board ruling.
+ * Requests take the worktree and ticket, plus the original dispatch inputs for a legacy receipt without its branch.
+ */
+export function retireUncreatedDispatch(request, { confirm = false, remote, now = Date.now } = {}) {
+  const { worktree, ticket } = request;
+  requireVibeSession(worktree, ticket);
+  const file = receiptPath(worktree, ticket);
+  const bytes = readFileSync(file, "utf8");
+  const receipt = JSON.parse(bytes);
+  if (receipt.status !== "abandoned" || !canVerifyUncreatedDispatch(receipt) || existsSync(importWitnessPath(worktree))) {
+    throw new Error("only an abandoned acknowledgement with no cloud result can be retired as uncreated");
+  }
+  if (!hasKeepLocalRuling(worktree, ticket)) throw new Error("retiring an uncreated dispatch requires the owning board's operator keep-local ruling");
+  const run = findRun((action, payload) => {
+    const response = remote(action, payload);
+    if (!Array.isArray(response?.data)) throw new Error("the provider did not return a run inventory");
+    return response;
+  }, receipt.routineId, receipt.runId, receipt.sessionId);
+  if (run) throw new Error("the provider lists this dispatch; keep its cloud import protection");
+  const startedAt = Date.parse(receipt.startedAt);
+  if (!Number.isFinite(startedAt) || now() - startedAt < MAX_WALL_MS) throw new Error("the provider could still create this run within its dispatch window");
+  try {
+    remote("get_run_log", { session_id: receipt.sessionId });
+    throw new Error("the provider still recognizes this cloud session; keep its cloud import protection");
+  } catch (error) {
+    if (error?.httpStatus !== 404) throw error;
+  }
+  let branch = receipt.resultBranch;
+  if (!branch) {
+    const original = hydrateCloudRequest(request, { requireCurrentSource: false });
+    if (original.provider !== receipt.provider || requestDigest(original) !== receipt.requestDigest) throw new Error("retiring a legacy dispatch requires its original request");
+    verifyRepository(worktree, original.repository);
+    branch = original.branch;
+  }
+  if (!/^cloud\/[a-z0-9][a-z0-9-]*$/.test(branch ?? "")) throw new Error("cannot verify the abandoned dispatch's cloud result branch");
+  if (git(worktree, ["ls-remote", "--refs", "origin", `refs/heads/${branch}`])) throw new Error("the cloud result branch exists; keep its cloud import protection");
+  if (!confirm) return unconfirmed("retire-uncreated", { receipt: file, errorCode: CloudSetupError.RunNotCreated });
+  if (readFileSync(file, "utf8") !== bytes || existsSync(importWitnessPath(worktree))) throw new Error("the cloud dispatch changed during verification");
+  const retired = { ...receipt, errorCode: CloudSetupError.RunNotCreated, uncreatedVerifiedAt: new Date(now()).toISOString() };
+  saveReceipt(worktree, ticket, retired);
+  return retired;
 }
 
 /** Refuse PR progression until author, independent review and final handoff evidence match. */
