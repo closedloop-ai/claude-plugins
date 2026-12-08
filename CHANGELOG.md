@@ -4,6 +4,19 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.129
+
+#### Added
+
+- ISS-15263: Vibe hook refusals identify the exact tool call and give the user a way to approve it. Interactive Claude Code uses its permission prompt. Codex and non-interactive Claude Code require a verified user reply after the refusal, including replies relayed from another local session.
+- The transcript reader can return a verified reply with its timestamp and record reference so the session can audit the approval.
+
+### vibe-core v1.0.17
+
+#### Changed
+
+- ISS-15263: The hook loader supports the shared approval flow in Claude Code and Codex. Codex users must approve this release’s hooks again.
+
 ### vibe v1.1.128
 
 #### Fixed

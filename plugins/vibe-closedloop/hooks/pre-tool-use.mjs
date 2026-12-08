@@ -10,6 +10,7 @@ import { agentGuard, fleetLaunchGuard } from "./agent-guard.mjs";
 import { appBinaryGuard } from "./app-binary-guard.mjs";
 import { foregroundGuard } from "./foreground-guard.mjs";
 import { deny, mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
+import { applyHookOverride } from "./hook-override.mjs";
 import { killGuard } from "./kill-guard.mjs";
 import { mergeGuard } from "./merge-guard.mjs";
 import { pauseGuard } from "./pause-guard.mjs";
@@ -65,11 +66,11 @@ export const MCP_ROUTE = Object.freeze([
 ]);
 
 /** The PreToolUse output for `event`, or null; `report(line)` receives each failing guard's error. */
-export function preToolUse(event, report) {
+export function preToolUse(event, report, _afterOutput, options) {
   const tool = event?.tool_name;
   const guards = typeof tool !== "string" ? []
     : Object.hasOwn(PRE_TOOL_USE_ROUTES, tool) ? PRE_TOOL_USE_ROUTES[tool] : tool.startsWith("mcp__") ? MCP_ROUTE : [];
-  return mergeResults("PreToolUse", runGuards(guards, event, report));
+  return applyHookOverride(event, mergeResults("PreToolUse", runGuards(guards, event, report)), options);
 }
 
 /** Recognize a raw per-ticket PostgreSQL/perf/seed launch, never a Docker read. */

@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ownPluginRoot } from "../shared/plugin-roots.mjs";
+import { Layout, ownPluginRoot } from "../shared/plugin-roots.mjs";
 import { hookStandDown, VibeProblem, vibeLookup } from "../shared/vibe-install.mjs";
 
 /** The hook contracts this vibe-core can call, oldest first (vibe's hooks/runtime.mjs CONTRACTS). */
@@ -70,7 +70,11 @@ export async function runEvent(event, { read = () => readFileSync(0, "utf8"), wr
     if (contract === null) throw problem(Math.min(...theirs) > Math.max(...SHIM_CONTRACTS) ? VibeProblem.Newer : VibeProblem.Older);
     stage = VibeProblem.Failed;
     const core = ownPluginRoot(from);
-    const output = await runtime.runHook({ event, input, core: { root: core.root, version: core.version, contract }, report,
+    // Codex parses but rejects PreToolUse "ask" and continues the tool call.
+    // A Codex hook uses the transcript approval path regardless of its terminal.
+    const harness = typeof input.turn_id === "string" || install.layout === Layout.Codex ? "codex"
+      : install.layout === Layout.Claude ? "claude" : undefined;
+    const output = await runtime.runHook({ event, input, core: { root: core.root, version: core.version, contract, runtime: harness }, report,
       afterOutput(callback) { settle = callback; } });
     if (typeof output !== "string" && (output === null || typeof output !== "object")) return;
     const text = typeof output === "string" ? output : JSON.stringify(output);

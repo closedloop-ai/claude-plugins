@@ -10,6 +10,7 @@ import path from "node:path";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 import { localPlanPaths } from "../lib/vibe/scripts/session-artifact-paths.mjs";
 import { localPlanArguments } from "../lib/vibe/scripts/local-plan-arguments.mjs";
+import { applyHookOverride } from "./hook-override.mjs";
 
 const protectedDirectories = new Set([
   ".git", ".claude", ".vscode", ".idea", ".husky", ".cargo",
@@ -246,6 +247,13 @@ function permissionDeny(reason) {
 
 /** Return a decision only for a positive protected-write classification. */
 export function protectedWriteDecision(event, root) {
+  // This hook belongs to the unattended Claude writer. Verified approvals
+  // authorize only its exact call and never ask for a terminal prompt here.
+  return applyHookOverride(event, classifyProtectedWrite(event, root),
+    { runtime: "claude", interactive: false, worktree: root, allowClaudeTool: true });
+}
+
+function classifyProtectedWrite(event, root) {
   if (!event || typeof event !== "object" || typeof event.cwd !== "string") throw new Error("invalid hook event");
   const eventName = event.hook_event_name;
   const tool = event.tool_name;

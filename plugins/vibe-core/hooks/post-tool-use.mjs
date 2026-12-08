@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// vibe-core's PostToolUse hook (hooks.json): vibe-runtime.mjs hands the event to the vibe this session uses.
+// The shared PostToolUse hook and Claude's PostToolUseFailure hook use the same loader.
 import { runEvent } from "./vibe-runtime.mjs";
 
-await runEvent("PostToolUse");
+await runEvent(process.argv[2] === "failure" ? "PostToolUseFailure" : "PostToolUse");
