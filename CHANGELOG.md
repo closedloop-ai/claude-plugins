@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - ISS-15263: Vibe hook refusals identify the exact tool call and give the user a way to approve it. Interactive Claude Code uses its permission prompt. Codex and non-interactive Claude Code require a verified user reply after the refusal, including replies relayed from another local session.
 - The transcript reader can return a verified reply with its timestamp and record reference so the session can audit the approval.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.128. The count excludes the generated ClosedLoop edition.
 
 ### vibe-core v1.0.17
 
