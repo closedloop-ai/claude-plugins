@@ -17,6 +17,12 @@
             "--workdir"
           ],
           "help": "Git working directory"
+        },
+        {
+          "flags": [
+            "--scope-json"
+          ],
+          "help": "scope.json path; refuses a diff whose file count differs from its pinned_file_count"
         }
       ]
     },
@@ -1023,6 +1029,13 @@
           ],
           "default": "false",
           "help": "When true, skip PR-head worktree creation (no agent reads on the hygiene-only fast path)."
+        },
+        {
+          "flags": [
+            "--pin-head"
+          ],
+          "default": "",
+          "help": "Commit the review root's HEAD must equal; records pinned_head and pinned_file_count in scope.json. Empty = no pin."
         }
       ]
     },
@@ -1579,6 +1592,13 @@
           ],
           "default": "",
           "help": "Free-form scope args passed to resolve-scope"
+        },
+        {
+          "flags": [
+            "--pin-head"
+          ],
+          "default": "",
+          "help": "Pinned head commit passed to resolve-scope (ISS-11126)"
         },
         {
           "flags": [

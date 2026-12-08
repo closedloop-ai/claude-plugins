@@ -76,6 +76,14 @@
   },
   "verdict": "NEEDS_ATTENTION",
   "verdict_reason": "[P1] Off-by-one on array index",
+  "verification": {
+    "pending_count": 0,
+    "reason": "verify_consolidate_did_not_run",
+    "status": "not_verified",
+    "unverified_count": 4,
+    "verifier_outputs": 0,
+    "verifiers_expected": 0
+  },
   "verified": [
     {
       "category": "Correctness",

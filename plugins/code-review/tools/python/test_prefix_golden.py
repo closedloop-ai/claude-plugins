@@ -5,7 +5,8 @@ These pin the intermediate artifacts the deterministic prefix produces so the
 the current per-stage walk. The suite walks the whole deterministic prefix
 (stages 01→19b, stopping at the reviewer fleet) across a fixture matrix that
 covers the branches the refactor must preserve: standard/partitioned,
-fast-path, hygiene-only (Gate A), empty-diff, cache-hit, and since-last-review.
+fast-path, hygiene-only (Gate A), cache-hit, and since-last-review. An empty
+diff refuses at parse-diff (ISS-11126) and is pinned separately.
 
 The committed snapshots under ``prefix_fixtures/<name>/expected/`` are a
 long-term drift net; ``pytest --update-golden`` regenerates them in place after
@@ -55,7 +56,6 @@ _FIXTURE_FACTORIES: dict[str, Callable[[], PrefixFixture]] = {
     "golden_prefix_standard": standard_fixture,
     "golden_prefix_fast_path": fast_path_fixture,
     "golden_prefix_hygiene_only": hygiene_only_fixture,
-    "golden_prefix_empty_diff": empty_diff_fixture,
     "golden_prefix_cache_hit": cache_hit_fixture,
     "golden_prefix_since_last_review": since_last_review_fixture,
     "golden_prefix_coverage_critic": coverage_critic_fixture,
@@ -211,14 +211,17 @@ def test_hygiene_only_exits_at_gate_a(tmp_path: Path) -> None:
     assert "spawn.json" not in run.snapshots
 
 
-def test_empty_diff_reviews_no_files(tmp_path: Path) -> None:
-    """Base-only repo → empty diff → degenerate (fast-path) prefix still completes."""
-    run = run_prefix_fixture(tmp_path, empty_diff_fixture())
-    diff = run.snapshots["diff_data.json"]
-    assert '"files_to_review": []' in diff
-    assert '"total_loc": 0' in diff
-    # 0 LOC ≤ 200 → fast path → partition skipped.
-    assert _statuses(run).get("stage_17_partition") == "skipped_fast_path"
+def test_empty_diff_refuses_at_parse_diff(tmp_path: Path) -> None:
+    """ISS-11126: base-only repo → empty diff → run-prefix stops at parse-diff.
+
+    An empty diff used to walk the fast path to a clean review of nothing,
+    which is what a review resolved against the wrong checkout looks like.
+    """
+    _snapshots, statuses = run_prefix_fixture_via_runner(tmp_path, empty_diff_fixture())
+    assert [(s["next_action"], s["failed_stage"]) for s in statuses] == [
+        ("error", "stage_05_parse_diff"),
+    ]
+    assert "stage_06_extract_patches" not in statuses[0]["ran_stages"]
 
 
 def test_cache_hit_produces_uncached_subset(tmp_path: Path) -> None:
@@ -395,9 +398,6 @@ _EXPECTED_SEGMENTS: dict[str, list[str]] = {
         "needs_singleton:extract_signals", "ready_for_reviewers",
     ],
     "golden_prefix_hygiene_only": ["hygiene_exit"],
-    "golden_prefix_empty_diff": [
-        "needs_singleton:extract_signals", "ready_for_reviewers",
-    ],
     "golden_prefix_cache_hit": [
         "needs_singleton:extract_signals", "ready_for_reviewers",
     ],

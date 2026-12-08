@@ -1265,7 +1265,7 @@ def hygiene_only_fixture() -> PrefixFixture:
 
 
 def empty_diff_fixture() -> PrefixFixture:
-    """P0-B (6): base commit only → ``main...HEAD`` is empty (degenerate path)."""
+    """Base commit only → ``main...HEAD`` is empty, which parse-diff refuses."""
     return PrefixFixture(
         name="golden_prefix_empty_diff",
         repo=FixtureRepoSpec(

@@ -184,6 +184,18 @@ The terminal artifact of every review run.
   "rejected": [<finding>, ...],               // REJECTED + JUSTIFIED-INVALID-promoted
   "pending_verification": [<finding>, ...],   // present only before verification
 
+  // ── Verifier fleet outcome (ISS-11126) ─────────────────────
+  // Resolved by verify-consolidate; also on findings_verified.json and the
+  // verdict output. An empty verifier run is "not_verified", never coverage.
+  "verification": {
+    "status": "verified | partially_verified | not_verified",
+    "reason": "<null when verified> | findings_pending_verification | no_findings | no_finding_met_verification_tier | verifier_fleet_produced_no_output | verify_manifest_missing | verify_consolidate_did_not_run | verification_outcome_unrecorded",
+    "verifiers_expected": <int>,   // findings routed to a verifier (fresh, cached, override)
+    "verifier_outputs": <int>,     // of those, verdict files read
+    "pending_count": <int>,
+    "unverified_count": <int>      // verified[] findings no verifier ruled on
+  },
+
   // ── Coverage state ────────────────────────────────────────
   "coverage_plan": {
     "required": [<reviewer entry>, ...],
