@@ -182,6 +182,8 @@ never answered with a branch to merge.
 
 ## 0. Pick the session
 
+When continuing after the previous pull request merged, use the `vibe-sessions.mjs move-branch` command in the existing worktree with the follow-up branch checked out before starting handoff.
+
 Run `node ../vibe/scripts/vibe-sessions.mjs list` (it uses the checkout the
 vibe preflight remembered). Use the session whose worktree you are in. If you
 are not in one and more than one session is `active`, list them in plain

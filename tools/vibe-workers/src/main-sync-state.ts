@@ -35,7 +35,8 @@ export function syncLocation(worktree: string) {
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
   if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
-    throw new MainSyncError("Main-sync requires the exact active owned session branch and mode");
+    throw new MainSyncError(prototype ? "Main-sync requires the exact active owned session branch and mode"
+      : "Main-sync requires the exact active owned session branch and mode. Run vibe-sessions.mjs repair-mode for this worktree with its deployed data mode.");
   }
   return place;
 }

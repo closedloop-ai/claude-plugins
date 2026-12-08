@@ -22,6 +22,7 @@ import { gatePath, handoffGateProblem, resolvePrBase } from "../lib/handoff/scri
 import { cloudPrProblem } from "../lib/vibe/scripts/cloud-worker.mjs";
 import { checkoutOrigin, isBitbucketRemote } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
+import { fetchedDefaultBranch } from "../lib/vibe/scripts/fetched-default.mjs";
 import { upstreamBranchName } from "../lib/vibe/scripts/upstream-branch.mjs";
 import { isProviderBroken, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation.mjs";
@@ -210,10 +211,7 @@ function carriesSessionWork(cwd, headCommit) {
 }
 
 function defaultBranchCommit(cwd) {
-  for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]) {
-    try { return git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]); } catch { /* Try the next ref. */ }
-  }
-  return null;
+  return fetchedDefaultBranch((...args) => git(cwd, args))?.oid ?? null;
 }
 
 function isAncestor(cwd, ancestor, descendant) {

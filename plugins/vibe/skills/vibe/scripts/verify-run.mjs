@@ -51,6 +51,7 @@
 // Exits 0 only when `ok`. Prints the evidence; with --out writes it too (by
 // default `<gitdir>/vibe-verify-evidence.json`).
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -377,7 +378,7 @@ export function createVerifyRun({
     }
     const cacheFile = path.join(gitDir, "vibe-verify-cache.json");
     const cache = useCache ? loadCache(cacheFile) : {};
-    const baseRef = base ?? stdoutOf(run("git", ["-C", worktree, "merge-base", "HEAD", "origin/main"]), "git merge-base").trim();
+    const baseRef = base ?? stdoutOf(run("git", ["-C", worktree, "merge-base", "HEAD", comparisonRef((...args) => stdoutOf(run("git", ["-C", worktree, ...args]), "git comparison ref"))]), "git merge-base").trim();
     evidence.base = baseRef || null;
     const changed = stdoutOf(run("git", ["-C", worktree, "diff", "--name-only", "--diff-filter=AMR", `${baseRef}...HEAD`]), "git diff").split("\n").filter(Boolean);
     const state = { coveredByNoLane: null };

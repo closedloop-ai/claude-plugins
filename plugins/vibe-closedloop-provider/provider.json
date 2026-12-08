@@ -720,6 +720,11 @@
           "DONE"
         ]
       },
+      "artifactLookups": {
+        "blocks": "https://api.closedloop.ai/artifact-links?artifactId={slug}&direction=target&linkType=BLOCKS",
+        "linkedBranches": "https://api.closedloop.ai/artifact-links/linked-branches?artifactIds={id}",
+        "branch": "https://api.closedloop.ai/branches/{id}?checks=lazy"
+      },
       "unitStatusGuard": {
         "tool": "mcp__closedloop__update-document",
         "slugField": "documentId",

@@ -13,6 +13,7 @@
 // Codex sandbox a failed fetch also prints {"escalate":true,"justification"}: run the same command escalated for the
 // current main (the same convention as plugin-version.mjs).
 
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -37,7 +38,7 @@ function tryGit(worktree, args, options) {
 }
 
 /** Reads the checkout; fetches the remote branch unless `fetch` is false. */
-export function freshness({ worktree, remote = "origin", branch = "main", expectPath = null, fetch = true }) {
+export function freshness({ worktree, remote = "origin", branch = defaultBranchName((...args) => git(worktree, args)), expectPath = null, fetch = true }) {
   const problems = [];
   const top = tryGit(worktree, ["rev-parse", "--show-toplevel"]);
   const checkoutPath = top === null ? null : realpathSync(top);
@@ -61,7 +62,7 @@ export function freshness({ worktree, remote = "origin", branch = "main", expect
       if (process.env.CODEX_SANDBOX_NETWORK_DISABLED === "1") escalate = escalation(error, "Check the current state of main");
     }
   } else if (!fetch) {
-    fetchProblem = "the fetch was skipped; origin/main is a cached ref, not the remote's current state";
+    fetchProblem = `the fetch was skipped; ${remote}/${branch} is a cached ref, not the remote's current state`;
   }
   const sessionBase = fetched || checkoutPath === null ? null : recordedBase(worktree);
   if (fetchProblem !== null && sessionBase === null) problems.push(fetchProblem);

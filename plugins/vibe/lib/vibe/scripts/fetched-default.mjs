@@ -1,10 +1,26 @@
-/** Resolve the repository's fetched default tracking branch, with origin/main for checkouts without origin/HEAD. */
+const TRACKING = "refs/remotes/origin/";
+
+/** Select the configured comparison branch, then the remote default, then the historical fallback. */
+export function defaultBranchName(git) {
+  const configured = optionalGit(git, "config", "--get", "vibe.baseRef");
+  if (configured) return configured.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "");
+  const symbolic = optionalGit(git, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD");
+  return symbolic.startsWith(TRACKING) ? symbolic.slice(TRACKING.length) : "main";
+}
+
+/** Return the comparison branch's full remote-tracking ref, without requiring it to be fetched. */
+export function comparisonRef(git) {
+  return TRACKING + defaultBranchName(git);
+}
+
+/** Resolve the exact fetched commit for the configured or default branch. */
 export function fetchedDefaultBranch(git) {
-  let ref;
-  try { ref = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD").trim(); }
-  catch { ref = "refs/remotes/origin/main"; }
-  if (!ref.startsWith("refs/remotes/origin/")) return null;
-  try {
-    return { ref, oid: git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim() };
-  } catch { return null; }
+  const ref = comparisonRef(git);
+  const oid = optionalGit(git, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
+  return oid ? { ref, oid } : null;
+}
+
+function optionalGit(git, ...args) {
+  try { return git(...args)?.trim() ?? ""; }
+  catch { return ""; }
 }

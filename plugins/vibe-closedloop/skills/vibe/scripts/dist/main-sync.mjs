@@ -7372,7 +7372,7 @@ var require_dist = __commonJS({
 
 // node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
-  "node_modules/picomatch/lib/constants.js"(exports, module11) {
+  "node_modules/picomatch/lib/constants.js"(exports, module12) {
     "use strict";
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
@@ -7443,7 +7443,7 @@ var require_constants = __commonJS({
       word: "A-Za-z0-9_",
       xdigit: "A-Fa-f0-9"
     };
-    module11.exports = {
+    module12.exports = {
       DEFAULT_MAX_EXTGLOB_RECURSION,
       MAX_LENGTH: 1024 * 64,
       POSIX_REGEX_SOURCE,
@@ -7638,7 +7638,7 @@ var require_utils = __commonJS({
 
 // node_modules/picomatch/lib/scan.js
 var require_scan = __commonJS({
-  "node_modules/picomatch/lib/scan.js"(exports, module11) {
+  "node_modules/picomatch/lib/scan.js"(exports, module12) {
     "use strict";
     var utils = require_utils();
     var {
@@ -7970,13 +7970,13 @@ var require_scan = __commonJS({
       }
       return state;
     };
-    module11.exports = scan;
+    module12.exports = scan;
   }
 });
 
 // node_modules/picomatch/lib/parse.js
 var require_parse = __commonJS({
-  "node_modules/picomatch/lib/parse.js"(exports, module11) {
+  "node_modules/picomatch/lib/parse.js"(exports, module12) {
     "use strict";
     var constants = require_constants();
     var utils = require_utils();
@@ -8985,13 +8985,13 @@ var require_parse = __commonJS({
       }
       return source;
     };
-    module11.exports = parse5;
+    module12.exports = parse5;
   }
 });
 
 // node_modules/picomatch/lib/picomatch.js
 var require_picomatch = __commonJS({
-  "node_modules/picomatch/lib/picomatch.js"(exports, module11) {
+  "node_modules/picomatch/lib/picomatch.js"(exports, module12) {
     "use strict";
     var scan = require_scan();
     var parse5 = require_parse();
@@ -9125,13 +9125,13 @@ var require_picomatch = __commonJS({
       }
     };
     picomatch4.constants = constants;
-    module11.exports = picomatch4;
+    module12.exports = picomatch4;
   }
 });
 
 // node_modules/picomatch/index.js
 var require_picomatch2 = __commonJS({
-  "node_modules/picomatch/index.js"(exports, module11) {
+  "node_modules/picomatch/index.js"(exports, module12) {
     "use strict";
     var pico = require_picomatch();
     var utils = require_utils();
@@ -9142,15 +9142,15 @@ var require_picomatch2 = __commonJS({
       return pico(glob, options, returnState);
     }
     Object.assign(picomatch4, pico);
-    module11.exports = picomatch4;
+    module12.exports = picomatch4;
   }
 });
 
 // node_modules/typescript/lib/typescript.js
 var require_typescript = __commonJS({
-  "node_modules/typescript/lib/typescript.js"(exports, module11) {
+  "node_modules/typescript/lib/typescript.js"(exports, module12) {
     var ts5 = {};
-    ((module12) => {
+    ((module13) => {
       "use strict";
       var __defProp2 = Object.defineProperty;
       var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
@@ -11416,7 +11416,7 @@ var require_typescript = __commonJS({
         writeFileEnsuringDirectories: () => writeFileEnsuringDirectories,
         zipWith: () => zipWith
       });
-      module12.exports = __toCommonJS(typescript_exports);
+      module13.exports = __toCommonJS(typescript_exports);
       var versionMajorMinor = "5.9";
       var version = "5.9.3";
       var Comparison = /* @__PURE__ */ ((Comparison3) => {
@@ -219880,8 +219880,8 @@ Additional information: BADCLIENT: Bad error code, ${badCode} not found in range
       return ts5;
     }, set exports(v) {
       ts5 = v;
-      if (typeof module11 !== "undefined" && module11.exports) {
-        module11.exports = v;
+      if (typeof module12 !== "undefined" && module12.exports) {
+        module12.exports = v;
       }
     } });
   }
@@ -219980,9 +219980,13 @@ function vibeCore(relative9) {
   return import(pathToFileURL(vibeCorePath(relative9)).href);
 }
 
+// vibe-core:lib/vibe/scripts/fetched-default.mjs
+var module = await vibeCore("lib/vibe/scripts/fetched-default.mjs");
+var { comparisonRef, defaultBranchName, fetchedDefaultBranch } = module;
+
 // vibe-core:lib/vibe/scripts/captured-json.mjs
-var module = await vibeCore("lib/vibe/scripts/captured-json.mjs");
-var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module;
+var module2 = await vibeCore("lib/vibe/scripts/captured-json.mjs");
+var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module2;
 
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
@@ -224034,16 +224038,16 @@ var coerce = {
 var NEVER = INVALID;
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
-var module2 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
+var module3 = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module3;
 
 // vibe-core:lib/vibe/scripts/heavy-bar.mjs
-var module3 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");
-var { fleetConfig, heavyWorkBarred } = module3;
+var module4 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");
+var { fleetConfig, heavyWorkBarred } = module4;
 
 // vibe-core:lib/vibe/scripts/provider.mjs
-var module4 = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module4;
+var module5 = await vibeCore("lib/vibe/scripts/provider.mjs");
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module5;
 
 // ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
 var { providerDataOr: providerDataOr2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -224271,8 +224275,8 @@ import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync4, re
 import { basename as basename2, dirname as dirname2, isAbsolute, join as join3 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/test-state-isolation.mjs
-var module5 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
-var { assertIsolatedTestRead } = module5;
+var module6 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
+var { assertIsolatedTestRead } = module6;
 
 // src/definition.ts
 import { createHash } from "node:crypto";
@@ -224280,8 +224284,8 @@ import { readFileSync as readFileSync3, realpathSync as realpathSync3 } from "no
 import { join as join2 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/agent-frontmatter.mjs
-var module6 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
-var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module6;
+var module7 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
+var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module7;
 
 // src/plugin-root.ts
 import { existsSync, readFileSync as readFileSync2, realpathSync as realpathSync2 } from "node:fs";
@@ -225001,7 +225005,7 @@ function syncLocation(worktree) {
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
   if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
-    throw new MainSyncError("Main-sync requires the exact active owned session branch and mode");
+    throw new MainSyncError(prototype ? "Main-sync requires the exact active owned session branch and mode" : "Main-sync requires the exact active owned session branch and mode. Run vibe-sessions.mjs repair-mode for this worktree with its deployed data mode.");
   }
   return place;
 }
@@ -225135,8 +225139,8 @@ import { existsSync as existsSync4, readFileSync as readFileSync6 } from "node:f
 import { join as join5, posix } from "node:path";
 
 // vibe-core:lib/vibe/scripts/repository-commands.mjs
-var module7 = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
-var { LOCKFILE_INSTALLS, agentsTestCommand } = module7;
+var module8 = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
+var { LOCKFILE_INSTALLS, agentsTestCommand } = module8;
 
 // src/main-sync-recipe.ts
 var argvSchema = external_exports.array(external_exports.string().min(1)).min(1).max(256);
@@ -225227,8 +225231,8 @@ function uncheckedReason(purpose, commandCount) {
 }
 
 // vibe-core:lib/vibe/scripts/github-remote.mjs
-var module8 = await vibeCore("lib/vibe/scripts/github-remote.mjs");
-var { githubRepository } = module8;
+var module9 = await vibeCore("lib/vibe/scripts/github-remote.mjs");
+var { githubRepository } = module9;
 
 // src/workspace-packages.ts
 var import_yaml = __toESM(require_dist(), 1);
@@ -225338,12 +225342,12 @@ var REVIEWED_CHECKOUT_REF = "${{ github.event.merge_group.head_sha || github.eve
 var SAFE_ID = external_exports.number().int().positive().safe();
 var identitySchema = (repository) => external_exports.object({ full_name: external_exports.literal(repository) }).passthrough();
 var workflowSchema = (workflow2) => external_exports.object({ id: SAFE_ID, path: external_exports.literal(workflow2) }).passthrough();
-var runSchema = (repository, workflow2) => external_exports.object({
+var runSchema = (repository, workflow2, branch) => external_exports.object({
   id: SAFE_ID,
   event: external_exports.enum(["workflow_dispatch", "schedule"]),
   status: external_exports.literal("completed"),
   conclusion: external_exports.literal("success"),
-  head_branch: external_exports.literal("main"),
+  head_branch: external_exports.literal(branch),
   head_sha: commitSchema,
   path: external_exports.literal(workflow2),
   workflow_id: SAFE_ID,
@@ -225381,8 +225385,9 @@ function verifyExternalCi(value, input) {
   const repository = origin.status === 0 ? githubRepository(origin.stdout.trim()) : null;
   if (!repository) throw new MainSyncError("The session's origin is not a GitHub repository; no CI evidence can be read");
   const workflowPath = ci.workflow;
+  const branch = defaultBranchName((...args) => git(root, args));
   const workflow2 = workflowSchema(workflowPath).parse(apiJson(root, `repos/${repository}/actions/workflows/${workflowPath.split("/").at(-1)}`));
-  const run = runSchema(repository, workflowPath).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
+  const run = runSchema(repository, workflowPath, branch).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
   if (run.id !== locator.runId || run.run_attempt !== locator.attempt || run.workflow_id !== workflow2.id) throw new MainSyncError("CI run/workflow/attempt differs from the actual source grant");
   const contents = contentsSchema.parse(apiJson(root, `repos/${repository}/contents/${workflowPath}?ref=${run.head_sha}`));
   const test = reviewedProducer(Buffer.from(contents.content, "base64").toString("utf8"));
@@ -225395,7 +225400,7 @@ function verifyExternalCi(value, input) {
   const log = apiText(root, `repos/${repository}/actions/jobs/${desktop.id}/logs`, true);
   const checkoutSha = checkedSourceFromJobLog(log, checkoutStep, testStep, test.run.trimStart().split("\n")[0].trim());
   if (checkoutSha !== input.headSha) throw new MainSyncError("Actual CI checkout differs from the owned committed handoff result");
-  const current = runSchema(repository, workflowPath).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
+  const current = runSchema(repository, workflowPath, branch).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
   if (current.run_attempt !== run.run_attempt || current.workflow_id !== run.workflow_id || current.head_sha !== run.head_sha) throw new MainSyncError("CI run identity changed during verification; no handoff completion was issued");
   return ciEvidenceSchema.parse({
     runId: run.id,
@@ -225451,8 +225456,8 @@ function apiText(root, path4, logs = false) {
 import { spawnSync as spawnSync2 } from "node:child_process";
 
 // vibe-core:lib/vibe/scripts/git-inventory.mjs
-var module9 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
-var { readGitInventory } = module9;
+var module10 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
+var { readGitInventory } = module10;
 
 // src/main-sync-report-execution.ts
 var REPLAY = /(?:^|[\s=])--(?:merge-reports|last-failed)(?:\b|=)|(?:^|[\s/])assert-e2e-results(?:\.mjs)?\b/;
@@ -225498,8 +225503,8 @@ import os from "node:os";
 import path3 from "node:path";
 
 // vibe-core:lib/vibe/scripts/local-plan-arguments.mjs
-var module10 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
-var { localPlanArguments } = module10;
+var module11 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
+var { localPlanArguments } = module11;
 
 // ../../plugins/vibe/skills/vibe/scripts/local-plans.mjs
 var { absoluteGitDir: absoluteGitDir2, git: git4, readSessionRecord: readSessionRecord3, readSessionRecordFile: readSessionRecordFile2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -225909,8 +225914,8 @@ function builtin(expression, names) {
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration2 = localDeclaration(expression);
     if (!declaration2 || !import_typescript.default.isImportSpecifier(declaration2)) return false;
-    const module11 = declaration2.parent.parent.parent;
-    return import_typescript.default.isImportDeclaration(module11) && import_typescript.default.isStringLiteral(module11.moduleSpecifier) && names.includes(module11.moduleSpecifier.text);
+    const module12 = declaration2.parent.parent.parent;
+    return import_typescript.default.isImportDeclaration(module12) && import_typescript.default.isStringLiteral(module12.moduleSpecifier) && names.includes(module12.moduleSpecifier.text);
   }
   if (!import_typescript.default.isPropertyAccessExpression(expression) || !import_typescript.default.isIdentifier(expression.expression)) return false;
   const declaration = localDeclaration(expression.expression);
@@ -226227,8 +226232,8 @@ function importedConstant(root, source, declaration, environment) {
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
     if (!existsSync6(join7(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
-    const module11 = readInputModule(root, file, environment);
-    for (const statement of module11.statements) {
+    const module12 = readInputModule(root, file, environment);
+    for (const statement of module12.statements) {
       if (!import_typescript.default.isVariableStatement(statement) || !statement.modifiers?.some((modifier) => modifier.kind === import_typescript.default.SyntaxKind.ExportKeyword) || !(statement.declarationList.flags & import_typescript.default.NodeFlags.Const)) continue;
       const item = statement.declarationList.declarations.find((item2) => import_typescript.default.isIdentifier(item2.name) && item2.name.text === name);
       if (item?.initializer) return { expression: item.initializer, file };
@@ -226858,8 +226863,8 @@ function constant(node) {
 function declares(statement, declaration) {
   return Boolean(statement && import_typescript2.default.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 && statement.declarationList.declarations[0] === declaration);
 }
-function nativeCall(node, name, module11) {
-  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module11}`, module11]);
+function nativeCall(node, name, module12) {
+  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module12}`, module12]);
 }
 function sameIdentifier(expression, declaration) {
   return Boolean(expression && import_typescript2.default.isIdentifier(expression) && inputDeclaration(expression) === declaration);
@@ -229150,7 +229155,7 @@ function prepareMainSync(raw) {
   if (desktop.error || desktop.status !== 0) throw new MainSyncError("Could not verify the owned Desktop before changing its source");
   if (desktopSchema.parse(capturedJson(desktop.stdout)).running) throw new MainSyncError("Stop only this session's owned Desktop before main-sync", "NEEDS_DESKTOP_STOP");
   try {
-    git(root, ["fetch", "origin", "main"], { timeout: GIT_NETWORK_MS });
+    git(root, ["fetch", "origin", `refs/heads/${defaultBranchName((...args) => git(root, args))}`], { timeout: GIT_NETWORK_MS });
   } catch {
     throw new MainSyncError("Fresh main fetch failed; nothing was published");
   }
@@ -229499,7 +229504,7 @@ function isAncestor(root, commit) {
 }
 function remoteMainSha(root) {
   try {
-    return remoteHead(root, "main");
+    return remoteHead(root, defaultBranchName((...args) => git(root, args)));
   } catch {
     return "";
   }

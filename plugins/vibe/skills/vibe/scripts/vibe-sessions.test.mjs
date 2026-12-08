@@ -192,12 +192,12 @@ function writeJson(file, value) {
   writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
 }
 
-test("new requires a seeded or blank mode and records the branch's Vercel URLs", (t) => {
+test("new defaults to blank mode and records the branch's Vercel URLs", (t) => {
   const { home, checkout } = setup(t);
   rememberRepo(home, checkout);
   const missing = runNode(SCRIPT, ["new", "--slug", "no-mode", "--summary", "x", ...OPERATOR_ARGS], home);
-  assert.equal(missing.status, 1);
-  assert.match(missing.json.error, /--mode is required/);
+  assert.equal(missing.status, 0, missing.json.error);
+  assert.equal(missing.json.session.mode, "blank");
   const wrong = runNode(
     SCRIPT,
     ["new", "--slug", "wrong-mode", "--summary", "x", "--mode", "local", ...OPERATOR_ARGS],

@@ -7,6 +7,7 @@
 // `data.recipes.prEvidence`; without it a changed E2E spec cannot be left for
 // CI and must pass locally.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
@@ -22,6 +23,7 @@ import { playVerdictProblems } from "../../vibe/scripts/story-play-verdict.mjs";
 import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
 import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords, verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation, engineeringBodyProblems } from "../../vibe/scripts/engineering-limitation.mjs";
+import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
 import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
 import { probeE2eCapability, remoteCapabilityProbe } from "./e2e-capability-probe.mjs";
@@ -621,13 +623,14 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
   const inventoryTests = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
     .filter((entry) => testRuns.some((run) => run?.path === entry?.path && run.status === "passed" && run.commit === (entry.resultCommit ?? commit))).length;
   const rules = prRules(worktree ?? null);
+  const retired = retiredDeletionPaths(files, worktree);
   return [
     ...ruling.problems,
     ...(ruling.id && inventoryTests === 0 ? [`targeted-tests ruling ${ruling.id} needs at least one targeted inventory test that passed on the published commit`] : []),
     ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id),
-    ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree),
+    ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree, retired),
     ...targetedEvidenceProblems(evidence, commit, worktree, receiptDir, ruling.id,
-      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean)),
+      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean), retired),
     ...tierEvidenceProblems(evidence?.e2eCapability, specs),
     ...sourceProblems,
     ...scopeProblems,
@@ -675,7 +678,8 @@ function gh(args) {
  * the branch may instead have a `not-run` row naming the ruling. A `worktree`
  * lets a spec left to CI bind by the head's Git tree to a probe from the host that ran it.
  */
-export function selectionProblems(runsFile, files, requiredTests, commit, rules = GENERIC_PR_RULES, rulingId = null, worktree = null) {
+export function selectionProblems(runsFile, files, requiredTests, commit, rules = GENERIC_PR_RULES, rulingId = null, worktree = null,
+  retiredDeletions = retiredDeletionPaths(files, worktree)) {
   const graphSelector = rules.graphSelector ?? GRAPH_SELECTOR;
   const graphSelectors = [...new Set([graphSelector, GRAPH_CHANGE_SELECTOR])];
   const { entries: selection, problems: shapeProblems } = readTestSelection(runsFile, [graphSelector]);
@@ -713,11 +717,12 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
       && target(test)?.cases?.every((name) => entry.cases.includes(name)))));
   const ruled = (test) => ruledByRuling(runs, test, rulingId, commit, mustRun);
   for (const test of [...selected].sort()) {
+    if (retiredDeletions.has(test)) continue;
     if (!passed(test) && !e2eCarriedForCi(runsFile, selection, test, commit, rules, worktree) && !ruled(test)) {
       problems.push(`${test}: selected but no passing or carried run for ${commit ?? "the published commit"} in testRuns`);
     }
   }
-  for (const entry of requiredTests.filter((item) => Array.isArray(item.flagStates))) {
+  for (const entry of requiredTests.filter((item) => !retiredDeletions.has(item.path) && Array.isArray(item.flagStates))) {
     for (const flag of entry.flagStates.filter((state) => !passed(entry.path, state))) {
       problems.push(`${entry.path}: no passing run with the flag ${flag} for ${commit ?? "the published commit"} (testRuns entry with flag: "${flag}")`);
     }
@@ -773,7 +778,7 @@ function e2eCarriedForCi(evidence, selection, spec, commit, rules, worktree = nu
  * a diff-rule required test or a spec the branch edits (`mustRun`) is never
  * left this way.
  */
-export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = []) {
+export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = [], retiredDeletions = new Set()) {
   const inventory = runsFile?.targetedInventory;
   if (!inventory || typeof inventory !== "object") return ["targeted inventory of the final committed diff is missing"];
   const { entries: selection } = readTestSelection(runsFile, extraSelectors);
@@ -814,6 +819,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   }
   const unavailable = new Set(Array.isArray(runsFile?.e2eCapability?.unavailableSpecs) ? runsFile.e2eCapability.unavailableSpecs : []);
   for (const entry of entries) {
+    if (retiredDeletions.has(entry?.path)) continue;
     if (!entry?.kind || !entry?.path || !entry?.command || !Array.isArray(entry?.cases) || entry.cases.length === 0) {
       problems.push(`targeted inventory entry for ${entry?.path ?? "unknown path"} needs kind, path, cases and exact command`);
       continue;
@@ -843,7 +849,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   const selected = new Set(selection.flatMap((entry) => Array.isArray(entry.tests) ? entry.tests : []));
   const inventoried = new Set(entries.map((entry) => entry?.path));
   const ruled = (test) => ruledByRuling(runs, test, rulingId, commit, mustRun);
-  for (const test of [...selected].filter(Boolean).filter((test) => !inventoried.has(test) && !ruled(test))) {
+  for (const test of [...selected].filter(Boolean).filter((test) => !retiredDeletions.has(test) && !inventoried.has(test) && !ruled(test))) {
     problems.push(`${test}: selected test is absent from the targeted inventory`);
   }
   if (!Array.isArray(runsFile?.rerunCycles)) problems.push("rerunCycles must record isolated reruns, or [] when none failed");
@@ -938,11 +944,7 @@ export function proofCorpusBase(worktree, comparisonOperand = () => localCompari
 }
 
 function localComparisonOperand(worktree) {
-  try {
-    const configured = git(worktree, ["config", "--get", "vibe.baseRef"]);
-    if (configured) return `origin/${configured}`;
-  } catch { /* No configured base. */ }
-  try { return git(worktree, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]); } catch { return "origin/main"; }
+  return comparisonRef((...args) => git(worktree, args));
 }
 
 /** The PR evidence rules (`data.recipes.prEvidence`) of the provider `binding` binds, or GENERIC_PR_RULES. */
@@ -957,6 +959,13 @@ export function prRules(worktree) {
 }
 
 /** The tests no ruling may leave not run: the diff rules' required tests and every spec the branch edits. */
+/** Only whole-file retirements corroborated by the current diff can waive a selected run. */
+function retiredDeletionPaths(files, worktree) {
+  if (!worktree || !files.some(file => file.status === "D")) return new Set();
+  const retired = wholeRetiredTestPaths(readRetiredTests(worktree));
+  return new Set(files.filter(file => file.status === "D" && retired.has(file.path)).map(file => file.path));
+}
+
 function mustRunTests(requiredTests, files) {
   return new Set([...requiredTests.map((entry) => entry.path),
     ...files.filter((file) => file.status !== "D" && TEST_SPEC_PATTERN.test(file.path)).map((file) => file.path)]);

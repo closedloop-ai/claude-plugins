@@ -4,6 +4,25 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.129
+
+#### Added
+
+- Adopt a ticket-linked handoff branch with no pull request, move an existing session to a follow-up branch after its pull request merges, and repair a legacy hosted session missing its data mode.
+
+#### Fixed
+
+- Handoff distinguishes plain assertions from rendered element checks and stops requiring test runs for files that the diff deletes and records as retired.
+- Criteria audit accepts disclosed post-merge work when a sourced operator ruling and a live dependency link support it.
+- Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
+- New sessions read hosted recipes from the checked-out base. Session, main sync, and several handoff checks use the repository's configured or default branch.
+
+### vibe-closedloop-provider v1.0.14
+
+#### Added
+
+- Read linked branches and blocking ticket links to verify branch adoption and post-merge criteria.
+
 ### vibe v1.1.127
 
 #### Fixed

@@ -327,7 +327,8 @@ test("ISS-14128 test-only E2E stand-ins are not production absence-proof candida
     "a competing enum or namespace declaration makes the asserted binding ambiguous");
   }
 
-  const production = source.replace("./helpers/active-project", "../../src/main/active-project");
+  const production = source.replace("./helpers/active-project", "../../src/main/active-project")
+    .replace("activeProjectOrNull()).toBeNull()", "activeProjectOrNull(page)).toBeNull()");
   const productionPath = "apps/desktop/src/main/active-project.ts";
   const readProduction = file => file === spec ? production : file === productionPath
     ? "export async function activeProjectOrNull() { return null; }\n" : null;
@@ -897,10 +898,10 @@ test("ISS-13846 positive presence assertions are not absence mutation candidates
     "export const Live: Story = {",
     "  play: async () => {",
     '    expect(cell).not.toBeNull();',
-    '    expect(idleLoadingRow).toBeNull();',
+    '    expect(screen.queryByRole("row", { name: "Loading" })).toBeNull();',
     "  },",
     "};",
-  ].join("\n"), ["not.toBeNull", "idleLoadingRow"]);
+  ].join("\n"), ["not.toBeNull", "name:"]);
   const candidates = testIntegrityCandidates([fixture.file], path => path === fixture.file.path ? fixture.source : null);
   assert.deepEqual(candidates.map(({ id }) => id), ["absence:apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:4"]);
   const multiline = changed("apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx", [
@@ -1806,8 +1807,8 @@ test("ISS-13846 final review N1 a card count over a negated busy predicate keeps
   const fixture = changed("e2e/documents-summary-cards.spec.ts", [
     'test("one summary card", async ({ page }) => {',
     '  await expect(page.locator(\'[data-card]:not([aria-busy="true"])\')).toHaveCount(1);',
-    "  expect(cards.filter(card => !card.loading)).toHaveLength(1);",
-    "  expect(cards.filter(card => card.loading === false)).toHaveLength(1);",
+    "  expect(screen.queryAllByRole(0).filter(card => !card.loading)).toHaveLength(1);",
+    "  expect(screen.queryAllByRole(0).filter(card => card.loading === false)).toHaveLength(1);",
     '  await expect(page.locator(\'[aria-busy="true"]\')).toHaveCount(1);',
     "  expect(rows.filter(row => row.loading)).toHaveLength(1);",
     "});",
@@ -1909,8 +1910,8 @@ test("ISS-13846 final review L-NEG a card count excluding loading items in a rec
     "only the positive aria-busy count on line 7 is a busy-state count (PC-2)");
   const compared = changed("e2e/documents-summary-cards.spec.ts", [
     'test("one summary card", async ({ page }) => {',
-    '  expect(cards.filter((card) => card.status !== "loading")).toHaveLength(1);',
-    '  expect(cards.filter((card) => card.dataset.busy === "false")).toHaveLength(1);',
+    '  expect(screen.queryAllByRole(0).filter((card) => card.status !== "loading")).toHaveLength(1);',
+    '  expect(screen.queryAllByRole(0).filter((card) => card.dataset.busy === "false")).toHaveLength(1);',
     "});",
   ].join("\n"), ['!== "loading"', '=== "false"']);
   assert.deepEqual(testIntegrityCandidates([compared.file], path => path === compared.file.path ? compared.source : null)
@@ -2025,12 +2026,12 @@ test("an assertion written inside a string fixture is not card-layout coverage",
 test("a real card count stays flagged beside text that looks like a string", () => {
   assert.deepEqual(layoutLines([
     'test("real counts", () => {',
-    '  expect(cards, "the user\'s one card").toHaveLength(1);',
-    "  render(<p>Don't</p>); expect(cards).toHaveLength(1); render(<p>It's one</p>);",
-    "  render(<p>Don't</p>); expect(cards).toHaveLength(1);",
-    "  expect(cards).toHaveLength(1); check('expect(loading).toHaveLength(1)');",
-    "  check('expect(loading).toHaveLength(1)'); expect(cards).toHaveLength(1);",
-    "  check(`${expect(cards).toHaveLength(1)}`);",
+    '  expect(screen.queryAllByRole(0), "the user\'s one card").toHaveLength(1);',
+    "  render(<p>Don't</p>); expect(screen.queryAllByRole(0)).toHaveLength(1); render(<p>It's one</p>);",
+    "  render(<p>Don't</p>); expect(screen.queryAllByRole(0)).toHaveLength(1);",
+    "  expect(screen.queryAllByRole(0)).toHaveLength(1); check('expect(loading).toHaveLength(1)');",
+    "  check('expect(loading).toHaveLength(1)'); expect(screen.queryAllByRole(0)).toHaveLength(1);",
+    "  check(`${expect(screen.queryAllByRole(0)).toHaveLength(1)}`);",
     "});",
   ].join("\n")), [2, 3, 4, 5, 6, 7]);
 });
@@ -2090,7 +2091,7 @@ test("ISS-14152 a plain function result is a value, not a UI absence or a card l
   assert.match(problems(elsewhere).join("\n"), /assertionLocation must match the changed assertion/);
 });
 
-test("ISS-14152 anything that can reach a screen keeps the UI absence and layout classes", () => {
+test("ISS-14152 file context alone does not make asserted values UI queries", () => {
   const ts = "packages/app/owner.test.ts";
   const body = lines => ["import { expect, it } from \"vitest\";", ...lines].join("\n");
   const value = ['it("summary", async () => {', "  expect(await owner()).toBeNull();", "  expect(rows).toHaveLength(1);", "});"];
@@ -2109,9 +2110,9 @@ test("ISS-14152 anything that can reach a screen keeps the UI absence and layout
     [body(['import { owner } from "@repo/test-support/owner";', ...value]), {}, "a workspace helper that cannot be read is not proven plain"],
     [body(["const owner = () => root.querySelector('.banner');", ...value]), {}, "the test queries a root itself"],
     [body(["const { container } = setup();", ...value]), {}, "the test holds a rendered container"],
-  ]) assert.deepEqual(kindsOf(ts, source, sources), ["absence", "layout"], why);
+  ]) assert.deepEqual(kindsOf(ts, source, sources), ["value", "value"], why);
   for (const file of ["packages/app/owner.test.tsx", "e2e/summary.spec.ts", "packages/app/owner.stories.ts", "apps/desktop/test/e2e/owner.test.ts"]) {
-    assert.deepEqual(kindsOf(file, body(value)), ["absence", "layout"], file);
+    assert.deepEqual(kindsOf(file, body(value)), ["value", "value"], file);
   }
   assert.deepEqual(kindsOf(ts, body(['it("gone", () => {', "  expect(banner).toBeHidden();", "  expect(rows).toHaveCount(1);", "});", "// summary"])),
     ["absence", "layout"], "a matcher only a UI value has is never plain");

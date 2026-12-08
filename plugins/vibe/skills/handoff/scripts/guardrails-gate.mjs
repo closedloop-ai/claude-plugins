@@ -29,6 +29,7 @@
 // (the reviewer's judgment checks are always listed as skipped and do not
 // change the exit code; they are the reviewer's by design).
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -363,7 +364,7 @@ export function createGuardrailsGate({
   /** Runs every check and returns the findings report. */
   function gate({ worktree, base }) {
     const head = git(worktree, ["rev-parse", "HEAD"]).stdout.trim();
-    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", "origin/main"]).stdout.trim();
+    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args).stdout)]).stdout.trim();
     const report = {
       schema: FINDINGS_SCHEMA, head, base: baseSha, findings: [], checks_run: [], checks_skipped: [],
     };
