@@ -340,7 +340,7 @@ export function optInProblem(need, repo, providerName) {
  * checkout) holds a valid one, and is
  * listed in `withheld` with its one reason otherwise. A binding that is not bound comes back unchanged.
  */
-export function bindForRepository(binding, repo) {
+export function bindForRepository(binding, repo, { exact = false } = {}) {
   if (binding?.state !== ProviderState.Bound || typeof binding.root !== "string" || !repo) return binding;
   const contract = readContract(binding.root);
   if (contract?.name !== binding.name) return binding;
@@ -353,7 +353,7 @@ export function bindForRepository(binding, repo) {
   for (const [capability, spec] of Object.entries(contract.capabilities)) {
     const files = spec.needs.filter((need) => need.startsWith("repo-file:"));
     if (!files.length || waiting(capability)) continue;
-    const home = optInHome(repo, files);
+    const home = exact ? repo : optInHome(repo, files);
     const missing = files.find((need) => !existsSync(path.join(home, need.slice("repo-file:".length))));
     const problem = missing ? `${missing.slice("repo-file:".length)} is not in this repository`
       : files.map((need) => optInProblem(need, home, binding.name)).find(Boolean);

@@ -485,6 +485,8 @@ for it.
 
 ### Finding a session to resume
 
+When the previous pull request merged and the person wants to continue, have the writer check out a follow-up Vibe branch from the current default branch in the same worktree. Run the `vibe-sessions.mjs move-branch` command with that worktree before resuming.
+
 Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
 (it uses the remembered checkout).
 

@@ -159,6 +159,7 @@ const { positionals, values } = parseArgs({
     workspace: { type: "string" },
     worktree: { type: "string" },
     recover: { type: "boolean" },
+    "adopt-branch": { type: "string" },
     slug: { type: "string" },
     summary: { type: "string" },
     ticket: { type: "string" },
@@ -248,13 +249,17 @@ async function run(command) {
     case "show":
       return { session: showSession() };
     case "new":
-      return { session: worktreeCommands.newSession() };
+      return { session: await worktreeCommands.newSession() };
     case "new-prototype":
-      return { session: worktreeCommands.newSession({ prototype: true }) };
+      return { session: await worktreeCommands.newSession({ prototype: true }) };
     case "prototype-result":
       return { session: savePrototypePublication(requireOption("worktree"), requireOption("file")) };
     case "touch":
       return { session: await worktreeCommands.touchSession() };
+    case "move-branch":
+      return { session: await worktreeCommands.moveBranch() };
+    case "repair-mode":
+      return { session: worktreeCommands.repairMode() };
     case "flag-snapshot":
       return { session: saveFlagSnapshot() };
     case "desktop-auth":
@@ -300,7 +305,7 @@ async function run(command) {
       return worktreeCommands.discardSession();
     default:
       throw new Error(
-        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
+        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, move-branch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
       );
   }
 }
@@ -474,7 +479,7 @@ function ticketSections() {
   const worktree = requireOption("worktree");
   const record = requireRecord(worktree);
   const implementationWriter = readWriterSummary(worktree);
-  return renderRecordSections({ ...record, baseCommit: currentBaseCommit(worktree, record),
+  return renderRecordSections({ ...record, baseCommit: currentBaseCommit(worktree, record), baseRef: `origin/${baseBranch(worktree)}`,
     ...(implementationWriter ? { implementationWriter } : {}) }, readSnapshot(worktree, record), environmentRecipe(worktree));
 }
 
@@ -517,7 +522,7 @@ async function dispatchInputs() {
   writeVibeSessionRecord(worktree, { ...record, lastRequestId: inputs[DispatchInput.RequestId] });
   return {
     workflow: environment.requestWorkflow,
-    ref: "main",
+    ref: baseBranch(worktree),
     out,
     requestId: inputs[DispatchInput.RequestId],
     runTitle: `Vibe environment ${record.branch} (${inputs[DispatchInput.RequestId]})`,
@@ -568,6 +573,7 @@ function recordEnvironmentResult() {
   } catch (error) {
     throw new Error(`Could not read a JSON environment result from ${file}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (!record.mode) throw new Error("A hosted result needs a session mode. Run repair-mode with the deployed data mode first.");
   const verified = validateEnvironmentResult(parsed, {
     requestId,
     branch: record.branch,

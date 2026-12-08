@@ -7,14 +7,14 @@ import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { escapeRegExp, importSpecifiers, resolveImport } from "./source-imports.mjs";
+import { escapeRegExp } from "./source-imports.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
 import { expectArgumentSpan, literalTextSpans, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
 const ABSENCE_ASSERTION = /toHaveCount\(\s*0\s*\)|\.not\s*\.\s*(?:toBeInTheDocument|toBeVisible|toBeAttached|toExist|toHaveProperty|toContain|toHaveBeenCalled)\s*\(|\.\s*(?:toBeNull|toBeHidden)\s*\(/;
-const ABSENCE_MATCHER = /^\s*(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden|toHaveProperty|toContain|toHaveBeenCalled)\s*\(/;
+const ABSENCE_MATCHER = /^\s*(?:\.\s*(?:resolves|rejects)\s*)?(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden|toHaveProperty|toContain|toHaveBeenCalled)\s*\(/;
 const ASSERTION_FAILURE = /\bAssertionError\b|\bexpect\s*\(|\bExpected(?: count)?:|\bReceived(?: count)?:/i;
 // Keep route groups, parameters, slots and intercept markers whole. A stack frame's wrapping parenthesis
 // has neither a group closer before the next separator nor the spelling of an intercept marker.
@@ -295,50 +295,45 @@ function candidate(kind, path, line, caseName, claim, assertionLine, suffix = ""
 const TEST_STAND_IN_PATH = /(?:^|\/)test\/e2e\/helpers\//;
 
 /** Whether an absence assertion reads a helper whose test-only implementation is itself the null stand-in. */
-function testStandInAssertion(filePath, source, assertion, read) {
+function testHelperImplementation(filePath, source, assertion, read) {
   if (!/(?:^|\/)test\/e2e\//.test(filePath)) return false;
   const called = /^(?:await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(assertion.expectArgument)?.[1];
   if (!called) return false;
   const binding = moduleNamedImport(filePath, source, called);
   const specifier = binding?.specifier;
   const imported = binding?.imported ?? called;
-  if (!specifier?.startsWith(".")) return false;
+  if (!specifier?.startsWith(".")) {
+    const shadowed = /\bimport\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/g;
+    return [...source.matchAll(shadowed)].some(([, names, target]) =>
+      target.startsWith("./helpers/") && names.split(",").some(name => name.trim() === called)) ? { standIn: false } : null;
+  }
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(filePath), specifier));
   const helperPath = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${base}/index.ts`, `${base}/index.tsx`]
     .find((candidatePath) => TEST_STAND_IN_PATH.test(candidatePath) && typeof read(candidatePath) === "string");
-  if (!helperPath) return false;
-  const helper = read(helperPath);
-  return moduleExportReturnsOnlyNull(helperPath, helper, imported) === true;
+  if (!helperPath) return null;
+  return { standIn: moduleExportReturnsOnlyNull(helperPath, read(helperPath), imported) === true };
 }
 
-// Any text a test file or its helper needs to reach something rendered.
-const UI_REACH = /testing-library|playwright|storybook|cypress|enzyme|\b(?:get|query|find)(?:All)?By[A-Z]\w*|\bquerySelector|\bgetElement|\b(?:screen|locator|canvas|canvasElement|container|wrapper|document|window)\s*(?:[.)},;]|\?\.)|\bpage\s*[.,})]|\b(?:render\w*|(?:shallow)?[mM]ount\w*|within|createRoot|createElement)\s*[(<]|\btoMatch(?:Aria)?Screenshot/;
+const QUERY_METHOD = /^(?:(?:get|query|find)(?:All)?By(?:Role|Text|LabelText|TestId|Placeholder(?:Text)?|DisplayValue|AltText|Title)|querySelector(?:All)?|getElement\w*|locator|\$\$?)\s*\(/;
 
-// The same for a module outside the tests, where `page` or `window` is an ordinary word.
-const UI_MODULE_REACH = /testing-library|playwright|storybook|\b(?:get|query|find)(?:All)?By[A-Z]\w*\s*\(|\bquerySelector|\bgetElement\w*\(|\bcreate(?:Root|Element|Portal)\s*\(|\bfrom\s+["'](?:react-dom|react)\b|\bBrowserWindow\b/;
-const PLAIN_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
-const PLAIN_READ_LIMIT = 200;
-
-/**
- * Whether a test file can only be asserting plain values: it is not a component, story or E2E file, and
- * neither it nor anything it imports, transitively, can reach something rendered. A relative or workspace
- * import that cannot be read, or an import graph over the limit, proves nothing: the file keeps the UI classes.
- */
-function plainValueTest(file, read) {
-  if (!PLAIN_TEST_FILE.test(file) || isE2ePath(file)) return false;
-  const files = { has: (target) => typeof read(target) === "string" };
-  const seen = new Set([file]);
-  for (const current of seen) {
-    if (seen.size > PLAIN_READ_LIMIT || /\.[cm]?[jt]sx$/.test(current)) return false;
-    const source = read(current) ?? "";
-    if ((isTestFile(current) ? UI_REACH : UI_MODULE_REACH).test(source)) return false;
-    for (const specifier of importSpecifiers(current, source)) {
-      const target = resolveImport(current, specifier, files);
-      if (target) seen.add(target);
-      else if (/^[.@]/.test(specifier)) return false;
-    }
+/** Identify a query on the asserted expression's receiver chain, ignoring strings and nested call arguments. */
+function renderedQuery(expression, before) {
+  let receiver = codeOnly(expression).trim().replace(/^await\s+/, "");
+  const identifier = /^[A-Za-z_$][\w$]*$/.exec(receiver)?.[0];
+  if (identifier) {
+    const assignment = [...before.matchAll(new RegExp(`\\bconst\\s+${escapeRegExp(identifier)}\\s*=\\s*([^;\\n]+)`, "g"))].at(-1);
+    if (!assignment) return false;
+    receiver = assignment[1].trim().replace(/^await\s+/, "");
   }
-  return true;
+  // Each balanced call is consumed as a unit, so a query inside a callback or an argument does not label the result.
+  let found = QUERY_METHOD.test(receiver) || /^waitFor\s*\(/.test(receiver)
+    && /\.(?:get|query|find)(?:All)?By[A-Z]/.test(receiver);
+  for (let i = 0; i < receiver.length; i += 1) {
+    if (receiver[i] === "." && QUERY_METHOD.test(receiver.slice(i + 1).trimStart())) found = true;
+    if (receiver[i] === "(") i = matchingParenthesis(receiver, i);
+    if (i < 0) return false;
+  }
+  return found;
 }
 
 /** Candidates in changed test/story code that need failing-mutation proof. */
@@ -352,9 +347,9 @@ export function testIntegrityCandidates(files, read) {
     found.push(...responsiveTestCandidates(file, source, changedLines));
     const parsedMatches = parsedAssertions(source, changedLines);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
-    const absenceMatches = allAbsenceMatches.filter((match) => !testStandInAssertion(file.path, source, match, read));
-    let plain;
-    const isPlain = () => plain ??= plainValueTest(file.path, read);
+    const helpers = new Map(allAbsenceMatches.map(match => [match, testHelperImplementation(file.path, source, match, read)]));
+    const absenceMatches = allAbsenceMatches.filter(match => !helpers.get(match)?.standIn);
+    const beforeAssertion = codeOnly(source);
     let literals;
     const perLineCount = new Map();
     for (const match of absenceMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
@@ -362,9 +357,11 @@ export function testIntegrityCandidates(files, read) {
     for (const match of absenceMatches) {
       const ordinal = (perLineOrdinal.get(match.line) ?? 0) + 1;
       perLineOrdinal.set(match.line, ordinal);
-      const value = match.method === "toBeNull" && isPlain();
+      const isUi = renderedQuery(match.expectArgument, beforeAssertion.slice(0, match.start))
+        || helpers.get(match) || ["toHaveCount", "toBeHidden", "toBeInTheDocument", "toBeAttached"].includes(match.method) || /\(\s*(?:screen|page|canvas|document|container)\s*\)$/.test(codeOnly(match.expectArgument));
+      const value = !isUi;
       found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(sourceLines, match.line),
-        value ? "changed assertion claims a value is null" : "changed assertion claims an element is absent", match.text,
+        value ? "changed assertion claims a value is absent" : "changed assertion claims an element is absent", match.text,
         perLineCount.get(match.line) > 1 ? `:${ordinal}` : "",
         `${file.path}:${match.line}:${match.column}`));
     }
@@ -382,10 +379,14 @@ export function testIntegrityCandidates(files, read) {
           `${file.path}:${entry.line}:${entry.text.search(/\S/) + 1}`));
       }
       const countText = COUNT_ONE.test(entry.text)
-        ? withoutQuotedCounts(entry, sourceLines, literals ??= literalTextSpans(file.path, source) ?? []) : "";
+        ? withoutQuotedCounts(entry, sourceLines, (literals ??= literalTextSpans(file.path, source) ?? false) || []) : "";
       if (COUNT_ONE.test(countText) && !busyStateCount(countAssertionText(countText))
         && LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, entry.line, 16)}`)) {
-        const value = !/toHaveCount/.test(countText) && isPlain();
+        const assertion = countAssertionText(countText);
+        const open = assertion.indexOf("(");
+        const close = matchingParenthesis(codeOnly(assertion), open);
+        const value = literals !== false && !/\.toHaveCount\s*\(/.test(assertion) && close >= 0 && !renderedQuery(assertion.slice(open + 1, close),
+          beforeAssertion.slice(0, sourceOffset(source, entry.line, 1)));
         found.push(candidate(value ? "value" : "layout", file.path, entry.line, caseName,
           value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
       }

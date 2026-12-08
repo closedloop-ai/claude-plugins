@@ -21,6 +21,7 @@
 // origin/main, which is the main it merged) is left out (two
 // migrations a main merge brought in blocked a publication twice).
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -96,7 +97,7 @@ function main(argv) {
 function mainFiles(worktree, main) {
   let ref = main;
   if (!ref) {
-    try { ref = git(worktree, ["merge-base", "HEAD", "origin/main"]); } catch { return new Set(); }
+    try { ref = git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args))]); } catch { return new Set(); }
   }
   return new Set(readGitInventory(worktree, ["ls-tree", "-r", "--name-only", ref]).trim().split("\n").filter(Boolean));
 }

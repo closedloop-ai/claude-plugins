@@ -55,6 +55,7 @@ Works on one machine with no remote config. More machines need ssh key auth betw
 
 ## Roles
 
+- For a handoff branch with no pull request or session record, use `vibe-sessions.mjs new` with its adopt-branch option, the existing branch and its linked ticket. Then start a normal `$vibe` turn in the adopted worktree. For a handoff with a pull request, use pr-takeover.
 - Every ticket writer is a vibe session: Codex writers start or resume with a `$vibe` prompt naming the work item (`fleet.sh` refuses a new session without one), and Claude writers invoke `vibe-generic:vibe` and follow its resume path. Vibe's scope, guardrails and ticket records only bind work done inside it. A bounded fleet helper on a separate branch is not a second writer in that ticket session and owns no ticket or plan record.
   The first new `$vibe` turn creates the session record; every later turn on the saved fleet thread must find a current active record for that worktree and branch. A hand-written stub does not count.
   `codex-session.mjs turn` refuses an existing `--cwd` without a Vibe-created active record matching the `$vibe` brief (and `--ticket` when present); pass a not-yet-existing path for `vibe new`, or use `cloud-worker.mjs` / pr-takeover for imported work.

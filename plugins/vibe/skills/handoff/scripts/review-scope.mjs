@@ -24,6 +24,7 @@
 // worktree's HEAD, or any entry in `checks_skipped` means those checks were
 // NOT checked, never that they were clean: the decision is `full-fleet`.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -202,7 +203,7 @@ function main(argv) {
   if (!values.worktree) throw new Error("--worktree is required");
   const thresholds = resolveThresholds({ config: values.config ? JSON.parse(readFileSync(values.config, "utf8")) : {} });
   const head = git(values.worktree, ["rev-parse", "HEAD"]);
-  const base = values.base ?? git(values.worktree, ["merge-base", "HEAD", "origin/main"]);
+  const base = values.base ?? git(values.worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(values.worktree, args))]);
   const diff = { ...measureDiff(values.worktree, base, thresholds.sharedPrefixes), backendChanged: null };
   if (values.inventory && existsSync(values.inventory)) {
     const inventory = JSON.parse(readFileSync(values.inventory, "utf8"));
