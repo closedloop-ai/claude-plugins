@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Handoff distinguishes plain assertions from rendered element checks and stops requiring test runs for files that the diff deletes and records as retired.
 - Criteria audit accepts disclosed post-merge work when a sourced operator ruling and a live dependency link support it.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
-- New sessions read hosted recipes from the checked-out base. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
+- New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
 
 - Across all plugin Markdown, including eval prompts and graders, the release is about 111 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
 
