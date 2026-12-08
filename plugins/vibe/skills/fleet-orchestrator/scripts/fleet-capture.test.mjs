@@ -236,13 +236,18 @@ test('a SIGTERM before the remote slot starts keeps it from starting and records
 test('a remote capture whose command ignores the stop and exits 0 is recorded ok', { timeout: 40_000 }, async () => {
   const f = captureFixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const wrapperStopped = join(f.root, 'wrapper-stopped');
+  writeFileSync(join(f.root, 'fixture-desktop-harness', 'dbus-run-session'),
+    `#!/usr/bin/env bash\nshift\ntrap 'touch "${wrapperStopped}"; exit 143' TERM\n"$@" &\nwait "$!"\n`);
   const pidFile = join(f.root, 'stubborn.pid');
-  const run = startFleet(f, ['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', `trap '' TERM; echo $$ > ${pidFile}; sleep 2; exit 0`]);
+  const run = startFleet(f, ['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c',
+    `trap '' TERM; echo $$ > ${pidFile}; end=$((SECONDS+15)); while [ ! -e "${wrapperStopped}" ]; do ((SECONDS < end)) || exit 9; sleep 0.05; done; exit 0`]);
   await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
   assert.ok(run.child.pid > 1);
   run.child.kill('SIGTERM');
-  const { code } = await run.exited;
-  assert.equal(code, 0, 'the real remote exit is recorded, not an assumed failure');
+  const { code, stderr } = await run.exited;
+  assert.ok(existsSync(wrapperStopped), stderr);
+  assert.equal(code, 0, `the real remote exit is recorded, not an assumed failure: ${stderr}`);
   assert.deepEqual(f.entries().map((entry) => entry.status), ['ok']);
 });
 

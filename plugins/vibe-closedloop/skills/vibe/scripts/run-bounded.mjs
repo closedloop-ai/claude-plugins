@@ -114,7 +114,7 @@ export function runBoundedDetailed(command, args, { seconds, stdio = "inherit", 
         resolve({ code: TIMED_OUT_EXIT, output });
         return;
       }
-      resolve({ code: code ?? 128 + (os.constants.signals[signal] ?? 0), output });
+      resolve({ code: code ?? 128 + (os.constants.signals[signal] ?? 0), output, ...(forwarded ? { cancelled: true } : {}) });
     });
   });
 }

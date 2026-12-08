@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { nativeCiRecipe, importNativeReceipt } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { nativeCiRecipe, importNativeReceipt, validNativePlan } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 import { git } from "../../../lib/vibe/scripts/session-record.mjs";
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { sameSource, testedSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
@@ -56,9 +58,11 @@ function runIsolated(worktree, args) {
   return result;
 }
 
-function receiptFrom(stdout) {
+function receiptFrom(stdout, command) {
   const markers = stdout.split("\n").filter(line => line.startsWith(RESULT));
-  if (markers.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(markers[0].slice(RESULT.length))) throw new Error("the native runner has no authenticated completion receipt; update the repository runner and run pnpm test:lanes --exec");
+  if (markers.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(markers[0].slice(RESULT.length))) {
+    throw new Error(`the native runner has no authenticated completion receipt; update the repository runner and run ${command}`);
+  }
   return markers[0].slice(RESULT.length);
 }
 
@@ -68,10 +72,11 @@ function runRecipe(worktree, source, request, recipe) {
     if (!sameSource(current, source) || request.base !== baseAt(worktree)) throw new Error("native lane source moved before planning");
     // The planner is repository code. Its subprocess is also isolated before it starts.
     const planner = runIsolated(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
-    if (planner.status !== 0) throw new Error("cannot resolve the checked-out test:lanes planner; update the repository runner");
-    const plan = JSON.parse(planner.stdout.trim().split("\n").at(-1));
-    if (plan.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base || typeof plan.desktop !== "boolean") {
-      throw new Error("the repository lane plan does not match the requested committed source");
+    if (planner.status !== 0) throw new Error(`cannot resolve the committed lane plan; update the repository runner and run ${recipe.command}`);
+    const plan = capturedJson(planner.stdout.trim().split("\n").at(-1));
+    if (plan?.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base
+        || !validNativePlan(plan.planned) || plan.desktop !== plan.planned.some(leg => leg.surface === "desktop")) {
+      throw new Error(`the repository lane plan lacks exact committed legs and selections; update the repository runner and run ${recipe.command}`);
     }
     if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
     // Even when the planner owes no Desktop lane, a package child is opaque.
@@ -79,16 +84,16 @@ function runRecipe(worktree, source, request, recipe) {
     const result = await runBoundedDetailed(launch.bin, launch.args, { cwd: worktree, env: launch.env,
       seconds: null, capture: true, captureBytes: 2 * 1024 * 1024, replaceEnv: true, drainGroup: true });
     if (request.base !== baseAt(worktree)) throw new Error("native lane base moved during execution");
-    return { status: result.code, encoded: result.code === 0 ? receiptFrom(result.output) : null, plan };
+    return { status: result.code, encoded: result.code === 0 ? receiptFrom(result.output, recipe.command) : null, plan };
   }, { head: source.head });
 }
 
-/** Execute the same native recipe locally without a separate selector-capture protocol. */
+/** Only authenticate execution against the planner's exact leg and selector identities. */
 function importPlannedReceipt(worktree, source, run) {
   const bytes = Buffer.from(run.encoded, "base64url");
   const candidate = JSON.parse(bytes.toString("utf8"));
-  if (!Array.isArray(candidate?.planned) || candidate.planned.some(leg => leg?.surface === "desktop") !== run.plan.desktop) {
-    throw new Error("the native receipt differs from the repository planner's Desktop decision");
+  if (!isDeepStrictEqual(candidate?.planned, run.plan.planned)) {
+    throw new Error("the native receipt differs from the repository planner's legs and selections");
   }
   return importNativeReceipt(worktree, source.head, bytes);
 }

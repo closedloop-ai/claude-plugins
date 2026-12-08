@@ -168,6 +168,21 @@ function packagePr(t, { declared = false, testScript = "vitest run" } = {}) {
 const FULL_TEST = "pnpm turbo run test --filter=api --force";
 const COMPATIBILITY = "pnpm --filter=api test:compatibility";
 
+test("the PR hook offers opaque package checks on a displayless execution host", (t) => {
+  const r = packagePr(t);
+  const originalPath = process.env.PATH;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  process.env.PATH = passingPnpmPath(r.home);
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  t.after(() => {
+    process.env.PATH = originalPath;
+    Object.defineProperty(process, "platform", platform);
+  });
+  const refusal = r.guard("gh pr create --fill");
+  assert.equal(refusal?.decision, "deny");
+  assert.match(refusal.systemMessage, /api#test \(can’t run on this machine, use a displayless Linux validation host with pre-pr-lanes\.mjs run --fleet-where remote\)/);
+});
+
 const NATIVE_CONTEXT = "local-ci/vibe-receipt-v1";
 const NATIVE_DIR = "vibe-lane-receipts";
 const fixtureIssuer = { provider: "github", login: "independent-tester", id: 42019 };
@@ -330,8 +345,7 @@ test("ISS-15204 a package receipt needs an executed pass and the exact clean hea
 });
 
 test("a legacy native lane locator leaves the package owed and names the supported recipe", (t) => {
-  const r = packagePr(t);
-  const native = nativeRunFixture(t, r);
+  const { r, native } = nativeLaunchFixture(t);
   const lanes = ["turbo test api", COMPATIBILITY];
   const timestamp = "2026-01-01T00:00:00Z";
   const laneSetHash = receiptHash(JSON.stringify([...lanes].sort()));
@@ -343,7 +357,7 @@ test("a legacy native lane locator leaves the package owed and names the support
     description: `lanes:${laneSetHash} ledger:${timestamp}@fixture` });
   const refusal = r.guard("gh pr create --fill");
   assert.equal(refusal?.decision, "deny");
-  assert.match(refusal.reason, /Missing witnessed checks: pnpm turbo run test.*pnpm test:lanes --exec/s);
+  assert.match(refusal.reason.split("\n")[0], /Missing witnessed checks: pnpm turbo run test.*pnpm test:lanes --exec/);
 });
 
 test("ISS-15204 lists package checks and required E2E together on the first refusal", (t) => {
@@ -490,6 +504,42 @@ test("authenticated targeted and partial native Desktop runs cannot satisfy full
   assert.equal(owed(), "");
 });
 
+test("the PR hook accepts only the native Web suite's default full quarantine selection", (t) => {
+  const { native, planned, owed } = nativeLaunchFixture(t);
+  const withQuarantine = tag => planned.map(leg => leg.surface === "web" ? { ...leg, selection: {
+    ...cleanSelection, selectors: { E2E_QUARANTINE_TAG: tag, E2E_QUARANTINE_SIGNAL_PASS: "0" },
+  } } : leg);
+  native.install(native.make(withQuarantine("@smoke")));
+  assert.match(owed(), /required web e2e/);
+  native.install(native.make(withQuarantine("@quarantine")));
+  assert.equal(owed(), "");
+});
+
+test("native execution cannot import a full pass when the planner selected Desktop specs", (t) => {
+  const { r, native, executable, planned, owed } = nativeLaunchFixture(t);
+  const receipt = native.make(planned);
+  const bytes = receiptBytes(receipt);
+  const targetedPlan = planned.map(leg => leg.surface === "desktop" ? { ...leg, selection: {
+    mode: "targeted", specs: ["test/e2e/settings.spec.ts"],
+    selectors: { DESKTOP_E2E_CHANGED_SPECS: "test/e2e/settings.spec.ts" }, shard: null,
+  } } : leg);
+  const plan = { schema: "vibe.lane-plan/1", head: r.head(), base: r.base, desktop: true, planned: targetedPlan };
+  executable("pnpm", `case "$*" in
+  "test:lanes --plan-json") printf '%s\\n' '${JSON.stringify(plan)}';;
+  "test:lanes --exec") printf 'VIBE_LANE_RECEIPT %s\\n' '${bytes.toString("base64url")}';;
+  *) exit 9;;
+esac
+`);
+  native.putStatus(native.githubStatus(bytes));
+  const env = desktopHarnessFixture(r.home, { ...process.env, HOME: r.home, ...bindProvider(r.home, { conversation: "fleet-lanes" }),
+    FLEET_HOME: "", LOCAL_HEAVY_BARRED: "" });
+  const run = native.run(["run", "--worktree", r.worktree, "--head", r.head(), "--command", "pnpm test:lanes --exec"], { env });
+  assert.notEqual(run.status, 0, run.stderr + run.stdout);
+  assert.match(run.stderr, /receipt differs from the repository planner's legs and selections/);
+  assert.equal(existsSync(native.directory), false);
+  assert.match(owed(), /required desktop e2e/);
+});
+
 test("the typed native slot entry will not start a planner or runner without live admission", (t) => {
   const { r, native, executable } = nativeLaunchFixture(t);
   const started = path.join(r.home, "unadmitted-started");
@@ -533,7 +583,7 @@ test("the remote heavy slot resolves the recipe in a separate clone and returns 
   const release = path.join(r.home, "release-native");
   const receipt = native.make(planned, { git: remoteGit });
   const bytes = receiptBytes(receipt);
-  const plan = { schema: "vibe.lane-plan/1", head: r.head(), base: r.base, desktop: true };
+  const plan = { schema: "vibe.lane-plan/1", head: r.head(), base: r.base, desktop: true, planned };
   executable("pnpm", `[ "$(pwd -P)" = "${remoteGit("rev-parse", "--show-toplevel")}" ] || exit 8
 [ "$DISPLAY:$DBUS_FIXTURE" = ":99:yes" ] || exit 7
 [ -f "$SLOT_LOCK_DIR/heavy-1.lock/admission.json" ] || exit 6

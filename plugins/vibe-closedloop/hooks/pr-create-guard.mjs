@@ -34,6 +34,7 @@ import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from
 import { declaresPackageLanes, declaredWorkflowLanes, prCiLaneStatus } from "../lib/handoff/scripts/full-ci-check.mjs";
 import { refusalReplayProblem } from "../lib/handoff/scripts/refusing-check-replay.mjs";
 import { e2eGateProblems } from "../lib/handoff/scripts/e2e-gate-check.mjs";
+import { nativeCiRecipe } from "../lib/handoff/scripts/native-lane-evidence.mjs";
 import { prLaneLocalLimitation } from "../skills/vibe/scripts/pre-pr-lanes.mjs";
 import { prCiDecision } from "../skills/vibe/scripts/session-questions.mjs";
 
@@ -360,9 +361,14 @@ function prReadinessProblem(call, target, binding, event, home) {
         let next = "Wait for the user's recorded reply.";
         if (choice === "run") next = "The user chose to run the missing checks.";
         if (transcriptUnavailable) next = "Retry from the chat with a readable transcript to record the user's choice.";
-        const guidance = missing.some(({ kind }) => kind === "package")
-          ? `Run pnpm test:lanes --exec with a receipt-capable repository runner. For a separate clone, use pre-pr-lanes.mjs native-import with that run receipt. For a forced package lane, run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${missing.find(({ kind }) => kind === "package").command}'.`
-          : "Use full-ci-check.mjs report for the run commands.";
+        const firstPackage = missing.find(({ kind }) => kind === "package");
+        const native = firstPackage && nativeCiRecipe(worktree, binding ?? undefined);
+        const guidance = [
+          native && `Run ${native.command} with a receipt-capable repository runner. For a separate clone, use pre-pr-lanes.mjs native-import with that run receipt.`,
+          firstPackage
+            ? `For a forced package lane, run full-ci-check.mjs report for the lane report, then node pre-pr-lanes.mjs run --worktree <worktree> --head ${headCommit} --report <lane report> --command '${firstPackage.command}'.`
+            : "Use full-ci-check.mjs report for the run commands.",
+        ].filter(Boolean).join(" ");
         const result = refuse([`CI decision required for ${headCommit.slice(0, 12)}. Missing witnessed checks: ${lanes}. ${next} ${guidance}`, ...outstanding].join("\n"));
         return question ? { ...result, systemMessage: question } : result;
       }

@@ -59,11 +59,15 @@ function validSpec(name) {
     && !path.posix.isAbsolute(name) && name === path.posix.normalize(name) && !name.split("/").includes("..");
 }
 
-function validSelection(value) {
+function validSelection(value, surface) {
   if (!object(value) || (value.mode !== "full" && value.mode !== "targeted")
       || !object(value.selectors) || !Object.values(value.selectors).every(entry => typeof entry === "string")
-      || !Array.isArray(value.specs) || !value.specs.every(validSpec) || new Set(value.specs).size !== value.specs.length
-      || (value.mode === "full" && (value.specs.length !== 0 || Object.keys(value.selectors).length !== 0))) return false;
+      || !Array.isArray(value.specs) || !value.specs.every(validSpec) || new Set(value.specs).size !== value.specs.length) return false;
+  const selectorCount = Object.keys(value.selectors).length;
+  // The ordinary Web suite excludes the separately reported quarantine tests.
+  const defaultWebSelection = surface === "web" && selectorCount === 2
+    && value.selectors.E2E_QUARANTINE_TAG === "@quarantine" && value.selectors.E2E_QUARANTINE_SIGNAL_PASS === "0";
+  if (value.mode === "full" && (value.specs.length !== 0 || (selectorCount !== 0 && !defaultWebSelection))) return false;
   const shard = value.shard;
   return shard === null || (object(shard) && positiveInteger(shard.index) && positiveInteger(shard.total)
     && shard.index <= shard.total);
@@ -73,11 +77,16 @@ function validPlan(leg) {
   return object(leg) && nonempty(leg.id) && SURFACES.has(leg.surface) && nonempty(leg.script)
     && Array.isArray(leg.packages) && leg.packages.every(name => typeof name === "string" && PACKAGE.test(name))
     && new Set(leg.packages).size === leg.packages.length && (leg.surface !== "package" || leg.packages.length > 0)
-    && validSelection(leg.selection);
+    && validSelection(leg.selection, leg.surface);
 }
 
-function validResult(leg, planIds) {
-  return object(leg) && planIds.has(leg.id) && MODES.has(leg.mode) && validSelection(leg.selection)
+/** The plan and the completion receipt use the same structured leg identity. */
+export function validNativePlan(legs) {
+  return Array.isArray(legs) && legs.every(validPlan) && new Set(legs.map(leg => leg.id)).size === legs.length;
+}
+
+function validResult(leg, plan) {
+  return object(leg) && plan.has(leg.id) && MODES.has(leg.mode) && validSelection(leg.selection, plan.get(leg.id).surface)
     && (leg.exitCode === null || (Number.isSafeInteger(leg.exitCode) && leg.exitCode >= 0))
     && (leg.mode !== "not-run" || leg.exitCode === null);
 }
@@ -100,11 +109,11 @@ function parseReceipt(bytes, checkout) {
       || typeof runId !== "string" || !RUN_ID.test(runId)) {
     throw new Error("native receipt needs a valid GitHub issuer and run ID");
   }
-  if (!Array.isArray(planned) || !planned.every(validPlan) || !Array.isArray(executed)) {
+  if (!validNativePlan(planned) || !Array.isArray(executed)) {
     throw new Error("native receipt needs a valid plan and results");
   }
-  const planIds = new Set(planned.map(leg => leg.id));
-  if (planIds.size !== planned.length || !executed.every(leg => validResult(leg, planIds))
+  const plan = new Map(planned.map(leg => [leg.id, leg]));
+  if (!executed.every(leg => validResult(leg, plan))
       || new Set(executed.map(leg => leg.id)).size !== executed.length) {
     throw new Error("native receipt has duplicate or unplanned run results");
   }

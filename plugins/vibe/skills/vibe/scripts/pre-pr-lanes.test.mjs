@@ -618,7 +618,8 @@ test("a changed story in a package with no typecheck script adds the story typec
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\ncat "${bin}/output"\nexit "$(cat "${bin}/status")"\n`, { mode: 0o755 });
-  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: worktree, env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  const env = desktopHarnessFixture(root, { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: worktree, env });
   const lane = `node ${JSON.stringify(path.join(path.dirname(SCRIPT), "story-typecheck.mjs"))} --worktree . --base ${base}`;
   const refused = run("check", "--worktree", worktree, "--report", report);
   assert.equal(refused.status, 1);
