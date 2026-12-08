@@ -56,15 +56,22 @@ test("plain null assertions and a rendered absence use their own mutation proof 
   const fixture = changedLines(path, source, lines.slice(1, -1).map((_, index) => index + 2));
   const read = file => file === path ? source : null;
   const candidates = testIntegrityCandidates([fixture.file], read);
-  assert.deepEqual(candidates.map(candidate => candidate.kind), [...Array(11).fill("value"), "absence"]);
+  assert.deepEqual(candidates.map(candidate => candidate.kind), [...Array(12).fill("value"), "absence"]);
   const proofs = candidates.map(candidate => {
     const command = `pnpm vitest ${path}`;
+    const presence = candidate.assertionLine.includes(".not.toBeNull()");
+    const failure = presence ? "expected non-null, received null" : "expected null";
     return withReceipt({ candidate: candidate.id, path, case: candidate.case, class: candidate.kind, command,
       assertionLine: candidate.assertionLine, assertionLocation: candidate.assertionLocation,
-      mutation: "make the expected missing value present", observedFailure: "expected null", restoredPass: true, commit: COMMIT,
+      mutation: presence ? "replace the daemon result with null" : "make the expected missing value present",
+      observedFailure: failure, restoredPass: true, commit: COMMIT,
       ...(candidate.kind === "absence" ? { ownerBoundary: "production", mountedSignal: "dialog mounted", presentState: "dialog found" } : {}),
-      mutationRun: { command, exitCode: 1, assertionFailure: `AssertionError: expected null at ${candidate.assertionLocation}` },
+      mutationRun: { command, exitCode: 1, assertionFailure: `AssertionError: ${failure} at ${candidate.assertionLocation}` },
     }, source);
   });
   assert.deepEqual(testIntegrityProblems({ testIntegrityProofs: proofs }, [fixture.file], read, COMMIT, RECEIPT_DIR), []);
+  const withoutPresence = proofs.filter(proof => !proof.assertionLine.includes(".not.toBeNull()"));
+  const missing = testIntegrityProblems({ testIntegrityProofs: withoutPresence }, [fixture.file], read, COMMIT, RECEIPT_DIR);
+  assert.equal(missing.length, 1);
+  assert.match(missing[0], /value:src\/summary\.test\.tsx:13/);
 });

@@ -3,7 +3,7 @@
  * Dispatch a code-only Vibe ticket to a cloud worker and bring its result back
  * to the original Vibe worktree. The existing handoff gate remains the PR gate.
  *
- * Usage: cloud-worker.mjs record-evidence|brief|dispatch|poll|import|followup|refresh-import|ready|validate|abandon --request <json>
+ * Usage: cloud-worker.mjs record-evidence|brief|dispatch|poll|import|followup|refresh-import|ready|validate|abandon|retire-uncreated --request <json>
  *        refresh-import and ready also take --title <PR title>
  *        cloud-worker.mjs complete-from-commit|import-from-git --request <json> --commit <sha> [--confirm]
  *        cloud-worker.mjs check|pin [--request <json>]
@@ -12,6 +12,8 @@
  * `--adopt` records an existing "vibe cloud worker" routine as it, `--retire` queues a routine whose `get` name
  * starts with "vibe cloud worker" for removal (never as the standing one; a 404 records nothing), and `--confirm` drops each queued
  * routine that `get` proves removed. `abandon` ends a dispatch or validation that will not be imported.
+ * `retire-uncreated` takes a request with `worktree` and `ticket`. It verifies an abandoned acknowledgement against the
+ * provider and the board's keep-local ruling. Pass the confirm option to record the result in the original receipt.
  * `abandon`, `complete-from-commit` and `import-from-git` change state only with `--confirm`; without it they print
  * what they would change and exit 1. `complete-from-commit` marks a Claude receipt completed when poll could not (it
  * stopped at its time limit, or a probe abandoned it) from its cloud branch's verified tip; `import-from-git` records
@@ -70,14 +72,14 @@ import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeClo
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary } from "./cloud-validation-report.mjs";
 import { codexEnvironment, installInstruction, PROVENANCE_COMMAND, provenanceProblem, resolveRepository } from "./cloud-repository.mjs";
-import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
+import { findRun, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
-import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
+import { canVerifyUncreatedDispatch, cloudPrProblem, completeFromCommit, hasKeepLocalRuling, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
 
 // One Sonnet session on the pinned environment ran 117 minutes with no cutoff (cse_01H58iagWGazkKdUCDGCUQEh,
 // 2026-12-02, 13 nine-minute tool calls, stopped by request); no longer session was tried, so 117 is a floor, not the
@@ -621,6 +623,45 @@ export async function abandonDispatch(request, { confirm = false, home = os.home
   return abandoned;
 }
 
+/** Retire a legacy acknowledgement only when the provider confirms there is no run or session. */
+export function retireUncreatedDispatch(request, { confirm = false, remote = cliRemote(request.worktree) } = {}) {
+  const { worktree, ticket } = request;
+  requireVibeSession(worktree, ticket);
+  const file = receiptPath(worktree, ticket);
+  const bytes = readFileSync(file, "utf8");
+  const receipt = JSON.parse(bytes);
+  if (receipt.status !== "abandoned" || !canVerifyUncreatedDispatch(receipt) || existsSync(importWitnessPath(worktree))) {
+    throw new Error("only an abandoned acknowledgement with no cloud result can be retired as uncreated");
+  }
+  if (!hasKeepLocalRuling(worktree, ticket)) throw new Error("retiring an uncreated dispatch requires the owning board's operator keep-local ruling");
+  const run = findRun((action, payload) => {
+    const response = remote(action, payload);
+    if (!Array.isArray(response?.data)) throw new Error("the provider did not return a run inventory");
+    return response;
+  }, receipt.routineId, receipt.runId, receipt.sessionId);
+  if (run) throw new Error("the provider lists this dispatch; keep its cloud import protection");
+  try {
+    remote("get_run_log", { session_id: receipt.sessionId });
+    throw new Error("the provider still recognizes this cloud session; keep its cloud import protection");
+  } catch (error) {
+    if (error?.httpStatus !== 404) throw error;
+  }
+  let branch = receipt.resultBranch;
+  if (!branch) {
+    const original = hydrateCloudRequest(request, { requireCurrentSource: false });
+    if (original.provider !== receipt.provider || requestDigest(original) !== receipt.requestDigest) throw new Error("retiring a legacy dispatch requires its original request");
+    verifyRepository(worktree, original.repository);
+    branch = original.branch;
+  }
+  if (!/^cloud\/[a-z0-9][a-z0-9-]*$/.test(branch ?? "")) throw new Error("cannot verify the abandoned dispatch's cloud result branch");
+  if (git(worktree, ["ls-remote", "--refs", "origin", `refs/heads/${branch}`])) throw new Error("the cloud result branch exists; keep its cloud import protection");
+  if (!confirm) return unconfirmed("retire-uncreated", { receipt: file, errorCode: CloudSetupError.RunNotCreated });
+  if (readFileSync(file, "utf8") !== bytes || existsSync(importWitnessPath(worktree))) throw new Error("the cloud dispatch changed during verification");
+  const retired = { ...receipt, errorCode: CloudSetupError.RunNotCreated, uncreatedVerifiedAt: new Date().toISOString() };
+  saveReceipt(worktree, ticket, retired);
+  return retired;
+}
+
 /** End a validation that will not be read: its receipt is abandoned, its queue reservation is released by request key once its launcher is gone, and with a receipt recorded routines are swept. */
 export async function abandonValidation(request, { confirm = false, home = os.homedir(), remote = cliRemote(request.worktree), executor = chromeRemoval(), stderr } = {}) {
   validateValidationRequest(request);
@@ -672,6 +713,7 @@ async function main(argv) {
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
   if (action === "validate") return validateCommit(raw);
+  if (action === "retire-uncreated") return retireUncreatedDispatch(raw, { confirm: values.confirm === true });
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
   if (action === "record-evidence") {
     if (!values["evidence-file"]) throw new Error("--evidence-file <json> is required");
@@ -700,7 +742,7 @@ async function main(argv) {
       hydrateCloudRequest(raw, { requireCurrentSource: true });
       if (request.provider === "claude") await sweepRemovals({ remote: cliRemote(request.worktree), worktree: request.worktree });
       started = request.provider === "claude" ? await startClaude(routed, brief, { remote: cliRemote(request.worktree) }) : startCodex(routed, brief, { cwd: request.worktree });
-      started = { ...started, requestDigest: requestDigest(request), reservedVersion: request.reservedVersion, followups: 0 };
+      started = { ...started, requestDigest: requestDigest(request), resultBranch: request.branch, reservedVersion: request.reservedVersion, followups: 0 };
       saveReceipt(request.worktree, request.ticket, started);
     }
     const finished = await pollTask(started, routed, { remote: cliRemote(request.worktree), codex: (id) => codexStatus(id, { cwd: request.worktree }),
@@ -732,7 +774,7 @@ async function main(argv) {
     return result;
   }
   if (action === "ready") return readyForPr(request, { bodyFile: values["body-file"], title: values.title });
-  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, abandon, routines or check");
+  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, abandon, retire-uncreated, routines or check");
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
