@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Handoff distinguishes plain assertions from rendered element checks and stops requiring test runs for files that the diff deletes and records as retired.
 - Criteria audit accepts disclosed post-merge work when a sourced operator ruling and a live dependency link support it.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
-- New sessions read hosted recipes from the checked-out base. Session, main sync, and several handoff checks use the repository's configured or default branch.
+- New sessions read hosted recipes from the checked-out base. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
 
 ### vibe-closedloop-provider v1.0.14
 

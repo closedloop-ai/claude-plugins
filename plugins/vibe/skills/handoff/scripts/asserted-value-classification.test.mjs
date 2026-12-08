@@ -47,6 +47,8 @@ test("plain null assertions and a rendered absence use their own mutation proof 
     '  expect(sessionMeshWakeFile(directory, "a/b")).toBeNull();',
     '  expect(sessionMeshWakeFile(directory, "")).toBeNull();',
     '  expect(sessionMeshWatcherOf(harness, data)).toBeNull();',
+    '  expect(migrationDdl(migration).match(TRANSACTION_WRAP_TRIGGER_G)).toBeNull();',
+    '  expect(daemon).not.toBeNull();',
     '  expect(screen.queryByRole("dialog")).toBeNull();',
     '});',
   ];
@@ -54,7 +56,7 @@ test("plain null assertions and a rendered absence use their own mutation proof 
   const fixture = changedLines(path, source, lines.slice(1, -1).map((_, index) => index + 2));
   const read = file => file === path ? source : null;
   const candidates = testIntegrityCandidates([fixture.file], read);
-  assert.deepEqual(candidates.map(candidate => candidate.kind), [...Array(10).fill("value"), "absence"]);
+  assert.deepEqual(candidates.map(candidate => candidate.kind), [...Array(11).fill("value"), "absence"]);
   const proofs = candidates.map(candidate => {
     const command = `pnpm vitest ${path}`;
     return withReceipt({ candidate: candidate.id, path, case: candidate.case, class: candidate.kind, command,

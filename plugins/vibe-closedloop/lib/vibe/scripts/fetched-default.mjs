@@ -1,11 +1,12 @@
 const TRACKING = "refs/remotes/origin/";
+export const FALLBACK_BRANCH = "main";
 
 /** Select the configured comparison branch, then the remote default, then the historical fallback. */
 export function defaultBranchName(git) {
   const configured = optionalGit(git, "config", "--get", "vibe.baseRef");
   if (configured) return configured.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "");
   const symbolic = optionalGit(git, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD");
-  return symbolic.startsWith(TRACKING) ? symbolic.slice(TRACKING.length) : "main";
+  return symbolic.startsWith(TRACKING) ? symbolic.slice(TRACKING.length) : FALLBACK_BRANCH;
 }
 
 /** Return the comparison branch's full remote-tracking ref, without requiring it to be fetched. */
