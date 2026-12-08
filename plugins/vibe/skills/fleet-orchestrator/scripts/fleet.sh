@@ -538,11 +538,12 @@ slot() {
     return 2
   fi
   [ $# -ge 1 ] || usage
-  if [ "$name" = heavy ] && [ "$1" = pnpm ] && [ -z "$admitted$plugin_entry$installed_entry$capture$full_corpus$stack$stack_ticket$typed" ] &&
-      [ -d "$dir" ]; then
+  if [ "$name" = heavy ] && [ "$1" = pnpm ] && [ -z "$admitted$plugin_entry$installed_entry" ]; then
     local witness_status=0
-    node "$skills/vibe/scripts/pre-pr-lanes.mjs" fleet-direct "$dir" "$where" "$orch" "$owner" "$expected_head" "$@" || witness_status=$?
-    # 64 means this is not a whole package or E2E command. Continue with the original slot invocation.
+    local direct_action=fleet-direct
+    if [ -n "$capture$full_corpus$stack$stack_ticket$typed" ]; then direct_action=fleet-direct-fallback; fi
+    node "$skills/vibe/scripts/pre-pr-lanes.mjs" "$direct_action" "$dir" "$where" "$orch" "$owner" "$expected_head" "$@" || witness_status=$?
+    # 64 means the original slot payload is safe to dispatch without a lane witness.
     if [ "$witness_status" -ne 64 ]; then return "$witness_status"; fi
   fi
   if [ "$name" = heavy ] && [ -z "$admitted" ]; then

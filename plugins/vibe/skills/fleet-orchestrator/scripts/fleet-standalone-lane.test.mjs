@@ -82,3 +82,69 @@ case "$1" in *pre-pr-lanes.mjs|*lane-run-witness.mjs) exec ${JSON.stringify(proc
   assert.deepEqual(recordedE2eEvidence(worktree).receipts.map(({ surface, full }) => [surface, full]),
     [["desktop", true], ["desktop", false], ["desktop", false]]);
 });
+
+test("a remote-only Desktop checkout is refused before the ordinary fleet payload", { timeout: 45_000 }, async t => {
+  const { git } = await import("../../vibe/scripts/test-fixtures.mjs");
+  const { remoteConfig } = await import("./fleet-test-support.mjs");
+  const fleet = fixture();
+  t.after(() => rmSync(fleet.root, { recursive: true, force: true }));
+  const missingLocally = join(fleet.root, "worker-only"), worktree = join(fleet.root, "worker-checkout");
+  git(fleet.root, ["init", "--quiet", "--initial-branch=main", worktree], fleet.root);
+  git(worktree, ["commit", "--quiet", "--allow-empty", "-m", "worker fixture"], fleet.root);
+  writeFileSync(join(fleet.orch, "config.env"), remoteConfig(fleet.root));
+  const bin = join(fleet.root, "bin"), shim = join(bin, "node"), started = join(fleet.root, "started");
+  writeFileSync(shim, readFileSync(shim, "utf8").replace("#!/usr/bin/env bash\n", `#!/usr/bin/env bash
+if [[ "$1" == *pre-pr-lanes.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi
+`));
+  writeFileSync(join(bin, "ssh"), `#!/usr/bin/env bash
+command=\${@: -1}
+command=\${command//'${missingLocally}'/'${worktree}'}
+exec bash -c "$command"
+`, { mode: 0o700 });
+  writeFileSync(join(bin, "pnpm"), `#!/bin/sh
+printf '%s\\n' "$*" >> '${started}'
+`, { mode: 0o700 });
+  const remote = args => fleet.run(["remote", "slot", "heavy", "fixture-worker", missingLocally, "pnpm", ...args],
+    { HOME: fleet.root, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", DISPLAY: ":42" });
+  for (const args of [["-C", "apps/desktop", "test:e2e"], ["test:lanes", "--exec"]]) {
+    const refused = remote(args);
+    assert.equal(existsSync(started), false, refused.stderr + refused.stdout);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /matching source checkout on the coordinator/);
+  }
+  const decorated = fleet.run(["remote", "slot", "heavy", "fixture-worker", worktree, "--full-corpus",
+    "pnpm", "-C", "apps/desktop", "test:e2e"], { HOME: fleet.root, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", DISPLAY: ":42" });
+  assert.equal(existsSync(started), false, decorated.stderr + decorated.stdout);
+  assert.notEqual(decorated.status, 0);
+  assert.match(decorated.stderr, /direct witness route/);
+  const allowed = remote(["--version"]);
+  assert.equal(allowed.status, 0, allowed.stderr + allowed.stdout);
+  assert.equal(readFileSync(started, "utf8").trim(), "--version");
+});
+
+test("a pnpm config lookup cannot witness a full Desktop suite", { timeout: 40_000 }, async t => {
+  const { desktopHarnessFixture, git } = await import("../../vibe/scripts/test-fixtures.mjs");
+  const { recordedE2eEvidence } = await import("../../vibe/scripts/e2e-requirement.mjs");
+  const fleet = fixture("");
+  t.after(() => rmSync(fleet.root, { recursive: true, force: true }));
+  const worktree = join(fleet.root, "checkout"), bin = join(fleet.root, "bin"), shim = join(bin, "node");
+  git(fleet.root, ["init", "--quiet", "--initial-branch=main", worktree], fleet.root);
+  git(worktree, ["commit", "--quiet", "--allow-empty", "-m", "lane fixture"], fleet.root);
+  const head = git(worktree, ["rev-parse", "HEAD"], fleet.root);
+  writeFileSync(shim, readFileSync(shim, "utf8").replace("#!/usr/bin/env bash\n", `#!/usr/bin/env bash
+case "$1" in *pre-pr-lanes.mjs|*lane-run-witness.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac
+`));
+  writeFileSync(join(bin, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "fixture-config-value"\n', { mode: 0o700 });
+  const env = desktopHarnessFixture(fleet.root, { HOME: fleet.root, LOCAL_HEAVY_BARRED: "", FLEET_HOME: "",
+    PATH: `${bin}:${process.env.PATH}` });
+  const argv = ["pnpm", "config", "get", "test:e2e:desktop"];
+  const read = fleet.run(["local", "slot", "heavy", "fixture-worker", worktree, ...argv], env);
+  assert.equal(read.status, 0, read.stdout + read.stderr);
+  assert.match(read.stdout, /fixture-config-value/);
+  const recordsFile = join(worktree, ".git", "vibe-lane-results.json");
+  assert.equal(existsSync(recordsFile), false, "a plain config read must not enter the witness path");
+
+  // A valid-looking pass from an older Vibe release must not earn Desktop credit either.
+  writeFileSync(recordsFile, JSON.stringify([{ command: argv.join(" "), head, result: "pass" }]));
+  assert.deepEqual(recordedE2eEvidence(worktree).receipts, []);
+});

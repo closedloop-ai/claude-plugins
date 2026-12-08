@@ -136,7 +136,7 @@ import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLo
 export { laneWriteRefusal, readRecords };
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, laneSurface, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
-import { commandOnPath, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS, requireDisplaylessElectronHarness } from "./displayless-electron.mjs";
+import { commandOnPath, desktopTestInvocation, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS, requireDisplaylessElectronHarness } from "./displayless-electron.mjs";
 import { attachNativeRun, captureNativeRun, declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessEnvironment, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { nativeFleetSlot, nativeFleetRun } from "./native-fleet-witness.mjs";
@@ -242,7 +242,7 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
   }
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
   admission.push("--expected-head", source.head);
-  if (fullPackageLaneCommand(values.command.trim()) || laneSurface(values.command)) {
+  if (fullPackageLaneCommand(values.command.trim()) || laneSurface(values.command) || isDesktopE2eLane(values.command)) {
     const witnessNonce = randomUUID();
     return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
       values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []),
@@ -583,10 +583,19 @@ function withStoryTypecheck(values, lanes) {
  * Whole lanes and Desktop selections go through the witnessed path.
  * Only unrelated commands can fall through to the original argv and stdin.
  */
-async function fleetDirectLane([worktree, where, program, owner, expectedHead, ...args]) {
+async function fleetDirectLane([worktree, where, program, owner, expectedHead, ...args], fallback = false) {
   if (args[0] !== "pnpm") return 64;
   const command = args.join(" ");
   const desktop = isDesktopE2eLane(command);
+  const native = /^pnpm (?:run )?test:lanes --exec$/.test(command);
+  if (desktop && !desktopTestInvocation(command)) {
+    if (args[1] === "config" && args[2] === "get") return 64;
+    throw new Error("the direct Desktop lane must invoke the pnpm test script");
+  }
+  if (!existsSync(worktree) || fallback) {
+    if (desktop || native) throw new Error("Desktop and native fleet lanes need a matching source checkout on the coordinator and the direct witness route; run pre-pr-lanes.mjs from the PR checkout");
+    return 64;
+  }
   if (!args.every((word) => /^[A-Za-z0-9_@./:=,-]+$/.test(word))) {
     if (desktop) throw new Error("Desktop lane arguments cannot be preserved by the direct fleet runner; pass the explicit lane to pre-pr-lanes.mjs run");
     return 64;
@@ -595,6 +604,7 @@ async function fleetDirectLane([worktree, where, program, owner, expectedHead, .
     return main(["run", "--worktree", worktree, "--head", expectedHead || git(worktree, ["rev-parse", "HEAD"]),
       "--command", command, "--fleet-where", where, "--fleet-orch", program, "--fleet-owner", owner]);
   }
+  if (native) throw new Error("the direct native lane must match the configured test recipe");
   const wholeE2e = /^pnpm(?: (?:--filter|--dir)(?:=| )[A-Za-z0-9_@./-]+)?(?: run)? test:(?:e2e(?::desktop)?|web-smoke)$/.test(command);
   if (!desktop && !fullPackageLaneCommand(command) && !wholeE2e) return 64;
   const head = expectedHead || git(worktree, ["rev-parse", "HEAD"]);
@@ -609,7 +619,7 @@ async function fleetDirectLane([worktree, where, program, owner, expectedHead, .
 }
 
 async function main(argv) {
-  if (argv[0] === "fleet-direct") return fleetDirectLane(argv.slice(1));
+  if (argv[0] === "fleet-direct" || argv[0] === "fleet-direct-fallback") return fleetDirectLane(argv.slice(1), argv[0] === "fleet-direct-fallback");
   if (argv[0] === "native-slot-run") {
     return nativeFleetSlot(argv.slice(1), {
       writeRefusal: laneWriteRefusal,

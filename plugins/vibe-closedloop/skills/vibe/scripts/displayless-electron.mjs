@@ -15,7 +15,27 @@ export function targetsDesktop(lane) {
     [...words, ...Object.values(env)].some(word => DESKTOP_TARGET.test(word)));
 }
 
-/** Identify the whole or selected Desktop Electron test lane. */
+/** Read the pnpm script position after workspace selection. Only an actual Desktop test can earn evidence. */
+export function desktopTestInvocation(lane) {
+  const [segment, ...other] = commandSegments(lane);
+  if (!segment || other.length || segment.words[0] !== "pnpm") return null;
+  const { words } = segment;
+  let index = 1;
+  let desktop = false;
+  for (; index < words.length; index++) {
+    const selector = /^(?:-C|-F|--dir|--filter(?:-prod)?)(?:=(.*))?$/.exec(words[index]);
+    if (!selector) break;
+    const target = selector[1] ?? words[++index];
+    if (!target) return null;
+    desktop ||= DESKTOP_TARGET.test(target);
+  }
+  if (words[index] === "run") index++;
+  const script = words[index];
+  return script === "test:e2e:desktop" || (desktop && script === "test:e2e")
+    ? { selected: words.length > index + 1 } : null;
+}
+
+/** Identify commands that might need the Desktop harness, including commands outside the evidence recipe. */
 export function isDesktopE2eLane(lane) {
   return E2E_LANE.test(lane) && targetsDesktop(lane);
 }

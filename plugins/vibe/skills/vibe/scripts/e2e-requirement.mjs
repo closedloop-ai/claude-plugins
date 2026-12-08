@@ -29,7 +29,7 @@ import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admis
 import { LANE_RECORDS_FILE } from "./lane-outcomes.mjs";
 import { E2E_SELECTION_KEYS, laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
-import { DESKTOP_RUN_ELSEWHERE, isDesktopE2eLane, isWebE2eLane, targetsDesktop } from "./displayless-electron.mjs";
+import { DESKTOP_RUN_ELSEWHERE, desktopTestInvocation, isDesktopE2eLane, isWebE2eLane, targetsDesktop } from "./displayless-electron.mjs";
 import { attestedNativeLanes, nativeCiRecipe, nativeSelectorWitness } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 
 const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -119,7 +119,7 @@ export { isDesktopE2eLane, isWebE2eLane };
 
 /** The e2e surface a recorded lane command runs, or null: the web Playwright lane or its containerized form, or the Desktop one. */
 export function laneSurface(command) {
-  if (isDesktopE2eLane(command)) return E2eSurface.Desktop;
+  if (desktopTestInvocation(command)) return E2eSurface.Desktop;
   if (isWebE2eLane(command) || (!targetsDesktop(command) && containerizedIntent("sh", ["-c", command]))) return E2eSurface.Web;
   return null;
 }
@@ -128,7 +128,7 @@ export function laneSurface(command) {
 function ranWholeE2e({ command, environment, targeted }) {
   if (targeted || /\btest:web-smoke\b/.test(command)) return false;
   // A Desktop script can take a bare Playwright filter as well as a named spec or flag.
-  if (isDesktopE2eLane(command) && /\btest:e2e(?::desktop)?['"]?\s+\S/.test(command)) return false;
+  if (desktopTestInvocation(command)?.selected) return false;
   const args = /(?:^|\s)(?:--(?:grep(?:-invert)?|project|shard|last-failed|only-changed|list)|-g)(?=\s|=|$)/;
   if (args.test(command) || /\btest:e2e\b.*\s[^\s]*\.spec\.[cm]?[jt]sx?/.test(command)) return false;
   return !E2E_SELECTION_KEYS.some((key) => {
