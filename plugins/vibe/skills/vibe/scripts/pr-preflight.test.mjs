@@ -80,7 +80,9 @@ test("a changed visual baseline needs a counted, sourced element ledger (#9188)"
 function repoWithOrigin(t) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "pr-preflight-commits-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  // Keep the short commit names used by the assertions stable across test runs.
+  const env = { ...process.env, GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z" };
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env }).trim();
   const commit = (file, text, message) => {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), text);

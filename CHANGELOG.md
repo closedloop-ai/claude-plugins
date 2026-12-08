@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-14023: Run portable cloud test lanes as a non-root user, stage `uv` where those lanes can execute it, and capture rejected executable formats in strict Turbo lanes. The runner validates legacy JSON artifacts as the lane user before transferring them. Report missing hosted probe transport and unknown archive state without changing a standing routine.
 - Isolate cloud reporter integration tests from runner Git URL rewrites.
 - ISS-14023: Publish a verified Claude Cloud workflow receipt from the local GitHub CLI so the pull-request CI gate can check all lanes for the exact pushed head.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.14
 
