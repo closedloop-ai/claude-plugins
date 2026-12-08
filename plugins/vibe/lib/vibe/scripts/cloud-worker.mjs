@@ -48,7 +48,7 @@ import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt,
 import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, outcomeTransportBytes, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
-import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
+import { hostReporter, outcomeInstruction, portableHostInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
@@ -72,7 +72,7 @@ import { regularJson } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, validationRuntimeAdmission } from "./cloud-validation-environment.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary } from "./cloud-validation-report.mjs";
-import { codexEnvironment, installInstruction, PROVENANCE_COMMAND, provenanceProblem, resolveRepository } from "./cloud-repository.mjs";
+import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
@@ -667,9 +667,10 @@ async function main(argv) {
   if (action === "check") {
     if (values.probe && !values.request) throw new Error("check --probe requires --request with the canonical cloud-capabilities lane");
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
-    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw, options) {
+    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw) {
       requireOrganizationPin(raw);
-      return validateCommit(raw, options);
+      throw cloudSetupError(CloudSetupError.ProbeTransportUnavailable,
+        "The signed-in Claude CLI cannot launch a one-shot session for an exact hosted environment. Use the environment selector in Claude Code to verify startup.");
     } }) : null;
     let account;
     try {
@@ -867,6 +868,12 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const legacyArtifact = artifact && !outcomeArtifact(request);
   const subject = {...request,repository:requireRepository(request)};
   const compact = resolved.laneSource && !managedHost ? compactWorkflowBrief(subject,resolved.lanes,requestKey,file=>committedFile(request.worktree,request.commit,file),legacyArtifact) : null;
+  const ordinary = resolved.lanes.filter(lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite);
+  const portable = !compact && !managedHost && ordinary.some(lane => !syntaxOnlyLane(lane.command));
+  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinary.includes(lane))) {
+    throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
+  }
+  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, validationInstallOverride(request) ?? installScript(), legacyArtifact ? artifact.path : undefined) : null;
   const finish = legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
@@ -878,8 +885,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
-    ...(managedHost || compact ? [] : [installInstruction(request)]),
-    compact?.start ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
+    ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
+    compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
@@ -899,7 +906,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
-    legacyArtifact ? validationReportInstruction(artifact) : outcomeInstruction(subject,resolved.lanes,requestKey,managedHost,compact),
+    legacyArtifact ? validationReportInstruction(artifact) : outcomeInstruction(subject,resolved.lanes,requestKey,managedHost,compact,portable),
   ].join("\n\n") + "\n";
 }
 

@@ -355,9 +355,28 @@ function executableFormat(file) {
   } finally { closeSync(fd); }
 }
 
-/** Collect bounded candidate paths while the exact lane checkout and actor home still exist. */
+/** Keep failed executable paths and their headers, excluding traced argv. */
+function rejectedExecutableDiagnosis(trace, cwd) {
+  const matches = new Set();
+  for (const line of trace.split("\n")) {
+    if (!/\)\s+= -1 ENOEXEC\b/.test(line)) continue;
+    const quoted = /\bexecve(?:at)?\((?:[^,]+, )?("(?:[^"\\]|\\.)*"),/.exec(line)?.[1];
+    if (!quoted) continue;
+    try {
+      const target = JSON.parse(quoted);
+      if (!target || /[\x00-\x1f\x7f]/.test(target)) continue;
+      matches.add(`${target}: ${executableFormat(path.resolve(cwd, target))}`);
+    } catch { /* The fixture may have removed its executable or changed its working directory. */ }
+    if (matches.size >= 4) break;
+  }
+  return [...matches].join("; ");
+}
+
+/** Collect bounded executable evidence while the exact lane checkout and actor home still exist. */
 function execFormatDiagnosis(result, command, options, descriptors = []) {
   if (result.exitCode === 0) return null;
+  const rejected = rejectedExecutableDiagnosis(result.execTrace ?? "", options.cwd);
+  if (rejected) return redactSecrets(`CLOUD_EXEC_FORMAT: rejected executable on ${process.platform}/${process.arch}; ${rejected}`);
   const observed = EXEC_FORMAT_ERROR.test(`${result.stderrTail}\n${result.stdoutTail}\n${result.diagnosis}`);
   if (!observed && !descriptors.toReversed().some(streamHasExecFormatError)) return null;
   const directories = [
@@ -382,7 +401,7 @@ function execFormatDiagnosis(result, command, options, descriptors = []) {
 }
 
 /** Direct lane streams into private files so verbose output never terminates the child or masks its exit. */
-function runLane(command, args, options, directory, index, limits, requestedCommand) {
+function runLane(command, args, options, directory, index, limits, requestedCommand, tracer) {
   const streamFiles = {};
   const descriptors = [];
   try {
@@ -391,9 +410,26 @@ function runLane(command, args, options, directory, index, limits, requestedComm
       descriptors.push(openSync(file,"wx+",0o600));
       streamFiles[channel] = file;
     }
-    const result = runLaneGroup(command, args, { ...options, stdio: [NO_INPUT, ...descriptors] }, limits);
+    const traceFile = path.join(directory, index + ".exec-trace");
+    if (tracer) {
+      writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" });
+      if (process.getuid?.() === 0) lchownSync(traceFile, options.uid ?? 0, options.gid ?? 0);
+    }
+    const invocation = tracer
+      ? [tracer, ["-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-e", "status=failed", "-o", traceFile, "--", command, ...args]]
+      : [command, args];
+    const result = runLaneGroup(...invocation, { ...options, stdio: [NO_INPUT, ...descriptors] }, limits);
     for (const [position,channel] of ["stdout","stderr"].entries()) result[channel+"Tail"] = readTail(descriptors[position]);
+    if (tracer && result.exitCode !== 0) {
+      const fd = openSync(traceFile, "r");
+      try {
+        const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(512 * 1024, size));
+        readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+        result.execTrace = bytes.toString("utf8");
+      } finally { closeSync(fd); }
+    }
     const diagnosis = execFormatDiagnosis(result, requestedCommand, options, descriptors);
+    delete result.execTrace;
     if (diagnosis) {
       result.diagnosis = diagnosis;
       appendFileSync(streamFiles.stderr, `\n${diagnosis}\n`);
@@ -401,6 +437,7 @@ function runLane(command, args, options, directory, index, limits, requestedComm
     return {...result,streamFiles};
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor);
+    if (tracer) rmSync(path.join(directory, index + ".exec-trace"), { force: true });
   }
 }
 
@@ -598,7 +635,7 @@ function skipped(name, why) { return { name, exitCode: null, notRun: why, stdout
  */
 export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environment = process.env,
   contract, run = execFile, provision = ownTree, allocate = reserveCloudPorts, browser = prepareHostChromium, leaseDirectory,
-  provisioned = false, onLane = () => {}, now = Date.now, laneLimits, repair = run === execFile ? repairHostPackages : () => null,
+  install = null, provisioned = false, onLane = () => {}, now = Date.now, laneLimits, repair = run === execFile ? repairHostPackages : () => null,
 }) {
   const actor = validationHostActor({ uid, gid });
   const root = realpathSync(checkout);
@@ -613,6 +650,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   // its own copies, because the setup and lane phases share the work directory.
   const actorNetwork = actorNetworkEnvironment(environment, path.join(work, `ca-${randomUUID()}`), actor, asRoot);
   const streams = run === execFile ? mkdtempSync(path.join(work,"streams-")) : null;
+  if (streams) chmodSync(streams, 0o711);
   let prerequisiteFailure;
   let prerequisiteDetail = "";
   // Environment setup is not a lane (operator ruling 2026-11-24 on AC-68, item 116): the provider's declared services
@@ -654,6 +692,23 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   }
   const reserved = [];
   try {
+    if (install && !prerequisiteFailure) {
+      const options = { cwd: root, env: { ...cloudHostEnvironment(environment, home, home), ...actorNetwork }, ...actor };
+      const result = run === execFile
+        ? runLaneGroup("sh", ["-ec", install], { ...options, stdio: [NO_INPUT, "pipe", "pipe"], encoding: "utf8" }, { timeout: 20 * 60_000 })
+        : run("sh", ["-ec", install], options);
+      if (result.exitCode !== 0) { prerequisiteFailure = "dependency install"; prerequisiteDetail = setupFailureDetail(result); }
+    }
+    if (install && prerequisiteFailure) {
+      return [{ ...skipped(prerequisiteFailure, prerequisiteDetail || prerequisiteFailure), exitCode: 1 }];
+    }
+    const strace = "/usr/bin/strace";
+    if (streams && asRoot && process.platform === "linux" && !existsSync(strace) &&
+        lanes.some(lane => /^pnpm (?:(?:run|exec) )?test:lint(?: |$)/.test(lane.command))) {
+      const timeout = 60_000;
+      runLaneGroup("apt-get", ["-o", "Acquire::Retries=2", "install", "-y", "--no-install-recommends", "strace"],
+        { env: { ...hostNetworkEnvironment(environment), PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, stdio: [NO_INPUT, "ignore", "ignore"] }, { timeout });
+    }
     for (const lane of lanes) reserved.push(allocate(leases));
     const runOne = (lane, index) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
@@ -691,6 +746,10 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
       const preflight = lane.browser ? browser(root, { environment: env, run, actor, home }) : null;
+      // A startup probe avoids replacing the fixture with a ptrace failure on restricted hosts.
+      const tracer = streams && command === "pnpm" && program === "test:lint" && existsSync(strace) &&
+        execFile(strace, ["-qq", "-e", "trace=execve", "-e", "status=failed", "--", "/bin/true"], { ...options, timeout: 5000 }).exitCode === 0
+        ? strace : null;
       let validCommand = [command, args];
       // Nested control tests select from their own fixed port range. Give them a fresh loopback namespace.
       if (lane.isolateControlPorts) validCommand = inControlNamespace(...validCommand);
@@ -698,10 +757,11 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const includingBrowser = failedPreflight
         // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
         ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
-        : streams ? runLane(...validCommand, options, streams, index, laneLimits, command) : run(...validCommand, options);
+        : streams ? runLane(...validCommand, options, streams, index, laneLimits, command, tracer) : run(...validCommand, options);
       if (!streams && !failedPreflight) {
         const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
         if (diagnosis) includingBrowser.diagnosis = diagnosis;
+        delete includingBrowser.execTrace;
       }
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {
@@ -961,7 +1021,7 @@ if (runsAsScript(import.meta.url)) {
         const checkoutHead = clone.exitCode === 0 && execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
         if (!checkoutHead || checkoutHead.exitCode !== 0) throw new Error("could not materialize the exact commit for a non-root lane");
         chmodSync(directory, 0o711);
-        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane });
+        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, install: plan.install });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
       } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
@@ -970,6 +1030,18 @@ if (runsAsScript(import.meta.url)) {
         if (!existsSync(setupResults)) throw new Error("the setup call did not finish; run it first");
         const lanes = mergeHostPhases(plan, JSON.parse(readFileSync(setupResults, "utf8")), () =>
           runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "lanes"), leaseDirectory: ports, contract, onLane, provisioned: true }));
+        if (plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
+          const source = realpathSync(path.join(target, plan.legacyPath));
+          const output = path.join(checkout, plan.legacyPath);
+          if (!source.startsWith(target + path.sep) || realpathSync(path.dirname(output)) !== path.dirname(output)) {
+            throw new Error("the legacy result artifact leaves its checkout");
+          }
+          const actor = validationHostActor();
+          const artifact = execFile("cat", ["--", source], { cwd: target, ...actor });
+          if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read the legacy result artifact");
+          JSON.parse(artifact.stdoutTail);
+          writeFileSync(output, artifact.stdoutTail, { flag: "wx", mode: 0o600 });
+        }
         const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes);
         const report = plan.reporter ? runHostReporter(checkout, plan, laneDirectory) : null;
         for (const { line, error } of hostResultLines(laneDirectory, lanes.length, report)) emit(line, error ? process.stderr : process.stdout);

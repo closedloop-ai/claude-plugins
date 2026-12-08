@@ -10,9 +10,11 @@ unrelated lanes run. The managed validation host still verifies package integrit
 
 Run `cloud-worker.mjs pin` while the Claude CLI is signed in to the organization owning this environment.
 Older account-only pins need to be re-recorded before a new dispatch. Ordinary `check` reports historical
-setup evidence. Run `cloud-worker.mjs check --probe --request <cloud-capabilities request>` to prove startup
-with the canonical validation lane on an exact pushed tooling commit. If the routine API does not report this
-environment's archive state, verify it in the owning organization's Claude Code environment settings.
+setup evidence and marks the archive state unverified. The signed-in CLI only accepts an exact environment ID
+on `--environment` for self-hosted pools. For a hosted environment, `check --probe` reports the unavailable
+transport before mutating any routine. Use the Claude Code environment selector to inspect archive state and
+start a session in the configured environment. Use the canonical `cloud-capabilities` lane through `validate`
+when a standing-routine validation is appropriate.
 
 For an interrupted local poll, repeat `cloud-worker.mjs validate --request <original request>`. When the provider
 confirms that the exact remote session was canceled and its log contains no permission denial, use
@@ -26,6 +28,7 @@ repositories' own needs:
 - zsh, configured (claude-plugins' `node-tests` CI lane).
 - uv and Python 3.13 (the Python lanes).
 - Node 24 and the repository's pinned pnpm as the agent's defaults (`vibe-eval-t0`, symphony-alpha).
+- strace, when available, to identify the executable a strict Turbo test child could not start.
 - `gnome-keyring` for symphony-alpha's Desktop E2E keyring session.
 - `libnotify4` and `libxss1`, Electron libraries the passing symphony-alpha Desktop E2E cloud run installed, and
   `libsecret-1-0`, which symphony-alpha's Desktop E2E job installs with `gnome-keyring`.
@@ -161,5 +164,6 @@ producer and PR hook before a red status write can be recovered.
     || echo "Chromium install failed" >&2
   test -x /opt/pw-browsers/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell \
     || echo "pinned Chromium headless shell is missing after install" >&2
+  command -v strace >/dev/null 2>&1 || apt_install strace || echo "strace install failed; executable tracing unavailable" >&2
   exit 0
 ```

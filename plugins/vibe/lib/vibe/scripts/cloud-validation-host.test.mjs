@@ -12,6 +12,30 @@ installPnpmHelpFixture();
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
 
+test("ISS-14023 names the rejected Turbo descendant instead of the working launcher", t => {
+  const f = fixture(t);
+  const child = path.join(f.checkout, "nested-runtime");
+  const mach = Buffer.alloc(32);
+  mach.writeUInt32BE(0xfeedfacf);
+  writeFileSync(child, mach, { mode: 0o755 });
+  const trace = `55 execve("${child}", ["nested-runtime", "private argument"], 0x0) = -1 ENOEXEC (Exec format error)\n`;
+  const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "test:lint", command: "pnpm test:lint" }],
+    provisioned: true, run: () => ({ ...FAIL, stderrTail: "Exec format error", execTrace: trace }) });
+  assert.match(result.diagnosis, /rejected executable.*nested-runtime.*Mach-O/);
+  assert.doesNotMatch(result.diagnosis, /private argument/);
+});
+
+test("ISS-14023 portable setup and tests carry the same non-root identity", t => {
+  const f = fixture(t);
+  const calls = [];
+  const [outcome] = runCloudHostPlan({ ...f, uid: 0, gid: 0, lanes: [{ name: "python", command: "uv run pytest" }],
+    install: "uv sync --frozen", provision: () => {}, environment: { PATH: "/usr/bin", TEST_SECRET: "private" },
+    run(command, args, options) { calls.push({ command, args, uid: options.uid, gid: options.gid, env: options.env }); return PASS; } });
+  assert.equal(outcome.exitCode, 0);
+  assert.deepEqual(calls.map(({ command, args }) => [command, args]), [["sh", ["-ec", "uv sync --frozen"]], ["uv", ["run", "pytest"]]]);
+  assert.ok(calls.every(call => call.uid === 65534 && call.gid === 65534 && call.env.TEST_SECRET === undefined));
+});
+
 /** Reporters verify the literal GitHub URL locally without inheriting hosted runner rewrites. */
 function reporterCheckout(fixture, repository) {
   const worktree = path.join(fixture.root, "checkout");

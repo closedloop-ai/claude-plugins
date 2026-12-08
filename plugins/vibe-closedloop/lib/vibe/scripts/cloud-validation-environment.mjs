@@ -273,12 +273,20 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
-  return [
-    "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
+  const prepare = [
     `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD && git show ${tool.commit}:${RUNNER} > ${target}`,
     // An older pinned host runner is self-contained. Newer runners load the shared secret redactor beside this file.
     `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
+  ];
+  return cloudHostCommands(target, plan, prepare);
+}
+
+/** Run both phases of the same non-root host plan regardless of how the runner was installed. */
+export function cloudHostCommands(target, plan, prepare) {
+  return [
+    "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
+    ...prepare,
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     // Setup and the requested lanes are two calls, so neither reaches the cloud's 30-minute limit on one background task.
@@ -288,7 +296,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     // The runner prints its record first, but its timing lines come before it in the output file, and the
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
-    ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
+    ...(plan.reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
       `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");

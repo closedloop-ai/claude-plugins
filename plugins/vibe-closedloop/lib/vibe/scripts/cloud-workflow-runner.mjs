@@ -227,11 +227,21 @@ const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w
 const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
 const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
 
-/** The pull request's base branch: the branch the checkout's origin names as its default, or null when unrecorded. */
+/** Use the actual origin default when a cloud checkout omitted its local symbolic ref. */
 export function pullRequestBase(checkout) {
   const head = spawnSync("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { cwd: checkout, encoding: "utf8" });
   const name = head.status === 0 ? head.stdout.trim() : "";
-  return name.startsWith("origin/") && name.length > 7 ? name.slice(7) : null;
+  if (name.startsWith("origin/") && name.length > 7) return name.slice(7);
+  const remote = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: checkout, encoding: "utf8", timeout: 30_000 });
+  return remote.status === 0 ? /^ref: refs\/heads\/([^\s]+)\tHEAD$/m.exec(remote.stdout)?.[1] ?? null : null;
+}
+
+/** Materialize the git history and base refs requested by committed checkout steps. */
+function workflowCheckoutHistory(checkout, definition, base, commit) {
+  if (!definition.job.steps.some(step => step.uses?.split("@")[0] === "actions/checkout" && Number(step.with?.["fetch-depth"]) === 0)) return;
+  const shallow = git(checkout, ["rev-parse", "--is-shallow-repository"]).trim() === "true";
+  if (shallow || base) git(checkout, ["fetch", "--quiet", "--no-tags", ...(shallow ? ["--unshallow"] : []), "origin", ...(shallow ? [commit] : []),
+    ...(base ? [`+refs/heads/${base}:refs/remotes/origin/${base}`] : [])]);
 }
 
 /**
@@ -419,7 +429,10 @@ if (runsAsScript(import.meta.url)) {
     if (git(checkout, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the checkout is not the validation commit");
     work = mkdtempSync(path.join(os.tmpdir(), "vibe-workflow-lane-"));
     chmodSync(work, 0o711);
-    outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base: pullRequestBase(checkout), repaired: repair?.partlyInstalled ?? [], log }).exitCode };
+    const needsBase = definition.job.steps.some(step => step.run?.includes(BASE_REF));
+    const base = needsBase ? pullRequestBase(checkout) : null;
+    workflowCheckoutHistory(checkout, definition, base, commit);
+    outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base, repaired: repair?.partlyInstalled ?? [], log }).exitCode };
   } catch (error) {
     const reason = redactUserinfo(String(error.message).replace(/\s+/g, " ").slice(0, 300));
     process.stderr.write(`${WORKFLOW_NOT_RUN} ${reason}\n`);

@@ -61,6 +61,7 @@ export const CloudSetupError = Object.freeze({
   EnvInvalid: "CLOUD_ENV_INVALID",
   EnvUnknown: "CLOUD_ENV_UNKNOWN",
   EnvArchived: "CLOUD_ENV_ARCHIVED",
+  ProbeTransportUnavailable: "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE",
   SetupFailed: "CLOUD_ENV_SETUP_FAILED",
   AuthRefused: "CLOUD_AUTH_REFUSED",
   GitHubTokenMissing: "CLOUD_GITHUB_TOKEN_MISSING",
@@ -189,7 +190,7 @@ function standingRoutine(remote, standing) {
 
 /** Whether the recorded routine proves its environment setup reached a worker turn. */
 function environmentSetupCheck(routine) {
-  const verify = "For a fresh proof, run cloud-worker.mjs check --probe --request <cloud-capabilities request>.";
+  const verify = "Verify current startup in the owning organization's Claude Code environment selector.";
   const last = routine?.last_run;
   if (!last) return { check: "environment-setup", ok: null,
     detail: `not exercised: the recorded routine has no run yet, so check did not run the environment setup script. ${verify}` };
@@ -273,6 +274,10 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     ? lastSetupMeasurement(home, environmentPin, account.uuid, environment.id) : null;
   checks.push(laneToolsCheck(measured, cloudSetupScript(), env));
   checks.push({ check: "chrome-account", ok: null, detail: CHROME_ACCOUNT });
+  if (environment) checks.push(probe?.code === CloudSetupError.EnvArchived
+    ? { check: "environment-lifecycle", ...probe }
+    : { check: "environment-lifecycle", ok: null,
+      detail: "Archive state is unverified. RemoteTrigger exposes routine history only." });
   if (pending) checks.push({ check: "routine-removal", ok: null, detail: pending });
   return { ok: checks.every((entry) => entry.ok !== false), environment, checks };
 }

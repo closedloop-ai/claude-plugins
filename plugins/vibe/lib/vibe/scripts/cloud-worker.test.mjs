@@ -23,6 +23,14 @@ const LANES = Object.freeze([
   { name: 'pytest', command: 'uv run pytest plugins/vibe/tools/python' },
 ]);
 
+test("ISS-14023 ordinary Node and Python validation use the non-root host runner", (t) => {
+  const worktree = checkout(t);
+  const brief = validationBrief(validationRequest(worktree));
+  assert.match(brief, /verified non-root lane runner/);
+  assert.match(brief, /\.git\/vibe-validation-host-[^\s]+\.mjs lanes/);
+  assert.doesNotMatch(brief, /Run each lane once, in order, from the repository root/);
+});
+
 function checkout(t) {
   const fixture = makeHome('cloud-validate-');
   t.after(fixture.cleanup);
@@ -162,7 +170,8 @@ test("ISS-14023 check --probe requires an exact organization pin before provider
   writeFileSync(path.join(bin, "claude"), `#!${process.execPath}
 if (process.argv[2] === "auth") console.log(process.env.TEST_CLAUDE_AUTH);
 else {
-  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, "provider call\\n");
+  const action = process.argv[3]?.match(/"action":\\s*"([^"]+)"/)?.[1] ?? "unknown";
+  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, action + "\\n");
   process.exitCode = 2;
 }
 `, { mode: 0o755 });
@@ -174,6 +183,7 @@ else {
     [{ accountUuid }, undefined, "CLOUD_ACCOUNT_PIN_REQUIRED"],
     [{ accountUuid, organizationUuid }, undefined, "CLOUD_ACCOUNT_UNVERIFIED"],
     [{ accountUuid, organizationUuid }, otherOrganization, "CLOUD_ACCOUNT_PIN_MISMATCH"],
+    [{ accountUuid, organizationUuid }, organizationUuid, "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE"],
   ]) {
     if (pin) writeFileSync(ledger, JSON.stringify({ ...readLedger(home), environmentPin: { ...pin, environmentId: request.claudeEnvironment } }));
     const run = spawnSync(process.execPath, [new URL("./cloud-worker.mjs", import.meta.url).pathname, "check", "--probe", "--request", requestFile], {
@@ -182,6 +192,12 @@ else {
     });
     assert.equal(run.status, 1, run.stderr);
     const rows = JSON.parse(run.stdout).checks;
+    if (orgId === organizationUuid && pin?.organizationUuid) {
+      assert.equal(rows.find(row => row.check === "account-pin")?.ok, true);
+      assert.equal(rows.find(row => row.check === "environment-setup")?.code, code);
+      assert.equal(readFileSync(calls, "utf8"), "list\n", "a matching pin permits passive reads only");
+      continue;
+    }
     for (const name of ["account-pin", "environment-setup"]) {
       assert.equal(rows.find(row => row.check === name)?.code, code, name);
     }

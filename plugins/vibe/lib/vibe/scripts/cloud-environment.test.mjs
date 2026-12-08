@@ -131,7 +131,8 @@ test('the setup check reports each environment and API result with its fix, and 
   const gone = { get: () => { throw httpError(404); }, list: () => used };
   const ok = checkCloudSetup({ claudeEnvironment: REQUEST_ENV }, { remote: fakeRemote(recorded).remote, standing, env: { FLEET_HOME: fleetHome(t) } });
   assert.equal(ok.ok, false, "an account-free routine read cannot prove the lane tools");
-  assert.deepEqual(ok.checks.map(({ check, ok: passed }) => [check, passed]), [['environment', true], ['api', true], ['environment-setup', null], ['environment-use', true], ['github', null], ['lane-tools', false], ['chrome-account', null]]);
+  assert.deepEqual(ok.checks.map(({ check, ok: passed }) => [check, passed]), [['environment', true], ['api', true], ['environment-setup', null], ['environment-use', true], ['github', null], ['lane-tools', false], ['chrome-account', null], ['environment-lifecycle', null]]);
+  assert.match(ok.checks.at(-1).detail, /Archive state is unverified/);
   assert.match(ok.checks[2].detail, /not exercised.*did not run the environment setup script/);
   assert.match(ok.checks[3].detail, /routine trig_a on this account runs in env_01FromRequest/);
   assert.match(ok.checks[4].detail, /No GitHub connection refusal is recorded.*read-only check/);

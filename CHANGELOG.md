@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-14023: Keep cloud setup alive during package outages, carry executable-format details into the validation receipt even after verbose child failures, and verify cleanup without treating a zombie as a running process.
 - ISS-14023: Bind cloud pins and validation evidence to the signed-in organization, add a fresh cloud setup probe, and allow a separate reviewed retry after an exactly matched provider cancellation.
 - ISS-14023: Require a readable organization pin for setup checks, preserve the end of setup failures, refuse validation retries when the provider log is missing or incomplete, and limit the CI zsh fallback to mirror and network errors.
+- ISS-14023: Run portable cloud test lanes as a non-root user and capture rejected executable formats in strict Turbo lanes. Report missing hosted probe transport and unknown archive state without changing a standing routine.
 - Isolate cloud reporter integration tests from runner Git URL rewrites.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
 
