@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { bindChat } from "./chat-binding.mjs";
-import { claimProblem, lookupRulings, requireRulingsReceipt, uncheckedLaunches } from "./rulings-lookup.mjs";
-import { questionRulings } from "../../../skills/handoff/scripts/rulings-check.mjs";
-import { rulingsClaimGuard } from "../../../hooks/rulings-claim-guard.mjs";
-import { PRE_TOOL_USE_ROUTES } from "../../../hooks/pre-tool-use.mjs";
 import { fixture as fleetFixture } from "../../../skills/fleet-orchestrator/scripts/fleet-test-support.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -26,7 +21,6 @@ const MACHINE = "- Ruling 2026-11-10 (operator message: chat 09:14): never run u
 const ROUNDS = "- Ruling 2026-11-12 (operator message: chat 10:02): one final review round per PR, no rerun per fix";
 const FREEZE = "- Ruling 2026-11-23 (operator message: chat 08:40): freeze a PR at 10 fixes; a fix that would restart final review waits for the operator";
 const PARSER = "- Ruling 2026-11-18 (ticket: TASK-5 AC-4): the criteria parser must never silently drop criteria";
-const noMemory = () => ({ status: "unavailable", matches: [] });
 
 /** A fleet home with one bound-able program whose rulings and standing rulings are given. */
 function program(t, { rulings = [ROUNDS, FREEZE, PARSER], standing = [MACHINE], config = "" } = {}) {
@@ -41,7 +35,14 @@ function program(t, { rulings = [ROUNDS, FREEZE, PARSER], standing = [MACHINE], 
   return { home, dir, env: { ...process.env, HOME: home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" } };
 }
 
-const lookup = (dir, action, target, query, extra = {}) => lookupRulings({ orchDir: dir, action, target, query, match: questionRulings, memory: noMemory, ...extra });
+function lookup(dir, action, target, query) {
+  const result = spawnSync(process.execPath, [CHECK, "--lookup", "--orch-dir", dir, "--action", action,
+    "--target", target, "--query", query], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const file = /^receipt (.+)$/m.exec(result.stdout)?.[1];
+  assert.ok(file, result.stdout);
+  return { ...JSON.parse(readFileSync(file, "utf8")), path: file };
+}
 
 test("AC-1 the lookup prints every matching ruling verbatim with its source line and writes a dated receipt", (t) => {
   const { dir, home, env } = program(t);
@@ -98,156 +99,163 @@ test("AC-1 the CLI queries workflow-memory without extra fleet configuration and
   assert.ok(result.stdout.split("\n").includes(`MEMORY ${source}:3 ${body}`), result.stdout);
 });
 
-test("AC-2 the gate refuses without a fresh receipt for the same action and target and names the lookup", (t) => {
-  const { dir } = program(t, { config: "RULINGS_RECEIPT_MINUTES=5\n" });
-  const refuse = (options) => assert.throws(() => requireRulingsReceipt({ orchDir: dir, ...options }),
-    (error) => error.code === "RULINGS_UNCHECKED" && error.message.includes(`${CHECK} --lookup --orch-dir ${dir} --action ${options.actions[0]}`)
-      && error.message.includes("last 5 minutes"));
-  refuse({ actions: ["worker"], names: ["w1", "TASK-1"] });
-  lookup(dir, "retry", "w1", "unit lanes");
-  refuse({ actions: ["worker"], names: ["w1"] });
-  lookup(dir, "worker", "w2", "unit lanes");
-  refuse({ actions: ["worker"], names: ["w1", "TASK-1"] });
-  const receipt = lookup(dir, "worker", "TASK-1", "unit lanes");
-  assert.equal(requireRulingsReceipt({ orchDir: dir, actions: ["worker"], names: ["w1", "TASK-1"] }).path, receipt.path);
-  refuse({ actions: ["worker"], names: ["TASK-1"], now: Date.now() + 6 * 60_000 });
-  const launches = readFileSync(path.join(dir, "rulings-lookups", "launches.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(launches.map((launch) => launch.receipt), [receipt.path]);
-});
-
-test("AC-2 the gate does not apply to a work dir that keeps no program rulings", (t) => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "rulings-flat-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  assert.equal(requireRulingsReceipt({ orchDir: dir, actions: ["worker"], names: ["w1"] }), null);
-});
-
-test("AC-2 the Codex reviewer CLI refuses a run before setup when the lookup is missing", (t) => {
+test("AC-2 AC-6 helpers start records the standing machine ruling without a prior lookup", (t) => {
   const { dir, env } = program(t);
-  const result = spawnSync(process.execPath, [REVIEWER, "run", "--orch-dir", dir, "--helper", "reviewer",
-    "--worktree", dir, "--model", "gpt-5.5", "--target", "TASK-7"], { encoding: "utf8", env });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /RULINGS-UNCHECKED review reviewer: .* --action review --target reviewer/);
+  const result = spawnSync(process.execPath, [HELPERS, dir, "start", "lane-runner", "--ticket", "TASK-3"], { encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  const folder = path.join(dir, "rulings-lookups");
+  const event = JSON.parse(readFileSync(path.join(folder, "launches.jsonl"), "utf8"));
+  const receipt = JSON.parse(readFileSync(path.join(folder, event.receipt), "utf8"));
+  assert.equal(receipt.action, "worker");
+  assert.equal(receipt.target, "lane-runner");
+  assert.ok(receipt.sources.some(({ file, status }) => file.endsWith("standing-rulings.md") && status === "read"));
+  assert.deepEqual(lookup(dir, "worker", "TASK-3", "unit lanes laptop").rulings.map(({ text }) => text), [MACHINE]);
 });
 
-test("AC-2 AC-6 unit lanes on the daily laptop (2026-11-10): a helper started with no lookup is refused, and the lookup surfaces the machine ruling", (t) => {
-  const { dir, env } = program(t);
-  const start = () => spawnSync(process.execPath, [HELPERS, dir, "start", "lane-runner", "--kind", "other", "--owner", "w1", "--ticket", "TASK-3"], { encoding: "utf8", env });
-  const refused = start();
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /RULINGS-UNCHECKED helper lane-runner: no rulings lookup for worker .* --lookup --orch-dir .* --action worker --target lane-runner/);
-  assert.equal(readdirSync(dir).includes("helpers.json"), false, "a refused helper records nothing");
-  assert.deepEqual(lookup(dir, "worker", "TASK-3", "unit lanes on this laptop").rulings.map((ruling) => ruling.text), [MACHINE]);
-  const started = start();
-  assert.equal(started.status, 0, started.stderr);
-});
-
-test("AC-2 AC-6 a new fleet writer turn and a retried turn exit 76 without a lookup for that writer or ticket", (t) => {
+test("AC-2 fleet.sh looks up new writer turns and retries at the launch boundary", (t) => {
   const f = fleetFixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(path.join(f.orch, "rulings.md"), `${MACHINE}\n`);
-  const turn = f.run(["local", "session", "turn", "w1", "--prompt-file", f.prompt, "--ticket", "TASK-3"]);
-  assert.equal(turn.status, 76, turn.stderr);
-  assert.match(turn.stderr, /RULINGS-UNCHECKED session turn w1: .* --action worker --target w1/);
-  assert.deepEqual(f.argv(turn), [], "nothing is launched");
-  const fresh = f.run(["local", "session", "fresh", "w1", "--prompt-file", f.prompt]);
-  assert.equal(fresh.status, 76);
-  assert.match(fresh.stderr, /--action retry --target w1/);
-  lookup(f.orch, "worker", "TASK-3", "unit lanes laptop");
-  const admitted = f.run(["local", "session", "turn", "w1", "--prompt-file", f.prompt, "--ticket", "TASK-3"]);
-  assert.doesNotMatch(admitted.stderr, /RULINGS-UNCHECKED/);
-  assert.notEqual(admitted.status, 76);
-});
-
-test("AC-3 AC-6 a second review against a round-limit ruling (2026-12-08) is refused until an operator ruling names the target", (t) => {
-  const { dir } = program(t);
-  writeFileSync(path.join(dir, "helpers.json"), JSON.stringify({ "final-review": { name: "final-review", kind: "reviewer", ticket: "TASK-7",
-    worktree: "/work/task-7", startedAt: new Date().toISOString(), acceptedAt: new Date().toISOString() } }));
-  const at = Date.now() - 10 * 60_000;
-  lookup(dir, "review", "TASK-7", "review the latest fix", { now: at });
-  assert.throws(() => requireRulingsReceipt({ orchDir: dir, actions: ["review"], names: ["rerun-review", "TASK-7"] }),
-    (error) => error.code === "RULINGS_ROUND_LIMIT" && /final-review is already accepted/.test(error.message) && error.message.includes("rulings.md:3"));
-  lookup(dir, "review", "TASK-8", "first review", { now: at + 1_000 });
-  assert.ok(requireRulingsReceipt({ orchDir: dir, actions: ["review"], names: ["first-review", "TASK-8"] }), "a first review is admitted");
-  const rulings = readFileSync(path.join(dir, "rulings.md"), "utf8");
-  writeFileSync(path.join(dir, "rulings.md"), `${rulings}- Ruling 2026-12-08 (operator message: chat 16:05): "run another final review round on TASK-7 after the data fix"\n`);
-  lookup(dir, "review", "TASK-7", "another final review round", { now: at + 2_000 });
-  assert.ok(requireRulingsReceipt({ orchDir: dir, actions: ["review"], names: ["rerun-review", "TASK-7"] }));
-  writeFileSync(path.join(dir, "rulings.md"), `${rulings}- Ruling 2026-12-08 (orchestrator): run another final review round on TASK-7\n`);
-  const withoutOperationalNote = lookup(dir, "review", "TASK-7", "another final review round", { now: at + 3_000 });
-  assert.ok(withoutOperationalNote.rulings.every(({ text }) => !text.includes("(orchestrator)")));
-  assert.throws(() => requireRulingsReceipt({ orchDir: dir, actions: ["review"], names: ["rerun-review", "TASK-7"] }), { code: "RULINGS_ROUND_LIMIT" },
-    "an orchestrator note is not an operator ruling");
-  for (const ruling of [
-    'Ruling 2026-12-08 (operator message: chat 16:10): "Do not run another final review round on TASK-7"',
-    'Ruling 2026-12-08 (operator message: chat 16:11): Answer: "No"; Question: "Run another final review round on TASK-7?"',
-    'Ruling 2026-12-08 (orchestrator): ask again (operator message: chat 16:12) to run another final review round on TASK-7',
-  ]) {
-    writeFileSync(path.join(dir, "rulings.md"), `${rulings}- ${ruling}\n`);
-    lookup(dir, "review", "TASK-7", "another final review round", { now: at + 4_000 });
-    assert.throws(() => requireRulingsReceipt({ orchDir: dir, actions: ["review"], names: ["rerun-review", "TASK-7"] }),
-      { code: "RULINGS_ROUND_LIMIT" }, ruling);
+  const command = (kind, name) => f.run(["local", "session", kind, name, "--prompt-file", f.prompt, "--ticket", "TASK-3"]);
+  for (const [kind, name] of [["turn", "w1"], ["fresh", "w2"]]) {
+    const result = command(kind, name);
+    assert.notEqual(result.status, 76, result.stderr);
   }
+  const events = readFileSync(path.join(f.orch, "rulings-lookups", "launches.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(events.map(({ action, names }) => [action, names]), [["worker", ["w1", "TASK-3"]], ["retry", ["w2", "TASK-3"]]]);
 });
 
-test("AC-4 AC-6 the Q-R5 parser decision (2026-11-18) is flagged before a claim lookup surfaces AC-4", (t) => {
-  const { dir, home, env } = program(t);
-  bindChat("orchestrator-chat", home, "p1", env);
-  const send = (message) => rulingsClaimGuard({ tool_name: "SendMessage", session_id: "orchestrator-chat",
-    tool_input: { to: "operator-liaison", message } }, env);
-  const refused = send("The rule is to close the criteria section at the nested heading.");
-  assert.equal(refused?.decision, "deny");
-  assert.match(refused.reason, /RULINGS-UNCHECKED claim/);
-  const receipt = lookup(dir, "claim", "operator-liaison", "criteria parser silently drop");
-  assert.deepEqual(receipt.rulings.map((ruling) => ruling.text), [PARSER]);
-  assert.equal(send("The rule is that the criteria parser must never silently drop criteria (TASK-5 AC-4)."), null);
-});
-
-test("AC-4 AC-6 the December 8 no-limit claim needs a lookup from the last 15 minutes", (t) => {
-  const { dir, home, env } = program(t);
-  bindChat("orchestrator-chat", home, "p1", env);
-  const send = (to, message) => rulingsClaimGuard({ tool_name: "SendMessage", session_id: "orchestrator-chat", tool_input: { to, message } }, env);
-  for (const message of ["There is no limit on review rounds, so I started another one.",
-    "vibe allows a rerun after each fix.", "A second review is allowed here."]) {
-    const refused = send("operator-liaison", message);
-    assert.equal(refused?.decision, "deny", message);
-    assert.match(refused.reason, /RULINGS-UNCHECKED claim: .* --action claim --target operator-liaison/);
-  }
-  assert.equal(send("operator-liaison", "TASK-5 is ready for QA at commit abc123."), null, "a status line states no rule");
-  assert.equal(send("w1", "The rule is the parser accepts a trailing comma."), null, "a writer is not the operator's liaison");
-  assert.equal(rulingsClaimGuard({ tool_name: "SendMessage", session_id: "other-chat", tool_input: { to: "operator-liaison", message: "no limit" } }, env), null,
-    "a chat bound to no fleet program is out of scope");
-  lookup(dir, "claim", "operator-liaison", "review rounds");
-  assert.equal(send("operator-liaison", "The rule is one final review round."), null);
-  assert.ok(claimProblem({ orchDir: dir, recipient: "operator-liaison", message: "no limit", now: Date.now() + 16 * 60_000 }), "a claim lookup lasts 15 minutes");
-  writeFileSync(path.join(dir, "config.env"), "OPERATOR_LIAISON=relay\n");
-  assert.ok(claimProblem({ orchDir: dir, recipient: "relay", message: "no limit", now: Date.now() + 16 * 60_000 }));
-  assert.equal(claimProblem({ orchDir: dir, recipient: "operator-liaison", message: "no limit", now: Date.now() + 16 * 60_000 }), null);
-  assert.ok(PRE_TOOL_USE_ROUTES.SendMessage.some((guard) => guard.run === rulingsClaimGuard), "the SendMessage guard is routed");
-});
-
-test("AC-5 board status reports RULINGS-UNCHECKED for a writer or helper launched with no matching receipt", (t) => {
+test("AC-6 the standalone lookup surfaces the parser's acceptance criterion before a process claim", (t) => {
   const { dir, env } = program(t);
-  const started = new Date(Date.now() - 5 * 60_000).toISOString();
-  writeFileSync(path.join(dir, "board.json"), JSON.stringify({ writers: { w1: { tickets: ["TASK-1"], status: "working", startedAt: started },
-    w2: { tickets: ["TASK-2"], status: "working", startedAt: started }, old: { tickets: ["TASK-0"], retiredAt: started } }, deliveries: [] }));
-  writeFileSync(path.join(dir, "helpers.json"), JSON.stringify({ "qa-prep": { name: "qa-prep", kind: "other", owner: "w2", startedAt: started } }));
-  lookup(dir, "worker", "w2", "unit lanes", { now: Date.parse(started) - 60_000 });
-  const lines = uncheckedLaunches(dir, { board: JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8")), helpers: JSON.parse(readFileSync(path.join(dir, "helpers.json"), "utf8")) });
-  assert.equal(lines.length, 1);
-  assert.match(lines[0], /^RULINGS-UNCHECKED writer w1: launched with no rulings lookup; run .* --action worker --target w1/);
-  const status = spawnSync(process.execPath, [BOARD, dir, "status"], { encoding: "utf8", env });
-  assert.equal(status.status, 1, status.stderr);
-  assert.match(status.stdout, /^RULINGS-UNCHECKED writer w1: /m);
-  assert.doesNotMatch(status.stdout, /RULINGS-UNCHECKED (?:writer w2|writer old|helper qa-prep)/);
-  const workerCheck = spawnSync(process.execPath, [WORKER_CHECK, "run", dir], { encoding: "utf8", env });
-  assert.equal(workerCheck.status, 1, workerCheck.stderr);
-  assert.match(workerCheck.stdout, /^RULINGS-UNCHECKED writer w1: /m);
-  assert.doesNotMatch(workerCheck.stdout, /RULINGS-UNCHECKED (?:writer w2|writer old|helper qa-prep)/);
-  const stale = path.join(dir, "rulings-lookups", readdirSync(path.join(dir, "rulings-lookups")).find((name) => name.endsWith(".json")));
-  const receipt = JSON.parse(readFileSync(stale, "utf8"));
-  writeFileSync(stale, JSON.stringify({ ...receipt, createdAt: new Date(Date.parse(started) - 2 * 3_600_000).toISOString() }));
-  utimesSync(stale, new Date(), new Date());
-  const after = uncheckedLaunches(dir, { board: JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8")), helpers: JSON.parse(readFileSync(path.join(dir, "helpers.json"), "utf8")) });
-  assert.deepEqual(after.map((line) => line.split(":")[0]).sort(), ["RULINGS-UNCHECKED helper qa-prep", "RULINGS-UNCHECKED writer w1", "RULINGS-UNCHECKED writer w2"],
-    "a receipt older than the window before the launch does not count");
+  const result = spawnSync(process.execPath, [CHECK, "--lookup", "--orch-dir", dir, "--action", "claim", "--target", "TASK-5",
+    "--query", "criteria parser silently drop"], { encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.split("\n").some(line => line.endsWith(PARSER)));
+});
+
+function acceptedReview(dir) {
+  writeFileSync(path.join(dir, "helpers.json"), JSON.stringify({
+    final: { kind: "reviewer", ticket: "TASK-7", acceptedAt: new Date().toISOString() },
+  }));
+}
+
+/** Stop at argument validation after admission, before starting any reviewer. */
+function review(dir, env, cli = REVIEWER) {
+  return spawnSync(process.execPath, [cli, "run", "--orch-dir", dir, "--helper", "retry-review",
+    "--worktree", dir, "--model", "gpt-5.5", "--target", "TASK-7"], { encoding: "utf8", env });
+}
+
+test("AR-01 reviewer CLI consults the live round limit even with caller-supplied lookup files", (t) => {
+  const { dir, env } = program(t);
+  acceptedReview(dir);
+  const receipt = lookup(dir, "review", "TASK-7", "another review");
+  writeFileSync(receipt.path, JSON.stringify({ ...receipt, rulings: [] }));
+  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/);
+  rmSync(receipt.path);
+  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/);
+});
+
+test("AR-02 reviewer CLI requires a sourced operator quote in the live program", (t) => {
+  const { dir, home, env } = program(t);
+  acceptedReview(dir);
+  const programFile = path.join(dir, "rulings.md");
+  const rules = readFileSync(programFile, "utf8");
+  const quote = '"run another final review round on TASK-7 after the data fix"';
+  const allow = `- Ruling 2026-12-08 (operator message: chat 16:05): ${quote}\n`;
+  for (const entry of [
+    `- Ruling 2026-12-08 (operator message): ${quote}\n`,
+    `- Ruling 2026-12-08 (orchestrator): ${quote}\n`,
+    '- Ruling 2026-12-08 (operator message: chat 16:05): "run another final review round on TASK-8"\n',
+  ]) {
+    writeFileSync(programFile, rules + entry);
+    lookup(dir, "review", "TASK-7", "another review");
+    assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, entry);
+  }
+  writeFileSync(path.join(home, "standing-rulings.md"), allow);
+  writeFileSync(programFile, rules);
+  lookup(dir, "review", "TASK-7", "another review");
+  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, "standing rules cannot authorize this program's extra round");
+  writeFileSync(programFile, rules + allow);
+  lookup(dir, "review", "TASK-7", "another review");
+  assert.match(review(dir, env).stderr, /Missing --role/);
+  writeFileSync(programFile, rules);
+  writeFileSync(path.join(home, "standing-rulings.md"), "");
+  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, "removing the live exception does not leave an authorization in a receipt");
+});
+
+test("AR-03 helpers start records a fresh launcher lookup despite a caller's old clock", (t) => {
+  const { dir, env } = program(t);
+  const old = Date.now() - 2 * 3_600_000;
+  const receipt = lookup(dir, "worker", "lane-runner", "old lookup");
+  writeFileSync(receipt.path, JSON.stringify({ ...receipt, createdAt: new Date(old).toISOString() }));
+  const before = Date.now();
+  const result = spawnSync(process.execPath, [HELPERS, dir, "start", "lane-runner", "--now", new Date(old).toISOString()], { encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  const record = JSON.parse(readFileSync(path.join(dir, "rulings-lookups", "launches.jsonl"), "utf8"));
+  assert.ok(Date.parse(record.at) >= before);
+  assert.notEqual(path.basename(record.receipt), path.basename(receipt.path));
+});
+
+test("AR-04 reviewer and helper launchers refuse a modern fleet program missing rulings.md", (t) => {
+  const { dir, env } = program(t);
+  rmSync(path.join(dir, "rulings.md"));
+  assert.match(review(dir, env).stderr, /cannot read the program rulings\.md/i);
+  const helper = spawnSync(process.execPath, [HELPERS, dir, "start", "lane-runner"], { encoding: "utf8", env });
+  assert.notEqual(helper.status, 0);
+  assert.match(helper.stderr, /cannot read the program rulings\.md/i);
+});
+
+test("AR-05 the bundled lookup and reviewer refuse a failed configured memory query", (t) => {
+  const { dir, home, env } = program(t, { rulings: [], standing: [] });
+  acceptedReview(dir);
+  const binary = path.join(home, "workflow-memory");
+  env.PATH = `${home}${path.delimiter}${env.PATH}`;
+  writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const cli = path.join(VIBE, "..", "vibe-closedloop", path.relative(VIBE, REVIEWER));
+  const preview = spawnSync(process.execPath, [PROVIDER_CHECK, "--lookup", "--orch-dir", dir, "--action", "review",
+    "--target", "TASK-7", "--query", "review rounds"], { encoding: "utf8", env });
+  assert.notEqual(preview.status, 0);
+  assert.match(review(dir, env, cli).stderr, /repo memory lookup failed/i);
+});
+
+test("AR-05 the bundled reviewer enforces a memory-only round limit", (t) => {
+  const { dir, home, env } = program(t, { rulings: [], standing: [] });
+  acceptedReview(dir);
+  const binary = path.join(home, "workflow-memory");
+  env.PATH = `${home}${path.delimiter}${env.PATH}`;
+  const cli = path.join(VIBE, "..", "vibe-closedloop", path.relative(VIBE, REVIEWER));
+  const sourcePath = path.join(home, "rounds.md");
+  const body = "Operator ruling: one final review round per PR.";
+  writeFileSync(sourcePath, `${body}\n`);
+  const reply = JSON.stringify({ selection: { entries: [{ body, sourcePath }] } });
+  writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' '${reply}'\n`, { mode: 0o755 });
+  const preview = spawnSync(process.execPath, [PROVIDER_CHECK, "--lookup", "--orch-dir", dir, "--action", "review",
+    "--target", "TASK-7", "--query", "review rounds"], { encoding: "utf8", env });
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /MEMORY .*rounds\.md:1/);
+  assert.match(review(dir, env, cli).stderr, /RULINGS-ROUND-LIMIT.*rounds\.md:1/);
+});
+
+test("AR-06 board and worker-check audit recorded launches after retirement or stop", (t) => {
+  const { dir, env } = program(t);
+  const at = new Date().toISOString();
+  writeFileSync(path.join(dir, "board.json"), JSON.stringify({ writers: {
+    retired: { tickets: ["TASK-1"], startedAt: at, retiredAt: at, status: "DONE" },
+  }, deliveries: [] }));
+  writeFileSync(path.join(dir, "helpers.json"), JSON.stringify({ stopped: { name: "stopped", kind: "other", startedAt: at, stoppedAt: at } }));
+  const preview = lookup(dir, "worker", "stopped", "worker");
+  const folder = path.dirname(preview.path);
+  lookup(dir, "worker", "verified", "worker");
+  const registered = spawnSync(process.execPath, [HELPERS, dir, "start", "verified"], { encoding: "utf8", env });
+  assert.equal(registered.status, 0, registered.stderr);
+  const events = path.join(folder, "launches.jsonl");
+  const valid = readFileSync(events, "utf8");
+  writeFileSync(events, valid + JSON.stringify({ version: 2, action: "retry", names: ["retry-one"], at, receipt: "missing.json" }) + "\n");
+  for (const [tool, args] of [[BOARD, [dir, "status"]], [WORKER_CHECK, ["run", dir]]]) {
+    const result = spawnSync(process.execPath, [tool, ...args], { encoding: "utf8", env });
+    assert.match(result.stdout, /^RULINGS-UNCHECKED writer retired:/m);
+    assert.match(result.stdout, /^RULINGS-UNCHECKED helper stopped:/m);
+    assert.match(result.stdout, /^RULINGS-UNCHECKED launch retry-one:.*retry/m);
+    assert.doesNotMatch(result.stdout, /^RULINGS-UNCHECKED helper verified:/m);
+  }
 });

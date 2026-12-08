@@ -32,17 +32,18 @@ function launch(home: string, chat: string) {
 }
 
 describe("claude-worker rulings gate (ISS-15268 AC-2)", () => {
-  it("refuses a fleet orchestrator's new launch with no rulings lookup and names the lookup command", () => {
+  it("refuses a bound fleet launch when the program rulings source is missing", () => {
     const home = boundProgram("lead-chat");
+    rmSync(join(home, "programs", "p1", "rulings.md"));
     const result = launch(home, "lead-chat");
     expect(result.status).toBe(1);
-    expect(result.json.code).toBe("RULINGS_UNCHECKED");
-    expect(result.json.summary).toContain(`--lookup --orch-dir ${join(home, "programs", "p1")} --action review --target second-review`);
+    expect(result.json.code).toBe("RULINGS_SOURCE_UNAVAILABLE");
+    expect(result.json.summary).toMatch(/cannot read the program rulings\.md/i);
   });
 
   it("leaves a chat bound to no fleet program to its other launch checks", () => {
     const home = boundProgram("lead-chat");
     const result = launch(home, "writer-chat");
-    expect(result.json.code).not.toBe("RULINGS_UNCHECKED");
+    expect(result.json.code).not.toMatch(/^RULINGS_/);
   });
 });

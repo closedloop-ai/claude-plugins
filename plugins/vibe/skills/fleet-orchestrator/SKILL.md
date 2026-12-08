@@ -18,7 +18,7 @@ Finish the [product-question research order](../vibe/references/quality-loop.md#
 
    Before **every operator question**, in chat or through a tool, run `session-questions.mjs ask --product --code-evidence <file>:<line>`. Send its exact path-free question only on `ask: true`. Keep `checked in code: <file>:<line>` private. Apply cited rulings; to reopen one, put the uncovered fact in the question and `--new-fact`. Outside a session pass the latest full tracker response with `--ticket-record`. Bring conflicting human sources to the operator with a recommendation. Record the answer and source as `- Ruling (<who>): <decision>` in the resume log, on the ticket with amended criteria, and on the relevant thread. Technical and test-evidence decisions are `(orchestrator)`; put remaining engineer-only checks in the PR’s Engineering review.
 
-   Before launches, retries, or chat claims, run `rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <name> --query <words>`. Expiry: `RULINGS_RECEIPT_MINUTES` (default 60), 15 minutes for claims. Set `OPERATOR_LIAISON` for custom recipients.
+   Launchers look up current rulings. Before stating a rule, limit or process in chat, run `rulings-check.mjs --lookup --orch-dir <program> --action claim --target <name> --query <words>`.
 
    The PR-create hook records its own question about unwitnessed CI or package checks. The person's chat reply decides whether to run them or open that head without the listed results.
 

@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- ISS-15268: Check program rulings, standing rulings, and repo memory before fleet launches, retries, and process claims. Dispatchers require a fresh lookup receipt. A completed final review blocks another round unless a sourced operator ruling authorizes it. Fleet status reports launches with missing evidence.
+- ISS-15268: Fleet launchers consult program rulings, standing rulings, and repo memory directly before starting or retrying work. A completed final review blocks another round unless the program records a sourced operator quote authorizing it. Fleet status audits lookup evidence for completed work. The fleet skill requires a lookup before stating a process rule in chat.
 - ISS-14152: Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
 - Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
 - Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Release tests retain the hosted preview URL assertion, cover the legacy session record, and check malformed remotes independently of runner URL rewrites.
 
-- Across all plugin Markdown, including eval prompts and graders, the release is about 108 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 103 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.14
 
