@@ -29,6 +29,7 @@ import { readReferenceImages } from "./reference-images.js";
 import { asksForUsage, claudeWorkerUsage } from "./usage.js";
 import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./claude-usage.js";
 import { WorkerRefusal } from "./worker-refusal.js";
+import { boundProgramDir, requireRulingsReceipt } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
 import { checkSharedHostGuards } from "./shared-host-guards.js";
 import { escalateOwnedStop, finishOwnedGroup, OwnedCleanupError, OwnedSignalRefusal, signalOwnedChild } from "./owned-process.js";
@@ -384,9 +385,26 @@ function pushPolicy(input: LaunchInput) {
   return "Never start another implementation writer, commit, or push. ";
 }
 
+const reviewRoles = new Set(["vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-verify-worker"]);
+
+/** A fleet orchestrator's new launch needs a recent rulings lookup for it (rulings-lookup.mjs); a continuation does not. */
+function requireLaunchRulings(input: LaunchInput) {
+  const orchDir = input.input ? boundProgramDir() : null;
+  if (!orchDir) return;
+  try {
+    requireRulingsReceipt({ orchDir, actions: [reviewRoles.has(input.agentName) ? "review" : "worker"], launch: "claude-worker",
+      names: [input.requestId, basename(input.worktree)] });
+  } catch (error) {
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
+    if (code.startsWith("RULINGS_")) throw new WorkerRefusal(code, (error as Error).message);
+    throw error;
+  }
+}
+
 /** Launches the canonical scoped agent directly; the registered writer resumes its original context. */
 export async function runWorker(rawInput: unknown) {
   const input = launchSchema.parse(rawInput);
+  requireLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== undefined) {

@@ -16,6 +16,7 @@ import { pauseGuard } from "./pause-guard.mjs";
 import { pluginVersionGuard, pluginVersionSkillStart } from "./plugin-version-guard.mjs";
 import { createsPullRequest, prCreateGuard } from "./pr-create-guard.mjs";
 import { QUESTION_TOOLS, questionGuard } from "./question-guard.mjs";
+import { rulingsClaimGuard } from "./rulings-claim-guard.mjs";
 import { runsE2eScript, shellSafetyGuard } from "./shell-safety-guard.mjs";
 import { unitStatusGuard } from "./unit-status-guard.mjs";
 import { ticketProjectGuard } from "./ticket-project-guard.mjs";
@@ -49,7 +50,8 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
     { name: "agent-guard", run: agentGuard, activated: true },
     { name: "plugin-version-guard", run: pluginVersionGuard },
   ]),
-  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true }, { name: "plugin-version-guard", run: pluginVersionGuard }]),
+  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true }, { name: "rulings-claim-guard", run: rulingsClaimGuard },
+    { name: "plugin-version-guard", run: pluginVersionGuard }]),
   Skill: Object.freeze([{ name: "plugin-version-start", run: pluginVersionSkillStart }]),
   ...Object.fromEntries(QUESTION_TOOLS.map((tool) => [tool, Object.freeze([{ name: "question-guard", run: questionGuard }])])),
 });
