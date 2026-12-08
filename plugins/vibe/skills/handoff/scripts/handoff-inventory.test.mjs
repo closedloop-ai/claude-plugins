@@ -28,6 +28,7 @@ function setup(t, slug, extraFiles = {}, { repoName = "symphony-alpha", remoteUr
     home: fixture.home,
     checkout,
     files: {
+      ".closedloop-ai/vibe-recipes.json": JSON.stringify({ schema: 1, provider: "vibe-closedloop-provider" }),
       "scripts/loops-setup.sh": "echo old\n",
       ".github/workflows/ci.yml": "on: push\n",
       "apps/app/page.tsx": "export const page = 1;\n",
