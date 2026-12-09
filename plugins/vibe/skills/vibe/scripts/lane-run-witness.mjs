@@ -15,7 +15,7 @@ import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { displaylessElectronLaunch } from "./displayless-electron.mjs";
+import { hostPayloadLaunch } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 
 export const E2E_SELECTION_KEYS = Object.freeze([
@@ -72,7 +72,7 @@ export function witnessedLaneRun(values, source) {
   if (outcomes && existsSync(outcomes)) throw new Error(`--outcomes ${outcomes} already exists; move an earlier run's report away, so the file is the one this run writes`);
   const stem = path.join(witnessDirectory(values.worktree), "lane");
   const startedAt = new Date().toISOString();
-  const launch = displaylessElectronLaunch("sh", ["-c", command]);
+  const launch = hostPayloadLaunch("sh", ["-c", command], { cwd: values.worktree });
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
   let result;

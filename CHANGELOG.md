@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe-closedloop-provider v1.0.15
+
+- ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.
+
+### vibe v1.1.131
+
+#### Fixed
+
+- ISS-15294: Fleet heavy slots run again on hosts without the displayless Linux Electron harness, such as macOS. A payload that could start Electron is refused with exit 78 before any slot is taken and recorded as refused, never `fail`. Every other payload runs natively and returns its own exit code. `pre-pr-lanes.mjs run`, the lane witness and the PR lane question use the same rule. The PR hook's tests pin both cases: an `api` package check is offered as runnable, and a Desktop package check keeps the displayless-host hint. Native Desktop e2e on a macOS host still runs only through the provider's native Desktop e2e slot.
+- ISS-15294: Remote `scratch-run` works while the lead is mid-build. The carried proof binds the lead's last commit and its tree, and the heavy host still requires the proof worktree clean at exactly that commit and tree. A lead worktree with no vibe session record is now reported as such instead of as a ticket mismatch. A test registers a throwaway lane database through `helpers.mjs start` with the carried lease and checks its TTL is recorded for cleanup. Raw scratch Docker starts stay refused.
+- ISS-15294: A shared e2e stack lane through a fleet heavy slot passes its `--expected-head` to the stack lease as `e2e-lock.mjs run --head`, so the lease verifies the exact head. A stack lane without an expected head is refused with exit 78 before any slot is taken, and `e2e-lock.mjs run` with no `--head` is refused instead of testing whatever HEAD is checked out.
+- ISS-15294: The delivery-placement guard accepts a `Delivery placement: unrelated: <reason>` line when the chat's fleet board cannot be read because its program is closed or unbound. Unit and open PR placements still need the board.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 250 words longer than v1.1.130. The count excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.130
 
 #### Added

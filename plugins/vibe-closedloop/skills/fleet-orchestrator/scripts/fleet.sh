@@ -640,6 +640,10 @@ slot() {
       if [ -n "$cloud_route" ]; then report_cloud_slot_refusal 78 "${command_args[@]}"; fi
       exit 78
     fi
+    if [ "$name" = heavy ] && [ -z "$lane_recipe" ] && ! node "$here/heavy-payload.mjs" --preflight --cwd "$dir" "${command_args[@]}"; then
+      if [ -n "$cloud_route" ]; then report_cloud_slot_refusal 78 "${command_args[@]}"; fi
+      exit 78
+    fi
     cd "$dir"
     if [ -n "$check" ]; then
       MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} bash "$here/load-check.sh" || refusal_code=$?
@@ -651,6 +655,7 @@ slot() {
     local slot_args=(--slots "$slots")
     if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
+    if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
     if [ -n "$lock_option" ]; then slot_args+=("$lock_option" "$skills/vibe/scripts/e2e-lock.mjs"); fi
     if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
@@ -696,6 +701,7 @@ slot() {
   local slot_args=(--slots "$slots")
   if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
+  if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
   if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
   local remote_command_args=("${command_args[@]}")
   if [ -n "$installed_entry" ]; then
@@ -718,6 +724,7 @@ slot() {
   if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
     ship+=("skills/fleet-orchestrator/scripts/heavy-payload.mjs")
     present+="test -f $(printf %q "$remote_scripts/heavy-payload.mjs") || { printf 'fleet: remote display boundary is missing; lane not started\n' >&2; $refusal_action 78; }; "
+    present+="node $(printf '%q ' "$remote_scripts/heavy-payload.mjs" --preflight --cwd "$dir" "${remote_command_args[@]}")|| $refusal_action 78; "
     remote_command_args=(node "$remote_scripts/heavy-payload.mjs" "${remote_command_args[@]}")
   fi
   if [ -n "$expected_head" ]; then

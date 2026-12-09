@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -199,6 +199,21 @@ test("one line says this copy differs from the newest installed release, and its
   assert.notEqual(statSync(f.script).ino, inode, "a new file took the name");
   assert.equal(statSync(f.script).mode & 0o777, 0o755);
   assert.doesNotMatch((await ran(f, f.head)).text, /differs/);
+});
+
+test("a call with no --head is refused before the queue, so a wrapper named through a variable cannot skip the head check", LIMIT, async (t) => {
+  const f = fixture(t);
+  for (const args of [["owner", "echo", "RAN"], ["--native-desktop", "owner", "echo", "RAN"]]) {
+    const result = await f.run(...args);
+    assert.equal(result.status, 2, result.text);
+    assert.doesNotMatch(result.stdout, /^RAN$/m);
+    assert.match(result.stderr, /--head <sha> is required/);
+    assert.ok(!existsSync(f.queue) || readdirSync(f.queue).length === 0, "refused before taking a queue ticket");
+  }
+  const viaVariable = spawnSync("zsh", ["-c", 'slot_wrapper=$1; sha=$2; "$slot_wrapper" --head "$sha" owner echo RAN', "x", f.script, f.first],
+    { cwd: f.worktree, env: f.env, encoding: "utf8", timeout: RUN_LIMIT });
+  assert.equal(viaVariable.status, 1, viaVariable.stderr);
+  assert.match(viaVariable.stderr, /^HEAD-MISMATCH/m, "a variable --head is still compared with the worktree HEAD");
 });
 
 test("the head check needs git alone: it runs with no node and no plugin installed", LIMIT, async (t) => {

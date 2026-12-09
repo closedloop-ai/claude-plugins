@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -50,6 +50,20 @@ test("AC-020 existing open PR delivery cannot admit a duplicate fresh PR", () =>
   assert.match(deliveryPlacementProblem({ ...base, content, operation: "pull-request" }), /already takes this work/);
   assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer", operation: "pull-request" }), /already delivers unit/);
   assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer", operation: "pull-request", isOpenPullRequest: () => null }), /could not be verified/);
+});
+
+test("ISS-15294 an unrelated placement passes when no fleet board is readable; unit and open PR placements still need the board", (t) => {
+  const fixture = makeHome("placement-unbound-");
+  t.after(fixture.cleanup);
+  for (const program of ["a", "b"]) {
+    mkdirSync(path.join(fixture.root, "programs", program), { recursive: true });
+    writeFileSync(path.join(fixture.root, "programs", program, "board.json"), "{}");
+  }
+  const base = { repository: "acme/widgets", operation: "issue", chat: "unbound-chat", env: { ...process.env, FLEET_HOME: fixture.root } };
+  assert.equal(deliveryPlacementProblem({ ...base, content: "Delivery placement: unrelated: fixes the CLI and touches no unit" }), null);
+  assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer" }), /fleet board could not be read/);
+  assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: open PR #42", isOpenPullRequest: () => true }), /fleet board could not be read/);
+  assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unrelated: none" }), /record one Delivery placement line/);
 });
 
 test("ISS-15204 delivery placement refusal shows every supported form", () => {
