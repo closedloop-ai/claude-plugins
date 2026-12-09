@@ -643,6 +643,7 @@ slot() {
     local slot_args=(--slots "$slots")
     if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
+    if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
     if [ -n "$lock_option" ]; then slot_args+=("$lock_option" "$skills/vibe/scripts/e2e-lock.mjs"); fi
     if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
@@ -688,6 +689,7 @@ slot() {
   local slot_args=(--slots "$slots")
   if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
+  if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
   if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
   local remote_command_args=("${command_args[@]}")
   if [ -n "$installed_entry" ]; then

@@ -910,6 +910,16 @@ test("options after the command belong to the command, not the lock", () => {
   assert.equal(existsSync(lockDir), false);
 });
 
+test("ISS-15294 a run with no --head is refused instead of testing whatever HEAD is checked out", () => {
+  const lockDir = path.join(root, "no-head");
+  const ran = path.join(root, "no-head-ran");
+  const result = spawnSync(process.execPath, [SCRIPT, "run", "--lock-dir", lockDir, process.execPath, "-e",
+    `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`], { encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /run needs --head <sha>/);
+  assert.equal(existsSync(ran), false);
+});
+
 test("a missing command is refused with usage", () => {
   const result = spawnSync(process.execPath, [SCRIPT, "run"], { encoding: "utf8" });
   assert.equal(result.status, 2);

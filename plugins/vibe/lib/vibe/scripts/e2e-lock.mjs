@@ -340,6 +340,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
     process.stderr.write(`e2e-lock: ${HEAVY_BAR_MESSAGE}; nothing started\n`);
     return HEAVY_BAR_EXIT;
   }
+  if (!values.head) throw new Error("e2e-lock: run needs --head <sha>, the committed HEAD to test; nothing started");
   const enteredSource = testedSource(worktree, values.head);
   const tested = enteredSource.head;
   const waitSeconds = values["wait-seconds"] === undefined ? DEFAULT_WAIT_SECONDS : Number(values["wait-seconds"]);

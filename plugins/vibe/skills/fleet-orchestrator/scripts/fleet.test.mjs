@@ -821,17 +821,18 @@ exit 72
 
 test('typed local and remote E2E build slots route a post-acquisition disk preflight', TIMEOUT, () => {
   const f = fixture();
-  const local = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--containerized-e2e-build',
+  const head = committedHead(f.root);
+  const local = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
     'node', 'e2e/run-containerized.sh']);
   assert.equal(local.status, 0, local.stderr);
   assert.ok(f.argv(local).some((arg) => arg.endsWith('e2e-lock.mjs')), 'local slot has disk preflight');
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
-  const remote = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--containerized-e2e-build',
+  const remote = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
     'node', 'e2e/run-containerized.sh']);
   assert.equal(remote.status, 0, remote.stderr);
   const installed = join(PLUGIN_ROOT, 'skills', 'vibe', 'scripts', 'e2e-lock.mjs');
   assert.ok(f.argv(remote).includes(installed), 'remote slot invokes the version-checked installed helper');
-  const refused = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--containerized-e2e-build',
+  const refused = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
     'node', 'e2e/run-containerized.sh'], { FAKE_REMOTE_PLUGIN_ROOT: join(f.root, 'missing-vibe') });
   assert.equal(refused.status, 78);
   assert.match(refused.stderr, /remote vibe plugin is missing or not version/);
@@ -839,15 +840,16 @@ test('typed local and remote E2E build slots route a post-acquisition disk prefl
 
 test('deterministic runner and Dagger e-2-e build shapes get preflight; --no-build skips it', TIMEOUT, () => {
   const f = fixture();
-  const runner = f.run(['local', 'slot', 'heavy', 'writer', f.root, 'node', 'e2e/run-containerized.sh']);
+  const head = committedHead(f.root);
+  const runner = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, 'node', 'e2e/run-containerized.sh']);
   assert.equal(runner.status, 0, runner.stderr);
   assert.ok(f.argv(runner).some((arg) => arg.endsWith('e2e-lock.mjs')));
   const dagger = join(f.root, 'bin', 'dagger');
   writeFileSync(dagger, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const built = f.run(['local', 'slot', 'heavy', 'writer', f.root, 'dagger', 'call', 'e-2-e']);
+  const built = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, 'dagger', 'call', 'e-2-e']);
   assert.equal(built.status, 0, built.stderr);
   assert.ok(f.argv(built).some((arg) => arg.endsWith('e2e-lock.mjs')));
-  const reused = f.run(['local', 'slot', 'heavy', 'writer', f.root, 'node', 'e2e/run-containerized.sh', '--no-build']);
+  const reused = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, 'node', 'e2e/run-containerized.sh', '--no-build']);
   assert.equal(reused.status, 0, reused.stderr);
   assert.ok(f.argv(reused).includes('run'), 'the machine stack lock covers image reuse');
   assert.ok(!f.argv(reused).includes('check'), 'image reuse needs no disk probe');
@@ -997,3 +999,11 @@ test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) =
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "");
 });
+
+/** Commit `root` as a repository so a stack lane can name its exact head (ISS-15294). */
+function committedHead(root) {
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=fixture.invalid', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'fixture');
+  return git('rev-parse', 'HEAD').stdout.trim();
+}
