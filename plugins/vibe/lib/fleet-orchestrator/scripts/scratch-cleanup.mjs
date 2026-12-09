@@ -35,9 +35,12 @@ export function exportScratchProof(orchDir, { owner, ticket, worktree }, { host 
   if (!owner || !ticket || !worktree) throw new Error('proof-session needs owner, ticket and worktree');
   if (!/^[a-zA-Z0-9_.-]+$/.test(owner)) throw new Error('proof-session owner is malformed');
   const record = readSessionRecord(worktree);
-  if (!record || sessionLiveTicket(record) !== ticket) throw new Error('proof-session ticket differs from the originating session');
+  if (!record) {
+    throw new Error(`proof-session found no vibe session record for the lead worktree ${worktree}; remote scratch-run carries a vibe session's proof, so name the lead's vibe session worktree`);
+  }
+  if (sessionLiveTicket(record) !== ticket) throw new Error('proof-session ticket differs from the originating session');
   readScratchLease(orchDir, owner, worktree, sessionRecordPath(worktree), ticket, undefined, true);
-  return { binding: exportProofSession(worktree), host, owner, ticket };
+  return { binding: exportProofSession(worktree, { committed: true }), host, owner, ticket };
 }
 
 function readScratchLease(orchDir, owner, worktree, sessionFile, ticket, carried, exporting = false) {

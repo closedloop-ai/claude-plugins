@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.130
+
+#### Fixed
+
+- ISS-15294: Fleet heavy slots run again on hosts without the displayless Linux Electron harness, such as macOS. A payload that could start Electron is refused with exit 78 before any slot is taken and recorded as refused, never `fail`. Every other payload runs natively and returns its own exit code. `pre-pr-lanes.mjs run`, the lane witness and the PR lane question use the same rule. Native Desktop e2e on a macOS host still runs only through the provider's native Desktop e2e slot.
+- ISS-15294: Remote `scratch-run` works while the lead is mid-build. The carried proof binds the lead's last commit and its tree, and the heavy host still requires the proof worktree clean at exactly that commit and tree. A lead worktree with no vibe session record is now reported as such instead of as a ticket mismatch.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 187 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
+
 ### vibe v1.1.129
 
 #### Fixed

@@ -79,13 +79,16 @@ export function proofSession(worktree, identity) {
   return { sessionId, head, tree, branch: `vibe/${sessionId}` };
 }
 
-/** Capture only the proof identity from the originating session's own clean worktree. */
-export function exportProofSession(worktree) {
+/**
+ * Capture only the proof identity from the originating session's own worktree: clean by default, or with `committed`
+ * its last commit and that commit's tree, whatever it has not committed yet.
+ */
+export function exportProofSession(worktree, { committed = false } = {}) {
   const record = readSessionRecord(worktree);
   if (!SESSION_ID.test(record?.slug ?? "") || git(worktree, ["branch", "--show-current"]) !== `vibe/${record.slug}`) {
     throw new Error("proof session requires the originating vibe worktree");
   }
-  if (git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
+  if (!committed && git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
     throw new Error("proof session requires a clean originating worktree");
   }
   const [head, tree] = git(worktree, ["rev-parse", "HEAD", "HEAD^{tree}"]).split("\n");

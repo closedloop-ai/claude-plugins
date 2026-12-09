@@ -33,26 +33,43 @@ printf '%s|%s|%s\n' "$DISPLAY" "${"$"}(pwd -P)" "$*" >> '${started}'
   return { ...fleet, repo, pnpm, started, linux, unsupported, bin };
 }
 
-test("opaque heavy routes require a private display regardless of cwd, executable or wrapper", { timeout: 60_000 }, t => {
+test("heavy routes that could start Electron need the private display; other routes run natively without it", { timeout: 90_000 }, t => {
   const f = heavyFixture(t);
-  const routes = [
-    [f.repo, "pnpm", "test:e2e"],
+  const desktop = [
     [join(f.repo, "apps/desktop"), f.pnpm, "test:e2e"],
+    [f.repo, "pnpm", "--filter", "desktop", "test:e2e"],
+    [f.repo, "sh", "-c", 'exec "$@"', "fixture-wrapper", f.pnpm, "--dir", "apps/desktop", "test:e2e"],
+    [f.repo, "sh", "-c", `cd apps/desktop && ${f.pnpm} test:e2e`],
+    [f.repo, "pnpm", "-r", "test:e2e"],
+  ];
+  const plain = [
+    [f.repo, "pnpm", "--filter", "api", "test"],
     [f.repo, "sh", "-c", 'exec "$@"', "fixture-wrapper", f.pnpm, "test:e2e"],
   ];
   const run = (route, env) => f.run(["local", "slot", "heavy", "fixture-worker", ...route], env);
-  for (const route of routes) {
+  for (const route of desktop) {
     const refused = run(route, f.unsupported);
-    assert.notEqual(refused.status, 0);
+    assert.equal(refused.status, 78, refused.stderr + refused.stdout);
     assert.match(refused.stderr, /displayless Linux Electron harness/);
+    assert.match(refused.stderr, /native Desktop e2e slot/);
+    assert.doesNotMatch(refused.stderr, /after slot grant|reserved exit/, "refused before the slot, not as a started lane");
     assert.equal(existsSync(f.started), false, refused.stdout + refused.stderr);
   }
-  for (const route of routes) {
+  for (const route of plain) {
+    const native = run(route, f.unsupported);
+    assert.equal(native.status, 0, native.stderr + native.stdout);
+  }
+  const failing = run([f.repo, "sh", "-c", "exit 7"], f.unsupported);
+  assert.equal(failing.status, 7, "a native payload returns its own exit code: " + failing.stderr);
+  for (const route of [...desktop, ...plain]) {
     const allowed = run(route, f.linux);
     assert.equal(allowed.status, 0, allowed.stderr + allowed.stdout);
   }
-  assert.deepEqual(readFileSync(f.started, "utf8").trim().split("\n"), routes.map(([directory]) =>
-    `:99|${directory}|test:e2e 1 1`), "each payload sees its private display and one admission");
+  const lines = readFileSync(f.started, "utf8").trim().split("\n");
+  assert.deepEqual(lines.slice(0, plain.length).map(line => line.split("|").slice(0, 2).join("|")),
+    plain.map(([directory]) => `:42|${directory}`), "a native payload keeps the host display and runs in its directory");
+  assert.deepEqual(lines.slice(plain.length).map(line => line.split("|")[0]), [...desktop, ...plain].map(() => ":99"),
+    "with the harness every payload sees its private display");
 });
 
 test("a caller cannot skip coordinator admission through a re-entry marker", { timeout: 25_000 }, t => {
@@ -73,14 +90,18 @@ command=\${@: -1}
 command=\${command//'${missing}'/'${remote}'}
 exec bash -c "$command"
 `, { mode: 0o700 });
-  const args = ["remote", "slot", "heavy", "fixture-worker", missing, f.pnpm, "test:e2e"];
+  const args = ["remote", "slot", "heavy", "fixture-worker", missing, f.pnpm, "--filter", "desktop", "test:e2e"];
   const refused = f.run(args, f.unsupported);
-  assert.notEqual(refused.status, 0);
+  assert.equal(refused.status, 78, refused.stderr + refused.stdout);
   assert.match(refused.stderr, /displayless Linux Electron harness/);
   assert.equal(existsSync(f.started), false);
+  const plain = ["remote", "slot", "heavy", "fixture-worker", missing, f.pnpm, "--filter", "api", "test"];
+  const native = f.run(plain, f.unsupported);
+  assert.equal(native.status, 0, native.stderr + native.stdout);
   const allowed = f.run(args, f.linux);
   assert.equal(allowed.status, 0, allowed.stderr + allowed.stdout);
-  assert.equal(readFileSync(f.started, "utf8").trim(), `:99|${remote}|test:e2e 1 1`);
+  assert.deepEqual(readFileSync(f.started, "utf8").trim().split("\n"),
+    [`:42|${remote}|--filter api test 1 1`, `:99|${remote}|--filter desktop test:e2e 1 1`]);
 });
 
 test("a typed recipe shares its coordinator admission across transport nonces", { timeout: 40_000 }, async t => {
