@@ -1000,7 +1000,7 @@ test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) =
   assert.equal(result.stdout, "");
 });
 
-/** Commit `root` as a repository so a stack lane can name its exact head (ISS-15294). */
+/** Commit `root` as a repository so a stack lane can name its exact head. */
 function committedHead(root) {
   const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=fixture.invalid', ...args], { encoding: 'utf8' });
   git('init', '-q');

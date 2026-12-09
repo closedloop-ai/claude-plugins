@@ -103,7 +103,7 @@ test('the machine stack lease encloses the heavy child after disk preflight', TI
   assert.equal(existsSync(marker), false);
 });
 
-test('ISS-15294 a shared stack lane without --stack-head is refused before the slot; with it the lease runs that exact head', TIMEOUT, () => {
+test('a shared stack lane without --stack-head is refused before the slot; with it the lease runs that exact head', TIMEOUT, () => {
   const root = lockRoot();
   const stack = join(root, 'stack.mjs');
   const marker = join(root, 'child-ran');

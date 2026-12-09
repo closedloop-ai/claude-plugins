@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { prCreateGuard } from "./pr-create-guard.mjs";
+import { prLaneLocalLimitation } from "../skills/vibe/scripts/pre-pr-lanes.mjs";
 import { resumedCodexReply } from "./codex-reply-test-fixtures.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 import { ciRepository, recordLanes } from "../lib/handoff/scripts/full-ci-fixture.mjs";
@@ -183,7 +184,7 @@ function packagePr(t, { declared = false, testScript = "vitest run", selection =
 const FULL_TEST = "pnpm turbo run test --filter=api --force";
 const COMPATIBILITY = "pnpm --filter=api test:compatibility";
 
-test("the PR hook offers opaque package checks on a displayless execution host", (t) => {
+test("the PR hook offers package checks on a host without the displayless harness; only one that could start Electron needs another host", (t) => {
   const r = packagePr(t);
   const originalPath = process.env.PATH;
   const platform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -195,7 +196,10 @@ test("the PR hook offers opaque package checks on a displayless execution host",
   });
   const refusal = r.guard("gh pr create --fill");
   assert.equal(refusal?.decision, "deny");
-  assert.match(refusal.systemMessage, /api#test \(can’t run on this machine, use a displayless Linux validation host with pre-pr-lanes\.mjs run --fleet-where remote\)/);
+  assert.match(refusal.systemMessage, /^- api#test$/m, "a non-Electron package check runs natively without the harness");
+  assert.doesNotMatch(refusal.systemMessage, /api#test \(can’t run on this machine/);
+  assert.equal(prLaneLocalLimitation({ kind: "package", command: "pnpm turbo run test --filter=desktop --force" }, r.worktree),
+    "use a displayless Linux validation host with pre-pr-lanes.mjs run --fleet-where remote", "a Desktop package check still needs a host with the harness");
 });
 
 const NATIVE_CONTEXT = "local-ci/vibe-receipt-v1";
