@@ -61,8 +61,8 @@ import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
-import { currentClaudeAccount } from "./cloud-account-pin.mjs";
-import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
+import { currentClaudeAccount, currentClaudeAccountIdentity } from "./cloud-account-pin.mjs";
+import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { dispatchReceiptName, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
@@ -379,14 +379,14 @@ function triggerAnswer(action, sent, result, timeout) {
  * then for each run its job_config is updated (connectors cleared, or set to the allow list) and it is run under
  * the machine lock. The run is bound by the id the run call returns.
  */
-export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeAccount, requestKey, beforeRun, afterRun } = {}) {
+export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeAccount, requestKey, beforeRun, afterRun, pool, onRetry } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
   const ccr = {
     environment_id: environment.id,
     session_context: { model: request.model, sources: [{ git_repository: { url: `https://github.com/${requireRepository(request)}` } }], allowed_tools: ["Bash", "Read", "Write", "Edit", "Glob", "Grep"] },
   };
   const { routineId, runId, sessionId } = await runOnStanding({
-    remote, home, environment, ccr, brief, allowlist: request.connectorAllowlist ?? [], label, account, requestKey, beforeRun, afterRun,
+    remote, home, environment, ccr, brief, allowlist: request.connectorAllowlist ?? [], label, account, requestKey, beforeRun, afterRun, pool, onRetry,
     waitMs: request.maxWallMs ?? DEFAULT_WALL_MS, refusal: (error) => createRefusal(error, environment, remote),
   });
   return { provider: "claude", taskId: runId, runId, sessionId, routineId, environment, startedAt: new Date().toISOString() };
@@ -591,7 +591,7 @@ export function followupClaude(sessionId, message, { run = runCommand, cwd, time
 export async function importAndSweep(request, receipt, { home = os.homedir(), remote = cliRemote(request.worktree), executor = chromeRemoval(), stderr, now, importer = importResult } = {}) {
   const imported = importer(request, receipt);
   if (receipt.provider === "claude") {
-    await markRun(home, receipt.runId ?? receipt.taskId, "imported", DEFAULT_WALL_MS);
+    await markRun(home, receipt.runId ?? receipt.taskId, "imported", DEFAULT_WALL_MS, receipt.routineId);
     await sweepRemovals({ home, remote, worktree: request.worktree, executor, ...(stderr ? { stderr } : {}), ...(now ? { now } : {}) });
   }
   return imported;
@@ -615,7 +615,7 @@ export async function abandonDispatch(request, { confirm = false, home = os.home
   if (!confirm) return unconfirmed("abandon", { receipt: receiptPath(request.worktree, request.ticket), from: receipt.status ?? null, to: abandoned.status, sweepsRoutines: abandoned.provider === "claude" });
   saveReceipt(request.worktree, request.ticket, abandoned);
   if (abandoned.provider === "claude") {
-    if (abandoned.status === "abandoned") await markRun(home, abandoned.runId ?? abandoned.taskId, "abandoned", DEFAULT_WALL_MS);
+    if (abandoned.status === "abandoned") await markRun(home, abandoned.runId ?? abandoned.taskId, "abandoned", DEFAULT_WALL_MS, abandoned.routineId);
     await sweepRemovals({ home, remote, worktree: request.worktree, executor, ...(stderr ? { stderr } : {}) });
   }
   return abandoned;
@@ -629,21 +629,23 @@ export async function abandonValidation(request, { confirm = false, home = os.ho
     ? boundProbeReceipt(base, validationLanes(withRepository(request)).lanes, readLedger(home), resolveClaudeEnvironment(request)) : base;
   const receipt = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
   const abandoned = receipt && (TERMINAL.has(receipt.status) ? receipt : { ...receipt, status: "abandoned", finishedAt: new Date().toISOString() });
-  const result = await releaseValidationReservation({ home, key, receiptFile: file, confirm, unconfirmed: (plan) => unconfirmed("abandon", plan), markRun: (runId) => markRun(home, runId, "abandoned", DEFAULT_WALL_MS),
-    receipt: abandoned && { plan: { receipt: file, from: receipt.status ?? null, to: abandoned.status, sweepsRoutines: true }, runId: abandoned.status === "abandoned" ? abandoned.runId ?? abandoned.taskId : null,
+  const result = await releaseValidationReservation({ home, key, receiptFile: file, confirm, unconfirmed: (plan) => unconfirmed("abandon", plan), markRun: (runId, routineId) => markRun(home, runId, "abandoned", DEFAULT_WALL_MS, routineId),
+    receipt: abandoned && { plan: { receipt: file, from: receipt.status ?? null, to: abandoned.status, sweepsRoutines: true }, routineId: abandoned.routineId, runId: abandoned.status === "abandoned" ? abandoned.runId ?? abandoned.taskId : null,
       write: () => writeFileSync(file, `${JSON.stringify(abandoned, null, 2)}\n`, { mode: 0o600 }) } });
-  if (!confirm || !abandoned) return result;
+  if (!confirm) return result;
   await sweepRemovals({ home, remote, worktree: request.worktree, executor, ...(stderr ? { stderr } : {}) });
+  if (!abandoned) return result;
   return result.released ? { ...abandoned, released: result.released, active: result.active } : abandoned;
 }
 
 /** The routine ledger, an adoption of the standing routine, a retirement, or a `get` proof pass over queued removals. */
-export async function routinesCommand({ adopt, retire, confirm, worktree, home = os.homedir(), remote = cliRemote(worktree), stderr } = {}) {
-  if (adopt) await adoptStanding({ home, remote, id: adopt });
+export async function routinesCommand({ adopt, retire, confirm, worktree, home = os.homedir(), remote = cliRemote(worktree), stderr, accountIdentity } = {}) {
+  if (adopt) await adoptStanding({ home, remote, id: adopt,
+    pool: accountIdentity && { ...accountIdentity({ home }), size: resolveClaudeRoutinePoolSize() } });
   const retired = retire === undefined ? undefined : await retireRoutine({ home, remote, id: retire });
   if (confirm) await sweepRemovals({ home, remote, worktree, executor: NO_EXECUTOR, ...(stderr ? { stderr } : {}) });
   const ledger = readLedger(home);
-  return { standing: ledger.standing, intents: ledger.intents, removal: ledger.removal, pending: pendingCount(ledger), ...(retired ? { retired } : {}) };
+  return { standing: ledger.standing, pool: ledger.pool, intents: ledger.intents, removal: ledger.removal, pending: pendingCount(ledger), ...(retired ? { retired } : {}) };
 }
 
 async function main(argv) {
@@ -667,11 +669,11 @@ async function main(argv) {
   }
   if (action === "routines") {
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
-    return routinesCommand({ adopt: values.adopt, retire: values.retire, confirm: values.confirm, worktree: request.worktree ?? process.cwd() });
+    return routinesCommand({ adopt: values.adopt, retire: values.retire, confirm: values.confirm, worktree: request.worktree ?? process.cwd(), accountIdentity: currentClaudeAccountIdentity });
   }
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
-  if (action === "validate") return validateCommit(raw);
+  if (action === "validate") return validateCommit(raw, { accountIdentity: currentClaudeAccountIdentity });
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
   if (action === "record-evidence") {
     if (!values["evidence-file"]) throw new Error("--evidence-file <json> is required");
@@ -706,7 +708,7 @@ async function main(argv) {
     const finished = await pollTask(started, routed, { remote: cliRemote(request.worktree), codex: (id) => codexStatus(id, { cwd: request.worktree }),
       resume: "run cloud-worker.mjs poll with the same --request; its saved receipt resumes this poll" });
     saveReceipt(request.worktree, request.ticket, finished);
-    if (finished.provider === "claude") await markRun(os.homedir(), finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS);
+    if (finished.provider === "claude") await markRun(os.homedir(), finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId);
     return finished;
   }
   if (action === "import") {
@@ -1044,7 +1046,7 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
 }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
-export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeAccount } = {}) {
+export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeAccount, accountIdentity } = {}) {
   validateValidationRequest(request);
   const digest = sha256(JSON.stringify(request));
   const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
@@ -1056,12 +1058,13 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   for (const warning of warnings) report(warning);
   const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
   const env = resolveClaudeEnvironment(routed);
+  const pool = accountIdentity && { ...accountIdentity({ home }), size: resolveClaudeRoutinePoolSize() };
   const ledger = () => readLedger(home);
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
   const resume = `run the same cloud-worker.mjs validate --request again; its receipt ${selected} resumes this poll`;
-  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, remote, signal, warnings, timeoutMs: DEFAULT_WALL_MS,
+  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
       if (outcomeArtifact(routed) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+routed.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
@@ -1072,13 +1075,13 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       const subject = proof ? { ...routed, branch: proof.branch } : routed;
       const brief = validationBrief(routed, managedHost, proof?.branch, digest);
       const started = await retryValidationLaunch(() => startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote, home,
-        account: currentAccount, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` }),
+        account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` }),
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
       return { ...started, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
     },
     poll: (started) => pollTask(started, routed, { remote, resume, waitForVisibility: true, ...(sleep ? { sleep } : {}), ...(now ? { now } : {}) }),
     archiveProblem: (sessionId) => archivedInitError(remote, sessionId),
-    mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS),
+    mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
     parse(finished) {
       let log;
       try { log = remote("get_run_log", { session_id: finished.sessionId }); }

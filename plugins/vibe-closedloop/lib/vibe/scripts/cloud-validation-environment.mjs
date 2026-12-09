@@ -308,18 +308,21 @@ export function boundProbeReceipt(file, lanes, state, env) {
 }
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
-export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, signal, remote, timeoutMs,
+export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, pool, signal, remote, timeoutMs,
   start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [] }) {
   const state = ledger();
   const pin = state.environmentPin;
+  const binding = pin ?? (pool ? { accountUuid: pool.accountUuid, environmentId: env.id } : null);
   file = boundProbeReceipt(file, lanes, state, env);
   const verifyAccount = () => {
+    if (binding) {
+      const problem = checkEnvironmentPin(env, binding, currentAccount({ home }));
+      if (problem) throw problem;
+    }
     if (!pin) {
       if (ledger().environmentPin) throw new Error("validation account was pinned during admission; retry the exact request");
       return;
     }
-    const problem = checkEnvironmentPin(env, pin, currentAccount({home}));
-    if (problem) throw problem;
     const latest = ledger().environmentPin;
     if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId) throw new Error("validation account or environment changed during admission");
   };
@@ -341,7 +344,8 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       started = regularJson(file);
       if (started.requestDigest !== digest) throw new Error("validation receipt belongs to another request; refusing replay");
       const owner = receiptBinding(started, ledger());
-      if ((pin || owner || requiredCloudEnvironment(lanes).length) && (!pin || owner?.accountUuid !== pin.accountUuid || owner.environmentId !== env.id)) {
+      if ((binding || owner || requiredCloudEnvironment(lanes).length)
+          && (!binding || owner?.accountUuid !== binding.accountUuid || owner.environmentId !== env.id)) {
         throw new Error("validation receipt account or environment differs from the current verified pin");
       }
       if (TERMINAL.has(started.status) && started.status !== "completed") throw new Error(`cloud validation already ended: ${endedDetail(started)}`);
@@ -354,12 +358,12 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     if (!started) {
       started = await start((launch,requirements) => {
         // The provider builds this binding under its routine lock. A repin before dispatch cannot move the run.
-        if (pin ? launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== env.id : launch?.accountUuid !== undefined) {
+        if (binding ? launch?.accountUuid !== binding.accountUuid || launch?.environmentId !== env.id : launch?.accountUuid !== undefined) {
           throw new Error("validation account or environment changed before launch");
         }
         return launching(launch,requirements);
       }, launchRefused);
-      started = { ...started, ...(pin ? {accountUuid: pin.accountUuid} : {}), requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
+      started = { ...started, ...(binding ? {accountUuid: binding.accountUuid} : {}), requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
     }

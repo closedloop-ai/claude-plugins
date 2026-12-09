@@ -12,7 +12,7 @@ export const REPIN_CLAUDE_ENV = "Re-pin the environment for this account with cl
 const pinError = (code, detail) => Object.assign(new Error(`${code}: ${detail} ${REPIN_CLAUDE_ENV}`), { code });
 
 /** Identify the current Claude account without reading tokens or echoing login metadata. */
-export function currentClaudeAccount({ home = os.homedir(), run = spawnSync, profile = readOAuthProfile } = {}) {
+export function currentClaudeAccountIdentity({ home = os.homedir(), run = spawnSync, profile = readOAuthProfile } = {}) {
   const result = run("claude", ["auth", "status", "--json"], {
     cwd: home, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -20,7 +20,7 @@ export function currentClaudeAccount({ home = os.homedir(), run = spawnSync, pro
     if (result.status !== 0) throw new Error("status refused");
     const status = capturedJson(result.stdout);
     if (status.loggedIn !== true || status.authMethod !== "claude.ai" || !status.storedClaudeAiLogin) throw new Error("no active Claude login");
-    if (UUID.test(status.accountUuid ?? "")) return status.accountUuid.toLowerCase();
+    if (UUID.test(status.accountUuid ?? "")) return { accountUuid: status.accountUuid.toLowerCase(), email: status.email };
     // Claude's CLI verifies the active login. Older versions keep the UUID only
     // in the same configuration's OAuth profile, so bind it to that live login.
     const config = status.configDirectory;
@@ -30,10 +30,15 @@ export function currentClaudeAccount({ home = os.homedir(), run = spawnSync, pro
     if (!UUID.test(account?.accountUuid ?? "") || !status.email || account.emailAddress?.toLowerCase() !== status.email.toLowerCase()) {
       throw new Error("unverified OAuth identity");
     }
-    return account.accountUuid.toLowerCase();
+    return { accountUuid: account.accountUuid.toLowerCase(), email: status.email };
   } catch {
     throw pinError(CLOUD_ACCOUNT_UNVERIFIED, "The active Claude login could not be verified against its account profile.");
   }
+}
+
+/** Account identifier used for pinning and comparing existing receipts. */
+export function currentClaudeAccount(options = {}) {
+  return currentClaudeAccountIdentity(options).accountUuid;
 }
 
 function readOAuthProfile(file) {
