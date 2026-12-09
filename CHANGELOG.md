@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.132
+
+#### Fixed
+
+- ISS-15540: `codex-reviewer.mjs run` takes `--effort` (minimal, low, medium, high or xhigh; default high) and passes it to the reviewer's turn. An unknown effort is refused before any client opens.
+- ISS-15540: `--role` accepts the agent name, that name without `vibe-`, or a short role (`verifier`, `guardrails`, `adversarial`, `storybook`). An unknown or ambiguous role, such as `reviewer`, is refused with the accepted values.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 28 words longer than v1.1.131. The count excludes the generated ClosedLoop edition.
+
 ### vibe-closedloop-provider v1.0.15
 
 - ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.

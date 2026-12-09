@@ -23,6 +23,21 @@ export const REVIEW_ROLES = Object.freeze([
   "vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker",
 ]);
 
+const ROLE_ALIASES = Object.freeze({
+  verifier: "vibe-verify-worker", guardrails: "vibe-guardrails-reviewer", adversarial: "vibe-adversarial-reviewer",
+  storybook: "vibe-storybook-decomposer",
+});
+
+/** The agent a review `--role` names: its agent name, that name without `vibe-`, or a short role such as `verifier`. */
+export function resolveReviewRole(role) {
+  if (role === "visual-qa-critic" || REVIEW_ROLES.includes(role)) return role;
+  const resolved = ROLE_ALIASES[role] ?? REVIEW_ROLES.find((name) => name === `vibe-${role}`);
+  if (resolved) return resolved;
+  const accepted = ["visual-qa-critic", ...REVIEW_ROLES, ...Object.keys(ROLE_ALIASES)];
+  throw new Error(`Unknown review role: ${role}. Use one of ${accepted.join(", ")}`
+    + (role === "reviewer" ? "; reviewer is ambiguous: name guardrails or adversarial" : ""));
+}
+
 function findingShapeProblems(findings, worktree) {
   if (!Array.isArray(findings)) return ["structured findings are missing; [] is required when none were found"];
   return findings.flatMap((finding, index) => {
