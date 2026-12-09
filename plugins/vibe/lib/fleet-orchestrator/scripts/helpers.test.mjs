@@ -338,7 +338,7 @@ exec "${git}" "$@"
   assert.deepEqual(readFileSync(ledger), before);
 });
 
-test('ISS-14222 scratch lease refusal names both machine-local proof paths and keeps cwd and ended guards', (t) => {
+test('scratch lease refusal names both machine-local proof paths and keeps cwd and ended guards', (t) => {
   const dir = tempDir(t);
   const worktree = path.join(dir, 'remote-writer-worktree');
   mkdirSync(worktree);
@@ -678,7 +678,7 @@ test('a helper whose result was accepted and that still runs is a stop candidate
   assert.deepEqual(stopCandidates({ x: { startedAt: 'a' } }, Date.now()), [], 'a running helper with no accepted result is not idle');
 });
 
-test('ISS-14117 an interrupted reviewer closes through recorded abandonment without becoming accepted', (t) => {
+test('an interrupted reviewer closes through recorded abandonment without becoming accepted', (t) => {
   const dir = tempDir(t);
   const source = path.join(dir, 'source-abandoned');
   mkdirSync(source);

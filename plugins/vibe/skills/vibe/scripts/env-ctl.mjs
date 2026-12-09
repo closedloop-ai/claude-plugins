@@ -35,6 +35,7 @@
 // (an org that could not be chosen, an identity refusal): the evidence is in
 // the object, and the script wrote no words for the person.
 
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -191,11 +192,19 @@ export function createEnvCtl({
       throw new Error(`origin (${origin}) is not a GitHub repository.`);
     }
   };
-  // The branch `origin/HEAD` names (the repository's default branch), else main.
-  const defaultBranch = (worktree) => {
-    const head = run("git", ["-C", worktree, "rev-parse", "--abbrev-ref", "origin/HEAD"]);
-    const name = head.status === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
-    return name && name !== "HEAD" ? name : "main";
+  const defaultBranch = worktree => {
+    let runnerError;
+    const branch = defaultBranchName((...args) => {
+      try {
+        const result = run("git", ["-C", worktree, ...args]);
+        return result.status === 0 ? result.stdout : null;
+      } catch (error) {
+        runnerError ??= error;
+        return null;
+      }
+    });
+    if (runnerError) throw runnerError;
+    return branch;
   };
   const noEnvironment = () => ({ status: Status.Blocked,
     error: "This session has no hosted environment: no provider recipe names one for the repository." });
@@ -296,7 +305,7 @@ export function createEnvCtl({
       ...(dispatched.code ? { code: dispatched.code } : {}), ...(dispatched.problems ? { problems: dispatched.problems } : {}) };
     const missing = [...workflowInputs.required].filter((name) => !dispatched.inputNames.includes(name));
     if (missing.length > 0) return { status: Status.Blocked, error: `The request workflow requires inputs the session does not send: ${missing.join(", ")}.` };
-    const started = gh(["workflow", "run", dispatched.workflow, "--repo", activeRepo, "--ref", dispatched.ref ?? "main", "--json"], { input: read(out) });
+    const started = gh(["workflow", "run", dispatched.workflow, "--repo", activeRepo, "--ref", dispatched.ref ?? defaultBranch(worktree), "--json"], { input: read(out) });
     if (started.status !== 0) return { status: Status.Blocked, error: tailLines(started.stderr || started.stdout, 3) };
     const timing = { pollSeconds, findSeconds, giveUpSeconds };
     const requestRun = await findRun(dispatched.workflow, dispatched.requestId, timing);

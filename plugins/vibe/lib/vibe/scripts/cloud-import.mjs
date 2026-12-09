@@ -3,6 +3,7 @@
 // (`complete-from-commit`), and hold PR progression until the import witness, handoff gate and independent review
 // match. cloud-worker.mjs re-exports every entry point here and owns the CLI.
 
+import { defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -15,8 +16,12 @@ import { reviewReceiptProblems, verifiedReviewModel } from "../../handoff/script
 import { provenanceProblem } from "./cloud-repository.mjs";
 import { validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { FABLE_REVIEW_MODELS } from "./review-models.mjs";
-import { sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
-import { COMMAND_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
+import { CloudSetupError } from "./cloud-environment.mjs";
+import { findRun } from "./cloud-validation-admission.mjs";
+import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
+import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
+import { COMMAND_MS, MAX_WALL_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
   runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
 
 function requireClean(worktree) {
@@ -192,6 +197,21 @@ function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
     && validSourceIdentity(witness.importedSource);
 }
 
+/** Return cloud evidence proven to belong to the recorded merged PR, ready for archival. */
+export function importedBranchState(worktree, ticket, head) {
+  const witnessFile = importWitnessPath(worktree);
+  const receiptFile = ticket ? receiptPath(worktree, ticket) : null;
+  if (!existsSync(witnessFile) && !(receiptFile && existsSync(receiptFile))) return [];
+  if (!receiptFile || !existsSync(witnessFile)) throw new Error("Branch move needs the prior cloud dispatch and import witness together.");
+  const receiptBytes = readFileSync(receiptFile);
+  const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
+  if (!importMatchesReceipt(witness, JSON.parse(receiptBytes), ticket, receiptBytes)
+    || !validSourceIdentity(witness.reviewedSource) || !sameSource(witness.reviewedSource, committedSourceIdentity(worktree, head))) {
+    throw new Error("Branch move cannot archive cloud evidence for a different pull request head.");
+  }
+  return [receiptFile, witnessFile];
+}
+
 /**
  * Verify the worktree's completed import, immutable dispatch request and completed exact-result lane receipt.
  * Imported work can proceed to local handoff for this ticket without granting a human placement override.
@@ -235,7 +255,7 @@ export function verifyCloudImportPlacement(worktree, ticket, requestFile, laneRe
 }
 
 /** Bind the cloud import to the exact source that passed the existing local handoff gate. */
-export function refreshImportWitness(worktree, { bodyFile, title, base = "main", gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
+export function refreshImportWitness(worktree, { bodyFile, title, base = defaultBranchName((...args) => git(worktree, args)), gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
   const record = readSessionRecord(worktree);
   if (!record?.liveTicket) throw new Error("cloud import requires a Vibe ticket");
   requireVibeSession(worktree, record.liveTicket);
@@ -255,7 +275,7 @@ export function refreshImportWitness(worktree, { bodyFile, title, base = "main",
 }
 
 /** PR-hook admission for cloud work; ordinary Vibe sessions have no cloud receipt. */
-export function cloudPrProblem(worktree, { base = "main", bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
+export function cloudPrProblem(worktree, { base = defaultBranchName((...args) => git(worktree, args)), bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
   try {
     const record = readSessionRecord(worktree);
     const ticket = record?.liveTicket;
@@ -264,9 +284,14 @@ export function cloudPrProblem(worktree, { base = "main", bodyFile, title, gate 
     const witnessFile = importWitnessPath(worktree);
     if (!existsSync(receiptFile) && !existsSync(witnessFile)) return null;
     requireVibeSession(worktree, ticket);
-    if (!existsSync(receiptFile) || !existsSync(witnessFile)) return "completed cloud task has no imported source witness";
+    if (!existsSync(receiptFile)) return "completed cloud task has no imported source witness";
     const receiptBytes = readFileSync(receiptFile);
     const receipt = JSON.parse(receiptBytes);
+    if (!existsSync(witnessFile)) {
+      return receipt.status === "abandoned" && receipt.errorCode === CloudSetupError.RunNotCreated
+        && Number.isFinite(Date.parse(receipt.uncreatedVerifiedAt)) && canVerifyUncreatedDispatch(receipt) && hasKeepLocalRuling(worktree, ticket)
+        ? null : "completed cloud task has no imported source witness";
+    }
     const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
     if (!importMatchesReceipt(witness, receipt, ticket, receiptBytes)) return "cloud import witness does not match the completed provider result";
     if (!witness.reviewedSource || !sameSource(witness.reviewedSource, sourceIdentity(worktree))) return "cloud import witness is stale for the current source; refresh after handoff";
@@ -278,6 +303,70 @@ export function cloudPrProblem(worktree, { base = "main", bodyFile, title, gate 
   } catch (error) { return `cloud PR readiness could not be verified: ${firstLine(error?.message ?? error)}`; }
 }
 
+/** An acknowledgement naming only a session can precede creation of an actual provider run. */
+function canVerifyUncreatedDispatch(receipt) {
+  return receipt.provider === "claude" && !receipt.logFetched && !receipt.commit && !receipt.remoteStatus
+    && typeof receipt.routineId === "string" && receipt.routineId.length > 0
+    && /^cse_[A-Za-z0-9]+$/.test(receipt.sessionId ?? "") && receipt.sessionId === receipt.runId && receipt.runId === receipt.taskId;
+}
+
+/** Use the owning fleet board and its original operator quotation. */
+function hasKeepLocalRuling(worktree, ticket) {
+  const programs = worktreePrograms(worktree);
+  if (programs.length !== 1) return false;
+  const [program] = programs;
+  const board = JSON.parse(readFileSync(path.join(program, "board.json"), "utf8"));
+  const decision = board.placements?.[ticket];
+  if (decision?.placement !== "cloud" || decision.imported || !decision.keepLocal) return false;
+  const rulings = path.join(program, "rulings.md");
+  return existsSync(rulings) && exactOperatorRuling(readFileSync(rulings, "utf8"), {
+    quote: decision.keepLocal.reason, source: decision.keepLocal.source, ticket,
+  });
+}
+
+/** Retire an abandoned acknowledgement after checking its provider, Git result branch and board ruling.
+ * Requests take the worktree and ticket, plus the original dispatch inputs for a legacy receipt without its branch.
+ */
+export function retireUncreatedDispatch(request, { confirm = false, remote, now = Date.now } = {}) {
+  const { worktree, ticket } = request;
+  requireVibeSession(worktree, ticket);
+  const file = receiptPath(worktree, ticket);
+  const bytes = readFileSync(file, "utf8");
+  const receipt = JSON.parse(bytes);
+  if (receipt.status !== "abandoned" || !canVerifyUncreatedDispatch(receipt) || existsSync(importWitnessPath(worktree))) {
+    throw new Error("only an abandoned acknowledgement with no cloud result can be retired as uncreated");
+  }
+  if (!hasKeepLocalRuling(worktree, ticket)) throw new Error("retiring an uncreated dispatch requires the owning board's operator keep-local ruling");
+  const run = findRun((action, payload) => {
+    const response = remote(action, payload);
+    if (!Array.isArray(response?.data)) throw new Error("the provider did not return a run inventory");
+    return response;
+  }, receipt.routineId, receipt.runId, receipt.sessionId);
+  if (run) throw new Error("the provider lists this dispatch; keep its cloud import protection");
+  const startedAt = Date.parse(receipt.startedAt);
+  if (!Number.isFinite(startedAt) || now() - startedAt < MAX_WALL_MS) throw new Error("the provider could still create this run within its dispatch window");
+  try {
+    remote("get_run_log", { session_id: receipt.sessionId });
+    throw new Error("the provider still recognizes this cloud session; keep its cloud import protection");
+  } catch (error) {
+    if (error?.httpStatus !== 404) throw error;
+  }
+  let branch = receipt.resultBranch;
+  if (!branch) {
+    const original = hydrateCloudRequest(request, { requireCurrentSource: false });
+    if (original.provider !== receipt.provider || requestDigest(original) !== receipt.requestDigest) throw new Error("retiring a legacy dispatch requires its original request");
+    verifyRepository(worktree, original.repository);
+    branch = original.branch;
+  }
+  if (!/^cloud\/[a-z0-9][a-z0-9-]*$/.test(branch ?? "")) throw new Error("cannot verify the abandoned dispatch's cloud result branch");
+  if (git(worktree, ["ls-remote", "--refs", "origin", `refs/heads/${branch}`])) throw new Error("the cloud result branch exists; keep its cloud import protection");
+  if (!confirm) return unconfirmed("retire-uncreated", { receipt: file, errorCode: CloudSetupError.RunNotCreated });
+  if (readFileSync(file, "utf8") !== bytes || existsSync(importWitnessPath(worktree))) throw new Error("the cloud dispatch changed during verification");
+  const retired = { ...receipt, errorCode: CloudSetupError.RunNotCreated, uncreatedVerifiedAt: new Date(now()).toISOString() };
+  saveReceipt(worktree, ticket, retired);
+  return retired;
+}
+
 /** Refuse PR progression until author, independent review and final handoff evidence match. */
 export function readyForPr(request, { bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes, receiptReader = readReceipt } = {}) {
   const record = requireVibeSession(request.worktree, request.ticket);
@@ -285,7 +374,7 @@ export function readyForPr(request, { bodyFile, title, gate = handoffGateProblem
   verifyRepository(request.worktree, request.repository);
   const receipt = receiptReader(request.worktree, request.ticket);
   if (receipt.provider !== request.provider || receipt.requestDigest !== requestDigest(request) || receipt.status !== "completed") throw new Error("PR refused: completed matching cloud receipt is missing");
-  const problem = cloudPrProblem(request.worktree, { base: "main", bodyFile, title, gate, reviews });
+  const problem = cloudPrProblem(request.worktree, { bodyFile, title, gate, reviews });
   if (problem) throw new Error(`PR refused: ${problem}`);
   return { ready: true, branch: record.branch };
 }

@@ -254,10 +254,13 @@ export async function releaseValidationReservation({ home, key, receiptFile, rec
 const LIST_RUNS_PAGES = 10;
 class IncompleteRunInventory extends Error {}
 /** A routine's run by id: the standing routine serves every run, so pages after the newest are read too. */
-function *routineRuns(remote,routineId) {
+export function *routineRuns(remote, routineId, { complete = false } = {}) {
   let cursor;
   for (let page = 0; page < LIST_RUNS_PAGES; page += 1) {
     const listed = remote("list_runs", { trigger_id: routineId, ...(cursor ? { cursor } : {}) });
+    if (complete && (!Array.isArray(listed?.data) || listed.has_more && !listed.next_cursor)) {
+      throw new IncompleteRunInventory("routine run inventory could not be read in full");
+    }
     yield* listed?.data ?? [];
     if (!listed?.next_cursor) return;
     cursor = listed.next_cursor;
@@ -266,8 +269,8 @@ function *routineRuns(remote,routineId) {
 }
 
 /** Find an exact run id, including older pages on a shared standing routine. */
-export function findRun(remote,routineId,runId) {
-  for (const run of routineRuns(remote,routineId)) if (run.id === runId) return run;
+export function findRun(remote,routineId,runId,sessionId) {
+  for (const run of routineRuns(remote,routineId)) if (run.id === runId || (sessionId && run.session_id === sessionId)) return run;
 }
 
 /** Retry an incomplete bounded inventory until the original deadline. An unseen run may still be active. */
@@ -275,7 +278,7 @@ export async function visibleRun(remote, receipt, {waitForVisibility, deadline, 
   for (;;) {
     let incomplete = false;
     try {
-      const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId);
+      const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId, receipt.sessionId);
       if (run || !waitForVisibility) return {run};
     } catch (error) {
       if (!(error instanceof IncompleteRunInventory) || !waitForVisibility) throw error;

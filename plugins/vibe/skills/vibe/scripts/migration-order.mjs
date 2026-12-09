@@ -13,6 +13,7 @@
 // Prints one JSON object {ok, problems}; exits 1 when a migration sorts too early.
 // A missing main ref is not checked (nothing to compare against) and says so.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -33,8 +34,9 @@ export function migrationOf(file) {
 }
 
 /** Problems with the migrations `worktree`'s branch adds, against `main`. */
-export function migrationOrderProblems(worktree, main = "origin/main") {
+export function migrationOrderProblems(worktree, main) {
   const git = (args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  main ??= comparisonRef((...args) => git(args));
   try {
     git(["rev-parse", "--verify", "--quiet", `${main}^{commit}`]);
   } catch {

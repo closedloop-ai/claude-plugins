@@ -135,7 +135,7 @@ import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLo
 export { laneWriteRefusal, readRecords };
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
-import { commandOnPath, displaylessElectronLaunch, hasDisplaylessElectronHarness, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
+import { commandOnPath, electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
 import { declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
@@ -190,7 +190,9 @@ export function prLaneLocalLimitation(lane, worktree) {
   if (lane.kind === "workflow") return "use the CI runner or remote workflow replay";
   if (fleetHeavyPolicy(process.env, undefined, worktree).barred) return "use a machine that can run heavy checks";
   if (!commandOnPath("pnpm")) return "pnpm is unavailable";
-  if (!hasDisplaylessElectronHarness()) return "use a displayless Linux validation host with pre-pr-lanes.mjs run --fleet-where remote";
+  if (!hasDisplaylessElectronHarness() && electronLaunchRisk(["sh", "-c", lane.command ?? ""], worktree)) {
+    return "use a displayless Linux validation host with pre-pr-lanes.mjs run --fleet-where remote";
+  }
   return null;
 }
 
@@ -723,7 +725,7 @@ async function main(argv) {
             if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
             if (values.recipe || fleet?.witnessNonce) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());
             if (fleet) return spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' });
-            const launch = displaylessElectronLaunch("sh", ["-c", values.command.trim()]);
+            const launch = hostPayloadLaunch("sh", ["-c", values.command.trim()], { cwd: tree });
             const local = spawnSync(launch.bin, launch.args, { cwd: tree, env: launch.env, stdio: "inherit" });
             if (local.error) throw local.error;
             return local;

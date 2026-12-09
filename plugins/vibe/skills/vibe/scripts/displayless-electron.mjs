@@ -12,6 +12,12 @@ xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"`;
 
 export const DESKTOP_RUN_ELSEWHERE = "in cloud validation, which runs the whole Desktop suite, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote";
 export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness on this machine and vibe never launches Electron natively; recorded not-run here, which satisfies nothing: run it ${DESKTOP_RUN_ELSEWHERE}`;
+export const NATIVE_DESKTOP_SLOT = "a macOS host that runs native Desktop e2e takes it only through the provider's native Desktop e2e slot, never a fleet heavy slot";
+const DESKTOP_WORD = /(?:^|[/@=:])desktop(?:$|[/:])/;
+const ELECTRON_BIN = /^electron(?:\.exe)?$/;
+const E2E_SCRIPT = /^test:(?:e2e(?::\S+)?|web-smoke)$/;
+const RECURSIVE_RUN = new Set(["-r", "--recursive", "turbo", "--workspaces", "-ws", "run-many", "lerna"]);
+const WITNESS_ENTRY = /(?:^|\/)lane-run-witness\.mjs$/;
 
 // Only an actual package-manager E2E script in one unambiguous workspace can earn evidence.
 function e2eTestInvocation(lane) {
@@ -70,6 +76,50 @@ export function hasDisplaylessElectronHarness(platform = process.platform, onPat
 
 export function requireDisplaylessElectronHarness() {
   if (!hasDisplaylessElectronHarness()) throw new Error(NOT_RUN_NO_DESKTOP_HARNESS);
+}
+
+/** The payload's own words, its expanded shell payloads, and a fleet lane witness's encoded command. */
+function payloadWords(argv) {
+  const words = [...argv];
+  const quoted = argv.map(word => `'${String(word).replaceAll("'", "'\\''")}'`).join(" ");
+  for (const segment of commandSegments(quoted, { expandShellPayloads: true })) words.push(...segment.words);
+  const witness = argv.findIndex(word => WITNESS_ENTRY.test(word));
+  if (witness >= 0 && argv[witness + 1] === "slot-run" && argv[witness + 5]) {
+    const command = Buffer.from(argv[witness + 5], "base64url").toString("utf8");
+    words.push(command);
+    for (const segment of commandSegments(command, { expandShellPayloads: true })) words.push(...segment.words);
+  }
+  return words.map(String);
+}
+
+/** Why `argv` run in `cwd` could start Electron, or null; it judges words only, so an opaque script it runs is not read. */
+export function electronLaunchRisk(argv, cwd = process.cwd()) {
+  if (path.basename(cwd) === "desktop") return `it runs in the Desktop directory ${cwd}`;
+  const words = payloadWords(argv);
+  const electron = words.find(word => ELECTRON_BIN.test(path.basename(word)));
+  if (electron) return `it runs ${electron}`;
+  const desktop = words.find(word => DESKTOP_WORD.test(word));
+  if (desktop) return `it names the Desktop workspace (${desktop})`;
+  const lanes = words.filter(word => E2E_SCRIPT.test(word));
+  if (lanes.length && words.some(word => RECURSIVE_RUN.has(word))) return `it runs ${lanes[0]} across workspaces, the Desktop one included`;
+  return null;
+}
+
+/** The refusal for a payload that could start Electron on a host without the displayless harness. */
+export function nativeElectronRefusal(risk) {
+  return `${NOT_RUN_NO_DESKTOP_HARNESS}; ${NATIVE_DESKTOP_SLOT}. This payload could start Electron: ${risk}`;
+}
+
+/**
+ * How this host runs `bin args`: inside the private display where the harness exists; elsewhere directly, unless the
+ * payload could start Electron, which is refused before it starts.
+ */
+export function hostPayloadLaunch(bin, args, { cwd = process.cwd(), inheritedEnv = process.env, words = [bin, ...args],
+  harness = hasDisplaylessElectronHarness() } = {}) {
+  if (harness) return displaylessElectronLaunch(bin, args, inheritedEnv);
+  const risk = electronLaunchRisk(words, cwd);
+  if (risk) throw new Error(nativeElectronRefusal(risk));
+  return { bin, args, env: { ...inheritedEnv } };
 }
 
 /** Launch within the repository's private D-Bus, keyring and Xvfb session. */

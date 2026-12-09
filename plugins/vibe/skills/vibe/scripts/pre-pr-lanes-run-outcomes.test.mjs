@@ -204,6 +204,58 @@ test("AC-3 a reserved exit from the lane payload is a failure after admission", 
   assert.deepEqual(repo.records().map(({ result }) => result), ["fail"]);
 });
 
+test("ISS-15294 a host without the displayless harness runs a plain lane natively and refuses a Desktop lane before the slot, recording no fail", TIMEOUT, (t) => {
+  const f = fleetFixture();
+  runRealNodeEval(f);
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const ran = path.join(f.root, "ran");
+  const desktop = "pnpm --filter desktop test:e2e";
+  const repo = lanes(t, [touch(ran), desktop]);
+  const darwin = path.join(f.root, "darwin.cjs");
+  writeFileSync(darwin, 'Object.defineProperty(process, "platform", { value: "darwin" });\n');
+  const env = { PATH: `${path.join(f.root, "bin")}${path.delimiter}${process.env.PATH}`, SLOT_LOCK_DIR: path.join(f.root, "locks"),
+    NODE_OPTIONS: `--require ${JSON.stringify(darwin)}` };
+  const fleet = ["--fleet-where", "local", "--fleet-orch", f.orch, "--fleet-owner", "w1"];
+
+  const refused = repo.run(desktop, fleet, env);
+  assert.equal(refused.status, 78, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /displayless Linux Electron harness.*native Desktop e2e slot/);
+  assert.match(refused.stdout, /^REFUSED-LANE pnpm --filter desktop test:e2e \(fleet slot exit 78: .*the lane never started, nothing recorded\)$/m);
+  assert.deepEqual(repo.records(), [], "a refusal before the payload starts is never a fail row");
+
+  const plain = repo.run(touch(ran), fleet, env);
+  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+  assert.equal(readFileSync(ran, "utf8"), "ran");
+  assert.deepEqual(repo.records().map(({ command, result }) => ({ command, result })), [{ command: touch(ran), result: "pass" }]);
+
+  const direct = repo.run(desktop, [], env);
+  assert.notEqual(direct.status, 0);
+  assert.match(direct.stderr, /native Desktop e2e slot/);
+  assert.deepEqual(repo.records().map(({ result }) => result), ["pass"], "the direct local path refuses the Desktop lane before it starts, too");
+});
+
+test("ISS-15294 a fail row left by an earlier refusal is superseded by a later pass of the same lane at the head", TIMEOUT, (t) => {
+  const f = fleetFixture();
+  runRealNodeEval(f);
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const ready = path.join(f.root, "ready");
+  const lane = `node -e "process.exit(require('node:fs').existsSync(${JSON.stringify(ready).replaceAll('"', "'")}) ? 0 : 78)"`;
+  const repo = lanes(t, [lane]);
+  const env = { PATH: `${path.join(f.root, "bin")}${path.delimiter}${process.env.PATH}`, SLOT_LOCK_DIR: path.join(f.root, "locks") };
+  const fleet = ["--fleet-where", "local", "--fleet-orch", f.orch, "--fleet-owner", "w1"];
+  const stale = repo.run(lane, fleet, env);
+  assert.equal(stale.status, 1, "fixture: the old in-slot refusal surfaced as a started lane's reserved exit");
+  assert.deepEqual(repo.records().map(({ result }) => result), ["fail"]);
+  assert.match(repo.check().stdout, /1 lanes, 1 missing/);
+  writeFileSync(ready, "");
+  const passed = repo.run(lane, fleet, env);
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.deepEqual(repo.records().map(({ command, head, result }) => ({ command, head, result })), [{ command: lane, head: repo.head, result: "pass" }],
+    "the later pass replaces the fail row for the same lane and scope");
+  const check = repo.check();
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+});
+
 test("AC-18 fleet reports a live heavy waiter only when a configured slot is free", TIMEOUT, (t) => {
   const f = fleetFixture("HEAVY_SLOTS=2\n");
   t.after(() => rmSync(f.root, { recursive: true, force: true }));

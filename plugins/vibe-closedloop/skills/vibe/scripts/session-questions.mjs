@@ -133,7 +133,7 @@ export function answerQuestion(questions, { key, answer, now = new Date().toISOS
 
 /** A program ruling may locate a native user reply. Its quote alone carries no authority. */
 function programCiSources(bound, replies) {
-  const sources = new Map([[bound.chat, new Set(replies)]]);
+  const sources = new Map([bound.chat, bound.writer].map(chat => [chat, new Set(replies)]));
   let rules;
   try { rules = readFileSync(path.join(bound.dir, "rulings.md"), "utf8"); }
   catch { return sources; }
@@ -154,7 +154,7 @@ function programCiReply(bound, existing, replies, home, latest) {
   const before = Date.parse(existing.askedAt);
   if (!bound || !Number.isFinite(before)) return latest?.text ?? null;
   for (const [chat, choices] of programCiSources(bound, replies)) {
-    for (const { file, runtime } of nativeReplyTranscripts({ home, env: {}, chat, notBefore: before })) {
+    for (const { file, runtime } of nativeReplyTranscripts({ home, env: {}, chat, notBefore: before - 2000 })) {
       for (const record of userReplyRecords(file, undefined, chat, runtime, { interactiveOnly: true })) {
         const when = Date.parse(record.timestamp);
         if (!(when > before) || !choices.has(record.text)) continue;

@@ -62,6 +62,7 @@
 // given. A direct caller can name any file through `--rulings`: the guard cannot verify that a local file is the program rulings or the ticket body; fleet.sh always passes the program rulings.
 // Usage errors exit 2.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -108,17 +109,12 @@ function gitStatus(repo, args) {
 function captureFacts(repo, ref) {
   const cannotTell = () => refused(`cannot tell whether ${ref} is a main commit in ${repo}: no origin default branch.`);
   let sha;
-  let defaultRef;
   try {
     sha = git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   } catch {
     throw cannotTell();
   }
-  try {
-    defaultRef = git(repo, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
-  } catch {
-    defaultRef = "refs/remotes/origin/main";
-  }
+  const defaultRef = comparisonRef((...args) => git(repo, args));
   if (gitStatus(repo, ["rev-parse", "--verify", "--quiet", `${defaultRef}^{commit}`]) !== 0) throw cannotTell();
   const ancestor = gitStatus(repo, ["merge-base", "--is-ancestor", sha, defaultRef]);
   if (ancestor !== 0 && ancestor !== 1) throw cannotTell();

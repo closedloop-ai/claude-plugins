@@ -192,12 +192,12 @@ function writeJson(file, value) {
   writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
 }
 
-test("new requires a seeded or blank mode and records the branch's Vercel URLs", (t) => {
+test("new defaults to blank mode and records the branch's Vercel URLs", (t) => {
   const { home, checkout } = setup(t);
   rememberRepo(home, checkout);
   const missing = runNode(SCRIPT, ["new", "--slug", "no-mode", "--summary", "x", ...OPERATOR_ARGS], home);
-  assert.equal(missing.status, 1);
-  assert.match(missing.json.error, /--mode is required/);
+  assert.equal(missing.status, 0, missing.json.error);
+  assert.equal(missing.json.session.mode, "blank");
   const wrong = runNode(
     SCRIPT,
     ["new", "--slug", "wrong-mode", "--summary", "x", "--mode", "local", ...OPERATOR_ARGS],
@@ -394,8 +394,8 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   assert.equal(alias.json.session.liveTicket, "ISS-11");
   const bad = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ticket 11"], home);
   assert.equal(bad.status, 1);
-
-  // A record written before the live ticket existed.
+  let listed = runNode(SCRIPT, ["list"], home);
+  assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
   const file = recordFile(worktree, home);
   const legacy = JSON.parse(readFileSync(file, "utf8"));
   for (const key of ["liveTicket", "mode", "vercel", "flagSnapshot", "codexSessions"]) {
@@ -403,10 +403,9 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   }
   legacy.handoffTicket = "ISS-12";
   writeFileSync(file, JSON.stringify(legacy));
-  const listed = runNode(SCRIPT, ["list"], home);
+  listed = runNode(SCRIPT, ["list"], home);
   assert.equal(listed.json.sessions[0].liveTicket, "ISS-12");
-  assert.equal(listed.json.sessions[0].mode, null);
-  assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
+  assert.deepEqual([listed.json.sessions[0].mode, listed.json.sessions[0].vercel], [null, null]);
   const touched = runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "again"], home);
   assert.equal(touched.json.session.liveTicket, "ISS-12");
   assert.equal("handoffTicket" in JSON.parse(readFileSync(file, "utf8")), false);
@@ -1145,10 +1144,11 @@ test("new derives the repository from a --worktree path in a different repositor
   rememberRepo(home, checkout);
   const plugins = pluginsCheckout(root, home);
   const requested = path.join(plugins, ".claude", "worktrees", "vibe-nested-slot");
-  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot", "--mode", "blank",
+  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot",
     "--worktree", requested, ...OPERATOR_ARGS], home);
   assert.equal(created.status, 0, created.stderr || JSON.stringify(created.json));
   assert.equal(created.json.session.worktree, requested);
+  assert.deepEqual([created.json.session.mode, created.json.session.vercel], [null, null]);
   assert.equal(git(requested, ["config", "--get", "remote.origin.url"], home), PLUGINS_REMOTE);
   assert.equal(existsSync(path.join(checkout, ".claude", "worktrees", "vibe-nested-slot")), false);
   assert.equal(git(checkout, ["branch", "--list", "vibe/nested-slot"], home), "");

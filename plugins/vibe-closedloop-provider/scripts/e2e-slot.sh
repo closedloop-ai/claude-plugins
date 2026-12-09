@@ -26,6 +26,11 @@ if [ $# -lt 2 ]; then
   echo "Usage: e2e-slot.sh [--head <sha>] [--native-desktop] <owner-label> <command...>" >&2
   exit 2
 fi
+# A caller that names this wrapper through a variable escapes the static hook check, so the head is required here too.
+if [ -z "$requested_head" ]; then
+  echo "e2e-slot: --head <sha> is required: name the committed HEAD to test before the owner label" >&2
+  exit 2
+fi
 
 # One line when this machine's copy is not the newest release installed here. The run goes on either way.
 self=${0:A}

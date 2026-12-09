@@ -348,12 +348,15 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
           && (!binding || owner?.accountUuid !== binding.accountUuid || owner.environmentId !== env.id)) {
         throw new Error("validation receipt account or environment differs from the current verified pin");
       }
-      if (TERMINAL.has(started.status) && started.status !== "completed") throw new Error(`cloud validation already ended: ${endedDetail(started)}`);
-      if (canonicalProbe(lanes) && started.status === "completed" && started.validationReport &&
-          !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS)) {
+      // A failed probe is never replayed: an identical resend measures again. A passing one is reused until it expires.
+      const failedProbe = canonicalProbe(lanes) && (started.probeRefused !== undefined || started.validationReport?.passed === false
+        || (TERMINAL.has(started.status) && started.status !== "completed"));
+      const expiredProbe = canonicalProbe(lanes) && started.status === "completed" && started.validationReport &&
+          !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS);
+      if (failedProbe || expiredProbe) {
         renameSync(file,file+".previous");
         started = undefined;
-      }
+      } else if (TERMINAL.has(started.status) && started.status !== "completed") throw new Error(`cloud validation already ended: ${endedDetail(started)}`);
     }
     if (!started) {
       started = await start((launch,requirements) => {
@@ -374,7 +377,11 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     if (finished.status !== "completed") throw new Error(`cloud validation ended ${endedDetail(finished)}`);
     let result = finished.validationReport;
     if (!result) {
-      result = await parse(finished);
+      try { result = await parse(finished); }
+      catch (error) {
+        if (canonicalProbe(lanes)) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
+        throw error;
+      }
       await onReport(result, finished);
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
     }

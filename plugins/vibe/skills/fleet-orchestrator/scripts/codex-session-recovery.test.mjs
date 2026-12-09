@@ -231,7 +231,14 @@ test('an operator can approve exactly one stale-skill steer without refreshing t
   const root = join(f.dir, '.claude', 'projects', 'fixture');
   mkdirSync(root, { recursive: true });
   const transcript = join(root, `${chat}.jsonl`);
-  writeFileSync(transcript, '');
+  writeFileSync(transcript, '', { mode: 0o600 });
+  const peer = join(f.dir, '.claude', 'projects', 'second-fixture');
+  mkdirSync(peer, { recursive: true });
+  const secondTranscript = join(peer, `${chat}.jsonl`);
+  writeFileSync(secondTranscript, '', { mode: 0o600 });
+  const stamp = new Date('2026-01-01T00:00:00Z');
+  utimesSync(transcript, stamp, stamp);
+  utimesSync(secondTranscript, stamp, stamp);
   const deps = { ...f.lockDirs, approvalEnv: { HOME: f.dir, CLAUDE_CODE_SESSION_ID: chat } };
   writeFileSync(f.promptFile, 'one explicitly approved brief');
   const messages = [];
@@ -243,6 +250,10 @@ test('an operator can approve exactly one stale-skill steer without refreshing t
     reply = /Approve vibe override [a-f0-9]{12}/.exec(error.message)?.[0];
     return Boolean(reply);
   });
+  const receipts = join(f.dir, '.git', 'hook-overrides');
+  const [challenge] = readdirSync(receipts).filter(name => name.endsWith('.pending.json'));
+  assert.equal(JSON.parse(readFileSync(join(receipts, challenge), 'utf8')).transcript, realpathSync(transcript),
+    'equal modification times prefer the first canonical path');
   appendFileSync(transcript, JSON.stringify({ type: 'user', entrypoint: 'cli', sessionId: chat,
     timestamp: new Date(Date.now() + 1000).toISOString(), message: { role: 'user', content: reply } }) + '\n');
   await run(client, f.options('steer'), deps);
@@ -899,6 +910,24 @@ test("acknowledges an updated installed root after a previous reload was queued"
   server.finish();
   await run(server.client, { ...f.options('turn'), pluginRoot: updated }, f.lockDirs);
   assert.match(server.sent().at(-1), /^resume the retained work/);
+});
+
+test("a page acknowledged on a later turn of the same thread is accepted and the reload moves to the next page", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  await run(server.client, f.options('turn'), f.lockDirs);
+  const first = loadState(f.dir, 'w1').reload.delivery;
+  server.finish();
+  await server.client.request('turn/start', { threadId: 'T1', input: [{ type: 'text', text: 'a later turn on the same thread' }] });
+  server.ack(server.turn(), first.nonce); server.finish();
+  const sent = server.sent().length;
+  const result = await server.pump();
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.page, { start: 161, end: 205, total: 205 }, "the result names the page now out");
+  assert.equal(loadState(f.dir, 'w1').reload.cursor, 160, "the later-turn acknowledgement advanced the reload");
+  assert.equal(server.sent().length, sent + 1);
+  assert.match(server.sent().at(-1), /"start":161/, "the next page went out, not page one again");
+  server.ack(); server.finish();
+  assert.equal((await server.pump()).complete, true);
 });
 
 test("a Codex stale evidence refusal identifies the fleet recovery command", async (t) => {

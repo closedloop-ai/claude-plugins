@@ -32,6 +32,7 @@
 // Save that JSON to a file and run `--repo <session worktree> --remote-result <file>` here: it accepts only a pass for
 // this worktree's exact tree whose results text matches its digest, and appends the pass line and a
 // `Frozen render remote:` line to the change log.
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -259,8 +260,10 @@ export function frozenComparisonBase(repo, supplied, readFreshness = freshness) 
     return execFileSync("git", ["-C", repo, "rev-parse", "--verify", `${supplied}^{commit}`],
       { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "pipe"] }).trim();
   }
-  if (supplied && !["main", "origin/main", "refs/heads/main", "refs/remotes/origin/main"].includes(supplied)) {
-    throw new Error("--base must be a pinned full commit SHA or GitHub main");
+  const branch = defaultBranchName((...args) => execFileSync("git", ["-C", repo, ...args],
+    { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "pipe"] }));
+  if (supplied && ![branch, `origin/${branch}`, `refs/heads/${branch}`, `refs/remotes/origin/${branch}`].includes(supplied)) {
+    throw new Error(`The base must be a pinned full commit SHA or ${branch}`);
   }
   const current = readFreshness({ worktree: repo, expectPath: repo });
   if (!current.ok || !current.fetched || !current.originMain) {

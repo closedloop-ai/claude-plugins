@@ -1,3 +1,4 @@
+import { defaultBranchName } from "../../../plugins/vibe/lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -161,7 +162,7 @@ export function prepareMainSync(raw: unknown) {
   });
   if (desktop.error || desktop.status !== 0) throw new MainSyncError("Could not verify the owned Desktop before changing its source");
   if (desktopSchema.parse(capturedJson(desktop.stdout)).running) throw new MainSyncError("Stop only this session's owned Desktop before main-sync", "NEEDS_DESKTOP_STOP");
-  try { git(root, ["fetch", "origin", "main"], { timeout: GIT_NETWORK_MS }); }
+  try { git(root, ["fetch", "origin", `refs/heads/${defaultBranchName((...args) => git(root, args))}`], { timeout: GIT_NETWORK_MS }); }
   catch { throw new MainSyncError("Fresh main fetch failed; nothing was published"); }
   const fetchedMain = git(root, ["rev-parse", "FETCH_HEAD^{commit}"]);
   if (!scanned && !isAncestor(root, fetchedMain)) scan();
@@ -483,7 +484,7 @@ function isAncestor(root: string, commit: string) {
 }
 /** The commit origin's main names, read without fetching; empty when it cannot be read, so the caller scans. */
 function remoteMainSha(root: string) {
-  try { return remoteHead(root, "main"); }
+  try { return remoteHead(root, defaultBranchName((...args) => git(root, args))); }
   catch { return ""; }
 }
 function remoteHead(root: string, branch: string) {

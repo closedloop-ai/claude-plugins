@@ -9,6 +9,7 @@ import { processGone } from '../../vibe/scripts/process-gone-test-support.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./slot-lock.sh', import.meta.url));
 const TIMEOUT = { timeout: 20_000 };
+const STACK_HEAD = 'a'.repeat(40);
 
 function lockRoot() {
   return mkdtempSync(join(tmpdir(), 'slot-lock-'));
@@ -84,7 +85,7 @@ test('preflight executes after the slot is acquired and refuses the child on fai
   const preflight = join(root, 'preflight.mjs');
   const marker = join(root, 'child-ran');
   writeFileSync(preflight, `import {existsSync} from 'node:fs';if(!existsSync(process.env.SLOT_LOCK_DIR+'/heavy-1.lock'))process.exit(9);process.exit(7);`);
-  const result = runSync(root, ['--preflight-node', preflight, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
+  const result = runSync(root, ['--preflight-node', preflight, '--stack-head', STACK_HEAD, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
   assert.equal(result.status, 78, 'disk admission has a distinct refusal status: ' + result.stderr);
   assert.match(result.stderr, /disk admission refused/);
   assert.equal(existsSync(marker), false, 'the refused child never starts');
@@ -96,10 +97,27 @@ test('the machine stack lease encloses the heavy child after disk preflight', TI
   const preflight = join(root, 'admission.mjs');
   const marker = join(root, 'child-ran');
   writeFileSync(preflight, "if(process.argv[2] === 'run') {console.log(JSON.stringify(process.argv.slice(3))); process.exit(75)}");
-  const result = runSync(root, ['--preflight-node', preflight, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
+  const result = runSync(root, ['--preflight-node', preflight, '--stack-head', STACK_HEAD, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
   assert.equal(result.status, 75);
   assert.match(result.stdout, /child-ran/);
   assert.equal(existsSync(marker), false);
+});
+
+test('a shared stack lane without --stack-head is refused before the slot; with it the lease runs that exact head', TIMEOUT, () => {
+  const root = lockRoot();
+  const stack = join(root, 'stack.mjs');
+  const marker = join(root, 'child-ran');
+  writeFileSync(stack, "if(process.argv[2] === 'run') {console.log(JSON.stringify(process.argv.slice(3))); process.exit(0)}");
+  const refused = runSync(root, ['--stack-node', stack, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
+  assert.equal(refused.status, 78, refused.stderr);
+  assert.match(refused.stderr, /needs --stack-head <sha>/);
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(join(root, 'heavy-1.lock')), false, 'refused before any slot is taken');
+  const run = runSync(root, ['--stack-node', stack, '--stack-head', STACK_HEAD, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout.trim()).slice(0, 2), ['--head', STACK_HEAD], 'the stack lease is asked to verify the expected head');
+  const explicit = runSync(root, ['--stack-node', stack, 'heavy', 'writer', 'node', stack, 'run', '--head', STACK_HEAD, '--', 'true']);
+  assert.equal(explicit.status, 0, 'an explicit stack run carries its own --head: ' + explicit.stderr);
 });
 
 test('queued free-space loss is checked after a held slot becomes available', TIMEOUT, async () => {
@@ -110,7 +128,7 @@ test('queued free-space loss is checked after a held slot becomes available', TI
   writeFileSync(free, '62500000');
   const preflight = join(root, 'check-free.mjs');
   writeFileSync(preflight, `import {readFileSync} from 'node:fs';process.exit(Number(readFileSync(${JSON.stringify(free)},'utf8'))<62500000?4:0);`);
-  const queued = start(root, ['--preflight-node', preflight, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
+  const queued = start(root, ['--preflight-node', preflight, '--stack-head', STACK_HEAD, 'heavy', 'writer', 'sh', '-c', `touch "${marker}"`]);
   await queued.waitFor('stderr', 'slot-lock: heavy busy');
   writeFileSync(free, '62499999');
   spawnSync('rm', ['-rf', held]);

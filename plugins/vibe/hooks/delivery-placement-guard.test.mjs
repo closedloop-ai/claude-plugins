@@ -53,6 +53,20 @@ test("AC-020 existing open PR delivery cannot admit a duplicate fresh PR", () =>
   assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer", operation: "pull-request", isOpenPullRequest: () => null }), /could not be verified/);
 });
 
+test("ISS-15294 an unrelated placement passes when no fleet board is readable; unit and open PR placements still need the board", (t) => {
+  const fixture = makeHome("placement-unbound-");
+  t.after(fixture.cleanup);
+  for (const program of ["a", "b"]) {
+    mkdirSync(path.join(fixture.root, "programs", program), { recursive: true });
+    writeFileSync(path.join(fixture.root, "programs", program, "board.json"), "{}");
+  }
+  const base = { repository: "acme/widgets", operation: "issue", chat: "unbound-chat", env: { ...process.env, FLEET_HOME: fixture.root } };
+  assert.equal(deliveryPlacementProblem({ ...base, content: "Delivery placement: unrelated: fixes the CLI and touches no unit" }), null);
+  assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unit composer" }), /fleet board could not be read/);
+  assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: open PR #42", isOpenPullRequest: () => true }), /fleet board could not be read/);
+  assert.match(deliveryPlacementProblem({ ...base, content: "Delivery placement: unrelated: none" }), /record one Delivery placement line/);
+});
+
 test("ISS-15204 delivery placement refusal shows every supported form", () => {
   const problem = deliveryPlacementProblem({ content: "Delivery placement: unrelated to composer", repository: "acme/widgets", board: BOARD });
   for (const form of ["Delivery placement: unit ", "Delivery placement: open PR #", "Delivery placement: unrelated: "]) {
@@ -88,6 +102,8 @@ test("a registered fleet writer checks its orchestrator's board without taking i
   assert.equal(deliveryPlacementProblem({ ...input, chat: "writer" }), null);
   assert.equal(chatBinding("writer", env).program, "another");
   assert.equal(chatBinding("owner", env).program, "program");
-  writeFileSync(path.join(dir, "board.json"), "unreadable program board");
-  assert.match(deliveryPlacementProblem({ ...input, env: { HOME: home }, chat: "writer" }), /current fleet board could not be read/);
+  for (const invalid of ["unreadable program board", "null", '{"writers": []}', '{"units": {"composer": null}}']) {
+    writeFileSync(path.join(dir, "board.json"), invalid);
+    assert.match(deliveryPlacementProblem({ ...input, env: { HOME: home }, chat: "writer" }), /current fleet board could not be read/);
+  }
 });

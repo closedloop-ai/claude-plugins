@@ -10,7 +10,7 @@ import { bindProvider, copyVibe } from '../../vibe/scripts/test-fixtures.mjs';
 /** A fleet fixture whose node runs capture-guard.mjs for real, with a capture worktree cloned from a bare origin. */
 function captureFixture() {
   const f = fixture();
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*heavy-payload.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*heavy-payload.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const git = (cwd, ...args) => {
     const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -279,7 +279,7 @@ test('--capture and --containerized-e2e-build are accepted in either order', TIM
     const spec = f.spec({});
     const args = flags.map((flag) => flag ?? spec);
     const ran = join(f.wt, 'ordered-ran');
-    const result = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, ...args, 'bash', '-c', `touch ${ran}`]);
+    const result = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--expected-head', spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), ...args, 'bash', '-c', `touch ${ran}`]);
     assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
     assert.ok(existsSync(ran), `${args.join(' ')}: the command ran`);
     assert.ok(f.argv(result).some((arg) => arg.endsWith('e2e-lock.mjs')), `${args.join(' ')}: the disk preflight ran`);
@@ -305,7 +305,7 @@ test("fleet routes the committed pnpm container entry through one shared lease",
   assert.equal(spawnSync("git", ["-c","user.name=test","-c","user.email=fixture.invalid","commit","-qm","fixture"], {cwd:f.wt}).status,0);
   const fake = join(f.root, "bin", "pnpm");
   writeFileSync(fake, "#!/bin/sh\necho fixture-pnpm-payload\n", {mode:0o755});
-  const result = f.run(["local","slot","heavy","guide",f.wt,"--capture",f.spec({}),"pnpm","--workspace-root","run","e2e:containerized","--","--list"]);
+  const result = f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--capture",f.spec({}),"pnpm","--workspace-root","run","e2e:containerized","--","--list"]);
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stdout.match(/fixture-stack-acquired/g)?.length,1,result.stdout);
   assert.match(result.stdout,/--ticket ISS-1 --/);
@@ -325,13 +325,13 @@ test("ordinary fleet slot refuses a provider stack harness when the machine hold
   writeFileSync(adapter,`import {e2eLockCli} from ${JSON.stringify(entry)};const [action,...args]=process.argv.slice(2);await e2eLockCli(action==="run"?[action,"--wait-seconds","0",...args]:[action,...args],${JSON.stringify(slot)});`);
   const node=join(f.root,"bin","node");
   writeFileSync(node,readFileSync(node,"utf8").replace("case \"$1\" in",`if [[ "$1" == *e2e-lock.mjs ]]; then shift; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(adapter)} "$@"; fi\ncase "$1" in`));
-  const result=f.run(["local","slot","heavy","guide",f.wt,"--stack-ticket","fixture-ticket",runner]);
+  const result=f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--stack-ticket","fixture-ticket",runner]);
   assert.notEqual(result.status,0);
   assert.match(result.stdout+result.stderr,/fixture-machine-holder/);
   assert.equal(existsSync(marker),false);
   const pnpm=join(f.root,"bin","pnpm");
   writeFileSync(pnpm,"#!/bin/sh\ntouch payload-ran\n",{mode:0o755});
-  const control=(mode,explicit=false)=>f.run(["local","slot","heavy","guide",f.wt,"--stack-ticket","fixture-ticket","pnpm",...(explicit?["run"]:[]),"control","up","web","--stack",mode]);
+  const control=(mode,explicit=false)=>f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--stack-ticket","fixture-ticket","pnpm",...(explicit?["run"]:[]),"control","up","web","--stack",mode]);
   const explicit=control("compose",true);
   assert.notEqual(explicit.status,0);
   assert.match(explicit.stdout+explicit.stderr,/fixture-machine-holder/);

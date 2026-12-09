@@ -109,13 +109,13 @@ export async function managedReviewClient({ core, resolveCli } = {}) {
 }
 
 /** Allocate a fresh cwd-bound thread on the caller's initialized managed client. */
-async function startReadOnlyThread({ stateFile, worktree, helper, model }, client) {
+async function startReadOnlyThread({ stateFile, worktree, helper, model, effort }, client) {
   const { initializeSession, startThread } = await import("../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs");
   const { DEFAULT_REASONING_EFFORT } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   const { listModels } = await import("../../../skills/cl-sweep/scripts/model-catalog.mjs");
   const modelCatalog = await listModels(client);
   const session = initializeSession({ stateFile, cwd: worktree, serviceName: helper, approvalPolicy: "never",
-    sandbox: "read-only", model: model, effort: DEFAULT_REASONING_EFFORT, modelCatalog });
+    sandbox: "read-only", model: model, effort: effort ?? DEFAULT_REASONING_EFFORT, modelCatalog });
   if (session.options.model !== model) throw new Error("The managed Codex App Server cannot run the requested review model " + model);
   // Both operations share one initialized connection, including the first turn on a newly allocated thread.
   const connection = { client, initializeClient: async () => {} };
@@ -145,7 +145,12 @@ export async function launchQaGuide(input, openClient = managedReviewClient, res
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
 export async function runManagedReviewer(input, openClient = managedReviewClient) {
-  const { REVIEW_ROLES, nativeReviewResult } = await import("./review-receipts.mjs");
+  const { REVIEW_ROLES, nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
+  const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
+  if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
+    throw new Error(`Unknown reviewer effort: ${input.effort}. Use one of ${REASONING_EFFORTS.join(", ")}`);
+  }
+  input = { ...input, role: resolveReviewRole(input.role) };
   const critic = input.role === "visual-qa-critic";
   if (!critic && !REVIEW_ROLES.includes(input.role)) throw new Error("Unknown native review role: " + input.role);
   if (critic !== Boolean(input.agentDefinition)) throw new Error("Only visual-qa-critic runs require --agent-definition <repo-agent-file>");
@@ -176,7 +181,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   let helper;
   let activeTurn;
   try {
-    const { threadId, connection } = await startReadOnlyThread({ stateFile, worktree, helper: input.helper, model: input.model }, client);
+    const { threadId, connection } = await startReadOnlyThread({ stateFile, worktree, helper: input.helper, model: input.model, effort: input.effort }, client);
     const kind = critic ? "critic" : input.role === "vibe-verify-worker" ? "verifier" : "reviewer";
     helperAction(orchDir, "start", input.helper, "--kind", kind,
       "--runtime", "codex", "--role", input.role, "--agent-definition", definitionPath, "--worker-id", threadId,

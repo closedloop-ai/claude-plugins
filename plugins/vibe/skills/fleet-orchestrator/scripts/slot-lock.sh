@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: slot-lock.sh [--slots N] [--wait-seconds N] [--preflight-node <file>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
+# Usage: slot-lock.sh [--slots N] [--wait-seconds N] [--preflight-node <file>] [--stack-head <sha>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
 #        slot-lock.sh --status <lockName> | --waiters <lockName> <program>
 # Runs <command> once one of N slots named <lockName> is free on this machine (default 1), and frees the
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
@@ -37,6 +37,7 @@ draining=
 preflight_node=
 stack_node=
 stack_ticket=
+stack_head=
 admission_note=
 queue_scope=
 
@@ -93,6 +94,7 @@ while :; do
     --wait-seconds) wait_seconds=${2:-}; [ -n "$wait_seconds" ] || usage; shift 2 2>/dev/null || usage ;;
     --drain-command) draining=1; shift ;;
     --stack-ticket) stack_ticket=${2:-}; [ -n "$stack_ticket" ] || usage; shift 2 ;;
+    --stack-head) stack_head=${2:-}; [[ "$stack_head" =~ ^[0-9a-f]{40}$ ]] || usage; shift 2 ;;
     --stack-node) stack_node=${2:-}; [ -n "$stack_node" ] || usage; shift 2 2>/dev/null || usage ;;
     --disk-node) preflight_node=${2:-}; [ -n "$preflight_node" ] || usage; shift 2 2>/dev/null || usage ;;
     --preflight-node) stack_node=${2:-}; preflight_node=${2:-}; [ -n "$preflight_node" ] || usage; shift 2 2>/dev/null || usage ;;
@@ -108,6 +110,15 @@ name=$1 owner=$2
 shift 2
 case "$name" in '' | *[!A-Za-z0-9._-]*) usage ;; esac
 case "$admission_note" in *$'\n'*) usage ;; esac
+local_stack_owner() {
+  if [[ ${1##*/} == node && ${2:-} -ef "$(dirname "$0")/capture-command.mjs" ]]; then shift 4; fi
+  [[ ${1##*/} == node && ${3:-} == run && ${2:-} -ef "$stack_node" ]]
+}
+# The stack lease tests the named commit; without one it would silently test whatever HEAD is checked out.
+if [ -n "$stack_node" ] && [ -z "$stack_head" ] && ! local_stack_owner "$@"; then
+  echo "slot-lock: a shared e2e stack lane needs --stack-head <sha> (fleet.sh --expected-head); nothing started" >&2
+  exit 78
+fi
 case "$queue_scope" in *$'\n'* | *$'\t'*) usage ;; esac
 
 mkdir -p "$lock_root"
@@ -211,14 +222,10 @@ if [ -n "$preflight_node" ]; then
 fi
 if [ -n "$stack_node" ]; then
   # Keep the machine-wide stack lease until the admitted command exits.
-  local_stack_owner() {
-    if [[ ${1##*/} == node && ${2:-} -ef "$(dirname "$0")/capture-command.mjs" ]]; then shift 4; fi
-    [[ ${1##*/} == node && ${3:-} == run && ${2:-} -ef "$stack_node" ]]
-  }
   if ! local_stack_owner "$@"; then
     ticket_args=()
     if [ -n "$stack_ticket" ]; then ticket_args=(--ticket "$stack_ticket"); fi
-    set -- node "$stack_node" run --owner "$owner" --label "$owner" ${ticket_args[@]+"${ticket_args[@]}"} -- "$@"
+    set -- node "$stack_node" run --head "$stack_head" --owner "$owner" --label "$owner" ${ticket_args[@]+"${ticket_args[@]}"} -- "$@"
   fi
 fi
 

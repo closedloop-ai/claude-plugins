@@ -27,7 +27,10 @@ async function fixture(t, size = 2) {
         remoteRoutines.set(trigger.id, trigger);
         return { trigger };
       }
-      case "get": return { trigger: remoteRoutines.get(id) };
+      case "get": {
+        if (!remoteRoutines.has(id)) throw Object.assign(new Error("routine removed"), { httpStatus: 404 });
+        return { trigger: remoteRoutines.get(id) };
+      }
       case "update": {
         const trigger = Object.assign(remoteRoutines.get(id), body);
         return { trigger };
@@ -88,11 +91,22 @@ test("ISS-14766 AC4 AC6 receipt-less abandon releases only its routine", async (
   }), /lost receipt/);
   await releaseValidationReservation({ home: f.home, key: "abandon", receiptFile: receipt, confirm: true,
     markRun: (runId, routineId) => routines.markRun(f.home, runId, "abandoned", 1000, routineId) });
+  assert.ok(routines.readLedger(f.home).removal.some(entry => entry.id === a.routineId));
+  await assert.rejects(f.start("replacement"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  const removed = [];
+  await routines.sweepRemovals({ home: f.home, remote: f.remote, account: () => identity.accountUuid,
+    executor: entries => {
+      for (const { id } of entries) {
+        removed.push(id);
+        f.remoteRoutines.delete(id);
+      }
+    } });
+  assert.deepEqual(removed, [a.routineId]);
   const replacement = await f.start("replacement");
   assert.notEqual(replacement.routineId, a.routineId);
   assert.notEqual(replacement.routineId, b.routineId);
   assert.equal(f.remoteRoutines.get(replacement.routineId).name, routineName(1));
-  assert.ok(routines.readLedger(f.home).removal.some(entry => entry.id === a.routineId));
+  assert.equal(routines.pendingCount(routines.readLedger(f.home)), 0);
   assert.equal(f.providerRun(b).session_id, b.sessionId);
 });
 
@@ -171,5 +185,29 @@ test("an account-wide hourly refusal does not rotate routines", async (t) => {
   await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
   f.refusals.set(a.routineId, Object.assign(new Error("account API fires hourly rate limit exceeded"), { httpStatus: 429 }));
   await assert.rejects(f.start("next"), /account API fires/);
+  assert.equal(f.remoteRoutines.size, 1);
+});
+
+test("an incomplete provider list holds the lost create slot until cleanup can reconcile it", async (t) => {
+  const f = await fixture(t, 1);
+  let lost;
+  let visible = false;
+  const remote = (action, input) => {
+    if (action === "create") {
+      lost = f.remote(action, input).trigger;
+      throw new Error("connection lost after creation");
+    }
+    if (action === "list") return { data: visible ? [lost] : [], has_more: !visible };
+    return f.remote(action, input);
+  };
+  await assert.rejects(f.start("lost", { remote }), /connection lost/);
+  const sweep = () => routines.sweepRemovals({ home: f.home, remote, account: () => identity.accountUuid,
+    executor: routines.NO_EXECUTOR, now: () => Date.now() + 20 * 60_000 });
+  for (let attempt = 0; attempt < 6; attempt += 1) await sweep();
+  assert.equal(routines.readLedger(f.home).intents.length, 1);
+  await assert.rejects(f.start("next"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  visible = true;
+  await sweep();
+  assert.equal((await f.start("next")).routineId, lost.id);
   assert.equal(f.remoteRoutines.size, 1);
 });

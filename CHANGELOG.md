@@ -4,23 +4,25 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.131
+### vibe v1.1.133
 
 #### Added
 
 - ISS-15263: Vibe hook refusals identify the exact tool call and offer a user override. Interactive Claude Code uses its permission prompt. Codex and non-interactive Claude Code accept a user reply recorded after the refusal, including replies from another local session. Override receipts record their approval source.
-- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
-- An operator can approve exactly one steer to a fleet writer whose recorded skill load is older than the installed skill. `codex-session.mjs` raises a hook override challenge bound to the operator's own native session, the writer, the installed skill and the hash of that exact prompt; the approval comes from an authenticated user reply in the operator's native transcript and is consumed once. The writer's recorded skill load is left unchanged, so the next normal turn still reloads it. A regression test also covers a pull request creation refused for CI, placement and handoff at once: one approval of that exact command lets one retry through, and a changed command or a second retry is refused again.
-- ISS-14766: Claude cloud validation runs on a pool of reusable routines per account and environment, three by default, instead of the single standing routine. Set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment to change the size; the environment value wins and both must be positive integers. The routine ledger records each pooled routine with its slot, verified account and environment, refuses a pool owned by another account, and ties every run, receipt and validation reservation to the routine it used. An abandoned pooled run retires its routine, and `cloud-worker.mjs routines --adopt` adopts a routine into a vacant slot. When Claude refuses a run because one routine hit its hourly limit, the launcher records that routine's cooldown and retries on another free routine; an account-wide limit is still refused, and the launch waits with `CLOUD_ROUTINE_POOL_BUSY` when every configured routine is busy or cooling down. A routine the pool owns is never removed by legacy receipt cleanup, even when an older launcher queued it for removal.
+- An operator can approve exactly one steer to a fleet writer whose recorded skill load is older than the installed skill. The approval is bound to the operator's own native session, the writer, the installed skill and the hash of that exact prompt, comes from an authenticated user reply in the operator's native transcript, and is consumed once. The writer's recorded skill load is left unchanged, so the next normal turn still reloads it.
+
+#### Changed
+
+- Claude cloud validation runs on a pool of reusable routines per account and environment, three by default, instead of the single standing routine. Set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment to change the size; the environment value wins and both must be positive integers. The routine ledger records each pooled routine with its slot, verified account and environment, refuses a pool owned by another account, and ties every run, receipt and validation reservation to the routine it used.
+- When Claude refuses a run because one routine hit its hourly limit, the launcher records that routine's cooldown and retries on another free routine. An account-wide limit is still refused, and the launch waits with `CLOUD_ROUTINE_POOL_BUSY` when every configured routine is busy or cooling down.
+- An abandoned pooled run retires its routine in the ledger, and a vacant pool slot can adopt a routine through the cloud worker's routines command. A routine the pool owns is never removed by legacy receipt cleanup, even when an older launcher queued it for removal.
 
 #### Fixed
 
-- A resumed Codex session that writes to a new rollout file can now approve a refused tool call from that rollout. The hook accepts the approval only when the rollout's session metadata matches the requesting session and the reply was recorded after the refusal.
-- When the hook cannot save its approval state, the refusal no longer shows an override code that could never be approved. It keeps the original refusal and says the approval state could not be saved, so the user can restore access and retry.
-- A resumed Codex retry that moves to a new rollout file can now use an approval the user gave in the original rollout. The hook reads the original rollout only from the byte position saved with the refusal, and only when the native store identifies it as the same session and runtime. The receipt records the original transcript as its source.
-- When the hook verifies a user's approval but cannot write the receipt, it now keeps the plain refusal and reports that the approval state could not be saved instead of issuing a new override code. Once storage is restored, the same verified reply approves the retry without asking again.
-- A registered fleet writer's delivery placement check now reads its orchestrator's board. The lookup only succeeds when exactly one live, local, unretired writer registration matches the checkout and the writer's own session state, and the chat is either that writer or the program's current holder. It grants no writes and does not take the orchestrator's chat binding. The checkout's exact writer registration is used even when the writer's chat is bound to another program. The check refuses when the board of a program that owns this checkout's writer cannot be read, or when more than one board registers the same checkout and actor. Pull request creation through the guard and `env-ctl.mjs` passes the worktree so this lookup applies.
-- The pull request CI question asked in a fleet writer's session can now be answered by the bound orchestrator. `session-questions.mjs` accepts only an exact choice from the program holder's native transcript, written by the user after the question was asked. A program ruling that cites `(operator message: chat <id>)` can point to the same exact choice in another native chat; the cited chat must hold a real user reply with those words, so the ruling's quote alone approves nothing. When replies exist in the writer's session, the holder's transcript and cited chats, the latest one wins.
+- A resumed Codex session that writes to a new rollout file can now approve a refused tool call from that rollout. The hook accepts the approval only when the rollout's session metadata matches the requesting session and the reply was recorded after the refusal. A resumed Codex retry that moves to a new rollout file can also use an approval the user gave in the original rollout, read only from the byte position saved with the refusal and only when the native store identifies it as the same session and runtime.
+- When the hook cannot save its approval state, the refusal no longer shows an override code that could never be approved. It keeps the original refusal and says the approval state could not be saved. A verified approval whose receipt cannot be written also keeps the plain refusal, and once storage is restored the same verified reply approves the retry without asking again.
+- A registered fleet writer's delivery placement check now reads its orchestrator's board. The lookup succeeds only when exactly one live, local, unretired writer registration matches the checkout and the writer's own session state, and the chat is either that writer or the program's current holder. It grants no writes and does not take the orchestrator's chat binding. The check refuses when the board of a program that owns this checkout's writer cannot be read, or when more than one board registers the same checkout and actor. Pull request creation through the guard and `env-ctl.mjs` passes the worktree so this lookup applies.
+- The pull request CI question asked in a fleet writer's session can now be answered by the bound orchestrator. `session-questions.mjs` accepts only an exact choice from the program holder's native transcript, written by the user after the question was asked. A program ruling that cites a chat can point to the same exact choice in that chat, but the cited chat must hold a real user reply with those words, so the ruling's quote alone approves nothing. When replies exist in the writer's session, the holder's transcript and cited chats, the latest one wins.
 - A skill reload of an ordinary installed definition (up to 80 KB) is now delivered as one page, so it needs a single writer acknowledgement instead of one per 160 lines. Larger definitions and reloads already in progress keep the resumable page protocol. A normal turn sent while a reload is queued first completes the reload, then sends the new brief; if completing the reload resumes a different queued brief, the new brief is refused until that turn ends.
 
 ### vibe-core v1.0.17
@@ -28,6 +30,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Changed
 
 - The hook loader supports the shared approval flow in Claude Code and Codex. Codex users must approve this release’s hooks again.
+
+### vibe v1.1.132
+
+#### Fixed
+
+- ISS-15540: `codex-reviewer.mjs run` takes `--effort` (minimal, low, medium, high or xhigh; default high) and passes it to the reviewer's turn. An unknown effort is refused before any client opens.
+- ISS-15540: `--role` accepts the agent name, that name without `vibe-`, or a short role (`verifier`, `guardrails`, `adversarial`, `storybook`). An unknown or ambiguous role, such as `reviewer`, is refused with the accepted values.
+- ISS-15540: Each cloud-capabilities probe step has a hard stop. A step still pending 30 seconds past its own bound is reported as stalled by name, the probe runs its remaining steps, and the run exits once its report is written.
+- ISS-15540: A failed validate lane carries `firstFailure`: the first failing test or spec its redacted output names (node:test, Vitest, Playwright or pytest) and the first error line after it. It is read from the results-branch artifact's lane diagnostics first, then the lane tails, and `cloud-worker.mjs validate` prints one `FIRST-FAILURE <lane>: <test>: <error>` line per such lane on stderr. A missing publication record or missing machine outcome evidence now names the session's last output line.
+- ISS-15540: A failed cloud-capabilities probe is never replayed. A receipt whose result could not be parsed, whose report failed, or whose run ended failed is set aside, so an identical resend measures again. A passing probe is still reused until it expires.
+- ISS-15540: A Codex writer's skill reload accepts the writer's page acknowledgement when it arrives on a later turn of the same thread. Before, the reload refused with "turn changed without acknowledgement" or re-sent the page. Each waiting reload result now names the page it sent (`page: {start, end, total}`), so a multi-page reload shows its progress instead of looking like a loop.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 28 words longer than v1.1.131. The count excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.15
+
+- ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.
+
+### vibe v1.1.131
+
+#### Fixed
+
+- ISS-15294: Fleet heavy slots run again on hosts without the displayless Linux Electron harness, such as macOS. A payload that could start Electron is refused with exit 78 before any slot is taken and recorded as refused, never `fail`. Every other payload runs natively and returns its own exit code. `pre-pr-lanes.mjs run`, the lane witness and the PR lane question use the same rule. The PR hook's tests pin both cases: an `api` package check is offered as runnable, and a Desktop package check keeps the displayless-host hint. Native Desktop e2e on a macOS host still runs only through the provider's native Desktop e2e slot.
+- ISS-15294: Remote `scratch-run` works while the lead is mid-build. The carried proof binds the lead's last commit and its tree, and the heavy host still requires the proof worktree clean at exactly that commit and tree. A lead worktree with no vibe session record is now reported as such instead of as a ticket mismatch. A test registers a throwaway lane database through `helpers.mjs start` with the carried lease and checks its TTL is recorded for cleanup. Raw scratch Docker starts stay refused.
+- ISS-15294: A shared e2e stack lane through a fleet heavy slot passes its `--expected-head` to the stack lease as `e2e-lock.mjs run --head`, so the lease verifies the exact head. A stack lane without an expected head is refused with exit 78 before any slot is taken, and `e2e-lock.mjs run` with no `--head` is refused instead of testing whatever HEAD is checked out.
+- ISS-15294: The delivery-placement guard accepts a `Delivery placement: unrelated: <reason>` line when the chat's fleet board cannot be read because its program is closed or unbound. Unit and open PR placements still need the board.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 250 words longer than v1.1.130. The count excludes the generated ClosedLoop edition.
+
+### vibe v1.1.130
+
+#### Added
+
+- Adopt a ticket-linked handoff branch with no pull request, move an existing session to a follow-up branch after its pull request merges, and repair a legacy hosted session missing its data mode.
+
+#### Fixed
+
+- ISS-15268: Fleet launchers consult program rulings, standing rulings, and repo memory directly before starting or retrying work. A completed final review blocks another round unless the program records a sourced operator quote authorizing it. Fleet status audits lookup evidence for completed work. The fleet skill requires a lookup before stating a process rule in chat.
+- ISS-14152: Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
+- Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
+- Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
+- New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
+- Handoff and refusal replay use the repository's configured or resolved default branch. Changed plain non-null assertions require value mutation evidence.
+- Branch moves validate the follow-up name against session history and archive verified cloud import evidence with the merged pull request.
+- An abandoned Claude acknowledgement can be retired after its dispatch window elapses and provider and Git checks show it produced no work, with an operator keep-local ruling on the owning board.
+
+#### Changed
+
+- Release tests retain the hosted preview URL assertion, cover the legacy session record, and check malformed remotes independently of runner URL rewrites.
+
+- Across all plugin Markdown, including eval prompts and graders, the release is about 103 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.14
+
+#### Added
+
+- Read linked branches and blocking ticket links to verify branch adoption and post-merge criteria.
 
 ### vibe v1.1.129
 

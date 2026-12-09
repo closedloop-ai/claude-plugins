@@ -4647,7 +4647,7 @@ import { join as join4, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module4 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
+var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, isSessionFollowUpBranch, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -5337,7 +5337,7 @@ function bindTakeoverWriter(worktree, binding) {
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 var module6 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module6;
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module6;
 
 // vibe-core:lib/vibe/scripts/plugin-script-references.mjs
 var module7 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
@@ -5914,6 +5914,10 @@ function mustStopForUsage(rateLimit, allowCredits) {
   return rateLimit.status === RATE_LIMIT_REJECTED || rateLimit.isUsingOverage === true;
 }
 
+// vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
+var module10 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, boundProgramDir, completedReviews, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module10;
+
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync8, writeFileSync as writeFileSync4 } from "node:fs";
@@ -6046,8 +6050,8 @@ function signalFailure(pid, error) {
 }
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
-var module10 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module10;
+var module11 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module11;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6406,8 +6410,27 @@ function pushPolicy(input) {
   }
   return "Never start another implementation writer, commit, or push. ";
 }
+var reviewRoles = /* @__PURE__ */ new Set(["vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-verify-worker"]);
+function checkFleetLaunchRulings(input) {
+  const orchDir = input.input ? boundProgramDir() : null;
+  if (!orchDir) return;
+  try {
+    requireLaunchRulings({
+      orchDir,
+      action: reviewRoles.has(input.agentName) ? "review" : "worker",
+      launch: "claude-worker",
+      cwd: input.worktree,
+      names: [input.requestId, basename3(input.worktree)]
+    });
+  } catch (error) {
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
+    if (code.startsWith("RULINGS_")) throw new WorkerRefusal(code, error.message);
+    throw error;
+  }
+}
 async function runWorker(rawInput) {
   const input = launchSchema.parse(rawInput);
+  checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== void 0) {

@@ -1,12 +1,10 @@
-// The slot has already admitted this exact working directory. Every opaque payload
-// runs with a private display, regardless of what its argv, cwd or wrapper means.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
 import { codexHasPositionalPrompt } from "../../../lib/fleet-orchestrator/scripts/codex-argv.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
-import { displaylessElectronLaunch } from "../../vibe/scripts/displayless-electron.mjs";
+import { electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, nativeElectronRefusal } from "../../vibe/scripts/displayless-electron.mjs";
 
 // The display wrapper can be terminated while the payload handles the same
 // signal and finishes. Save the payload's exit from inside the harness.
@@ -17,13 +15,19 @@ if "$@"; then status=0; else status=$?; fi
 printf '%s\\n' "$status" > "$status_file"
 exit "$status"`;
 
-try {
-  const argv = process.argv.slice(2);
+/** `--preflight --cwd <dir> <argv...>`: exit 78 before any slot is taken when this host would refuse the payload. */
+function preflight([flag, directory, ...argv]) {
+  if (flag !== "--cwd" || !directory || !argv.length) throw new Error("heavy payload preflight needs --cwd <dir> <command...>");
+  const risk = hasDisplaylessElectronHarness() ? null : electronLaunchRisk(argv, directory);
+  if (risk) throw new Error(nativeElectronRefusal(risk));
+}
+
+async function run(argv) {
   if (!argv.length || !hasAdmittedHeavySlot(process.cwd())) throw new Error("opaque heavy payload requires verified heavy-slot admission");
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
   try {
     const statusFile = path.join(directory, "status");
-    const launch = displaylessElectronLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...argv]);
+    const launch = hostPayloadLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...argv], { words: argv });
     const stdin = codexHasPositionalPrompt(argv) ? "ignore" : "inherit";
     const result = await runBoundedDetailed(launch.bin, launch.args, { env: launch.env,
       stdio: [stdin, "inherit", "inherit"], seconds: null, drainGroup: true, replaceEnv: true });
@@ -33,6 +37,12 @@ try {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+try {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "--preflight") preflight(argv.slice(1));
+  else await run(argv);
 } catch (error) {
   process.stderr.write(`fleet: ${error.message}\n`);
   process.exitCode = 78;

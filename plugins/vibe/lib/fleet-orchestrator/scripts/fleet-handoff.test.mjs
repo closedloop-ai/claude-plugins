@@ -34,7 +34,7 @@ function program(t) {
   return { home, dir };
 }
 
-test('ISS-14116 item 42: the handover lists live writers with their addresses, and the check fails until every recipient is recorded', (t) => {
+test('the handover lists live writers with their addresses, and the check fails until every recipient is recorded', (t) => {
   const { dir } = program(t);
   startHandoff(dir, { successor: 'flamingo-2', mesh: 'claude:abc', peers: ['ox-13467'], notes: '- Ask the operator to merge #438\n' });
   const handover = readFileSync(path.join(dir, 'handover.md'), 'utf8');
@@ -56,7 +56,7 @@ test('ISS-14116 item 42: the handover lists live writers with their addresses, a
   assert.throws(() => recordTold(dir, 'cx', 'email'), /--via is sendmessage or mesh/);
 });
 
-test('ISS-14116 item 42: a writer added to the board after the handover was written is still a recipient', (t) => {
+test('a writer added to the board after the handover was written is still a recipient', (t) => {
   const { dir } = program(t);
   startHandoff(dir, { successor: 'flamingo-2', mesh: 'claude:abc' });
   for (const name of ['prevent-claude', 'cx', 'ended', OPERATOR]) recordTold(dir, name, Via.SendMessage);
@@ -67,7 +67,7 @@ test('ISS-14116 item 42: a writer added to the board after the handover was writ
   assert.match(handoffProblems(dir).join('\n'), /^NOT-TOLD late-writer:/m);
 });
 
-test('ISS-14116 item 42: the watcher is stopped only by the pid both watcher.json and watch.lock record, and a deleted cron is recorded', (t) => {
+test('the watcher is stopped only by the pid both watcher.json and watch.lock record, and a deleted cron is recorded', (t) => {
   const { dir } = program(t);
   writeFileSync(path.join(dir, 'watcher.json'), JSON.stringify({ pid: 4242, identity: 'fixture-birth', startedAt: '2026-11-18T10:00:00Z' }));
   mkdirSync(path.join(dir, 'watch.lock'), { recursive: true });
@@ -90,7 +90,7 @@ test('ISS-14116 item 42: the watcher is stopped only by the pid both watcher.jso
   assert.deepEqual(handoffProblems(dir), [], "the successor's own watcher is not the outgoing chat's to stop");
 });
 
-test('ISS-14116 item 42: resume reads the program handover and says HANDOFF-INCOMPLETE until the check passes; the CLI check exits 1 until then', (t) => {
+test('resume reads the program handover and says HANDOFF-INCOMPLETE until the check passes; the CLI check exits 1 until then', (t) => {
   const { home, dir } = program(t);
   writeFileSync(path.join(home, 'handover.md'), 'shared, from before per-program handovers\n');
   assert.match(run(['resume'], { FLEET_HOME: home }).stdout, new RegExp(`^READ ${path.join(home, 'handover.md')}$`, 'm'), 'the legacy shared file is read while the program has none');
@@ -108,7 +108,7 @@ test('ISS-14116 item 42: resume reads the program handover and says HANDOFF-INCO
   assert.doesNotMatch(run(['resume'], { FLEET_HOME: home }).stdout, /HANDOFF-INCOMPLETE/);
 });
 
-test('ISS-14116 item 42 (round 13b F1): a new successor starts a fresh handoff, and a completed one stays complete when the successor adds writers', (t) => {
+test('a new successor starts a fresh handoff, and a completed one stays complete when the successor adds writers', (t) => {
   const { dir } = program(t);
   const all = ['prevent-claude', 'cx', 'ended', OPERATOR];
   startHandoff(dir, { successor: 'chat-b', mesh: 'claude:b' });
@@ -125,7 +125,7 @@ test('ISS-14116 item 42 (round 13b F1): a new successor starts a fresh handoff, 
   assert.deepEqual(missing, [...all.slice(0, 3), 'chat-b-writer', OPERATOR], 'the next handoff tells everyone about the new successor');
 });
 
-test('ISS-14116 item 42 (round 14 F1, F3): a watcher that already exited needs no stop, and a completed handoff rerun for the same successor stays complete', (t) => {
+test('a watcher that already exited needs no stop, and a completed handoff rerun for the same successor stays complete', (t) => {
   const { dir } = program(t);
   writeFileSync(path.join(dir, 'watcher.json'), JSON.stringify({ pid: 4242, identity: 'fixture-birth', startedAt: '2026-11-18T10:00:00Z', exitedAt: '2026-11-18T11:00:00Z' }));
   startHandoff(dir, { successor: 'chat-b', mesh: 'claude:b' });
@@ -146,7 +146,7 @@ test('ISS-14116 item 42 (round 14 F1, F3): a watcher that already exited needs n
   assert.match(readFileSync(path.join(dir, 'handover.md'), 'utf8'), /one more promise/);
 });
 
-test('ISS-14116 item 42 (round 15 F5): a same-successor rerun keeps the first writtenAt, so the successor\'s watcher is neither reported nor stopped', (t) => {
+test('a same-successor rerun keeps the first writtenAt, so the successor\'s watcher is neither reported nor stopped', (t) => {
   const { dir } = program(t);
   startHandoff(dir, { successor: 'chat-b', mesh: 'claude:b', now: new Date('2026-11-18T10:00:00Z') });
   writeFileSync(path.join(dir, 'watcher.json'), JSON.stringify({ pid: 6161, startedAt: '2026-11-18T10:05:00Z' }));

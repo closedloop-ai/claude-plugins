@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { defaultHome } from "./fleet-home.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { githubRepository } from "../../vibe/scripts/github-remote.mjs";
-import { boundWriterProgram } from "./chat-binding.mjs";
+import { boundWriterProgram, OwningFleetBoardError, readFleetBoard } from "./chat-binding.mjs";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MARKER = /^\s*(?:[-*]\s+)?Delivery placement:\s*(.+?)\s*$/;
@@ -37,7 +37,11 @@ function readDeliveryBoard(chat, env = process.env, worktree) {
   if (!writerProgram && !existsSync(home)) return {};
   const { dir } = writerProgram || resolveWorkDir(home, { chat, env });
   const file = path.join(dir, "board.json");
-  return writerProgram || existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  try { return writerProgram || existsSync(file) ? readFleetBoard(file) : {}; }
+  catch (error) {
+    if (writerProgram) throw new OwningFleetBoardError("the owning fleet board could not be read", { cause: error });
+    throw error;
+  }
 }
 
 /** Whether the fleet board for this chat already has a pull request on this checkout or repository branch. */
@@ -85,7 +89,10 @@ export function deliveryPlacementProblem({ content, repository, sourceRepository
   if (crossRepositoryIssue && reason) return null;
 
   try { board ??= readDeliveryBoard(chat, env, worktree); }
-  catch { return "the current fleet board could not be read; verify delivery placement against the bound program"; }
+  catch (error) {
+    return reason && !(error instanceof OwningFleetBoardError) ? null
+      : "the current fleet board could not be read; verify delivery placement against the bound program";
+  }
 
   const units = Object.entries(board.units ?? {}).filter(([, unit]) => {
     const owner = unit.repo ?? board.writers?.[unit.writer]?.repo;

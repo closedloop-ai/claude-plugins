@@ -108,12 +108,14 @@ function verifiedApproval(state, pending) {
   const after = Date.parse(pending.time);
   const reply = `Approve vibe override ${pending.code}`;
   const approved = (record) => Date.parse(record.timestamp) > after && record.text === reply;
-  if (pending.position && pending.transcript === state.current && safeTranscript(state.current, after)) {
+  // File mtimes can lag the harness timestamp on a coarse filesystem. The
+  // native record timestamp and the saved byte boundary decide ordering.
+  if (pending.position && pending.transcript === state.current && safeTranscript(state.current, 0)) {
     for (const record of userReplyRecords(state.current, pending.position, state.chat, state.runtime)) {
       if (approved(record)) return record;
     }
   }
-  for (const { runtime, chat, file } of nativeReplyTranscripts({ env: state.env, home: state.home, notBefore: after })) {
+  for (const { runtime, chat, file } of nativeReplyTranscripts({ env: state.env, home: state.home, notBefore: after - 2000 })) {
     // If the retry moved, the original rollout still has its saved byte
     // boundary. Read it only when the native store identifies this session.
     const original = file === pending.transcript;
