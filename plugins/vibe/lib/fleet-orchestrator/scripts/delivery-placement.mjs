@@ -83,7 +83,10 @@ export function deliveryPlacementProblem({ content, repository, sourceRepository
   if (crossRepositoryIssue && reason) return null;
 
   try { board ??= readDeliveryBoard(chat, env); }
-  catch { return "the current fleet board could not be read; verify delivery placement against the bound program"; }
+  catch {
+    // Operator ruling (Daniel, 2026-12-09): with no readable board (closed or unbound program) an unrelated placement passes.
+    return reason ? null : "the current fleet board could not be read; verify delivery placement against the bound program";
+  }
 
   const units = Object.entries(board.units ?? {}).filter(([, unit]) => {
     const owner = unit.repo ?? board.writers?.[unit.writer]?.repo;

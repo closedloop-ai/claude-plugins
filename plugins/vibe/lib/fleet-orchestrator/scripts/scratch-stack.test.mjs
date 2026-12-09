@@ -189,4 +189,22 @@ test('ISS-15294 a mid-build lead carries its last commit and tree to a remote sc
   assert.throws(() => exportScratchProof(orchDir, { owner: 'iss-2', ticket: 'ISS-2', worktree: bare }),
     (error) => error.message.includes(`no vibe session record for the lead worktree ${bare}`) && !/ticket differs/.test(error.message));
   assert.throws(() => exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-9', worktree: lead }), /ticket differs from the originating session/);
+
+  git(proof, 'checkout', '--', 'a.txt');
+  const composeFile = path.join(root, 'lane-db.yml');
+  writeFileSync(composeFile, 'services:\n  db:\n    image: postgres:16\n    ports: ["127.0.0.1:55461:5432"]\n');
+  const docker = [];
+  const run = (bin, args) => {
+    if (bin === process.execPath && args.includes('resources')) return '';
+    if (bin === process.execPath) return execFileSync(bin, args, { encoding: 'utf8', env: { ...process.env, LOCAL_STATE_DIR: path.join(root, 'state') } });
+    docker.push(args);
+    return args.includes('config') ? JSON.stringify({ services: { db: { image: 'postgres:16' } } }) : '';
+  };
+  const stack = runScratchStack({ orchDir, name: 'lane-db', owner: 'iss-1', ticket: 'ISS-1', worktree: proof, ttlSeconds: 3600,
+    composeFile, carriedLease: JSON.stringify(carried) }, { run, docker: 'docker' });
+  assert.ok(docker.some((args) => args.includes('up')), 'the registered lane database starts while the lead is still mid-build');
+  const registered = JSON.parse(readFileSync(path.join(orchDir, 'helpers.json'), 'utf8'))['lane-db'];
+  assert.equal(registered.project, stack.project);
+  assert.equal(registered.writerLease.kind, 'carried');
+  assert.ok(Date.parse(registered.expiresAt) > Date.now(), 'its TTL is recorded, so the cleanup sweep reclaims it');
 });

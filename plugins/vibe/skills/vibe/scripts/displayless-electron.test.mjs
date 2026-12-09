@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { electronLaunchRisk, hostPayloadLaunch, NATIVE_DESKTOP_SLOT, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
+
+// Shrink-only: the native recipe runs the repository's whole lane runner, whose Desktop legs its plan names (ISS-15294 follow-up).
+const DIRECT_HARNESS_CALLERS = ["skills/vibe/scripts/native-fleet-witness.mjs"];
 
 const witness = (command) => ["node", "/plugin/skills/vibe/scripts/lane-run-witness.mjs", "slot-run", "a".repeat(40), "b".repeat(64),
   "123e4567-e89b-42d3-a456-426614174000", Buffer.from(command).toString("base64url")];
@@ -36,6 +41,14 @@ test("ISS-15294 without the harness a plain payload runs directly with its own e
   const env = { PATH: "/bin", DISPLAY: ":0" };
   assert.deepEqual(hostPayloadLaunch("sh", ["-c", "pnpm --filter api test"], { cwd: "/repo", inheritedEnv: env, harness: false }),
     { bin: "sh", args: ["-c", "pnpm --filter api test"], env });
+});
+
+test("ISS-15294 launch code reaches the display harness only through hostPayloadLaunch, so a host without it still runs non-Electron work", () => {
+  const root = fileURLToPath(new URL("../../..", import.meta.url));
+  const callers = execFileSync("git", ["-C", root, "grep", "-l", "displaylessElectronLaunch(", "--", ".", ":!*.test.mjs", ":!skills/vibe/scripts/dist"],
+    { encoding: "utf8" }).split("\n").filter(Boolean).sort();
+  assert.deepEqual(callers, ["skills/vibe/scripts/displayless-electron.mjs", ...DIRECT_HARNESS_CALLERS],
+    "launch a lane with hostPayloadLaunch; the direct-caller list only shrinks");
 });
 
 test("ISS-15294 without the harness a Desktop payload is refused before it starts and names the native Desktop slot", () => {
