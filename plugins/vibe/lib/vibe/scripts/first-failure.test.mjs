@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { firstFailure, lastOutputLine, withLastOutput } from "./first-failure.mjs";
+import { firstFailure, firstFailureLines, lastOutputLine, withLastOutput } from "./first-failure.mjs";
 
 test("a failed lane's tails yield the first failing test and its first error line, for each runner's output", () => {
   assert.deepEqual(firstFailure("▶ suite\n✖ refuses a stale head (12.5ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n✖ second (1ms)\n✖ failing tests:"),
@@ -31,4 +31,14 @@ test("a refusal that names no step gains the session's last output line", () => 
   assert.equal(withLastOutput(new Error("no publication record."), "assistant: starting lanes\nrunning lane 0: pnpm lint").message,
     "no publication record. The session's last output line: running lane 0: pnpm lint");
   assert.equal(withLastOutput(new Error("no publication record."), "").message, "no publication record. The session printed nothing.");
+});
+
+test("validate prints one first-failure line per failed lane that names its test", () => {
+  assert.deepEqual(firstFailureLines({ lanes: [
+    { name: "lint", passed: true },
+    { name: "unit", passed: false, firstFailure: { test: "sums tokens", error: "AssertionError: expected 3 to be 4" } },
+    { name: "e2e", passed: false, firstFailure: { test: "[chromium] › list.spec.ts:4:1 › lists" } },
+    { name: "build", passed: false },
+  ] }), ["FIRST-FAILURE unit: sums tokens: AssertionError: expected 3 to be 4", "FIRST-FAILURE e2e: [chromium] › list.spec.ts:4:1 › lists"]);
+  assert.deepEqual(firstFailureLines(null), []);
 });

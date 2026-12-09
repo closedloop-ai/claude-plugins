@@ -39,3 +39,10 @@ export function withLastOutput(error, log) {
   error.message += last ? ` The session's last output line: ${last}` : " The session printed nothing.";
   return error;
 }
+
+/** One readable line per failed lane of a validate result that names its first failing test. */
+export function firstFailureLines(result) {
+  const lanes = Array.isArray(result?.lanes) ? result.lanes : [];
+  return lanes.filter((lane) => !lane?.passed && lane?.firstFailure?.test)
+    .map((lane) => `FIRST-FAILURE ${lane.name}: ${lane.firstFailure.test}${lane.firstFailure.error ? `: ${lane.firstFailure.error}` : ""}`);
+}

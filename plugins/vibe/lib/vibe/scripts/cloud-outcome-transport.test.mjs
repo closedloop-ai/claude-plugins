@@ -40,6 +40,10 @@ test("ISS-15068 a missing outcomes branch imports only matching inline evidence 
   const diagnosed = parse(inline + " VIBE_OUTCOME_PUBLICATION push-denied\nVIBE_VALIDATION_FAILURES " + failing);
   assert.deepEqual(diagnosed.lanes[0].firstFailure, { test: "refuses a stale head", error: "AssertionError [ERR_ASSERTION]: expected a refusal" },
     "a failed lane with private streams still names its first failing test from the redacted diagnostics");
+  const fromBranch = parse("assistant: done", { artifactReader: () => ({ commit: "d".repeat(40), sha256: "e".repeat(64), result: { version: 1,
+    encoded: inline.slice(inline.indexOf(" ") + 1), diagnostics: { lane0: [" FAIL  src/cost.test.ts > sums tokens\nAssertionError: expected 3 to be 4", ""] } } }) });
+  assert.deepEqual(fromBranch.lanes[0].firstFailure, { test: "src/cost.test.ts > sums tokens", error: "AssertionError: expected 3 to be 4" },
+    "the results branch artifact's lane diagnostics reach the local validate result");
   assert.throws(() => parse(inline, { requestKey: "f".repeat(64) }), /different request/);
   assert.throws(() => parse("VIBE_OUTCOME_PUBLICATION push-denied"), /cloud session.*push.*denied/);
   assert.throws(() => parse("assistant: done"), /publication.*may have been skipped.*The session's last output line: assistant: done/);
