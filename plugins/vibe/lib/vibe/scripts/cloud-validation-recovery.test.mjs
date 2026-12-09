@@ -72,6 +72,24 @@ test("expired completed capability request runs afresh while an in-flight receip
   await go(); assert.equal(starts,1);
 });
 
+test("a failed probe outcome is never replayed: an identical resend measures again",async t=>{
+  const f=runtime(t);
+  await recordEnvironmentPin({home:f.home,...pin});
+  let starts=0, parses=0;
+  const start=async()=>{starts++;return {status:"running",startedAt:new Date().toISOString(),taskId:"run"+starts,runId:"run"+starts,environment:env};};
+  const outcomes=[()=>{throw new Error("cloud validation outcome has conflicting or oversized inline evidence");},
+    ()=>({...f.result,passed:false}),()=>({...f.result,passed:true})];
+  const go=()=>f.run({start,remote:()=>assert.fail("unexpected lookup"),onReport:()=>{},parse:()=>outcomes[parses++]()});
+  await assert.rejects(go(),/conflicting or oversized inline evidence/);
+  assert.equal(starts,1);
+  assert.equal((await go()).passed,false,"the resend launched a fresh probe instead of replaying the refusal");
+  assert.equal(starts,2);
+  assert.equal((await go()).passed,true,"a failed report is not reused either");
+  assert.equal(starts,3);
+  assert.equal((await go()).passed,true);
+  assert.equal(starts,3,"a passing probe is still reused");
+});
+
 test("completed probe receipts stay with their launch account and environment",async t=>{
   const f=runtime(t);
   let starts=0;
