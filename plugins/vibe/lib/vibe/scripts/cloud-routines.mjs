@@ -651,6 +651,10 @@ export async function sweepRemovals({ home = os.homedir(), remote, worktree, exe
       const ledger = readLedger(home);
       requireLedgerPin(ledger, null, home, account);
       resolveIntents(ledger, remote, now());
+      // An older installed launcher may have interpreted a pooled receipt as
+      // a disposable legacy routine. Active pool ownership wins that claim.
+      const pooled = new Set(ledger.pool.map(row => row.id));
+      ledger.removal = ledger.removal.filter(entry => !pooled.has(entry.id));
       const archived = archivedRoutineIds(ledger);
       for (const entry of legacyRoutines(worktree)) if (!archived.has(entry.id)) queueRemoval(ledger, entry);
       outcome.proved.push(...prove(ledger, remote, { at: new Date(now()) }));

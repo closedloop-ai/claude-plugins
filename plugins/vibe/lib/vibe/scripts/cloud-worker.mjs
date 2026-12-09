@@ -661,7 +661,9 @@ async function main(argv) {
     try { account = { uuid: currentClaudeAccount() }; } catch (error) { account = { error }; }
     const { ledger, problem } = ledgerForCheck(os.homedir());
     const pending = ledger && pendingCount(ledger) > 0 ? pendingLine(pendingCount(ledger)) : null;
-    const result = checkCloudSetup(request, { remote: cliRemote(request.worktree), standing: ledger?.standing ?? null,
+    const routine = ledger?.pool?.find(row => row.accountUuid === account.uuid
+      && row.environmentId === ledger.environmentPin?.environmentId) ?? ledger?.standing ?? null;
+    const result = checkCloudSetup(request, { remote: cliRemote(request.worktree), standing: routine,
       pending, ledgerProblem: problem, githubTokenMissingAt: ledger?.githubTokenMissingAt, account, environmentPin: ledger?.environmentPin });
     if (values["fleet-dir"]) recordCloudCheck(resolveWorkDir(values["fleet-dir"]).dir, result);
     if (!result.ok) process.exitCode = 1;

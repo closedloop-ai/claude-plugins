@@ -41,6 +41,7 @@ async function fixture(t, size = 2) {
         return { run_id: run.id, session_id: run.session_id };
       }
       case "list_runs": return { data: remoteRoutines.get(id)?.runs ?? [] };
+      case "get_run_log": return { log: "" };
       default: throw new Error(`unexpected ${action}`);
     }
   };
