@@ -4,6 +4,10 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe-closedloop-provider v1.0.14
+
+- ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.
+
 ### vibe v1.1.130
 
 #### Fixed
