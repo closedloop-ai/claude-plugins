@@ -694,7 +694,7 @@ test("AC-6 a mutant is credited only to the case that failed, never to a passing
   assert.equal(recordMutationProof(f.worktree, { ...sibling, case: "adds two numbers", command: "node --test src/add.test.mjs" }).mutatedExit, 1);
 });
 
-const CARD_TEST = "import { expect, test } from 'vitest';\nimport { screen } from '@testing-library/react';\ntest('renders one summary card', () => {\n  const cards = ['summary card'];\n  expect(cards).toHaveLength(1);\n});\n";
+const CARD_TEST = "import { expect, test } from 'vitest';\nimport { screen } from '@testing-library/react';\ntest('renders one summary card', () => {\n  const cards = screen.queryAllByRole('article');\n  expect(cards).toHaveLength(1);\n});\n";
 
 test("AC-6 a verifier layout proof stands in only for its recomputed candidate on the tested tree", (t) => {
   const f = fixture(t, { summary: "Add a Sessions filter" });

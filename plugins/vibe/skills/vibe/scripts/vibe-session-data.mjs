@@ -306,9 +306,10 @@ export function renderRecordSections(record, snapshot, environment = null) {
 }
 
 function renderEnvironment(record, environment) {
+  const baseName = record.baseRef ? `base: ${record.baseRef} at` : "comparison base:";
+  const base = record.baseCommit ? ` (${baseName} \`${record.baseCommit.slice(0, 10)}\`)` : "";
   if (isOwnedPrototypeSession(record)) {
     const publication = record.prototype;
-    const base = record.baseCommit ? ` (base: origin/main at \`${record.baseCommit.slice(0, 10)}\`)` : "";
     return [
       "## Environment", "",
       `- Branch: \`${record.branch}\`${base}`,
@@ -326,7 +327,6 @@ function renderEnvironment(record, environment) {
   const deployed = verified && vercel.lastDeployedCommit
     ? `\`${vercel.lastDeployedCommit.slice(0, 10)}\` at ${vercel.lastDeployedAt}`
     : PENDING;
-  const base = record.baseCommit ? ` (base: origin/main at \`${record.baseCommit.slice(0, 10)}\`)` : "";
   return [
     "## Environment",
     "",

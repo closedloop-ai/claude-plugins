@@ -127,13 +127,20 @@ function isModelName(value) {
   return typeof value === "string" && MODEL_NAME.test(value);
 }
 
+// vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
+var module2 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, boundProgramDir, completedReviews, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module2;
+
+// src/codex-reviewer.ts
+import { basename } from "node:path";
+
 // src/cli.ts
 import { realpathSync as realpathSync2 } from "node:fs";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL3 } from "node:url";
 
 // vibe-core:lib/vibe/scripts/provider.mjs
-var module2 = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module2;
+var module3 = await vibeCore("lib/vibe/scripts/provider.mjs");
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module3;
 
 // ../shared/cli.ts
 import { pathToFileURL as pathToFileURL2 } from "node:url";
@@ -171,10 +178,11 @@ function providerAware(main2) {
 
 // src/codex-reviewer.ts
 var usage = [
-  "codex-reviewer.mjs run --orch-dir DIR --helper NAME --worktree DIR --role ROLE --model MODEL --capabilities FILE --brief FILE [--agent-definition FILE (visual-qa-critic)]",
+  "codex-reviewer.mjs run --orch-dir DIR --helper NAME --worktree DIR --role ROLE --model MODEL --capabilities FILE --brief FILE [--agent-definition FILE (visual-qa-critic)] [--target TICKET-OR-WRITER]",
   "codex-reviewer.mjs accept --orch-dir DIR --helper NAME --report FILE",
   "codex-reviewer.mjs qa-guide --orch-dir DIR --helper NAME --worktree DIR --writer-thread ID --model MODEL --brief FILE",
-  "Accept only after independently checking the final report."
+  "Accept only after independently checking the final report.",
+  "run consults current rulings before starting the review."
 ].join("\n");
 var stringOption = { type: "string" };
 async function main(argv) {
@@ -184,7 +192,7 @@ async function main(argv) {
     return 0;
   }
   if (action !== "run" && action !== "accept" && action !== "qa-guide") throw new Error(usage);
-  const keys = action === "accept" ? ["report"] : action === "qa-guide" ? ["worktree", "writer-thread", "model", "brief"] : ["worktree", "role", "model", "capabilities", "brief", "agent-definition"];
+  const keys = action === "accept" ? ["report"] : action === "qa-guide" ? ["worktree", "writer-thread", "model", "brief"] : ["worktree", "role", "model", "capabilities", "brief", "agent-definition", "target"];
   const options = Object.fromEntries(["orch-dir", "helper", ...keys].map((key) => [key, stringOption]));
   const { values } = parseArgs({ args, options });
   const required = (key) => {
@@ -211,11 +219,19 @@ async function main(argv) {
       })));
       return 0;
     }
+    const worktree = required("worktree");
+    requireLaunchRulings({
+      orchDir,
+      action: "review",
+      launch: "review",
+      cwd: worktree,
+      names: [helper, basename(worktree), ...values.target ? [values.target] : []]
+    });
     console.log(JSON.stringify(await runManagedReviewer({
       orchDir,
       helper,
       model,
-      worktree: required("worktree"),
+      worktree,
       role: required("role"),
       capabilities: required("capabilities"),
       brief: required("brief"),

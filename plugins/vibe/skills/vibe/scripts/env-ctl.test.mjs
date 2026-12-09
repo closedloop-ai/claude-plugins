@@ -363,7 +363,7 @@ test("the pull request opens in the repository origin names, against its default
   const calls = [];
   const ctl = createEnvCtl({ ...prPlacementFixture(t), environmentFor: () => null, run: router([
     ["config --get remote.origin.url", ok("https://github.com/acme/widgets.git\n")],
-    ["rev-parse --abbrev-ref origin/HEAD", ok("origin/trunk\n")],
+    ["symbolic-ref --quiet refs/remotes/origin/HEAD", ok("refs/remotes/origin/trunk\n")],
     ["ls-remote", ok(`${sha}\trefs/heads/vibe/a\n`)], ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: true, problems: [] })],
     ["pr create", ok("https://github.com/acme/widgets/pull/4\n")]], calls) });
   const made = ctl.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha, title: "Do it", bodyFile: "/b.md", base: sha });
@@ -372,7 +372,7 @@ test("the pull request opens in the repository origin names, against its default
   assert.match(create, /--repo acme\/widgets /);
   assert.match(create, /--base trunk /);
   // AC-25: the repository and its default branch come from the owned worktree, never the caller's directory.
-  for (const read of ["config --get remote.origin.url", "rev-parse --abbrev-ref origin/HEAD"]) {
+  for (const read of ["config --get remote.origin.url", "symbolic-ref --quiet refs/remotes/origin/HEAD"]) {
     assert.ok(calls.some((call) => call.line === `git -C /wt ${read}`), read);
   }
   const remoteless = createEnvCtl({ environmentFor: () => null, run: router([["config --get remote.origin.url", ok("/srv/git/widgets.git\n")]]) });
@@ -396,13 +396,13 @@ test("the GitHub-only environment command hides Bitbucket origin userinfo", asyn
 
 test("GitHub publication propagates a default-branch lookup throw", (t) => {
   const sha = "c".repeat(40);
-  const failure = new Error("cannot run git rev-parse");
+  const failure = new Error("cannot run git symbolic-ref");
   const run = router([
     ["config --get remote.origin.url", ok("git@github.com:example-workspace/service-a.git")],
     ["ls-remote", ok(sha + "\trefs/heads/vibe/a\n")], ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: true })],
   ]);
   const ctl = createEnvCtl({ ...prPlacementFixture(t), environmentFor: () => null, run: (cmd, args, options) => {
-    if (cmd === "git" && args.includes("origin/HEAD")) throw failure;
+    if (cmd === "git" && args.includes("refs/remotes/origin/HEAD")) throw failure;
     return run(cmd, args, options);
   } });
   assert.throws(() => ctl.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha, title: "Do it", bodyFile: "/b.md", base: sha }),

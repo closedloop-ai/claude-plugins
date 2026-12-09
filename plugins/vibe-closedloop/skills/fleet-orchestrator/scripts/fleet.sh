@@ -8,6 +8,7 @@
 # A heavy slot first runs load-check.sh on that machine and refuses (exit 4) when its load per core is over MAX_LOAD_PER_CORE;
 # a remote call whose shipment fails to unpack or install on REMOTE_HOST exits 74 before any command runs; both are retryable.
 # LOCAL_HEAVY_BARRED=1 refuses every local heavy slot (exit 78), even with FLEET_FORCE_HERE.
+# New writer turns, retries and remote reviews consult current rulings before launching (exit 76 on refusal).
 # A new remote writer that started but failed its launch check (launch-check.mjs) exits 3; steer it, never start it again.
 # A --capture slot first runs vibe's capture-guard.mjs against <orchDir>/captures, which refuses (exit 79) a repeated
 # main baseline or an over-budget capture before any slot is taken, and records the capture's outcome when it ends.
@@ -201,6 +202,17 @@ session() {
       --ticket=*) ticket=${args[$i]#--ticket=} ;;
     esac
   done
+  # Look up current rulings for new writers and retried turns.
+  local rulings_action=
+  if [ "$command" = turn ]; then
+    if [ "$where" = local ] && [ ! -s "${LOCAL_STATE_DIR:-$orch/sessions}/$name.json" ]; then rulings_action=worker; fi
+    if [ "$where" = remote ] && [ ! -f "$orch/sessions/$name.remote.json" ]; then rulings_action=worker; fi
+  elif [ "$command" = fresh ] || { [ "$command" = reload ] && has_option --retry; }; then
+    rulings_action=retry
+  fi
+  if [ -n "$rulings_action" ]; then
+    node "$skills/handoff/scripts/rulings-check.mjs" --require --orch-dir "$orch" --action "$rulings_action" --target "$name${ticket:+,$ticket}" --launch "session $command" --worktree "$target_cwd" || return 76
+  fi
   plugin_root=$(cd "$skills/.." && pwd)
   if has_option --plugin-root; then
     echo "fleet: --plugin-root is bound to the target host installation, not a session override" >&2
@@ -779,6 +791,15 @@ remote_review() {
     shift 2
   fi
   [ "$#" -ge 1 ] || usage
+  # The reviewer's own gate reads the remote program, so a remote run is checked against this program's lookups too.
+  if [ "$1" = run ]; then
+    local word previous= helper= worktree= target=
+    for word in "$@"; do
+      case "$previous" in --helper) helper=$word ;; --worktree) worktree=$word ;; --target) target=$word ;; esac
+      previous=$word
+    done
+    node "$skills/handoff/scripts/rulings-check.mjs" --require --orch-dir "$orch" --action review --target "${helper:-reviewer}${worktree:+,$(basename "$worktree")}${target:+,$target}" --launch review --worktree "$worktree" || return 76
+  fi
   resolver=$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs" verified-plugin-root ${hint[@]+"${hint[@]}"})
   reviewer_args=$(printf '%q ' "$@")
   run_remote "root=\$($resolver) || exit 78; reviewer=\"\$root/skills/vibe/scripts/dist/codex-reviewer.mjs\"; test -f \"\$reviewer\" || { echo 'fleet: Codex reviewer is missing from the enabled target installation' >&2; exit 78; }; exec node \"\$reviewer\" $reviewer_args"

@@ -1,0 +1,49 @@
+import { pathFilteredPullRequestWorkflows } from "../../vibe/scripts/dist/main-sync.mjs";
+import { verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes.mjs";
+
+/**
+ * A run that failed the same way on the main the session captured: the
+ * session did not cause it, so it never stops the pull request, and the body
+ * lists it under Known main failures. `mainSha` is the captured
+ * main the same command also failed on.
+ */
+export function isMainPreexisting(run) {
+  return run?.status === "main-preexisting" && verifiedMainFailureEvidence(run);
+}
+
+export function passedOrMainPreexisting(run) {
+  return run?.status === "passed" || isMainPreexisting(run);
+}
+
+// A step that is exactly a dependency install or tool setup checks nothing; one that reads `${{ }}` expressions or the
+// runner's files cannot run locally as written.
+const SETUP_COMMAND = /^(?:corepack\s+enable|(?:pnpm|npm|yarn|bun)\s+(?:install|ci|i|fetch|setup)|uv\s+(?:sync|pip\s+install)|pip\s+install|npx\s+playwright\s+install)(?=\s|$)[^\n;&|]*$/;
+const RUNNER_BOUND = /\$\{?(?:GITHUB|RUNNER)_[A-Z_]+|\$\{\{/;
+
+/**
+ * A pull_request workflow whose path filter the diff satisfies runs in CI whatever the repository's lane selector names.
+ * Every run step of its jobs that can run on a passing pull request needs a passing (or main-preexisting) run of exactly
+ * that command on the tested commit, so no preparing step can stand in for the check; only an exact install is exempt.
+ * A step that cannot run locally as written (it reads `${{ }}` expressions or the runner's files), or a job with no run
+ * step, may instead carry a `not-run` row on the tested commit naming the command (or `<workflow> job <job>`) with its
+ * reason, so the gap stays visible. The declared workflow lane source is checked lane by lane elsewhere.
+ */
+export function pathWorkflowProblems(runsFile, changed, workflows, commit) {
+  const declared = runsFile?.targetedInventory?.laneReport?.source?.path;
+  const onCommit = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => Boolean(commit) && run?.commit === commit);
+  const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
+  const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && hasEvidenceText(run.reason)).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
+  return pathFilteredPullRequestWorkflows(workflows.filter((workflow) => workflow.path !== declared), changed)
+    .flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
+      const name = command ?? `${workflow.path} job ${job}`;
+      if (command !== null && SETUP_COMMAND.test(command)) return [];
+      if (ran.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
+      const how = command === null || RUNNER_BOUND.test(command) ? "a passing run, or a not-run row with its reason," : "a passing run";
+      return [`${workflow.path} job ${job} runs on this pull request (its path filter matches ${workflow.matchedFiles.slice(0, 3).join(", ")}); record ${how} on the tested commit for \`${name}\``];
+    }));
+}
+
+/** Whether the evidence supplies a nonblank text field. */
+export function hasEvidenceText(value) {
+  return typeof value === "string" && value.trim() !== "";
+}

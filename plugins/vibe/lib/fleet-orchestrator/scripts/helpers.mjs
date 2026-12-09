@@ -45,7 +45,9 @@
 // unwatched for an hour after its watcher was stopped with no replacement.
 // `hand` marks a running app stack (a worktree path, port or URL) as handed to
 // a human QA guide; `start --stack` on a handed stack exits 1, so a rerun that
-// toggles flags or moves data launches its own stack.
+// toggles flags or moves data launches its own stack. `start` also refuses a
+// helper when the launch-time rulings lookup fails. Reviewers, verifiers and
+// critics look up review rulings; other helpers look up worker rulings.
 //
 // `status` reconciles terminal PR helpers from their records, then prints
 // `STOP`, `ORPHAN`, `LEFTOVER` or `UNKNOWN` with owner and ticket where recorded.
@@ -76,6 +78,7 @@ import { promptProblems } from "./skill-freshness.mjs";
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 
+import { requireLaunchRulings } from "./rulings-lookup.mjs";
 import { exportScratchProof, prepareScratchLease, reconcileExpiredScratchHelpers, registerScratchProgram, runScratchStack,
   scratchLeaseTerminal } from './scratch-cleanup.mjs';
 import { exportProofSession } from '../../vibe/scripts/session-record.mjs';
@@ -779,8 +782,11 @@ async function main(argv) {
       if (!values.worktree) requireEmptyProject(values.project);
     }
     const prepared = checkedInput();
+    // Consult current rulings before registering the helper.
+    const lookup = requireLaunchRulings({ orchDir, action: FINAL_KINDS.has(kind) ? "review" : "worker", launch: "helper", cwd: values.worktree,
+      names: [name, values.owner, values.ticket, values.worktree && path.basename(values.worktree)] });
     if (kind === 'scratch') registerScratchProgram(orchDir);
-    ledger[name] = { name, kind, requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: at,
+    ledger[name] = { name, kind, requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
       ...(kind === "scratch" ? { ownerToken: randomUUID(), expiresAt: new Date(now + ttlSeconds * 1000).toISOString() } : {}),
       ...prepared,
       ...(values.brief ? { brief: values.brief } : {}), ...(values.stack ? { stack: values.stack } : {}),

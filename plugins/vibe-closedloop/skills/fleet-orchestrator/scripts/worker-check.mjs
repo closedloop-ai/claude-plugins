@@ -25,6 +25,7 @@
 //                         (barred machine, remote plugin, HEAD or disk refusal, failed shipment), from its background logs
 //   WASTE-QUEUED <w>      an owned heavy lane is waiting while its target has free configured slots
 //   ETA-DRIFT <w>         more than 30 minutes past the ETA recorded with `writer --eta`, not push-ready
+//   RULINGS-UNCHECKED writer|helper <name>   launched with no matching rulings lookup receipt (rulings-lookup.mjs)
 // and each open ticket the program filed (`ticket --filed`) or holds (a placement, an open unit, a live writer's row):
 //   UNWORKED <t>          no live writer and no recorded start time, or its recorded start time has passed
 //   WAITING <t> starts <iso>   no live writer yet; the recorded start time, reported to the operator
@@ -68,6 +69,8 @@ const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER
 const { currentProgram, programChats } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
 const { machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
+const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+const { read: readHelpers } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 
 export const ETA_DRIFT_MINUTES = 30;
 export const DEFAULT_FIX_CAP = 10;
@@ -346,6 +349,7 @@ export function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, pa
     }
     error = [problem, ...queues.errors].filter(Boolean).join(", ") || null;
     findings = workerCheckFindings({ board, state: readWorkerCheckState(orchDir), now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), remoteHolders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    findings.push(...uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now }));
   } catch (failure) {
     error = oneLine(failure);
   }

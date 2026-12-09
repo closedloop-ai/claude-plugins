@@ -3,7 +3,7 @@
  * Dispatch a code-only Vibe ticket to a cloud worker and bring its result back
  * to the original Vibe worktree. The existing handoff gate remains the PR gate.
  *
- * Usage: cloud-worker.mjs record-evidence|brief|dispatch|poll|import|followup|refresh-import|ready|validate|abandon --request <json>
+ * Usage: cloud-worker.mjs record-evidence|brief|dispatch|poll|import|followup|refresh-import|ready|validate|abandon|retire-uncreated --request <json>
  *        refresh-import and ready also take --title <PR title>
  *        cloud-worker.mjs complete-from-commit|import-from-git --request <json> --commit <sha> [--confirm]
  *        cloud-worker.mjs check|pin [--request <json>]
@@ -77,12 +77,10 @@ import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mj
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
-import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, unconfirmed } from "./cloud-import.mjs";
+import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 
-// One Sonnet session on the pinned environment ran 117 minutes with no cutoff (cse_01H58iagWGazkKdUCDGCUQEh,
-// 2026-12-02, 13 nine-minute tool calls, stopped by request); no longer session was tried, so 117 is a floor, not the
-// platform's limit. A run, and a validation's queue wait, stay under it.
-const MAX_WALL_MS = 100 * 60 * 1000;
+// The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
+export const MAX_WALL_MS = 100 * 60 * 1000;
 const DEFAULT_WALL_MS = MAX_WALL_MS;
 const DEFAULT_POLL_MS = 30 * 1000;
 export const COMMAND_MS = 90 * 1000;
@@ -577,7 +575,7 @@ export function verifyAuthor(worktree, ref, operator, { gitRead = git } = {}) {
   return { name, email };
 }
 
-export { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness };
+export { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch };
 
 /** Resume the same Claude cloud session without starting an interactive shell. */
 export function followupClaude(sessionId, message, { run = runCommand, cwd, timeout = DEFAULT_WALL_MS } = {}) {
@@ -672,6 +670,7 @@ async function main(argv) {
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
   if (action === "validate") return validateCommit(raw);
+  if (action === "retire-uncreated") return retireUncreatedDispatch(raw, { confirm: values.confirm === true, remote: cliRemote(raw.worktree) });
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
   if (action === "record-evidence") {
     if (!values["evidence-file"]) throw new Error("--evidence-file <json> is required");
@@ -700,7 +699,7 @@ async function main(argv) {
       hydrateCloudRequest(raw, { requireCurrentSource: true });
       if (request.provider === "claude") await sweepRemovals({ remote: cliRemote(request.worktree), worktree: request.worktree });
       started = request.provider === "claude" ? await startClaude(routed, brief, { remote: cliRemote(request.worktree) }) : startCodex(routed, brief, { cwd: request.worktree });
-      started = { ...started, requestDigest: requestDigest(request), reservedVersion: request.reservedVersion, followups: 0 };
+      started = { ...started, requestDigest: requestDigest(request), resultBranch: request.branch, reservedVersion: request.reservedVersion, followups: 0 };
       saveReceipt(request.worktree, request.ticket, started);
     }
     const finished = await pollTask(started, routed, { remote: cliRemote(request.worktree), codex: (id) => codexStatus(id, { cwd: request.worktree }),
@@ -732,7 +731,7 @@ async function main(argv) {
     return result;
   }
   if (action === "ready") return readyForPr(request, { bodyFile: values["body-file"], title: values.title });
-  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, abandon, routines or check");
+  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, abandon, retire-uncreated, routines or check");
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */

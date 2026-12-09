@@ -10,7 +10,7 @@
 // the first time prints `NEW-RED` instead of `RED`, so every finished red is
 // an event while the rest of its batch still runs.
 //
-// Usage: green-watch.mjs --repo <owner/repo> --worktree <a clone with main fetched> --program <merge sha>[,<merge sha>...] [--branch main] [--state <file>]
+// Usage: green-watch.mjs --repo <owner/repo> --worktree <a clone with main fetched> --program <merge sha>[,<merge sha>...] [--branch <branch>] [--state <file>]
 //
 // Prints `RED <workflow> #<run> <sha> <job>` for each failed lane,
 // `PENDING <workflow> #<run> <sha> <job>` for each unfinished one, `NO-RUN <sha>`
@@ -18,6 +18,7 @@
 // <red> red, <pending> pending`; exits 1 on any RED or NO-RUN and 2 when gh or
 // git cannot answer. `GREEN_WATCH_GH` overrides the gh binary.
 
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -67,9 +68,10 @@ function main(argv) {
   const { values } = parseArgs({ args: argv, options: { repo: { type: "string" }, worktree: { type: "string" }, program: { type: "string" }, branch: { type: "string" }, state: { type: "string" } } });
   const program = (values.program ?? "").split(",").map((sha) => sha.trim()).filter(Boolean);
   if (!values.repo || !values.worktree || program.length === 0) {
-    throw new Error("Usage: green-watch.mjs --repo <owner/repo> --worktree <clone> --program <merge sha>[,...] [--branch main]");
+    throw new Error("Usage: green-watch.mjs --repo <owner/repo> --worktree <clone> --program <merge sha>[,...] [--branch <branch>]");
   }
-  const branch = values.branch ?? "main";
+  const branch = values.branch ?? defaultBranchName((...args) => execFileSync("git", ["-C", values.worktree, ...args],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
   const runs = gh(["run", "list", "-R", values.repo, "--branch", branch, "--limit", "100", "--json", "databaseId,headSha,status,conclusion,name,workflowName,event,createdAt"]);
   const head = gh(["api", `repos/${values.repo}/commits/${branch}`]).sha;
   const seen = new Set(values.state && existsSync(values.state) ? JSON.parse(readFileSync(values.state, "utf8")) : []);

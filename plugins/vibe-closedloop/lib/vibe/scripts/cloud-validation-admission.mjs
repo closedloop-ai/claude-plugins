@@ -249,8 +249,8 @@ function *routineRuns(remote,routineId) {
 }
 
 /** Find an exact run id, including older pages on a shared standing routine. */
-export function findRun(remote,routineId,runId) {
-  for (const run of routineRuns(remote,routineId)) if (run.id === runId) return run;
+export function findRun(remote,routineId,runId,sessionId) {
+  for (const run of routineRuns(remote,routineId)) if (run.id === runId || (sessionId && run.session_id === sessionId)) return run;
 }
 
 /** Retry an incomplete bounded inventory until the original deadline. An unseen run may still be active. */
@@ -258,7 +258,7 @@ export async function visibleRun(remote, receipt, {waitForVisibility, deadline, 
   for (;;) {
     let incomplete = false;
     try {
-      const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId);
+      const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId, receipt.sessionId);
       if (run || !waitForVisibility) return {run};
     } catch (error) {
       if (!(error instanceof IncompleteRunInventory) || !waitForVisibility) throw error;
