@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - ISS-15540: `codex-reviewer.mjs run` takes `--effort` (minimal, low, medium, high or xhigh; default high) and passes it to the reviewer's turn. An unknown effort is refused before any client opens.
 - ISS-15540: `--role` accepts the agent name, that name without `vibe-`, or a short role (`verifier`, `guardrails`, `adversarial`, `storybook`). An unknown or ambiguous role, such as `reviewer`, is refused with the accepted values.
+- ISS-15540: Each cloud-capabilities probe step has a hard stop. A step still pending 30 seconds past its own bound is reported as stalled by name, the probe runs its remaining steps, and the run exits once its report is written.
+- ISS-15540: A failed validate lane carries `firstFailure`: the first failing test or spec its redacted output names (node:test, Vitest, Playwright or pytest) and the first error line after it. A missing publication record or missing machine outcome evidence now names the session's last output line.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 28 words longer than v1.1.131. The count excludes the generated ClosedLoop edition.
 
 ### vibe-closedloop-provider v1.0.15
