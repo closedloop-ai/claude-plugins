@@ -70,6 +70,8 @@ export const MECHANICAL_SUPPORT_MODEL = 'gpt-6-luna';
 // New Codex workers start at high. xhigh stays available, but only when a
 // caller raises it explicitly (for example `--reasoning-effort xhigh`).
 export const DEFAULT_REASONING_EFFORT = 'high';
+/** The reasoning efforts a caller may request from Codex explicitly. */
+export const REASONING_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 export const MECHANICAL_SUPPORT_REASONING_EFFORT = 'low';
 
 /** Role to Codex binding. Operational covers setup, record, environment and publication workers that write no product code. Explorer covers codebase exploration, graph lookups, requirements or precedent research and read-only search. */

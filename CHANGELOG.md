@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.132
+
+#### Fixed
+
+- ISS-15540: `codex-reviewer.mjs run` takes `--effort` (minimal, low, medium, high or xhigh; default high) and passes it to the reviewer's turn. An unknown effort is refused before any client opens.
+- ISS-15540: `--role` accepts the agent name, that name without `vibe-`, or a short role (`verifier`, `guardrails`, `adversarial`, `storybook`). An unknown or ambiguous role, such as `reviewer`, is refused with the accepted values.
+- ISS-15540: Each cloud-capabilities probe step has a hard stop. A step still pending 30 seconds past its own bound is reported as stalled by name, the probe runs its remaining steps, and the run exits once its report is written.
+- ISS-15540: A failed validate lane carries `firstFailure`: the first failing test or spec its redacted output names (node:test, Vitest, Playwright or pytest) and the first error line after it. It is read from the results-branch artifact's lane diagnostics first, then the lane tails, and `cloud-worker.mjs validate` prints one `FIRST-FAILURE <lane>: <test>: <error>` line per such lane on stderr. A missing publication record or missing machine outcome evidence now names the session's last output line.
+- ISS-15540: A failed cloud-capabilities probe is never replayed. A receipt whose result could not be parsed, whose report failed, or whose run ended failed is set aside, so an identical resend measures again. A passing probe is still reused until it expires.
+- ISS-15540: A Codex writer's skill reload accepts the writer's page acknowledgement when it arrives on a later turn of the same thread. Before, the reload refused with "turn changed without acknowledgement" or re-sent the page. Each waiting reload result now names the page it sent (`page: {start, end, total}`), so a multi-page reload shows its progress instead of looking like a loop.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 28 words longer than v1.1.131. The count excludes the generated ClosedLoop edition.
+
 ### vibe-closedloop-provider v1.0.15
 
 - ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.

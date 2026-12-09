@@ -857,6 +857,24 @@ test("acknowledges an updated installed root after a previous reload was queued"
   assert.match(server.sent().at(-1), /^resume the retained work/);
 });
 
+test("a page acknowledged on a later turn of the same thread is accepted and the reload moves to the next page", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  await run(server.client, f.options('turn'), f.lockDirs);
+  const first = loadState(f.dir, 'w1').reload.delivery;
+  server.finish();
+  await server.client.request('turn/start', { threadId: 'T1', input: [{ type: 'text', text: 'a later turn on the same thread' }] });
+  server.ack(server.turn(), first.nonce); server.finish();
+  const sent = server.sent().length;
+  const result = await server.pump();
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.page, { start: 161, end: 205, total: 205 }, "the result names the page now out");
+  assert.equal(loadState(f.dir, 'w1').reload.cursor, 160, "the later-turn acknowledgement advanced the reload");
+  assert.equal(server.sent().length, sent + 1);
+  assert.match(server.sent().at(-1), /"start":161/, "the next page went out, not page one again");
+  server.ack(); server.finish();
+  assert.equal((await server.pump()).complete, true);
+});
+
 test("a Codex stale evidence refusal identifies the fleet recovery command", async (t) => {
   const f = reloadFixture(t); const server = reloadServer(f);
   await assert.rejects(run(server.client, f.options('steer'), f.lockDirs),

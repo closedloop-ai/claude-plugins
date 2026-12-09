@@ -444,7 +444,13 @@ async function deliverReloadFenced(client, options, dependencies) {
       receipt = { items: [], more: false };
     }
     const { items } = receipt;
-    const acknowledged = items.some(item => isReloadAck(item, pending.nonce));
+    let acknowledged = items.some(item => isReloadAck(item, pending.nonce));
+    let ackTurn = turnId;
+    // The writer may answer the page on a later turn of the same thread; its nonce is unique to this delivery.
+    if (!acknowledged && pending.kind === 'page' && pending.sent && live.turn.id !== turnId) {
+      const later = await reloadItems(client, state.threadId, live.turn.id, item => isReloadAck(item, pending.nonce), undefined, () => {});
+      if (later.items.some(item => isReloadAck(item, pending.nonce))) { acknowledged = true; ackTurn = live.turn.id; }
+    }
     const replayed = items.some(item => userText(item) === pending.text);
     if (!pending.turnId && (acknowledged || replayed)) {
       pending.turnId = turnId;
@@ -455,7 +461,7 @@ async function deliverReloadFenced(client, options, dependencies) {
     if (receipt.more) return { complete: false, waitingFor: 'receipt scan', threadId: state.threadId, turnId };
     if (pending.kind === 'page' && acknowledged) {
       state.reload.cursor = pending.end;
-      state.reload.turnId = turnId;
+      state.reload.turnId = ackTurn;
       delete state.reload.delivery;
       persist();
     } else if (pending.kind === 'brief' && replayed) {
@@ -465,7 +471,9 @@ async function deliverReloadFenced(client, options, dependencies) {
     } else {
       if (live.turn.id !== (pending.turnId ?? pending.baselineTurnId)
         && !(options.retry && live.turn.id === state.reload.turnId)) throw new Error('reload delivery turn changed without acknowledgement; retained for reconciliation');
-      if (pending.sent && !options.retry) return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', turnId };
+      if (pending.sent && !options.retry) {
+        return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', turnId, ...reloadProgress(pending) };
+      }
     }
   }
   if (live.turn.id !== state.reload.turnId) throw new Error('App Server reload turn differs from the recorded writer turn');
@@ -513,7 +521,12 @@ async function deliverReloadFenced(client, options, dependencies) {
     return { complete: true, replayed: true, threadId: state.threadId, turnId: state.reloadReceipt.turnId };
   }
   persist();
-  return { complete: false, waitingFor: 'actor acknowledgement', threadId: state.threadId, turnId: delivery.turnId };
+  return { complete: false, waitingFor: 'actor acknowledgement', threadId: state.threadId, turnId: delivery.turnId, ...reloadProgress(delivery) };
+}
+
+/** Which definition page a page delivery carries, so each pump's result shows how far the reload has come. */
+function reloadProgress(delivery) {
+  return delivery?.kind === 'page' && delivery.page ? { page: { start: delivery.page.start, end: delivery.page.end, total: delivery.page.total } } : {};
 }
 
 /** Interrupt through the owned protocol, persist why before dispatch, and confirm the exact turn stopped. */

@@ -579,7 +579,7 @@ test("AC-1, AC-5, AC-7: the shipped launcher requires the selected model and ref
   assert.match(missing.stderr, /Missing --model/);
   const writer = spawnSync(process.execPath, [...args, "--model", input.model], { encoding: "utf8" });
   assert.equal(writer.status, 1);
-  assert.match(writer.stderr, /Unknown native review role: vibe-change-worker/);
+  assert.match(writer.stderr, /Unknown review role: vibe-change-worker\. Use one of /);
   for (const doc of ["../../../skills/handoff/references/handoff-pr.md", "../../../skills/fleet-orchestrator/SKILL.md"]) {
     assert.match(readFileSync(new URL(doc, import.meta.url), "utf8"), /vibe\/scripts\/dist\/codex-reviewer\.mjs/);
   }

@@ -46,6 +46,7 @@ import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt,
 import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, outcomeTransportBytes, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
+import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
 import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
@@ -882,8 +883,10 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const resolved = validationLanes(request);
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
-  const machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader);
-  if(outcomeTransport===MACHINE_OUTCOMES && !machine) throw new Error("this validation launch requires machine outcome evidence; result refused");
+  let machine;
+  try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
+  catch (error) { throw error.code === MISSING_RESULT_BRANCH && /no publication record/.test(error.message) ? withLastOutput(error, text) : error; }
+  if(outcomeTransport===MACHINE_OUTCOMES && !machine) throw withLastOutput(new Error("this validation launch requires machine outcome evidence; result refused."), text);
   const result = machine ?? validationReportSummary(text);
   if (result?.commit !== request.commit) throw new Error(`cloud validation ran commit ${result?.commit}, not the requested ${request.commit}; result refused`);
   const unproven = provenanceProblem(result.provenance, { repository: requireRepository(request), commit: request.commit });
@@ -901,6 +904,8 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       result.stdoutTail ||= diagnostic[0];
       result.stderrTail ||= diagnostic[1];
     }
+    const first = result.passed ? null : firstFailure(diagnostic?.[0], diagnostic?.[1], result.stdoutTail, result.stderrTail);
+    if (first) result.firstFailure = first;
     return result;
   });
   let artifact;
@@ -1093,6 +1098,7 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
 
 if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then((result) => {
+    for (const line of firstFailureLines(result)) process.stderr.write(`${line}\n`);
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result?.confirmRequired) process.exitCode = 1;
   }).catch((error) => {
