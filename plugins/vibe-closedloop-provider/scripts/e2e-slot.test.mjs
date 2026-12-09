@@ -201,7 +201,7 @@ test("one line says this copy differs from the newest installed release, and its
   assert.doesNotMatch((await ran(f, f.head)).text, /differs/);
 });
 
-test("ISS-15294 a call with no --head is refused before the queue, so a wrapper named through a variable cannot skip the head check", LIMIT, async (t) => {
+test("a call with no --head is refused before the queue, so a wrapper named through a variable cannot skip the head check", LIMIT, async (t) => {
   const f = fixture(t);
   for (const args of [["owner", "echo", "RAN"], ["--native-desktop", "owner", "echo", "RAN"]]) {
     const result = await f.run(...args);

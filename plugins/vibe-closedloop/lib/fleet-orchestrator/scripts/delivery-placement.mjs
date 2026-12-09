@@ -84,7 +84,6 @@ export function deliveryPlacementProblem({ content, repository, sourceRepository
 
   try { board ??= readDeliveryBoard(chat, env); }
   catch {
-    // Operator ruling (Daniel, 2026-12-09): with no readable board (closed or unbound program) an unrelated placement passes.
     return reason ? null : "the current fleet board could not be read; verify delivery placement against the bound program";
   }
 
