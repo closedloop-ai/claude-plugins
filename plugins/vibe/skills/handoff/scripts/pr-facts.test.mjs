@@ -808,6 +808,8 @@ test("a malformed SCP-style GitHub origin is shown as Git reports it", (t) => {
   t.after(fixture.cleanup);
   const origin = "git@github.com:example-workspace";
   const checkout = sessionCheckout(fixture, origin);
+  // Keep this malformed origin literal even when the runner rewrites GitHub URLs.
+  git(checkout, ["config", `url.${origin}.insteadOf`, origin], fixture.home);
   assert.throws(() => sessionRepository(checkout), {
     message: "the worktree's origin remote (" + origin + ") is not a github.com repository, so its open pull requests cannot be listed",
   });

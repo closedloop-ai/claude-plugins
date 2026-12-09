@@ -49,7 +49,8 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
     { name: "agent-guard", run: agentGuard, activated: true },
     { name: "plugin-version-guard", run: pluginVersionGuard },
   ]),
-  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true }, { name: "plugin-version-guard", run: pluginVersionGuard }]),
+  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true },
+    { name: "plugin-version-guard", run: pluginVersionGuard }]),
   Skill: Object.freeze([{ name: "plugin-version-start", run: pluginVersionSkillStart }]),
   ...Object.fromEntries(QUESTION_TOOLS.map((tool) => [tool, Object.freeze([{ name: "question-guard", run: questionGuard }])])),
 });

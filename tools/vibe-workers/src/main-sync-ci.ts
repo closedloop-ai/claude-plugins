@@ -1,3 +1,5 @@
+import { defaultBranchName } from "../../../plugins/vibe/lib/vibe/scripts/fetched-default.mjs";
+import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { spawnSync } from "node:child_process";
 import { parse } from "yaml";
@@ -16,8 +18,8 @@ export const REVIEWED_CHECKOUT_REF = "${{ github.event.merge_group.head_sha || g
 const SAFE_ID = z.number().int().positive().safe();
 const identitySchema = (repository: string) => z.object({ full_name: z.literal(repository) }).passthrough();
 const workflowSchema = (workflow: string) => z.object({ id: SAFE_ID, path: z.literal(workflow) }).passthrough();
-const runSchema = (repository: string, workflow: string) => z.object({ id: SAFE_ID, event: z.enum(["workflow_dispatch", "schedule"]),
-  status: z.literal("completed"), conclusion: z.literal("success"), head_branch: z.literal("main"),
+const runSchema = (repository: string, workflow: string, branch: string) => z.object({ id: SAFE_ID, event: z.enum(["workflow_dispatch", "schedule"]),
+  status: z.literal("completed"), conclusion: z.literal("success"), head_branch: z.literal(branch),
   head_sha: commitSchema, path: z.literal(workflow), workflow_id: SAFE_ID, run_attempt: SAFE_ID,
   repository: identitySchema(repository), head_repository: identitySchema(repository) }).passthrough();
 const jobSchema = z.object({ id: SAFE_ID, run_id: SAFE_ID, run_attempt: SAFE_ID, name: z.string(),
@@ -40,8 +42,9 @@ export function verifyExternalCi(value: ReturnType<typeof syncContext>, input: {
   const repository = origin.status === 0 ? githubRepository(origin.stdout.trim()) : null;
   if (!repository) throw new MainSyncError("The session's origin is not a GitHub repository; no CI evidence can be read");
   const workflowPath = ci.workflow;
+  const branch = defaultBranchName((...args) => git(root, args));
   const workflow = workflowSchema(workflowPath).parse(apiJson(root, `repos/${repository}/actions/workflows/${workflowPath.split("/").at(-1)}`));
-  const run = runSchema(repository, workflowPath).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
+  const run = runSchema(repository, workflowPath, branch).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
   if (run.id !== locator.runId || run.run_attempt !== locator.attempt || run.workflow_id !== workflow.id) throw new MainSyncError("CI run/workflow/attempt differs from the actual source grant");
   const contents = contentsSchema.parse(apiJson(root, `repos/${repository}/contents/${workflowPath}?ref=${run.head_sha}`));
   const test = reviewedProducer(Buffer.from(contents.content, "base64").toString("utf8"));
@@ -54,7 +57,7 @@ export function verifyExternalCi(value: ReturnType<typeof syncContext>, input: {
   const log = apiText(root, `repos/${repository}/actions/jobs/${desktop.id}/logs`, true);
   const checkoutSha = checkedSourceFromJobLog(log, checkoutStep, testStep, test.run.trimStart().split("\n")[0]!.trim());
   if (checkoutSha !== input.headSha) throw new MainSyncError("Actual CI checkout differs from the owned committed handoff result");
-  const current = runSchema(repository, workflowPath).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
+  const current = runSchema(repository, workflowPath, branch).parse(apiJson(root, `repos/${repository}/actions/runs/${locator.runId}`));
   if (current.run_attempt !== run.run_attempt || current.workflow_id !== run.workflow_id || current.head_sha !== run.head_sha) throw new MainSyncError("CI run identity changed during verification; no handoff completion was issued");
   return ciEvidenceSchema.parse({ runId: run.id, attempt: locator.attempt, workflowId: workflow.id,
     definitionSha: run.head_sha, checkoutSha, treeSha: input.treeSha, inputSha256: input.inputSha256,

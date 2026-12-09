@@ -137,7 +137,7 @@ function remoteWriterWithLaunchCheck(f, launchExit) {
   const receipt = join(f.root, 'launch-check-args');
   writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash
 case "$1" in
-  *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";;
+  *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";;
   *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;;
   *launch-check.mjs) printf '%s\\n' "$@" >> ${JSON.stringify(receipt)}; echo "LAUNCH STUCK running PreToolUse hooks 3/4 after 60s"; exit ${launchExit};;
 esac

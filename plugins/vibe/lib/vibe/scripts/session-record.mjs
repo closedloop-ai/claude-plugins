@@ -117,6 +117,22 @@ export function sessionLiveTicket(record) {
   return record.liveTicket ?? record.handoffTicket ?? null;
 }
 
+/** A follow-up branch that can be stored in canonical session history. */
+export function isSessionFollowUpBranch(branch) {
+  return /^vibe\/[a-z0-9][a-z0-9/-]*$/.test(branch ?? "");
+}
+
+/** Check that each recorded move continues from the original branch to the current one. */
+function recordedSessionBranch(session) {
+  let branch = `vibe/${session.slug}`;
+  for (const move of session.branchHistory ?? []) {
+    if (move?.from !== branch || !isSessionFollowUpBranch(move.to)
+      || !/^[a-f0-9]{40}$/i.test(move.pullRequest?.head ?? "") || !Number.isFinite(Date.parse(move.movedAt))) return false;
+    branch = move.to;
+  }
+  return branch === session.branch;
+}
+
 /** Verify the linked, canonical worktree and private creation evidence written by `vibe new`. */
 export function assertVibeCreatedWorktree(worktree, record) {
   if (typeof worktree !== "string" || !path.isAbsolute(worktree)) throw new Error("an absolute Vibe worktree is required");
@@ -128,7 +144,7 @@ export function assertVibeCreatedWorktree(worktree, record) {
     throw new Error("a Vibe-created linked worktree is required");
   }
   const session = record ?? readSessionRecord(worktree);
-  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "") || session.branch !== `vibe/${session.slug}`) {
+  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "") || !recordedSessionBranch(session)) {
     throw new Error("a Vibe-created session record and branch are required");
   }
   const canonical = path.join(path.dirname(realpathSync(commonDir)), ".claude", "worktrees", `vibe-${session.slug}`);

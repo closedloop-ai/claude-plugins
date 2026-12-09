@@ -24,13 +24,13 @@ const boundChat = bindProviderInProcess(after);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(HERE, '..', '..', '..');
 const actorLoad = (actor = 'test') => loadedSkillEvidence(actor, 'claude', PLUGIN_ROOT, 'fleet-orchestrator', LoadBasis.HookObserved);
-// A fleet home's active program dir (fleet-home.mjs), so a watched program is not reported as a flat layout.
-const tempDir = (t) => {
+const tempDir = (t, { initializedRulings = false } = {}) => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(path.join(home, 'programs', 'p1'), { recursive: true });
   writeFileSync(path.join(home, 'current'), 'p1\n');
   const program = path.join(home, 'programs', 'p1');
+  if (initializedRulings) writeFileSync(path.join(program, 'rulings.md'), '# Rulings\n');
   writeActiveTicketSnapshot(program, Array.from({ length: 9 }, (_, i) => 'ISS-' + (i + 1)));
   writeFileSync(path.join(program, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'now', loadedSkill: actorLoad(), harnesses: [] }));
   placeLocal(t, program, 'ISS-1');
@@ -92,7 +92,7 @@ test('AC 11 writer and fold read the tracker and refuse until each assigned tick
 
 test('DT 08 AC-8 refuses overlapping board admission, records a separate reason, and allows a fold', (t) => {
   for (const kind of ['files', 'surfaces', 'collisions', 'historyFiles', 'prd']) {
-    const dir = tempDir(t);
+    const dir = tempDir(t, { initializedRulings: true });
     placeLocal(t, dir, 'ISS-2');
     const candidates = path.join(dir, 'candidates.json');
     const tickets = ['ISS-1', 'ISS-2'].map(slug => ({ slug, repo: 'a/b', files: [], surfaces: [],
@@ -453,7 +453,7 @@ test('a ruling and a ready checkpoint stay untold until each recipient is told d
 });
 
 test('a standing duty whose owner is stopped or unknown is UNOWNED-DUTY, and its owner cannot be stopped until it moves', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir(t, { initializedRulings: true });
   const helpers = (args) => spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, ...args], { encoding: 'utf8' });
   assert.equal(run([dir, 'duty', 'main-health']).status, 2, 'a duty always names an owner');
   assert.equal(helpers(['start', 'main-ci-watch']).status, 0);
@@ -852,7 +852,7 @@ test('the board refuses writes to a flat dir outside a fleet home and still repo
 });
 
 test('with no tracker bound a watched program needs only its green-watch owner, never a status sweep', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir(t, { initializedRulings: true });
   const generic = { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' };
   writeFileSync(path.join(dir, 'prs.txt'), 'acme/app 7\n');
   writeFileSync(path.join(dir, 'watcher.json'), JSON.stringify({ pid: process.pid, startedAt: '2026-10-22T05:50:00Z', lastTickAt: '2026-10-22T05:59:00Z', intervalSeconds: 120 }));
@@ -865,7 +865,7 @@ test('with no tracker bound a watched program needs only its green-watch owner, 
   assert.equal(run([dir, 'duty', 'green-watch', '--owner', 'keeper'], generic).status, 0);
   const status = run([dir, 'status', ...now], generic);
   assert.doesNotMatch(status.stdout, /status-sweep/);
-  assert.equal(status.status, 0, status.stdout);
+  assert.deepEqual([status.status, /^RULINGS-UNCHECKED writer keeper:/m.test(status.stdout)], [0, false], status.stdout);
 });
 
 /** A writer worktree whose branch commits `files` over its trusted origin/main; returns its git runner and the heads. */

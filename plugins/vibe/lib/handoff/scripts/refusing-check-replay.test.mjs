@@ -68,3 +68,12 @@ test("class A: a change outside the replayed checks, or in a repository without 
   pr.git("commit", "-qm", "no registry");
   assert.equal(refusalReplayProblem(pr.worktree, { base: () => { throw new Error("not read"); }, head: pr.git("rev-parse", "HEAD") }), null);
 });
+
+test("replay uses the configured base even when origin/HEAD resolves", async t => {
+  const pr = pluginChange(t);
+  pr.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  pr.git("config", "vibe.baseRef", "integration");
+  pr.git("update-ref", "refs/remotes/origin/integration", pr.head);
+  const { replayTarget } = await import("./refusing-check-replay.mjs");
+  assert.deepEqual(replayTarget(pr.worktree, pr.head, ["refusalReplayProblem"]).refusals, { refusalReplayProblem: [] });
+});

@@ -1,3 +1,5 @@
+export { assertedRenderedValues } from "./asserted-rendered-value.js";
+
 export { registeredStoryNames, storyCollectionGlobs } from "./story-registration.js";
 export { storyFlagBindings, exportedStoryRenderer } from "./story-render.js";
 export { storyFlagArms } from "./story-flag-arms.js";

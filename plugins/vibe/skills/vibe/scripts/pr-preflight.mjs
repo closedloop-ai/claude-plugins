@@ -12,6 +12,7 @@
 // Without --pr the suffix is counted at five digits. Prints {"ok","problems"}
 // and exits 1 on any problem.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -94,7 +95,7 @@ if (isEntryPoint(import.meta.url)) {
  */
 export function testedCommitProblems(body, worktree, base) {
   const head = git(worktree, ["rev-parse", "HEAD"]);
-  const main = tryGit(worktree, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"]);
+  const main = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `${comparisonRef((...args) => git(worktree, args))}^{commit}`]);
   // The pull request's own diff is measured from its current merge base, so files a main merge brought in are not its paths.
   const from = (main ? tryGit(worktree, ["merge-base", head, main]) : null) ?? base ?? null;
   const changed = from ? git(worktree, ["diff", "--name-only", "--no-renames", from, head, "--"]).split("\n").filter(Boolean) : null;

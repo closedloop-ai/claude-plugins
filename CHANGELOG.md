@@ -4,11 +4,11 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe-closedloop-provider v1.0.14
+### vibe-closedloop-provider v1.0.15
 
 - ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.
 
-### vibe v1.1.130
+### vibe v1.1.131
 
 #### Fixed
 
@@ -16,7 +16,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-15294: Remote `scratch-run` works while the lead is mid-build. The carried proof binds the lead's last commit and its tree, and the heavy host still requires the proof worktree clean at exactly that commit and tree. A lead worktree with no vibe session record is now reported as such instead of as a ticket mismatch. A test registers a throwaway lane database through `helpers.mjs start` with the carried lease and checks its TTL is recorded for cleanup. Raw scratch Docker starts stay refused.
 - ISS-15294: A shared e2e stack lane through a fleet heavy slot passes its `--expected-head` to the stack lease as `e2e-lock.mjs run --head`, so the lease verifies the exact head. A stack lane without an expected head is refused with exit 78 before any slot is taken, and `e2e-lock.mjs run` with no `--head` is refused instead of testing whatever HEAD is checked out.
 - ISS-15294: The delivery-placement guard accepts a `Delivery placement: unrelated: <reason>` line when the chat's fleet board cannot be read because its program is closed or unbound. Unit and open PR placements still need the board.
-- Across all plugin Markdown, including eval prompts and graders, the release is about 215 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 215 words longer than v1.1.130. The count excludes the generated ClosedLoop edition.
+
+### vibe v1.1.130
+
+#### Added
+
+- Adopt a ticket-linked handoff branch with no pull request, move an existing session to a follow-up branch after its pull request merges, and repair a legacy hosted session missing its data mode.
+
+#### Fixed
+
+- ISS-15268: Fleet launchers consult program rulings, standing rulings, and repo memory directly before starting or retrying work. A completed final review blocks another round unless the program records a sourced operator quote authorizing it. Fleet status audits lookup evidence for completed work. The fleet skill requires a lookup before stating a process rule in chat.
+- ISS-14152: Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
+- Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
+- Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
+- New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
+- Handoff and refusal replay use the repository's configured or resolved default branch. Changed plain non-null assertions require value mutation evidence.
+- Branch moves validate the follow-up name against session history and archive verified cloud import evidence with the merged pull request.
+- An abandoned Claude acknowledgement can be retired after its dispatch window elapses and provider and Git checks show it produced no work, with an operator keep-local ruling on the owning board.
+
+#### Changed
+
+- Release tests retain the hosted preview URL assertion, cover the legacy session record, and check malformed remotes independently of runner URL rewrites.
+
+- Across all plugin Markdown, including eval prompts and graders, the release is about 103 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.14
+
+#### Added
+
+- Read linked branches and blocking ticket links to verify branch adoption and post-merge criteria.
 
 ### vibe v1.1.129
 

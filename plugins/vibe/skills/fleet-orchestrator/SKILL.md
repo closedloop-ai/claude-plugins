@@ -18,6 +18,8 @@ Finish the [product-question research order](../vibe/references/quality-loop.md#
 
    Before **every operator question**, in chat or through a tool, run `session-questions.mjs ask --product --code-evidence <file>:<line>`. Send its exact path-free question only on `ask: true`. Keep `checked in code: <file>:<line>` private. Apply cited rulings; to reopen one, put the uncovered fact in the question and `--new-fact`. Outside a session pass the latest full tracker response with `--ticket-record`. Bring conflicting human sources to the operator with a recommendation. Record the answer and source as `- Ruling (<who>): <decision>` in the resume log, on the ticket with amended criteria, and on the relevant thread. Technical and test-evidence decisions are `(orchestrator)`; put remaining engineer-only checks in the PR’s Engineering review.
 
+   Launchers look up current rulings. Before stating a rule, limit or process in chat, run `rulings-check.mjs --lookup --orch-dir <program> --action claim --target <name> --query <words>`.
+
    The PR-create hook records its own question about unwitnessed CI or package checks. The person's chat reply decides whether to run them or open that head without the listed results.
 
    Route analysis through `dist/claude-worker.mjs` with `vibe-requirements-worker` and sessionless startup. Verify saved results with `node dist/claude-worker.mjs check-analysis <checkout> <request-id> < result.json`; replace refused results. Route reviews and visual QA through `dist/codex-reviewer.mjs`, assigned work through fleet writer turns.
@@ -55,6 +57,7 @@ Works on one machine with no remote config. More machines need ssh key auth betw
 
 ## Roles
 
+- For a handoff branch with no pull request or session record, use `vibe-sessions.mjs new` with its adopt-branch option, the existing branch and its linked ticket. Then start a normal `$vibe` turn in the adopted worktree. For a handoff with a pull request, use pr-takeover.
 - Every ticket writer is a vibe session: Codex writers start or resume with a `$vibe` prompt naming the work item (`fleet.sh` refuses a new session without one), and Claude writers invoke `vibe-generic:vibe` and follow its resume path. Vibe's scope, guardrails and ticket records only bind work done inside it. A bounded fleet helper on a separate branch is not a second writer in that ticket session and owns no ticket or plan record.
   The first new `$vibe` turn creates the session record; every later turn on the saved fleet thread must find a current active record for that worktree and branch. A hand-written stub does not count.
   `codex-session.mjs turn` refuses an existing `--cwd` without a Vibe-created active record matching the `$vibe` brief (and `--ticket` when present); pass a not-yet-existing path for `vibe new`, or use `cloud-worker.mjs` / pr-takeover for imported work.
@@ -100,7 +103,6 @@ For one writer on one PR, or nobody writing code (design, research, analysis): `
 Decide from evidence, not guesses (vibe's [repository-intelligence reference](../vibe/references/repository-intelligence.md)).
 
 - Before assigning work or ruling between PRs, check the open PRs that touch the same files (`gh pr list` and each PR's changed files). Shared files count as overlap; assign one owner or an explicit merge order.
-- Before dispatching an item, and in every QA-prep brief, check `rulings.md` and the operator's recorded answers for a newer ruling on the same capability; on a hit, stop and ask the operator.
 - Before a shared change, read its callers and importers (`rg`).
 <!-- end generic: research -->
 > Provider `graph+tickets` (block `research` of `fleet-skill.md`)

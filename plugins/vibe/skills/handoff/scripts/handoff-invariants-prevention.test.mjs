@@ -272,7 +272,7 @@ test("an explicit historical commit is kept as the frozen base, and any other na
   assert.equal(frozenComparisonBase(checkout, pinned, unread), pinned);
   assert.equal(frozenComparisonBase(checkout, pinned.toUpperCase(), unread), pinned);
   for (const ref of ["feature/x", "HEAD", pinned.slice(0, 12), "origin/release"]) {
-    assert.throws(() => frozenComparisonBase(checkout, ref, unread), /pinned full commit SHA or GitHub main/, ref);
+    assert.throws(() => frozenComparisonBase(checkout, ref, unread), /pinned full commit SHA or main/, ref);
   }
   assert.throws(() => frozenComparisonBase(checkout, "f".repeat(40), unread));
 });
