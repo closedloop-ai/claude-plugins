@@ -129,6 +129,12 @@ Use only after fleet verifies exact file ownership and machine capacity. One
 helper is the only writer on its own branch; it does not join the ticket's
 vibe session. Fill every field before dispatch.
 
+Launch a local Codex helper with
+`fleet.sh <program> local helper turn <name> --owner <writer> --worktree <helper worktree> --writer-paths <JSON list file> --allow <file> --brief <file> --model <model>`.
+Repeat `--allow` for each exclusive file. After the turn ends,
+`fleet.sh <program> local helper result <name>` checks its branch and every
+changed path before returning evidence for the writer.
+
 Ticket writer: <owner and ticket branch; no helper edits there>
 Helper branch and worktree: <one new branch and its own worktree>
 Exclusive file allowlist: <every file this helper may edit, disjoint from all concurrent owners>

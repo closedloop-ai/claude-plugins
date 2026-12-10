@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,14 @@ const LANES = Object.freeze([
   { name: 'node', command: 'node --test plugins/vibe/lib/vibe/scripts/cloud-worker.test.mjs' },
   { name: 'pytest', command: 'uv run pytest plugins/vibe/tools/python' },
 ]);
+
+test("ISS-14023 ordinary Node and Python validation use the non-root host runner", (t) => {
+  const worktree = checkout(t);
+  const brief = validationBrief(validationRequest(worktree));
+  assert.match(brief, /verified non-root lane runner/);
+  assert.match(brief, /\.git\/vibe-validation-host-[^\s]+\.mjs lanes/);
+  assert.doesNotMatch(brief, /Run each lane once, in order, from the repository root/);
+});
 
 function checkout(t) {
   const fixture = makeHome('cloud-validate-');
@@ -83,6 +92,117 @@ test('ISS-14259 archived and overdue runs become durable outcomes that later pol
   const reconciled = await pollTask(overdue, request, { now: () => Date.parse(startedAt) + 3000, sleep: async () => {}, remote });
   assert.equal(reconciled.status, 'completed');
   assert.equal(reconciled.logFetched, true);
+});
+
+test('ISS-14023 setup check only launches a fresh canonical read-only capability probe', async () => {
+  const { probeEnvironmentSetup } = await import("./cloud-worker.mjs");
+  const request = { ...validationRequest(), lanes: [{ name: "cloud-capabilities" }] };
+  let runs = 0;
+  const validate = async (raw, options) => {
+    runs++;
+    assert.equal(raw, request);
+    assert.equal(options.freshProbe, true);
+    return { passed: true, lanes: [{ name: "cloud-capabilities", exitCode: 0 }] };
+  };
+  await assert.rejects(probeEnvironmentSetup({ ...request, resultArtifact: {} }, { validate }), /read-only/);
+  assert.equal(runs, 0);
+  assert.equal((await probeEnvironmentSetup(request, { validate })).ok, true);
+  assert.equal(runs, 1);
+  const failed = await probeEnvironmentSetup(request, { validate: async () => {
+    throw Object.assign(new Error("setup script exited 100: apt 503"), { code: "CLOUD_ENV_SETUP_FAILED" });
+  } });
+  assert.deepEqual([failed.ok, failed.code, failed.detail], [false, "CLOUD_ENV_SETUP_FAILED", "setup script exited 100: apt 503"]);
+});
+
+test('ISS-14023 interruption rerun keeps the first receipt and refuses active or denied runs', async t => {
+  const { validationRerunKey } = await import("./cloud-worker.mjs");
+  const worktree = checkout(t);
+  const request = validationRequest(worktree);
+  const original = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const file = path.join(worktree, ".git", `cloud-validate-${request.commit.slice(0, 12)}-${original.slice(0, 12)}.json`);
+  const receipt = { provider: "claude", status: "canceled", logFetched: true, requestDigest: original, commit: request.commit,
+    routineId: "routine_v", runId: "run_v", sessionId: "session_v", environment: { id: request.claudeEnvironment } };
+  const bytes = JSON.stringify(receipt);
+  writeFileSync(file, bytes);
+  let status = "running";
+  let log = "Bash tool invocation interrupted due to session cancellation.";
+  let logMetadata = {};
+  const calls = [];
+  const remote = (action) => {
+    calls.push(action);
+    if (action === "list_runs") return { data: [{ id: receipt.runId, session_id: receipt.sessionId, status }] };
+    if (action === "get_run_log") return { ...logMetadata, log };
+    assert.fail(`unexpected provider mutation: ${action}`);
+  };
+  const rerun = () => validationRerunKey(request, { home: homeOf(worktree), remote });
+  await assert.rejects(rerun, /provider.*cancel/i);
+  status = "canceled";
+  const digest = await rerun();
+  assert.notEqual(digest, original);
+  assert.equal(await rerun(), digest, "the same canceled run has one new request key");
+  assert.equal(readFileSync(file, "utf8"), bytes);
+  log = "permission_denied Bash [classifier]: [Destructive or Unwanted Actions]";
+  await assert.rejects(rerun, /permission review/i);
+  log = "[Destructive or Unwanted Actions]";
+  await assert.rejects(rerun, /permission review/i);
+  log = "";
+  logMetadata = { session_id: receipt.sessionId };
+  await assert.rejects(rerun, /missing run log/i);
+  log = "Bash tool invocation interrupted due to session cancellation.";
+  logMetadata = { session_id: receipt.sessionId, next_cursor: "more" };
+  await assert.rejects(rerun, /incomplete run log/i);
+  logMetadata = { session_id: receipt.sessionId, events_fetched: 8, events_shown: 4 };
+  await assert.rejects(rerun, /incomplete run log/i);
+  assert.ok(calls.every(action => ["list_runs", "get_run_log"].includes(action)));
+});
+
+test("ISS-14023 check --probe requires an exact organization pin before provider I/O", (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = { ...validationRequest(worktree), lanes: [{ name: "cloud-capabilities" }] };
+  const accountUuid = "a0a01111-1111-4111-a111-111111111111";
+  const organizationUuid = "b0b01111-1111-4111-a111-111111111111";
+  const otherOrganization = "c0c01111-1111-4111-a111-111111111111";
+  const ledger = ledgerPath(home);
+  mkdirSync(path.dirname(ledger), { recursive: true });
+  const bin = path.join(home, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "claude"), `#!${process.execPath}
+if (process.argv[2] === "auth") console.log(process.env.TEST_CLAUDE_AUTH);
+else {
+  const action = process.argv[3]?.match(/"action":\\s*"([^"]+)"/)?.[1] ?? "unknown";
+  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, action + "\\n");
+  process.exitCode = 2;
+}
+`, { mode: 0o755 });
+  const calls = path.join(home, "claude-calls");
+  const requestFile = path.join(home, "request.json");
+  writeFileSync(requestFile, JSON.stringify(request));
+  for (const [pin, orgId, code] of [
+    [null, organizationUuid, "CLOUD_ACCOUNT_PIN_REQUIRED"],
+    [{ accountUuid }, undefined, "CLOUD_ACCOUNT_PIN_REQUIRED"],
+    [{ accountUuid, organizationUuid }, undefined, "CLOUD_ACCOUNT_UNVERIFIED"],
+    [{ accountUuid, organizationUuid }, otherOrganization, "CLOUD_ACCOUNT_PIN_MISMATCH"],
+    [{ accountUuid, organizationUuid }, organizationUuid, "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE"],
+  ]) {
+    if (pin) writeFileSync(ledger, JSON.stringify({ ...readLedger(home), environmentPin: { ...pin, environmentId: request.claudeEnvironment } }));
+    const run = spawnSync(process.execPath, [new URL("./cloud-worker.mjs", import.meta.url).pathname, "check", "--probe", "--request", requestFile], {
+      encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        TEST_CLAUDE_CALLS: calls, TEST_CLAUDE_AUTH: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", storedClaudeAiLogin: true, accountUuid, orgId }) },
+    });
+    assert.equal(run.status, 1, run.stderr);
+    const rows = JSON.parse(run.stdout).checks;
+    if (orgId === organizationUuid && pin?.organizationUuid) {
+      assert.equal(rows.find(row => row.check === "account-pin")?.ok, true);
+      assert.equal(rows.find(row => row.check === "environment-setup")?.code, code);
+      assert.equal(readFileSync(calls, "utf8"), "list\n", "a matching pin permits passive reads only");
+      continue;
+    }
+    for (const name of ["account-pin", "environment-setup"]) {
+      assert.equal(rows.find(row => row.check === name)?.code, code, name);
+    }
+    assert.equal(existsSync(calls), false, "refusal happened before a provider call");
+  }
 });
 
 test('a validate request starts a Claude session bound to the branch and the exact commit', async (t) => {
@@ -1137,6 +1257,8 @@ test('validate stops retrying a network timeout at the wall budget and can resum
 test('ISS-14116 item 24: an archived validation names its session and the init error from its run log, and a failed log read never hides it', async (t) => {
   const archivedLog = [
     '[2026-11-18T01:05:14Z] env[info]: Running setup script',
+    '[2026-11-18T01:05:14Z] env[stderr]: ' + 'x'.repeat(400) + ' apt mirror unavailable',
+    '[2026-11-18T01:05:14Z] env[stderr]: GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789',
     '[2026-11-18T01:05:14Z] env[error]: Setup script failed',
     '[2026-11-18T01:05:14Z] assistant: Setup script failed with exit code 100. Script output: Get:7 http://archive.ubuntu.com/ubuntu noble-backports InRelease',
   ].join('\n');
@@ -1151,6 +1273,9 @@ test('ISS-14116 item 24: an archived validation names its session and the init e
   const worktree = checkout(t);
   const error = await validateCommit(validationRequest(worktree), { remote: archivedRemote(() => ({ session_id: 'session_v', log: archivedLog })), sleep: async () => {}, home: homeOf(worktree) }).catch((caught) => caught);
   assert.match(error.message, /^cloud validation ended archived \(session session_v\): Setup script failed with exit code 100\./);
+  assert.equal(error.code, "CLOUD_ENV_SETUP_FAILED");
+  assert.match(error.message, /setup output tail: .*apt mirror unavailable/);
+  assert.doesNotMatch(error.message, /ghp_abcdefghijklmnopqrstuvwxyz0123456789/);
   const receipt = readdirSync(path.join(worktree, '.git')).find((name) => name.startsWith('cloud-validate-'));
   assert.match(JSON.parse(readFileSync(path.join(worktree, '.git', receipt), 'utf8')).initError, /^Setup script failed with exit code 100/);
   await assert.rejects(validateCommit(validationRequest(worktree), { remote: archivedRemote(() => { throw new Error('unexpected'); }), home: homeOf(worktree) }),
@@ -1159,6 +1284,11 @@ test('ISS-14116 item 24: an archived validation names its session and the init e
   const other = checkout(t);
   await assert.rejects(validateCommit(validationRequest(other), { remote: archivedRemote(() => { throw new Error('log read failed'); }), sleep: async () => {}, home: homeOf(other) }),
     /^Error: cloud validation ended archived \(session session_v\)$/);
+  const missingExit = checkout(t);
+  await assert.rejects(validateCommit(validationRequest(missingExit), {
+    remote: archivedRemote(() => ({ log: archivedLog.split('\n').slice(0, -1).join('\n') })),
+    sleep: async () => {}, home: homeOf(missingExit),
+  }), { code: "CLOUD_ENV_SETUP_FAILED", message: /exit code unavailable.*apt mirror unavailable/ });
 });
 
 test('ISS-15038 a run may poll for 100 minutes, under the 117 minutes one cloud session was measured to run, and no longer', () => {

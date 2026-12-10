@@ -120,11 +120,11 @@ export async function nativeFleetRun(values, source, recipe, fleetScript) {
     if (!sameSource(current, source)) throw new Error("SOURCE-MOVED before fleet native execution");
     return witnessWorkflowRun(invocation, worktree, source, recipe.command);
   }, { head: source.head });
-  if (result.status !== 0) return result.status ?? 1;
+  if (result.status !== 0) return { status: result.status ?? 1, retryable: result.retryable };
   const witness = JSON.parse(readEvidence(result.recorded.witness.path, result.recorded.witness).text);
   if (witness.repository !== request.repository) throw new Error("the fleet native run used a different GitHub repository");
   importNativeReceipt(worktree, source.head, Buffer.from(witness.nativeReceipt, "base64url"));
-  return 0;
+  return { status: 0, retryable: false };
 }
 
 /** A typed request is accepted only inside a live heavy slot at the intended source. */

@@ -98,10 +98,16 @@ exec bash -c "$command"
   const plain = ["remote", "slot", "heavy", "fixture-worker", missing, f.pnpm, "--filter", "api", "test"];
   const native = f.run(plain, f.unsupported);
   assert.equal(native.status, 0, native.stderr + native.stdout);
+  mkdirSync(join(remote, "apps/desktop"), { recursive: true });
+  const nodeLane = [...args.slice(0, 5), "sh", "-c", "cd apps/desktop && pnpm exec vitest run --config vitest.node.config.ts"];
+  const desktopNode = f.run(nodeLane, f.unsupported);
+  assert.equal(desktopNode.status, 0, desktopNode.stderr + desktopNode.stdout);
   const allowed = f.run(args, f.linux);
   assert.equal(allowed.status, 0, allowed.stderr + allowed.stdout);
   assert.deepEqual(readFileSync(f.started, "utf8").trim().split("\n"),
-    [`:42|${remote}|--filter api test 1 1`, `:99|${remote}|--filter desktop test:e2e 1 1`]);
+    [`:42|${remote}|--filter api test 1 1`,
+      `:42|${join(remote, "apps/desktop")}|exec vitest run --config vitest.node.config.ts 1 1`,
+      `:99|${remote}|--filter desktop test:e2e 1 1`]);
 });
 
 test("a typed recipe shares its coordinator admission across transport nonces", { timeout: 40_000 }, async t => {

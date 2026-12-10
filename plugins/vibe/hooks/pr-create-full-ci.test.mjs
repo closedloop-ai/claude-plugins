@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { prCreateGuard } from "./pr-create-guard.mjs";
 import { preToolUse } from "./pre-tool-use.mjs";
 import { prLaneLocalLimitation } from "../skills/vibe/scripts/pre-pr-lanes.mjs";
+import { retryRemoteAdmission } from "../skills/vibe/scripts/lane-outcomes.mjs";
+import { streamFleetLane } from "../skills/vibe/scripts/lane-run-witness.mjs";
 import { resumedCodexReply } from "./codex-reply-test-fixtures.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 import { ciRepository, recordLanes } from "../lib/handoff/scripts/full-ci-fixture.mjs";
@@ -631,6 +633,18 @@ test("standalone command-name passes are not full Desktop evidence", (t) => {
   assert.match(owed(), /required desktop e2e/);
 });
 
+test("the remote lane retries a host admission deadline with a not-started notice", async () => {
+  let attempt = 0;
+  const notices = [];
+  const result = await retryRemoteAdmission(() => streamFleetLane({
+    bin: process.execPath,
+    args: ["-e", attempt++ === 0 ? 'console.error("slot-lock: admission deadline exceeded for heavy"); process.exitCode = 75' : ""],
+  }, process.cwd(), { stdin: "ignore" }), { sleep: async () => {}, notify: notice => notices.push(notice.result) });
+  assert.equal(result.status, 0);
+  assert.equal(attempt, 2);
+  assert.deepEqual(notices, ["not-started"]);
+});
+
 test("the remote heavy slot resolves the recipe in a separate clone and returns its native receipt to the PR hook", { timeout: 150_000 }, async (t) => {
   const { r, native, executable, planned, owed } = nativeLaunchFixture(t);
   const fleet = fleetFixture();
@@ -700,6 +714,7 @@ esac
     const duplicate = spawnSync(process.execPath, args, { cwd: r.worktree, env, encoding: "utf8", timeout: 30_000 });
     assert.equal(duplicate.status, 75, duplicate.stderr + duplicate.stdout);
     assert.match(duplicate.stderr, /duplicate heavy work/);
+    assert.doesNotMatch(duplicate.stdout, /retrying in/);
   } finally {
     writeFileSync(release, "");
     exit = await firstExit;

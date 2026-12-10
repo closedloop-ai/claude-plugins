@@ -144,7 +144,7 @@ export async function launchQaGuide(input, openClient = managedReviewClient, res
 }
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
-export async function runManagedReviewer(input, openClient = managedReviewClient) {
+export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory } = {}) {
   const { REVIEW_ROLES, nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
   const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
@@ -173,7 +173,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   if (realpathSync(definitionPath) !== definitionPath) throw new Error("Canonical reviewer definition must be inside its owning plugin");
   const definition = readHelperInput(definitionPath);
   if (critic && agentFrontmatterName(definition.text) !== input.role) throw new Error("Canonical repository agent definition does not name visual-qa-critic");
-  const directory = mkdtempSync(path.join(orchDir, "codex-review-"));
+  const directory = ownedDirectory ?? mkdtempSync(path.join(orchDir, "codex-review-"));
   const stateFile = path.join(directory, "session.json");
   const report = path.join(directory, "report.json");
   const deliverable = path.join(directory, "final.txt");

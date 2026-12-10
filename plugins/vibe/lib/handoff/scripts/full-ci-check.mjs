@@ -22,7 +22,7 @@ import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { globMatcher } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
 import { laneRunCommit, PACKAGE_SELECTION_KEYS, witnessProblem } from "../../../skills/vibe/scripts/lane-run-witness.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
-import { nativeReceiptCoversPackage, verifiedNativeReceipts } from "./native-lane-evidence.mjs";
+import { nativeReceiptCoversPackage, verifiedNativeReceipts, workflowReceiptPasses } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -179,6 +179,7 @@ function laneRecords(worktree) {
 /** The declared workflow lanes with no witnessed passing run of `head`'s tree, as `[{ name, command }]`; [] when none are declared. */
 export function unrunCiLanes(worktree, head, { exactCommit = false, declared = declaredWorkflowLanes(worktree, head), records } = {}) {
   if (!declared) return [];
+  if (workflowReceiptPasses(worktree, head, declared)) return [];
   records ??= laneRecords(worktree).records;
   if (!records.length) return declared.lanes;
   const tree = committedSourceIdentity(worktree, head).treeSha256;

@@ -17,7 +17,8 @@ import { desktopE2ePostMergeCoverage, isDesktopE2eLimitation } from "./main-sync
 import { mainSyncRecipe, uncheckedReason } from "./main-sync-recipe.js";
 import { isPublisherContext } from "./record-context.js";
 import { committedInputs, executeChecks, checkRecipe, inspectInputInventory } from "./main-sync-checks.js";
-import { prepareInputOrigins, reusableInputOrigin } from "./main-sync-input-origin.js";
+import { prepareInputOrigins, reusableInputOrigin, type PristineRequest } from "./main-sync-input-origin.js";
+export { pristineInputReport } from "./main-sync-input-origin.js";
 import { storedRecipe, verifyRecipeWitness, recipeIdentity, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 import { REPORT_PREFIX, portableLeadProvider, requestArgument } from "./main-sync-exact-tree.js";
@@ -36,7 +37,7 @@ export { workflowLaneDefinitions } from "./main-sync-ci.js";
 export { pathFilteredPullRequestWorkflows } from "./pull-request-workflows.js";
 export { mainSyncFailure } from "./main-sync-failure.js";
 export { runLeftovers } from "./main-sync-checks.js";
-export { exactTreeLeadProvider, exactTreeReport, exactTreeRequest, gitLines, reportLine, requestArgument } from "./main-sync-exact-tree.js";
+export { exactTreeLeadProvider, exactTreeReport, exactTreeRequest, gitLines, portableLeadProvider, prepareExactTreeCloudInputs, reportLine, requestArgument } from "./main-sync-exact-tree.js";
 
 /** Reuses bounded stdin input rather than source authority or success claims supplied in argv/task text. */
 export async function readMainSyncInput(worktree: string, stream: NodeJS.ReadableStream = process.stdin) {
@@ -95,7 +96,7 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
 }
 
 /** The same source turn prepares input evidence without inventing a main capture or validation result. */
-export function prepareMainSyncInputs(raw: unknown) {
+export function prepareMainSyncInputs(raw: unknown, capture?: (request: PristineRequest) => unknown) {
   const value = syncContext(raw, "inputs");
   const identity = inspectInputInventory(value.place.root);
   const file = join(value.place.dir, MAIN_SYNC_FILE);
@@ -107,14 +108,14 @@ export function prepareMainSyncInputs(raw: unknown) {
   if (previous && (!value.context.mainSyncTransactionId || previous.transactionId !== value.context.mainSyncTransactionId)) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
-  const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers);
+  const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
   const state = { version: 1 as const, phase: "input-readiness" as const,
     transactionId: previous?.transactionId ?? prior?.transactionId ?? randomUUID(), worktree: value.place.root,
     branch: value.place.branch, operator: { id: value.place.session.operator.id, email: value.place.session.operator.email },
     originalBase: value.place.session.baseCommit, purpose: value.purpose, inputs, ...(previous ? { previous } : {}) };
   syncContext(raw, "inputs");
   saveSyncReceipt(value.place.dir, state);
-  let witness;
+  let witness: ValidationWitness | undefined;
   if (previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)) {
     const identity = committedInputs(value.place.root);
     const selection = checkRecipe(value, previous);
@@ -126,6 +127,74 @@ export function prepareMainSyncInputs(raw: unknown) {
   return { status: "DONE", phase: state.phase, transactionId: state.transactionId,
     headSha: identity.headSha, treeSha: identity.treeSha, inputSha256: inputs.inputSha256, generatedFiles: inputs.files.length,
     ...(witness ? { validationWitness: witness } : {}) };
+}
+
+/** Offload only the pristine producer measurement over the owned fleet connection. */
+export function runFleetPristineInputs(raw: unknown, { fleetDir, owner, proofWorktree }: {
+  fleetDir: string; owner: string; proofWorktree: string;
+}) {
+  if (!isAbsolute(fleetDir) || !isAbsolute(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
+    throw new MainSyncError("Main-sync fleet inputs need an absolute program and proof path and a fleet owner");
+  }
+  const value = syncContext(raw, "inputs");
+  const root = value.place.root;
+  const fleet = fileURLToPath(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
+  return prepareMainSyncInputs(raw, request => {
+    const leadProvider = portableLeadProvider(sessionBinding(root));
+    const encoded = Buffer.from(JSON.stringify({ request, leadProvider })).toString("base64");
+    const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", "heavy", owner, proofWorktree,
+      "--expected-head", request.source.headSha, "--shipped-plugin-script", "fleet-orchestrator/scripts/exact-tree-check.mjs",
+      "main-sync-inputs", "--request-base64", encoded],
+    { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 60 * 60_000, maxBuffer: REMOTE_REPORT_MAX_BYTES });
+    if (execution.error || execution.status !== 0) {
+      throw new MainSyncError(`Fleet pristine input measurement did not finish (${execution.error?.message ?? execution.status})`, "NEEDS_CHANGE");
+    }
+    const lines = execution.stdout.split("\n").filter(line => line.startsWith("PRISTINE-INPUT-REPORT "));
+    if (lines.length !== 1) throw new MainSyncError("Fleet input measurement returned no unique pristine report", "NEEDS_CHANGE");
+    return capturedJson(lines[0]!.slice("PRISTINE-INPUT-REPORT ".length));
+  });
+}
+
+/** Run the owned witness via Claude validate and accept only the report imported by that same invocation. */
+export function runCloudMainSync(raw: unknown, cloudOptions: unknown, execute = spawnSync) {
+  const options = z.object({ branch: z.string(), model: z.string(), resultBranch: z.string().regex(/^proof\/[\w.-]+$/),
+    tool: z.object({ commit: z.string().regex(/^[a-f0-9]{40}$/), ref: z.string() }).strict() }).strict().parse(cloudOptions);
+  const input = mainSyncInputSchema.parse(raw);
+  const value = syncContext(input, "validate");
+  const receipt = requireSyncReceipt(value);
+  const root = value.place.root;
+  const stored = receipt.recipe;
+  const witness = value.context.mainSyncValidation;
+  if (!stored || !witness || !isAncestor(root, receipt.mainSha)) {
+    throw new MainSyncError("Claude main-sync validation requires the current committed transaction and readiness witness", "NEEDS_CHANGE");
+  }
+  verifyRecipeWitness(stored, witness, receipt.transactionId);
+  const identity = committedInputs(root);
+  if (identity.headSha !== witness.headSha || identity.treeSha !== witness.treeSha || identity.inputSha256 !== witness.inputSha256) {
+    throw new MainSyncError("Claude main-sync witness no longer matches local inputs", "NEEDS_CHANGE");
+  }
+  const request = { provider: "claude", worktree: root, commit: witness.headSha, branch: options.branch, model: options.model,
+    lanes: [{ name: "main-sync" }], mainSync: { witness, tool: options.tool },
+    resultArtifact: { path: "vibe-main-sync-report.json", branch: options.resultBranch } };
+  const temporary = mkdtempSync(join(tmpdir(), "vibe-main-sync-cloud-"));
+  try {
+    const file = join(temporary, "request.json");
+    writeFileSync(file, JSON.stringify(request), { mode: 0o600, flag: "wx" });
+    const worker = fileURLToPath(new URL("../../../../lib/vibe/scripts/cloud-worker.mjs", import.meta.url));
+    const execution = execute(process.execPath, [worker, "validate", "--request", file], {
+      cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 105 * 60_000, maxBuffer: REMOTE_REPORT_MAX_BYTES,
+    });
+    if (execution.error || execution.status !== 0) throw new MainSyncError("Claude validation did not return a completed main-sync report", "NEEDS_CHANGE");
+    const exported = z.object({ provider: z.literal("claude"), commit: z.literal(witness.headSha), sessionId: z.string().min(1),
+      passed: z.literal(true), lanes: z.array(z.object({ name: z.literal("main-sync"), ranOn: z.literal("claude-cloud"),
+        exitCode: z.literal(0) })).length(1),
+      artifact: z.object({ path: z.literal(request.resultArtifact.path), branch: z.literal(options.resultBranch), result: z.unknown() }) });
+    const result = exported.safeParse(capturedJson(String(execution.stdout)));
+    if (!result.success) {
+      throw new MainSyncError("Claude did not export the exact main-sync validation artifact", "NEEDS_CHANGE");
+    }
+    return recordRemoteMainSync({ ...input, report: result.data.artifact.result }, "claude-cloud");
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
 
 /**
@@ -243,7 +312,7 @@ export function validateMainSync(raw: unknown) {
  * that ran this exact commit under this transaction's validation witness, with each command's log matching its digest,
  * becomes the validation receipt (AC-1); anywhere else it is refused as before (AC-2).
  */
-export function recordRemoteMainSync(raw: unknown) {
+export function recordRemoteMainSync(raw: unknown, transport: "fleet" | "claude-cloud" = "fleet") {
   const { report, ...input } = mainSyncRemoteInputSchema.parse(raw);
   const remote = report.validation;
   const failing = remote.commands.find((command) => command.exitCode !== 0);
@@ -260,7 +329,7 @@ export function recordRemoteMainSync(raw: unknown) {
     || JSON.stringify(recipe.e2eLimitations) !== JSON.stringify(remote.e2eLimitations)) {
     throw new MainSyncError("Remote check report ran another matrix than this session's recipe", "NEEDS_CHANGE");
   }
-  if (!heavyWorkBarred(process.env, value.place.root)) {
+  if (transport === "fleet" && !heavyWorkBarred(process.env, value.place.root)) {
     throw new MainSyncError(
       "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
       "NEEDS_CHANGE",
@@ -281,7 +350,7 @@ export function recordRemoteMainSync(raw: unknown) {
   const commands = remote.commands.map(({ logText, ...command }, index) => {
     const log = join(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
     writeFileSync(log, logText!, { mode: 0o600 });
-    return { ...command, log, remote: { host: report.host, commit: remote.headSha, logSha256: command.sha256 } };
+    return { ...command, log, remote: { host: transport === "claude-cloud" ? transport : report.host, commit: remote.headSha, logSha256: command.sha256 } };
   });
   const validation = { headSha: identity.headSha, treeSha: identity.treeSha, inputSha256: identity.inputSha256, commands,
     checkedAt: remote.checkedAt, e2eLimitations: remote.e2eLimitations };

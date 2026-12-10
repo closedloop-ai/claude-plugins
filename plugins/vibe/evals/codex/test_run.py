@@ -175,6 +175,20 @@ def test_iss_14112_ac_8_evals_run_on_the_switched_default(tmp_path: Path) -> Non
 
 def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None:
     """An outer interrupt can stop a model process started by a worker thread."""
+    def process_state(pid: int) -> str:
+        # A cloud container's PID 1 can retain a killed child as a zombie.
+        # kill(pid, 0) succeeds for a zombie even though it cannot run.
+        try:
+            os.kill(pid, 0)
+            if sys.platform == "linux" and Path("/proc/self/status").is_file():
+                status = Path(f"/proc/{pid}/status").read_text()
+                return next(line.split()[1] for line in status.splitlines() if line.startswith("State:"))
+        except ProcessLookupError:
+            return "gone"
+        except FileNotFoundError:
+            return "gone"
+        return "active"
+
     marker = tmp_path / "grandchild.pid"
     script = (
         "import pathlib, subprocess, sys, time; "
@@ -190,11 +204,17 @@ def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None
             time.sleep(0.02)
         assert marker.exists()
         child_pid = int(marker.read_text())
+        assert child_pid > 1
+        assert process_state(child_pid) not in {"gone", "Z"}
         runner.stop_active_processes()
         with pytest.raises(RuntimeError):
             future.result(timeout=5)
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        deadline = time.monotonic() + 5
+        state = process_state(child_pid)
+        while state not in {"gone", "Z"} and time.monotonic() < deadline:
+            time.sleep(0.02)
+            state = process_state(child_pid)
+        assert state in {"gone", "Z"}, f"nested model process {child_pid} is still in state {state}"
     assert not runner.ACTIVE_PROCESSES
 
 

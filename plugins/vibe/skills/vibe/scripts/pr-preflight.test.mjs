@@ -80,8 +80,9 @@ test("a changed visual baseline needs a counted, sourced element ledger (#9188)"
 function repoWithOrigin(t, { commitDate } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "pr-preflight-commits-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const env = commitDate ? { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
-    GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com", GIT_AUTHOR_DATE: commitDate, GIT_COMMITTER_DATE: commitDate } : process.env;
+  const date = commitDate ?? "2020-01-01T00:00:00Z";
+  const env = { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
   const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env }).trim();
   const commit = (file, text, message) => {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });

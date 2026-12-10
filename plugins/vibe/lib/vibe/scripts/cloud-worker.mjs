@@ -7,6 +7,9 @@
  *        refresh-import and ready also take --title <PR title>
  *        cloud-worker.mjs complete-from-commit|import-from-git --request <json> --commit <sha> [--confirm]
  *        cloud-worker.mjs check|pin [--request <json>]
+ *        cloud-worker.mjs check --probe --request <canonical capability request>
+ *        cloud-worker.mjs validate --rerun --request <original canceled request>
+ *        cloud-worker.mjs publish-workflow-receipt --request <local publication request>
  *        cloud-worker.mjs routines [--adopt <routine id>] [--retire <routine id>] [--confirm] [--request <json>]
  * Claude runs reuse this machine's one standing routine (cloud-routines.mjs); `routines` prints its ledger,
  * `--adopt` records an existing "vibe cloud worker" routine as it, `--retire` queues a routine whose `get` name
@@ -29,7 +32,7 @@
  * `validate` needs no Vibe session or ticket: its request names branch, full
  * commit, model and worktree (a local checkout, for its origin and receipt). Lanes are
  * either caller-safe [{name, command}] entries or named [{name}] recipes with
- * laneSource {kind:"github-workflow",path,commit,sha256}; the latter are resolved
+ * laneSource {kind:"github-workflow",path,commit,sha256,base?}; the latter are resolved
  * from the immutable workflow at the requested commit, never from caller shell. The
  * request may also name repository and install
  * (cloud-repository.mjs resolves them; no repository is named in the plugin). An optional
@@ -47,7 +50,7 @@ import { MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcome
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
-import { hostReporter, outcomeInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
+import { hostReporter, outcomeInstruction, portableHostInstruction, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
@@ -62,15 +65,16 @@ import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
-import { currentClaudeAccount, currentClaudeAccountIdentity } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { dispatchReceiptName, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
-import { directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
+import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
+import { regularJson } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, validationRuntimeAdmission } from "./cloud-validation-environment.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary } from "./cloud-validation-report.mjs";
-import { codexEnvironment, installInstruction, PROVENANCE_COMMAND, provenanceProblem, resolveRepository } from "./cloud-repository.mjs";
+import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
@@ -81,6 +85,9 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { isTransientNetworkError } from "../../../shared/transient-network.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
+import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
+import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
 export const MAX_WALL_MS = 100 * 60 * 1000;
@@ -362,7 +369,11 @@ function triggerAnswer(action, sent, result, timeout) {
       http.providerMessage = redactedLine(redactSecrets(providerMessage)).slice(0, 400);
     }
     if (action === "create" && status === 400 && codes.includes("environment_not_found")) http.apiCode = "environment_not_found";
-    throw Object.assign(new Error(`RemoteTrigger ${action} failed: ${firstLine(body)}${details}`), http);
+    const failure = Object.assign(new Error(`RemoteTrigger ${action} failed: ${firstLine(body)}${details}`), http);
+    if (["create", "update", "run"].includes(action) && codes.includes("environment_archived")) {
+      throw createRefusal(Object.assign(failure, { apiCode: "environment_archived" }));
+    }
+    throw failure;
   }
   // The provider authenticates a status line and one JSON header. Additional lines belong to its transport.
   const parsed = parseJsonOutput(jsonLine, `RemoteTrigger ${action}`);
@@ -385,7 +396,7 @@ function triggerAnswer(action, sent, result, timeout) {
  * then for each run its job_config is updated (connectors cleared, or set to the allow list) and it is run under
  * the machine lock. The run is bound by the id the run call returns.
  */
-export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeAccount, requestKey, beforeRun, afterRun, pool, onRetry } = {}) {
+export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeIdentity, requestKey, beforeRun, afterRun, pool, onRetry } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
   const ccr = {
     environment_id: environment.id,
@@ -695,21 +706,34 @@ export async function routinesCommand({ adopt, retire, confirm, worktree, home =
 
 async function main(argv) {
   const [action, ...rest] = argv;
-  const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" } } });
+  const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" }, probe: { type: "boolean" }, rerun: { type: "boolean" } } });
+  if (values.probe && action !== "check") throw new Error("--probe requires check");
+  if (values.rerun && action !== "validate") throw new Error("--rerun requires validate");
   if (action === "pin") {
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
-    return recordEnvironmentPin({ environmentId: resolveClaudeEnvironment(request).id, accountUuid: currentClaudeAccount() });
+    const identity = currentClaudeIdentity();
+    if (!identity.organizationUuid) throw new Error(`CLOUD_ACCOUNT_UNVERIFIED: the current Claude organization is unavailable. ${REPIN_CLAUDE_ENV}`);
+    return recordEnvironmentPin({ environmentId: resolveClaudeEnvironment(request).id, ...identity });
   }
   if (action === "check") {
+    if (values.probe && !values.request) throw new Error("check --probe requires --request with the canonical cloud-capabilities lane");
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
+    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw) {
+      requireOrganizationPin(raw);
+      throw cloudSetupError(CloudSetupError.ProbeTransportUnavailable,
+        "The signed-in Claude CLI cannot launch a one-shot session for an exact hosted environment. Use the environment selector in Claude Code to verify startup.");
+    } }) : null;
     let account;
-    try { account = { uuid: currentClaudeAccount() }; } catch (error) { account = { error }; }
+    try {
+      const { accountUuid, organizationUuid } = currentClaudeIdentity();
+      account = { uuid: accountUuid, organizationUuid };
+    } catch (error) { account = { error }; }
     const { ledger, problem } = ledgerForCheck(os.homedir());
     const pending = ledger && pendingCount(ledger) > 0 ? pendingLine(pendingCount(ledger)) : null;
-    const routine = ledger?.pool?.find(row => row.accountUuid === account.uuid
+    const routine = ledger?.pool?.find(row => row.accountUuid === account?.uuid && row.organizationUuid === account?.organizationUuid
       && row.environmentId === ledger.environmentPin?.environmentId) ?? ledger?.standing ?? null;
     const result = checkCloudSetup(request, { remote: cliRemote(request.worktree), standing: routine,
-      pending, ledgerProblem: problem, githubTokenMissingAt: ledger?.githubTokenMissingAt, account, environmentPin: ledger?.environmentPin });
+      pending, ledgerProblem: problem, githubTokenMissingAt: ledger?.githubTokenMissingAt, account, environmentPin: ledger?.environmentPin, probe });
     if (values["fleet-dir"]) recordCloudCheck(resolveWorkDir(values["fleet-dir"]).dir, result);
     if (!result.ok) process.exitCode = 1;
     return result;
@@ -720,7 +744,11 @@ async function main(argv) {
   }
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
-  if (action === "validate") return validateCommit(raw, { accountIdentity: currentClaudeAccountIdentity });
+  if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
+  if (action === "validate") {
+    if (raw.provider === "claude") requireOrganizationPin(raw);
+    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity });
+  }
   if (action === "retire-uncreated") return retireUncreatedDispatch(raw, { confirm: values.confirm === true, remote: cliRemote(raw.worktree) });
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
   if (action === "record-evidence") {
@@ -749,6 +777,7 @@ async function main(argv) {
       if (action === "poll") throw new Error("no cloud task exists to poll");
       hydrateCloudRequest(raw, { requireCurrentSource: true });
       if (request.provider === "claude") {
+        requireOrganizationPin(request);
         const remote = cliRemote(request.worktree);
         const pool = { ...currentClaudeAccountIdentity(), size: resolveClaudeRoutinePoolSize() };
         const environment = resolveClaudeEnvironment(routed);
@@ -789,11 +818,13 @@ async function main(argv) {
     return result;
   }
   if (action === "ready") return readyForPr(request, { bodyFile: values["body-file"], title: values.title });
-  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, abandon, retire-uncreated, routines or check");
+  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, abandon, retire-uncreated, routines or check");
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
 export function validationLanes(request) {
+  const mainSync = cloudMainSyncLane(request);
+  if (mainSync) return { lanes: [mainSync], laneSource: null };
   const read = (file) => committedFile(request.worktree, request.commit, file);
   if (request.laneSource === undefined) {
     const lanes = directValidationLanes(request, { readCommitted: read, currentHead: () => git(request.worktree, ["rev-parse", "HEAD"]) });
@@ -808,9 +839,10 @@ export function validationLanes(request) {
   }
   if (request.frozenRender !== undefined) throw new Error("frozenRender cannot be combined with workflow lanes");
   const source = request.laneSource;
-  if (!source || Object.keys(source).some((key) => !["kind", "path", "commit", "sha256"].includes(key))
+  if (!source || Object.keys(source).some((key) => !["kind", "path", "commit", "sha256", "base"].includes(key))
     || source.kind !== "github-workflow" || !/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(source.path ?? "")
-    || source.commit !== request.commit || !/^[0-9a-f]{64}$/.test(source.sha256 ?? "")) {
+    || source.commit !== request.commit || !/^[0-9a-f]{64}$/.test(source.sha256 ?? "")
+    || (source.base !== undefined && !/^[0-9a-f]{40}$/.test(source.base))) {
     throw new Error("laneSource must name the committed GitHub workflow path, validation commit and SHA-256");
   }
   if (request.lanes.some((lane) => !lane || Object.keys(lane).length !== 1 || typeof lane.name !== "string")) {
@@ -902,6 +934,13 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const legacyArtifact = artifact && !outcomeArtifact(request);
   const subject = {...request,repository:requireRepository(request)};
   const compact = resolved.laneSource && !managedHost ? compactWorkflowBrief(subject,resolved.lanes,requestKey,file=>committedFile(request.worktree,request.commit,file),legacyArtifact) : null;
+  const mainSync = resolved.lanes.find(lane => lane.mainSync);
+  const ordinary = resolved.lanes.filter(lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync);
+  const portable = !compact && !managedHost && ordinary.some(lane => !syntaxOnlyLane(lane.command));
+  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinary.includes(lane))) {
+    throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
+  }
+  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, validationInstallOverride(request) ?? installScript(), legacyArtifact ? artifact.path : undefined) : null;
   const finish = legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
@@ -913,8 +952,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
-    ...(managedHost || compact ? [] : [installInstruction(request)]),
-    compact?.start ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
+    ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
+    (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
@@ -934,7 +973,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
-    legacyArtifact ? validationReportInstruction(artifact) : outcomeInstruction(subject,resolved.lanes,requestKey,managedHost,compact),
+    legacyArtifact ? validationReportInstruction(artifact) : outcomeInstruction(subject,resolved.lanes,requestKey,managedHost,compact,portable),
   ].join("\n\n") + "\n";
 }
 
@@ -980,7 +1019,8 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   if (managedHost) checkStreamDirectories(lanes);
   validatePrerequisiteOutcomes(resolved.lanes, lanes);
   const { host, remote, origin, gitTree } = result.provenance;
-  const validatedTree = resolved.laneSource ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
+  const validatedTree = resolved.laneSource || gitTree !== undefined
+    ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   return { commit: request.commit, branch: request.branch, repository: request.repository,
     provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) }, lanes,
@@ -1055,7 +1095,7 @@ function archivedInitError(remote, sessionId) {
 }
 
 // Both wordings the Claude CLI returns when its permission check refuses a tool call.
-const PERMISSION_DENIAL = /Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason: [^\n]+/;
+const PERMISSION_DENIAL = /(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason: |\bpermission_denied\s+)[^\n]+|Destructive or Unwanted Actions/i;
 
 /** A result that never arrived because the session was denied permission names that denial as the cause. */
 function deniedResult(log, error) {
@@ -1076,6 +1116,116 @@ function withOverflowArtifact(request, count, digest) {
 }
 
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
+
+/** Re-read a completed provider outcome using its original request key. This path never launches a validation. */
+function readCompletedWorkflow(request, remote) {
+  validateValidationRequest(request);
+  if (!request.laneSource?.base) throw new Error("workflow receipt publication requires a base-bound validation request");
+  requireOrganizationPin(request);
+  const key = sha256(JSON.stringify(request));
+  const saved = regularJson(validationReceiptPath(request, key));
+  if (saved?.status !== "completed" || saved.logFetched !== true || saved.provider !== "claude" ||
+      saved.outcomeTransport !== MACHINE_OUTCOMES || saved.commit !== request.commit ||
+      saved.requestDigest !== key || !saved.sessionId) {
+    throw new Error("workflow receipt publication requires the exact completed Claude validation receipt");
+  }
+  const repository = verifyRepository(request.worktree, request.repository);
+  const routed = withOverflowArtifact({ ...request, repository }, request.lanes.length, key);
+  const log = remote("get_run_log", { session_id: saved.sessionId });
+  if (log?.session_id && log.session_id !== saved.sessionId) throw new Error("workflow outcome belongs to another Claude session");
+  return parseValidationResult(logText(log), routed, { outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
+}
+
+/** Publish through the local GitHub CLI only after the complete workflow is independently read back. */
+function publishCompletedWorkflow({ worktree, commit, requests }) {
+  if (process.env.CLAUDE_CODE_REMOTE === "true") throw new Error("publish the workflow receipt through the local GitHub login");
+  if (typeof worktree !== "string" || !/^[a-f0-9]{40}$/.test(commit ?? "") ||
+      !Array.isArray(requests) || requests.length === 0 || !requests.every(file => typeof file === "string" && path.isAbsolute(file))) {
+    throw new Error("publish-workflow-receipt needs a worktree, exact commit and absolute original request files");
+  }
+  const declared = declaredWorkflowLanes(worktree, commit);
+  if (!declared) throw new Error("this commit declares no CI workflow to publish");
+  const keepHead = () => {
+    if (git(worktree, ["rev-parse", "HEAD"]) !== commit || git(worktree, ["status", "--porcelain"])) {
+      throw new Error("workflow receipt publication requires the clean checkout of the exact branch head");
+    }
+  };
+  keepHead();
+  const inputs = requests.map(file => JSON.parse(readFileSync(file, "utf8")));
+  if (!inputs.every(request => request.commit === commit && path.resolve(request.worktree ?? "") === path.resolve(worktree)
+      && request.branch === inputs[0].branch)) throw new Error("workflow requests differ from the exact worktree, branch or head");
+  const remote = cliRemote(worktree);
+  const outcomes = inputs.map(request => readCompletedWorkflow(request, remote));
+  keepHead();
+  const ref = `refs/heads/${inputs[0].branch}`;
+  if (git(worktree, ["ls-remote", "--refs", "origin", ref]) !== `${commit}\t${ref}`) {
+    throw new Error("the pushed branch moved before workflow receipt publication");
+  }
+  return publishWorkflowReceipt(worktree, commit, declared, outcomes);
+}
+
+/** Require an enrolled organization for CLI actions that can launch or resume provider work. */
+function requireOrganizationPin(request) {
+  const environment = resolveClaudeEnvironment(request);
+  const pin = readLedger(os.homedir()).environmentPin;
+  const mismatch = checkOrganizationPin(environment, pin, pin?.organizationUuid ? currentClaudeIdentity() : null);
+  if (mismatch) throw mismatch;
+}
+
+/** Run the canonical setup and capability lane once with no source or result branch writes. */
+export async function probeEnvironmentSetup(request, { validate = validateCommit } = {}) {
+  const lane = request?.lanes?.[0];
+  if (request?.lanes?.length !== 1 || lane?.name !== CLOUD_CAPABILITIES_LANE ||
+      (lane.command !== undefined && lane.command !== CLOUD_CAPABILITIES_COMMAND) ||
+      ["laneSource", "resultArtifact", "cloudProof", "install"].some(key => Object.hasOwn(request, key))) {
+    throw new Error("check --probe needs the canonical read-only cloud-capabilities lane, with no install or artifact write");
+  }
+  try {
+    const result = await validate(request, { freshProbe: true });
+    const measured = result.lanes?.find(item => item.name === CLOUD_CAPABILITIES_LANE);
+    if (measured?.exitCode !== 0 || result.passed !== true) return { ok: false, code: "CLOUD_ENV_PROBE_FAILED",
+      detail: `The capability probe did not pass${Number.isInteger(measured?.exitCode) ? ` (exit ${measured.exitCode})` : ""}.` };
+    return { ok: true, detail: "A fresh read-only capability probe reached a worker turn and completed environment setup.",
+      ...(result.receipt ? { receipt: result.receipt } : {}) };
+  } catch (error) {
+    return { ok: false, code: error.code ?? "CLOUD_ENV_PROBE_FAILED", detail: redactedLine(redactSecrets(error.message)) };
+  }
+}
+
+const CANCELLED = new Set(["canceled", "cancelled"]);
+
+/** Derive a separate receipt key only after the provider confirms this exact run ended by cancellation. */
+export async function validationRerunKey(request, { home, remote, currentAccount = currentClaudeIdentity }) {
+  const original = sha256(JSON.stringify(request));
+  const env = resolveClaudeEnvironment(request);
+  const state = readLedger(home);
+  const file = boundProbeReceipt(validationReceiptPath(request, original), validationLanes(withRepository(request)).lanes, state, env);
+  const receipt = existsSync(file) ? regularJson(file) : null;
+  if (receipt?.provider !== "claude" || receipt.requestDigest !== original || receipt.commit !== request.commit ||
+      receipt.environment?.id !== env.id || !CANCELLED.has(receipt.status) || receipt.logFetched !== true ||
+      !receipt.runId || !receipt.routineId || !receipt.sessionId) {
+    throw new Error("--rerun requires the exact original request with a provider-confirmed canceled validation receipt. Use ordinary validate to resume polling an active run.");
+  }
+  const pin = state.environmentPin;
+  if (pin || receipt.accountUuid) {
+    const mismatch = !pin || pin.accountUuid !== receipt.accountUuid || pin.organizationUuid !== receipt.organizationUuid ||
+      checkEnvironmentPin(env, pin, currentAccount({ home }));
+    if (mismatch) throw new Error("--rerun requires the original account, organization and environment pin");
+  }
+  const { run } = await visibleRun(remote, receipt, { waitForVisibility: false });
+  if (!CANCELLED.has(String(run?.status ?? "").toLowerCase()) || run.session_id !== receipt.sessionId) {
+    throw new Error("the provider did not confirm that the original session was canceled");
+  }
+  const result = remote("get_run_log", { session_id: receipt.sessionId });
+  if (result?.next_cursor || result?.truncated === true ||
+      (Number.isInteger(result?.events_fetched) && result.events_fetched > result.events_shown) ||
+      (result?.session_id !== undefined && result.session_id !== receipt.sessionId)) {
+    throw new Error("--rerun cannot use an incomplete run log or a log for another session");
+  }
+  const log = typeof result?.log === "string" ? result.log.trim() : "";
+  if (!log || PERMISSION_DENIAL.test(log)) throw new Error("--rerun cannot replace a permission review or a missing run log");
+  return sha256(JSON.stringify({ original, canceledRun: receipt.runId }));
+}
 
 /** Retry only provider-proven refusals, outside the routine lock and inside the request's launch window. */
 export async function retryValidationLaunch(start, { launchRefused, timeoutMs, signal, now = Date.now,
@@ -1108,9 +1258,10 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
 }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
-export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeAccount, accountIdentity } = {}) {
+export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity, freshProbe = false, rerun = false, accountIdentity } = {}) {
   validateValidationRequest(request);
-  const digest = sha256(JSON.stringify(request));
+  const digest = rerun ? await validationRerunKey(request, { home, remote, currentAccount })
+    : sha256(JSON.stringify(request));
   const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
   const routed = withOverflowArtifact(verified, validationLanes(verified).lanes.length, digest);
   const file = validationReceiptPath(request, digest);
@@ -1125,12 +1276,15 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
-  const resume = `run the same cloud-worker.mjs validate --request again with the original request file; its receipt ${selected} resumes this poll`;
+  const resume = `run the same cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request again; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt) => validationPollReader(receipt, routed, { remote, resume, sleep, now });
-  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, timeoutMs: DEFAULT_WALL_MS,
+  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, freshProbe, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
-      if (outcomeArtifact(routed) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+routed.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
+      if ((outcomeArtifact(routed) || routed.mainSync) &&
+          proofGit(request.worktree, ["ls-remote", "--refs", "origin", "refs/heads/" + routed.resultArtifact.branch])) {
+        throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
+      }
       const managedHost = admission();
       const outcomeTransport=routed.resultArtifact && !outcomeArtifact(routed) ? "eval-artifact" : MACHINE_OUTCOMES;
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;

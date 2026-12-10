@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
-import { TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudHostCommands, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -50,7 +50,7 @@ export function hostReporter(request, lanes, key) {
  */
 function reporterCommit(request) {
   if (validTool(request.runtimeTool)) return request.runtimeTool.commit;
-  return recordedCommit() ?? commitUnderTest(request);
+  return commitUnderTest(request) ?? recordedCommit();
 }
 
 function recordedCommit() {
@@ -64,10 +64,10 @@ function recordedCommit() {
 }
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
-function commitUnderTest(request) {
+function commitUnderTest(request, files = reporterFiles) {
   const commit = request.commit;
   if (`https://github.com/${request.repository}.git` !== TOOL_REPO || !SHA.test(commit ?? "") || typeof request.worktree !== "string") return null;
-  const same = reporterFiles.every((name) => {
+  const same = files.every((name) => {
     const shown = spawnSync("git", ["-C", request.worktree, "show", `${commit}:${toolingRoot}/lib/vibe/scripts/${name}`], { timeout: 30_000 });
     return shown.status === 0 && Buffer.compare(shown.stdout, readFileSync(new URL(name, import.meta.url))) === 0;
   });
@@ -91,23 +91,46 @@ function fetchedReporter(spec, commit) {
 }
 
 function portableReporter(spec) {
+  const { install, dir } = packedTools(reporterFiles, "vibe-outcomes");
+  const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
+  return {install,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
+}
+
+function packedTools(files, prefix) {
   const sources = Object.fromEntries(
-    reporterFiles.map((name) => [name, readFileSync(new URL(name, import.meta.url), "utf8")]),
+    files.map((name) => [name, readFileSync(new URL(name, import.meta.url), "utf8")]),
   );
   const encoded = brotliCompressSync(Buffer.from(JSON.stringify(sources))).toString("base64url");
   const sha = createHash("sha256").update(encoded).digest("hex"),
-    dir = ".git/vibe-outcomes-" + sha.slice(0, 16);
-  const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
+    dir = ".git/" + prefix + "-" + sha.slice(0, 16);
   const install =
     'const fs=require("node:fs"),h=require("node:crypto");const [dir,sha,data]=process.argv.slice(1);if(h.createHash("sha256").update(data).digest("hex")!==sha)process.exit(1);fs.mkdirSync(dir,{recursive:true,mode:448});for(const [name,body] of Object.entries(JSON.parse(require("node:zlib").brotliDecompressSync(Buffer.from(data,"base64url"))))){fs.writeFileSync(dir+"/"+name,body,{mode:384})}';
-  return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
+  return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
+}
+
+/** Install the same host runner for portable direct lanes that need no specialized capability proof. */
+export function portableHostInstruction(request, lanes, install, legacyPath) {
+  const files = ["cloud-validation-host.mjs", "cloud-redaction.mjs"];
+  const commit = commitUnderTest(request, files) ?? recordedCommit();
+  const root = toolingRoot + "/lib/vibe/scripts";
+  const sha = createHash("sha256").update(Buffer.concat(files.map(name => readFileSync(new URL(name, import.meta.url))))).digest("hex");
+  const target = ".git/vibe-validation-host-" + sha.slice(0, 16) + ".mjs";
+  const prepare = commit
+    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${commit} && git show ${commit}:${root}/${files[0]} > ${target} && git show ${commit}:${root}/${files[1]} > .git/${files[1]} && test "$(cat ${target} .git/${files[1]} | sha256sum | cut -c1-64)" = ${sha})`
+    : null;
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath };
+  const inventory = "The runner executes these commands. Do not run them separately:\n" +
+    lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
+  if (prepare) return inventory + "\n\n" + cloudHostCommands(target, plan, [prepare]);
+  const packed = packedTools(files, "vibe-validation-host");
+  return inventory + "\n\n" + cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }
 
 /** Capability probe and Chromium preflight failures reach the run log as the last line. */
 const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, directly after the complete result line. It counts toward the 1,800 characters.`;
 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
-export function outcomeInstruction(request, lanes, key, managedHost, compact = null) {
+export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
   const failures = [
@@ -115,7 +138,7 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
   if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
-  else if (managedHost && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
+  else if ((managedHost || portable) && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
     artifact
@@ -130,6 +153,9 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   const records = compact ? [
     "The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Only the shipped reporter may put redacted diagnostic excerpts in an outcome artifact.",
     "Keep the results directory d you created before the first lane. Do not show its contents.",
+  ] : portable ? [
+    "Use the private directory from CLOUD_HOST_LANES as d. The runner writes each record and its streams. Do not write, replace or show them.",
+    'Preserve the runner’s "exitCode": null and "notRun" when it did not start a lane. The reporter selects and redacts any private "tail" and "diagnosis" fields.',
   ] : [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
     "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",

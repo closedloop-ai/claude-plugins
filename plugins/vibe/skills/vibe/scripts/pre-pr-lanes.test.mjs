@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProvider, PROVIDER_BINDING } from "./test-fixtures.mjs";
 import { fleetLaneInvocation, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
-import { desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, git, makeHome, passingPnpmPath, targetedWitnessFixture, witnessArgs } from "./test-fixtures.mjs";
 import { graphSelectionFromItem } from "./lane-graph.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -183,7 +183,7 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   git(worktree, ["add", "."], home);
   git(worktree, ["commit", "--quiet", "-m", "change"], home);
   const head = git(worktree, ["rev-parse", "HEAD"], home);
-  const lane = "pnpm test:e2e";
+  const lane = "E2E_CHANGED_SPECS='' pnpm test:e2e";
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, `    ${lane}\n`);
   const graphItem = { type: "mcpToolCall", id: "graph-call-1", server: "graph", tool: "code_tests_for_changes", status: "completed",
@@ -219,8 +219,11 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   incomplete.result.structuredContent.desktop_e2e.start_here.specs_total = 2;
   await assert.rejects(targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(desktopSpecs), "graph-query": graphQuery },
     "pnpm --filter desktop run test:e2e", () => ({ items: [incomplete] })), /read the remaining pages/);
-  const selected = { laneKey: "scope-1", source: { treeSha256: "tree-1" } };
-  const records = [{ command: lane, result: "pass", targeted: recorded, laneKey: selected.laneKey, source: selected.source }];
+  const runWitness = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8",
+    env: { ...process.env, HOME: home, PATH: passingPnpmPath(root), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" } });
+  const witnessed = targetedWitnessFixture(runWitness, worktree, head, lane, specs);
+  const selected = { laneKey: "scope-1", source: witnessed.source };
+  const records = [{ ...witnessed, result: "pass", targeted: recorded, laneKey: selected.laneKey }];
   assert.deepEqual(await targetedE2eCoverage(baseValues, [lane], records, selected, readTurn),
     [{ lane, specs }]);
   const replay = structuredClone(records);
@@ -256,7 +259,7 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
     "graph-query": graphQuery, "targeted-specs": JSON.stringify(specs) };
   const claudeTargeted = await targetedRecord(claudeValues, lane);
   assert.equal(claudeTargeted.graph.runtime, "claude");
-  const claudeRecords = [{ command: lane, result: "pass", targeted: claudeTargeted, laneKey: selected.laneKey, source: selected.source }];
+  const claudeRecords = [{ ...witnessed, result: "pass", targeted: claudeTargeted, laneKey: selected.laneKey }];
   assert.equal((await targetedE2eCoverage(claudeValues, [lane], claudeRecords, selected)).length, 1);
   writeFileSync(trace, `${readFileSync(trace, "utf8")}\n`);
   assert.deepEqual(await targetedE2eCoverage(claudeValues, [lane], claudeRecords, selected), []);

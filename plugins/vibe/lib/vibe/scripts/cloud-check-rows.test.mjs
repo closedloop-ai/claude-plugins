@@ -7,7 +7,7 @@ import { remoteTrigger } from "./cloud-worker.mjs";
 import { confirmCloudEnvironment } from "./cloud-validation-environment.mjs";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
-const PIN = { accountUuid: "a0a01111-1111-4111-a111-111111111111", environmentId: "env_Fixture" };
+const PIN = { accountUuid: "a0a01111-1111-4111-a111-111111111111", organizationUuid: "b0b01111-1111-4111-a111-111111111111", environmentId: "env_Fixture" };
 const TOOL = { commit: "a".repeat(40), ref: "refs/heads/proof" };
 const STALE = 31 * 60_000;
 const FRESH_RUN = /needs a fresh capability run before capability lanes/;
@@ -21,7 +21,8 @@ function proofFixture(t, check, setup) {
   const record = (flags, at = Date.now()) => confirmCloudEnvironment({ home: f.home, pin: PIN, environmentId: PIN.environmentId,
     tool: TOOL, sessionId: "session-fixture", completed: true, now: at, outcome: { name: "cloud-capabilities", exitCode: 0,
       stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit: TOOL.commit, checks: flags }) } });
-  const run = () => check({ claudeEnvironment: PIN.environmentId }, { home: f.home, account: { uuid: PIN.accountUuid }, environmentPin: PIN, remote: owning });
+  const run = () => check({ claudeEnvironment: PIN.environmentId }, {
+    home: f.home, account: { uuid: PIN.accountUuid, organizationUuid: PIN.organizationUuid }, environmentPin: PIN, remote: owning });
   return { allTrue, record, run };
 }
 

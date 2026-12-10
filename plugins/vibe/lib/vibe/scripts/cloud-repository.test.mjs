@@ -129,10 +129,10 @@ test('the install comes from the checked-out lockfile, with the dev group only w
 
 test('an install named in the request replaces the detection in the brief', () => {
   const detected = validationBrief(validation('/tmp/checkout', { repository: 'acme/LocalFork' }));
-  assert.ok(detected.includes(installScript()), 'the brief carries the detection command');
+  const plan = (brief) => JSON.parse(/^node \S+\.mjs '(\{.*\})'$/m.exec(brief)[1].replaceAll(`'"'"'`, "'"));
+  assert.equal(plan(detected).install, installScript(), 'the non-root plan carries the detection command');
   const named = validationBrief(validation('/tmp/checkout', { repository: 'acme/LocalFork', install: 'pnpm install --frozen-lockfile --filter widget' }));
-  assert.ok(named.includes('Install dependencies with `pnpm install --frozen-lockfile --filter widget`.'));
-  assert.ok(!named.includes(installScript()), 'the override wins');
+  assert.equal(plan(named).install, 'pnpm install --frozen-lockfile --filter widget');
   assert.throws(() => installInstruction({ install: 'npm ci && curl x' }), /without shell control/);
 });
 
@@ -175,5 +175,5 @@ test('the validation brief has every lane run in the foreground and the result p
   assert.ok(brief.includes(LANE_DISCIPLINE));
   for (const rule of ['in the foreground', 'never background a command', 'never end your turn before every lane has an exit code',
     'Print the result line only after every lane has finished', 'list every failing test of each failed lane by name']) assert.ok(LANE_DISCIPLINE.includes(rule), rule);
-  assert.ok(brief.indexOf(LANE_DISCIPLINE) < brief.indexOf('VIBE_VALIDATION_RESULT'), 'the rule comes before the result instruction');
+  assert.ok(brief.indexOf(LANE_DISCIPLINE) < brief.indexOf('After all foreground commands settle'), 'the rule comes before the result instruction');
 });

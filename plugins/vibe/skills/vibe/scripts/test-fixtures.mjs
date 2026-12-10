@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { localPlanPaths } from "./local-plans.mjs";
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 
 /** Supply a tracker sweep for fleet tests that exercise another admission rule. */
 export function writeActiveTicketSnapshot(program, slugs) {
@@ -110,11 +111,18 @@ export function desktopHarnessFixture(root, env) {
 }
 
 /** The `--witness` arguments for `lane` run under `pre-pr-lanes.mjs witness`, through `run` (a recorded pass needs its run's witness). */
-export function witnessArgs(run, worktree, head, lane) {
-  const witnessed = run("witness", "--worktree", worktree, "--head", head, "--command", lane);
+export function witnessArgs(run, worktree, head, lane, ...options) {
+  const witnessed = run("witness", "--worktree", worktree, "--head", head, "--command", lane, ...options);
   const file = /^witness (\S+)$/m.exec(witnessed.stdout)?.[1];
   if (witnessed.status !== 0 || !file) throw new Error(`witness failed: ${witnessed.stdout}${witnessed.stderr}`);
   return ["--witness", file];
+}
+
+/** A targeted receipt always includes the witness emitted by the real CLI using the fixture's stub runner. */
+export function targetedWitnessFixture(run, worktree, head, command, specs) {
+  const [, file] = witnessArgs(run, worktree, head, command, "--targeted-specs", JSON.stringify(specs));
+  const { environment, log, source, gitTree } = JSON.parse(readFileSync(file, "utf8"));
+  return { head, source, gitTree, command, environment, runLog: log, witness: evidenceFingerprint(file) };
 }
 
 /** Give a test and its children a fixture home and no inherited harness conversation. */

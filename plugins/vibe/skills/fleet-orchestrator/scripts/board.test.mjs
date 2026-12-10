@@ -14,6 +14,7 @@ import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-eviden
 import { acceptRemoteCritic } from './writer-placement-test-fixture.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { providerDataOr, sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 import { ALL_CAPABILITIES, bindProvider, bindProviderInProcess, writeActiveTicketSnapshot } from "../../vibe/scripts/test-fixtures.mjs";
@@ -88,6 +89,52 @@ test('AC 11 writer and fold read the tracker and refuse until each assigned tick
   assert.equal(run([dir, 'retire', 'w1', '--reason', 'work ended']).status, 0);
   snapshot('BACKLOG', 'TODO');
   assert.doesNotMatch(run([dir, 'status', '--pushed', 'w1=abc']).stdout, /TICKET-NOT-IN-PROGRESS/);
+});
+
+test('recorded answers admit a separation and a fold into the named existing owner', t => {
+  for (const destination of ['writer', 'unit']) {
+    const dir = tempDir(t, { initializedRulings: true });
+    const rulings = path.join(dir, 'rulings.md');
+    const record = (question, answer = 'yes') => {
+      const result = spawnSync(process.execPath, [path.join(HERE, '../../handoff/scripts/rulings-check.mjs'),
+        '--record-answer', '--program', rulings, '--date', '2026-12-10', '--source', 'operator message: chat',
+        '--question', question, '--answer', answer], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const workerCheck = (...args) => spawnSync(process.execPath,
+      [path.join(HERE, 'worker-check.mjs'), ...args], { encoding: 'utf8' });
+    placeLocal(t, dir, 'ISS-3');
+    const candidates = path.join(dir, 'group.json');
+    writeFileSync(candidates, JSON.stringify({ tickets: ['ISS-1', 'ISS-2', 'ISS-3'].map((slug, i) =>
+      ({ slug, repo: 'o/r', files: [i === 2 ? 'file-0' : 'file-' + i], surfaces: [] })) }));
+    const primary = run([dir, 'writer', 'primary', '--tickets', 'ISS-1', '--candidates', candidates]);
+    assert.equal(primary.status, 0, primary.stderr);
+    if (destination === 'unit') {
+      const unit = run([dir, 'unit', 'sessions', '--writer', 'primary', '--tickets', 'ISS-1']);
+      assert.equal(unit.status, 0, unit.stderr);
+    }
+    assert.equal(workerCheck('ticket', dir, 'ISS-2', '--filed').status, 0);
+    assert.match(workerCheck('run', dir).stdout, /UNWORKED ISS-2/);
+    const target = destination === 'unit' ? 'sessions' : 'primary';
+    const args = [dir, destination, target, '--tickets', 'ISS-2', '--fold-reason', 'yes'];
+    record('Should ISS-2 be separate?');
+    record('Should we fold ISS-2 into writer other?');
+    record(`Should we fold ${"ISS-2"}0 into ${destination} ${target}?`);
+    assert.match(run(args).stderr, /fold reason must quote an operator answer/i);
+    const answer = destination === 'unit' ? 'Fold it into unit sessions.' : 'yes';
+    record(`Should we put ISS-2 on the existing ${destination} ${target}?`, answer);
+    const folded = run([...args.slice(0, -1), answer]);
+    assert.equal(folded.status, 0, folded.stderr);
+    const board = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+    assert.deepEqual(board[destination === 'unit' ? 'units' : 'writers'][target].tickets, ['ISS-1', 'ISS-2']);
+    assert.equal(board.folds.at(-1).source.source, 'chat');
+    assert.doesNotMatch(workerCheck('run', dir).stdout, /UNWORKED ISS-2/);
+    const separate = [dir, 'writer', 'other', '--tickets', 'ISS-3', '--separate-reason', 'yes'];
+    assert.equal(run(separate).status, 2);
+    record('Should ISS-3 ship in a separate pull request?');
+    const separated = run(separate);
+    assert.equal(separated.status, 0, separated.stderr);
+  }
 });
 
 test('DT 08 AC-8 refuses overlapping board admission, records a separate reason, and allows a fold', (t) => {
@@ -795,6 +842,46 @@ test('a unit closes only with its writer row\'s PR and a passing review; the boa
   assert.equal(refold.status, 2);
   assert.match(refold.stderr, /unit ISS-1 is closed; start the new unit as ISS-1#2/);
   assert.equal(run([dir, 'unit', 'ISS-1#2', '--tickets', 'ISS-1,ISS-3', '--writer', 'w2']).status, 0, 'a closed unit no longer owns its tickets or blocks its name');
+});
+
+test("verified DONE members and their merged PR close and retire a legacy unit", t => {
+  const dir = tempDir(t);
+  placeLocal(t, dir, "ISS-2");
+  assert.equal(run([dir, "writer", "legacy", "--tickets", "ISS-1", "--repo", "o/r"]).status, 0);
+  assert.equal(run([dir, "unit", "old", "--tickets", "ISS-1,ISS-2", "--writer", "legacy"]).status, 0);
+  const status = path.join(dir, "statuses.json");
+  const preload = path.join(dir, "tracker.mjs");
+  writeFileSync(preload, `import { readFileSync } from "node:fs";
+globalThis.fetch = async url => new Response(JSON.stringify({
+  status: JSON.parse(readFileSync(${JSON.stringify(status)}, "utf8"))[String(url).split("/").at(-1)]
+}));`);
+  const pull = path.join(dir, "pull.json");
+  const gh = path.join(dir, "gh");
+  writeFileSync(gh, `#!/bin/sh\ncat '${pull}'\n`, { mode: 0o700 });
+  const { tokenEnv } = providerDataOr(sessionBinding(), "tickets", "statusLookup", null);
+  const env = { BOARD_GH: gh, [tokenEnv]: "fixture", NODE_OPTIONS: `--import ${preload}` };
+  const repo = "o/r";
+  const number = 7;
+  const merged = { number, url: `https://github.com/${repo}/pull/${number}`, state: "MERGED", title: "Deliver old unit", body: "ISS-1 and ISS-2" };
+  const mergedRef = `${repo}#${number}`;
+  const close = () => run([dir, "unit", "old", "--closed", mergedRef], env);
+  writeFileSync(status, JSON.stringify({ "ISS-1": "DONE", "ISS-2": "IN_PROGRESS" }));
+  writeFileSync(pull, JSON.stringify(merged));
+  assert.match(close().stderr, /ISS-2.*IN_PROGRESS/);
+  writeFileSync(status, JSON.stringify({ "ISS-1": "DONE", "ISS-2": "DONE" }));
+  writeFileSync(pull, JSON.stringify({ ...merged, state: "CLOSED" }));
+  assert.match(close().stderr, /verified MERGED/);
+  writeFileSync(pull, JSON.stringify({ ...merged, body: "ISS-1 only" }));
+  assert.match(close().stderr, /ISS-2/);
+  writeFileSync(pull, JSON.stringify(merged));
+  const done = close();
+  assert.equal(done.status, 0, done.stderr);
+  const retired = run([dir, "retire", "legacy", "--pr", mergedRef], env);
+  assert.equal(retired.status, 0, retired.stderr);
+  const board = JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8"));
+  assert.equal(board.units.old.closed.pr, mergedRef);
+  assert.equal(board.units.old.closed.delivery.url, merged.url);
+  assert.equal(board.writers.legacy.retiredPr.state, "MERGED");
 });
 
 test('status flags a unit whose writer has not recorded every other ticket, and every case it cannot check', (t) => {

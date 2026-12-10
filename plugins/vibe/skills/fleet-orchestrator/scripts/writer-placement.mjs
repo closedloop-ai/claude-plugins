@@ -67,6 +67,12 @@ export function writerTickets(board, name, row = board.writers[name] ?? {}) {
   return [...new Set([...(row.tickets ?? []), ...fromUnits])];
 }
 
+/** Active tickets that inherit this writer's placement through a recorded fold. */
+export function foldedTickets(board, writer) {
+  return new Set((board.folds ?? []).filter(record => record.writer === writer &&
+    (!record.unit || (!board.units[record.unit]?.closed && board.units[record.unit]?.writer === writer))).flatMap(record => record.tickets));
+}
+
 /** Why a board writer cannot take `tickets`, or null: each needs a recorded decision, and a cloud one the operator's keep-local reason. */
 export function writerPlacementProblem(placements, writer, tickets, { rulings, worktree } = {}) {
   if (tickets.length === 0) {
@@ -100,7 +106,8 @@ export function placementLines(board) {
   return Object.entries(board.writers).flatMap(([name, row]) => {
     const tickets = writerTickets(board, name, row);
     if (tickets.length === 0) return [`PLACEMENT ${name} - none: no ticket recorded for this writer`];
-    return tickets.map((ticket) => `PLACEMENT ${name} ${ticket} ${describe(board.placements?.[ticket])}`);
+    const folded = foldedTickets(board, name);
+    return tickets.map((ticket) => `PLACEMENT ${name} ${ticket} ${folded.has(ticket) ? "inherits writer placement through a recorded fold" : describe(board.placements?.[ticket])}`);
   });
 }
 

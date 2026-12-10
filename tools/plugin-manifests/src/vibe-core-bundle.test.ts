@@ -35,14 +35,17 @@ function walk(dir: string, found: Array<{ path: string; kind: "file" | "director
 }
 
 function hookCommandFiles(): string[] {
-  const config = JSON.parse(readFileSync(join(VIBE_CORE_DIR, "hooks", "hooks.json"), "utf8")) as {
+  type Registration = {
     hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
   };
-  return Object.values(config.hooks).flatMap((groups) => groups.flatMap((group) => group.hooks.map((hook) => {
-    const match = HOOK_COMMAND.exec(hook.command);
-    if (!match?.[1]) throw new Error(`unexpected hook command: ${hook.command}`);
-    return match[1];
-  })));
+  return ["hooks/hooks.json", ".claude-plugin/plugin.json"].flatMap(file => {
+    const config = JSON.parse(readFileSync(join(VIBE_CORE_DIR, file), "utf8")) as Registration;
+    return Object.values(config.hooks).flatMap(groups => groups.flatMap(group => group.hooks.map(hook => {
+      const match = HOOK_COMMAND.exec(hook.command);
+      if (!match?.[1]) throw new Error(`unexpected hook command: ${hook.command}`);
+      return match[1];
+    })));
+  });
 }
 
 /** The static import closure of `entries`: every module reached, every specifier that is not a relative module, and each module's computed dynamic imports. */
@@ -85,6 +88,11 @@ describe("vibe-core bundle", () => {
     expect(computed, "only hooks/vibe-runtime.mjs may import a computed path, once (vibe's hooks/runtime.mjs)").toEqual([LOADER_FILE]);
     for (const module of modules) {
       expect(readFileSync(join(VIBE_CORE_DIR, module), "utf8"), `${module} mentions child_process`).not.toMatch(/child_process/);
+    }
+    for (const file of ENTRY_FILES) {
+      const script = readFileSync(join(VIBE_CORE_DIR, file), "utf8").split("\n")
+        .filter(line => line.trim() && !line.startsWith("#!") && !line.startsWith("//")).join("\n");
+      expect(script, file).toMatch(/^import \{ runEvent \} from "\.\/vibe-runtime\.mjs";\nawait runEvent\("[A-Za-z]+"\);$/);
     }
   });
 

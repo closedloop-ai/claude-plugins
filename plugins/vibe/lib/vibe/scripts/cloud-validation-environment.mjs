@@ -11,7 +11,7 @@ import { TERMINAL } from "./cloud-receipts.mjs";
 import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
 import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
-import { checkEnvironmentPin } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, checkOrganizationPin, claudeIdentity } from "./cloud-account-pin.mjs";
 import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
@@ -20,7 +20,7 @@ const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 const PROOF_MAX_MS = 30 * 60_000;
 const SHA = /^[a-f0-9]{40}$/;
 const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
-const OPTIONAL_PROOF_KEYS = ["controlNamespace", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
+const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
@@ -41,7 +41,10 @@ const quoted = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 const proofDirectory = (home) => path.join(home, ".codex", "vibe", "cloud", "runtime-proof");
-const proofPath = (home, pin) => path.join(proofDirectory(home), `${digest(`${pin.environmentId}\0${pin.accountUuid}`)}.json`);
+function proofPath(home, pin) {
+  const scope = [pin.environmentId, pin.accountUuid, pin.organizationUuid].filter(Boolean).join("\0");
+  return path.join(proofDirectory(home), `${digest(scope)}.json`);
+}
 
 export function validTool(tool) {
   return SHA.test(tool?.commit ?? "") && SAFE_REF.test(tool?.ref ?? "") &&
@@ -150,7 +153,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     const operations = steps.map(command => commandScope(command,read));
     const scope = (lane.workflow ? [lane.name, ...operations] : operations).join(" ");
     const capabilities = ordinary ? [...AFFECTED].filter(([, pattern]) => pattern.test(scope)).map(([kind]) => kind) : [];
-    if (capabilities.includes("controlNamespace")) capabilities.push("nonRoot","ports");
+    if (capabilities.includes("controlNamespace")) capabilities.push("controlPortPairs", "nonRoot", "ports");
     if (capabilities.includes("chromium")) capabilities.push("chromium1254");
     if (ordinary && requiresSetup && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")) capabilities.push("workspace");
     // A containerized lane starts the daemon itself when none runs (cloud-validation-e2e.mjs dockerStartCommand, default
@@ -197,6 +200,14 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   const proof = exact && now <= expiresAt ? record : null;
   const line = probeFailureLine(proof?.failureLine, { redact: redactSecrets });
   const failures = line ? JSON.parse(line.slice(FAILURES_LABEL.length + 1)) : {};
+  const refusedControl = affected.filter(({ capabilities }) => capabilities.includes("controlPortPairs") &&
+    (proof?.checks?.controlNamespace !== true || proof.checks.controlPortPairs !== true));
+  if (refusedControl.length) {
+    const detail = failures.controlPortPairs ? capabilityRefusal("controlPortPairs", failures)
+      : failures.controlNamespace ? capabilityRefusal("controlNamespace", failures)
+      : "the exact host probe has no successful fixed-range dual-stack pair measurement";
+    throw new Error(`CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2 (remote slot heavy). ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}.`);
+  }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
     const missing = capabilities.filter((key) => proof?.checks?.[key] !== true).map((key) => {
@@ -246,9 +257,13 @@ export function validationRuntimeAdmission(lanes, { home, env, ledger, currentAc
   const pin = ledger().environmentPin;
   let account;
   if (pin) {
-    try { account = currentAccount({ home }); } catch { /* Match no account; refuse by lane name. */ }
+    try { account = claudeIdentity(currentAccount({ home })); } catch { /* Match no account; refuse by lane name. */ }
+    if (account) {
+      const problem = checkEnvironmentPin(env, pin, account);
+      if (problem) throw problem;
+    }
   }
-  return admitCloudEnvironment(lanes, { home, environmentId: env.id, pin, currentAccount: account, tool });
+  return admitCloudEnvironment(lanes, { home, environmentId: env.id, pin, currentAccount: account?.accountUuid, tool });
 }
 
 /** Persist only a canonical completed capability lane's exact tool, performing account and observed checks. */
@@ -285,8 +300,9 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
   const launch = runs.find((run) => run.runId === finished.runId && run.routineId === finished.routineId);
   const at = Date.parse(launch?.startedAt);
   if (!pin || launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== pin.environmentId ||
+    launch.organizationUuid !== pin.organizationUuid ||
     finished.status !== "completed" || (launch.sessionId && launch.sessionId !== finished.sessionId) ||
-    !Number.isFinite(at) || currentAccount({ home }) !== pin.accountUuid) return;
+    !Number.isFinite(at) || checkEnvironmentPin({ id: pin.environmentId }, pin, currentAccount({ home }))) return;
   confirmCloudEnvironment({ home, pin, environmentId: finished.environment?.id, sessionId: finished.sessionId, completed: true, now: at,
     tool: { commit: result.commit, ref: finished.proof?.ref ?? `refs/heads/${branch}` }, outcome });
 }
@@ -305,13 +321,21 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
   const fetch = `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
   const modules = managedWeb ? ` && for f in cloud-validation-container.mjs cloud-docker-daemon.mjs cloud-host-lifecycle.mjs; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
-  return [
-    managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
-      : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
+  const prepare = [
     `${fetch}${modules} && git show ${tool.commit}:${RUNNER} > ${target}`,
     // An older pinned host runner is self-contained. Newer runners load the shared secret redactor beside this file.
     `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
+  ];
+  return cloudHostCommands(target, plan, prepare, { managedWeb });
+}
+
+/** Run both phases of the same non-root host plan regardless of how the runner was installed. */
+export function cloudHostCommands(target, plan, prepare, { managedWeb = false } = {}) {
+  return [
+    managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
+      : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
+    ...prepare,
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     // Setup and the requested lanes are two calls, so neither reaches the cloud's 30-minute limit on one background task.
@@ -322,7 +346,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     // The runner prints its record first, but its timing lines come before it in the output file, and the
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
-    ...(reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
+    ...(plan.reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
       `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
@@ -333,7 +357,8 @@ function receiptBinding(receipt, state) {
   const launch = state.runs.find(run => run.runId === receipt.runId && run.routineId === receipt.routineId && run.requestKey === receipt.requestDigest);
   const accountUuid = receipt.accountUuid ?? launch?.accountUuid;
   const environmentId = receipt.environment?.id ?? launch?.environmentId;
-  return accountUuid && environmentId ? {accountUuid, environmentId} : null;
+  const organizationUuid = receipt.organizationUuid ?? launch?.organizationUuid;
+  return accountUuid && environmentId ? { accountUuid, organizationUuid, environmentId } : null;
 }
 
 /** Scope canonical probes to the measured account and environment, retaining verifiably owned legacy receipts. */
@@ -343,21 +368,22 @@ export function boundProbeReceipt(file, lanes, state, env) {
   if (!pin) throw new Error("Capability validation requires a verified account and environment pin; run cloud-worker.mjs pin, then check");
   if (existsSync(file)) {
     const old = receiptBinding(regularJson(file), state);
-    if (old?.accountUuid === pin.accountUuid && old.environmentId === env.id) return file;
+    if (old?.accountUuid === pin.accountUuid && old.environmentId === env.id && old.organizationUuid === pin.organizationUuid) return file;
   }
-  return file + "." + digest(pin.accountUuid + "\0" + env.id) + ".json";
+  return file + "." + digest([pin.accountUuid, env.id, pin.organizationUuid].filter(Boolean).join("\0")) + ".json";
 }
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
 export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, pool, signal, remote, timeoutMs,
-  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [] }) {
+  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [], freshProbe = false }) {
   const state = ledger();
   const pin = state.environmentPin;
   const binding = pin ?? (pool ? { accountUuid: pool.accountUuid, environmentId: env.id } : null);
   file = boundProbeReceipt(file, lanes, state, env);
   const verifyAccount = () => {
-    if (binding) {
-      const problem = checkEnvironmentPin(env, binding, currentAccount({ home }));
+    if (freshProbe || binding) {
+      const problem = freshProbe ? checkOrganizationPin(env, pin, pin?.organizationUuid ? currentAccount({ home }) : null)
+        : checkEnvironmentPin(env, binding, currentAccount({ home }));
       if (problem) throw problem;
     }
     if (!pin) {
@@ -365,7 +391,8 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       return;
     }
     const latest = ledger().environmentPin;
-    if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId) throw new Error("validation account or environment changed during admission");
+    if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId ||
+        latest?.organizationUuid !== pin.organizationUuid) throw new Error("validation account, organization or environment changed during admission");
   };
   verifyAccount();
   const enter = (action) => withCloudValidationAdmission({ home, key: digest, receipt: file, signal,
@@ -385,29 +412,33 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       started = regularJson(file);
       if (started.requestDigest !== digest) throw new Error("validation receipt belongs to another request; refusing replay");
       const owner = receiptBinding(started, ledger());
-      if ((binding || owner || requiredCloudEnvironment(lanes).length)
-          && (!binding || owner?.accountUuid !== binding.accountUuid || owner.environmentId !== env.id)) {
+      if ((binding || owner || requiredCloudEnvironment(lanes).length) && (!binding || owner?.accountUuid !== binding.accountUuid ||
+          owner.environmentId !== env.id || owner.organizationUuid !== binding.organizationUuid)) {
         throw new Error("validation receipt account or environment differs from the current verified pin");
       }
-      // A failed probe is never replayed: an identical resend measures again. A passing one is reused until it expires.
-      const failedProbe = canonicalProbe(lanes) && (started.probeRefused !== undefined || started.validationReport?.passed === false
-        || (TERMINAL.has(started.status) && started.status !== "completed"));
-      const expiredProbe = canonicalProbe(lanes) && started.status === "completed" && started.validationReport &&
-          !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS);
-      if (failedProbe || expiredProbe) {
-        renameSync(file,file+".previous");
+      const safeSetupRetry = freshProbe && started.status === "archived" && /^Setup script failed with exit code \d+/i.test(started.initError ?? "");
+      const refreshMeasurement = started.status === "completed" && started.validationReport &&
+          (freshProbe || !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS));
+      const failedProbe = started.probeRefused !== undefined || started.validationReport?.passed === false;
+      if (canonicalProbe(lanes) && (safeSetupRetry || refreshMeasurement || failedProbe)) {
+        const history = freshProbe ? ".previous." + digest(started.runId ?? started.startedAt) : ".previous";
+        renameSync(file, file + history);
         started = undefined;
-      } else if (TERMINAL.has(started.status) && started.status !== "completed") throw new Error(`cloud validation already ended: ${endedDetail(started)}`);
+      } else if (TERMINAL.has(started.status) && started.status !== "completed") {
+        throw validationEnded(started, endedDetail, true);
+      }
     }
     if (!started) {
       started = await start((launch,requirements) => {
         // The provider builds this binding under its routine lock. A repin before dispatch cannot move the run.
-        if (binding ? launch?.accountUuid !== binding.accountUuid || launch?.environmentId !== env.id : launch?.accountUuid !== undefined) {
+        if (binding ? launch?.accountUuid !== binding.accountUuid || launch?.environmentId !== env.id ||
+            launch?.organizationUuid !== binding.organizationUuid : launch?.accountUuid !== undefined) {
           throw new Error("validation account or environment changed before launch");
         }
         return launching(launch,requirements);
       }, launchRefused);
-      started = { ...started, ...(binding ? {accountUuid: binding.accountUuid} : {}), requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
+      const pinBinding = binding ? { accountUuid: binding.accountUuid, ...(binding.organizationUuid ? { organizationUuid: binding.organizationUuid } : {}) } : {};
+      started = { ...started, ...pinBinding, requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
     }
@@ -415,7 +446,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     if (finished.status === "archived" && finished.sessionId && finished.initError === undefined) finished.initError = archiveProblem(finished.sessionId);
     writeAtomic(file, { ...finished, laneKeys });
     if (started.status !== finished.status) await mark(finished);
-    if (finished.status !== "completed") throw new Error(`cloud validation ended ${endedDetail(finished)}`);
+    if (finished.status !== "completed") throw validationEnded(finished, endedDetail);
     let result = finished.validationReport;
     if (!result) {
       try { result = await parse(finished); }
@@ -434,4 +465,12 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
       ...(warnings.length ? { warnings } : {}), ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
+}
+
+/** Surface archived setup failures under the same named error as the setup check. */
+function validationEnded(receipt, detail, saved = false) {
+  const message = `cloud validation ${saved ? "already ended: " : "ended "}${detail(receipt)}`;
+  return receipt.status === "archived" && receipt.initError
+    ? Object.assign(new Error(message), { code: "CLOUD_ENV_SETUP_FAILED" })
+    : new Error(message);
 }

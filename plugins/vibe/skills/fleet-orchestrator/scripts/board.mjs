@@ -122,11 +122,12 @@ import { configuredStaleSeconds, readUsageReadings, usageProblems, usageStatuses
 import { abandonedWriter, remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
 import { runtimeMixLine } from "./fleet-capacity.mjs";
 import { readThreads } from "../../vibe/scripts/pr-threads.mjs";
-import { freeUnitName, joinReasons, unitMemberProblems, validTickets } from "./ticket-units.mjs";
+import { freeUnitName, joinReasons, prNameProblems, unitMemberProblems, validTickets } from "./ticket-units.mjs";
 import { unitFoldProblem } from "./worker-check.mjs";
-import { separationRuling } from "../../handoff/scripts/rulings-check.mjs";
+import { foldRuling, separationRuling } from "../../handoff/scripts/rulings-check.mjs";
+import { ticketStatusLookup } from "../../handoff/scripts/unit-review.mjs";
 import { vibeBriefTicket } from "./writer-launch.mjs";
-import { placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
+import { foldedTickets, placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
 import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
@@ -144,7 +145,7 @@ const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mj
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
 const { fullCiProblem, pushCheckAsksPrePrChecks } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
-const { failScript, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { failScript, providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const STATE = "board.json";
 const PAGE = "board.md";
@@ -189,9 +190,9 @@ function list(text) {
 }
 
 /** Read the verified GitHub state for exactly the repository and PR on the writer row. */
-function readPull(row) {
+function readPull(row, delivery = false) {
   return capturedJson(execFileSync(process.env.BOARD_GH || "gh",
-    ["pr", "view", String(row.pr), "--repo", row.repo, "--json", "number,url,state,isDraft,headRefName,headRefOid"],
+    ["pr", "view", String(row.pr), "--repo", row.repo, "--json", "number,url,state,isDraft,headRefName,headRefOid" + (delivery ? ",title,body" : "")],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }));
 }
 
@@ -379,6 +380,36 @@ function namesWriterPr(value, row) {
   return Boolean(short) && short[2] === pr && (!short[1] || !row.repo || short[1] === row.repo);
 }
 
+/** Recover a missing board binding from a merged PR and current tracker states. */
+function deliveredTickets(ref, row, unit) {
+  const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(ref);
+  const short = /^(?:([\w.-]+\/[\w.-]+)#|#)?([1-9]\d*)$/.exec(ref);
+  const [, namedRepo, pr] = url ?? short ?? [];
+  const repo = row.repo ?? unit.repo ?? namedRepo;
+  if (!pr || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") ||
+      (namedRepo && namedRepo.toLowerCase() !== repo.toLowerCase()) ||
+      (row.pr && String(row.pr) !== pr)) throw new Error("delivery needs the exact repository and merged PR");
+  if (!unit.tickets.length) throw new Error("delivery needs at least one member ticket");
+  const lookup = ticketStatusLookup(providerDataOr(sessionBinding(row.worktree), "tickets", "statusLookup", null));
+  const states = unit.tickets.map(ticket => {
+    const result = lookup(ticket);
+    if (!result.done) throw new Error(`${ticket} is ${result.status ?? result.problem}; every member must be DONE`);
+    return { ticket, status: result.status };
+  });
+  let pull;
+  try { pull = readPull({ repo, pr }, true); }
+  catch { throw new Error("the exact PR could not be verified MERGED"); }
+  const expected = `https://github.com/${repo}/pull/${pr}`;
+  if (String(pull?.number) !== pr || pull?.url?.toLowerCase() !== expected.toLowerCase() || pull?.state !== "MERGED") {
+    throw new Error("the exact PR is not verified MERGED");
+  }
+  const missing = prNameProblems(unit, pull.title, pull.body);
+  if (missing.length) throw new Error(`merged PR delivery scope: ${missing.join("; ")}`);
+  return { repo, number: Number(pr), url: pull.url, state: pull.state, tickets: states };
+}
+
+const closedDelivery = (delivery, at) => ({ pr: `${delivery.repo}#${delivery.number}`, at, delivery });
+
 /** UNIT-UNREVIEWED for each open unit whose writer has a PR while the unit's recorded review has not passed. */
 export function unitReviewLines(orchDir, board) {
   return Object.entries(board.units ?? {}).filter(([, unit]) => !unit.closed && board.writers?.[unit.writer]?.pr).flatMap(([name, unit]) => {
@@ -477,24 +508,48 @@ function admit(orchDir, board, { unit, writer, tickets, repo, placementOnly = fa
   (board.separations ??= []).push({ target, unit, writer, tickets, conflicts: outstanding, reason, source, at });
 }
 
-/** Adds or extends a unit; tickets are only ever added, and the resume log records each change. */
 function programRulings(orchDir) {
   const file = path.join(orchDir, "rulings.md");
   return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
+/** A recorded fold reuses the existing writer's placement and keeps the source on the board. */
+function recordFold(orchDir, board, { writer, unit, tickets }, values, at) {
+  if (values["fold-reason"] === undefined) return null;
+  const row = board.writers[writer];
+  if (!row || row.retiredAt || row.status?.trim().toUpperCase() === "DONE" || !tickets.length || values["launch-brief"]) {
+    throw new Error("--fold-reason needs new tickets for an existing active writer or its unit");
+  }
+  if (values["separate-reason"] !== undefined) throw new Error("record a fold and a separate assignment in distinct board commands");
+  const reason = values["fold-reason"].trim();
+  const source = foldRuling(programRulings(orchDir), reason, tickets, { writer, unit });
+  if (!source) throw new Error("The fold reason must quote an operator answer in rulings.md naming the added tickets and fold destination.");
+  const problem = unitFoldProblem(orchDir, board, writer, tickets);
+  if (problem) throw new Error(problem);
+  const fold = { writer, ...(unit ? { unit } : {}), tickets, reason, source, at };
+  (board.folds ??= []).push(fold);
+  return fold;
+}
+
+/** Adds or extends a unit; tickets are only ever added, and the resume log records each change. */
 function recordUnit(orchDir, board, name, values, at) {
   if (values.closed !== undefined) {
     const unit = board.units[name];
     if (!unit) throw new Error(`no unit ${name} on the board`);
-    if (values.tickets) throw new Error("--closed takes the unit's merged PR and nothing else");
+    if (values.tickets || values["fold-reason"] !== undefined) throw new Error("--closed takes the unit's merged PR and nothing else");
     const row = board.writers[unit.writer] ?? {};
-    if (!row.pr || !namesWriterPr(values.closed.trim(), row)) {
-      throw new Error(`--closed ${values.closed} is not the PR on writer ${unit.writer ?? "(none)"}'s board row (${row.pr ? `${row.repo ?? ""}#${row.pr}` : "no PR recorded"}); a unit closes only with its own PR`);
+    const ref = values.closed.trim();
+    const mismatch = `--closed ${values.closed} is not the PR on writer ${unit.writer ?? "(none)"}'s board row (${row.pr ? `${row.repo ?? ""}#${row.pr}` : "no PR recorded"}); a unit closes only with its own PR`;
+    if (row.pr && !namesWriterPr(ref, row)) throw new Error(mismatch);
+    const review = row.pr ? unitReviewProblem(orchDir, name, unit) : null;
+    if (row.pr && !review) unit.closed = { pr: `${row.repo ?? ""}#${row.pr}`, at };
+    else {
+      try { unit.closed = closedDelivery(deliveredTickets(ref, row, unit), at); }
+      catch (error) {
+        const original = row.pr ? `${review}; a unit closes only after every member and PRD criterion passed code review and visual QA` : mismatch;
+        throw new Error(`${original}; delivery reconciliation: ${error.message}`);
+      }
     }
-    const review = unitReviewProblem(orchDir, name, unit);
-    if (review) throw new Error(`${review}; a unit closes only after every member and PRD criterion passed code review and visual QA`);
-    unit.closed = { pr: `${row.repo ?? ""}#${row.pr}`, at };
     write(orchDir, board, `unit ${name} closed with ${unit.closed.pr}: ${unit.tickets.join(", ")}`, at);
     appendFileSync(path.join(orchDir, "resume-log.md"), `\n## ${at.slice(0, 16).replace("T", " ")}\n- Unit ${name} (${unit.writer ?? "no writer"}) closed with ${unit.closed.pr}: ${unit.tickets.join(", ")}\n`);
     return;
@@ -513,12 +568,13 @@ function recordUnit(orchDir, board, name, values, at) {
     ...(values.repo ? { repo: values.repo } : {}),
     at: previous?.at ?? at,
   };
-  // A fold into a unit its writer already delivers must not pass the fix cap or restart a final review (worker-check.mjs).
-  const fold = previous?.writer && previous.writer === unit.writer ? unitFoldProblem(orchDir, board, unit.writer, added) : null;
-  if (fold) throw new Error(fold);
   const assigned = unit.writer !== previous?.writer ? unit.tickets : added;
   const changes = previous?.writer && previous.writer !== unit.writer ? [`unit ${name} already has writer ${previous.writer}`] : [];
-  if (unit.writer && board.writers[unit.writer] && assigned.length > 0) {
+  const fold = recordFold(orchDir, board, { writer: unit.writer, unit: previous?.writer === unit.writer ? name : undefined, tickets: assigned }, values, at);
+  // Existing units also keep their cap and final-review guard when no ruling was needed.
+  const foldProblem = !fold && previous?.writer && previous.writer === unit.writer ? unitFoldProblem(orchDir, board, unit.writer, added) : null;
+  if (foldProblem) throw new Error(foldProblem);
+  if (!fold && unit.writer && board.writers[unit.writer] && assigned.length > 0) {
     const problem = writerPlacementProblem(board.placements, unit.writer, assigned, { rulings: programRulings(orchDir), worktree: board.writers[unit.writer]?.worktree });
     if (problem) throw new Error(problem);
   }
@@ -544,7 +600,7 @@ async function main(argv) {
       evidence: { type: "string" }, "keep-local": { type: "string" }, "ruling-source": { type: "string" },
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
-      candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" },
+      candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
       "launch-brief": { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, runs: { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
@@ -810,7 +866,19 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   if (action === "retire") {
     const row = board.writers[name];
     if (!row) throw new Error(`no board writer ${name} is recorded`);
-    if (!values.reason?.trim()) throw new Error("retire needs --reason <merged or otherwise terminal reason>");
+    if (values.pr) {
+      if (values.reason) throw new Error("retire takes either verified --pr or --reason");
+      const units = Object.values(board.units).filter(unit => unit.writer === name && !unit.closed);
+      const tickets = [...new Set([...writerTickets(board, name, row), ...units.flatMap(unit => unit.tickets)])];
+      const delivery = deliveredTickets(values.pr.trim(), row, { tickets });
+      releaseTerminalHold(row);
+      for (const unit of units) unit.closed = closedDelivery(delivery, at);
+      const retiredReason = `merged ${delivery.repo}#${delivery.number}; all assigned tickets are DONE`;
+      board.writers[name] = { ...row, repo: delivery.repo, pr: String(delivery.number), retiredAt: at, retiredReason, retiredPr: delivery, updatedAt: at };
+      write(orchDir, board, `${name}: retired (${retiredReason})`, at);
+      return 0;
+    }
+    if (!values.reason?.trim()) throw new Error("retire needs --pr <merged PR> or --reason <terminal reason>");
     releaseTerminalHold(row);
     board.writers[name] = { ...row, retiredAt: at, retiredReason: values.reason.trim(), updatedAt: at };
     write(orchDir, board, `${name}: retired (${values.reason.trim()})`, at);
@@ -848,7 +916,10 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       if (!named.includes(ticket)) named.push(ticket);
     }
     const taking = board.writers[name] && !values["launch-brief"] ? named.filter((ticket) => !(row.tickets ?? []).includes(ticket)) : writerTickets(board, name, { tickets: named });
-    const placementProblem = taking.length > 0 || !board.writers[name] ? writerPlacementProblem(board.placements, name, taking, {
+    const fold = recordFold(orchDir, board, { writer: name, tickets: taking }, values, at);
+    const assignedFolds = foldedTickets(board, name);
+    const needsPlacement = taking.filter(ticket => !assignedFolds.has(ticket));
+    const placementProblem = !fold && (needsPlacement.length > 0 || !board.writers[name]) ? writerPlacementProblem(board.placements, name, needsPlacement, {
       rulings: programRulings(orchDir), worktree: values.worktree ?? row.worktree,
     }) : null;
     if (placementProblem) throw new Error(placementProblem);

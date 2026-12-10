@@ -43,6 +43,21 @@ test("ISS-15294 without the harness a plain payload runs directly with its own e
     { bin: "sh", args: ["-c", "pnpm --filter api test"], env });
 });
 
+test("ISS-15803 Desktop Vitest runs without the display harness only for a non-Electron configuration", () => {
+  const nodeLane = "cd apps/desktop && pnpm exec vitest run --config vitest.node.config.ts src/node.test.ts";
+  const launch = hostPayloadLaunch("sh", ["-c", nodeLane], { cwd: "/repo", harness: false });
+  assert.deepEqual(launch.args, ["-c", nodeLane]);
+  assert.equal(electronLaunchRisk(witness(nodeLane), "/repo"), null);
+  assert.equal(electronLaunchRisk(["pnpm", "exec", "vitest", "run"], "/repo/apps/desktop"), null);
+  for (const payload of [
+    "cd apps/desktop && pnpm exec vitest run --config=vitest.electron.config.ts",
+    "pnpm exec vitest run -c configs/vitest.electron.config.ts",
+    `${nodeLane} && pnpm test:e2e:desktop`,
+    `${nodeLane} && electron .`,
+    `${nodeLane} && pnpm test:e2e`,
+  ]) assert.ok(electronLaunchRisk(["sh", "-c", payload], "/repo"), payload);
+});
+
 test("ISS-15294 launch code reaches the display harness only through hostPayloadLaunch, so a host without it still runs non-Electron work", () => {
   const root = fileURLToPath(new URL("../../..", import.meta.url));
   const callers = execFileSync("git", ["-C", root, "grep", "-l", "displaylessElectronLaunch(", "--", ".", ":!*.test.mjs", ":!skills/vibe/scripts/dist"],

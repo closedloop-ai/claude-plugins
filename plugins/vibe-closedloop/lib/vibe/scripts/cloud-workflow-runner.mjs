@@ -11,7 +11,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -175,14 +175,8 @@ function setupNode(step, tools, hostPath, name) {
 
 /** astral-sh/setup-uv: copy the host's uv into the lane's tools and select the requested Python, as the action does. */
 function setupUv(step, tools, hostPath, name, env) {
-  const binary = onPath("uv", hostPath);
-  if (!binary) refuse(`${name}: this host has no uv`);
-  const target = path.join(tools, "uv");
-  mkdirSync(target, { recursive: true });
-  for (const tool of ["uv", "uvx"]) {
-    const source = path.join(path.dirname(binary), tool);
-    if (existsSync(source)) cpSync(source, path.join(target, tool));
-  }
+  const target = stageUvTools(path.join(tools, "uv"), hostPath);
+  if (!target) refuse(`${name}: this host has no uv`);
   if (step.with?.["python-version"] !== undefined) env.UV_PYTHON = String(step.with["python-version"]);
   return target;
 }
@@ -227,11 +221,21 @@ const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w
 const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
 const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
 
-/** The pull request's base branch: the branch the checkout's origin names as its default, or null when unrecorded. */
+/** Use the actual origin default when a cloud checkout omitted its local symbolic ref. */
 export function pullRequestBase(checkout) {
   const head = spawnSync("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { cwd: checkout, encoding: "utf8" });
   const name = head.status === 0 ? head.stdout.trim() : "";
-  return name.startsWith("origin/") && name.length > 7 ? name.slice(7) : null;
+  if (name.startsWith("origin/") && name.length > 7) return name.slice(7);
+  const remote = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: checkout, encoding: "utf8", timeout: 30_000 });
+  return remote.status === 0 ? /^ref: refs\/heads\/([^\s]+)\tHEAD$/m.exec(remote.stdout)?.[1] ?? null : null;
+}
+
+/** Materialize the git history and base refs requested by committed checkout steps. */
+function workflowCheckoutHistory(checkout, definition, base, commit) {
+  if (!definition.job.steps.some(step => step.uses?.split("@")[0] === "actions/checkout" && Number(step.with?.["fetch-depth"]) === 0)) return;
+  const shallow = git(checkout, ["rev-parse", "--is-shallow-repository"]).trim() === "true";
+  if (shallow || base) git(checkout, ["fetch", "--quiet", "--no-tags", ...(shallow ? ["--unshallow"] : []), "origin", ...(shallow ? [commit] : []),
+    ...(base ? [`+refs/heads/${base}:refs/remotes/origin/${base}`] : [])]);
 }
 
 /**
@@ -419,7 +423,15 @@ if (runsAsScript(import.meta.url)) {
     if (git(checkout, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the checkout is not the validation commit");
     work = mkdtempSync(path.join(os.tmpdir(), "vibe-workflow-lane-"));
     chmodSync(work, 0o711);
-    outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base: pullRequestBase(checkout), repaired: repair?.partlyInstalled ?? [], log }).exitCode };
+    const needsBase = definition.job.steps.some(step => step.run?.includes(BASE_REF));
+    const base = needsBase ? pullRequestBase(checkout) : null;
+    workflowCheckoutHistory(checkout, definition, base, commit);
+    const baseFile = path.join(plan, "base-commit");
+    if (base && existsSync(baseFile) &&
+        git(checkout, ["rev-parse", "--verify", `refs/remotes/origin/${base}^{commit}`]).trim() !== readFileSync(baseFile, "utf8")) {
+      refuse("workflow default branch moved before this lane fetched it");
+    }
+    outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base, repaired: repair?.partlyInstalled ?? [], log }).exitCode };
   } catch (error) {
     const reason = redactUserinfo(String(error.message).replace(/\s+/g, " ").slice(0, 300));
     process.stderr.write(`${WORKFLOW_NOT_RUN} ${reason}\n`);

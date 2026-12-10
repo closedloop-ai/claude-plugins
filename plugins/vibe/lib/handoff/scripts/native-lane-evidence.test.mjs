@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import * as evidence from "./native-lane-evidence.mjs";
+import { unrunCiLanes } from "./full-ci-check.mjs";
 
 const repository = "example/lane-fixture";
 const issuer = { provider: "github", id: 37, login: "original-runner" };
@@ -38,6 +39,7 @@ function fixture(t) {
   }
   const statuses = path.join(root, "statuses.json");
   const permission = path.join(root, "permission.json");
+  writeFileSync(statuses, "[[]]");
   writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
@@ -45,6 +47,15 @@ if (JSON.stringify(args) === JSON.stringify(["api","--paginate","--slurp",${JSON
   process.stdout.write(fs.readFileSync(${JSON.stringify(statuses)}));
 } else if (JSON.stringify(args) === JSON.stringify(["api",${JSON.stringify(`repos/${repository}/collaborators/${issuer.login}/permission`)},"--hostname","github.com"])) {
   process.stdout.write(fs.readFileSync(${JSON.stringify(permission)}));
+} else if (args[1] === "user") {
+  process.stdout.write(${JSON.stringify(JSON.stringify({ ...issuer, type: "User" }))});
+} else if (args[1] === "--method" && args[2] === "POST" && args[3] === ${JSON.stringify(`repos/${repository}/statuses/${head}`)}) {
+  const fields = Object.fromEntries(args.filter((_, i) => args[i - 1] === "-f").map(field => field.split("=")));
+  const status = { ...fields, creator: ${JSON.stringify(issuer)}, id: 42 };
+  const file = ${JSON.stringify(statuses)};
+  const [[...prior]] = JSON.parse(fs.readFileSync(file));
+  fs.writeFileSync(file, JSON.stringify([[status, ...prior]]));
+  process.stdout.write(JSON.stringify(status));
 } else process.exitCode=1;
 `, { mode: 0o755 });
   const previousPath = process.env.PATH;
@@ -67,8 +78,35 @@ if (JSON.stringify(args) === JSON.stringify(["api","--paginate","--slurp",${JSON
     writeFileSync(permission, JSON.stringify({ permission: access, user: issuer }));
     return bytes;
   }
-  return { original, checkout, head, receipt, approve };
+  return { original, checkout, head, receipt, approve, permission, statuses };
 }
+
+test("publishes a verified exact workflow and grants the PR CI gate credit only while the status issuer can write", t => {
+  const { checkout, head, receipt, permission, statuses } = fixture(t);
+  const { tree, base } = receipt.source;
+  const source = { kind: "github-workflow", path: ".github/workflows/ci.yml", commit: head, sha256: "a".repeat(64) };
+  const declared = { path: source.path, source, lanes: [{ name: "test", command: "committed test recipe" }] };
+  const result = { repository, commit: head, laneSource: { ...source, base }, passed: true,
+    provenance: { host: "cloud-fixture", remote: "true", origin: `https://github.com/${repository}`, commit: head, gitTree: tree },
+    lanes: [{ ...declared.lanes[0], passed: true, exitCode: 0 }] };
+  assert.deepEqual(unrunCiLanes(checkout, head, { declared, exactCommit: true }), declared.lanes);
+  writeFileSync(permission, JSON.stringify({ permission: "write", user: issuer }));
+  for (const altered of [
+    { ...result, laneSource: { ...result.laneSource, base: "c".repeat(40) } },
+    { ...result, lanes: [{ ...result.lanes[0], command: "different recipe" }] },
+    { ...result, lanes: [{ ...result.lanes[0], exitCode: 1 }] },
+  ]) {
+    assert.throws(() => evidence.publishWorkflowReceipt(checkout, head, declared, [altered]), /workflow/);
+    assert.equal(readFileSync(statuses, "utf8"), "[[]]", "refuse before a status write");
+  }
+  const published = evidence.publishWorkflowReceipt(checkout, head, declared, [result]);
+  assert.equal(published.statusId, 42);
+  assert.equal(evidence.publishWorkflowReceipt(checkout, head, declared, [result]).statusId, 42);
+  assert.equal(JSON.parse(readFileSync(statuses, "utf8"))[0].length, 1);
+  assert.deepEqual(unrunCiLanes(checkout, head, { declared, exactCommit: true }), []);
+  writeFileSync(permission, JSON.stringify({ permission: "read", user: issuer }));
+  assert.deepEqual(unrunCiLanes(checkout, head, { declared, exactCommit: true }), declared.lanes);
+});
 
 test("ISS-15204 imports and rechecks one authenticated receipt from a separate clone without rewriting its bytes", t => {
   const { checkout, original, head, receipt, approve } = fixture(t);

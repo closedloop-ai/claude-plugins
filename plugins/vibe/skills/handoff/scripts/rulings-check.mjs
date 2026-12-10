@@ -244,13 +244,47 @@ export function exactOperatorRuling(program, { quote, source, ticket }) {
   });
 }
 
+const AFFIRMATIVE_ANSWER = /^(?:yes|approved)[.!]?$/i;
+
 /** Locate the program's exact quoted operator decision and its ticket scope. Operational notes cannot authorize a split. */
 export function separationRuling(program, reason, tickets) {
-  for (const match of program.matchAll(PROGRAM_RULING)) {
+  const separation = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
+  for (const match of visibleMarkdownLines(program).join("\n").matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
-    if (recordedExchange(decision)) continue;
+    if (channel === "ticket" || isAgentAttribution(source)) continue;
+    const exchange = recordedExchange(decision);
+    if (exchange) {
+      const { quote, question } = exchange;
+      const affirmative = AFFIRMATIVE_ANSWER.test(quote.trim()) || /^(?:yes[,.!]?\s+)?(?:please\s+)?(?:separate|split)\b/i.test(quote.trim());
+      if (quote === reason && affirmative && separation.test(question) && tickets.length &&
+          tickets.every(ticket => rulingNamesScope(question, [ticket], { exact: true }))) {
+        return { date, channel, source, decision };
+      }
+      continue;
+    }
     const quoted = /^["“]([^"”]+)["”]/u.exec(decision)?.[1] ?? decision;
     if (quoted === reason && rulingNamesScope(decision, tickets)) return { date, channel, source, decision };
+  }
+  return null;
+}
+
+/** Match an operator answer to a fold naming all added tickets and the existing destination. */
+export function foldRuling(program, reason, tickets, destinations) {
+  const namesFold = (text, allowPronoun = false) => {
+    const fold = /^([\s\S]*?\b(?:fold|folded|folding|add|added|adding|put|putting)\b[\s\S]*?)\b(?:into|to|on)\b\s*(?:(?:the|existing)\s+)*(?:(writer|unit)\s+)?([\w#.-]+)/i.exec(text);
+    const matching = fold?.[2] ? [destinations[fold[2].toLowerCase()]] : Object.values(destinations);
+    if (!fold || !tickets.length || !rulingNamesScope(fold[3], matching, { exact: true }) || /\b(?:not|never|or)\b/i.test(text)) return false;
+    const pronoun = /^\s*(?:yes[,.!]\s+)?(?:please\s+)?(?:fold|add|put)\s+(?:it|them)\s*$/i;
+    return (allowPronoun && pronoun.test(fold[1])) || tickets.every(ticket => rulingNamesScope(fold[1], [ticket], { exact: true }));
+  };
+  const shortAnswer = /^(?:yes[,.!]\s+)?(?:please\s+)?fold(?:\s+(?:it|them))?[.!]?$/i;
+  const directive = /^(?:yes[,.!]\s+)?(?:please\s+)?(?:fold|add|put)\b/i;
+  for (const line of visibleMarkdownLines(program)) {
+    const { ruling } = readOperatorRuling(line);
+    if (ruling?.question && ruling.quote === reason && namesFold(ruling.question)) {
+      const answer = reason.trim();
+      if (AFFIRMATIVE_ANSWER.test(answer) || shortAnswer.test(answer) || (directive.test(answer) && namesFold(answer, true))) return ruling;
+    }
   }
   return null;
 }

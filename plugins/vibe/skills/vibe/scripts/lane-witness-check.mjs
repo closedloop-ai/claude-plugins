@@ -2,11 +2,15 @@ import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/
 import { laneExecutionProblem } from "../../../lib/handoff/scripts/lane-execution-evidence.mjs";
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { environmentalSkipProblem, readLaneOutcomes } from "./lane-outcomes.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { targetedCommand, targetedEnvironmentProblem } from "./lane-targeted-command.mjs";
+import { cloudReceiptProblem } from "./lane-cloud-receipt.mjs";
 
 export const LANE_LOG_MAX_BYTES = 100 * 1024 * 1024;
 
 /** Why a lane record no longer matches its run witness, or null when its head, tree, command and environment do. */
 export function witnessProblem(record, { workflow } = {}) {
+  if (record?.targeted && !record.witness) return "the targeted specs have no matching run witness";
   if (record?.ranOn?.source === "cloud-worker" && record.result === "pass") return cloudWitnessProblem(record, workflow);
   if (!record?.witness) {
     if (record?.result !== "env-skip" && (record?.recordedBy !== "record" || record.result !== "pass")) return null;
@@ -15,6 +19,14 @@ export function witnessProblem(record, { workflow } = {}) {
   let witness;
   try {
     witness = JSON.parse(readEvidence(record.witness.path, record.witness).text);
+    if (record.targeted || witness.targetedSpecs) {
+      if (!isDeepStrictEqual(record.targeted?.specs, witness.targetedSpecs)) return "the targeted specs differ from the run's selection";
+      const expected = targetedCommand(record.command, record.targeted.specs);
+      if (witness.executedCommand !== expected.command || witness.environment?.[expected.selector] !== expected.value ||
+          targetedEnvironmentProblem(witness.environment)) {
+        return "the targeted specs were not witnessed under the CI step";
+      }
+    }
     const log = record.ranOn ? record.runLog : witness.log;
     if (!log?.sha256 || log.sha256 !== witness.log?.sha256 || evidenceFingerprint(log.path, LANE_LOG_MAX_BYTES).sha256 !== log.sha256) {
       return "its witness log changed or cannot be read";
@@ -41,7 +53,7 @@ export function witnessProblem(record, { workflow } = {}) {
 }
 
 /** A cloud workflow recipe carries its environment in the committed recipe, and its log hash in the host result. */
-function cloudWitnessProblem({ cloudEvidence, runLog, ranOn, source, head, command, environment }, workflow) {
+function cloudWitnessProblem({ cloudEvidence, cloudReceipt, runLog, ranOn, source, head, command, environment }, workflow) {
   try {
     const result = JSON.parse(readEvidence(cloudEvidence.path, cloudEvidence).text);
     if (head !== ranOn.proofCommit || head !== source.head || head !== result.provenance?.commit) return "head differs from its witness";
@@ -54,7 +66,7 @@ function cloudWitnessProblem({ cloudEvidence, runLog, ranOn, source, head, comma
     }
     const lane = result.lanes.find((item) => item.name === ranOn.lane);
     const problem = laneExecutionProblem({
-      head, tree: ranOn.gitTree, issuer: ranOn.host, repository: ranOn.repository, recipe: command,
+      head, tree: ranOn.gitTree, issuer: ranOn.host, repository: ranOn.repository, recipe: ranOn.cloudCommand ?? command,
       selection: environment ?? {}, ...(workflow ? { workflow: workflow.source } : {}),
     }, {
       head: result.commit, tree: result.provenance.gitTree, issuer: result.provenance.host,
@@ -62,6 +74,7 @@ function cloudWitnessProblem({ cloudEvidence, runLog, ranOn, source, head, comma
       mode: lane?.mode ?? (lane?.passed === true ? "executed" : null), exitCode: lane?.exitCode,
     }, { requirePass: true });
     if (problem) return problem;
+    if (cloudReceipt) return cloudReceiptProblem(result, lane, cloudReceipt);
     const streams = [...Object.values(lane.privateStreams ?? {}), lane.combinedOutput].filter(Boolean);
     if (!streams.some((stream) => stream.sha256 === runLog.sha256) ||
         evidenceFingerprint(runLog.path, LANE_LOG_MAX_BYTES).sha256 !== runLog.sha256) return "its log differs from the witnessed cloud output";

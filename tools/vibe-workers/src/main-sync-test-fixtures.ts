@@ -157,7 +157,8 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
   };
   let registered = false;
   const sourceTurn = (purpose?: "build" | "handoff", agentRoot = value.agentRoot,
-    options?: { ciRun?: { runId: number; attempt: number } }) => {
+    options?: { ciRun?: { runId: number; attempt: number };
+      validation?: import("./main-sync-validation-contracts.js").ValidationWitness }) => {
     if (!registered) {
       registerWriter({ worktree: value.worktree, runtime: "codex", workerId: "fixture-source",
         agentRoot: value.agentRoot, agentName: "vibe-change-worker", capabilities: graph });
@@ -174,11 +175,13 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
       recordAction: "progress" as const, exclusiveRecordTurn: true as const,
       primaryOwner: { workerId: source.workerId, lease }, ...(purpose ? { publicationPurpose: purpose } : {}),
       ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
+      ...(options?.validation ? { mainSyncValidation: options.validation } : {}),
       ...(options?.ciRun ? { mainSyncCiRun: options.ciRun } : {}) };
     const acquired = acquireNativeRecord(grant);
     return { context: { runtime: "codex", worktree: value.worktree, agentName: grant.agentName, mode: grant.mode,
       recordAction: grant.recordAction, workerId: source.workerId, requestId, lease: acquired.lease,
       ...(purpose ? { publicationPurpose: purpose } : {}), ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
+      ...(options?.validation ? { mainSyncValidation: options.validation } : {}),
       ...(options?.ciRun ? { mainSyncCiRun: options.ciRun } : {}) }, finish: () => {
         releaseNativeRecord({ ...grant, lease: acquired.lease,
           stoppedTurn: { runtime: "codex", workerId: source.workerId, requestId, lease: acquired.lease, state: "completed" } });

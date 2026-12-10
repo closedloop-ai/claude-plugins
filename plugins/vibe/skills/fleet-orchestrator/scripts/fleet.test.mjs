@@ -8,13 +8,13 @@ import { fixture, HAS_MAC_BASH32, loadEvidence, pinMacBash, PLUGIN_ROOT, remoteC
 import { readAssembled } from '../../vibe/scripts/skill-split.mjs';
 import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
+import { importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const FLEET = join(SCRIPTS, 'fleet.sh');
 const ADMISSION = join(SCRIPTS, 'fleet-admission.sh');
 const LOAD_CHECK = join(SCRIPTS, 'load-check.sh');
 const REMOTE_TRANSITION_WAIT_ATTEMPTS = 600;
-const RELATIVE_IMPORT = /^import [^;]*? from (['"])(\.{1,2}\/[^'"]+)\1;/gms;
 const VIBE_CORE_LOAD = /\b(?:vibeCore|runVibeCoreMain)\("([^"]+)"\)/g;
 function shippedRoot(f) {
   return realpathSync(join(f.root, 'remote', 'sessions', '.fleet-orchestrator.current'));
@@ -577,11 +577,14 @@ test('a remote session ships every module codex-session.mjs and skill-freshness.
     seen.add(file);
     assert.ok(existsSync(join(shipped, 'plugins', file)), `${file} is imported but not shipped`);
     const source = readFileSync(join(plugins, file), 'utf8');
-    for (const [, , spec] of source.matchAll(RELATIVE_IMPORT)) pending.push(relative(plugins, join(plugins, dirname(file), spec)));
+    for (const spec of importSpecifiers(file, source)) {
+      if (/^\.{1,2}\//.test(spec)) pending.push(relative(plugins, join(plugins, dirname(file), spec)));
+    }
     for (const [, spec] of source.matchAll(VIBE_CORE_LOAD)) pending.push(join('vibe', spec));
   }
   assert.ok(seen.has('vibe/skills/codex-fleet-monitor/scripts/thread-sidebar.mjs'));
   assert.ok(seen.has('vibe/lib/vibe/scripts/session-record.mjs'));
+  assert.ok(seen.has('vibe/skills/vibe/scripts/dist/main-sync.mjs'));
 });
 
 test('remote without REMOTE_HOST fails and names the missing key', TIMEOUT, () => {
@@ -629,7 +632,7 @@ test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => 
   assert.equal(result.stdout, `${dir}\nheavy-1.lock\nheavy-2.lock\n`);
 });
 
-test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) => {
+test('the execution host E2E lease is independent of the numbered heavy cap', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const config = join(f.orch, 'config.env');
@@ -657,17 +660,16 @@ test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) 
     writeFileSync(join(leaseDir, 'owner'), where === 'local' ? 'writer web E2E since 09:41' : JSON.stringify({
       owner: 'writer', label: 'writer web E2E', ticket: 'TASK-4', composeProject: 'fixture-web',
     }));
-    const blocked = run(where);
-    assert.equal(blocked.status, 75, `${where}: ${blocked.stderr}`);
-    assert.match(blocked.stderr, /e2e-lock.*writer web E2E/i);
-    assert.equal(blocked.stdout, '');
+    const admitted = run(where);
+    assert.equal(admitted.status, 0, `${where}: ${admitted.stderr}`);
+    assert.equal(admitted.stdout, 'ran\n');
     assert.equal(run(where, 'shared').stdout, 'ran\n');
     cap(2);
-    assert.equal(run(where).stdout, 'ran\n', 'one E2E holder consumes one slot');
+    assert.equal(run(where).stdout, 'ran\n');
     const other = join(f.root, 'locks', 'heavy-2.lock');
     mkdirSync(other);
     writeFileSync(join(other, 'pid'), String(process.pid));
-    assert.equal(run(where).status, 75, 'the E2E holder and a live numbered slot consume both places');
+    assert.equal(run(where).stdout, 'ran\n', 'the E2E holder does not consume the second numbered slot');
     writeFileSync(join(other, 'pid'), String(spawnSync('true').pid));
     assert.equal(run(where).stdout, 'ran\n', 'a stale numbered slot does not use the remaining place');
     rmSync(other, { recursive: true });

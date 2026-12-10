@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { git, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 
@@ -11,6 +11,127 @@ installPnpmHelpFixture();
 
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
+
+test("ISS-14023 names the rejected Turbo descendant instead of the working launcher", t => {
+  const f = fixture(t);
+  const child = path.join(f.checkout, "nested-runtime");
+  const mach = Buffer.alloc(32);
+  mach.writeUInt32BE(0xfeedfacf);
+  writeFileSync(child, mach, { mode: 0o755 });
+  const trace = `55 execve("${child}", ["nested-runtime", "private argument"], 0x0) = -1 ENOEXEC (Exec format error)\n`;
+  const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "test:lint", command: "pnpm test:lint" }],
+    provisioned: true, run: () => ({ ...FAIL, stderrTail: "Exec format error", execTrace: trace }) });
+  assert.match(result.diagnosis, /rejected executable.*nested-runtime.*Mach-O/);
+  assert.doesNotMatch(result.diagnosis, /private argument/);
+});
+
+test("ISS-14023 portable setup and tests carry the same non-root identity", t => {
+  const f = fixture(t);
+  const calls = [];
+  const [outcome] = runCloudHostPlan({ ...f, uid: 0, gid: 0, lanes: [{ name: "python", command: "uv run pytest" }],
+    install: "uv sync --frozen", provision: () => {}, environment: { PATH: "/usr/bin", TEST_SECRET: "private" },
+    run(command, args, options) { calls.push({ command, args, uid: options.uid, gid: options.gid, env: options.env }); return PASS; } });
+  assert.equal(outcome.exitCode, 0);
+  assert.deepEqual(calls.map(({ command, args }) => [command, args]), [["sh", ["-ec", "uv sync --frozen"]], ["uv", ["run", "pytest"]]]);
+  assert.ok(calls.every(call => call.uid === 65534 && call.gid === 65534 && call.env.TEST_SECRET === undefined));
+});
+
+/** Reporters verify the literal GitHub URL locally without inheriting hosted runner rewrites. */
+function reporterCheckout(fixture, repository) {
+  const worktree = path.join(fixture.root, "checkout");
+  const { origin } = makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/" + repository });
+  git(worktree, ["config", "--local", "--unset", `url.${origin}.insteadOf`], fixture.home);
+  const env = { ...gitEnv(fixture.home), GIT_CONFIG_GLOBAL: path.join(fixture.home, ".gitconfig"),
+    GIT_CONFIG_COUNT: "0", CLAUDE_CODE_REMOTE: "true" };
+  delete env.GIT_CONFIG_PARAMETERS;
+  return { worktree, env };
+}
+
+test("ISS-14023 ENOEXEC retains the host platform and candidate executable formats before checkout cleanup", t => {
+  const f = fixture(t);
+  const bin = path.join(f.checkout, "node_modules", ".bin");
+  mkdirSync(bin, { recursive: true });
+  const bad = path.join(bin, "pnpm");
+  writeFileSync(bad, "missing interpreter marker", { mode: 0o755 });
+  const mach = Buffer.alloc(32);
+  mach.writeUInt32BE(0xfeedfacf);
+  writeFileSync(path.join(bin, "turbo"), mach, { mode: 0o755 });
+  const pe = Buffer.alloc(68);
+  pe.writeUInt16BE(0x4d5a);
+  pe.writeUInt32LE(64, 60);
+  pe.writeUInt32BE(0x50450000, 64);
+  writeFileSync(path.join(bin, "node"), pe, { mode: 0o755 });
+  const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "test:lint", command: "pnpm test:lint" }],
+    provisioned: true, environment: { PATH: bin }, run: () => ({ ...FAIL, stderrTail: "probe: Exec format error (os error 8)" }) });
+  assert.match(result.diagnosis, /CLOUD_EXEC_FORMAT.*pnpm.*unrecognized executable format/);
+  assert.ok(result.diagnosis.includes(`${process.platform}/${process.arch}`));
+  assert.match(result.diagnosis, /turbo: Mach-O/);
+  assert.match(result.diagnosis, /node: Windows PE/);
+  if (process.platform === "linux") assert.equal(result.diagnosis.match(/operating system differs from lane host/g)?.length, 2);
+});
+
+test("ISS-14023 managed ENOEXEC detection survives verbose private output and a chunk boundary", t => {
+  const host = fixture(t);
+  writeFileSync(path.join(host.checkout, "emit.cjs"), `const fs = require("node:fs");
+fs.writeSync(2, " ".repeat(65531) + "Exec format error (os error 8)\\n");
+fs.writeSync(2, "FAIL unrelated fixture postamble\\n".repeat(400));
+process.exitCode = 17;
+`);
+  const [outcome] = runCloudHostPlan({ ...host, lanes: [{ name: "verbose", command: "node emit.cjs" }] });
+  assert.equal(outcome.exitCode, 17);
+  assert.doesNotMatch(outcome.stderrTail, /Exec format error/, "the marker is absent from the original last 4 KiB");
+  assert.match(outcome.diagnosis, /^CLOUD_EXEC_FORMAT:/);
+  assert.match(readFileSync(outcome.streamFiles.stderr, "utf8"), /CLOUD_EXEC_FORMAT:/);
+});
+
+test("ISS-14023 the machine report prioritizes a redacted executable diagnosis over ordinary failures", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const f = makeHome("vibe-cloud-exec-format-");
+  t.after(f.cleanup);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "a".repeat(64);
+  const request = { worktree, provider: "claude", model: "claude-sonnet-5-5", repository, branch: "main", commit,
+    lanes: [{ name: "lint", command: "node lint.cjs" }] };
+  const secret = "literal-test-secret-value";
+  const diagnosis = `CLOUD_EXEC_FORMAT: candidate pnpm /tmp/${secret}/pnpm is Mach-O`;
+  const streamFiles = { stdout: path.join(f.root, "lint.stdout"), stderr: path.join(f.root, "lint.stderr") };
+  writeFileSync(streamFiles.stdout, "FAIL another ordinary stdout fixture\n");
+  writeFileSync(streamFiles.stderr, `FAIL ordinary stderr fixture\n${diagnosis}\n`);
+  const directory = writeHostLaneFiles(realpathSync(tmpdir()), [{ name: "lint", exitCode: 1, diagnosis, streamFiles }]);
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["lint"], combined: [], probe: -1, frozen: [] })).toString("base64url");
+  const report = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
+    { cwd: worktree, env: { ...env, TEST_SECRET: secret }, encoding: "utf8" });
+  const [lane] = parseValidationResult(report, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key }).lanes;
+  assert.equal(lane.exitCode, 1);
+  assert.match(lane.stderrTail, /^CLOUD_EXEC_FORMAT: candidate pnpm \/tmp\/<redacted>\/pnpm is Mach-O$/);
+  assert.doesNotMatch(report + JSON.stringify(lane), /literal-test-secret-value/);
+});
+
+test("portable Python stages root-only uv where the actor can run it", t => {
+  const f = fixture(t);
+  const privateBin = path.join(f.directory, "root-tools");
+  mkdirSync(privateBin, { mode: 0o700 });
+  const uv = path.join(privateBin, "uv");
+  writeFileSync(uv, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const calls = [];
+  runCloudHostPlan({ ...f, uid: 0, gid: 0, install: "uv sync --frozen", provision: () => {},
+    lanes: [{ name: "python", command: "uv run pytest" }], environment: { PATH: privateBin },
+    run(command, args, options) { calls.push(options.env.PATH); return PASS; } });
+  assert.equal(calls.length, 2);
+  for (const searchPath of calls) {
+    const executable = path.join(searchPath.split(path.delimiter)[0], "uv");
+    assert.notEqual(executable, uv);
+    assert.equal(readFileSync(executable, "utf8"), "#!/bin/sh\nexit 0\n");
+  }
+});
 
 function fixture(t) {
   const f = makeHome("vibe-validation-host-");
@@ -262,7 +383,11 @@ test("AC-101 the host probe runs its actor checks with node from the actor's PAT
   assert.deepEqual([calls[0].command, calls[0].args.length], ["node", 2], "the non-root check runs node from the actor's PATH");
   const control = calls.find(({ command }) => command === "unshare");
   assert.equal(control.args[control.args.indexOf("control-lane") + 1], "node", "the control namespace check execs node from the actor's PATH");
+  const pair = calls.find(({ command, args }) => command === "unshare" && args.at(-1).includes("3200"));
+  assert.match(pair.args.at(-1), /server\.listen\(\{ port, host: '::', ipv6Only: false \}/);
+  assert.match(pair.args.at(-1), /open\.push\(await bind\(port\)\);\s+open\.push\(await bind\(port \+ 1\)\);/);
   assert.equal(runtime.checks.nonRoot, true);
+  assert.equal(runtime.checks.controlPortPairs, true);
 });
 
 test("AC-101 the host probe fetches the pinned Playwright as root with the host network and the actor launches it offline; chromium1254 is the revision alone (chromium false in cse_0197q288)", (t) => {
@@ -386,15 +511,13 @@ test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-preflight-tails-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "c".repeat(64);
   const host = fixture(t);
   const preflight = { ...FAIL, stderrTail: ["Downloading Chromium", "proxy https://user:hunter2@proxy.invalid:3128",
@@ -408,7 +531,7 @@ test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["browser", "unit"], combined: [], probe: -1, frozen: [] })).toString("base64url");
   const output = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const printed = output.trim().split("\n");
   assert.match(printed[0], /^VIBE_OUTCOMES_V1 /, "the record stays first");
   assert.equal(printed.length, 2, "one failures line follows the record");
@@ -805,7 +928,6 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { hostReporter, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
@@ -813,9 +935,8 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-host-record-read-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "d".repeat(64);
   const request = { worktree, provider: "claude", model: "claude-opus-5-5", repository, branch: "main", commit,
     lanes: [{ name: "test-ci", command: "pnpm test:ci" }] };
@@ -829,7 +950,7 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: lanes.map(({ name }) => name), combined: [], probe: -1, frozen: [] })).toString("base64url");
   const record = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   assert.match(record, /^VIBE_OUTCOMES_V1 \S+$/);
   const tool = { commit: "2fc9d54e8c726c16a042eb129f8a1e99d0ecefbe", ref: "refs/heads/main" };
   const target = path.join(worktree, ".git", `vibe-validation-host-${tool.commit}.mjs`);

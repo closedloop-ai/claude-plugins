@@ -78,26 +78,53 @@ export function requireDisplaylessElectronHarness() {
   if (!hasDisplaylessElectronHarness()) throw new Error(NOT_RUN_NO_DESKTOP_HARNESS);
 }
 
-/** The payload's own words, its expanded shell payloads, and a fleet lane witness's encoded command. */
-function payloadWords(argv) {
-  const words = [...argv];
+/** Parse the command actually selected by a fleet lane witness or a direct slot launch. */
+function payloadSegments(argv) {
   const quoted = argv.map(word => `'${String(word).replaceAll("'", "'\\''")}'`).join(" ");
-  for (const segment of commandSegments(quoted, { expandShellPayloads: true })) words.push(...segment.words);
   const witness = argv.findIndex(word => WITNESS_ENTRY.test(word));
-  if (witness >= 0 && argv[witness + 1] === "slot-run" && argv[witness + 5]) {
-    const command = Buffer.from(argv[witness + 5], "base64url").toString("utf8");
-    words.push(command);
-    for (const segment of commandSegments(command, { expandShellPayloads: true })) words.push(...segment.words);
+  const command = witness >= 0 && witness === 1 && path.basename(argv[0]) === "node" &&
+    argv[witness + 1] === "slot-run" && argv.length === witness + 6
+    ? Buffer.from(argv[witness + 5], "base64url").toString("utf8") : quoted;
+  return commandSegments(command, { expandShellPayloads: true, trackArguments: true });
+}
+
+function vitestArgs(words) {
+  const [program, ...args] = words;
+  if (path.basename(program ?? "") === "vitest") return args;
+  if (["pnpm", "npm", "yarn"].includes(path.basename(program ?? "")) && args[0] === "exec" && args[1] === "vitest") {
+    return args.slice(2);
   }
-  return words.map(String);
+  return null;
+}
+
+function electronVitestConfig(args) {
+  return args?.some((word, index) => {
+    const config = /^(?:--config|-c)=(.*)$/.exec(word)?.[1] ??
+      (["--config", "-c"].includes(word) ? args[index + 1] : /^-c[^-]/.test(word) ? word.slice(2) : "");
+    return /electron/i.test(config ?? "");
+  });
+}
+
+/** Only one Vitest invocation and an optional directory change qualify for the Desktop node lane. */
+function isNodeVitest(segments) {
+  if (segments.length < 1 || segments.length > 2) return false;
+  if (segments.some(segment => segment.hasSubstitution || segment.controls.length ||
+    segment.argumentInfo?.some(argument => argument.expandable))) return false;
+  const last = segments.at(-1);
+  const args = vitestArgs(last.words);
+  return args?.[0] === "run" && !electronVitestConfig(args) &&
+    (segments.length === 1 || (segments[0].words.length === 2 && segments[0].words[0] === "cd"));
 }
 
 /** Why `argv` run in `cwd` could start Electron, or null; it judges words only, so an opaque script it runs is not read. */
 export function electronLaunchRisk(argv, cwd = process.cwd()) {
-  if (path.basename(cwd) === "desktop") return `it runs in the Desktop directory ${cwd}`;
-  const words = payloadWords(argv);
+  const segments = payloadSegments(argv);
+  const words = [...argv, ...segments.flatMap(segment => segment.words)];
   const electron = words.find(word => ELECTRON_BIN.test(path.basename(word)));
   if (electron) return `it runs ${electron}`;
+  if (segments.some(segment => electronVitestConfig(vitestArgs(segment.words)))) return "it selects an Electron Vitest configuration";
+  if (isNodeVitest(segments)) return null;
+  if (path.basename(cwd) === "desktop") return `it runs in the Desktop directory ${cwd}`;
   const desktop = words.find(word => DESKTOP_WORD.test(word));
   if (desktop) return `it names the Desktop workspace (${desktop})`;
   const lanes = words.filter(word => E2E_SCRIPT.test(word));

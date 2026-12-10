@@ -29,7 +29,7 @@ import { acquire, release } from "./e2e-lock.mjs";
 import { legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
-import { checkEnvironmentPin, currentClaudeAccount } from "./cloud-account-pin.mjs";
+import { checkEnvironmentPin, claudeIdentity, currentClaudeIdentity } from "./cloud-account-pin.mjs";
 import { findRun, LAUNCH_WINDOW_MS, recoverValidationReservation, routineRuns, routineValidationReservations } from "./cloud-validation-admission.mjs";
 import { TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
@@ -117,23 +117,24 @@ function writeLedger(home, ledger) {
   writeAtomic(ledgerPath(home), { ...ledger, runs: ledger.runs.slice(-KEEP_RUNS) });
 }
 
-/** Record an explicitly selected environment's authenticated account under the routine lock. */
-export async function recordEnvironmentPin({ home = os.homedir(), environmentId, accountUuid, waitMs = 15_000 }) {
-  const invalid = checkEnvironmentPin({ id: environmentId }, null, accountUuid);
+/** Record an explicitly selected environment's authenticated account and organization under the routine lock. */
+export async function recordEnvironmentPin({ home = os.homedir(), environmentId, accountUuid, organizationUuid, waitMs = 15_000 }) {
+  const identity = { accountUuid, ...(organizationUuid === undefined ? {} : { organizationUuid }) };
+  const invalid = checkEnvironmentPin({ id: environmentId }, null, identity);
   if (invalid) throw invalid;
   return withRoutineLock(home, waitMs, () => {
     let ledger = readLedger(home);
-    const previous = ledger.environmentPin?.accountUuid ?? ledger.pool[0]?.accountUuid
-      ?? ledger.intents.find(intent => intent.slot)?.slot.accountUuid;
-    if (previous && previous !== accountUuid) {
-      // A different account cannot use or retire the previous account's routine.
-      // Keep its exact state so re-pinning the former account can safely resume it.
+    const scopeKey = ({ accountUuid: account, organizationUuid: org }) => org ? `${account}/${org}` : account;
+    const previous = scopeKey(ledger.environmentPin ?? ledger.pool[0] ?? ledger.intents.find(intent => intent.slot)?.slot ?? {});
+    const current = scopeKey(identity);
+    if (previous && previous !== current) {
+      // Preserve the prior scope's routine for its owner. An unverified legacy scope cannot be adopted as a verified one.
       const { environmentAccounts, ...previousAccount } = ledger;
       const archived = { ...environmentAccounts, [previous]: previousAccount };
-      ledger = { ...emptyLedger(), ...archived[accountUuid], environmentAccounts: archived };
-      delete archived[accountUuid];
+      ledger = { ...emptyLedger(), ...archived[current], environmentAccounts: archived };
+      delete archived[current];
     }
-    ledger.environmentPin = { environmentId, accountUuid, pinnedAt: new Date().toISOString() };
+    ledger.environmentPin = { environmentId, ...identity, pinnedAt: new Date().toISOString() };
     writeLedger(home, ledger);
     return { ok: true, environmentId, accountBound: true };
   });
@@ -238,13 +239,15 @@ function poolScope(ledger, pool, environment, home, account) {
   if (!Number.isSafeInteger(pool.size) || pool.size < 1 || !/^[^\s@·]+@[^\s@·]+$/.test(pool.email ?? "")) {
     throw new Error("Claude routine pool needs a positive size and a verified account email");
   }
-  const accountUuid = account({ home });
-  const problem = checkEnvironmentPin(environment, ledger.environmentPin, accountUuid);
+  const identity = claudeIdentity(account({ home }));
+  const { accountUuid, organizationUuid } = identity ?? {};
+  const problem = checkEnvironmentPin(environment, ledger.environmentPin, identity);
   if (problem) throw problem;
-  if (pool.accountUuid !== accountUuid || ledger.pool.some(row => row.accountUuid !== accountUuid)) {
+  if (pool.accountUuid !== accountUuid || pool.organizationUuid !== organizationUuid ||
+      ledger.pool.some(row => row.accountUuid !== accountUuid || row.organizationUuid !== organizationUuid)) {
     throw new Error("the Claude routine pool belongs to another account");
   }
-  return { accountUuid, email: pool.email, environmentId: environment.id };
+  return { accountUuid, ...(organizationUuid ? { organizationUuid } : {}), email: pool.email, environmentId: environment.id };
 }
 
 function sameSlot(left, right) {
@@ -350,7 +353,7 @@ function confirmConnectors(updated, allowlist) {
  * run it, and record the run's session id in the ledger before the lock is released. `afterRun` receives the
  * launch with the acknowledged run and session ids before the ledger is written.
  */
-export async function runOnStanding({ remote, home = os.homedir(), environment, waitMs, account = currentClaudeAccount,
+export async function runOnStanding({ remote, home = os.homedir(), environment, waitMs, account = currentClaudeIdentity,
   pool, onRetry, ...options }) {
   return withRoutineLock(home, waitMs, async () => {
     const ledger = readLedger(home);
@@ -406,8 +409,9 @@ async function runOnRoutine(ledger, standing, options, slot) {
     }
     return allowed;
   };
-  const binding = slot ? { accountUuid: slot.accountUuid, environmentId: slot.environmentId }
-    : ledger.environmentPin ? {accountUuid:ledger.environmentPin.accountUuid,environmentId:environment.id} : {};
+  const owner = slot ?? ledger.environmentPin;
+  const binding = owner ? { accountUuid: owner.accountUuid, environmentId: environment.id,
+    ...(owner.organizationUuid ? { organizationUuid: owner.organizationUuid } : {}) } : {};
   const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(),...binding} : null;
   if (launch) brief = brief.replace(/^[^\n]*/, opening =>
     opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
@@ -472,7 +476,8 @@ export async function restoreValidationRun(home,entry,run,waitMs) {
   await withRoutineLock(home,waitMs,() => {
     const ledger = readLedger(home);
     const owner = ledger.pool.find(row => row.id === launch.routineId) ?? ledger.environmentPin;
-    if (launch.accountUuid !== owner?.accountUuid || launch.environmentId !== owner?.environmentId) return;
+    if (launch.accountUuid !== owner?.accountUuid || launch.environmentId !== owner?.environmentId ||
+        launch.organizationUuid !== owner?.organizationUuid) return;
     if (ledger.runs.some(row => row.runId === run.runId && row.routineId === run.routineId)) return;
     ledger.runs.push({...launch,runId:run.runId,sessionId:run.sessionId,requestKey:entry.key,status:"started",maxWallMs:waitMs});
     writeLedger(home,ledger);
@@ -679,7 +684,7 @@ export const NO_EXECUTOR = null;
  * next run. Never throws: a removal problem never stops a cloud run.
  */
 export async function sweepRemovals({ home = os.homedir(), remote, worktree, executor = chromeRemoval(), waitMs = 60_000,
-  now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeAccount, pool, environment } = {}) {
+  now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeIdentity, pool, environment } = {}) {
   const outcome = { proved: [], pending: 0 };
   try {
     let queued = [];
@@ -761,7 +766,7 @@ export async function retireRoutine({ home = os.homedir(), remote, id, waitMs = 
 }
 
 /** Record routine `id` as this machine's standing routine after `get` shows it is named "vibe cloud worker". */
-export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 60_000, pool, account = currentClaudeAccount }) {
+export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 60_000, pool, account = currentClaudeIdentity }) {
   if (!ROUTINE_ID.test(id ?? "")) throw new Error("a routine id is required");
   return withRoutineLock(home, waitMs, () => {
     const answer = remote("get", { trigger_id: id });

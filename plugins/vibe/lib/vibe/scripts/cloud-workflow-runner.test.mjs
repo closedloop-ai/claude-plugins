@@ -411,7 +411,7 @@ test("AC-68 the runner command runs one planned lane, removes its private copy, 
   assert.match(runner("0").stderr, /results directory must be an existing private directory/, "a results directory others can open is refused");
   assert.equal(pullRequestBase(f.checkout), "main", "the base branch is the one the checkout's origin names");
   git(f.checkout, ["remote", "set-head", "origin", "--delete"], f.home);
-  assert.equal(pullRequestBase(f.checkout), null);
+  assert.equal(pullRequestBase(f.checkout), "main", "a detached cloud checkout can discover the origin's default branch");
 });
 
 // The host's CA trust and proxy settings, every one a step receives (team-lead, 2026-11-25: "The host's CA bundle and

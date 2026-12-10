@@ -6,7 +6,7 @@
  * The id comes from the request's `claudeEnvironment`, then
  * VIBE_CLOUD_CLAUDE_ENV, then CLOUD_CLAUDE_ENV in the fleet home's config.env;
  * with none, the dispatch is refused. The RemoteTrigger API has no environment
- * list and no GitHub connection endpoint, so neither is discovered: the check
+ * lifecycle lookup and no GitHub connection endpoint, so the passive check
  * reads this machine's recorded standing routine with `get` (one routine, never
  * a list page that can outgrow the tool's inline limit) and shows
  * the environment it runs in; with none recorded it says so and reads nothing,
@@ -22,6 +22,7 @@ import { lastSetupMeasurement } from "./cloud-validation-environment.mjs";
 import { cloudRecipe } from "./cloud-validation-recipes.mjs";
 import { parseConfig } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { defaultHome } from "../../fleet-orchestrator/scripts/fleet-home.mjs";
+import { redactSecrets } from "./cloud-redaction.mjs";
 
 const VIBE_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const GENERIC_SETUP = "skills/fleet-orchestrator/templates/cloud-env-setup.sh";
@@ -74,6 +75,9 @@ export const CloudSetupError = Object.freeze({
   EnvMissing: "CLOUD_ENV_MISSING",
   EnvInvalid: "CLOUD_ENV_INVALID",
   EnvUnknown: "CLOUD_ENV_UNKNOWN",
+  EnvArchived: "CLOUD_ENV_ARCHIVED",
+  ProbeTransportUnavailable: "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE",
+  SetupFailed: "CLOUD_ENV_SETUP_FAILED",
   AuthRefused: "CLOUD_AUTH_REFUSED",
   GitHubTokenMissing: "CLOUD_GITHUB_TOKEN_MISSING",
   RunNotCreated: "CLOUD_RUN_NOT_CREATED",
@@ -81,7 +85,7 @@ export const CloudSetupError = Object.freeze({
   ResultTooLarge: "CLOUD_RESULT_TOO_LARGE",
 });
 
-import { checkEnvironmentPin, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
+import { checkOrganizationPin, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 
 const ENV_ID = /^env_[A-Za-z0-9]+$/;
 const REFUSED = new Set([401, 403]);
@@ -127,6 +131,9 @@ function statusOf(error) {
  */
 export function createRefusal(error, environment, remote) {
   if (error?.code === CloudSetupError.GitHubTokenMissing) return error;
+  if (error?.apiCode === "environment_archived") {
+    return cloudSetupError(CloudSetupError.EnvArchived, `The routine API reports that the environment is archived. ${REPIN_CLAUDE_ENV}`);
+  }
   if (error?.apiCode === "environment_not_found") {
     return cloudSetupError(CloudSetupError.EnvUnknown, `The routine API refused this Claude environment (HTTP ${statusOf(error)} environment_not_found). ${REPIN_CLAUDE_ENV}`);
   }
@@ -168,7 +175,12 @@ export function sessionInitError(log) {
   const error = /\benv\[error\]: ([^\n]+)/.exec(text)?.[1]?.trim();
   if (!error) return null;
   const repeated = text.split("\n").map((line) => /\bassistant: (.+)$/.exec(line)?.[1]?.trim()).find((line) => line?.startsWith(error));
-  return (repeated ?? error).replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 300);
+  const [summary, inlineOutput] = (repeated ?? error).split(/ Script output:\s*/, 2);
+  const tail = Array.from(text.matchAll(/\benv\[(?:stdout|stderr)\]: ([^\n]+)/g), match => match[1]).slice(-3).join(" | ") || inlineOutput;
+  const clean = value => redactSecrets(value).replace(/[\x00-\x1f\x7f]+/g, " ");
+  const exit = /\bexit code \d+\b/i.test(summary) ? "" : "; exit code unavailable in the provider log";
+  const output = tail ? `setup output tail: ${clean(tail).slice(-281)}` : "setup output tail unavailable in the provider log";
+  return clean(summary).slice(0, 300) + exit + "; " + output;
 }
 
 /** The api check for a failed call: a too-large reply is named as itself, never with sign-in or CLI advice. */
@@ -193,22 +205,23 @@ function standingRoutine(remote, standing) {
 
 /** Whether the recorded routine proves its environment setup reached a worker turn. */
 function environmentSetupCheck(routine) {
+  const verify = "Verify current startup in the owning organization's Claude Code environment selector.";
   const last = routine?.last_run;
   if (!last) return { check: "environment-setup", ok: null,
-    detail: "not exercised: the recorded routine has no run yet, so check did not run the environment setup script" };
+    detail: `not exercised: the recorded routine has no run yet, so check did not run the environment setup script. ${verify}` };
   const status = String(last.status ?? "").toLowerCase();
   // A run that finished got past the environment setup, which archives the session when it fails.
   if (status.includes("succeed")) return { check: "environment-setup", ok: true,
-    detail: `the last run finished with status ${last.status}, so the environment setup script completed` };
+    detail: `historical evidence: the last run finished with status ${last.status}, so the environment setup script completed then. ${verify}` };
   const turns = last.turn_count ?? last.turns_count ?? last.num_turns;
   if (status.includes("archiv") && (!Number.isInteger(turns) || turns === 0)) {
     return { check: "environment-setup", ok: false, code: "CLOUD_ENV_SETUP_FAILED",
       detail: `CLOUD_ENV_SETUP_FAILED: the last run was archived before any worker turn${last.failure_reason ? `: ${last.failure_reason}` : ""}. Fix the environment setup script, then rerun cloud-worker.mjs check.` };
   }
   if (Number.isInteger(turns) && turns > 0) return { check: "environment-setup", ok: true,
-    detail: `the last run reached ${turns} worker turn(s) after environment setup` };
+    detail: `historical evidence: the last run reached ${turns} worker turn(s) after environment setup. ${verify}` };
   return { check: "environment-setup", ok: null,
-    detail: `not exercised: the last run status ${last.status ?? "unknown"} does not prove the environment setup script completed` };
+    detail: `not exercised: the last run status ${last.status ?? "unknown"} does not prove the environment setup script completed. ${verify}` };
 }
 
 /**
@@ -217,7 +230,7 @@ function environmentSetupCheck(routine) {
  * as the last measured run on this account and environment found them, and the Chrome account check this script
  * cannot make; `pending` is the routine-removal line when routines vibe created are still recorded for removal.
  */
-export function checkCloudSetup(request, { remote, env = process.env, home = os.homedir(), standing = null, pending = null, ledgerProblem = null, githubTokenMissingAt = null, account, environmentPin = null } = {}) {
+export function checkCloudSetup(request, { remote, env = process.env, home = os.homedir(), standing = null, pending = null, ledgerProblem = null, githubTokenMissingAt = null, account, environmentPin = null, probe = null } = {}) {
   const checks = [];
   let environment = null;
   try {
@@ -227,9 +240,11 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     checks.push({ check: "environment", ok: false, code: error.code, detail: error.message });
   }
   const accountProblem = account === undefined ? null
-    : account.error ?? (environment ? checkEnvironmentPin(environment, environmentPin, account.uuid) : null);
+    : account.error ?? (environment ? checkOrganizationPin(environment, environmentPin,
+      { accountUuid: account.uuid, organizationUuid: account.organizationUuid }) : null);
   if (accountProblem) checks.push({ check: "account-pin", ok: false, code: accountProblem.code, detail: accountProblem.message });
-  else if (account !== undefined && environmentPin) checks.push({ check: "account-pin", ok: true, detail: "the exact environment and current account match the recorded pin" });
+  else if (account !== undefined && environment && environmentPin) checks.push({ check: "account-pin", ok: true,
+    detail: "the exact environment and current account and organization match the recorded pin" });
   let routines = null;
   const refusedAt = typeof githubTokenMissingAt === "string" && Number.isFinite(Date.parse(githubTokenMissingAt))
     ? new Date(githubTokenMissingAt).toISOString() : null;
@@ -243,7 +258,7 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     } else if (recorded && (account === undefined || recorded.job_config?.ccr?.environment_id === environment?.id)) {
       routines = [recorded];
       checks.push({ check: "api", ok: true, detail: `the routine API answers for this account (routine ${standing.id})` });
-      checks.push(environmentSetupCheck(recorded));
+      checks.push(probe ? { check: "environment-setup", ...probe } : environmentSetupCheck(recorded));
     } else {
       routines = remote("list", {})?.data ?? [];
       if (recorded && !routines.some((routine) => routine.id === recorded.id)) routines = [...routines, recorded];
@@ -255,6 +270,7 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
       checks.push({ check: "api", ok: true, detail: "the routine API answered with a GitHub connection refusal" });
     } else checks.push(apiFailure(error));
   }
+  if (probe && !checks.some(row => row.check === "environment-setup")) checks.push({ check: "environment-setup", ...probe });
   if (environment && routines) {
     const used = [...new Set(routines.map((routine) => routine?.job_config?.ccr?.environment_id).filter(Boolean))];
     const owner = routines.find((routine) => routine?.job_config?.ccr?.environment_id === environment.id);
@@ -273,6 +289,10 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     ? lastSetupMeasurement(home, environmentPin, account.uuid, environment.id) : null;
   checks.push(laneToolsCheck(measured, cloudSetupScript(), env));
   checks.push({ check: "chrome-account", ok: null, detail: CHROME_ACCOUNT });
+  if (environment) checks.push(probe?.code === CloudSetupError.EnvArchived
+    ? { check: "environment-lifecycle", ...probe }
+    : { check: "environment-lifecycle", ok: null,
+      detail: "Archive state is unverified. RemoteTrigger exposes routine history only." });
   if (pending) checks.push({ check: "routine-removal", ok: null, detail: pending });
   return { ok: checks.every((entry) => entry.ok !== false), environment, checks };
 }

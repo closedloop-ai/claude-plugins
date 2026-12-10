@@ -200,7 +200,7 @@ test("results merge as deny > defer > ask > allow and keep every context", () =>
 test("vibe-core's hooks.json registers one command per event, and the PreToolUse matcher names exactly vibe's routed tools", () => {
   const { hooks } = JSON.parse(readFileSync(CORE_HOOKS, "utf8"));
   const commands = (event) => hooks[event].flatMap((entry) => entry.hooks.map((hook) => hook.command));
-  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "UserPromptSubmit"]);
+  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"]);
   assert.deepEqual(commands("PreToolUse"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use.mjs"']);
   assert.deepEqual(commands("PostToolUse"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-use.mjs"']);
   assert.equal(hooks.PostToolUse[0].matcher, undefined, "the context guard measures after every tool call");
@@ -209,6 +209,8 @@ test("vibe-core's hooks.json registers one command per event, and the PreToolUse
   assert.deepEqual(commands("UserPromptSubmit"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-submit.mjs"']);
   assert.deepEqual(commands("SessionStart"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"']);
   assert.equal(hooks.SessionStart[0].matcher, "compact");
+  assert.deepEqual(commands("Stop"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/stop.mjs"']);
+  assert.equal(hooks.Stop[0].matcher, undefined, "the questions desk checks the whole turn");
   assert.deepEqual(hooks.PreToolUse[0].matcher.split("|").sort(), [...Object.keys(PRE_TOOL_USE_ROUTES), "mcp__.*"].sort(),
     "every routed tool, and every MCP tool for the rules a bound provider supplies");
 });
