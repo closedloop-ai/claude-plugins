@@ -6,16 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.136
 
+Across all plugin Markdown, including eval prompts and graders, this release is about 391 words shorter than v1.1.135. The count excludes the generated ClosedLoop edition.
+
 #### Added
 
 - ISS-15819: Review database plans and the final committed source with a database specialist. Report gaps in caller coverage, cost measurements and finding dispositions before opening a database pull request.
 - ISS-15819: Record fleet incident observations and authorized worker stops. Add explicit review checks for revert feasibility, production caller containment and hotfix eligibility.
+
+#### Fixed
+
+- ISS-15821: Remove process hooks for worker launches, PR creation, ticket writes and questions. Report the loaded skill version without blocking ordinary steers after an update.
 
 ### vibe-closedloop-provider v1.0.17
 
 #### Added
 
 - Require the production-scale cost receipt for session attribution work and identify the attribution engine flag to measure.
+
+#### Changed
+
+- Update ticket-unit handoff guidance after removal of the PR creation hook.
 
 ### vibe v1.1.135
 

@@ -63,8 +63,6 @@ const COVERED_ELSEWHERE = [
     "with no declaration a lane command is the AGENTS.md test command"],
   ["D15 the built-in path default", "plugins/vibe/skills/handoff/scripts/handoff-inventory-paths.test.mjs",
     "with no target declaration the built-in default admits every path"],
-  ["D18 the PR override takes any reference", "plugins/vibe/hooks/pr-create-guard.test.mjs",
-    "the override names its ticket the way the session's tracker does"],
   ["D21 no status sweep without a tracker", "plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs",
     "with no tracker bound a watched program needs only its green-watch owner"],
   ["D23 hooks stay silent in a plain chat", "plugins/vibe/hooks/activation.test.mjs",

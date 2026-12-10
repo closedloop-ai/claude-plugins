@@ -5,7 +5,6 @@
 //
 // Usage (hook): reads the PostToolUse JSON on stdin; prints a notice or nothing.
 
-import { observeTicketProject } from "./ticket-project-guard.mjs";
 import { contextGuard } from "./context-guard.mjs";
 import { mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
 import { recordNativeOverride } from "./hook-override.mjs";
@@ -13,7 +12,6 @@ import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
 /** The guards every tool call runs after it finishes, in order. */
 export const POST_TOOL_USE_GUARDS = Object.freeze([
-  { name: "ticket-project-observation", run: observeTicketProject },
   { name: "context-guard", run: contextGuard, activated: true },
 ]);
 

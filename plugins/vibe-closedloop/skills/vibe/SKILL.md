@@ -219,9 +219,7 @@ explicitly installed and enabled.
   the Graph block is missing. A Graph block that says `unreachable` keeps
   that change moving; dispatch `vibe-setup-worker` to restore the
   closedloop-graph connection before the next change.
-Before creating an issue, read the tracker’s current-user record. The saved backlog project is a default, never a requirement. When the person has not named a project, run `scripts/ticket-project.mjs ask --session <conversation>` and ask its `question` (or its existing question when nothing is saved). When they name one, in the request or the answer, read it by URL, ID or slug, or read every project page for an exact name, then run `ticket-project.mjs place --session <conversation> --answer <words>` and create the ticket there at the status they asked for, weekly projects included; never ask again about a project named in the request. When they say to change their default, run `ask --answer <words>`, which replaces the saved choice. Preferences live in `~/.codex/vibe/config.json` under the authenticated person's `ticketProjects` entry.
-
-An unstarted ticket moves to a project the person names, read the same way, without changing its status. At work start, read the ticket and all project pages. `ticket-project.mjs start --session <conversation> --ticket <slug>` supplies the single In Progress update with the current-week project and expected old status.
+Use the project the person names when creating or moving an issue. To use the saved backlog preference or find the current-week project, read the tracker and supply its results to `ticket-project.mjs` with `--evidence <file>`. The JSON has `actor`, `projects`, `complete` for a full project listing, and `tickets` keyed by slug for work-start updates. Use `ask` for the saved preference, `place --answer <project>` for a named project, or `start --ticket <slug>` for the current-week update. The saved project is a default.
 
 - Every worker that edits the live ticket follows
   `references/ticket-template.md`. Say so in the brief and give the slug.
@@ -321,10 +319,9 @@ with `node scripts/plugin-version.mjs loaded --runtime codex` (or
 `--runtime claude`). The command cannot self-attest a load; where no hook has
 recorded this conversation (Codex before its hooks are trusted) it answers
 `enforced: false` and you carry on. A later check in the same conversation preserves that
-loaded release: when the installed plugin has moved ahead, worker and brief
-gates refuse until the current skill is reloaded and `loaded` is recorded
-again. Never continue from remembered steps or search the home directory for
-a plugin script the installed release no longer has.
+loaded release. Reload after an update to pick up the current instructions. Use
+the installed plugin root to find its scripts. Avoid searching the home directory
+for a plugin script the installed release no longer has.
 
 - `current`: say nothing about it and continue.
 - `unknown` from the escalated run, or after the person declined it, or the
@@ -890,13 +887,6 @@ No question reaches the person twice. Every question, yours or one a
 worker returns as `NEEDS_PERSON`, goes through `scripts/session-questions.mjs`,
 except the startup version question, which runs once per conversation
 (section 1, "Plugin version").
-
-For a new pull request with unwitnessed CI or package checks, the PR-create
-hook records the question itself. Wait for the person's chat reply, or act
-on their choice to run the checks. The hook records and verifies the reply
-for that head. Ask once and use the reply format shown by the hook.
-The CI decision holds creation of the new pull request. Other questions
-never hold a pull request.
 
 1. Before asking, run `node scripts/session-questions.mjs ask --key <topic>
    --question "<exact words>" --default "<what you do without an answer>"

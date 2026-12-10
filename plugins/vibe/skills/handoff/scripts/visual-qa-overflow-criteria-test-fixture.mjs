@@ -41,14 +41,12 @@ export function criteriaSession(t) {
   };
   const readRemote = (args) => execFileSync(args[0], args.slice(1), { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   /** The readers that have the session decision table. */
-  const local = async (file) => ({ create: (await session.create(file))?.reason ?? "", board: board(file) });
+  const local = async (file) => ({ board: board(file) });
   /** Each later reader's refusal text, or "" when it accepts. */
-  const later = async (file) => ({
-    merge: merge(file),
-    create: (await session.create(file))?.reason ?? "",
-    board: board(file),
-    remoteBoard: board(file, { where: "remote", branch: "vibe/board" }, { readRemote }),
-  });
+  const later = async (file) => {
+    session.accept(file);
+    return { merge: merge(file), board: board(file), remoteBoard: board(file, { where: "remote", branch: "vibe/board" }, { readRemote }) };
+  };
   const refused = async (file, expected, why) => {
     for (const [reader, refusal] of Object.entries(await later(file))) assert.match(refusal, expected, `${reader} refuses ${why}`);
   };

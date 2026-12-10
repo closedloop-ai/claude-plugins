@@ -13,12 +13,9 @@ import { runGuards } from "./hook-dispatch.mjs";
 import { hookActivated, recordHookSkill } from "./hook-session-scope.mjs";
 import { recordWorkerScope } from "../lib/vibe/scripts/worker-scope.mjs";
 import { POST_TOOL_USE_GUARDS } from "./post-tool-use.mjs";
-import { MCP_ROUTE, PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
+import { PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
 import { loadsSkill, readTranscript, TRANSCRIPT_LIMIT_BYTES } from "./skill-transcript.mjs";
 import { USER_PROMPT_SUBMIT_GUARDS } from "./user-prompt-submit.mjs";
-
-const PROVIDER_BINDING = { state: "bound", name: "vibe-closedloop-provider", capabilities: ["tickets", "plans", "graph", "memory", "recipes"],
-  root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../vibe-closedloop-provider") };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRE = path.join(HERE, "pre-tool-use.mjs");
@@ -34,8 +31,6 @@ const GATED_CALLS = [
   { guard: "app-binary-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: "/Applications/Example.app/Contents/MacOS/Example --version" } } },
   { guard: "shell-safety-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: sh("git push", "-f", "origin fix/x") } } },
   { guard: "pause-guard", script: PRE, event: { tool_name: "SendMessage", tool_input: { to: "w", message: "HOLD everything" } } },
-  { guard: "agent-guard", script: PRE, event: { tool_name: "Agent", tool_input: { subagent_type: "vibe:vibe-change-worker", prompt: "go" } } },
-  { guard: "unit-status-guard", script: PRE, event: { tool_name: "mcp__closedloop__update-document", tool_input: { documentId: "ISS-2", status: "DONE" } } },
   { guard: "away-protocol", script: PROMPT, event: { hook_event_name: "UserPromptSubmit", prompt: "stepping away. brb." } },
 ];
 
@@ -50,13 +45,6 @@ function chat(t) {
   const gh = path.join(root, "gh");
   writeFileSync(gh, `#!/usr/bin/env bash\necho "$*" >> "${ghCalls}"\nif [ "$1" = api ]; then echo operator; else echo '{"author":{"login":"teammate"},"headRefName":"fix/x"}'; fi\n`, { mode: 0o755 });
   const fleetHome = path.join(root, "fleet");
-  unreviewedUnit(fleetHome);
-  // Both chats bind the ClosedLoop provider, so only activation decides whether its status rule runs.
-  const records = path.join(home, ".codex", "vibe", "plugin-version");
-  mkdirSync(records, { recursive: true });
-  for (const conversation of ["plain-chat", "active-chat"]) {
-    writeFileSync(path.join(records, `${conversation}.json`), JSON.stringify({ conversation, status: "current", provider: PROVIDER_BINDING }));
-  }
   const transcript = path.join(root, "transcript.jsonl");
   writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: "fix the login button" } })}\n`);
   const env = { ...process.env, HOME: home, FLEET_HOME: fleetHome, MERGE_GUARD_GH: gh };
@@ -65,20 +53,12 @@ function chat(t) {
   return { root, home, cwd, run, transcript, ghCalls, fleetHome };
 }
 
-/** A fleet home whose active program's board has an open unit holding ISS-2 with no review recorded. */
-function unreviewedUnit(home) {
-  const program = path.join(home, "programs", "p1");
-  mkdirSync(program, { recursive: true });
-  writeFileSync(path.join(home, "current"), "p1\n");
-  writeFileSync(path.join(program, "board.json"), JSON.stringify({ units: { u1: { tickets: ["ISS-1", "ISS-2"] } } }));
-}
-
 function files(dir) {
   return existsSync(dir) ? readdirSync(dir, { recursive: true }).sort() : [];
 }
 
 test("every gated guard is marked in its route, so the dispatcher skips it outside an activated chat", () => {
-  const routed = [...Object.values(PRE_TOOL_USE_ROUTES).flat(), ...MCP_ROUTE, ...USER_PROMPT_SUBMIT_GUARDS, ...POST_TOOL_USE_GUARDS];
+  const routed = [...Object.values(PRE_TOOL_USE_ROUTES).flat(), ...USER_PROMPT_SUBMIT_GUARDS, ...POST_TOOL_USE_GUARDS];
   const gated = new Set(routed.filter((guard) => guard.activated === true).map((guard) => guard.name));
   assert.deepEqual([...gated].sort(), [...GATED_CALLS.map((call) => call.guard), "context-guard"].sort());
 });

@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_every_guard_runs_from_its_events_one_script() -> None:
     for guard in ("kill-guard", "foreground-guard", "merge-guard", "shell-safety-guard"):
         assert hook_guard_routed(ROOT, "PreToolUse", guard, tool="Bash"), guard
-    assert hook_guard_routed(ROOT, "PreToolUse", "agent-guard", tool="Agent")
+    assert hook_guard_routed(ROOT, "PreToolUse", "skill-start", tool="Skill")
     assert hook_guard_routed(ROOT, "PreToolUse", "pause-guard", tool="SendMessage")
     assert hook_guard_routed(ROOT, "UserPromptSubmit", "away-protocol")
-    assert not hook_guard_routed(ROOT, "PreToolUse", "agent-guard", tool="Bash")

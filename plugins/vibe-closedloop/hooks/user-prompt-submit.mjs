@@ -11,7 +11,7 @@ import { takeSleepNotices } from "../lib/codex-fleet-monitor/scripts/watch-gap.m
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { awayProtocol } from "./away-protocol.mjs";
 import { mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
-import { pluginVersionPromptStart } from "./plugin-version-guard.mjs";
+import { observeSkillPrompt } from "./skill-start.mjs";
 import { programChange } from "./program-change.mjs";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
@@ -35,7 +35,7 @@ function watcherSleep(event) {
 /** The guards every prompt runs, in order. */
 export const USER_PROMPT_SUBMIT_GUARDS = Object.freeze([
   { name: "away-protocol", run: awayProtocol, activated: true },
-  { name: "plugin-version-start", run: pluginVersionPromptStart },
+  { name: "skill-start", run: observeSkillPrompt },
   { name: "program-change", run: programChange },
   { name: "watcher-sleep", run: watcherSleep },
 ]);

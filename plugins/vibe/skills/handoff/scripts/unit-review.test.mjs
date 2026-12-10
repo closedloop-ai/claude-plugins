@@ -14,7 +14,6 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
 const { boundEvidenceReader, evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { unitStatusProblem } = await vibeCore("hooks/unit-status-guard.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 
@@ -230,7 +229,7 @@ test("a unit with no user interface passes on code rows alone, and a criterion t
     ["review.json declares pages without surfaces, or surfaces without pages; a unit with a user interface names both, one with none leaves both empty"]);
 });
 
-test("a unit with no user interface records a passing review from code rows, so its tickets may move", () => {
+test("a unit with no user interface records a passing review from code rows", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "unit-review-no-ui-"));
   try {
     const wt = path.join(dir, "wt");
@@ -251,7 +250,6 @@ test("a unit with no user interface records a passing review from code rows, so 
       "--review", path.join(dir, "review.json"), "--at", "head", "--record", orch, "--unit", "ISS-1"], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(unitReviewProblem(orch, "ISS-1", { tickets: ["ISS-1", "ISS-2"] }), null);
-    assert.equal(unitStatusProblem({ slug: "ISS-2", status: "DONE", cwd: dir, home: orch }), null, "the status guard lets a reviewed non-UI unit's tickets move");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -615,7 +613,6 @@ test("ISS-14694 AC-5 AC-6: the recorded review counts only undisposed gaps, so t
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);
     assert.match(refused.stdout, /^GAP ISS-1 AC-2: no code review row \(file:line\); disposition refused: .*rulings\.md:2 is not an operator ruling/m);
     assert.match(unitReviewProblem(orch, "ISS-1", { tickets: ["ISS-1"] }), /has 1 gaps/);
-    assert.match(unitStatusProblem({ slug: "ISS-1", status: "DONE", cwd: dir, rule, home: orch }) ?? "", /ISS-1/, "the status hook blocks an undisposed gap");
     const own = path.join(orch, "rulings.md");
     copyFileSync(own, path.join(dir, "rulings.md"));
     symlinkSync(own, path.join(dir, "linked.md"));
@@ -634,7 +631,6 @@ test("ISS-14694 AC-5 AC-6: the recorded review counts only undisposed gaps, so t
     const recorded = JSON.parse(readFileSync(path.join(orch, "evidence", "unit-review-ISS-1.json"), "utf8"));
     assert.deepEqual([recorded.ok, recorded.gaps, recorded.disposedGaps.map((entry) => `${entry.ticket}:${entry.criterion}@${entry.line}`)], [true, [], ["ISS-1:AC-2@3"]]);
     assert.equal(unitReviewProblem(orch, "ISS-1", { tickets: ["ISS-1"] }), null);
-    assert.equal(unitStatusProblem({ slug: "ISS-1", status: "DONE", cwd: dir, rule, home: orch }), null, "the status hook counts only undisposed gaps");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

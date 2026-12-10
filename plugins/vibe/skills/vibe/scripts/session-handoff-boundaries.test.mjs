@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { importWitnessPath, receiptPath } from "../../../lib/vibe/scripts/cloud-worker.mjs";
 import { committedSourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
-import { prCreateGuard } from "../../../hooks/pr-create-guard.mjs";
 import { handoffGateProblem } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
 import { recordHandoffGate } from "../../handoff/scripts/handoff-gate.mjs";
 import { passingReviewReceipts } from "../../handoff/scripts/handoff-review-test-fixture.mjs";
@@ -68,9 +67,8 @@ function fixture(t, defaultBranch) {
         : { status: 0, stderr: "", stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }) },
     });
   };
-  const guard = () => prCreateGuard({ cwd: worktree, tool_input: { command: `gh pr create --base ${defaultBranch} --body-file ${body}` } });
   const witnessProblem = () => handoffGateProblem(worktree, { base: defaultBranch, bodyFile: body, creatingPullRequest: true });
-  return { worktree, branch, baseCommit, session: created.json.session, privateDir, body, run, handoff, guard, witnessProblem };
+  return { worktree, branch, baseCommit, session: created.json.session, privateDir, body, run, handoff, witnessProblem };
 }
 
 test("a merged cloud-backed session can record a handoff witness for a local follow-up", async t => {
@@ -94,28 +92,24 @@ test("a merged cloud-backed session can record a handoff witness for a local fol
   f.run("add", "follow-up.txt");
   f.run("commit", "-qm", "Continue after merge");
   f.run("push", "-qu", "origin", "vibe/follow-up");
-  assert.equal(f.guard()?.decision, "deny");
   const ticketBody = join(f.privateDir, "ticket.md");
   writeFileSync(ticketBody, "## Acceptance criteria\n\n- [ ] Continue the session on its follow-up branch.\n");
   f.handoff(ticketBody);
   assert.equal(f.witnessProblem(), null);
-  assert.equal(f.guard(), null);
   const suffix = `-${pr.number}-${pr.head}.json`;
   assert.equal(readFileSync(join(f.privateDir, `branch-cloud-worker-iss-13570${suffix}`), "utf8"), receiptBytes);
   assert.deepEqual(JSON.parse(readFileSync(join(f.privateDir, `branch-vibe-cloud-import${suffix}`), "utf8")), witness);
 });
 
-test("a checkout with master as its only base passes handoff and PR admission", t => {
+test("a checkout with master as its only base passes handoff and publishes the PR", t => {
   const f = fixture(t, "master");
   assert.match(f.run("ls-remote", "--heads", "origin"), /^[a-f0-9]+\s+refs\/heads\/master$/);
   writeFileSync(join(f.worktree, "change.txt"), "Changes for master\n");
   f.run("add", "change.txt");
   f.run("commit", "-qm", "Change the fixture");
   f.run("push", "-qu", "origin", f.branch);
-  assert.equal(f.guard()?.decision, "deny");
   f.handoff();
   assert.equal(f.witnessProblem(), null);
-  assert.equal(f.guard(), null);
   const calls = [];
   const url = "https://github.com/example/handoff/pull/42";
   const controller = createEnvCtl({ run(command, args, options) {

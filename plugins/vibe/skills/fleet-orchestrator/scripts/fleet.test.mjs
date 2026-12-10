@@ -133,16 +133,12 @@ test('turn takes model and effort from config unless given; other commands get n
   assert.deepEqual(steer.slice(4), ['--prompt-file', f.prompt, '--plugin-root', PLUGIN_ROOT]);
 });
 
-test('prompt preflight delegates stale turns to checked idle migration, admits reload-only steers and refuses deleted scripts', TIMEOUT, () => {
+test('prompt preflight delegates stale turns to checked idle migration, admits ordinary and reload steers and refuses deleted scripts', TIMEOUT, () => {
   const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
   mkdirSync(join(f.orch, 'sessions'), { recursive: true });
   writeFileSync(join(f.orch, 'sessions', 'w1.json'), JSON.stringify({ threadId: 'same-chat', cwd: '/wt', loadedSkill: { ...loadEvidence('same-chat'), version: '1.0.85' } }));
   let result = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /loaded 1\.0\.85/);
-  writeFileSync(f.prompt, 'VIBE_SKILL_RELOAD v1\ncontinue');
-  result = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.equal(result.status, 0, result.stderr);
   writeFileSync(f.prompt, 'VIBE_SKILL_RELOAD v1');
   result = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
   assert.equal(result.status, 0, result.stderr);
@@ -163,7 +159,7 @@ test('prompt preflight delegates stale turns to checked idle migration, admits r
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('a stale remote steer prints the cross-host approval limit and reload steps', TIMEOUT, (t) => {
+test('an active remote writer can receive an ordinary steer with older skill evidence', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
@@ -173,10 +169,8 @@ test('a stale remote steer prints the cross-host approval limit and reload steps
     threadId: 'remote-writer', cwd: '/wt', loadedSkill: { ...loadEvidence('remote-writer'), version: '1.0.85' },
   }));
   const result = f.run(['remote', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /skill-freshness: .*loaded 1\.0\.85/);
-  assert.ok(result.stderr.includes("A one-reply approval can't be used across hosts. Run `fleet.sh <program> remote session reload <name>` and then steer again. If reload can't complete, use `fleet.sh <program> remote session fresh <name> --prompt-file <brief>`."), result.stderr);
-  assert.deepEqual(f.argv(result), [], 'the refusal comes from preflight before the writer is called');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(f.argv(result).includes('steer'));
 });
 
 test('a remote session ships the scripts and prompt file and runs in the remote state dir', TIMEOUT, () => {
