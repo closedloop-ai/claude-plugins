@@ -48,6 +48,7 @@ const INITIAL_BARE_WORD_BASELINE = Object.freeze([
   "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:FLAG_READ",
   "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:ROLLOUT",
   "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:EXCLUSION_PHRASE",
+  "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:SEPARATION",
   "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:TARGETED",
   "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:WITHDRAWN",
   "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:WITHDRAWN_HEADING",

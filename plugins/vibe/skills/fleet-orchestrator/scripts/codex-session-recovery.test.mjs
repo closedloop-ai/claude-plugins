@@ -42,8 +42,8 @@ function reloadFixture(t) {
 }
 
 /** Strict App Server fixture: input receipt and actor acknowledgement are separate observable events. */
-function reloadServer(f) {
-  let turnId = 'U1'; let status = 'completed'; let count = 1; let failure;
+function reloadServer(f, { hasTurn = true } = {}) {
+  let turnId = hasTurn ? 'U1' : null; let status = 'completed'; let count = 1; let failure;
   const items = new Map(); const sent = [];
   const receive = (params) => {
     assert.equal(params.threadId, 'T1');
@@ -53,8 +53,9 @@ function reloadServer(f) {
     if (failure === 'after') { failure = null; throw new Error('response lost'); }
   };
   const client = stubClient({
-    'thread/read': () => ({ thread: { id: 'T1', status: { type: status === 'inProgress' ? 'active' : 'idle' }, turns: [{ id: turnId, status }] } }),
-    'thread/turns/list': () => ({ data: [{ id: turnId, status }] }),
+    'thread/read': () => ({ thread: { id: 'T1', cwd: f.saved?.cwd ?? f.dir,
+      status: { type: status === 'inProgress' ? 'active' : 'idle' }, turns: turnId ? [{ id: turnId, status }] : [] } }),
+    'thread/turns/list': () => ({ data: turnId ? [{ id: turnId, status }] : [] }),
     'thread/items/list': params => {
       assert.equal(params.threadId, 'T1');
       return { data: (items.get(params.turnId) ?? []).map(item => ({ item })) };
@@ -170,6 +171,43 @@ test('idle migration updates the load record after actor acknowledgements and re
   assert.equal(readFileSync(join(f.dir, 'board.json'), 'utf8'), '{"w1":"unchanged"}');
   assert.equal(readFileSync(join(f.dir, '.git/vibe-session.json'), 'utf8'), sessionBefore);
   assert.equal(assertVibeSession(f.dir).branch, 'vibe/original');
+});
+
+test('reload can start on the same idle writer without a bound reload turn', async (t) => {
+  for (const hasTurn of [true, false]) {
+    const f = reloadFixture(t); const server = reloadServer(f, { hasTurn });
+    writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'updated definition\n');
+    const options = { ...parseCli(['reload', f.dir, 'w1']), pluginRoot: f.pluginRoot };
+    const reload = () => run(server.client, options, f.lockDirs).then(JSON.parse);
+    if (!hasTurn) {
+      server.failAfter();
+      await assert.rejects(reload(), /response lost/);
+      assert.equal(loadState(f.dir, 'w1').reload.turnId, null);
+    }
+    const first = await reload();
+    assert.equal(first.waitingFor, 'actor acknowledgement');
+    assert.equal(first.threadId, f.saved.threadId);
+    assert.equal(loadState(f.dir, 'w1').reload.turnId, first.turnId);
+    assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.38');
+    assert.equal(server.client.calls.some(({ method }) => method === 'thread/start' || method === 'thread/archive'), false);
+    assert.equal(server.client.calls.filter(({ method }) => method === 'turn/start').length, 1);
+    server.ack(); server.finish();
+    assert.equal((await reload()).complete, true);
+    assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.48');
+  }
+});
+
+test('fleet turn attaches the program and host to the saved writer brief', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  saveState(f.dir, 'w1', { ...f.saved, loadedSkill: loadedSkillEvidence('T1', 'codex', f.pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) });
+  writeFileSync(f.promptFile, 'Continue the current work.');
+  const options = { ...f.options('turn'), fleetContext: { program: 'example', remoteHost: 'fixture-box' } };
+  assert.match(await run(server.client, options, f.lockDirs), /w1 turn T1/);
+  const [brief] = server.sent();
+  assert.match(brief, /^Continue the current work\./);
+  assert.match(brief, /same operator's fleet orchestrator \(orchestrator\)/);
+  assert.match(brief, /Program: example\b[\s\S]*Configured remote host: fixture-box\b[\s\S]*Writer: w1\b/);
+  assert.match(brief, /Ticket: fixture-ticket\b[\s\S]*Branch: vibe\/original\b/);
 });
 
 /** App Server answers as a live daemon does: a not-loaded turn summary, then newest-first item pages for that turn. */
@@ -942,23 +980,30 @@ test("a fresh fleet thread preserves the Vibe session and archives the old state
   writeFileSync(recordPath, JSON.stringify({ ...JSON.parse(readFileSync(recordPath, 'utf8')), ticket: f.saved.ticket }));
   const record = readFileSync(recordPath, 'utf8');
   writeFileSync(f.promptFile, '$vibe fixture-ticket\nResume work in the existing session.');
+  let text;
   const client = { request: async (method, params) => {
     if (method === 'thread/start') return { thread: { id: 'T2' } };
     if (method === 'thread/name/set') return {};
     if (method === 'turn/start') {
       assert.equal(params.threadId, 'T2');
       assert.equal(realpathSync(params.cwd), realpathSync(f.dir));
+      text = params.input[0].text;
       return { turn: { id: 'U2' } };
     }
     return server.client.request(method, params);
   } };
-  const options = { ...f.options('turn'), command: 'fresh' };
+  const options = { ...f.options('turn'), command: 'fresh', fleetContext: { program: 'example', remoteHost: 'fixture-box' } };
   const original = readFileSync(f.promptFile, 'utf8');
   writeFileSync(f.promptFile, '$vibe #999\nResume work in the existing session.');
   await assert.rejects(run(client, options, f.lockDirs), /original session and ticket/);
   assert.equal(loadState(f.dir, 'w1').threadId, f.saved.threadId);
   writeFileSync(f.promptFile, original);
   await run(client, options, f.lockDirs);
+  assert.match(text, /^\$vibe fixture-ticket/);
+  assert.match(text, /same operator's fleet orchestrator \(orchestrator\)/);
+  assert.match(text, /Program: example\b/);
+  assert.match(text, /Configured remote host: fixture-box\b/);
+  assert.match(text, /Writer: w1\b[\s\S]*Ticket: fixture-ticket\b[\s\S]*Branch: vibe\/original\b/);
   assert.equal(loadState(f.dir, 'w1').threadId, 'T2');
   assert.equal(loadState(f.dir, 'w1').cwd, f.saved.cwd);
   assert.equal(readFileSync(recordPath, 'utf8'), record);

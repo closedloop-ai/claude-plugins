@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { degradedNotice, NOTICE_EVENTS, sharedContract, SHIM_CONTRACTS } from "../../../plugins/vibe-core/hooks/vibe-runtime.mjs";
 import { VibeProblem } from "../../../plugins/vibe-core/shared/vibe-install.mjs";
 import { codexPluginFingerprint } from "./codex-plugin-fingerprint.js";
-import { bundleVersion, HOOK_COMMAND_STUBS, STUB_FILES, VIBE_CORE_DIR } from "./vibe-core-bundle.js";
+import { bundleVersion, DISPATCH_FILE, HOOK_COMMAND_STUBS, STUB_FILES, VIBE_CORE_DIR } from "./vibe-core-bundle.js";
 
 const ECHO_RUNTIME = `export const CONTRACTS = [1];
 export function runHook({ event, input, core, report }) {
@@ -23,6 +23,7 @@ const EVENTS = Object.freeze({
   PreCompact: "pre-compact", UserPromptSubmit: "user-prompt-submit", SessionStart: "session-start", Stop: "stop",
 });
 type HookEvent = keyof typeof EVENTS;
+const REGISTERED_EVENTS = Object.keys(JSON.parse(readFileSync(join(VIBE_CORE_DIR, "hooks/hooks.json"), "utf8")).hooks);
 /** These cases start dozens of node processes each. */
 const SPAWN_TIMEOUT = 60_000;
 
@@ -50,8 +51,8 @@ function checkout(runtime: string | null | undefined, { hooksJson = false } = {}
   return { root, core, vibe };
 }
 
-function run(core: string, event: HookEvent, input: unknown, home: string) {
-  const result = spawnSync(process.execPath, [join(core, "hooks", `${EVENTS[event]}.mjs`)], {
+function run(core: string, event: string, input: unknown, home: string) {
+  const result = spawnSync(process.execPath, [join(core, DISPATCH_FILE), event], {
     encoding: "utf8", input: typeof input === "string" ? input : JSON.stringify(input), env: { ...process.env, HOME: home },
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -87,7 +88,7 @@ describe("vibe-core hook loader", () => {
 
   it("hands every event to vibe's runtime with the shared contract and prints its result", () => {
     const f = checkout(ECHO_RUNTIME);
-    for (const event of Object.keys(EVENTS) as HookEvent[]) {
+    for (const event of REGISTERED_EVENTS) {
       const input = { hook_event_name: event, cwd: f.root, session_id: "s" };
       const result = run(f.core, event, input, f.root);
       expect(result.status).toBe(0);
@@ -95,7 +96,25 @@ describe("vibe-core hook loader", () => {
       expect(output.hookSpecificOutput.hookEventName).toBe(event);
       expect(JSON.parse(output.hookSpecificOutput.additionalContext)).toEqual({ input, core: { root: f.core, version: bundleVersion(), contract: 1 }, report: "function" });
     }
-  });
+  }, SPAWN_TIMEOUT);
+
+  it("silently skips unimplemented events and can activate one with a vibe-only update", () => {
+    const source = readFileSync(join(VIBE_CORE_DIR, "../vibe/hooks/runtime.mjs"), "utf8");
+    const f = checkout(source);
+    writeFileSync(join(f.vibe, "hooks", "pre-tool-use.mjs"), 'process.stderr.write("unrelated handler loaded");\n');
+    const fingerprint = codexPluginFingerprint(f.core);
+    const input = (event: string) => ({ cwd: f.root, hook_event_name: event, session_id: "s" });
+    for (const event of REGISTERED_EVENTS.filter((event) => !Object.hasOwn(EVENTS, event))) {
+      // An event without logic must exit without loading another event's handler.
+      expect(run(f.core, event, input(event), f.root), event).toEqual({ status: 0, stdout: "", stderr: "" });
+    }
+    const updated = source.replace('  PreToolUse: async', '  Notification: async () => (await import("./notify.mjs")).notify,\n  PreToolUse: async');
+    expect(updated).not.toBe(source);
+    writeFileSync(join(f.vibe, "hooks", "runtime.mjs"), updated);
+    writeFileSync(join(f.vibe, "hooks", "notify.mjs"), 'export const notify = () => ({systemMessage: "notified"});\n');
+    expect(JSON.parse(run(f.core, "Notification", input("Notification"), f.root).stdout)).toEqual({ systemMessage: "notified" });
+    expect(codexPluginFingerprint(f.core)).toBe(fingerprint);
+  }, SPAWN_TIMEOUT);
 
   it("prints a string as plain text and null as nothing", () => {
     const text = checkout("export const CONTRACTS = [1];\nexport const runHook = async () => \"compaction instructions\";\n");

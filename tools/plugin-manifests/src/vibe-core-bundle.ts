@@ -14,8 +14,11 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..
 export const VIBE_CORE_DIR = join(REPO_ROOT, "plugins", "vibe-core");
 export const BUNDLE_PIN_FILE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "vibe-core-bundle.json");
 
-/** The hook entry modules hooks/hooks.json runs, one per event. */
-export const ENTRY_FILES = Object.freeze([
+/** All registered events call this single entry module. */
+export const DISPATCH_FILE = "hooks/dispatch.mjs";
+
+/** Keep the old direct entry paths available to callers from earlier releases. */
+export const LEGACY_ENTRY_FILES = Object.freeze([
   "hooks/post-tool-use-failure.mjs",
   "hooks/post-tool-use.mjs",
   "hooks/pre-compact.mjs",
@@ -31,7 +34,8 @@ export const THIN_FILES = Object.freeze([
   ".codex-plugin/plugin.json",
   "README.md",
   "hooks/hooks.json",
-  ...ENTRY_FILES,
+  DISPATCH_FILE,
+  ...LEGACY_ENTRY_FILES,
   "hooks/vibe-runtime.mjs",
   "shared/plugin-roots.mjs",
   "shared/vibe-install.mjs",

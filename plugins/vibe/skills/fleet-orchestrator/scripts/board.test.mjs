@@ -137,6 +137,117 @@ test('recorded answers admit a separation and a fold into the named existing own
   }
 });
 
+test('writer admission compares repositories before shared ticket ownership', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  placeLocal(t, dir, 'ISS-3');
+  const primary = run([dir, 'writer', 'primary', '--tickets', 'ISS-1', '--repo', 'o/r', '--pr', '7']);
+  assert.equal(primary.status, 0, primary.stderr);
+  const unit = run([dir, 'unit', 'primary-unit', '--tickets', 'ISS-1,ISS-2', '--writer', 'primary']);
+  assert.equal(unit.status, 0, unit.stderr);
+
+  const same = run([dir, 'writer', 'same', '--tickets', 'ISS-2', '--repo', 'O/R']);
+  assert.match(same.stderr, /ISS-2 already belongs to unit primary-unit/);
+  const other = run([dir, 'writer', 'other', '--tickets', 'ISS-2', '--repo', 'o/other']);
+  assert.equal(other.status, 0, other.stderr);
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(board.writers.other.repo, 'o/other');
+  assert.equal(board.separations?.length ?? 0, 0);
+
+  const checkout = path.join(dir, 'checkout');
+  assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+  assert.equal(spawnSync('git', ['-C', checkout, 'remote', 'add', 'origin', 'https://github.com/o/checkout.git']).status, 0);
+  const worktree = path.join(checkout, '.claude', 'worktrees', 'vibe-local');
+  const local = run([dir, 'writer', 'local', '--tickets', 'ISS-2', '--where', 'local', '--worktree', worktree]);
+  assert.equal(local.status, 0, local.stderr);
+  const current = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(current.writers.local.repo, undefined, 'the inferred launch repository is not a recorded PR repository');
+  const attached = run([dir, 'writer', 'local', '--repo', 'o/delivery', '--pr', '19']);
+  assert.equal(attached.status, 0, attached.stderr);
+  const updated = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(updated.writers.local.repo, 'o/delivery');
+
+  delete updated.surfaces['ISS-3'].repo;
+  writeFileSync(boardFile, JSON.stringify(updated));
+  const ambiguous = run([dir, 'writer', 'ambiguous', '--tickets', 'ISS-3']);
+  assert.equal(ambiguous.status, 2, ambiguous.stderr);
+  assert.match(ambiguous.stderr, /cannot determine the repository for writer ambiguous.*multiple repositories.*--repo/i);
+});
+
+test('legacy writer admission uses one established program repository and refuses only ambiguous fallback', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  placeLocal(t, dir, 'ISS-3');
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  for (const ticket of ['ISS-1', 'ISS-2', 'ISS-3']) delete board.surfaces[ticket].repo;
+  writeFileSync(boardFile, JSON.stringify(board));
+
+  const initial = run([dir, 'writer', 'legacy', '--tickets', 'ISS-1']);
+  assert.equal(initial.status, 0, initial.stderr);
+  const duplicate = run([dir, 'writer', 'duplicate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
+  assert.match(duplicate.stderr, /ISS-1 already belongs to writer legacy/);
+
+  const prs = path.join(dir, 'prs.txt');
+  writeFileSync(prs, 'o/r 7\nO/R 8\n');
+  const distinct = run([dir, 'writer', 'distinct', '--tickets', 'ISS-2']);
+  assert.equal(distinct.status, 0, distinct.stderr);
+  assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).writers.distinct.repo, undefined);
+  const crossRepo = run([dir, 'writer', 'separate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
+  assert.equal(crossRepo.status, 0, crossRepo.stderr);
+
+  const unscoped = run([dir, 'writer', 'unscoped', '--tickets', 'ISS-3']);
+  assert.match(unscoped.stderr, /cannot determine the repository for writer unscoped.*multiple repositories.*--repo/i);
+  const explicit = run([dir, 'writer', 'explicit', '--tickets', 'ISS-3', '--repo', 'o/r']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+});
+
+test('writer admission refuses conflicting ticket repository evidence without an explicit target', (t) => {
+  const dir = tempDir(t);
+  placeLocal(t, dir, 'ISS-2');
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  board.surfaces['ISS-2'].repo = 'o/elsewhere';
+  writeFileSync(boardFile, JSON.stringify(board));
+  const args = [dir, 'writer', 'multi', '--tickets', 'ISS-1,ISS-2'];
+  const ambiguous = run(args);
+  assert.equal(ambiguous.status, 2, ambiguous.stderr);
+  assert.match(ambiguous.stderr, /multiple repositories \(o\/elsewhere, o\/r\)/);
+  const explicit = run([...args, '--repo', 'o/r']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+});
+
+test('writer assignment uses the selected option in the recorded operator answer', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  const primary = run([dir, 'writer', 'primary', '--tickets', 'ISS-1', '--repo', 'o/r', '--pr', '7']);
+  assert.equal(primary.status, 0, primary.stderr);
+  const unit = run([dir, 'unit', 'primary-unit', '--tickets', 'ISS-1', '--writer', 'primary']);
+  assert.equal(unit.status, 0, unit.stderr);
+  const args = [dir, 'writer', 'engine', '--tickets', 'ISS-1,ISS-2', '--repo', 'o/r', '--separate-reason'];
+  const question = "PRD-8 Q121c: The M17 writer (ISS-1, then ISS-2) keeps working in parallel on its own branch, and the ISS-7 writer merges it into the one ISS-8 PR, so tests still run once. OK? 1) Yes: fastest; M17 is engine work in its own files, nothing extra runs in CI (recommended). 2) No: the one writer does M17 after the rest (serial, much slower).";
+  const program = path.join(dir, 'rulings.md');
+  const record = (answer, words = question, source = "chat 11:27") => writeFileSync(program,
+    `- Ruling 2026-12-10 (operator message: ${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(words)}\n`);
+  for (const [answer, text, source] of [
+    ["2", question], ["3", question], ["1", question.replace('ISS-2', 'ISS-3')],
+    ["1", "Are ISS-1 and ISS-2 ready for review? 1) Yes. 2) No."],
+    ["1", "Should ISS-1 and ISS-2 stay under one writer? 1) Yes. 2) Separate the writers."],
+    ["1", "Should we separate ISS-1 and ISS-2? 1) Yes, keep the tickets together under one writer. 2) Split them."],
+    ["1", question, "orchestrator"],
+  ]) {
+    record(answer, text, source);
+    assert.match(run([...args, answer]).stderr, /must quote an operator ruling/);
+  }
+  record("1");
+  const accepted = run([...args, "1"]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  assert.equal(saved.separations.at(-1).reason, "1");
+  assert.equal(saved.separations.at(-1).source.source, "chat 11:27");
+});
+
 test('DT 08 AC-8 refuses overlapping board admission, records a separate reason, and allows a fold', (t) => {
   for (const kind of ['files', 'surfaces', 'collisions', 'historyFiles', 'prd']) {
     const dir = tempDir(t, { initializedRulings: true });
@@ -948,7 +1059,8 @@ test('with no tracker bound a watched program needs only its green-watch owner, 
   const evidence = path.join(dir, 'placement.json');
   writeFileSync(evidence, JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: ['web screenshots'] }));
   assert.equal(run([dir, 'placement', '#1', '--evidence', evidence], generic).status, 0, 'a local work id is placed like a ticket');
-  assert.equal(run([dir, 'writer', 'keeper', '--tickets', '#1'], generic).status, 0);
+  const writer = run([dir, 'writer', 'keeper', '--tickets', '#1', '--repo', 'acme/app'], generic);
+  assert.equal(writer.status, 0, writer.stderr);
   assert.equal(run([dir, 'duty', 'green-watch', '--owner', 'keeper'], generic).status, 0);
   const status = run([dir, 'status', ...now], generic);
   assert.doesNotMatch(status.stdout, /status-sweep/);

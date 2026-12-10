@@ -1,18 +1,6 @@
 {
   "name": "vibe-core",
   "description": "The hook registrations behind vibe sessions, released apart from vibe so their hook approval lasts",
-  "version": "1.0.18",
-  "author": {"name": "ClosedLoop", "email": "support@closedloop.ai"},
-  "hooks": {
-    "PostToolUseFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-use-failure.mjs\""
-          }
-        ]
-      }
-    ]
-  }
+  "version": "1.0.19",
+  "author": {"name": "ClosedLoop", "email": "support@closedloop.ai"}
 }

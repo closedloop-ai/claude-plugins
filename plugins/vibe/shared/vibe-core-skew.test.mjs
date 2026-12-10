@@ -11,7 +11,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { recordHookSkill } from "../hooks/hook-session-scope.mjs";
 import {
-  CORE_CONTRACTS, CORE_SOURCE, CORE_VERSION, ENTRIES, EVENTS, LAYOUTS, Layout, NOTICE_EVENTS, Runtime,
+  CORE_CONTRACTS, CORE_SOURCE, CORE_VERSION, EVENTS, LAYOUTS, Layout, NOTICE_EVENTS, Runtime,
   assertDegraded, assertNeverBlocks, assertServed, assertSilent, copyCore, degradedNotice, machine, mentionsNotice, runEntry,
   tempRoot, unknownContract, vibeLookup, writePlugin,
 } from "./vibe-core-skew-test-support.mjs";
@@ -167,7 +167,7 @@ test("row 7: a vibe-core outside every plugin layout cannot resolve vibe and say
   const project = path.join(root, "project");
   mkdirSync(project);
   for (const event of EVENTS) {
-    const result = runEntry(path.join(core, ENTRIES[event]), { session_id: "skew-session", hook_event_name: event, cwd: project }, { cwd: project, home: root });
+    const result = runEntry(core, event, { session_id: "skew-session", hook_event_name: event, cwd: project }, { cwd: project, home: root });
     assertDegraded(result, event, "outside layouts");
   }
 });
@@ -258,7 +258,7 @@ test("the slim loader in this checkout runs this vibe's real runtime: its guards
   const home = tempRoot(t, "real");
   const project = path.join(home, "project");
   mkdirSync(project);
-  const run = (event, input = {}) => runEntry(path.join(CORE_SOURCE, ENTRIES[event]),
+  const run = (event, input = {}) => runEntry(CORE_SOURCE, event,
     { session_id: "real-session", hook_event_name: event, cwd: project, ...input }, { cwd: project, home });
   for (const event of EVENTS) {
     const result = run(event, { prompt: "hello", tool_name: "Bash", tool_input: { command: "ls" } });
@@ -270,4 +270,26 @@ test("the slim loader in this checkout runs this vibe's real runtime: its guards
   const decided = run("PreToolUse", BASH_FORCE_PUSH);
   assert.equal(decided.status, 0, decided.stderr);
   assert.equal(JSON.parse(decided.stdout).hookSpecificOutput.permissionDecision, "deny", "vibe's own guard, loaded through the loader, refused");
+
+  const bash = (tool_input) => run("PreToolUse", { tool_name: "Bash", tool_input });
+  const kill = bash({ command: "kill 4242" });
+  assert.equal(kill.status, 0, kill.stderr);
+  assert.match(JSON.parse(kill.stdout).hookSpecificOutput.permissionDecisionReason, /Signal only processes this session started and recorded/);
+
+  const git = spawnSync("git", ["init", "-q", project], { encoding: "utf8" });
+  assert.equal(git.status, 0, git.stderr);
+  writeFileSync(path.join(project, ".git", "vibe-session.json"), "{}\n");
+  const wait = { command: "node --test", timeout: 600000 };
+  const foreground = bash(wait);
+  assert.equal(foreground.status, 0, foreground.stderr);
+  assert.match(JSON.parse(foreground.stdout).hookSpecificOutput.permissionDecisionReason, /at most 5 minutes/);
+  assertSilent(bash({ ...wait, run_in_background: true }), "long background calls pass");
+
+  const prompt = (words) => run("UserPromptSubmit", { prompt: words });
+  const away = prompt("stepping away. brb.");
+  const back = prompt("I'm back");
+  assert.equal(away.status, 0, away.stderr);
+  assert.equal(back.status, 0, back.stderr);
+  assert.match(JSON.parse(away.stdout).hookSpecificOutput.additionalContext, /attention\.md/);
+  assert.match(JSON.parse(back.stdout).hookSpecificOutput.additionalContext, /Delete the away schedule/);
 });

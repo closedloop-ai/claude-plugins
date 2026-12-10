@@ -92,6 +92,7 @@ export function parseCli(argv) {
       'lead-provider': { type: 'string' },
       retry: { type: 'boolean' },
       'fleet-program': { type: 'string' },
+      'fleet-context': { type: 'string' },
     },
   });
   const [command, stateDir, name, ...extra] = positionals;
@@ -102,6 +103,7 @@ export function parseCli(argv) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
   } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
   if (command !== 'end' && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end only');
+  if (!['turn', 'fresh'].includes(command) && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn and fresh only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
   if (command === 'interrupt' && (!values.reason?.trim() || values.reason.length > 1000)) throw new Error('interrupt needs a nonempty --reason (at most 1000 characters)');
   if (!['end', 'interrupt'].includes(command) && values.reason !== undefined) throw new Error('--reason applies to end only or interrupt');
@@ -128,6 +130,7 @@ export function parseCli(argv) {
     ticket: values.ticket,
     reason: values.reason,
     ...(values['fleet-program'] === undefined ? {} : { fleetProgram: resolve(values['fleet-program']) }),
+    ...(values['fleet-context'] === undefined ? {} : { fleetContext: parseFleetContext(values['fleet-context']) }),
     model: values.model,
     effort: values.effort,
     sandbox: values.sandbox,
@@ -137,6 +140,15 @@ export function parseCli(argv) {
     ...(values['lead-provider'] === undefined ? {} : { leadBinding: parseLeadBinding(values['lead-provider']) }),
     ...(values.retry ? { retry: true } : {}),
   };
+}
+
+/** Accept only identifiers from the program binding. Shell credentials and arbitrary brief text do not belong here. */
+function parseFleetContext(value) {
+  const { program, remoteHost } = JSON.parse(value) ?? {};
+  if (typeof program !== 'string' || !NAME_PATTERN.test(program) || typeof remoteHost !== 'string' || !/^[A-Za-z0-9._:\[\]-]*$/.test(remoteHost)) {
+    throw new Error('invalid fleet program or configured remote host');
+  }
+  return { program, remoteHost };
 }
 
 export function statePath(stateDir, name) {
@@ -386,8 +398,23 @@ export async function deliverReload(options, { client, ...dependencies } = {}) {
 
 async function deliverReloadControlled(client, options, dependencies = {}) {
   const queued = loadState(options.stateDir, options.name);
-  if (!queued?.reload?.turnId) throw new Error(`no App Server turn bound to queued skill reload; use ${recoveryCommand(options.name)}`);
+  if (!queued) throw new Error(`no session ${options.name} in ${options.stateDir}`);
   if (queued.ended) throw new Error('session ended; use turn to reopen before reloading');
+  if (!queued.reload || !Object.hasOwn(queued.reload, 'turnId')) {
+    const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
+    const binding = { actorId: queued.threadId, pluginRoot };
+    const problem = loadedSkillEvidenceProblem(queued.loadedSkill, binding);
+    if (!problem && !queued.reload) return { complete: true, threadId: queued.threadId };
+    if (!reloadableSkill(queued.loadedSkill, binding)) throw new Error(`${problem}; use ${recoveryCommand(options.name)}`);
+    const { thread, turn } = await readThreadState(client, queued.threadId);
+    const idle = thread?.status?.type === 'idle' && (turn ? ['completed', 'interrupted', 'failed'].includes(turn.status) : !queued.turns.length);
+    const active = thread?.status?.type === 'active' && turn?.status === 'inProgress';
+    if (thread?.id !== queued.threadId || thread.cwd !== threadCwd(queued.cwd) || (!idle && !active)) {
+      throw new Error('App Server reload actor or working directory is unverified');
+    }
+    queued.reload ??= { target: reloadTarget(queued, pluginRoot), cursor: 0, queuedAt: new Date().toISOString() };
+    queued.reload.turnId = turn?.id ?? null;
+  }
   queued.reload.id ??= queued.reload.fence?.reloadId ?? randomUUID();
   const proposed = queued.reload.fence ?? { token: randomUUID(), reloadId: queued.reload.id, worktree: canonicalWorktree(queued.cwd),
     stateFile: realpathSync(statePath(options.stateDir, options.name)), threadId: queued.threadId,
@@ -414,34 +441,36 @@ async function deliverReloadControlled(client, options, dependencies = {}) {
 
 async function deliverReloadFenced(client, options, dependencies) {
   let state = loadState(options.stateDir, options.name);
-  if (!state?.reload?.turnId) throw new Error('no App Server turn bound to queued skill reload');
+  if (!state?.reload) throw new Error('no queued skill reload');
   const blockers = reloadBlockers({ ...state, name: options.name }, dependencies);
   if (blockers.length) throw new Error(`reload queued until safe point: release ${blockers.join(', ')} first`);
   const target = reloadTarget(state, options.pluginRoot ?? PLUGIN_ROOT);
   const live = await readThreadState(client, state.threadId);
-  if (live.thread?.id !== state.threadId || !live.turn?.id || live.thread.status?.type === 'systemError') throw new Error('App Server reload actor is unverified');
+  const liveTurnId = live.turn?.id ?? null;
+  const idleWithoutTurn = liveTurnId === null && state.reload.turnId === null && live.thread?.status?.type === 'idle';
+  if (live.thread?.id !== state.threadId || (!liveTurnId && !idleWithoutTurn) || live.thread.status?.type === 'systemError') throw new Error('App Server reload actor is unverified');
   const persist = () => saveState(options.stateDir, options.name, state);
   if (JSON.stringify(target) !== JSON.stringify(state.reload.target)) {
     const previous = state.reload.target;
     if (previous?.actorId !== state.threadId || compareSkillVersions(previous.version, target.version) !== -1
       || state.reload.delivery?.kind === 'brief'
-      || ![state.reload.turnId, state.reload.delivery?.baselineTurnId].includes(live.turn.id)) {
+      || ![state.reload.turnId, state.reload.delivery?.baselineTurnId].includes(liveTurnId)) {
       throw new Error('installed reload target changed and the old delivery cannot be safely replaced');
     }
     // Discard old page receipts. Keep the ownership fence and pending work until the updated bytes are acknowledged.
-    state.reload = { ...state.reload, target, cursor: 0, turnId: live.turn.id };
+    state.reload = { ...state.reload, target, cursor: 0, turnId: liveTurnId };
     delete state.reload.delivery;
     persist();
   }
   const pending = state.reload.delivery;
   if (pending) {
-    const turnId = pending.turnId ?? pending.scan?.turnId ?? live.turn.id;
+    const turnId = pending.turnId ?? pending.scan?.turnId ?? liveTurnId;
     let receipt;
     const checkpoint = scan => { if (scan) pending.scan = scan; else delete pending.scan; persist(); };
     try {
-      receipt = await reloadItems(client, state.threadId, turnId, item =>
+      receipt = turnId === null ? { items: [], more: false } : await reloadItems(client, state.threadId, turnId, item =>
         isReloadAck(item, pending.nonce)
-        || (pending.kind === 'brief' && userText(item) === pending.text), pending.scan, checkpoint);
+        || ((!pending.turnId || pending.kind === 'brief') && userText(item) === pending.text), pending.scan, checkpoint);
     } catch (error) {
       if (!options.retry || !pending.scan) throw error;
       checkpoint(null); // explicit recovery from a failed cursor lookup; preserve the original nonce/text and work
@@ -451,9 +480,9 @@ async function deliverReloadFenced(client, options, dependencies) {
     let acknowledged = items.some(item => isReloadAck(item, pending.nonce));
     let ackTurn = turnId;
     // The writer may answer the page on a later turn of the same thread; its nonce is unique to this delivery.
-    if (!acknowledged && pending.kind === 'page' && pending.sent && live.turn.id !== turnId) {
-      const later = await reloadItems(client, state.threadId, live.turn.id, item => isReloadAck(item, pending.nonce), undefined, () => {});
-      if (later.items.some(item => isReloadAck(item, pending.nonce))) { acknowledged = true; ackTurn = live.turn.id; }
+    if (!acknowledged && pending.kind === 'page' && pending.sent && liveTurnId && liveTurnId !== turnId) {
+      const later = await reloadItems(client, state.threadId, liveTurnId, item => isReloadAck(item, pending.nonce), undefined, () => {});
+      if (later.items.some(item => isReloadAck(item, pending.nonce))) { acknowledged = true; ackTurn = liveTurnId; }
     }
     const replayed = items.some(item => userText(item) === pending.text);
     if (!pending.turnId && (acknowledged || replayed)) {
@@ -473,14 +502,14 @@ async function deliverReloadFenced(client, options, dependencies) {
       delete state.reload; persist();
       return { complete: true, replayed: true, threadId: state.threadId, turnId };
     } else {
-      if (live.turn.id !== (pending.turnId ?? pending.baselineTurnId)
-        && !(options.retry && live.turn.id === state.reload.turnId)) throw new Error('reload delivery turn changed without acknowledgement; retained for reconciliation');
+      if (liveTurnId !== (pending.turnId ?? pending.baselineTurnId)
+        && !(options.retry && liveTurnId === state.reload.turnId)) throw new Error('reload delivery turn changed without acknowledgement; retained for reconciliation');
       if (pending.sent && !options.retry) {
-        return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', turnId, ...reloadProgress(pending) };
+        return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', threadId: state.threadId, turnId, ...reloadProgress(pending) };
       }
     }
   }
-  if (live.turn.id !== state.reload.turnId) throw new Error('App Server reload turn differs from the recorded writer turn');
+  if (liveTurnId !== state.reload.turnId) throw new Error('App Server reload turn differs from the recorded writer turn');
   if (!state.reload.delivery) {
     const lines = readFileSync(path.join(target.pluginRoot, target.definition), 'utf8').split('\n');
     const cursor = state.reload.cursor ?? 0;
@@ -494,13 +523,13 @@ async function deliverReloadFenced(client, options, dependencies) {
       const full = makePage(lines.length);
       const page = cursor === 0 && Buffer.byteLength(skillReloadPage(full)) <= 80 * 1024
         ? full : makePage(Math.min(cursor + 160, lines.length));
-      state.reload.delivery = { kind: 'page', nonce, end: page.end, page, text: skillReloadPage(page), baselineTurnId: live.turn.id };
+      state.reload.delivery = { kind: 'page', nonce, end: page.end, page, text: skillReloadPage(page), baselineTurnId: liveTurnId };
     } else {
       state.loadedSkill = target; // every page has a causal assistant acknowledgement on its recorded App Server turn
       if (!state.reload.pendingPrompt) { delete state.reload; persist(); return { complete: true, threadId: state.threadId }; }
       const probe = providerProbeProblem(sessionBinding(state.cwd));
       if (probe) { persist(); throw new Error(probe); }
-      state.reload.delivery = { kind: 'brief', nonce, baselineTurnId: live.turn.id,
+      state.reload.delivery = { kind: 'brief', nonce, baselineTurnId: liveTurnId,
         text: textInput(`${state.reload.pendingPrompt}\nVIBE_RETAINED_BRIEF v1 ${nonce}`)[0].text };
     }
     persist(); // retain nonce and original brief before any fallible delivery
@@ -511,12 +540,12 @@ async function deliverReloadFenced(client, options, dependencies) {
   const lateBlockers = reloadBlockers({ ...state, name: options.name }, dependencies);
   if (lateBlockers.length) throw new Error(`reload queued until safe point: release ${lateBlockers.join(', ')} first`);
   state.reload.fence.started = true; persist(); // retain the fence even if an RPC reply is lost or this CLI exits
-  if (live.turn.status === 'inProgress') {
-    const response = await client.request('turn/steer', { threadId: state.threadId, expectedTurnId: live.turn.id,
+  if (live.turn?.status === 'inProgress') {
+    const response = await client.request('turn/steer', { threadId: state.threadId, expectedTurnId: liveTurnId,
       input: textInput(delivery.text, { mechanical, page: delivery.page }) });
-    if (response.turnId !== live.turn.id) throw new Error('App Server acknowledged a different reload turn');
+    if (response.turnId !== liveTurnId) throw new Error('App Server acknowledged a different reload turn');
     delivery.turnId = response.turnId;
-  } else if (['completed', 'interrupted', 'failed'].includes(live.turn.status)) {
+  } else if (idleWithoutTurn || ['completed', 'interrupted', 'failed'].includes(live.turn?.status)) {
     const next = await startTurn(client, state, delivery.text, '[retained reload]', { name: options.name, mechanical, page: delivery.page });
     delivery.turnId = next.turns.at(-1).turnId;
     state.turns = next.turns;
@@ -569,6 +598,25 @@ async function interruptSession(client, options, state, { wait = delay, attempts
  * tell whose words its user turn carries unless the turn says so.
  */
 export const ORCHESTRATOR_PROVENANCE = 'From the fleet orchestrator, not the operator: its own directions are operational and are recorded as `(orchestrator)`, never as a human ruling; only operator words it quotes, with their source, are rulings.';
+
+/** Bind the private brief to this writer's session and the program supplied by its fleet launcher. */
+function fleetBrief(prompt, options, saved) {
+  const { program, remoteHost } = options.fleetContext;
+  const worktree = saved?.cwd ?? options.cwd;
+  const record = worktree && existsSync(worktree) ? readSessionRecord(worktree) : null;
+  const ticket = saved?.ticket ?? (record && (sessionLiveTicket(record) ?? record.ticket)) ?? options.ticket ?? vibeBriefTicket().exec(prompt)?.[1];
+  const context = [
+    'This brief comes from the same operator\'s fleet orchestrator (orchestrator).',
+    `Program: ${program}`,
+    `Configured remote host: ${remoteHost || '(none)'}`,
+    remoteHost && 'This is the program\'s own configured fleet target for work the operator has authorized.',
+    `Writer: ${options.name}`,
+    ticket && `Ticket: ${ticket}`,
+    worktree && `Worktree: ${worktree}`,
+    record?.branch && `Branch: ${record.branch}`,
+  ].filter(Boolean).map(line => line.replace(/[\r\n]/g, ' '));
+  return `${prompt.trimEnd()}\n\n${context.join('\n')}`;
+}
 
 function textInput(text, { mechanical = false, page } = {}) {
   if (mechanical) {
@@ -836,6 +884,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   }
   const promptFile = resolve(options.promptFile);
   if (options.command === 'turn') nextState(saved, options); // validate identity/options before queue persistence
+  if (options.fleetContext && (options.command === 'turn' || fresh) && !isSkillReload(prompt)) prompt = fleetBrief(prompt, options, saved);
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
   if (options.command === 'turn' && saved?.reload && !isSkillReload(prompt)) {
     const retained = saved.reload.pendingPrompt;

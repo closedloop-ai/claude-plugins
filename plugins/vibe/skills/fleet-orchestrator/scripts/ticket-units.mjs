@@ -106,6 +106,17 @@ export function openUnits(units) {
   return Object.fromEntries(Object.entries(units).filter(([, unit]) => !unit.closed));
 }
 
+/** Repository identity for board records and grouping candidates. */
+export function repositoryKey(repo) {
+  return typeof repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) ? repo.trim().toLowerCase() : null;
+}
+
+/** An existing PR fixes a unit's repository. Otherwise use its recorded unit or writer scope. */
+export function unitRepository(unit, writer = {}) {
+  const writerRepo = repositoryKey(writer.repo);
+  return (writer.pr && writerRepo) || repositoryKey(unit.repo) || writerRepo;
+}
+
 /** Why two tickets are related, strongest evidence first, or an empty list. */
 export function joinReasons(a, b, collisions = []) {
   const reasons = [];
@@ -126,22 +137,28 @@ export function joinReasons(a, b, collisions = []) {
 }
 
 /** Groups the candidates against the in-flight units; pure. */
-export function groupTickets(candidates, units = {}, takenNames = Object.keys(units)) {
+export function groupTickets(candidates, recordedUnits = {}, takenNames = Object.keys(recordedUnits), writers = {}) {
   const tickets = validTickets(candidates);
   const collisions = candidates.collisions ?? [];
   // A ticket assigned to someone else never joins a unit; it is only reported as related.
   const foreign = tickets.filter((ticket) => ticket.operatorAssigned === false);
   const bySlug = new Map(tickets.filter((ticket) => ticket.operatorAssigned !== false).map((ticket) => [ticket.slug, ticket]));
   const unitOf = new Map();
-  for (const [name, unit] of Object.entries(units)) {
-    for (const slug of unit.tickets ?? []) {
+  const candidateRepos = new Map(tickets.map(({ slug, repo }) => [slug, repositoryKey(repo)]));
+  const units = {};
+  for (const [name, unit] of Object.entries(recordedUnits)) {
+    const repo = unitRepository(unit, writers[unit.writer]);
+    const members = (unit.tickets ?? []).filter(slug => !repo || !candidateRepos.has(slug) || candidateRepos.get(slug) === repo);
+    if (members.length === 0) continue;
+    units[name] = { ...unit, tickets: members };
+    for (const slug of members) {
       unitOf.set(slug, name);
-      if (!bySlug.has(slug)) bySlug.set(slug, { slug, repo: unit.repo ?? null, files: [], historyFiles: [], surfaces: [], blockers: [] });
+      if (!bySlug.has(slug)) bySlug.set(slug, { slug, repo, files: [], historyFiles: [], surfaces: [], blockers: [] });
     }
   }
   const all = [...bySlug.values()];
   const apart = apartPairs(candidates, [...all, ...foreign], collisions);
-  const related = (a, b) => (a.repo === b.repo ? joinReasons(a, b, collisions) : []);
+  const related = (a, b) => (repositoryKey(a.repo) && repositoryKey(a.repo) === repositoryKey(b.repo) ? joinReasons(a, b, collisions) : []);
   const edges = [];
   for (let i = 0; i < all.length; i += 1) {
     for (let j = i + 1; j < all.length; j += 1) {
@@ -240,7 +257,7 @@ export function validTickets(candidates, ticketPattern = slugPattern()) {
   return candidates.tickets.map((ticket) => {
     if (!ticketPattern.test(ticket?.slug ?? "")) throw new Error(`candidate ${JSON.stringify(ticket?.slug)} is not a ticket slug`);
     const slug = ticket.slug;
-    if (typeof ticket.repo !== "string" || !ticket.repo.includes("/")) throw new Error(`${slug} needs its repo as <owner>/<repo>`);
+    if (!repositoryKey(ticket.repo)) throw new Error(`${slug} needs its repo as <owner>/<repo>`);
     if (seen.has(slug)) throw new Error(`${slug} is listed twice`);
     for (const key of ["files", "historyFiles", "surfaces"]) {
       if (ticket[key] !== undefined && (!Array.isArray(ticket[key]) || ticket[key].some((entry) => typeof entry !== "string" || !entry))) {
@@ -269,7 +286,7 @@ function apartPairs(candidates, all, collisions) {
   for (const entry of candidates.apart ?? []) {
     const [a, b] = [bySlug.get(entry?.a), bySlug.get(entry?.b)];
     if (!a || !b || typeof entry.reason !== "string" || !entry.reason.trim()) throw new Error("an apart entry names two candidates and its reason");
-    const reasons = a.repo === b.repo ? joinReasons(a, b, collisions) : [];
+    const reasons = repositoryKey(a.repo) && repositoryKey(a.repo) === repositoryKey(b.repo) ? joinReasons(a, b, collisions) : [];
     if (reasons.length === 0) throw new Error(`${a.slug} and ${b.slug} are not related; there is nothing to keep apart`);
     if (!reasons.every((reason) => reason.endsWith("(history)"))) {
       throw new Error(`${a.slug} and ${b.slug} share ${reasons[0]}; only a pair related by history alone may be kept apart`);
@@ -355,7 +372,7 @@ function main(argv) {
   } });
   if (action === "group" && values.candidates) {
     const board = values.board ? readBoard(values.board) : { units: {}, names: [] };
-    const grouping = groupTickets(JSON.parse(readFileSync(values.candidates, "utf8")), board.units, board.names);
+    const grouping = groupTickets(JSON.parse(readFileSync(values.candidates, "utf8")), board.units, board.names, board.writers);
     for (const line of groupLines(grouping)) process.stdout.write(`${line}\n`);
     return 0;
   }

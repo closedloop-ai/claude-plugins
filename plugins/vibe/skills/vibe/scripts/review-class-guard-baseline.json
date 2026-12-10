@@ -60,6 +60,7 @@
     "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:FLAG_READ": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:ROLLOUT": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:EXCLUSION_PHRASE": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
+    "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:SEPARATION": "recognizes split language within a recorded operator exchange; the authorizing answer and exact ticket scope are checked separately",
     "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:TARGETED": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:WITHDRAWN": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:WITHDRAWN_HEADING": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",

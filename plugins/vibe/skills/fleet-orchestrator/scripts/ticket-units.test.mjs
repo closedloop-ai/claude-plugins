@@ -74,6 +74,19 @@ test('a related ticket arriving mid-flight folds into the running writer instead
   ]);
 });
 
+test('grouping does not fold a ticket into an open unit for a different repository', () => {
+  const units = { 'ISS-1': { tickets: ['ISS-1'], writer: 'w1', repo: APP } };
+  const candidates = { tickets: [ticket('ISS-1', { repo: 'o/infra', files: ['a.ts'] }), ticket('ISS-5', { repo: 'o/infra', files: ['a.ts'] })] };
+  for (const [repo, writers] of [[APP, {}], ['o/infra', { w1: { pr: '7', repo: APP } }]]) {
+    units['ISS-1'].repo = repo;
+    const grouping = groupTickets(candidates, units, Object.keys(units), writers);
+    assert.equal(grouping.units[0].inFlight, false);
+    assert.deepEqual(grouping.units[0].folds, []);
+    assert.deepEqual(grouping.units[0].tickets, ['ISS-1', 'ISS-5']);
+    assert.notEqual(grouping.units[0].name, 'ISS-1', 'the old unit name is still reserved');
+  }
+});
+
 test('two in-flight units that turn out related are reported as an overlap', () => {
   const units = { 'ISS-1': { tickets: ['ISS-1'], writer: 'w1', repo: APP }, 'ISS-2': { tickets: ['ISS-2'], writer: 'w2', repo: APP } };
   const lines = groupLines(groupTickets({ tickets: [ticket('ISS-1', { files: ['a.ts'] }), ticket('ISS-2', { files: ['a.ts'] })] }, units));
