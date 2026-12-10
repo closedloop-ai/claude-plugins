@@ -383,7 +383,11 @@ test("AC-101 the host probe runs its actor checks with node from the actor's PAT
   assert.deepEqual([calls[0].command, calls[0].args.length], ["node", 2], "the non-root check runs node from the actor's PATH");
   const control = calls.find(({ command }) => command === "unshare");
   assert.equal(control.args[control.args.indexOf("control-lane") + 1], "node", "the control namespace check execs node from the actor's PATH");
+  const pair = calls.find(({ command, args }) => command === "unshare" && args.at(-1).includes("3200"));
+  assert.match(pair.args.at(-1), /server\.listen\(\{ port, host: '::', ipv6Only: false \}/);
+  assert.match(pair.args.at(-1), /open\.push\(await bind\(port\)\);\s+open\.push\(await bind\(port \+ 1\)\);/);
   assert.equal(runtime.checks.nonRoot, true);
+  assert.equal(runtime.checks.controlPortPairs, true);
 });
 
 test("AC-101 the host probe fetches the pinned Playwright as root with the host network and the actor launches it offline; chromium1254 is the revision alone (chromium false in cse_0197q288)", (t) => {

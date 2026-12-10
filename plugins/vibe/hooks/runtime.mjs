@@ -4,7 +4,8 @@
 //
 // Contract 1: runHook({ event, input, core, report }) where `event` is the hook event name ("PreToolUse",
 // "PostToolUse", "PreCompact", "UserPromptSubmit", "SessionStart"), `input` the parsed stdin object, `core`
-// { root, version, contract } of the calling vibe-core, and `report(line)` the stderr writer. It returns what the
+// { root, version, contract, runtime } of the calling vibe-core, where runtime describes the installed layout
+// when available, and `report(line)` the stderr writer. It returns what the
 // loader prints: a string as plain text (PreCompact's compaction instructions), an object as JSON, or null for
 // nothing, as a promise. It never throws for a guard's failure (hook-dispatch.mjs runs each guard fail-open); an unknown event
 // returns null. A change to that shape is a new contract number, added here beside the old one.
@@ -20,10 +21,13 @@ const DISPATCH = Object.freeze(Object.assign(Object.create(null), {
   PreCompact: async () => { const { compactionInstructions } = await import("./context-guard.mjs"); return (input) => compactionInstructions(input); },
   UserPromptSubmit: async () => (await import("./user-prompt-submit.mjs")).userPromptSubmit,
   SessionStart: async () => (await import("./session-start.mjs")).sessionStart,
+  Stop: async () => (await import("./questions-desk-stop.mjs")).questionsDeskStop,
 }));
 
 /** Contract 1 output. Capable writers accept an optional afterOutput callback registration for pending receipts. */
 export async function runHook({ event, input, core, report = (line) => process.stderr.write(`${line}\n`), afterOutput }) {
   const load = DISPATCH[event];
-  return load ? (await load())(input ?? {}, report, afterOutput, { runtime: core?.runtime }) ?? null : null;
+  // Native Codex events use transcript approval, including when hooks run from a checkout.
+  const runtime = typeof input?.turn_id === "string" ? "codex" : core?.runtime;
+  return load ? (await load())(input ?? {}, report, afterOutput, { runtime }) ?? null : null;
 }

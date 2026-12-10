@@ -5,7 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
-import { planProblems, programRulingProblems, recordRulings, rulingProblems, sequencingRequirements, settlementProblems, uncitedExclusions, unratifiedSettlements, criteriaChangeProblems } from "./rulings-check.mjs";
+import { planProblems, programRulingProblems, recordRulings, rulingProblems, sequencingRequirements, settlementProblems, uncitedExclusions, unratifiedSettlements, criteriaChangeProblems, separationRuling } from "./rulings-check.mjs";
+
+test("ISS-15803 a recorded operator exchange authorizes only its exact requested separation", () => {
+  const record = (answer, question, source = "operator message: chat") =>
+    `- Ruling 2026-12-10 (${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}\n`;
+  const question = "Should ISS-15803 ship in a separate PR?";
+  assert.equal(separationRuling(record("yes", question), "yes", ["ISS-15803"])?.source, "chat");
+  assert.equal(separationRuling(record("yes", question), "yes", ["ISS-1580"]), null);
+  assert.equal(separationRuling(record("yes", "Is ISS-15803 ready for review?"), "yes", ["ISS-15803"]), null);
+  assert.equal(separationRuling(record("no", question), "no", ["ISS-15803"]), null);
+  assert.equal(separationRuling(record("yes", question, "operator message: orchestrator"), "yes", ["ISS-15803"]), null);
+});
 import { SETTLED_BY_ORCHESTRATOR, TRADE_TWIN, settledTicket } from "./settlement-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { readAssembled } from "../../vibe/scripts/skill-split.mjs";

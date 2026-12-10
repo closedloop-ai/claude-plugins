@@ -228330,21 +228330,29 @@ function comparePath(left, right) {
 
 // src/main-sync-input-origin.ts
 var OWNER_MS = 15 * 60 * 1e3;
-function prepareInputOrigins(value, before, producers) {
-  const root = value.place.root;
-  const attempt = randomUUID3();
-  const files = [];
-  const evidence = [];
-  const packages = [];
-  if (!producers.length) return proof();
+var identitySchema2 = external_exports.object({ headSha: commitSchema, treeSha: commitSchema, inputSha256: external_exports.string().regex(/^[a-f0-9]{64}$/) }).strict();
+var measureRequest = external_exports.object({ source: identitySchema2, producers: external_exports.array(external_exports.string().min(1).max(128)).max(16) }).strict();
+var measurementSchema = measureRequest.extend({ rows: external_exports.array(external_exports.object({
+  id: external_exports.string(),
+  expected: external_exports.array(originFileSchema).min(1).max(1e4),
+  owner: external_exports.array(producerInputSchema).max(1e4)
+}).strict()).max(16) }).strict();
+function pristineInputReport(root, raw, execute = canonicalRun(root)) {
+  const request = measureRequest.parse(raw);
+  const catalog = inputProducers(root);
+  const selected = new Set(request.producers);
+  const producers = catalog.filter((producer) => selected.delete(producer.id));
+  if (selected.size || producers.length !== request.producers.length) throw new MainSyncError("Unknown or duplicate pristine input producer");
+  assertTracked(root, request.source);
+  verifyProducerInputs(root, request.source.headSha, producers);
+  verifyReportProducerInputs(root, root, ReportExecutionOwner.Producer, producers.flatMap((producer) => producer.inputs));
+  return measurePristine(root, request.source, producers, execute);
+}
+function measurePristine(root, before, producers, run) {
   const needsCold = producers.some((producer) => producer.argv || producer.package);
   const cold = needsCold ? realpathSync12(mkdtempSync2(join18(tmpdir2(), "vibe-input-origin-"))) : void 0;
   let registered = false;
-  const commands = [];
-  const log = join18(value.place.dir, `vibe-input-origin-${attempt}.json`);
   try {
-    verifyProducerInputs(root, before.headSha, producers);
-    verifyReportProducerInputs(root, root, ReportExecutionOwner.Producer, producers.flatMap((producer) => producer.inputs));
     if (cold) {
       git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
       registered = true;
@@ -228363,11 +228371,57 @@ function prepareInputOrigins(value, before, producers) {
       run(cold, [...bootstrap]);
       assertTracked(cold, before);
     }
+    const rows = producers.map((producer) => {
+      const owner = producerOwnerInputs(cold ?? root, producer);
+      if (producer.argv && cold) run(cold, producer.argv);
+      if (cold) assertTracked(cold, before);
+      const expected = producer.strategy === "pure" ? pureOriginFiles(root, producer, before.headSha) : producerFiles(cold, producer);
+      if (!expected.length) throw new MainSyncError(`Canonical producer emitted no complete output set: ${producer.id}`, "NEEDS_CHANGE");
+      return { id: producer.id, owner, expected };
+    });
+    return { source: identitySchema2.parse(before), producers: producers.map((producer) => producer.id), rows };
+  } finally {
+    if (registered && cold) {
+      try {
+        git(root, ["worktree", "remove", "--force", cold], { timeout: OWNER_MS });
+      } catch {
+        throw new MainSyncError("Owned validation checkout cleanup is unproven; preserve its operation evidence");
+      }
+    } else if (cold) rmSync5(cold, { recursive: true });
+  }
+}
+function boundPristineReport(raw, source, producers) {
+  const report = measurementSchema.parse(raw);
+  const ids = producers.map((producer) => producer.id);
+  if (report.source.headSha !== source.headSha || report.source.treeSha !== source.treeSha || report.source.inputSha256 !== source.inputSha256 || JSON.stringify(report.producers) !== JSON.stringify(ids) || JSON.stringify(report.rows.map((row) => row.id)) !== JSON.stringify(ids)) {
+    throw new MainSyncError("Pristine input report names different committed inputs or producer set", "NEEDS_CHANGE");
+  }
+  for (const [index, row] of report.rows.entries()) {
+    const producer = producers[index];
+    if (new Set(row.expected.map((file) => file.path)).size !== row.expected.length || row.expected.some((file) => !producer.roots.some((root) => file.path === root || file.path.startsWith(root + "/"))) || !producer.package && row.owner.length) throw new MainSyncError("Pristine report includes an undeclared or duplicate file", "NEEDS_CHANGE");
+  }
+  return report;
+}
+function prepareInputOrigins(value, before, producers, capture) {
+  const root = value.place.root;
+  const attempt = randomUUID3();
+  const files = [];
+  const evidence = [];
+  const packages = [];
+  if (!producers.length) return proof();
+  const commands = [];
+  const log = join18(value.place.dir, `vibe-input-origin-${attempt}.json`);
+  const run = canonicalRun(root, commands, log);
+  let measurement;
+  try {
+    verifyProducerInputs(root, before.headSha, producers);
+    verifyReportProducerInputs(root, root, ReportExecutionOwner.Producer, producers.flatMap((producer) => producer.inputs));
+    const source = { headSha: before.headSha, treeSha: before.treeSha, inputSha256: before.inputSha256 };
+    measurement = capture ? boundPristineReport(capture({ source, producers: producers.map((producer) => producer.id) }), source, producers) : measurePristine(root, source, producers, run);
     const prepared = [];
-    for (const producer of producers) {
-      producerPackage(cold ?? root, producer);
+    for (const [index, producer] of producers.entries()) {
       const sourceOwner = producerPackage(root, producer);
-      const expectedOwner = producerOwnerInputs(cold ?? root, producer);
+      const { owner: expectedOwner, expected } = measurement.rows[index];
       const ownerInputs = producerOwnerInputs(root, producer, new Set(expectedOwner.map((file) => file.path)));
       if (JSON.stringify(ownerInputs) !== JSON.stringify(expectedOwner)) {
         throw new MainSyncError(`Selected installed producer differs from the pristine locked owner: ${producer.id}`, "NEEDS_CHANGE");
@@ -228380,10 +228434,6 @@ function prepareInputOrigins(value, before, producers) {
         if (!previous) packages.push(packed);
         ownerPath = packed.path;
       }
-      if (producer.argv && cold) run(cold, producer.argv);
-      if (cold) assertTracked(cold, before);
-      const expected = producer.strategy === "pure" ? pureOriginFiles(root, producer, before.headSha) : producerFiles(cold, producer);
-      if (!expected.length) throw new MainSyncError(`Canonical producer emitted no complete output set: ${producer.id}`, "NEEDS_CHANGE");
       const names = new Set(expected.map((file) => file.path));
       const actual = producerFiles(root, producer, names);
       const stale = !sameOriginFiles(actual, expected) && isRefreshable(producer);
@@ -228428,13 +228478,6 @@ function prepareInputOrigins(value, before, producers) {
     return proof();
   } finally {
     writeLog();
-    if (registered && cold) {
-      try {
-        git(root, ["worktree", "remove", "--force", cold], { timeout: OWNER_MS });
-      } catch {
-        throw new MainSyncError("Owned validation checkout cleanup is unproven; preserve its operation evidence");
-      }
-    } else if (cold) rmSync5(cold, { recursive: true });
   }
   function proof() {
     return {
@@ -228450,9 +228493,11 @@ function prepareInputOrigins(value, before, producers) {
     };
   }
   function writeLog() {
-    writeFileSync6(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, ...cold ? { scratch: cold } : {}, commands }), { mode: 384 });
+    writeFileSync6(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, ...capture && measurement ? { remoteMeasurement: measurement } : {}, commands }), { mode: 384 });
   }
-  function run(cwd, argv) {
+}
+function canonicalRun(root, commands = [], log) {
+  return (cwd, argv) => {
     const owner = argv[0] === "bash" ? ReportExecutionOwner.Bootstrap : ReportExecutionOwner.Producer;
     verifyReportExecution(root, cwd, owner, argv, cwd);
     const executable = argv[0] === "node" ? process.execPath : argv[0];
@@ -228462,9 +228507,9 @@ function prepareInputOrigins(value, before, producers) {
       const command = argv.slice(0, 4).join(" ");
       const lastLine = (result.stderr ?? "").trim().split("\n").at(-1)?.slice(0, 300);
       const cause = result.error && "code" in result.error && result.error.code === "ETIMEDOUT" ? `timed out after ${OWNER_MS / 6e4} minutes` : `exited ${result.status ?? result.signal}${lastLine ? `: ${lastLine}` : ""}`;
-      throw new MainSyncError(`Canonical generated-input producer ${command} ${cause}; private log ${log}`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Canonical generated-input producer ${command} ${cause}${log ? `; private log ${log}` : ""}`, "NEEDS_CHANGE");
     }
-  }
+  };
 }
 function assertTracked(root, before) {
   const after = trackedInputs(root);
@@ -228924,9 +228969,11 @@ var requestSchema2 = external_exports.object({
   witness: validationWitnessSchema,
   commands: storedValidationRecipeSchema.shape.commands,
   e2eLimitations: storedValidationRecipeSchema.shape.e2eLimitations,
-  leadProvider: leadProviderSchema.optional()
+  leadProvider: leadProviderSchema.optional(),
+  pristineProducers: external_exports.array(external_exports.string().min(1).max(128)).max(16).optional(),
+  recipeReserves: storedValidationRecipeSchema.pick({ recovery: true, comparison: true }).strict().optional()
 }).strict();
-function exactTreeRequest(gitDir, witness) {
+function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
   const state = mainSyncStateSchema.parse(readPrivateJson(join21(gitDir, MAIN_SYNC_FILE)));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
@@ -228936,8 +228983,35 @@ function exactTreeRequest(gitDir, witness) {
     mainSha: receipt.mainSha,
     witness: checked,
     commands: receipt.recipe.commands,
-    e2eLimitations: receipt.recipe.e2eLimitations
+    e2eLimitations: receipt.recipe.e2eLimitations,
+    ...cloud ? {
+      recipeReserves: { recovery: receipt.recipe.recovery, comparison: receipt.recipe.comparison },
+      pristineProducers: receipt.inputs?.producers.map((row) => row.id) ?? []
+    } : {}
   };
+}
+function prepareExactTreeCloudInputs(raw, dir) {
+  const request = requestSchema2.parse(raw);
+  assertRecipeDigest(request);
+  const { witness, pristineProducers = [] } = request;
+  const identity = trackedInputs(dir);
+  if (identity.headSha !== witness.headSha || identity.treeSha !== witness.treeSha || gitLines(dir, ["status", "--porcelain", "--untracked-files=normal"]).some(Boolean)) {
+    throw new MainSyncError("Claude main-sync input preparation requires the clean exact validation head", "NEEDS_CHANGE");
+  }
+  const selected = new Set(pristineProducers);
+  const producers = inputProducers(dir).filter((producer) => selected.delete(producer.id));
+  if (selected.size || producers.length !== pristineProducers.length) throw new MainSyncError("Claude main-sync request names unknown or duplicate producers");
+  verifyProducerInputs(dir, witness.headSha, producers);
+  verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producers.flatMap((producer) => producer.inputs));
+  for (const producer of producers) {
+    if (producer.strategy === "pure" && isRefreshable(producer)) refreshPureOutput(dir, producer, witness.headSha);
+    else if (producer.argv) {
+      verifyReportExecution(dir, dir, ReportExecutionOwner.Producer, producer.argv);
+      const command = { argv: producer.argv, timeoutMs: MAX_CHECK_MS };
+      const result = runCommand(command, dir, checkEnvironment(process.env, command));
+      if (result.exitCode !== 0) throw new MainSyncError(`Claude main-sync could not recreate ${producer.id} (exit ${result.exitCode})`);
+    }
+  }
 }
 function exactTreeReport(raw, {
   dir,
@@ -228952,6 +229026,7 @@ function exactTreeReport(raw, {
   now = () => (/* @__PURE__ */ new Date()).toISOString()
 }) {
   const request = requestSchema2.parse(raw);
+  if (request.recipeReserves) assertRecipeDigest(request);
   const { witness } = request;
   const before = treeOf(git5, dir);
   if (before.head !== witness.headSha) throw new MainSyncError(`The proof worktree is at another head (${before.head}) than the witness (${witness.headSha})`);
@@ -228974,6 +229049,11 @@ function exactTreeReport(raw, {
     checkedAt: now(),
     e2eLimitations: request.e2eLimitations
   } };
+}
+function assertRecipeDigest(request) {
+  if (!request.recipeReserves || recipeIdentity({ ...request, ...request.recipeReserves }) !== request.witness.recipeSha256) {
+    throw new MainSyncError("Exact-tree command matrix differs from its validation witness", "NEEDS_CHANGE");
+  }
 }
 function requestArgument(request) {
   return Buffer.from(JSON.stringify(request), "utf8").toString("base64");
@@ -229203,7 +229283,7 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     rmSync6(temporary, { recursive: true, force: true });
   }
 }
-function prepareMainSyncInputs(raw) {
+function prepareMainSyncInputs(raw, capture) {
   const value = syncContext(raw, "inputs");
   const identity = inspectInputInventory(value.place.root);
   const file = join22(value.place.dir, MAIN_SYNC_FILE);
@@ -229213,7 +229293,7 @@ function prepareMainSyncInputs(raw) {
   if (previous && (!value.context.mainSyncTransactionId || previous.transactionId !== value.context.mainSyncTransactionId)) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
-  const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers);
+  const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
   const state = {
     version: 1,
     phase: "input-readiness",
@@ -229247,6 +229327,109 @@ function prepareMainSyncInputs(raw) {
     generatedFiles: inputs.files.length,
     ...witness ? { validationWitness: witness } : {}
   };
+}
+function runFleetPristineInputs(raw, { fleetDir, owner, proofWorktree }) {
+  if (!isAbsolute6(fleetDir) || !isAbsolute6(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
+    throw new MainSyncError("Main-sync fleet inputs need an absolute program and proof path and a fleet owner");
+  }
+  const value = syncContext(raw, "inputs");
+  const root = value.place.root;
+  const fleet = fileURLToPath5(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
+  return prepareMainSyncInputs(raw, (request) => {
+    const leadProvider = portableLeadProvider(sessionBinding(root));
+    const encoded = Buffer.from(JSON.stringify({ request, leadProvider })).toString("base64");
+    const execution = spawnSync10(
+      "bash",
+      [
+        fleet,
+        fleetDir,
+        "remote",
+        "slot",
+        "heavy",
+        owner,
+        proofWorktree,
+        "--expected-head",
+        request.source.headSha,
+        "--shipped-plugin-script",
+        "fleet-orchestrator/scripts/exact-tree-check.mjs",
+        "main-sync-inputs",
+        "--request-base64",
+        encoded
+      ],
+      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 60 * 6e4, maxBuffer: REMOTE_REPORT_MAX_BYTES }
+    );
+    if (execution.error || execution.status !== 0) {
+      throw new MainSyncError(`Fleet pristine input measurement did not finish (${execution.error?.message ?? execution.status})`, "NEEDS_CHANGE");
+    }
+    const lines = execution.stdout.split("\n").filter((line) => line.startsWith("PRISTINE-INPUT-REPORT "));
+    if (lines.length !== 1) throw new MainSyncError("Fleet input measurement returned no unique pristine report", "NEEDS_CHANGE");
+    return JSON.parse(lines[0].slice("PRISTINE-INPUT-REPORT ".length));
+  });
+}
+function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
+  const options = external_exports.object({
+    branch: external_exports.string(),
+    model: external_exports.string(),
+    resultBranch: external_exports.string().regex(/^proof\/[\w.-]+$/),
+    tool: external_exports.object({ commit: external_exports.string().regex(/^[a-f0-9]{40}$/), ref: external_exports.string() }).strict()
+  }).strict().parse(cloudOptions);
+  const input = mainSyncInputSchema.parse(raw);
+  const value = syncContext(input, "validate");
+  const receipt = requireSyncReceipt(value);
+  const root = value.place.root;
+  const stored = receipt.recipe;
+  const witness = value.context.mainSyncValidation;
+  if (!stored || !witness || !isAncestor(root, receipt.mainSha)) {
+    throw new MainSyncError("Claude main-sync validation requires the current committed transaction and readiness witness", "NEEDS_CHANGE");
+  }
+  verifyRecipeWitness(stored, witness, receipt.transactionId);
+  const identity = committedInputs(root);
+  if (identity.headSha !== witness.headSha || identity.treeSha !== witness.treeSha || identity.inputSha256 !== witness.inputSha256) {
+    throw new MainSyncError("Claude main-sync witness no longer matches local inputs", "NEEDS_CHANGE");
+  }
+  const request = {
+    provider: "claude",
+    worktree: root,
+    commit: witness.headSha,
+    branch: options.branch,
+    model: options.model,
+    lanes: [{ name: "main-sync" }],
+    mainSync: { witness, tool: options.tool },
+    resultArtifact: { path: "vibe-main-sync-report.json", branch: options.resultBranch }
+  };
+  const temporary = mkdtempSync3(join22(tmpdir3(), "vibe-main-sync-cloud-"));
+  try {
+    const file = join22(temporary, "request.json");
+    writeFileSync8(file, JSON.stringify(request), { mode: 384, flag: "wx" });
+    const worker = fileURLToPath5(new URL("../../../../lib/vibe/scripts/cloud-worker.mjs", import.meta.url));
+    const execution = execute(process.execPath, [worker, "validate", "--request", file], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+      timeout: 105 * 6e4,
+      maxBuffer: REMOTE_REPORT_MAX_BYTES
+    });
+    if (execution.error || execution.status !== 0) throw new MainSyncError("Claude validation did not return a completed main-sync report", "NEEDS_CHANGE");
+    const exported = external_exports.object({
+      provider: external_exports.literal("claude"),
+      commit: external_exports.literal(witness.headSha),
+      sessionId: external_exports.string().min(1),
+      passed: external_exports.literal(true),
+      lanes: external_exports.array(external_exports.object({
+        name: external_exports.literal("main-sync"),
+        ranOn: external_exports.literal("claude-cloud"),
+        exitCode: external_exports.literal(0)
+      })).length(1),
+      artifact: external_exports.object({ path: external_exports.literal(request.resultArtifact.path), branch: external_exports.literal(options.resultBranch), result: external_exports.unknown() })
+    });
+    const result = exported.safeParse(capturedJson(String(execution.stdout)));
+    if (!result.success) {
+      throw new MainSyncError("Claude did not export the exact main-sync validation artifact", "NEEDS_CHANGE");
+    }
+    return recordRemoteMainSync({ ...input, report: result.data.artifact.result }, "claude-cloud");
+  } finally {
+    rmSync6(temporary, { recursive: true, force: true });
+  }
 }
 function prepareMainSync(raw) {
   const value = syncContext(raw, "prepare");
@@ -229369,7 +229552,7 @@ function validateMainSync(raw) {
   saveSyncReceipt(value.place.dir, next);
   return validationResult(value, receipt, validation, ciEvidence);
 }
-function recordRemoteMainSync(raw) {
+function recordRemoteMainSync(raw, transport = "fleet") {
   const { report, ...input } = mainSyncRemoteInputSchema.parse(raw);
   const remote = report.validation;
   const failing = remote.commands.find((command) => command.exitCode !== 0);
@@ -229384,7 +229567,7 @@ function recordRemoteMainSync(raw) {
   if (JSON.stringify(recipe.commands.map(commandIdentity)) !== JSON.stringify(remote.commands.map(commandIdentity)) || JSON.stringify(recipe.e2eLimitations) !== JSON.stringify(remote.e2eLimitations)) {
     throw new MainSyncError("Remote check report ran another matrix than this session's recipe", "NEEDS_CHANGE");
   }
-  if (!heavyWorkBarred(process.env, value.place.root)) {
+  if (transport === "fleet" && !heavyWorkBarred(process.env, value.place.root)) {
     throw new MainSyncError(
       "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
       "NEEDS_CHANGE"
@@ -229410,7 +229593,7 @@ function recordRemoteMainSync(raw) {
   const commands = remote.commands.map(({ logText, ...command }, index) => {
     const log = join22(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
     writeFileSync8(log, logText, { mode: 384 });
-    return { ...command, log, remote: { host: report.host, commit: remote.headSha, logSha256: command.sha256 } };
+    return { ...command, log, remote: { host: transport === "claude-cloud" ? transport : report.host, commit: remote.headSha, logSha256: command.sha256 } };
   });
   const validation = {
     headSha: identity.headSha,
@@ -229710,8 +229893,11 @@ export {
   gitLines,
   mainSyncFailure,
   pathFilteredPullRequestWorkflows,
+  portableLeadProvider,
+  prepareExactTreeCloudInputs,
   prepareMainSync,
   prepareMainSyncInputs,
+  pristineInputReport,
   pushMainSync,
   readFleetMainSyncReport,
   readMainSyncInput,
@@ -229719,7 +229905,9 @@ export {
   recordRemoteMainSync,
   reportLine,
   requestArgument,
+  runCloudMainSync,
   runFleetMainSync,
+  runFleetPristineInputs,
   runLeftovers,
   validateMainSync,
   workflowLaneDefinitions

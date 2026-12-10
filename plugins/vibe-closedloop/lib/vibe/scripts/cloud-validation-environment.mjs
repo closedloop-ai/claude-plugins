@@ -20,7 +20,7 @@ const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 const PROOF_MAX_MS = 30 * 60_000;
 const SHA = /^[a-f0-9]{40}$/;
 const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
-const OPTIONAL_PROOF_KEYS = ["controlNamespace", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
+const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
@@ -153,7 +153,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     const operations = steps.map(command => commandScope(command,read));
     const scope = (lane.workflow ? [lane.name, ...operations] : operations).join(" ");
     const capabilities = ordinary ? [...AFFECTED].filter(([, pattern]) => pattern.test(scope)).map(([kind]) => kind) : [];
-    if (capabilities.includes("controlNamespace")) capabilities.push("nonRoot","ports");
+    if (capabilities.includes("controlNamespace")) capabilities.push("controlPortPairs", "nonRoot", "ports");
     if (capabilities.includes("chromium")) capabilities.push("chromium1254");
     if (ordinary && requiresSetup && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")) capabilities.push("workspace");
     // A containerized lane starts the daemon itself when none runs (cloud-validation-e2e.mjs dockerStartCommand, default
@@ -200,6 +200,14 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   const proof = exact && now <= expiresAt ? record : null;
   const line = probeFailureLine(proof?.failureLine, { redact: redactSecrets });
   const failures = line ? JSON.parse(line.slice(FAILURES_LABEL.length + 1)) : {};
+  const refusedControl = affected.filter(({ capabilities }) => capabilities.includes("controlPortPairs") &&
+    (proof?.checks?.controlNamespace !== true || proof.checks.controlPortPairs !== true));
+  if (refusedControl.length) {
+    const detail = failures.controlPortPairs ? capabilityRefusal("controlPortPairs", failures)
+      : failures.controlNamespace ? capabilityRefusal("controlNamespace", failures)
+      : "the exact host probe has no successful fixed-range dual-stack pair measurement";
+    throw new Error(`CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2 (remote slot heavy). ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}.`);
+  }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
     const missing = capabilities.filter((key) => proof?.checks?.[key] !== true).map((key) => {

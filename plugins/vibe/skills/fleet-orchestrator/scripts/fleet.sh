@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [codex-session.mjs options]
+#        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
 #        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | local stop-owned <pid> | remote stop-owned <pid> <owner>
@@ -865,6 +866,7 @@ case "$action" in
   stop-owned) [ "$where" = remote ] || usage; stop_owned_remote "$@" ;;
   scratch-run) [ "$where" = remote ] || usage; scratch_run_remote "$@" ;;
   session) session "$@" ;;
+  helper) [ "$where" = local ] || usage; exec node "$here/codex-disjoint-helper.mjs" "$orch" "$@" ;;
   slot) slot "$@" ;;
   review) remote_review "$@" ;;
   cleanup) cleanup "$@" ;;

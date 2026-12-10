@@ -11,6 +11,7 @@ import { CACHED_RESULT } from "./lane-cache.mjs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { startDetached } from "./setup-ctl.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -26,6 +27,30 @@ export function laneRunOutcome({ status, signal }, { fleet = false } = {}) {
   if (status > 128 && status <= 128 + 64) return { result: "interrupted", reason: `killed by signal ${status - 128}` };
   if (fleet && FLEET_REFUSALS.has(status)) return { result: "refused", reason: `fleet slot exit ${status}: ${FLEET_REFUSALS.get(status)}` };
   return { result: status === 0 ? "pass" : "fail", reason: null };
+}
+
+/** Retries only fleet's no-start admission exit. An exited payload's reserved codes are remapped before this boundary. */
+export async function retryRemoteAdmission(execute, { sleep = delay, notify = () => {} } = {}) {
+  const backoff = [1000, 2000, 4000, 8000, 16000];
+  for (const ms of backoff) {
+    const run = await execute();
+    if (run.status !== 75) return run;
+    notify({ result: "not-started", reason: "busy fleet slot", retryInMs: ms });
+    await sleep(ms);
+  }
+  return execute();
+}
+
+/** Let every selected lane reach admission, including after an earlier lane's bounded retry budget expires. */
+export async function runRemoteLaneQueue(lanes, execute, report) {
+  let exit = 0;
+  for (const lane of lanes) {
+    const status = await execute(lane);
+    const outcome = laneRunOutcome({ status }, { fleet: true });
+    report(lane, outcome.result === "refused" ? "not-started" : outcome.result);
+    if (status !== 0 && (exit === 0 || exit === 75)) exit = status;
+  }
+  return exit;
 }
 
 /** The record a lane run writes while it runs, so a run killed with its process is reported interrupted. */

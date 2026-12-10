@@ -1,0 +1,25 @@
+name: Vibe Core Change
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibe-core-change-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  vibe-core-change:
+    name: Vibe Core Change
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node tools/plugin-manifests/vibe-core-pr-check.mjs

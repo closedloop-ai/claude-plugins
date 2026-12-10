@@ -87,6 +87,7 @@ import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-pro
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
 export const MAX_WALL_MS = 100 * 60 * 1000;
@@ -822,6 +823,8 @@ async function main(argv) {
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
 export function validationLanes(request) {
+  const mainSync = cloudMainSyncLane(request);
+  if (mainSync) return { lanes: [mainSync], laneSource: null };
   const read = (file) => committedFile(request.worktree, request.commit, file);
   if (request.laneSource === undefined) {
     const lanes = directValidationLanes(request, { readCommitted: read, currentHead: () => git(request.worktree, ["rev-parse", "HEAD"]) });
@@ -931,7 +934,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const legacyArtifact = artifact && !outcomeArtifact(request);
   const subject = {...request,repository:requireRepository(request)};
   const compact = resolved.laneSource && !managedHost ? compactWorkflowBrief(subject,resolved.lanes,requestKey,file=>committedFile(request.worktree,request.commit,file),legacyArtifact) : null;
-  const ordinary = resolved.lanes.filter(lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite);
+  const mainSync = resolved.lanes.find(lane => lane.mainSync);
+  const ordinary = resolved.lanes.filter(lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync);
   const portable = !compact && !managedHost && ordinary.some(lane => !syntaxOnlyLane(lane.command));
   if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinary.includes(lane))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
@@ -949,7 +953,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
-    compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
+    (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
@@ -1015,7 +1019,8 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   if (managedHost) checkStreamDirectories(lanes);
   validatePrerequisiteOutcomes(resolved.lanes, lanes);
   const { host, remote, origin, gitTree } = result.provenance;
-  const validatedTree = resolved.laneSource ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
+  const validatedTree = resolved.laneSource || gitTree !== undefined
+    ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   return { commit: request.commit, branch: request.branch, repository: request.repository,
     provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) }, lanes,
@@ -1276,7 +1281,10 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, freshProbe, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
-      if (outcomeArtifact(routed) && proofGit(request.worktree,["ls-remote","--refs","origin","refs/heads/"+routed.resultArtifact.branch])) throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
+      if ((outcomeArtifact(routed) || routed.mainSync) &&
+          proofGit(request.worktree, ["ls-remote", "--refs", "origin", "refs/heads/" + routed.resultArtifact.branch])) {
+        throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
+      }
       const managedHost = admission();
       const outcomeTransport=routed.resultArtifact && !outcomeArtifact(routed) ? "eval-artifact" : MACHINE_OUTCOMES;
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;

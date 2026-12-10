@@ -17,6 +17,8 @@ export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { hostPayloadLaunch } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
+import { parseTargetedSpecs, targetedCommand, targetedEnvironmentProblem } from "./lane-targeted-command.mjs";
+import { cloudStepAlias } from "./lane-cloud-receipt.mjs";
 
 export const E2E_SELECTION_KEYS = Object.freeze([
   "E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_SHARD",
@@ -68,11 +70,15 @@ export function witnessRun(values, source) {
 /** Execute a local lane and return the evidence the lane recorder can attach directly. */
 export function witnessedLaneRun(values, source) {
   const command = values.command.trim();
+  const targetedSpecs = values["targeted-specs"] === undefined ? null : parseTargetedSpecs(values["targeted-specs"]);
+  const targeted = targetedSpecs && targetedCommand(command, targetedSpecs);
+  const selectionProblem = targeted && targetedEnvironmentProblem(process.env);
+  if (selectionProblem) throw new Error(selectionProblem);
   const outcomes = values.outcomes && path.resolve(values.outcomes);
   if (outcomes && existsSync(outcomes)) throw new Error(`--outcomes ${outcomes} already exists; move an earlier run's report away, so the file is the one this run writes`);
   const stem = path.join(witnessDirectory(values.worktree), "lane");
   const startedAt = new Date().toISOString();
-  const launch = hostPayloadLaunch("sh", ["-c", command], { cwd: values.worktree });
+  const launch = hostPayloadLaunch("sh", ["-c", targeted?.command ?? command], { cwd: values.worktree });
   const gitTree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   const log = openSync(`${stem}.log`, "wx", 0o600);
   let result;
@@ -89,7 +95,9 @@ export function witnessedLaneRun(values, source) {
   if (result.error) throw result.error;
   const packageKeys = WHOLE_PACKAGE_COMMAND.test(command) ? PACKAGE_SELECTION_KEYS : [];
   const environment = witnessEnvironment([...(values.env ?? []), ...packageKeys], launch.env);
+  if (targeted) environment[targeted.selector] = targeted.value;
   const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
+    ...(targeted ? { targetedSpecs, executedCommand: targeted.command } : {}),
     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   return { status: result.status, signal: result.signal, recorded: { witness: evidenceFingerprint(`${stem}.json`), environment } };
@@ -158,19 +166,25 @@ export function remoteRun(values, source, cloudEvidence) {
     let result;
     try { result = JSON.parse(readEvidence(cloudEvidence.path, cloudEvidence).text); }
     catch (error) { throw new Error(`cloud lane result is not readable JSON: ${error.message}`); }
+    const command = values.command.trim();
+    const alias = cloudStepAlias(values.worktree, source.head, command);
+    const cloudCommand = alias ?? command;
     let report;
-    try { report = JSON.parse(readFileSync(values.report, "utf8")); }
-    catch { throw new Error("a cloud lane result needs the verified JSON workflow --report"); }
-    const expected = report?.matches?.filter((item) => item?.command === values.command.trim()) ?? [];
+    if (!alias) {
+      try { report = JSON.parse(readFileSync(values.report, "utf8")); }
+      catch { throw new Error("a cloud lane result needs the verified JSON workflow --report"); }
+    }
+    const expected = report?.matches?.filter(item => item?.command === command) ?? [];
     const repository = githubRepository(git(values.worktree, ["config", "--get", "remote.origin.url"]));
-    const lane = Array.isArray(result?.lanes) ? result.lanes.find((item) => item?.command === values.command.trim()) : null;
+    const found = Array.isArray(result?.lanes) ? result.lanes.filter(item => item?.command === cloudCommand) : [];
+    const lane = found.length === 1 ? found[0] : null;
     if (!repository || result?.repository !== repository || githubRepository(result?.provenance?.origin ?? "") !== repository) {
       throw new Error("cloud lane result repository differs from this worktree's GitHub origin");
     }
     if (result?.commit !== source.head || result?.provenance?.commit !== source.head || result?.provenance?.remote !== "true") {
       throw new Error("cloud lane result commit/provenance differs from the clean recorded source");
     }
-    if (expected.length !== 1 || lane?.name !== expected[0].name || !isDeepStrictEqual(result?.laneSource, report.source)) {
+    if (!alias && (expected.length !== 1 || lane?.name !== expected[0].name || !isDeepStrictEqual(result?.laneSource, report.source))) {
       throw new Error("cloud lane result differs from the verified workflow lane name/source");
     }
     if (!RUNNER_HOST.test(result?.provenance?.host ?? "") || lane?.passed !== true || lane?.exitCode !== 0 || values.result !== "pass") {
@@ -178,7 +192,7 @@ export function remoteRun(values, source, cloudEvidence) {
     }
     const tree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
     return { host: result.provenance.host, repository, proofCommit: source.head, gitTree: tree,
-      command: values.command.trim(), lane: lane.name, source: "cloud-worker" };
+      command, ...(alias ? { cloudCommand } : {}), lane: lane.name, source: "cloud-worker" };
   }
   if (["ran-on", "proof-commit", "git-tree"].every((key) => values[key] === undefined)) return null;
   if (values.source) throw new Error("record --ran-on binds by Git tree; it never takes --source");

@@ -8,7 +8,7 @@ const LIMIT = 400;
 export const OUTCOME_LOG_LIMIT = LIMIT;
 const HEX = /^[a-f0-9]{64}$/;
 const DIRECTORY = /^\/tmp\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
-const CHECKS = [
+const REQUIRED_CHECKS = [
   "workspace",
   "nonRoot",
   "ports",
@@ -25,6 +25,8 @@ const CHECKS = [
   "node24",
   "pnpm",
 ];
+// Preserve all historical V1 bit positions. Old probe records decode without the new measurement.
+const CHECKS = [...REQUIRED_CHECKS, "controlPortPairs"];
 const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
 const UNSTARTED_LANE = "the managed runner stopped before this lane started";
 const incompleteManagedLane = (diagnosis) => diagnosis === INTERRUPTED_LANE || diagnosis === UNSTARTED_LANE;
@@ -96,7 +98,8 @@ function sets(values, keys, test) {
 }
 /** A measured NO is valid. A successful canonical probe must have actually emitted every promised field. */
 function completeProbe(checks, capabilities) {
-  if (!CHECKS.every(key=>typeof checks?.[key]==="boolean") ||
+  if (!REQUIRED_CHECKS.every(key=>typeof checks?.[key]==="boolean") ||
+      (Object.hasOwn(checks, "controlPortPairs") && typeof checks.controlPortPairs !== "boolean") ||
       !STATUS.every(key=>capabilities?.[key]==="YES" || capabilities?.[key]==="NO")) fail("incomplete canonical capability measurements");
 }
 

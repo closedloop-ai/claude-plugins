@@ -12,8 +12,9 @@
 //   <fleetHome>/current                                                   the program of a chat with none bound
 //   <fleetHome>/programs/<slug>/                                          that program's state
 //
-// Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--home <fleetHome>]
+// Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--questions-desk <address>] [--home <fleetHome>]
 //        fleet-home.mjs shape no-writer|one-writer|fleet [--home <fleetHome>]
+//        fleet-home.mjs questions-desk <address> [--home <fleetHome>]
 //        fleet-home.mjs close [--home <fleetHome>]
 //        fleet-home.mjs resume [<slug> [--takeover]] [--home <fleetHome>]
 //        fleet-home.mjs check [--home <fleetHome or program dir>]
@@ -93,6 +94,7 @@ import { scheduleWorkerCheck, workerCheckHeartbeat } from "./worker-check-schedu
 import { vibeScriptPath } from "../../../shared/vibe-install.mjs";
 import { COMPACT_WINDOW_RANGE } from "../../../skills/vibe/scripts/session-context.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { regularJson, writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 
 export const REUSABLE = ["config.env", "standing-rulings.md", "lessons.md", "handover.md", "context-guard.json", "current", "programs"];
 const PROGRAM_DIRS = ["sessions", "prompts", "requests", "findings", "evidence"];
@@ -211,7 +213,7 @@ export function resumeLines(home, { env = process.env, chat = commandChat(env) }
     if (String(error?.message).startsWith("UNBOUND")) return [...lines, error.message, ...programLines(home, env)];
   }
   if (!resolved.program) return [...lines, `NO-ACTIVE-PROGRAM: start one with fleet-home.mjs start <slug>; it reads no earlier program's state`];
-  lines.push(`ACTIVE ${resolved.program} ${resolved.dir}`, shapeLine(resolved.dir), pluginVersionLine(resolved.dir));
+  lines.push(`ACTIVE ${resolved.program} ${resolved.dir}`, shapeLine(resolved.dir), ...deskLines(resolved.dir), pluginVersionLine(resolved.dir));
   const workerCheck = workerCheckHeartbeat(resolved.dir);
   if (!workerCheck.ok) lines.push(workerCheck.line);
   // Each chat writes its own program's handover (fleet-handoff.mjs); the home's shared one is read only while a program has none.
@@ -284,7 +286,28 @@ export function programShape(programDir) {
 /** Records a program's shape. */
 export function setShape(programDir, shape) {
   requireShape(shape);
-  writeFileSync(path.join(programDir, "program.json"), `${JSON.stringify({ shape }, null, 2)}\n`);
+  updateProgram(programDir, { shape });
+}
+
+function updateProgram(dir, update) {
+  const file = path.join(dir, "program.json");
+  const program = existsSync(file) ? regularJson(file) : {};
+  writeAtomic(file, { ...program, ...update });
+}
+
+const DESK_ADDRESS = /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$/;
+
+/** The address recorded by the program holder, independent of conversation history. */
+export function questionsDesk(dir) {
+  try {
+    const desk = regularJson(path.join(dir, "program.json")).questionsDesk;
+    return typeof desk === "string" && DESK_ADDRESS.test(desk) ? desk : null;
+  } catch { return null; }
+}
+
+export function deskLines(dir) {
+  const desk = questionsDesk(dir);
+  return desk ? [`QUESTIONS-DESK ${desk}`] : [];
 }
 
 function requireShape(shape) {
@@ -518,6 +541,7 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     install: { type: "boolean" }, bin: { type: "string" }, takeover: { type: "boolean" },
     successor: { type: "string" }, mesh: { type: "string" }, peer: { type: "string", multiple: true }, cron: { type: "string", multiple: true },
     notes: { type: "string" }, told: { type: "string" }, via: { type: "string" }, "cron-deleted": { type: "string" },
+    "questions-desk": { type: "string" },
     "stop-watcher": { type: "boolean" }, check: { type: "boolean" },
   } });
   const chat = commandChat(env);
@@ -525,8 +549,11 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
   const print = (lines) => process.stdout.write(lines.map((line) => `${line}\n`).join(""));
   if (command === "start") {
     if (!positionals[0]) throw new Error("Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--home <fleetHome>]");
+    const desk = values["questions-desk"];
+    if (desk !== undefined && !DESK_ADDRESS.test(desk)) throw new Error("--questions-desk needs a teammate name or address");
     const { dir, takenFrom } = startProgram(home, positionals[0], values.shape, { env, chat, takeover: values.takeover });
-    print([`started ${dir}`, shapeLine(dir), ...takenFrom.map((other) => `TAKEOVER ${other}: that chat ran ${positionals[0]}; if it is still open, stop it there`),
+    if (desk) updateProgram(dir, { questionsDesk: desk });
+    print([`started ${dir}`, shapeLine(dir), ...deskLines(dir), ...takenFrom.map((other) => `TAKEOVER ${other}: that chat ran ${positionals[0]}; if it is still open, stop it there`),
       ...(chat ? [`BOUND ${positionals[0]} ${chat}`] : []), ...scheduleLines(home, chat, env, spawnLoop)]);
     return 0;
   }
@@ -534,6 +561,19 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     const dir = chatProgramDir(home, chat, env).dir;
     setShape(dir, positionals[0]);
     print([shapeLine(dir)]);
+    return 0;
+  }
+  if (command === "questions-desk") {
+    const [address] = positionals;
+    if (positionals.length !== 1 || !DESK_ADDRESS.test(address)) {
+      throw new Error("Usage: fleet-home.mjs questions-desk <teammate address>");
+    }
+    const { dir, program } = chatProgramDir(home, chat, env);
+    if (!chat || !program || chatBinding(chat, env)?.program !== program) {
+      throw new Error("Bind this orchestrator chat to the program before setting its questions desk");
+    }
+    updateProgram(dir, { questionsDesk: address });
+    print(deskLines(dir));
     return 0;
   }
   if (command === "close") {

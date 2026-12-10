@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { fixture as fleetFixture, remoteConfig } from "../../fleet-orchestrator/scripts/fleet-test-support.mjs";
-import { environmentalSkipProblem, laneRunOutcome, laneWaste, readLaneOutcomes, rerunOf } from "./lane-outcomes.mjs";
+import { environmentalSkipProblem, laneRunOutcome, laneWaste, readLaneOutcomes, rerunOf, retryRemoteAdmission, runRemoteLaneQueue } from "./lane-outcomes.mjs";
 import * as processIdentity from "../../../shared/process-identity.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { desktopHarnessFixture, git, makeHome } from "./test-fixtures.mjs";
@@ -16,6 +16,27 @@ import { desktopHarnessFixture, git, makeHome } from "./test-fixtures.mjs";
 const SCRIPT = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const WORKER_CHECK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/worker-check.mjs", import.meta.url));
 const TIMEOUT = { timeout: 60_000 };
+
+test("ISS-15803 busy remote admission backs off, stays not started and continues on the next grant", async () => {
+  const holds = [];
+  const attempts = [{ status: 75 }, { status: 75 }, { status: 0 }];
+  const result = await retryRemoteAdmission(() => attempts.shift(), {
+    sleep: async ms => holds.push(ms), notify: event => holds.push(event),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(holds.map(item => typeof item === "number" ? item : item.result),
+    ["not-started", 1000, "not-started", 2000]);
+  let calls = 0;
+  const exhausted = await retryRemoteAdmission(() => { calls++; return { status: 75 }; }, { sleep: async () => {}, notify: () => {} });
+  assert.equal(exhausted.status, 75);
+  assert.equal(calls, 6);
+  assert.equal((await retryRemoteAdmission(() => ({ status: 78 }), { sleep: () => assert.fail("not a busy slot") })).status, 78);
+  const reported = [];
+  const queue = await runRemoteLaneQueue(["busy", "next"], async lane => lane === "busy" ? 75 : 0,
+    (lane, state) => reported.push([lane, state]));
+  assert.equal(queue, 75);
+  assert.deepEqual(reported, [["busy", "not-started"], ["next", "pass"]]);
+});
 
 /** A committed repository on a ticket branch, a lane report naming `lanes`, and the pre-pr-lanes CLI run in it. */
 function lanes(t, lanes, { files = {} } = {}) {

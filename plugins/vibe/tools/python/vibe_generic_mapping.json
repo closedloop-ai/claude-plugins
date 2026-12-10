@@ -1,4 +1,5 @@
 {
+ "afa03823286b2c404bb2": "the provider still gates tracker status updates on review and now documents verified terminal cleanup: plugins/vibe-closedloop-provider/skills/closedloop-provider/references/ticket-units.md",
  "f55e1a0eb5ffc5e3a07a": "Handoff inventory tests still use the same checkout and path policy fixtures. Shared setup is in plugins/vibe/skills/handoff/scripts/handoff-inventory-test-support.mjs and mutation preload moved with its caller to handoff-inventory-paths.test.mjs.",
  "ae193f4637593968e1eb": "The unchanged allowlist fixture builder is exported from plugins/vibe/skills/handoff/scripts/handoff-inventory-test-support.mjs for both inventory suites.",
  "283e81a06acd8fc69f2c": "Skill discovery still calls the core-owned skills/list API with the existing client identity. Its timeout now reflects the measured inventory stage and its diagnostic names skills/list: plugins/vibe/skills/cl-sweep/scripts/resolve-core-skill.mjs",

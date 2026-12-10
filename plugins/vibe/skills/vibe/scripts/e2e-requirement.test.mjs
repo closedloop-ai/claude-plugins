@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { e2eLaneRequirement, globMatcher, metaTitle, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence, storybookId } from "./e2e-requirement.mjs";
 import { targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
-import { desktopHarnessFixture, bindProvider, bindProviderInProcess, git, makeHome, passingPnpmPath, PROVIDER_BINDING, PROVIDER_ROOT, SYMPHONY_REMOTE, witnessArgs } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, bindProvider, bindProviderInProcess, git, makeHome, passingPnpmPath, PROVIDER_BINDING, PROVIDER_ROOT, SYMPHONY_REMOTE, targetedWitnessFixture, witnessArgs } from "./test-fixtures.mjs";
 
 const PRE_PR_LANES = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const CONTRACT = JSON.parse(readFileSync(path.join(PROVIDER_ROOT, "provider.json"), "utf8"));
@@ -416,7 +416,7 @@ test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none i
   assert.deepEqual(recordedE2eEvidence(repo.worktree), { graphSelection: null, receipts: [], notRun: [] });
 
   // Witnessed passes recorded through the script itself, for the web lane and the Desktop lane.
-  const web = "pnpm test:e2e";
+  const web = "E2E_CHANGED_SPECS='' pnpm test:e2e";
   const desktop = "DESKTOP_E2E_SMOKE_TAG='' DESKTOP_E2E_CHANGED_SPECS='' pnpm --dir apps/desktop test:e2e";
   const report = path.join(repo.root, "lanes.txt");
   writeFileSync(report, `    ${web}\n    ${desktop}\n`);
@@ -439,7 +439,8 @@ test("recordedE2eEvidence reads the lane records pre-pr-lanes writes, and none i
   const records = JSON.parse(readFileSync(file, "utf8"));
   const webRecord = records.find((record) => record.command === web);
   const containerized = "E2E_SMOKE_TAG='@smoke' E2E_CHANGED_SPECS='' e2e/run-containerized.sh";
-  writeFileSync(file, JSON.stringify([...records.filter((record) => record !== webRecord), { ...webRecord, targeted },
+  const witnessed = targetedWitnessFixture(run, repo.worktree, head, web, targeted.specs);
+  writeFileSync(file, JSON.stringify([...records.filter((record) => record !== webRecord), { ...webRecord, ...witnessed, targeted },
     { command: containerized, head, source: webRecord.source, laneKey: webRecord.laneKey, result: "not-run", reason: "no staging e2e identities on this machine", at: webRecord.at },
     { ...webRecord, head: repo.base, command: desktop },
     { ...webRecord, command: "pnpm --filter @repo/e2e test" }]));
@@ -474,7 +475,7 @@ test("pre-pr-lanes warns about the story-driven spec and keeps targeted evidence
   const readTurn = async () => ({ items: [graphItem] });
   const values = { worktree: repo.worktree, base: repo.base, graphSelector: "code_tests_for_changes", "graph-session": "thread-1", "graph-turn": "turn-1",
     "graph-query": JSON.stringify(graphItem.arguments) };
-  const lane = "pnpm test:e2e";
+  const lane = "E2E_CHANGED_SPECS='' pnpm test:e2e";
   const warnings = [];
   const ranOnly = (specs) => targetedRecord({ ...values, "targeted-specs": JSON.stringify(specs) }, lane, readTurn,
     (line) => warnings.push(line));
@@ -487,10 +488,14 @@ test("pre-pr-lanes warns about the story-driven spec and keeps targeted evidence
   const recorded = await ranOnly(owed);
   assert.deepEqual(recorded.specs, owed);
 
-  const selected = { laneKey: "scope-1", source: { treeSha256: "tree-1" } };
-  assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ command: lane, result: "pass", targeted: partial, ...selected }], selected, readTurn), [{ lane, specs: legacy }],
+  const run = (...args) => spawnSync(process.execPath, [PRE_PR_LANES, ...args], { encoding: "utf8",
+    env: { ...process.env, HOME: repo.home, PATH: passingPnpmPath(repo.root), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" } });
+  const witnessed = targetedWitnessFixture(run, repo.worktree, head, lane, legacy);
+  const selected = { laneKey: "scope-1", source: witnessed.source };
+  assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ ...witnessed, result: "pass", targeted: partial, ...selected }], selected, readTurn), [{ lane, specs: legacy }],
     "the existing lane check accepts its previous proof while PR create requires the additional spec");
-  assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ command: lane, result: "pass", targeted: recorded, ...selected }], selected, readTurn),
+  const fullTarget = targetedWitnessFixture(run, repo.worktree, head, lane, owed);
+  assert.deepEqual(await targetedE2eCoverage(values, [lane], [{ ...fullTarget, result: "pass", targeted: recorded, ...selected }], selected, readTurn),
     [{ lane, specs: owed }]);
 });
 
@@ -540,9 +545,14 @@ test("an E2E receipt cannot relabel an older remote proof commit as the PR head"
   const repo = repository(t, "e2e-req-old-proof-");
   const head = repo.change(storyChange());
   const dir = git(repo.worktree, ["rev-parse", "--absolute-git-dir"], repo.home);
-  const receipt = { command: "pnpm test:e2e", head, result: "pass", targeted: { specs: [NEW_SPEC] } };
-  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { proofCommit: repo.base } }]));
+  const command = "E2E_CHANGED_SPECS='' pnpm test:e2e";
+  const run = (...args) => spawnSync(process.execPath, [PRE_PR_LANES, ...args], { encoding: "utf8",
+    env: { ...process.env, HOME: repo.home, PATH: passingPnpmPath(repo.root), CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" } });
+  const witnessed = targetedWitnessFixture(run, repo.worktree, head, command, [NEW_SPEC]);
+  const receipt = { ...witnessed, result: "pass", targeted: { specs: [NEW_SPEC] } };
+  const ranOn = { command, gitTree: witnessed.gitTree };
+  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { ...ranOn, proofCommit: repo.base } }]));
   assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts, []);
-  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { proofCommit: head } }]));
+  writeFileSync(path.join(dir, "vibe-lane-results.json"), JSON.stringify([{ ...receipt, ranOn: { ...ranOn, proofCommit: head } }]));
   assert.deepEqual(recordedE2eEvidence(repo.worktree, { head }).receipts[0]?.specs, [NEW_SPEC]);
 });

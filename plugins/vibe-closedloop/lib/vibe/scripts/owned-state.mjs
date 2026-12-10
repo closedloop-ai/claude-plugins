@@ -8,7 +8,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 import { processAncestorRecords } from './harness-identity.mjs';
-import { MACHINE_SLOT, machineSlotHolder } from './machine-stack-slot.mjs';
 
 export const OWNERSHIP_VERSION = 1;
 
@@ -243,26 +242,6 @@ export function dockerResult(args, run = dockerRun) {
   return String(result.stdout ?? '').trim();
 }
 
-/** A held machine E2E lease uses one place in addition to the numbered slots. */
-function heavyE2eBlocker(slotRoot, cap) {
-  const holder = machineSlotHolder(MACHINE_SLOT);
-  if (!holder) return null;
-  const occupied = readdirSync(slotRoot).filter(entry => {
-    const match = /^heavy-([1-9][0-9]*)\.lock$/.exec(entry);
-    if (!match || Number(match[1]) > cap) return false;
-    try {
-      const pid = Number(readFileSync(path.join(slotRoot, entry, 'pid'), 'utf8'));
-      if (!Number.isSafeInteger(pid) || pid <= 1) return true;
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      if (error.code === 'ENOENT') return existsSync(path.join(slotRoot, entry));
-      return error.code !== 'ESRCH';
-    }
-  });
-  return occupied.length >= cap ? holder.label.replace(/\s+/g, ' ') : null;
-}
-
 // slot-lock.sh invokes this adapter after recording the candidate slot, before preflight or job startup.
 if (isEntryPoint(import.meta.url)) {
   try {
@@ -283,13 +262,6 @@ if (isEntryPoint(import.meta.url)) {
       if (!result.ready) {
         process.stderr.write('slot-lock: reload fence busy; job not started\n');
         process.exitCode = 75;
-      } else {
-        // Count our reservation too, so concurrent numbered-slot claims cannot both spend the last place.
-        const blocker = heavyE2eBlocker(path.dirname(slot), cap);
-        if (blocker) {
-          process.stderr.write(`slot-lock: heavy cap ${cap} reached with e2e-lock held by ${blocker}; job not started\n`);
-          process.exitCode = 75;
-        }
       }
     } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
   } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 75; }

@@ -7,6 +7,7 @@ import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/script
 import { admitCloudEnvironment, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
+import { ledgerPath, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 
 installPnpmHelpFixture();
@@ -104,28 +105,57 @@ test("ISS-15068 refuses only dependent lanes and carries the measured namespace 
   const docker = { name: "docker", command: "pnpm docker:ensure", containerPnpm: true };
   const unit = { name: "unit", command: "node --test simple.test.mjs" };
   const check = (overrides) => admitCloudEnvironment([control, docker, unit], { ...inputs, ...overrides });
-  const proofCommand = /node \S+\/cloud-worker\.mjs validate --request cloud-capabilities-request\.json/;
-  assert.throws(check, proofCommand);
-  assert.throws(() => check({ tool: undefined }), (error) => /runtimeTool/.test(error.message) && proofCommand.test(error.message));
+  const refusal = /CLOUD_PORT_RANGE_UNAVAILABLE.*run on L2.*control.*no successful fixed-range/;
+  assert.throws(check, refusal);
+  assert.throws(() => check({ tool: undefined }), refusal);
   const runtime = (controlNamespace) => `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit,
-    checks: { ...CHECKS, controlNamespace, docker: false, dockerBootstrap: true } })}`;
+    checks: { ...CHECKS, controlNamespace, controlPortPairs: controlNamespace, docker: false, dockerBootstrap: true } })}`;
   const record = (stdoutTail) => confirmCloudEnvironment({ ...inputs, completed: true, sessionId: "session-probe",
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail } });
   assert.equal(record(runtime(false) + '\nCLOUD_CAPABILITY_FAILURES {"controlNamespace":{"reason":"future shape"}}'), true);
-  assert.throws(check, /control \(controlNamespace\).*did not return command details/);
+  assert.throws(check, refusal);
   assert.equal(record(runtime(false) + '\nCLOUD_CAPABILITY_FAILURES ' + JSON.stringify({ controlNamespace: {
     exitCode: 1, reason: "unshare --user --map-current-user --net", tail: ["unshare: Operation not permitted", "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123"],
   } })), true);
   assert.throws(check, (error) => {
-    assert.match(error.message, /control \(controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted.*run on L2/);
+    assert.match(error.message, /run on L2.*control: controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted/);
     assert.doesNotMatch(error.message, /ghp_|docker|unit/);
     return true;
   });
-  assert.throws(() => check({ now: NOW + 31 * 60_000 }), proofCommand);
+  assert.throws(() => check({ now: NOW + 31 * 60_000 }), refusal);
   assert.equal(admitCloudEnvironment([docker], inputs), null);
   assert.equal(admitCloudEnvironment([unit], inputs), null);
   assert.equal(record(runtime(true)), true);
   assert.equal(admitCloudEnvironment([control, unit], inputs).affected[0].name, "control");
+});
+
+test("ISS-15803 validate refuses control-test before provider I/O when the probe could only bind an arbitrary port", async (t) => {
+  const f = makeHome("vibe-control-pair-admission-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  const repository = "closedloop-ai/claude-plugins";
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
+  const pin = { ...PIN, organizationUuid: "b0b01111-1111-4111-a111-111111111111" };
+  const state = ledgerPath(f.home);
+  mkdirSync(path.dirname(state), { recursive: true });
+  writeFileSync(state, JSON.stringify({ ...readLedger(f.home), environmentPin: pin }));
+  const now = Date.now();
+  const record = (checks) => confirmCloudEnvironment({ home: f.home, pin, tool: TOOL, environmentId: ENV, now,
+    completed: true, sessionId: "previous-capabilities", outcome: { name: "cloud-capabilities", exitCode: 0,
+      stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` } });
+  assert.equal(record({ ...CHECKS, controlNamespace: true }), true, "the previous proof passed its original contract");
+  const request = { worktree, commit: git(worktree, ["rev-parse", "HEAD"], f.home), branch: "proof",
+    model: "claude-sonnet-5-5", provider: "claude", repository, claudeEnvironment: ENV, runtimeTool: TOOL,
+    lanes: [{ name: "control-test", command: "pnpm --filter @repo/control test" }] };
+  const calls = [];
+  await assert.rejects(() => validateCommit(request, { home: f.home, currentAccount: () => pin,
+    proofGit: () => assert.fail("proof push"), remote: action => { calls.push(action); } }),
+    /CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2 \(remote slot heavy\).*control-test/);
+  assert.deepEqual(calls, []);
+  assert.equal(record({ ...CHECKS, controlNamespace: true, controlPortPairs: true }), true);
+  assert.equal(admitCloudEnvironment(validationLanes(request).lanes, {
+    home: f.home, pin, tool: TOOL, environmentId: ENV, currentAccount: pin.accountUuid,
+  }).affected[0].name, "control-test");
 });
 
 test("ISS-14476 validate names unsupported lanes before any cloud create, update, run or test command", async (t) => {
@@ -264,6 +294,7 @@ test("both control filters and the pkgs-a group consume the measured namespace c
     const lane = name === "pkgs-a" ? {name, workflow:{}, command:JSON.stringify({workflow:{}, job:{steps:[{run:command}]}})} : {name,command};
     const lanes=describeCloudLanes([lane]);
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlNamespace"));
+    assert.ok(lanes[0].prerequisites.capabilities.includes("controlPortPairs"));
     const instructions=cloudHostInstruction({tool:TOOL,affected:lanes.map(l=>({name:l.name,...l.prerequisites}))},{lanes,commit:TOOL.commit});
     assert.match(instructions,/"isolateControlPorts":true/);
   }

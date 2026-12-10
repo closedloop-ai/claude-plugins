@@ -492,6 +492,33 @@ function inControlNamespace(binary, args) {
     "sh", "-ec", CONTROL_LAUNCH, "control-lane", binary, ...args]];
 }
 
+// Match the isolated allocator: adjacent ports in its fixed range, with dual-stack wildcard binds.
+const CONTROL_PAIR_PROBE = `const net = require('node:net');
+async function bind(port) {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ port, host: '::', ipv6Only: false }, resolve);
+  });
+  return server;
+}
+async function probe() {
+  for (let port = 3200; port < 3999; port += 2) {
+    const open = [];
+    try {
+      open.push(await bind(port));
+      open.push(await bind(port + 1));
+      return;
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+    } finally {
+      for (const server of open) server.close();
+    }
+  }
+  throw new Error('no free app/api port pair in 3200-3999');
+}
+probe().catch(error => { console.error(error.message); process.exitCode = 1; });`;
+
 /**
  * Prove the setup script's pinned Chromium launches headless for the lane user before allowing a browser lane. The setup
  * script installs it into the root-owned store as root; the lane user only reads it. An install run as the lane user
@@ -951,6 +978,12 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     else if (/^setpriv:/m.test(namespaceError)) namespace.step = "setpriv (inside unshare)";
     else if (namespaceError.includes(CONTROL_BIND_FAILED)) namespace.step = "node bind to 127.0.0.1 (inside unshare)";
     runtime.controlNamespace = runtime.nonRoot && details.controlNamespace.exitCode === 0;
+    runtime.controlPortPairs = false;
+    if (runtime.controlNamespace) {
+      const [pairBinary, pairArgv] = inControlNamespace("node", ["-e", CONTROL_PAIR_PROBE]);
+      const pair = measure("controlPortPairs", "bind adjacent dual-stack ports in 3200-3999 (inside unshare)", pairBinary, pairArgv, options);
+      runtime.controlPortPairs = pair.exitCode === 0;
+    }
     const leases = [];
     try {
       for (let index = 0; index < 10; index++) leases.push(reserveCloudPorts(path.join(directory, "capability-ports")));

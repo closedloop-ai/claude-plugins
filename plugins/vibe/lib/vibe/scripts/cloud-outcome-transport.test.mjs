@@ -355,6 +355,12 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   assert.equal(decoded.privateStreams.stdout.sha256, createHash("sha256").update(stdout).digest("hex"));
   assert.match(decoded.stdoutTail, /"electronWindow":"NO"/);
   assert.match(decoded.stdoutTail, /"nonRoot":true/);
+  assert.doesNotMatch(decoded.stdoutTail, /controlPortPairs/, "a legacy receipt never claims the new measurement");
+  const latest = stdout.replace('"controlNamespace":false', '"controlNamespace":true,"controlPortPairs":true');
+  writeFileSync(join(dir, "0.stdout"), latest);
+  const measured = decodeOutcomes(outcomeRecords(run(), "VIBE_OUTCOMES_V1")[0], { key, commit, repository, names, probe: 0 }).lanes[0];
+  assert.match(measured.stdoutTail, /"controlPortPairs":true/);
+  assert.match(measured.stdoutTail, /"pnpm":true/, "the new optional bit does not shift older checks");
   assert.doesNotMatch(line, /private fixture output/);
 
   const request = { ...subject, worktree, commit, lanes: [specs[0]] };

@@ -16,10 +16,12 @@ export const BUNDLE_PIN_FILE = resolve(dirname(fileURLToPath(import.meta.url)), 
 
 /** The hook entry modules hooks/hooks.json runs, one per event. */
 export const ENTRY_FILES = Object.freeze([
+  "hooks/post-tool-use-failure.mjs",
   "hooks/post-tool-use.mjs",
   "hooks/pre-compact.mjs",
   "hooks/pre-tool-use.mjs",
   "hooks/session-start.mjs",
+  "hooks/stop.mjs",
   "hooks/user-prompt-submit.mjs",
 ]);
 

@@ -63,6 +63,10 @@ Before a chat ends, run `fleet-home.mjs handoff --successor <SendMessage name> -
 
 To record a ruling from the operator question chat, register it with `session-questions.mjs ask` and its native session file via `--transcript`. Ask the operator to start their reply with `Question: <question key>` and put their answer on the next line. After the operator replies in that chat, run `session-questions.mjs record-ruling --key <question key> --ticket <ticket> --answer <verbatim answer>`. The command appends to the bound program's `rulings.md` only when the reply is present after the question. `Authorize writer: <ticket>` records permission to launch a plain writer. `Authorize path: <ticket> <criterion ID> <repository-relative file>` records permission for one file and requires the current ticket criterion to cite that exact file.
 
+Set the desk with `fleet-home.mjs start … --questions-desk <address>` or `fleet-home.mjs questions-desk <address>`. Start and resume print it. Send operator questions verbatim that turn. Stop names the unsent question and desk.
+
+Use `board.mjs <program> unit <name> --closed <owner/repo#number>` or `retire <writer> --pr <owner/repo#number>` to reconcile live DONE tickets named by a merged PR when old board records are missing.
+
 ## Lessons ledger
 
 `lessons.md`, one line per finding routed to a writer, added when you route it:

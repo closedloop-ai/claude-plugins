@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.134
 
+The new operator commands and their instructions leave the plugin Markdown about 163 words longer than in v1.1.133.
+
 #### Fixed
 
 - ISS-14023: Keep cloud setup alive during package outages, carry executable-format details into the validation receipt even after verbose child failures, and verify cleanup without treating a zombie as a running process.
@@ -15,12 +17,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Isolate cloud reporter integration tests from runner Git URL rewrites.
 - ISS-14023: Publish a verified Claude Cloud workflow receipt from the local GitHub CLI so the pull-request CI gate can check all lanes for the exact pushed head.
 - ISS-15803: Fleet heavy slots can run Desktop Vitest node tests on hosts without the displayless harness. Electron launches still require the harness or the provider's native Desktop slot.
+- ISS-15803: Witness the CI step's exact targeted E2E selection and record passing Claude lanes from their exact-head validation receipts while keeping private logs in the cloud.
+- ISS-15803: Retry busy remote admission before advancing a lane queue, and keep the E2E lease independent of numbered heavy slots.
+- ISS-15803: Refuse cloud validation that needs isolated control ports until the host has proved the fixed-range dual-stack pair, and report the fleet route before submission.
+- ISS-15803: Authorize scoped separation and folds from recorded operator exchanges and reconcile delivered units from live tracker and merged PR evidence.
+
+#### Added
+
+- ISS-15800: Store the questions desk in fleet program state and check same-turn delivery when a bound orchestrator stops.
+- ISS-15803: Launch disjoint Codex helpers on their own scoped worktrees, and detach native Codex reviews with observable liveness and terminal records.
+- ISS-15803: Measure pristine main-sync inputs on a fleet host and record a witness-bound main-sync report produced by Claude cloud validation.
+- ISS-15805: Require an explanation and Codex hook re-approval note in pull requests touching vibe-core, and refuse version-only bumps to its manifests.
+
+### vibe-core v1.0.18
+
+#### Added
+
+- Dispatch the Stop hook to the selected vibe runtime. Codex users must approve this release's hooks again.
+
+#### Changed
+
+- ISS-15805: Register a fixed PostToolUseFailure delegate and let vibe select hook behavior from the native event.
 
 ### vibe-closedloop-provider v1.0.16
 
 #### Fixed
 
 - ISS-14023: Report missing cloud host capabilities after a partial setup and document the local exact-head receipt publisher.
+- ISS-15803: Map the cloud integration command to its exact committed CI step.
 
 ### closedloop-core v1.6.4
 

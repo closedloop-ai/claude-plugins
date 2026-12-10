@@ -629,7 +629,7 @@ test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => 
   assert.equal(result.stdout, `${dir}\nheavy-1.lock\nheavy-2.lock\n`);
 });
 
-test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) => {
+test('ISS-15803 the execution host E2E lease is independent of the numbered heavy cap', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const config = join(f.orch, 'config.env');
@@ -657,17 +657,16 @@ test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) 
     writeFileSync(join(leaseDir, 'owner'), where === 'local' ? 'writer web E2E since 09:41' : JSON.stringify({
       owner: 'writer', label: 'writer web E2E', ticket: 'TASK-4', composeProject: 'fixture-web',
     }));
-    const blocked = run(where);
-    assert.equal(blocked.status, 75, `${where}: ${blocked.stderr}`);
-    assert.match(blocked.stderr, /e2e-lock.*writer web E2E/i);
-    assert.equal(blocked.stdout, '');
+    const admitted = run(where);
+    assert.equal(admitted.status, 0, `${where}: ${admitted.stderr}`);
+    assert.equal(admitted.stdout, 'ran\n');
     assert.equal(run(where, 'shared').stdout, 'ran\n');
     cap(2);
-    assert.equal(run(where).stdout, 'ran\n', 'one E2E holder consumes one slot');
+    assert.equal(run(where).stdout, 'ran\n');
     const other = join(f.root, 'locks', 'heavy-2.lock');
     mkdirSync(other);
     writeFileSync(join(other, 'pid'), String(process.pid));
-    assert.equal(run(where).status, 75, 'the E2E holder and a live numbered slot consume both places');
+    assert.equal(run(where).stdout, 'ran\n', 'the E2E holder does not consume the second numbered slot');
     writeFileSync(join(other, 'pid'), String(spawnSync('true').pid));
     assert.equal(run(where).stdout, 'ran\n', 'a stale numbered slot does not use the remaining place');
     rmSync(other, { recursive: true });
