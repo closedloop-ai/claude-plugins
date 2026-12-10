@@ -21,6 +21,16 @@ a technical question. Read the
 actual table, its affected/interacting row IDs and test evidence. Use the named
 core decision-table and session decision table, never a copied checklist.
 
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Read the marked plan, the requirements brief and the diff. Refuse a flagged
+plan or diff that lacks `Existing path comparison` or omits one of the five dimensions without
+a stated reason. Look for replacement, next-version or parallel behavior the
+brief missed. Verify the old path and the reasons for each deviation before
+attacking the new design. Before attributing a failure on copied or production-like data to the new code,
+read and record main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+
 ## Diff
 
 Review the merge-base diff plus `git -C <wt> ls-files --others --exclude-standard`.

@@ -42,6 +42,16 @@ every material premise and include its evidence in `data.findings[].premises`.
 
 closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md`: make its required calls for your role (`code_symbols` and `search_nodes` to find an existing component a hand-rolled one duplicates, `code_callers` and `code_importers` to see which screens render a changed shared component and whether two of them share a parent), and end your result with the Graph block.
 
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Read the marked plan, the requirements brief and the diff. Refuse a flagged
+plan or diff that lacks `Existing path comparison` or omits one of the five dimensions without
+a stated reason. Flag a replacement, next version or parallel capability the
+brief missed. Verify the cited existing file and function and the reasons for
+each deviation against main. Before attributing a failure on copied or production-like data to the new code,
+read and record main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+
 ## The findings file
 
 When `../skills/handoff/scripts/guardrails-gate.mjs` exists, run

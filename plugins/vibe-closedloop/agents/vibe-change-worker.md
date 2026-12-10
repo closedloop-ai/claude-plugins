@@ -154,6 +154,14 @@ The plan gets no review: build in the same turn right after it
 (`quality-loop.md`, "Lean build loop"). No technical plan goes to the person
 running the session for approval.
 
+For a replacement, new version or parallel capability, copy the requirements
+worker's flag into `Architecture Fit` and write its `Existing path comparison`
+before code. Use the format in `quality-loop.md`, "Local plan", and run
+`session-plan.mjs check-existing-path` before editing source. If the requirement
+brief missed a predecessor you found in the code, record the same flag and
+comparison. Compare the existing code and all five dimensions with the proposed
+path, with a specific justification for every deviation.
+
 After the plan names every planned file, run
 `node <plugin-root>/skills/vibe/scripts/dist/scope-intake.mjs --worktree "<wt>" --phase <pull-request for a pull-request turn, otherwise build> --path <each planned file>`
 before any source edit. This uses the repository policy already validated by
@@ -365,6 +373,10 @@ A new prop on a shared component goes into every capability ledger or
 parity test listing a sibling prop, not only the one you edited.
 
 ## Checks, review and recording
+
+Before attributing a failure on copied or production-like data to this change,
+read and record what main does on the same data under `quality-loop.md`,
+"Failures already on main".
 
 Record proof as you build, not only at handoff (`../lib/handoff/scripts/proof-receipts.mjs`;
 `refresh` reruns commands and expired mutants on the final tree, then `inventory` writes the table's Mutant Inventory): `classify` the work as the ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`; build a bug's

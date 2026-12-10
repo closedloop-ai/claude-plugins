@@ -53,6 +53,16 @@ Research the code per `../skills/vibe/references/repository-intelligence.md` (re
 <!-- end generic: graph-required -->
 > Provider `graph` (block `graph-required` of `agents/vibe-guardrails-reviewer.md`)
 
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Read the marked plan, the requirements brief and the diff. Refuse a flagged
+plan or diff that lacks `Existing path comparison` or omits one of the five dimensions without
+a stated reason. Flag a replacement, next version or parallel capability the
+brief missed. Verify the cited existing file and function and the reasons for
+each deviation against main. Before attributing a failure on copied or production-like data to the new code,
+read and record main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+
 ## The findings file
 
 When `../skills/handoff/scripts/guardrails-gate.mjs` exists, run

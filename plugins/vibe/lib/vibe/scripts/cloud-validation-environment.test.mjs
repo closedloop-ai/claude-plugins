@@ -29,7 +29,7 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` }, ...fields,
   });
   const refuses = /desktop-tests.*gardener.*run on L2 \(remote slot heavy\)/;
-  assert.throws(check, refuses);
+  assert.throws(check, { message: "CLOUD_LANES_UNAVAILABLE: desktop-tests (workspace, ports, chromium, chromium1254); gardener (gitUtc) have no current exact environment, account and tooling proof. Run `node plugins/vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json` with `lanes: [{\"name\":\"cloud-capabilities\"}]` on the exact tooling checkout and the same pinned account and environment, or run on L2 (remote slot heavy)" });
   assert.equal(record(CHECKS), true);
   const ready = check();
   assert.deepEqual(ready.affected.map(({ name }) => name), ["desktop-tests", "gardener"]);
@@ -50,11 +50,22 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(instructions, /poll that call's exit file with a foreground `until` loop.*Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing/);
   assert.match(instructions, /"browser":true/);
   assert.match(instructions, /\"commit\":\"c{40}\"/);
-  assert.throws(() => check({ now: NOW + 30 * 60_000 + 1 }), refuses);
-  assert.throws(() => check({ environmentId: "env_01Other" }), refuses);
-  assert.throws(() => check({ currentAccount: "other-actor" }), refuses);
-  assert.throws(() => check({ tool: { ...TOOL, ref: "refs/heads/other" } }), refuses);
-  assert.throws(() => check({ tool: { ...TOOL, commit: "b".repeat(40) } }), refuses);
+  const expiresAt = NOW + 30 * 60_000;
+  const localTime = new Date(expiresAt).toLocaleString("en-US", {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+  });
+  assert.ok(check({ now: expiresAt }), "the proof is still valid at the exact boundary");
+  assert.throws(() => check({ now: expiresAt + 1 }), (error) => {
+    assert.ok(error.message.includes(`capability proof expired at ${localTime}; rerun the cloud-capabilities lane, then resubmit`));
+    assert.doesNotMatch(error.message, /no current exact/);
+    return true;
+  });
+  assert.throws(() => check({ environmentId: "env_01Other" }), /the requested environment differs from the pinned environment/);
+  assert.throws(() => check({ currentAccount: "other-actor" }), /the signed-in account differs from the pinned account/);
+  assert.throws(() => check({ tool: { ...TOOL, ref: "refs/heads/other" } }), /the recorded capability proof is for different tooling.*commit and ref/);
+  assert.throws(() => check({ tool: { ...TOOL, commit: "b".repeat(40) } }), /the recorded capability proof is for different tooling/);
+  assert.throws(() => check({ environmentId: "env_01Other", pin: { ...PIN, environmentId: "env_01Other" } }), /no capability proof for the requested environment/);
+  assert.throws(() => check({ currentAccount: "other-actor", pin: { ...PIN, accountUuid: "other-actor" } }), /no capability proof for the signed-in account/);
   assert.equal(record({ ...CHECKS, chromium: false }), true);
   record({...CHECKS,chromium:false,dockerBootstrap:true});
   assert.equal(admitCloudEnvironment([{name:"docker-setup",command:"pnpm docker:ensure",containerPnpm:true}],

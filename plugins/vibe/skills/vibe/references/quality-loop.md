@@ -358,6 +358,25 @@ The writer runs the existing owner and graph prep in `design-pass.md`. Load
 `resources/plan_template.md` from that skill's own folder, and use its exact
 headings and order. Never copy the template between plugins.
 
+For a request that may replace or run beside a shipped capability, have the
+requirements worker identify the predecessor in source and pass its flag and
+code locations to the writer. Do this for later requests too. A next version of
+an engine, pipeline, service, route family, sync, upload, persistence path or
+screen qualifies even when there is no duplicate file or call. The writer
+preserves `- Replaces or parallels an existing capability: new version` (or the
+reported `replacement` or `parallel`) in `Architecture Fit` and adds the
+`### Existing path comparison` subsection there. Start with one or more lines in
+the form `` - Existing code: `src/old-path.ts` (`functionName`) ``.
+
+In the subsection, add one bullet for each label `Size and scale`,
+`Retries and idempotency`, `Request time limits`, `Memory`, and
+`Pre-existing persisted data`. Use `- <label>: Existing: <behavior> | Proposed: <behavior> | Why: <justification>`.
+Name the limits, guarantees and data assumptions that matter. Justify every
+deviation. If a dimension does not apply, use `- <label>: Not applicable because <reason>`.
+Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`
+before coding. Plan publication runs the same structural check. Reviewers verify
+that the comparison matches the code and that the reasons hold.
+
 <!-- generic: local-plan -->
 Write the technical plan at the `plan` path
 `node scripts/local-plans.mjs paths --worktree "<wt>" --request-id <request-id>`
@@ -797,6 +816,15 @@ test, never a reason to build that behavior (for example, wiring an ungated
 status write so the session's own e2e test passes).
 
 ## Failures already on main
+
+Before a worker or reviewer attributes a failure on copied or production-like
+data to the new code, read main's implementation for that same input and record
+the main commit, code locations, relevant data conditions, and observed or
+code-derived outcome in the existing validation evidence or review finding.
+Read the relevant sequences, triggers, defaults and compatibility behavior on
+copied rows when they affect the result. Reuse a permitted same-data replay when
+available. If the comparison is inconclusive, record that and leave causation
+open.
 
 This applies to handoff in Codex and Claude Code alike. A handoff check can
 fail because it is already red on main. `main-sync-validate` settles which, so neither the orchestrator nor the

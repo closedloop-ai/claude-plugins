@@ -3,7 +3,7 @@ import { capturedJson } from "./captured-json.mjs";
 import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, OUTCOMES_MARKER, PUBLICATION_MARKER, probeFailureLine } from "./cloud-outcome-artifact.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
-import { existsSync, renameSync } from "node:fs";
+import { existsSync, readdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { withValidationReportLock } from "./cloud-validation-report.mjs";
@@ -39,24 +39,43 @@ const AFFECTED = new Map([
 const quoted = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
-function proofPath(home, pin) {
-  return path.join(home, ".codex", "vibe", "cloud", "runtime-proof", `${digest(`${pin.environmentId}\0${pin.accountUuid}`)}.json`);
-}
+const proofDirectory = (home) => path.join(home, ".codex", "vibe", "cloud", "runtime-proof");
+const proofPath = (home, pin) => path.join(proofDirectory(home), `${digest(`${pin.environmentId}\0${pin.accountUuid}`)}.json`);
 
 export function validTool(tool) {
   return SHA.test(tool?.commit ?? "") && SAFE_REF.test(tool?.ref ?? "") &&
     !tool.ref.includes("..") && !tool.ref.includes("//") && !tool.ref.endsWith(".lock");
 }
 
-function matchingProof(home, pin, tool, now, maxAge = PROOF_MAX_MS) {
-  const file = proofPath(home, pin);
-  if (!existsSync(file)) return null;
+function readProof(home, file, now) {
   let record;
   try { record = regularJson(file); } catch { return null; }
-  if (record?.schema !== PROOF_SCHEMA || record.environmentId !== pin.environmentId || record.accountUuid !== pin.accountUuid ||
-    !validTool(record.tool) || (tool && (record.tool.commit !== tool.commit || record.tool.ref !== tool.ref)) || typeof record.sessionId !== "string" || !record.sessionId ||
-    !Number.isFinite(record.at) || record.at > now || now - record.at > maxAge) return null;
+  if (record?.schema !== PROOF_SCHEMA || typeof record.environmentId !== "string" || typeof record.accountUuid !== "string" || proofPath(home, record) !== file ||
+    !validTool(record.tool) || typeof record.sessionId !== "string" || !record.sessionId ||
+    !Number.isFinite(record.at) || record.at > now) return null;
   return record;
+}
+
+/** Inspect other records only for a refusal reason. They cannot admit a lane. */
+function missingProof(home, { environmentId, currentAccount, pin, now }) {
+  const directory = proofDirectory(home);
+  let files;
+  try { files = readdirSync(directory).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)); }
+  catch (error) { return error.code === "ENOENT" ? null : "the capability proof records could not be read"; }
+  if (!files.length) return null;
+  if (!pin) return "the requested environment and Claude account are not pinned";
+  const mismatches = [pin.environmentId !== environmentId && "the requested environment differs from the pinned environment",
+    !currentAccount ? "the current Claude account could not be verified" : currentAccount !== pin.accountUuid && "the signed-in account differs from the pinned account"].filter(Boolean);
+  if (mismatches.length) return mismatches.join(". ");
+  const records = files.map((name) => readProof(home, path.join(directory, name), now)).filter(Boolean);
+  if (!records.length || records.some((row) => row.environmentId === environmentId && row.accountUuid === currentAccount)) {
+    return "the capability proof for the requested environment and account could not be verified";
+  }
+  const sameEnvironment = records.some((row) => row.environmentId === environmentId);
+  const sameAccount = records.some((row) => row.accountUuid === currentAccount);
+  if (sameEnvironment && !sameAccount) return "there is no capability proof for the signed-in account in the requested environment";
+  if (sameAccount && !sameEnvironment) return "there is no capability proof for the requested environment on the signed-in account";
+  return "there is no capability proof that pairs the requested environment with the signed-in account";
 }
 
 /**
@@ -65,7 +84,8 @@ function matchingProof(home, pin, tool, now, maxAge = PROOF_MAX_MS) {
  */
 export function lastSetupMeasurement(home, pin, accountUuid, environmentId, now = Date.now()) {
   if (!pin || pin.environmentId !== environmentId || pin.accountUuid !== accountUuid) return null;
-  const proof = matchingProof(home, pin, null, now, Infinity);
+  const record = readProof(home, proofPath(home, pin), now);
+  const proof = record && record.environmentId === environmentId && record.accountUuid === accountUuid ? record : null;
   return proof ? { checks: proof.checks ?? {}, at: proof.at, fresh: now - proof.at <= PROOF_MAX_MS } : null;
 }
 
@@ -168,8 +188,12 @@ function capabilityRefusal(key, failures) {
 export function admitCloudEnvironment(lanes, { home, environmentId, pin, currentAccount, tool, now = Date.now() }) {
   const affected = requiredCloudEnvironment(lanes);
   if (affected.length === 0) return null;
-  const usable = pin?.environmentId === environmentId && pin?.accountUuid === currentAccount && validTool(tool);
-  const proof = usable ? matchingProof(home, pin, tool, now) : null;
+  const pinned = pin && pin.environmentId === environmentId && pin.accountUuid === currentAccount;
+  const record = pinned ? readProof(home, proofPath(home, pin), now) : null;
+  const bound = record && record.environmentId === environmentId && record.accountUuid === currentAccount;
+  const exact = bound && record.tool.commit === tool?.commit && record.tool.ref === tool?.ref;
+  const expiresAt = exact ? record.at + PROOF_MAX_MS : null;
+  const proof = exact && now <= expiresAt ? record : null;
   const line = probeFailureLine(proof?.failureLine, { redact: redactSecrets });
   const failures = line ? JSON.parse(line.slice(FAILURES_LABEL.length + 1)) : {};
   const noDetails = new Set();
@@ -187,6 +211,15 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, then set runtimeTool.commit and runtimeTool.ref to that commit and ref, or run on L2 (remote slot heavy)`);
   }
   if (problems.length && !proof) {
+    if (exact) {
+      const localTime = new Date(expiresAt).toLocaleString("en-US", {
+        year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+      });
+      throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}: capability proof expired at ${localTime}; rerun the cloud-capabilities lane, then resubmit. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}.`);
+    }
+    const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
+      missingProof(home, { environmentId, currentAccount, pin, now });
+    if (detail) throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}: ${detail}. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, or run on L2 (remote slot heavy)`);
     throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} have no current exact environment, account and tooling proof. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, or run on L2 (remote slot heavy)`);
   }
   if (problems.length) {
