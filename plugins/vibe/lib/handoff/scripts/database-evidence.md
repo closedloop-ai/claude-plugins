@@ -9,7 +9,7 @@ Store the evidence in `vibe-database-evidence.json` under the writer
 worktree's `git rev-parse --absolute-git-dir`. Use one entry for each
 changed query helper and each affected statement. Migrations, schema and
 schedule changes also need entries describing the workload they affect.
-The gate checks coverage for each flagged file. The database reviewer
+The check reports missing coverage for each flagged file. The database reviewer
 compares that inventory against symbols and call sites.
 
 | Object | Required fields |
@@ -33,17 +33,27 @@ settings. Use a fresh disposable clone for write `EXPLAIN ANALYZE` because
 the statement executes. The reviewer judges scaling, access paths, CPU and
 I/O, row counts, lock scope and duration, frequency and peak overlap.
 
-Use `database-publication.mjs check` with the same arguments to verify
-evidence before the fleet push check. Give the final reviewer its
-`requiredReview`, `reviewFinding` and the private evidence file. A later
-workload or cost edit changes the required finding ID. For repositories with an interim cost
-exception, a missing measurement names its statement and prints the scoped
-operator reply. The operator replies in the owning session or bound fleet
-lead chat. Copy the reason into the PR body's
-`Vibe gate override: <ticket>: database cost: <reason>` line and supply the
-body file to both gates. An override covers only the listed missing
-measurements and the exact comparison. The workload inventory and final
-database reviewer remain mandatory.
+Run `database-publication.mjs check` with the same worktree, target and
+head before opening a database PR. The report includes a fix and a concrete
+command for each blocking review finding. Give the specialist the
+`requiredReview` and `reviewFinding`, and let it inspect the private
+evidence file. A workload or cost edit changes the finding ID.
+
+Then run `database-publication.mjs review` with the same arguments and
+`--receipt <captured final reviewer receipt>` to check the specialist's
+evidence and the recorded dispositions. These commands return a JSON report
+whose `status` is `clear`, `not-required` or `blocking-review-findings`.
+A Git error produces a blocking finding. The standalone `classify` command
+exits with an error if it cannot establish the comparison.
+
+For repositories with an interim cost exception, a missing measurement
+names the statement and prints the scoped operator reply. The operator
+replies in the owning session or bound fleet lead chat. Carry the approved
+reason in the PR body's Database change section using
+`Vibe gate override: <ticket>: database cost: <reason>` and give both
+checks the PR body file via `--body`. The exception is scoped to the named
+measurements and the exact comparison. Include the workload inventory and
+final specialist's receipt in the review.
 
 Add a `dispositions` array to the evidence for recorded database blockers.
 A fixed entry has `id`, `kind: "fixed"` and the full `commit` that fixed the

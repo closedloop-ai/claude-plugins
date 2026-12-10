@@ -68,14 +68,26 @@ cannot pass. Pass the four receipts (guardrails, adversarial, Storybook
 decomposer and final verifier), criteria audit and matrix paths, and verifier evidence path to
 the PR worker. A hand-written empty findings list is never a receipt. Any
 current blocking finding prevents the PR until the applicable reviewer
-verifies the correction. Database findings follow the recorded disposition
-rules below.
+verifies the correction.
 
-If the committed diff includes SQL, ORM, schema, migrations or schedule
-changes, add `vibe-database-reviewer` to the mandatory roles and include its
-receipt for the exact final head. The design receipt cannot clear handoff.
-Read [Database change evidence](../../../lib/handoff/scripts/database-evidence.md)
-before preparing the push or briefing the reviewer.
+Before opening a database PR, the orchestrator runs
+`node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>" --body "<pr-body>"`.
+For a database change, dispatch `vibe-database-reviewer` on that exact head
+with the workload manifest, cost receipt and check report. Capture its
+receipt separately from the four handoff receipts. Run the same command
+with `review` in place of `check` and add
+`--receipt "<database-review-receipt>"` to verify the final specialist
+receipt and the dispositions for prior findings. Repeat the review after
+the source, workload or cost evidence changes.
+
+Report missing or stale cost evidence, incomplete workload coverage and
+unresolved findings as blocking review findings. Give the writer each
+finding's fix and exact command. Use the reported status and finding list
+to decide readiness before opening the PR. These checks run as part of
+the review workflow. Add the [Database change PR body section](database-pr-section.md)
+with the actual evidence and dispositions, and follow the
+[database evidence format](../../../lib/handoff/scripts/database-evidence.md).
+
 In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.
 
 After composing the final PR body, the PR worker runs `handoff-gate.mjs`

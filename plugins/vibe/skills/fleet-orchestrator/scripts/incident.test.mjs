@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { incidentAlerts, incidentAssignmentProblem, incidentCommand, incidentPublicationProblem, requireWorkerStop, verifyContainment } from "./incident.mjs";
+import { incidentAlerts, incidentCommand, requireWorkerStop, verifyContainment } from "./incident.mjs";
 import { hotfixPreflight, revertPreflight } from "./incident-preflight.mjs";
 
 function fixture(t) {
@@ -106,17 +106,20 @@ test("hotfix preflight checks live refs, cut point, tip, migrations and eligibil
 });
 
 
-test("an incident revert writer is refused until a read-only preflight records a clean target", async t => {
+test("the assignment check reports missing or conflicting revert evidence", async t => {
   const { program, commit, command } = fixture(t);
   commit("query.ts", "original");
   const culprit = commit("query.ts", "changed");
   await command(["open", "outage", "--owner", "lead", "--ticket", "ISS-1"]);
-  assert.match(incidentAssignmentProblem(program, ["ISS-1"], "revert"), /feasible revert/);
+  const check = () => command(["check-assignment", "outage", "--response", "revert"]);
+  const missing = await check();
+  assert.equal(missing.status, "blocking-review-findings");
+  assert.match(missing.findings[0].evidence, /feasible read-only revert/);
   await command(["revert", "outage", "--worktree", program, "--culprit", culprit, "--target", culprit]);
-  assert.equal(incidentAssignmentProblem(program, ["ISS-1"], "revert"), null);
+  assert.deepEqual((await check()).findings, []);
   const changed = commit("query.ts", "new change");
   await command(["revert", "outage", "--worktree", program, "--culprit", culprit, "--target", changed]);
-  assert.match(incidentAssignmentProblem(program, ["ISS-1"], "revert"), /feasible revert/);
+  assert.match((await check()).findings[0].evidence, /feasible read-only revert/);
 });
 
 
@@ -128,19 +131,20 @@ test("incident publication needs containment and a current hotfix preflight for 
   git("remote", "add", "origin", program);
   git("checkout", "-qb", "incident-fix");
   const tip = commit("query.ts", "corrected");
-  writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { hotfix: { worktree: program, tickets: ["ISS-1"] } } }));
   await command(["open", "outage", "--owner", "lead", "--ticket", "ISS-1"]);
-  const check = (head = tip) => incidentPublicationProblem(program, head, "main", { programs: () => [program] });
-  assert.match(check(), /fresh hotfix preflight/);
+  const check = (head = tip) => command(["check-publication", "outage", "--worktree", program, "--tip", head, "--base", "main"]);
+  const missing = await check();
+  assert.equal(missing.status, "blocking-review-findings");
+  assert.match(missing.findings[0].evidence, /fresh hotfix preflight/);
   await command(["hotfix", "outage", "--worktree", program, "--cut", deployed, "--tip", tip, "--eligibility", "CVE-2026-12345 CVSS 9.0"]);
-  assert.match(check(), /needs containment/);
+  assert.match((await check()).findings[0].evidence, /containment/);
   const workload = path.join(program, "database.json");
   const dispositions = path.join(program, "coverage.json");
   writeFileSync(workload, JSON.stringify({ workload: { head: deployed,
     statements: [{ id: "query", callers: [{ id: "web", kind: "hot" }] }] } }));
   writeFileSync(dispositions, JSON.stringify({ entries: [{ id: "web", action: "covered", evidence: "turn off the deployed flag" }] }));
   await command(["containment", "outage", "--worktree", program, "--statement", "query", "--workload", workload, "--dispositions", dispositions]);
-  assert.equal(check(), null);
+  assert.deepEqual((await check()).findings, []);
   const later = commit("query.ts", "new tip");
-  assert.match(check(later), /exact tip/);
+  assert.match((await check(later)).findings[0].evidence, /exact tip/);
 });

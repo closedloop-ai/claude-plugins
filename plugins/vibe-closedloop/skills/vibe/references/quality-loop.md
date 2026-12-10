@@ -379,8 +379,10 @@ reviewer on the local plans before implementation. Include the plan files
 and the exact `finding` from the check in the brief. The reviewer returns
 that advisory finding only after reviewing this version without unresolved
 design blockers. Capture its launcher receipt at the reported `receipt`
-path. Plan publication requires that receipt. Repeat after every material
-plan change. Run the database review again on the final committed head.
+path. Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs
+check-database-design --worktree "<wt>"` and report any blocking findings to
+the writer. Repeat after each material plan change and run the database
+review again on the final committed head.
 
 Write the technical plan inside the session worktree at
 `.closedloop-ai/vibe-plans/<request-id>.md`, with revisions/review evidence in

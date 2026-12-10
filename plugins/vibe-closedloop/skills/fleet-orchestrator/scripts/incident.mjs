@@ -11,7 +11,6 @@ const { acquireLedgerLock } = await vibeCore("lib/fleet-orchestrator/scripts/hel
 const { writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 const { evidenceObject, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { recordedOperatorReply } = await vibeCore("lib/handoff/scripts/operator-reply.mjs");
-const { readFleetBoard, worktreePrograms } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CONFIDENCE = new Set(["unconfirmed", "observed", "confirmed"]);
@@ -82,7 +81,7 @@ function pureGitEvidence(file) {
   return evidenceObject(readEvidence(path.resolve(file)));
 }
 
-/** Record a verified preflight or a timestamped incident observation on the canonical program ledger. */
+/** Report a read-only check or record a verified preflight or observation in the program ledger. */
 export async function incidentCommand(argv, { now = () => new Date(), verifyReply = recordedOperatorReply, lock = acquireLedgerLock } = {}) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
     owner: { type: "string" }, ticket: { type: "string" }, key: { type: "string" }, by: { type: "string" },
@@ -90,12 +89,16 @@ export async function incidentCommand(argv, { now = () => new Date(), verifyRepl
     worker: { type: "string" }, thread: { type: "string" }, turn: { type: "string" }, reason: { type: "string" },
     worktree: { type: "string" }, culprit: { type: "string" }, target: { type: "string" }, parent: { type: "string" },
     cut: { type: "string" }, tip: { type: "string" }, eligibility: { type: "string" },
+    base: { type: "string" }, response: { type: "string" },
     workload: { type: "string" }, dispositions: { type: "string" }, statement: { type: "string" },
   } });
   if (positionals.length !== 3) throw new Error("usage: incident.mjs <program> <action> <incident-id> [options]");
   const [program, action, incident] = positionals;
   id(incident);
   const directory = realpathSync(program);
+  if (action === "check-assignment" || action === "check-publication") {
+    return incidentCheck(directory, incident, action, values, verifyReply);
+  }
   const unlock = await lock(directory, { file: "incidents.lock" });
   try {
     const ledger = readLedger(directory);
@@ -153,41 +156,40 @@ export async function incidentCommand(argv, { now = () => new Date(), verifyRepl
   }
 }
 
-/** Incident tickets need a verified revert or containment decision before admitting a writer. */
-export function incidentAssignmentProblem(program, tickets, currentAction) {
-  if (!tickets.length) return null;
-  const incidents = Object.entries(readLedger(program)).filter(([, row]) => !row.closedAt && tickets.includes(row.ticket));
-  for (const [name, row] of incidents) {
-    if (currentAction === "revert" && row.revert?.feasible) continue;
-    if (["stop-gap", "hotfix"].includes(currentAction) && row.containment) continue;
-    return `incident ${name}: declare a revert with a feasible revert preflight or a stop-gap/hotfix with verified containment before assigning its writer`;
+/** Report the program ledger's readiness for an explicit incident review without changing it. */
+function incidentCheck(program, name, action, values, verifyReply) {
+  const row = readLedger(program)[name];
+  if (!row || row.closedAt) throw new Error("the check needs an open incident");
+  let problems;
+  if (action === "check-assignment") {
+    if (values.response === "revert") {
+      problems = row.revert?.feasible ? [] : ["record a feasible read-only revert preflight before assigning the revert"];
+    } else if (["stop-gap", "hotfix"].includes(values.response)) {
+      problems = row.containment ? [] : ["record verified containment before assigning the stop-gap or hotfix"];
+    } else throw new Error("check-assignment needs --response revert|stop-gap|hotfix");
+  } else {
+    if (!values.worktree || !values.tip || !values.base) throw new Error("check-publication needs --worktree <path> --tip <sha> --base <branch>");
+    problems = incidentPublicationProblems(program, name, row, values, verifyReply);
   }
-  return null;
+  return { incident: name, status: problems.length ? "blocking-review-findings" : "clear",
+    findings: problems.map(evidence => ({ blocking: true, evidence })) };
 }
 
-/** Recheck incident PR preflight against the live deployment and actual source tip. */
-export function incidentPublicationProblem(worktree, head, base, { verifyReply = recordedOperatorReply, programs = worktreePrograms } = {}) {
-  for (const program of programs(worktree)) {
-    const ledger = readLedger(program);
-    if (!Object.keys(ledger).length) continue;
-    const tree = realpathSync(worktree);
-    const tickets = Object.values(readFleetBoard(path.join(program, "board.json")).writers ?? {}).flatMap(writer => {
-      if (!writer.worktree || writer.where === "remote" || writer.retiredAt || !existsSync(writer.worktree)) return [];
-      return realpathSync(writer.worktree) === tree ? writer.tickets ?? [] : [];
-    });
-    for (const [name, row] of Object.entries(ledger)) {
-      if (row.closedAt || !tickets.includes(row.ticket)) continue;
-      if (!row.hotfix || row.hotfix.tip !== head || row.hotfix.branch !== (base ?? "main").replace(/^origin\//, "")) {
-        return `incident ${name} requires fresh hotfix preflight for this exact tip and PR base`;
-      }
-      const checked = hotfixPreflight(worktree, { cut: row.hotfix.cutPoint, tip: head, eligibility: row.hotfix.eligibility,
-        approvedException: ({ production, tip, eligibility }) => Boolean(verifyReply(program,
-          `Authorize incident hotfix ${name} ${production} ${tip}: ${eligibility}`, Date.parse(row.openedAt))) });
-      if (row.containment?.head !== checked.production) return `incident ${name} needs containment for the currently deployed head`;
-      if (checked.main !== row.hotfix.main || checked.green !== row.hotfix.green) return `incident ${name} deployment refs changed since preflight`;
-    }
+function incidentPublicationProblems(program, name, row, { worktree, tip, base }, verifyReply) {
+  if (!row.hotfix || row.hotfix.tip !== tip || row.hotfix.branch !== base.replace(/^origin\//, "")) {
+    return ["record a fresh hotfix preflight for this exact tip and PR base"];
   }
-  return null;
+  try {
+    const checked = hotfixPreflight(worktree, { cut: row.hotfix.cutPoint, tip, eligibility: row.hotfix.eligibility,
+      approvedException: ({ production, tip, eligibility }) => Boolean(verifyReply(program,
+        `Authorize incident hotfix ${name} ${production} ${tip}: ${eligibility}`, Date.parse(row.openedAt))) });
+    const problems = [];
+    if (row.containment?.head !== checked.production) problems.push("record containment for the currently deployed head");
+    if (checked.main !== row.hotfix.main || checked.green !== row.hotfix.green) problems.push("renew hotfix preflight after the deployment refs changed");
+    return problems;
+  } catch (error) {
+    return [`the recorded hotfix preflight could not be verified: ${error.message}`];
+  }
 }
 
 if (isEntryPoint(import.meta.url)) {

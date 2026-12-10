@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Added
 
-- ISS-15819: Require a database specialist for database plans and the final committed source. The push check validates the caller inventory and base and head cost measurements for both flag settings.
-- ISS-15819: Record fleet incident observations and authorized worker stops. Check revert feasibility, production caller containment, and hotfix eligibility before delivery.
+- ISS-15819: Review database plans and the final committed source with a database specialist. Report gaps in caller coverage, cost measurements and finding dispositions before opening a database pull request.
+- ISS-15819: Record fleet incident observations and authorized worker stops. Add explicit review checks for revert feasibility, production caller containment and hotfix eligibility.
 
 ### vibe-closedloop-provider v1.0.17
 

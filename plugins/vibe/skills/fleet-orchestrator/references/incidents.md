@@ -24,20 +24,24 @@ also needs a fresh request and reply.
 Before assigning a revert writer, run
 `revert --worktree <path> --culprit <sha> --target <sha>`. For a merge commit,
 pass the exact `--parent <sha>`. This runs a reverse patch check against a
-temporary Git index and reports conflicts and migration involvement. Use
-`board.mjs writer --incident-action revert` after feasibility is confirmed.
+temporary Git index and reports conflicts and migration involvement.
+Before assigning the writer, run `check-assignment --response revert`.
+Bring any findings to the incident review.
 
 Before assigning a stop-gap or hotfix, use
 `containment --worktree <path> --workload <database evidence JSON> --statement <id>
 --dispositions <coverage JSON>`. The workload must match the live production ref. Coverage is an `entries` array with one `id`, `action` of `covered`
-or `excluded`, and supporting `evidence` for each hot caller. Then use
-`board.mjs writer --incident-action stop-gap` or `hotfix`.
+or `excluded`, and supporting `evidence` for each hot caller. Before
+assigning the writer, run `check-assignment --response stop-gap` or
+`check-assignment --response hotfix` and report the findings.
 
 Before the incident PR, run `hotfix --worktree <path> --cut <production SHA>
 --tip <candidate SHA> --eligibility <advisory and CVSS score, or exception reason>`.
 This reads the live production, green and main refs, checks the cut point
-and candidate ancestry, and refuses schema changes. The operator can
+and candidate ancestry, and reports schema changes as ineligible. The operator can
 record `Authorize incident hotfix <incident-id> <production SHA> <tip SHA>:
 <reason>` for an incident exception. Use the branch tip reported by the
-preflight. The PR guard checks the deployed refs and candidate again before
-opening the PR.
+preflight. Before opening the PR, run
+`check-publication --worktree <path> --tip <candidate SHA> --base <branch>`
+to compare the recorded preflight with the live refs. Report any findings
+in the incident review.

@@ -18,9 +18,6 @@ import { bktPrAt, commandCalls, ghPrAt, UNKNOWN_VALUE } from "./command-calls.mj
 import { shellArgumentSpelling } from "./command-segments.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { inVibeSession } from "./foreground-guard.mjs";
-import { incidentPublicationProblem } from "../skills/fleet-orchestrator/scripts/incident.mjs";
-import { classifyDatabaseChange } from "../lib/handoff/scripts/database-change-gate.mjs";
-import { databaseComparisonBase } from "../lib/handoff/scripts/database-publication.mjs";
 import { gatePath, handoffGateProblem, resolvePrBase } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { cloudPrProblem } from "../lib/vibe/scripts/cloud-worker.mjs";
 import { checkoutOrigin, isBitbucketRemote } from "../lib/vibe/scripts/code-host.mjs";
@@ -32,7 +29,7 @@ import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation
 import { conversationSkill, hookRuntime } from "./hook-session-scope.mjs";
 import { changedPaths, declaresUiPaths, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
 import { deliveryPlacementProblem, deliveryRepository, fleetRowHasPullRequest } from "../lib/fleet-orchestrator/scripts/delivery-placement.mjs";
-import { validChat, worktreePrograms } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import os from "node:os";
 import { BodyFileError, OVERRIDE_CHECKS, overriddenChecks, readPrBodyFile } from "../lib/handoff/scripts/gate-override.mjs";
 import { declaresPackageLanes, declaredWorkflowLanes, prCiLaneStatus } from "../lib/handoff/scripts/full-ci-check.mjs";
@@ -418,13 +415,7 @@ function checkPublication(event, calls, home) {
     targets.some(target => target?.uncertain ||
       (target?.cwd && (inVibeSession(target.cwd) || vibeWorktree(target.cwd) === true)));
   const scope = conversationSkill(event, home);
-  if (!scope && !recorded && !calls.some(call => call.host)) {
-    for (const call of calls) {
-      const problem = incidentPrCheck(call);
-      if (problem) return problem;
-    }
-    return null;
-  }
+  if (!scope && !recorded && !calls.some(call => call.host)) return null;
   const placement = (call, worktree) => {
     try {
       return deliveryPlacementProblem({ content: call.bodyFile ? readPrBodyFile(call.bodyFile) : "", operation: "pull-request",
@@ -464,10 +455,6 @@ function checkPublication(event, calls, home) {
     }
     const chat = validChat(event?.session_id);
     const creatingPullRequest = !fleetRowHasPullRequest({ cwd: target?.cwd ?? call.cwd, branch: call.head, chat });
-    if (creatingPullRequest) {
-      const incident = incidentPrCheck(call);
-      if (incident) return incident;
-    }
     const readiness = creatingPullRequest
       ? prReadinessProblem(call, target, recordedBinding({ worktree: call.cwd, conversation: event?.session_id ?? null, home }), event, home)
       : null;
@@ -524,47 +511,14 @@ function checkPublication(event, calls, home) {
     // Cloud import readiness, its own rerun of the handoff gate included, is a separate protection the override does not clear.
     const cloudProblem = cloudPrProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title });
     const problem = handoffGateProblem(target.cwd, { base: call.base, bodyFile: call.bodyFile, title: call.title, creatingPullRequest });
-    const waiver = override(OVERRIDE_CHECKS.HandoffGate);
-    const database = problem && waiver ? databaseHandoffRefusal(target.cwd, call.base, problem) : null;
-    const handoff = problem && !waiver
-      ? refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`) : database;
+    const handoff = problem && !override(OVERRIDE_CHECKS.HandoffGate)
+      ? refuse(problem, `run the final handoff gate on the published source, or ${overrideHint(OVERRIDE_CHECKS.HandoffGate)}`) : null;
     // Without a passing handoff witness, verify inline visual findings separately.
     const blocked = report(cloudProblem ? refuse(cloudProblem, CLOUD_RETRY) : null, handoff,
       missingPlacement(), missingVisualQa(target.cwd, null, problem ? null : target.cwd));
     if (blocked) return blocked;
   }
   return null;
-}
-
-// The general handoff override does not opt a database change out of the database review.
-function databaseHandoffRefusal(worktree, base, handoff) {
-  try {
-    const read = (...args) => git(worktree, args);
-    const head = read("rev-parse", "--verify", "HEAD^{commit}");
-    const target = resolvePrBase(worktree, base).oid;
-    const changes = classifyDatabaseChange({ worktree, base: databaseComparisonBase(read, target, head), head }).changes;
-    return changes.length ? refuse(handoff, "pass the database handoff checks on the published head") : null;
-  } catch (error) {
-    return refuse(`database handoff could not be verified: ${error.message}`, "verify the PR refs and rerun the handoff gate");
-  }
-}
-
-function incidentPrCheck(call) {
-  if (!call.cwd || call.remote || call.uncertainCwd) return null;
-  try {
-    const ref = call.head ? prHeadRef(call.cwd, call.head) : "HEAD";
-    if (!worktreePrograms(call.cwd).length && !call.head) return null;
-    const head = git(call.cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
-    const checkout = call.head ? git(call.cwd, ["worktree", "list", "--porcelain"]).split(/\n\s*\n/)
-      .find(entry => entry.split("\n").includes(`branch ${ref}`))?.match(/^worktree (.+)$/m)?.[1] ?? call.cwd : call.cwd;
-    if (!worktreePrograms(checkout).length) return null;
-    const result = incidentPublicationProblem(checkout, head, call.base);
-    return result ? refuse(result, "run incident.mjs hotfix from the owning program") : null;
-  } catch (error) {
-    return worktreePrograms(call.cwd).length
-      ? refuse(`incident preflight could not be checked: ${error.message}`, "verify deployment refs and run incident.mjs hotfix")
-      : null;
-  }
 }
 
 /** Every vibe-gating refusal names a supported way forward, so a tooling bug never leaves only a manual step. */

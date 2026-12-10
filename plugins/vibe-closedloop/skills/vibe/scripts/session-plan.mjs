@@ -11,6 +11,7 @@
 // Usage: session-plan.mjs --worktree <path> [--out <file>] [--published <file>]
 //        session-plan.mjs paths --worktree <path>
 //        session-plan.mjs check-existing-path --worktree <path>
+//        session-plan.mjs check-database-design --worktree <path>
 //
 // Prints one JSON object: `{ ok, empty, plans, out, digest }`, plus `current`
 // with `--published` (the latest plan document version's text saved by the ticket
@@ -188,6 +189,32 @@ async function main() {
     const plan = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
     return { ok: problems.length === 0, plans, problems, ...(plan ? { databaseReview: plan } : {}) };
   }
+  if (positionals[0] === "check-database-design") {
+    const plans = localPlanFiles(worktree);
+    const design = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
+    if (!design) return { ok: true, plans, findings: [] };
+    let evidence = null;
+    if (existsSync(design.receipt)) {
+      try {
+        const { evidenceObject, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+        const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+        const receipt = evidenceObject(readEvidence(design.receipt));
+        const verified = reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
+        if (!verified.problems.length) {
+          const findings = verified.findings.filter(item => item.blocking);
+          if (findings.length || verified.findings.some(item => item.id === design.finding && !item.blocking)) {
+            return { ok: true, plans, databaseReview: design, findings };
+          }
+        }
+        evidence = "the database design review is stale or incomplete";
+      } catch {
+        evidence = "the database design review receipt cannot be read";
+      }
+    }
+    return { ok: true, plans, databaseReview: design, findings: [{ id: design.finding, blocking: true,
+      evidence: evidence ?? "the database design review receipt is missing",
+      fix: "Run the database specialist on these plans and capture the matching launcher receipt." }] };
+  }
   if (positionals.length) throw new Error(`Unknown command ${positionals[0]}.`);
   const { plans, body, problems } = renderSessionPlan(worktree, {
     roots: checkoutRoots(worktree),
@@ -198,20 +225,6 @@ async function main() {
   }
   if (!plans.length) {
     return { ok: true, empty: true, plans };
-  }
-  const design = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
-  if (design) {
-    if (!existsSync(design.receipt)) return { ok: false, empty: false, plans, databaseReview: design,
-      problems: [{ kind: "the database design review is required before publishing this version of the plan" }] };
-    const { evidenceObject, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-    const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-    const receipts = [evidenceObject(readEvidence(design.receipt))];
-    const verified = reviewReceiptProblems(receipts, receipts[0].source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
-    if (verified.problems.length || verified.findings.some(item => item.blocking) ||
-        !verified.findings.some(item => item.id === design.finding && item.blocking === false)) {
-      return { ok: false, empty: false, plans, databaseReview: design,
-        problems: [{ kind: "the database design review has blockers or is stale for this version of the plan" }] };
-    }
   }
   const out = path.resolve(values.out ?? evidence.rendered);
   mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });

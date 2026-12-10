@@ -243,7 +243,7 @@ test("a symlinked plan is refused rather than followed", (t) => {
   assert.equal(result.json.problems[0].kind, "plan is a symlink");
 });
 
-test("database plans identify the exact mandatory design review and refuse publication without it", t => {
+test("database designs report a blocking review finding and the plan still renders", t => {
   const { checkout, home, out } = setup(t);
   const plan = "# Plan\n\nUpdate the Prisma query and run it on a different cron cadence.\n";
   const gate = () => runNode(SCRIPT, ["check-existing-path", "--worktree", checkout], home);
@@ -254,9 +254,13 @@ test("database plans identify the exact mandatory design review and refuse publi
   assert.equal(review.role, "vibe-database-reviewer");
   assert.match(review.finding, /^database-design-[a-f0-9]{64}$/);
   const publishing = runNode(SCRIPT, ["--worktree", checkout, "--out", out], home);
-  assert.equal(publishing.status, 1);
-  assert.match(publishing.json.problems[0].kind, /database design review is required/);
-  assert.equal(existsSync(out), false);
+  assert.equal(publishing.status, 0);
+  assert.equal(existsSync(out), true);
+  const checked = runNode(SCRIPT, ["check-database-design", "--worktree", checkout], home);
+  assert.equal(checked.status, 0);
+  assert.equal(checked.json.findings[0].id, review.finding);
+  assert.equal(checked.json.findings[0].blocking, true);
+  assert.match(checked.json.findings[0].evidence, /receipt is missing/);
   writePlan(checkout, "request-1.md", plan + "\nReduce query fan-out.\n");
   assert.notEqual(gate().json.databaseReview.finding, review.finding);
 });

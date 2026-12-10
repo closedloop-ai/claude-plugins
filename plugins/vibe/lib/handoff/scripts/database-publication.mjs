@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { checkDatabaseChange, classifyDatabaseChange, DATABASE_REVIEW_ROLE, readDatabaseEvidence } from "./database-change-gate.mjs";
-import { previousDatabaseFindings } from "./review-receipts.mjs";
+import { previousDatabaseFindings, reviewReceiptProblems } from "./review-receipts.mjs";
 import { gateOverrideEntries, readPrBodyFile } from "./gate-override.mjs";
 import { recordedOperatorReply } from "./operator-reply.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
@@ -54,7 +54,7 @@ function costOverride({ result, evidence, git, binding, program, bodyText, verif
   return [`Unmeasured database statements: ${ids}. The PR body must record "Vibe gate override: <ticket>: database cost: <reason>". Ask the operator to reply in the bound program or owning session with "${prefix} <reason>".`];
 }
 
-/** Enforce the workload and cost evidence on the selected Git objects before push or handoff. */
+/** Check workload and cost evidence for the selected Git objects. */
 export function databasePublicationProblems({ worktree, git = localGit(worktree), base, head, program, bodyText = "", binding,
   read = readDatabaseEvidence, verifyReply = recordedOperatorReply, policy: policyOverride }) {
   const comparison = classifyDatabaseChange({ git, base: databaseComparisonBase(git, base, head), head });
@@ -84,8 +84,9 @@ export function databaseFindingProblems(worktree, review, publication, { verifyR
   if (!sameSource(review.source, current)) return ["database review must cover the committed final head"];
   const git = localGit(worktree);
   const currentFindings = review.findings.filter(item => item.role === DATABASE_REVIEW_ROLE);
+  const problems = [];
   if (!publication.reviewFinding || !currentFindings.some(item => item.id === publication.reviewFinding && !item.blocking)) {
-    return ["the final database reviewer must verify the current workload and measurement evidence"];
+    problems.push("the final database reviewer must verify the current workload and measurement evidence");
   }
   const findings = new Map(previousDatabaseFindings(worktree, publication.base, current.head, git)
     .map(finding => [finding.id, finding]));
@@ -102,7 +103,7 @@ export function databaseFindingProblems(worktree, review, publication, { verifyR
       return git("merge-base", publication.base, disposition.commit).trim() === publication.base && disposition.commit !== publication.base;
     } catch { return false; }
   }
-  return [...findings.values()].flatMap(finding => {
+  const unresolved = [...findings.values()].flatMap(finding => {
     const disposition = Array.isArray(dispositions) ? dispositions.filter(item => item?.id === finding.id) : [];
     const item = disposition[0];
     if (disposition.length === 1) {
@@ -114,28 +115,92 @@ export function databaseFindingProblems(worktree, review, publication, { verifyR
     }
     return [`blocking database finding ${finding.id} needs a verified fix commit or an operator's recorded acceptance`];
   });
+  return [...problems, ...unresolved];
 }
 
-if (isEntryPoint(import.meta.url)) {
+/** Check the specialist's explicit review receipt and any verified dispositions. */
+function finalReviewProblems(worktree, publication, receipt) {
+  const source = committedSourceIdentity(worktree, publication.head);
+  if (!receipt) return ["capture the final database review receipt and pass its path with --receipt"];
+  let record;
+  try { record = readDatabaseEvidence(receipt); }
+  catch (error) { return [`the final database review receipt could not be read (${error.code ?? error.name})`]; }
+  const verified = reviewReceiptProblems([record], source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
+  if (verified.problems.length) return verified.problems;
+  return databaseFindingProblems(worktree, { source, findings: verified.findings }, publication);
+}
+
+function fixFor(problem) {
+  if (/workload manifest|vibe-database-evidence/i.test(problem)) {
+    return "Update workload in vibe-database-evidence.json with the required caller and benchmark coverage. Add the measured cost evidence there for this comparison.";
+  }
+  if (/cost receipt|unmeasured|EXPLAIN and timing/i.test(problem)) {
+    return "Run the repository benchmark for the listed statements on the production-scale seed. Record EXPLAIN and timings from both commits and both flag states.";
+  }
+  if (/finding .*needs/i.test(problem)) {
+    return "Record a fix commit and have the specialist recheck it, or record the operator acceptance for the finding.";
+  }
+  if (/review/i.test(problem)) {
+    return "Run the database specialist on the selected commit and evidence, then capture its current launcher receipt.";
+  }
+  return "Verify the selected Git refs and restore access to the committed comparison.";
+}
+
+// These commands are copied into a private review brief and may contain paths with shell metacharacters.
+const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+
+function reviewReport(result, problems, action, values, receipt) {
+  const command = ["node", fileURLToPath(import.meta.url), action,
+    "--worktree", values.worktree, "--base", result.base ?? values.base, "--head", result.head ?? values.head,
+    ...(values.body ? ["--body", values.body] : []),
+    ...(action === "review" ? ["--receipt", receipt ?? "database-review-receipt.json"] : []),
+  ].map(shellQuote).join(" ");
+  const findings = problems.map(problem => ({
+    id: `database-check-${createHash("sha256").update(problem).digest("hex").slice(0, 12)}`,
+    blocking: true,
+    evidence: problem,
+    fix: fixFor(problem),
+    fixCommand: command,
+  }));
+  return { ...result, status: findings.length ? "blocking-review-findings" : result.changes.length ? "clear" : "not-required", findings };
+}
+
+function runCli(argv) {
+  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
+    worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" },
+    body: { type: "string" }, receipt: { type: "string" },
+  } });
+  const [action] = positionals;
+  if (positionals.length !== 1 || !["classify", "check", "review"].includes(action) ||
+      !values.worktree || !values.base || !values.head || (values.receipt && action !== "review")) {
+    throw new Error("Use database-publication.mjs classify|check|review --worktree <path> --base <ref> --head <ref> [--body <PR body>] [--receipt <review receipt>]");
+  }
   try {
-    const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-      worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" }, body: { type: "string" },
-    } });
-    const [action] = positionals;
-    if (positionals.length !== 1 || !["classify", "check"].includes(action) || !values.worktree || !values.base || !values.head) {
-      throw new Error("Use database-publication.mjs classify|check --worktree <path> --base <ref> --head <ref> [--body <PR body>]");
-    }
     const git = localGit(values.worktree);
     const base = git("rev-parse", "--verify", "--end-of-options", `${values.base}^{commit}`).trim();
     const head = git("rev-parse", "--verify", "--end-of-options", `${values.head}^{commit}`).trim();
-    const comparisonBase = databaseComparisonBase(git, base, head);
-    const result = action === "classify" ? classifyDatabaseChange({ git, base: comparisonBase, head })
-      : databasePublicationProblems({ ...values, git, base, head, bodyText: values.body ? readPrBodyFile(values.body) : "" });
-    const { evidence, program, ...publicResult } = result;
-    if (result.changes.length) publicResult.requiredReview = DATABASE_REVIEW_ROLE;
-    process.stdout.write(JSON.stringify(publicResult, null, 2) + "\n");
-    if (publicResult.problems?.length) process.exitCode = 1;
+    if (action === "classify") {
+      const result = classifyDatabaseChange({ git, base: databaseComparisonBase(git, base, head), head });
+      return { ...result, ...(result.changes.length ? { requiredReview: DATABASE_REVIEW_ROLE } : {}) };
+    }
+    const { evidence, program, problems, ...comparison } = databasePublicationProblems({
+      ...values, git, base, head, bodyText: values.body ? readPrBodyFile(values.body) : "",
+    });
+    const result = { ...comparison, ...(comparison.changes.length ? { requiredReview: DATABASE_REVIEW_ROLE } : {}) };
+    const review = action === "review" && comparison.changes.length
+      ? finalReviewProblems(values.worktree, { ...result, evidence, program }, values.receipt) : [];
+    const receipt = action === "review" ? values.receipt ??
+      path.join(path.dirname(databaseEvidencePath(git)), "vibe-database-final-review.json") : undefined;
+    return reviewReport(result, [...problems, ...review], action, values, receipt);
   } catch (error) {
+    if (action === "classify") throw error;
+    return reviewReport({ changes: [] }, [`database check could not establish the evidence: ${error.message}`], action, values, values.receipt);
+  }
+}
+
+if (isEntryPoint(import.meta.url)) {
+  try { process.stdout.write(JSON.stringify(runCli(process.argv.slice(2)), null, 2) + "\n"); }
+  catch (error) {
     process.stderr.write(error.message + "\n");
     process.exitCode = 1;
   }

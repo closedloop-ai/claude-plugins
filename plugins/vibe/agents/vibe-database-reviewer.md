@@ -72,8 +72,8 @@ cannot clear the final review.
    measurements for writes only from an isolated disposable clone of the
    synthetic seed, reset between cases so triggers, cascades and earlier
    writes cannot affect the comparison. Inspect the supplied run artifacts.
-   Recompute the evidence ID with `database-publication.mjs check` on the
-   exact comparison and emit its `reviewFinding` as an advisory finding
+   Run `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<base>" --head "<head>" --body "<pr-body>"`
+   on the exact comparison to recompute the evidence ID and emit its `reviewFinding` as an advisory finding
    once you have inspected this workload and evidence. A changed manifest
    or cost receipt needs a new review. Carry any authorization or safety
    concern as its own blocking finding.
@@ -110,8 +110,13 @@ seed, run and per-case results.
 Identify the statement, triggering caller and flag, source location, measured
 impact, and smallest correction for each defect. At final handoff, report
 missing or stale required evidence as a blocking finding that names the
-unmet requirement and cites the check that failed. A missing measurement establishes
-an evidence gap and cannot establish a measured regression.
+unmet requirement and cites the check that reported it. Report incomplete
+workload coverage and each unresolved prior blocker the same way. For each
+blocker give the writer the exact fix command, including the repository's
+documented benchmark command when measurements need refreshing, and the
+check's exact `fixCommand` to confirm the repair. Cite the actual check
+result as a command premise. Keep private evidence paths in the review
+brief. Describe a missing measurement as an evidence gap.
 
 Populate `data.findings` with the launcher's `{id, blocking, evidence,
 premises}` objects. Reuse a stable finding ID for the same underlying issue
@@ -120,7 +125,7 @@ the exact fix commit verified in the reviewed head and rechecked on the
 affected workload, or a recorded operator disposition accepting that ID and
 its stated risk. Quote the authorization and cite its source. A changed line
 number, an agent's assurance or omission from the latest list cannot close
-a finding. Where the gate explicitly permits a measurement override, verify
+a finding. Where the repository permits an interim measurement exception, verify
 the operator's recorded approval names the unmeasured hot statement and
 the PR records the reason. Preserve the missing evidence in the assessment.
 Return an empty findings list only after a clean recheck and preserve the

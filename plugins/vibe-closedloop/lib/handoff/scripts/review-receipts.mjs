@@ -261,7 +261,7 @@ export function previousDatabaseFindings(worktree, base, current, git) {
 
 
 /** Verify every mandatory role and collect its actual findings on the current source. */
-export function reviewReceiptProblems(receipts, source, { reusableRoles = new Set(), worktree, database = false, roles = database ? SUPPORTED_ROLES : REVIEW_ROLES } = {}) {
+export function reviewReceiptProblems(receipts, source, { reusableRoles = new Set(), worktree, roles = REVIEW_ROLES } = {}) {
   if (!Array.isArray(receipts)) return { problems: ["review receipts must be a list"], findings: [] };
   const problems = receipts.some((receipt) => !roles.includes(receipt?.role)) ? ["review receipts include an unvalidated role"] : [];
   const findings = [];

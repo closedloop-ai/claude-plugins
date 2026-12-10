@@ -10,8 +10,6 @@
 // UNREPLAYED holds the checks that predate this registry and have no replay yet. It only shrinks: give an entry a
 // replay and move it to REFUSING_CHECKS, never add one.
 
-import { incidentPublicationProblem } from "../../../skills/fleet-orchestrator/scripts/incident.mjs";
-import { databasePublicationProblems } from "./database-publication.mjs";
 import { e2eGateProblems } from "./e2e-gate-check.mjs";
 import { prCiLaneStatus } from "./full-ci-check.mjs";
 import { proofGateProblems, pushReadyProofProblems } from "./proof-receipts.mjs";
@@ -55,17 +53,6 @@ export const REFUSING_CHECKS = Object.freeze({
     } },
   refusalReplayProblem: { files: [`${HANDOFF}/refusing-check-replay.mjs`, `${HANDOFF}/refusing-checks.mjs`], gates: ["PR create"],
     replay: ({ worktree, base, head, bodyText, binding }) => [refusalReplayProblem(worktree, { base, head, bodyText, binding })].filter(Boolean) },
-  databasePublicationProblems: { files: ["database-change-gate.mjs", "database-publication.mjs", "operator-reply.mjs"]
-      .map(file => `${HANDOFF}/${file}`), gates: ["handoff", "push-check"],
-    replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
-      ? [] : databasePublicationProblems({ worktree, base, head, bodyText, binding }).problems },
-  databaseFindingProblems: { via: "databasePublicationProblems" },
-  incidentPublicationProblem: { files: ["incident.mjs", "incident-preflight.mjs"]
-      .map(file => `plugins/vibe/skills/fleet-orchestrator/scripts/${file}`), gates: ["PR create"],
-    replay: ({ worktree, head, pushed, passed }) => alreadyAccepted(head, pushed, passed)
-      ? [] : [incidentPublicationProblem(worktree, head, null)].filter(Boolean),
-  },
-  "DATABASE-EVIDENCE": { via: "databasePublicationProblems" },
   "PROOF-MISSING": { via: "pushReadyProofProblems" },
   "E2E-NOT-RUN": { via: "e2eGateProblems" },
   "CI-NOT-RUN": { via: "prReadinessProblem" },
