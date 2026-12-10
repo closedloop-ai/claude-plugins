@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Local and remote plugin updates retry a Codex `marketplace upgrade` or `plugin add` up to twice after a transient network failure. A step that still fails reports its exact retry command, so it can be run by hand.
 - A cloud validation refusal caused by a stale capability proof now states the local time the proof expired and asks for the cloud-capabilities lane to be rerun before resubmitting. When the recorded proof belongs to a different environment, account or tooling, the refusal names that mismatch: the requested environment differs from the pinned one, the signed-in account differs from the pinned account, or the tooling commit and ref differ from the recorded proof.
 - The Existing path comparison gate now covers a replacement, next-version or parallel capability. The change worker writes the comparison before editing source and checks it with `session-plan.mjs check-existing-path`, and the adversarial reviewer refuses a flagged plan or diff that lacks it. Reviewers also read main's behavior on the same copied or production-like data before attributing a failure to the new code (ISS-15792).
+- Containerized web E2E validation uses the shipped managed runner. The runner refuses to resume a restarted phase, and it reports interrupted lanes as not run from its own records.
 
 ### vibe-core v1.0.17
 

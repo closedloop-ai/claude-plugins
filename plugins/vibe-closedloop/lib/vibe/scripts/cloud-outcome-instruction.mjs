@@ -163,7 +163,7 @@ export const LANE_DISCIPLINE =
   "tool stops waiting after 10 minutes and moves a longer command to the background itself: when it does that to a lane, " +
   "keep waiting in this turn with a foreground `until` loop that checks whether the lane has exited and ends within one Bash " +
   "call, repeated until it has, then take the exit code from that task's completion notification; never start the lane " +
-  "again. Read each exit code from the command itself (`echo EXIT=$?` right after it, never after a pipe such as `| tail`) " +
+  "again. Never kill or restart a started lane or its runner. Report any killed or restarted lane as not-run, with the reason, even if another attempt exited successfully. Read each exit code from the command itself (`echo EXIT=$?` right after it, never after a pipe such as `| tail`) " +
   "and never infer one from the output. A lane that never finished, or whose exit code you could not read, is reported " +
   'with "exitCode": null and "notRun": the reason. Print the result line only after every lane has finished. In the private session evidence, ' +
   "list every failing test of each failed lane by name, as its runner printed it. Your " +

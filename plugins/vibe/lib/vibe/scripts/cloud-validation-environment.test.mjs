@@ -71,8 +71,8 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.equal(admitCloudEnvironment([{name:"docker-setup",command:"pnpm docker:ensure",containerPnpm:true}],
     {...inputs,currentAccount:PIN.accountUuid}), null);
   // ISS-14874 AC-9: no daemon runs at lane start (docker false), but the measured bootstrap starts one.
-  assert.equal(admitCloudEnvironment([{name:"web-container",command:"e2e/run-containerized.sh -- --list",cloudE2E:"(preflight)"}],
-    {...inputs,currentAccount:PIN.accountUuid}), null);
+  assert.deepEqual(admitCloudEnvironment([{ name: "web-container", command: "e2e/run-containerized.sh -- --list", cloudE2E: "(preflight)" }],
+    { ...inputs, currentAccount: PIN.accountUuid }).affected.map(({ name }) => name), ["web-container"]);
   assert.throws(check, /desktop-tests.*chromium/, "a partial new measurement supersedes a passing measurement");
   assert.equal(record(CHECKS), true);
   assert.equal(record(CHECKS, { outcome: { name: "cloud-capabilities", exitCode: 1, stdoutTail: "" } }), false);

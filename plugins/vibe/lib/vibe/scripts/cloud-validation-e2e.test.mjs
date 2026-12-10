@@ -3,16 +3,21 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
+import { createHash } from "node:crypto";
+import { parseValidationResult, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
-import { hostOutcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
+import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
 import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
+import { managedWebContainerCommand } from "./cloud-validation-container.mjs";
+import { claimInterruptedReport, claimManagedPhase, containerLaneResult, interruptedManagedLanes, recordManagedLaneEnd, recordManagedLaneStart } from "./cloud-host-lifecycle.mjs";
+import { encodeOutcomes, MACHINE_OUTCOMES, outcomeLine } from "./cloud-outcome-artifact.mjs";
 
 const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
 const web = "e2e/run-containerized.sh -- --list";
+const webHost = { tool: { commit: "a".repeat(40), ref: "refs/heads/vibe-proof" }, affected: [] };
 
 // The committed Desktop job: its pre-suite steps and its suite step's D-Bus and keyring wrapper come from here.
 const DESKTOP_WORKFLOW = [
@@ -519,7 +524,7 @@ test("AC-101 committed pnpm container lanes retain private output and a compact 
     t.after(() => rmSync(path.dirname(output), { recursive: true, force: true }));
     assert.match(readFileSync(output, "utf8"), /0{600}fixture diagnosis/);
     assert.equal(statSync(output).mode & 0o077, 0);
-    assert.match(validationBrief(f.request(argv)), /600000 ms/);
+    assert.match(validationBrief(f.request(argv), webHost), /600000 ms/);
   }
   for (const argv of ["pnpm docker:ensure --other", "pnpm run e2e:containerized -- --headed", "pnpm run docker:ensure", "pnpm e2e:containerized -- e2e/unknown.spec.ts", "pnpm e2e:containerized -- --headed", "docker info"]) {
     assert.throws(() => validationLanes(f.request(argv)));
@@ -572,13 +577,71 @@ test("AC-101 the documented single-project spec form is admitted and a long lane
   t.after(() => rmSync(path.dirname(exitFile), { recursive: true, force: true }));
   assert.equal(readFileSync(exitFile, "utf8"), "3\n");
   assert.match(readFileSync(path.join(path.dirname(exitFile), "output.log"), "utf8"), /ran e2e:containerized -- --project=local-trusted e2e\/small\.spec\.ts/);
-  assert.match(validationBrief(f.request(argv)), /poll that file with a foreground `until` loop in later calls/);
-  assert.match(validationBrief(f.request(argv)), /with stdout and stderr redirected into \$d\/<index>\.stdout and \.stderr, so its two summary lines land in that file even after the Bash tool moves it to the background; never write or rewrite that file yourself/);
+  assert.match(validationBrief(f.request(argv), webHost), /poll that call's exit file with a foreground `until` loop/);
+  assert.doesNotMatch(validationBrief(f.request(argv), webHost), /with stdout and stderr redirected into \$d/);
   for (const bad of ["pnpm e2e:containerized -- --project=a;b e2e/small.spec.ts", "pnpm e2e:containerized -- --project= e2e/small.spec.ts",
     "pnpm e2e:containerized -- --project=web --project=app e2e/small.spec.ts", "pnpm e2e:containerized -- --project=web --list",
     "pnpm docker:ensure -- --project=web e2e/small.spec.ts"]) {
     assert.throws(() => validationLanes(f.request(bad)), bad);
   }
+});
+
+test("containerized web validation supplies only the managed runner and forbids scripts, kills and restarts", (t) => {
+  const f = fixture(t);
+  for (const command of [web, "pnpm e2e:containerized -- e2e/small.spec.ts e2e/checks/other.spec.ts --grep-invert @quarantine"]) {
+    const request = f.request(command);
+    assert.throws(() => validationBrief(request), /requires the managed lane runner/);
+    const brief = validationBrief(request, webHost);
+    const setup = brief.split("\n").find((line) => line.startsWith("node .git/vibe-validation-host-") && line.includes("'"));
+    const plan = JSON.parse(setup.slice(setup.indexOf("'") + 1, -1));
+    assert.deepEqual(plan.lanes.map((lane) => [lane.container, lane.command]), [[true, command]]);
+    assert.match(brief, /Never write a lane script or run a lane by hand/);
+    assert.match(brief, /Never kill, signal, stop or restart a started lane or runner/);
+    assert.match(brief, /report-interrupted` once.*marks interrupted lanes not-run/);
+    assert.doesNotMatch(brief, /ld=\$\(mktemp|write or rewrite that file yourself/);
+  }
+});
+
+test("the managed host runs grouped web specs once and a killed lane cannot pass machine reporting", (t) => {
+  const f = fixture(t);
+  const command = "pnpm e2e:containerized -- e2e/small.spec.ts e2e/checks/other.spec.ts --grep-invert @quarantine";
+  const request = f.request(command);
+  const calls = [];
+  const [result] = runCloudHostPlan({ checkout: request.worktree, directory: f.root, uid: 1000, gid: 1000,
+    lanes: [{ ...request.lanes[0], container: true }], containerCommand: managedWebContainerCommand, containerResult: containerLaneResult,
+    allocate: () => ({ first: 20000, last: 20031, release() {} }),
+    run(bin, args) { calls.push([bin, args.slice(3)]); return { exitCode: 0, signal: "SIGTERM", stdoutTail: "", stderrTail: "" }; },
+  });
+  assert.deepEqual(calls, [["bash", command.split(" ")]]);
+  assert.equal(result.exitCode, null);
+  assert.equal(result.notRun, "the managed lane was killed or interrupted before it completed");
+  const stream = { bytes: 0, sha256: createHash("sha256").update("").digest("hex") };
+  const machine = { key: createHash("sha256").update(JSON.stringify(request)).digest("hex"), commit: request.commit,
+    repository: request.repository, host: "fixture", directory: "/tmp/vibe-lane-results-abc123",
+    lanes: [{ ...result, privateStreams: { stdout: stream, stderr: stream } }] };
+  const verdict = parseValidationResult(outcomeLine(encodeOutcomes(machine)), request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES });
+  assert.equal(verdict.passed, false);
+  assert.equal(verdict.lanes[0].exitCode, null);
+  assert.equal(verdict.lanes[0].notRun, result.notRun);
+  assert.throws(() => encodeOutcomes({ ...machine, lanes: [{ ...machine.lanes[0], exitCode: 0 }] }), /interrupted managed lane/);
+});
+
+test("a stopped runner cannot restart and recovery keeps only its original completed results", (t) => {
+  const { root } = fixture(t);
+  const runner = path.join(root, "runner.mjs");
+  const lanes = [{ name: "done" }, { name: "killed" }, { name: "waiting" }];
+  claimManagedPhase(runner, "lanes", 42);
+  recordManagedLaneStart(root, "done");
+  recordManagedLaneEnd(root, { name: "done", exitCode: 0 });
+  recordManagedLaneStart(root, "killed");
+  assert.throws(() => claimInterruptedReport(runner, () => true), /may still be running/);
+  assert.throws(() => claimManagedPhase(runner, "lanes", 43), /Never kill or restart a started lane/);
+  claimInterruptedReport(runner, (pid) => { assert.equal(pid, 42); return false; });
+  assert.deepEqual(interruptedManagedLanes(root, lanes, []).map(({ exitCode, notRun }) => [exitCode, notRun]), [
+    [0, undefined], [null, "the managed lane was killed or interrupted before it completed"],
+    [null, "the managed runner stopped before this lane started"],
+  ]);
+  assert.throws(() => claimManagedPhase(runner, "lanes", 43), /already started/);
 });
 
 test("one containerized web lane forwards all selected specs to one pnpm invocation", (t) => {

@@ -73,6 +73,7 @@ import { checkStreamDirectories, privateStreamEvidence, validationReportInstruct
 import { codexEnvironment, installInstruction, PROVENANCE_COMMAND, provenanceProblem, resolveRepository } from "./cloud-repository.mjs";
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
+import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
@@ -893,6 +894,9 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   validateValidationRequest(raw);
   const request = withRepository(raw);
   const resolved = validationLanes(request);
+  if (resolved.lanes.some(isManagedWebLane) && (!managedHost || (request.resultArtifact && !outcomeArtifact(request)))) {
+    throw new Error("CLOUD_E2E_UNAVAILABLE: containerized web E2E requires the managed lane runner and machine outcome evidence");
+  }
   const artifact = request.resultArtifact;
   const branch = provedBranch ?? request.branch;
   const legacyArtifact = artifact && !outcomeArtifact(request);
@@ -918,10 +922,10 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     ...(resolved.lanes.some((lane) => lane.cloudFrozen) ? [
       "The frozen-render command uses the checked-out proof tooling and pinned application inputs. Run it exactly as supplied. Chromium preflight uses no --with-deps or visible window. Report the exact FROZEN or CLOUD_FROZEN_UNAVAILABLE output.",
     ] : []),
-    ...(resolved.lanes.some((lane) => lane.containerPnpm) ? [
+    ...(!managedHost && resolved.lanes.some((lane) => lane.containerPnpm) ? [
       "The pnpm wrapper writes private output to the printed log and returns a compact exit summary under 400 characters. Run it like every lane, with stdout and stderr redirected into $d/<index>.stdout and .stderr, so its two summary lines land in that file even after the Bash tool moves it to the background; never write or rewrite that file yourself. It prints its exit-file path first: when the Bash tool moves the lane to the background after 10 minutes, poll that file with a foreground `until` loop in later calls until it holds the exit code, and take the exit code from it. Keep credentials in the environment. Read the file locally for redacted diagnostics.",
     ] : []),
-    ...(resolved.lanes.some((lane) => lane.cloudE2E) ? [
+    ...(!managedHost && resolved.lanes.some((lane) => lane.cloudE2E) ? [
       "Use the supplied preflight-wrapped E2E command exactly. A CLOUD_E2E_UNAVAILABLE line is the host limitation; report it and do not substitute a headed or alternate E2E route.",
     ] : []),
     ...(resolved.lanes.some((lane) => lane.prerequisite) ? [

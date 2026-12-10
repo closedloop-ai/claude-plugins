@@ -25,6 +25,9 @@ const CHECKS = [
   "node24",
   "pnpm",
 ];
+const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
+const UNSTARTED_LANE = "the managed runner stopped before this lane started";
+const incompleteManagedLane = (diagnosis) => diagnosis === INTERRUPTED_LANE || diagnosis === UNSTARTED_LANE;
 const DIAGNOSES = [
   "",
   "Chromium preflight failed",
@@ -32,6 +35,8 @@ const DIAGNOSES = [
   "a prerequisite failed",
   "lane was not run",
   "process failed; see private stream evidence",
+  INTERRUPTED_LANE,
+  UNSTARTED_LANE,
 ];
 const STATUS = [
   "defaultDaemon",
@@ -338,6 +343,7 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     if(index===probe && lane.exitCode===0) completeProbe(lane.checks,lane.capabilities);
     if (lane.exitCode !== null && (!Number.isInteger(lane.exitCode) || lane.exitCode < 0 || lane.exitCode > 255))
       fail("has an invalid process status");
+    if (lane.exitCode !== null && incompleteManagedLane(lane.diagnosis)) fail("cannot assign a process exit to an interrupted managed lane");
     bytes.writeUInt16BE(lane.exitCode === null ? 256 : lane.exitCode, at);
     at += 2;
     for (const channel of ["stdout", "stderr"]) {
@@ -419,6 +425,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
     if(index===probe && status===0) completeProbe(checks,measured);
     const diagnosis = DIAGNOSES[take(1)[0]];
     if (diagnosis === undefined) fail("contains an unknown diagnosis");
+    if (status !== 256 && incompleteManagedLane(diagnosis)) fail("cannot assign a process exit to an interrupted managed lane");
     const verdict = take(1)[0],
       files = take(4).readUInt32BE(),
       stories = take(4).readUInt32BE(),
@@ -449,7 +456,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
     return {
       name,
       exitCode: status === 256 ? null : status,
-      ...(status === 256 ? { notRun: "machine recorded no process exit" } : {}),
+      ...(status === 256 ? { notRun: incompleteManagedLane(diagnosis) ? diagnosis : "machine recorded no process exit" } : {}),
       ...(combined.includes(index) && status!==256
         ? {combinedOutput:{...privateStreams.stdout,file:directory+"/"+index+".combined"}}
         : {privateStreams}),

@@ -14,6 +14,7 @@ import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-che
 import { checkEnvironmentPin } from "./cloud-account-pin.mjs";
 import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
+import { isManagedWebLane } from "./cloud-validation-container.mjs";
 
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 const PROOF_MAX_MS = 30 * 60_000;
@@ -226,15 +227,16 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST} to collect them` : "";
     throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${detail}; run on L2 (remote slot heavy)`);
   }
-  // Every cloud E2E lane runs its own committed workflow command on the portable route: the managed host runs only a
-  // lane's bare command, which skips the Desktop workflow's pre-suite steps (verify Electron binary, build, D-Bus, keyring).
+  // The host owns the container lifecycle. Desktop keeps its separate committed workflow and displayless pre-suite steps.
   const container = (lane) => lane.containerPnpm || Boolean(lane.cloudE2E);
+  const web = lanes.some(isManagedWebLane);
+  const hostContainer = (lane) => isManagedWebLane(lane) || (web && lane.containerPnpm);
   const setup = (lane) => lane.prerequisite === true;
-  if (lanes.every((lane) => container(lane) || setup(lane))) return null;
-  if (lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen || container(lane))) {
+  if (!web && lanes.every((lane) => container(lane) || setup(lane))) return null;
+  if (lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen || (container(lane) && !hostContainer(lane)))) {
     throw new Error("submit frozen-render, containerized or Desktop E2E, or exact-tooling capability probes separately from non-root application lanes");
   }
-  for (const lane of lanes) routeArgv(lane.command, bootstrapCommand);
+  for (const lane of lanes) if (!hostContainer(lane)) routeArgv(lane.command, bootstrapCommand);
   return { tool, affected };
 }
 
@@ -292,16 +294,21 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
 export function cloudHostInstruction({ tool, affected }, { lanes, commit, reporter = null }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
+  const managedWeb = lanes.some(isManagedWebLane);
   const plan = {
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
+      ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
+  const fetch = `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
+  const modules = managedWeb ? ` && for f in cloud-validation-container.mjs cloud-docker-daemon.mjs cloud-host-lifecycle.mjs; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
   return [
-    "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
-    `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD && git show ${tool.commit}:${RUNNER} > ${target}`,
+    managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
+      : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
+    `${fetch}${modules} && git show ${tool.commit}:${RUNNER} > ${target}`,
     // An older pinned host runner is self-contained. Newer runners load the shared secret redactor beside this file.
     `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
@@ -310,7 +317,8 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     // Setup and the requested lanes are two calls, so neither reaches the cloud's 30-minute limit on one background task.
     `node ${target} ${quoted(JSON.stringify(plan))}`,
     `node ${target} lanes`,
-    `Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`,
+    `Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
+    ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. This includes kill, pkill, canceling the Bash task, and starting a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
     // The runner prints its record first, but its timing lines come before it in the output file, and the
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
