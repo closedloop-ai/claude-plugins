@@ -151,7 +151,7 @@ export function runFleetPristineInputs(raw: unknown, { fleetDir, owner, proofWor
     }
     const lines = execution.stdout.split("\n").filter(line => line.startsWith("PRISTINE-INPUT-REPORT "));
     if (lines.length !== 1) throw new MainSyncError("Fleet input measurement returned no unique pristine report", "NEEDS_CHANGE");
-    return JSON.parse(lines[0]!.slice("PRISTINE-INPUT-REPORT ".length));
+    return capturedJson(lines[0]!.slice("PRISTINE-INPUT-REPORT ".length));
   });
 }
 

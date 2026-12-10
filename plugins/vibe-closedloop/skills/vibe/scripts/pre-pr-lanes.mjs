@@ -139,7 +139,7 @@ export { laneWriteRefusal, readRecords };
 import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
 import { commandOnPath, electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
-import { declaredEnvironment, remoteRun, remoteRunLog, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
+import { declaredEnvironment, remoteRun, remoteRunLog, streamFleetLane, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
 import { importNativeReceipt, nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
@@ -617,8 +617,9 @@ async function main(argv) {
     const source = testedSource(values.worktree, values.head);
     if (["fleet-where", "fleet-orch", "fleet-owner", "fleet-worktree"].some(key => values[key] !== undefined)) {
       if (command !== "run") throw new Error("native fleet execution takes fleet options on run");
-      if (values["fleet-where"] !== "remote") return nativeFleetRun(values, source, recipe, FLEET_SCRIPT);
-      const run = await retryRemoteAdmission(async () => ({ status: await nativeFleetRun(values, source, recipe, FLEET_SCRIPT) }), {
+      const execute = () => nativeFleetRun(values, source, recipe, FLEET_SCRIPT);
+      if (values["fleet-where"] !== "remote") return (await execute()).status;
+      const run = await retryRemoteAdmission(execute, {
         notify: event => process.stdout.write(`NOT-STARTED-LANE ${recipe.command} (${event.reason}; retrying in ${event.retryInMs / 1000}s)\n`),
       });
       return run.status;
@@ -737,13 +738,14 @@ async function main(argv) {
           : await withStableSource(tree, (current) => {
             if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
             if (values.recipe || fleet?.witnessNonce) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());
+            if (fleet?.receipt && values["fleet-where"] === "remote") return streamFleetLane(fleet, tree);
             if (fleet) return spawnSync(fleet.bin, fleet.args, { cwd: tree, stdio: 'inherit' });
             const launch = hostPayloadLaunch("sh", ["-c", values.command.trim()], { cwd: tree });
             const local = spawnSync(launch.bin, launch.args, { cwd: tree, env: launch.env, stdio: "inherit" });
             if (local.error) throw local.error;
             return local;
           }, { head: expected.head });
-        return { status: run.status, recorded: run.recorded,
+        return { status: run.status, retryable: run.retryable, recorded: run.recorded,
           outcome: laneRunOutcome(run, { fleet: Boolean(fleet?.receipt) && !run.recorded }), fleet: fleet?.receipt };
       };
       const lane = { command: values.command.trim(), head: tested, source, laneKey: selected.laneKey };

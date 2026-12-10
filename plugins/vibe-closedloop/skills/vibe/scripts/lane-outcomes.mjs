@@ -29,12 +29,12 @@ export function laneRunOutcome({ status, signal }, { fleet = false } = {}) {
   return { result: status === 0 ? "pass" : "fail", reason: null };
 }
 
-/** Retries only fleet's no-start admission exit. An exited payload's reserved codes are remapped before this boundary. */
+/** Retry a busy host. The coordinator can refuse duplicate work with the same exit code. */
 export async function retryRemoteAdmission(execute, { sleep = delay, notify = () => {} } = {}) {
   const backoff = [1000, 2000, 4000, 8000, 16000];
   for (const ms of backoff) {
     const run = await execute();
-    if (run.status !== 75) return run;
+    if (run.status !== 75 || run.retryable === false) return run;
     notify({ result: "not-started", reason: "busy fleet slot", retryInMs: ms });
     await sleep(ms);
   }

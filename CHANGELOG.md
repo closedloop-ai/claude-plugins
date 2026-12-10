@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.134
 
-The new operator commands and their instructions leave the plugin Markdown about 163 words longer than in v1.1.133.
+Across all plugin Markdown, including eval prompts and graders, this release is about 163 words longer than v1.1.133. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 

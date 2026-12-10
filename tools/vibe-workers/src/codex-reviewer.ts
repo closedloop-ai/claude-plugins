@@ -68,12 +68,12 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const worktree = required("worktree");
-    const input = { orchDir, helper, model, worktree,
+    const review = { orchDir, helper, worktree, ...(values.target ? { target: required("target") } : {}) };
+    authorizeReview(review);
+    const input = { ...review, model,
       role: required("role"), capabilities: required("capabilities"), brief: required("brief"),
-      ...(values.target ? { target: required("target") } : {}),
       ...(values.effort ? { effort: required("effort") } : {}),
       ...(values["agent-definition"] ? { agentDefinition: required("agent-definition") } : {}) };
-    authorizeReview(input);
     console.log(JSON.stringify(values.detach ? await launchDetachedReview(input, fileURLToPath(import.meta.url)) : await runManagedReviewer(input)));
   }
   return 0;

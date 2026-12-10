@@ -8,13 +8,13 @@ import { fixture, HAS_MAC_BASH32, loadEvidence, pinMacBash, PLUGIN_ROOT, remoteC
 import { readAssembled } from '../../vibe/scripts/skill-split.mjs';
 import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
+import { importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const FLEET = join(SCRIPTS, 'fleet.sh');
 const ADMISSION = join(SCRIPTS, 'fleet-admission.sh');
 const LOAD_CHECK = join(SCRIPTS, 'load-check.sh');
 const REMOTE_TRANSITION_WAIT_ATTEMPTS = 600;
-const RELATIVE_IMPORT = /^import [^;]*? from (['"])(\.{1,2}\/[^'"]+)\1;/gms;
 const VIBE_CORE_LOAD = /\b(?:vibeCore|runVibeCoreMain)\("([^"]+)"\)/g;
 function shippedRoot(f) {
   return realpathSync(join(f.root, 'remote', 'sessions', '.fleet-orchestrator.current'));
@@ -577,11 +577,14 @@ test('a remote session ships every module codex-session.mjs and skill-freshness.
     seen.add(file);
     assert.ok(existsSync(join(shipped, 'plugins', file)), `${file} is imported but not shipped`);
     const source = readFileSync(join(plugins, file), 'utf8');
-    for (const [, , spec] of source.matchAll(RELATIVE_IMPORT)) pending.push(relative(plugins, join(plugins, dirname(file), spec)));
+    for (const spec of importSpecifiers(file, source)) {
+      if (/^\.{1,2}\//.test(spec)) pending.push(relative(plugins, join(plugins, dirname(file), spec)));
+    }
     for (const [, spec] of source.matchAll(VIBE_CORE_LOAD)) pending.push(join('vibe', spec));
   }
   assert.ok(seen.has('vibe/skills/codex-fleet-monitor/scripts/thread-sidebar.mjs'));
   assert.ok(seen.has('vibe/lib/vibe/scripts/session-record.mjs'));
+  assert.ok(seen.has('vibe/skills/vibe/scripts/dist/main-sync.mjs'));
 });
 
 test('remote without REMOTE_HOST fails and names the missing key', TIMEOUT, () => {
@@ -629,7 +632,7 @@ test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => 
   assert.equal(result.stdout, `${dir}\nheavy-1.lock\nheavy-2.lock\n`);
 });
 
-test('ISS-15803 the execution host E2E lease is independent of the numbered heavy cap', TIMEOUT, (t) => {
+test('the execution host E2E lease is independent of the numbered heavy cap', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const config = join(f.orch, 'config.env');

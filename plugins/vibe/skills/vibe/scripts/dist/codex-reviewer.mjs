@@ -253,19 +253,17 @@ async function main(argv) {
       return 0;
     }
     const worktree = required("worktree");
+    const review = { orchDir, helper, worktree, ...values.target ? { target: required("target") } : {} };
+    authorizeReview(review);
     const input = {
-      orchDir,
-      helper,
+      ...review,
       model,
-      worktree,
       role: required("role"),
       capabilities: required("capabilities"),
       brief: required("brief"),
-      ...values.target ? { target: required("target") } : {},
       ...values.effort ? { effort: required("effort") } : {},
       ...values["agent-definition"] ? { agentDefinition: required("agent-definition") } : {}
     };
-    authorizeReview(input);
     console.log(JSON.stringify(values.detach ? await launchDetachedReview(input, fileURLToPath3(import.meta.url)) : await runManagedReviewer(input)));
   }
   return 0;

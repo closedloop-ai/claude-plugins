@@ -5,7 +5,7 @@ import test from "node:test";
 import { launchDisjointHelper, disjointHelperResult } from "./codex-disjoint-helper.mjs";
 import { git, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 
-test("ISS-15803 a disjoint Codex helper starts outside the ticket writer board and returns scoped evidence", async t => {
+test("a disjoint Codex helper starts outside the ticket writer board and returns scoped evidence", async t => {
   const { root, home, cleanup } = makeHome("vibe-disjoint-");
   t.after(cleanup);
   const writer = path.join(root, "writer");

@@ -103,32 +103,48 @@ export function witnessedLaneRun(values, source) {
   return { status: result.status, signal: result.signal, recorded: { witness: evidenceFingerprint(`${stem}.json`), environment } };
 }
 
-/** Stream the heavy-host output to the caller and retain the exact bytes beside the runner's completion facts. */
-export async function witnessWorkflowRun({ bin, args, witnessNonce }, worktree, source, command) {
+/** Keep the fleet output visible and distinguish host capacity from a coordinator's duplicate-work refusal. */
+export async function streamFleetLane({ bin, args }, worktree, { stdin = "inherit", onStdout = () => {}, onOutput = () => {} } = {}) {
+  const child = spawn(bin, args, { cwd: worktree, stdio: [stdin, "pipe", "pipe"] });
+  const decoder = new StringDecoder("utf8");
+  let stderrTail = "";
+  child.stdout.on("data", (chunk) => {
+    onStdout(chunk);
+    onOutput(chunk);
+    process.stdout.write(chunk);
+  });
+  child.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + decoder.write(chunk)).slice(-4096);
+    onOutput(chunk);
+    process.stderr.write(chunk);
+  });
+  const [status, signal] = await once(child, "close");
+  const retryable = status === 75 && /^slot-lock: (?:admission deadline exceeded for |heavy cap \d+ reached\b)/m.test(stderrTail + decoder.end());
+  return { status, signal, retryable };
+}
+
+/** Retain the exact heavy-host output beside the runner's completion facts. */
+export async function witnessWorkflowRun(invocation, worktree, source, command) {
+  const { witnessNonce } = invocation;
   const dir = witnessDirectory(worktree);
   const logPath = path.join(dir, "lane.log");
   const fd = openSync(logPath, "wx", 0o600);
-  const child = spawn(bin, args, { cwd: worktree, stdio: ["ignore", "pipe", "pipe"] });
   const decoder = new StringDecoder("utf8");
   let trailingOutput = "";
-  let status, signal;
+  let execution;
   try {
-    child.stdout.on("data", (chunk) => {
-      trailingOutput = (trailingOutput + decoder.write(chunk)).slice(-2 * 1024 * 1024);
-      writeSync(fd, chunk);
-      process.stdout.write(chunk);
+    execution = await streamFleetLane(invocation, worktree, {
+      stdin: "ignore",
+      onStdout: (chunk) => { trailingOutput = (trailingOutput + decoder.write(chunk)).slice(-2 * 1024 * 1024); },
+      onOutput: (chunk) => writeSync(fd, chunk),
     });
-    child.stderr.on("data", (chunk) => {
-      writeSync(fd, chunk);
-      process.stderr.write(chunk);
-    });
-    [status, signal] = await once(child, "close");
   } finally { closeSync(fd); }
+  const { status } = execution;
   const prefix = WORKFLOW_WITNESS + (witnessNonce ? `${witnessNonce} ` : "");
   const marker = (trailingOutput + decoder.end()).split("\n").filter((line) => line.startsWith(prefix)).at(-1);
   if (!marker) {
     if (status === 0) throw new Error("the remote workflow completed without a run witness; update the runner's installed plugin");
-    return { status, signal };
+    return execution;
   }
   const result = JSON.parse(marker.slice(prefix.length));
   const gitTree = git(worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
@@ -140,7 +156,7 @@ export async function witnessWorkflowRun({ bin, args, witnessNonce }, worktree, 
   }
   const witnessPath = path.join(dir, "lane.json");
   writeFileSync(witnessPath, JSON.stringify({ ...result, source, log: evidenceFingerprint(logPath, LANE_LOG_MAX_BYTES) }), { mode: 0o600, flag: "wx" });
-  return { status, signal, recorded: { witness: evidenceFingerprint(witnessPath), environment: result.environment } };
+  return { ...execution, recorded: { witness: evidenceFingerprint(witnessPath), environment: result.environment } };
 }
 
 /**
