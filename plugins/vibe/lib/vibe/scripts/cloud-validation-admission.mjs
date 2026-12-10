@@ -276,17 +276,16 @@ export function findRun(remote,routineId,runId,sessionId) {
 /** Retry an incomplete bounded inventory until the original deadline. An unseen run may still be active. */
 export async function visibleRun(remote, receipt, {waitForVisibility, deadline, now, sleep, pollMs}) {
   for (;;) {
-    let incomplete = false;
     try {
       const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId, receipt.sessionId);
       if (run || !waitForVisibility) return {run};
     } catch (error) {
       if (!(error instanceof IncompleteRunInventory) || !waitForVisibility) throw error;
-      incomplete = true;
     }
+    const remaining = deadline - now();
+    if (remaining > 0) await sleep(Math.min(pollMs, remaining));
     const observedAt = now();
-    if (observedAt >= deadline) return incomplete ? {unknownAt:observedAt} : {};
-    await sleep(Math.min(pollMs, deadline-observedAt));
+    if (observedAt >= deadline) return {unknownAt:observedAt};
   }
 }
 

@@ -77,6 +77,7 @@ import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { isTransientNetworkError } from "../../../shared/transient-network.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 
@@ -93,7 +94,7 @@ export const COMMAND_MS = 90 * 1000;
 const RETRIED_ACTIONS = new Set(["list_runs", "get_run_log", "update"]);
 const RETRIED_MS = 180 * 1000;
 const RETRY_PAUSES_MS = [5_000, 15_000];
-export const CloudCallError = Object.freeze({ Timeout: "CLOUD_CALL_TIMEOUT", PollTimeout: "CLOUD_POLL_TIMEOUT" });
+export const CloudCallError = Object.freeze({ Timeout: "CLOUD_CALL_TIMEOUT", PollTimeout: "CLOUD_POLL_TIMEOUT", PollReadFailed: "CLOUD_POLL_READ_FAILED" });
 const GRAPH_FIELDS = ["ownership", "collisions", "blastRadius"];
 const PERSISTED_BYTES = 64 * 1024 * 1024;
 const TOO_LARGE = "the routine service answered, but the reply was too large to read here";
@@ -289,12 +290,12 @@ function pauseSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 
  * after a pause, at most twice, and the last timeout is thrown as CLOUD_CALL_TIMEOUT. A `run` whose stream already
  * holds its one tool result at the timeout is read as that result, so a run the provider accepted keeps its run and session ids.
  */
-export function remoteTrigger(action, payload, { pause = pauseSync, ...options } = {}) {
+export function remoteTrigger(action, payload, { pause = pauseSync, timeout, retryTimeouts = true, ...options } = {}) {
   const retried = RETRIED_ACTIONS.has(action);
   for (let attempt = 0; ; attempt += 1) {
-    try { return remoteTriggerOnce(action, payload, { ...options, timeout: retried ? RETRIED_MS : COMMAND_MS }); }
+    try { return remoteTriggerOnce(action, payload, { ...options, timeout: timeout ?? (retried ? RETRIED_MS : COMMAND_MS) }); }
     catch (error) {
-      if (!retried || error?.code !== CloudCallError.Timeout || attempt >= RETRY_PAUSES_MS.length) throw error;
+      if (!retried || !retryTimeouts || error?.code !== CloudCallError.Timeout || attempt >= RETRY_PAUSES_MS.length) throw error;
       pause(RETRY_PAUSES_MS[attempt]);
     }
   }
@@ -319,7 +320,12 @@ function triggerAnswer(action, sent, result, timeout) {
   const unexpected = `RemoteTrigger ${action} called an unexpected action`;
   let frames;
   try { frames = remoteTriggerStream(result.stdout ?? ""); }
-  catch (error) { if (result.error?.code !== "ETIMEDOUT") throw error; }
+  catch (error) {
+    if (result.error?.code !== "ETIMEDOUT") {
+      if (!isTransientNetworkError(result.error) && !isTransientNetworkError(result)) throw error;
+      throw new Error(`Claude RemoteTrigger ${action} failed: ${triggerDiagnostic(result)}`, { cause: result.error });
+    }
+  }
   const terminal = frames?.terminal;
   const executed = frames?.executed ?? [];
   const last = executed.at(-1);
@@ -420,14 +426,51 @@ function pollTimeout(error, receipt, resume) {
   return Object.assign(new Error(`${CloudCallError.PollTimeout}: ${error.message}. The poll stopped on this machine; ${session} may still be running in the cloud. To resume, ${resume}.`), { code: CloudCallError.PollTimeout });
 }
 
+function validationPollFailure(error, receipt, resume, budgetExhausted) {
+  const code = budgetExhausted ? CloudCallError.PollTimeout : CloudCallError.PollReadFailed;
+  const run = receipt.sessionId ? `session ${receipt.sessionId}` : `run ${receipt.runId ?? receipt.taskId}`;
+  const detail = budgetExhausted ? `The poll reached its wall budget. Last poll error: ${error.message}` : error.message;
+  return Object.assign(new Error(`${code}: ${detail}. The poll stopped on this machine; ${run} may still be running in the cloud. To resume, ${resume}.`, { cause: error }),
+    { code, pollReadFailed: true });
+}
+
+/** Retry only reads of the existing run. A later invocation can still reconcile an overdue receipt with one read attempt. */
+function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now }) {
+  const deadline = Date.parse(receipt.startedAt) + (request.maxWallMs ?? DEFAULT_WALL_MS);
+  const enteredAt = now();
+  const readDeadline = enteredAt >= deadline ? enteredAt + COMMAND_MS : deadline;
+  const readRemote = (action, payload) => {
+    const remaining = readDeadline - now();
+    if (remaining <= 0) {
+      throw Object.assign(new Error("the validation wall budget expired before the provider read"), { code: CloudCallError.Timeout });
+    }
+    return remote(action, payload, { timeout: Math.min(RETRIED_MS, remaining), retryTimeouts: false });
+  };
+  return async (read) => {
+    let backoff = 1000;
+    for (;;) {
+      try { return await read(readRemote); }
+      catch (error) {
+        const transient = error?.code === CloudCallError.Timeout || isTransientNetworkError(error);
+        const remaining = deadline - now();
+        if (!transient || remaining <= 0) throw validationPollFailure(error, receipt, resume, transient);
+        await sleep(Math.min(backoff, remaining));
+        if (now() >= deadline) throw validationPollFailure(error, receipt, resume, true);
+        backoff = Math.min(backoff * 2, 15_000);
+      }
+    }
+  };
+}
+
 /** Poll one active task until it ends; after the budget, return an overdue receipt that a later poll can reconcile. */
-export async function pollTask(receipt, request, { codex = codexStatus, remote = remoteTrigger, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now,
-  resume = "run the same cloud-worker.mjs command with the same request again; its saved receipt resumes this poll", waitForVisibility = false } = {}) {
-  try { return await pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility }); }
+export async function pollTask(receipt, request, { codex = codexStatus, remote = remoteTrigger, sleep = delay, now = Date.now,
+  resume = "run the same cloud-worker.mjs command with the same request again; its saved receipt resumes this poll", waitForVisibility = false,
+  read = (operation) => operation(remote) } = {}) {
+  try { return await pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read }); }
   catch (error) { throw pollTimeout(error, receipt, resume); }
 }
 
-async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility }) {
+async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read }) {
   const started = Date.parse(receipt.startedAt);
   if (!Number.isFinite(started)) throw new Error("task receipt has no valid start time");
   const deadline = started + (request.maxWallMs ?? DEFAULT_WALL_MS);
@@ -435,7 +478,7 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
     let state;
     if (receipt.provider === "codex") state = codex(receipt.taskId);
     else {
-      const {run,unknownAt} = await visibleRun(remote,receipt,{waitForVisibility,deadline,now,sleep,pollMs:request.pollMs ?? DEFAULT_POLL_MS});
+      const {run,unknownAt} = await read(transport => visibleRun(transport,receipt,{waitForVisibility,deadline,now,sleep,pollMs:request.pollMs ?? DEFAULT_POLL_MS}));
       if (unknownAt !== undefined) return {...receipt,status:"overdue",remoteStatus:"unknown",
         overdueAt:new Date(unknownAt).toISOString(),wallMs:unknownAt-started};
       if (!run) throw runNotCreated(receipt.routineId, receipt.environment ?? { id: "(not recorded)", source: "an older receipt" }, requireRepository(request), remote);
@@ -447,17 +490,19 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
       const finished = { ...receipt, status: state.status, finishedAt: new Date(now()).toISOString(), wallMs: now() - started, ...(state.sessionId ? { sessionId: state.sessionId } : {}) };
       if (receipt.provider === "claude" && state.status !== "archived") {
         if (!finished.sessionId) throw new Error("Claude run has no resolved cloud session id for its log");
-        remote("get_run_log", { session_id: finished.sessionId });
+        await read(transport => transport("get_run_log", { session_id: finished.sessionId }));
         finished.logFetched = true;
       }
       return finished;
     }
     if (state.status !== "pending" && state.status !== "queued" && state.status !== "running" && state.status !== "in_progress") throw new Error(`unknown cloud task state: ${state.status}`);
-    if (now() >= deadline) {
+    const remaining = deadline - now();
+    if (remaining > 0) await sleep(Math.min(request.pollMs ?? DEFAULT_POLL_MS, remaining));
+    const observedAt = now();
+    if (observedAt >= deadline) {
       return { ...receipt, status: "overdue", remoteStatus: state.status,
-        overdueAt: new Date(now()).toISOString(), wallMs: now() - started };
+        overdueAt: new Date(observedAt).toISOString(), wallMs: observedAt - started };
     }
-    await sleep(Math.min(request.pollMs ?? DEFAULT_POLL_MS, Math.max(0, deadline - now())));
   }
 }
 
@@ -1076,7 +1121,8 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
-  const resume = `run the same cloud-worker.mjs validate --request again; its receipt ${selected} resumes this poll`;
+  const resume = `run the same cloud-worker.mjs validate --request again with the original request file; its receipt ${selected} resumes this poll`;
+  const readPoll = (receipt) => validationPollReader(receipt, routed, { remote, resume, sleep, now });
   return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
@@ -1095,19 +1141,18 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
       return { ...started, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
     },
-    poll: (started) => pollTask(started, routed, { remote, resume, waitForVisibility: true, ...(sleep ? { sleep } : {}), ...(now ? { now } : {}) }),
+    poll: (started) => pollTask(started, routed, { remote, resume, waitForVisibility: true, sleep, now, read: readPoll(started) }),
     archiveProblem: (sessionId) => archivedInitError(remote, sessionId),
     mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
-    parse(finished) {
-      let log;
-      try { log = remote("get_run_log", { session_id: finished.sessionId }); }
-      catch (error) { throw pollTimeout(error, finished, resume); }
+    async parse(finished) {
+      const log = await readPoll(finished)(transport => transport("get_run_log", { session_id: finished.sessionId }));
       try {
         return parseValidationResult(logText(log), finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader});
       } catch (error) { throw deniedResult(logText(log), error); }
     },
     onReport: (result, finished) => recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch: request.branch }, result, finished),
-    endedDetail, artifactReader,
+    endedDetail: (receipt) => receipt.status === "overdue" ? `${endedDetail(receipt)} at the poll wall budget. To resume, ${resume}.` : endedDetail(receipt),
+    artifactReader,
   });
 }
 

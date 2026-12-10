@@ -379,7 +379,8 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
     if (!result) {
       try { result = await parse(finished); }
       catch (error) {
-        if (canonicalProbe(lanes)) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
+        // An unreadable log can be fetched again for the completed run. A refused probe report requires a new measurement.
+        if (canonicalProbe(lanes) && !error?.pollReadFailed) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
         throw error;
       }
       await onReport(result, finished);
