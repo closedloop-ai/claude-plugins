@@ -4,6 +4,12 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.136
+
+#### Added
+
+- ISS-15819: Detect database changes from committed source, including SQL, ORM calls, query wrappers, migrations, and scheduled jobs. Validate change-bound workload and query cost evidence.
+
 ### vibe v1.1.135
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 35 words longer than v1.1.134. The count excludes the generated ClosedLoop edition.
