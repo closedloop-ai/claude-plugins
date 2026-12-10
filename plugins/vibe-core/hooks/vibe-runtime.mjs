@@ -1,5 +1,5 @@
-// vibe-core's hook loader. Each entry module beside this one is the command hooks.json registers for one event;
-// it calls runEvent, which finds the vibe the event's session uses (shared/vibe-install.mjs), imports that vibe's
+// vibe-core's hook loader. The dispatcher passes the registered event to runEvent, which finds the vibe the
+// event's session uses (shared/vibe-install.mjs), imports that vibe's
 // hooks/runtime.mjs, picks the highest hook contract both sides know, and prints what vibe's runHook returns.
 // vibe's guards live in vibe, so a vibe release leaves this bundle, and Codex's approval of its hooks, unchanged;
 // that approval covers this loader and not the guard code it loads.
@@ -36,7 +36,7 @@ export function sharedContract(ours, theirs) {
 }
 
 /**
- * Runs hook `event` ("PreToolUse", "PostToolUse", "PreCompact", "UserPromptSubmit", "SessionStart"): reads the
+ * Runs a registered hook `event`: reads the
  * event from `read()`, prints through `write(text)` and reports through `report(line)`. `from` locates this
  * vibe-core. Never throws or rejects, and leaves the exit code 0: it sets process.exitCode and installs a
  * process-wide uncaughtException handler, so drive it in its own process, never inside a test runner.

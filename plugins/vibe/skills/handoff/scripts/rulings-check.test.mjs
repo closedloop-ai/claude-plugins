@@ -16,6 +16,9 @@ test("ISS-15803 a recorded operator exchange authorizes only its exact requested
   assert.equal(separationRuling(record("yes", "Is ISS-15803 ready for review?"), "yes", ["ISS-15803"]), null);
   assert.equal(separationRuling(record("no", question), "no", ["ISS-15803"]), null);
   assert.equal(separationRuling(record("yes", question, "operator message: orchestrator"), "yes", ["ISS-15803"]), null);
+  const options = "How should ISS-15803 ship? 1) Keep a single writer. 2) Split into a separate PR.";
+  assert.equal(separationRuling(record("1", options), "1", ["ISS-15803"]), null);
+  assert.equal(separationRuling(record("2", options), "2", ["ISS-15803"])?.source, "chat");
 });
 import { SETTLED_BY_ORCHESTRATOR, TRADE_TWIN, settledTicket } from "./settlement-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";

@@ -10,7 +10,7 @@ import { AWAY_CHECKLIST } from "./away-protocol.mjs";
 import { mergeResults, runGuards } from "./hook-dispatch.mjs";
 import { killProblems } from "./kill-guard.mjs";
 import { TASKSTOP_REMINDER } from "./pause-guard.mjs";
-import { MCP_ROUTE, PRE_TOOL_USE_ROUTES, scratchCreationProblem } from "./pre-tool-use.mjs";
+import { MCP_ROUTE, PRE_TOOL_USE_ROUTES, preToolUse, scratchCreationProblem } from "./pre-tool-use.mjs";
 import { forcePushProblem } from "./shell-safety-guard.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 
@@ -197,22 +197,12 @@ test("results merge as deny > defer > ask > allow and keep every context", () =>
     { systemMessage: "one\ntwo", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "c" } });
 });
 
-test("vibe-core's hooks.json registers one command per event, and the PreToolUse matcher names exactly vibe's routed tools", () => {
+test("vibe-core dispatches every PreToolUse event so vibe owns tool selection", () => {
   const { hooks } = JSON.parse(readFileSync(CORE_HOOKS, "utf8"));
-  const commands = (event) => hooks[event].flatMap((entry) => entry.hooks.map((hook) => hook.command));
-  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"]);
-  assert.deepEqual(commands("PreToolUse"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use.mjs"']);
-  assert.deepEqual(commands("PostToolUse"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-use.mjs"']);
-  assert.equal(hooks.PostToolUse[0].matcher, undefined, "the context guard measures after every tool call");
-  assert.deepEqual(commands("PreCompact"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.mjs"']);
-  assert.equal(hooks.PreCompact[0].matcher, undefined, "manual and automatic compactions both get the instructions");
-  assert.deepEqual(commands("UserPromptSubmit"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-submit.mjs"']);
-  assert.deepEqual(commands("SessionStart"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"']);
-  assert.equal(hooks.SessionStart[0].matcher, "compact");
-  assert.deepEqual(commands("Stop"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/stop.mjs"']);
-  assert.equal(hooks.Stop[0].matcher, undefined, "the questions desk checks the whole turn");
-  assert.deepEqual(hooks.PreToolUse[0].matcher.split("|").sort(), [...Object.keys(PRE_TOOL_USE_ROUTES), "mcp__.*"].sort(),
-    "every routed tool, and every MCP tool for the rules a bound provider supplies");
+  assert.deepEqual(hooks.PreToolUse, [{ hooks: [
+    { type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.mjs" PreToolUse' },
+  ] }]);
+  assert.equal(preToolUse({ tool_name: "Read" }), null);
 });
 
 // Codex (0.164) loads a plugin's hooks/hooks.json by default, sets CLAUDE_PLUGIN_ROOT, and reports its shell
@@ -223,8 +213,8 @@ test("the Codex hook path: default hooks.json location, CLAUDE_PLUGIN_ROOT comma
   const codexManifest = JSON.parse(readFileSync(path.join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"));
   assert.equal(codexManifest.hooks, undefined, "a hooks override would move Codex off hooks/hooks.json and re-key its trust");
   const { hooks } = JSON.parse(readFileSync(CORE_HOOKS, "utf8"));
-  for (const entry of Object.values(hooks).flat()) {
-    for (const hook of entry.hooks) assert.match(hook.command, /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[a-z-]+\.mjs"$/);
+  for (const [event, groups] of Object.entries(hooks)) {
+    assert.deepEqual(groups, [{ hooks: [{ type: "command", command: `node "\${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.mjs" ${event}` }] }]);
   }
   const codexEvent = {
     session_id: "01a17e08-330d-7d80-8afa-6b01adb56fbf", turn_id: "turn-1", transcript_path: null, cwd: tmpdir(),

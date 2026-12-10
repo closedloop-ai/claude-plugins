@@ -4,6 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.135
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 35 words longer than v1.1.134. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15808: Check fleet ticket overlap within the target repository and refuse a writer assignment when its repository cannot be established.
+- ISS-15808: Use the selected option from a recorded operator answer to authorize a scoped parallel writer assignment.
+- ISS-15808: Reload idle Codex writers in place and include the original session and the program's configured remote host in turn and replacement briefs.
+
+### vibe-core v1.0.19
+
+#### Changed
+
+- ISS-15810: Route Claude Code and Codex lifecycle hooks through one dispatcher. Unimplemented events return silently. Claude Code retains its native worktree creation and cleanup. Codex users need to approve the hooks again for this release.
+
 ### vibe v1.1.134
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 163 words longer than v1.1.133. The count excludes the generated ClosedLoop edition.

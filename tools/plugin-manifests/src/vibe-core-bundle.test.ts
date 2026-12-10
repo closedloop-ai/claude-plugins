@@ -5,8 +5,9 @@ import { codexPluginFingerprint } from "./codex-plugin-fingerprint.js";
 import {
   BUNDLE_PIN_FILE,
   bundleVersion,
-  ENTRY_FILES,
+  DISPATCH_FILE,
   HOOK_COMMAND_STUBS,
+  LEGACY_ENTRY_FILES,
   LOADER_FILE,
   readBundlePin,
   REPO_ROOT,
@@ -20,7 +21,7 @@ import {
 const STATIC_IMPORT = /(?:^|[^\w.$])(?:import|export)\s[^;]*?\sfrom\s*["']([^"']+)["']|(?:^|[^\w.$])import\s*["']([^"']+)["']/g;
 const LITERAL_DYNAMIC_IMPORT = /(?:^|[^\w.$])import\s*\(\s*["'`]([^"'`$]+)["'`]\s*\)/g;
 const ANY_DYNAMIC_IMPORT = /(?:^|[^\w.$])import\s*\(/g;
-const HOOK_COMMAND = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/;
+const HOOK_COMMAND = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)" [A-Za-z]+$/;
 
 /** Every entry under `dir`, as `{ path, kind }` relative to vibe-core, without following symlinks. */
 function walk(dir: string, found: Array<{ path: string; kind: "file" | "directory" | "other" }> = []) {
@@ -35,17 +36,14 @@ function walk(dir: string, found: Array<{ path: string; kind: "file" | "director
 }
 
 function hookCommandFiles(): string[] {
-  type Registration = {
+  const { hooks } = JSON.parse(readFileSync(join(VIBE_CORE_DIR, "hooks/hooks.json"), "utf8")) as {
     hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
   };
-  return ["hooks/hooks.json", ".claude-plugin/plugin.json"].flatMap(file => {
-    const config = JSON.parse(readFileSync(join(VIBE_CORE_DIR, file), "utf8")) as Registration;
-    return Object.values(config.hooks).flatMap(groups => groups.flatMap(group => group.hooks.map(hook => {
-      const match = HOOK_COMMAND.exec(hook.command);
-      if (!match?.[1]) throw new Error(`unexpected hook command: ${hook.command}`);
-      return match[1];
-    })));
-  });
+  return Object.values(hooks).flatMap(groups => groups.flatMap(group => group.hooks.map(hook => {
+    const match = HOOK_COMMAND.exec(hook.command);
+    if (!match?.[1]) throw new Error(`unexpected hook command: ${hook.command}`);
+    return match[1];
+  })));
 }
 
 /** The static import closure of `entries`: every module reached, every specifier that is not a relative module, and each module's computed dynamic imports. */
@@ -71,6 +69,30 @@ function importClosure(entries: string[]) {
 }
 
 describe("vibe-core bundle", () => {
+  it("registers one generic dispatcher for every documented event that permits a no-op", () => {
+    // https://code.claude.com/docs/en/hooks#hook-lifecycle
+    const claude = [
+      "ConfigChange", "CwdChanged", "DirectoryAdded", "Elicitation", "ElicitationResult", "FileChanged",
+      "InstructionsLoaded", "Interrupt", "MessageDisplay", "Notification", "PermissionDenied", "PermissionRequest",
+      "PostCompact", "PostModelSwitch", "PostToolBatch", "PostToolUse", "PostToolUseFailure", "PreCompact",
+      "PreModelSwitch", "PreSkillShellCommand", "PreToolUse", "SessionEnd", "SessionStart", "Setup", "Stop",
+      "StopFailure", "SubagentStart", "SubagentStop", "TaskCompleted", "TaskCreated", "TeammateIdle", "UserPromptExpansion",
+      "UserPromptSubmit", "WorktreeCreate", "WorktreeRemove",
+    ];
+    // https://learn.chatgpt.com/docs/hooks
+    const codex = [
+      "Interrupt", "PermissionRequest", "PostCompact", "PostModelRequest", "PostToolUse", "PreCompact",
+      "PreModelRequest", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit",
+    ];
+    // Claude replaces its native worktree operation when these hooks are installed.
+    const replacesNativeOperation = ["WorktreeCreate", "WorktreeRemove"];
+    const expected = Object.fromEntries([...new Set([...claude, ...codex])]
+      .filter(event => !replacesNativeOperation.includes(event))
+      .map(event => [event, [{ hooks: [{ type: "command", command: `node "\${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.mjs" ${event}` }] }]]));
+    expect(JSON.parse(readFileSync(join(VIBE_CORE_DIR, "hooks/hooks.json"), "utf8"))).toEqual({ hooks: expected });
+    expect(JSON.parse(readFileSync(join(VIBE_CORE_DIR, ".claude-plugin/plugin.json"), "utf8")).hooks).toBeUndefined();
+  });
+
   it("holds exactly the loader and the frozen stubs", () => {
     const files = walk(VIBE_CORE_DIR).filter((entry) => entry.kind !== "directory").map((entry) => entry.path).sort();
     expect(files, "plugins/vibe-core holds a file outside the allowlist in tools/plugin-manifests/src/vibe-core-bundle.ts: "
@@ -80,8 +102,8 @@ describe("vibe-core bundle", () => {
 
   it("runs only the loader from its hook commands: node builtins, one computed import of vibe's runtime, no child processes", () => {
     const commands = hookCommandFiles();
-    expect([...new Set(commands)].sort()).toEqual([...ENTRY_FILES].sort());
-    const { modules, external, computed } = importClosure(commands);
+    expect([...new Set(commands)]).toEqual([DISPATCH_FILE]);
+    const { modules, external, computed } = importClosure([...commands, ...LEGACY_ENTRY_FILES]);
     expect(modules.filter((module) => !THIN_FILES.includes(module)), "a hook command reaches a module outside the thin set").toEqual([]);
     expect(external.filter((line) => !/ imports node:[a-z_/]+$/.test(line)), "a hook module imports something that is not a node: builtin").toEqual([]);
     expect(external.filter((line) => line.endsWith("node:child_process")), "a hook module starts child processes").toEqual([]);
@@ -89,10 +111,13 @@ describe("vibe-core bundle", () => {
     for (const module of modules) {
       expect(readFileSync(join(VIBE_CORE_DIR, module), "utf8"), `${module} mentions child_process`).not.toMatch(/child_process/);
     }
-    for (const file of ENTRY_FILES) {
+    for (const file of [DISPATCH_FILE, ...LEGACY_ENTRY_FILES]) {
       const script = readFileSync(join(VIBE_CORE_DIR, file), "utf8").split("\n")
         .filter(line => line.trim() && !line.startsWith("#!") && !line.startsWith("//")).join("\n");
-      expect(script, file).toMatch(/^import \{ runEvent \} from "\.\/vibe-runtime\.mjs";\nawait runEvent\("[A-Za-z]+"\);$/);
+      const argument = file === DISPATCH_FILE ? /process\.argv\[2\]/ : /"[A-Za-z]+"/;
+      const [importLine, call, ...extra] = script.split("\n");
+      expect([importLine, extra], file).toEqual(['import { runEvent } from "./vibe-runtime.mjs";', []]);
+      expect(call, file).toMatch(new RegExp(`^await runEvent\\(${argument.source}\\);$`));
     }
   });
 

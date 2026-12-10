@@ -245,19 +245,41 @@ export function exactOperatorRuling(program, { quote, source, ticket }) {
 }
 
 const AFFIRMATIVE_ANSWER = /^(?:yes|approved)[.!]?$/i;
+const SEPARATION = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
+
+/** Interpret a numbered answer using only the question and the option it actually selects. */
+function numberedSeparationScope(question, answer) {
+  if (!/^[1-9]\d*$/.test(answer)) return null;
+  const options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
+  if (options.length < 2 || options.some((option, index) => Number(option[1]) !== index + 1)) return null;
+  const index = Number(answer) - 1;
+  const option = options[index];
+  if (!option) return null;
+  const prompt = question.slice(0, options[0].index);
+  const selected = question.slice(option.index + option[0].length, options[index + 1]?.index).trim();
+  const describesSeparation = (text) => SEPARATION.test(text) || (/\bin parallel\b/i.test(text) && /\b(?:own|different) branch\b/i.test(text));
+  if (/^(?:no|never|reject|decline)\b/i.test(selected) ||
+      /\b(?:serial|sequential(?:ly)?|together|(?:one|single|same) writer|same branch|not|never|don['’]t)\b/i.test(selected)) return null;
+  const agrees = /^(?:yes|approved)\b/i.test(selected);
+  const directs = /^(?:please\s+)?(?:separate|split|run in parallel|keep .+? in parallel)\b/i.test(selected);
+  const approves = (agrees && describesSeparation(prompt) && !/\b(?:not|never|without)\b/i.test(prompt)) ||
+    ((agrees || directs) && describesSeparation(selected));
+  return approves ? `${prompt}\n${selected}` : null;
+}
 
 /** Locate the program's exact quoted operator decision and its ticket scope. Operational notes cannot authorize a split. */
 export function separationRuling(program, reason, tickets) {
-  const separation = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
   for (const match of visibleMarkdownLines(program).join("\n").matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
     if (channel === "ticket" || isAgentAttribution(source)) continue;
     const exchange = recordedExchange(decision);
     if (exchange) {
       const { quote, question } = exchange;
+      if (quote !== reason) continue;
       const affirmative = AFFIRMATIVE_ANSWER.test(quote.trim()) || /^(?:yes[,.!]?\s+)?(?:please\s+)?(?:separate|split)\b/i.test(quote.trim());
-      if (quote === reason && affirmative && separation.test(question) && tickets.length &&
-          tickets.every(ticket => rulingNamesScope(question, [ticket], { exact: true }))) {
+      const numbered = numberedSeparationScope(question, quote.trim());
+      const scope = numbered && readOperatorRuling(match[0].trimStart()).ruling ? numbered : affirmative && SEPARATION.test(question) ? question : null;
+      if (scope && tickets.length && tickets.every(ticket => rulingNamesScope(scope, [ticket], { exact: true }))) {
         return { date, channel, source, decision };
       }
       continue;

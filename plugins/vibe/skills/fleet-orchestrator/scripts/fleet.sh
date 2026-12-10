@@ -222,6 +222,14 @@ session() {
   if has_option --fleet-program; then
     echo "fleet: --fleet-program is bound to this fleet target" >&2; exit 2
   fi
+  if has_option --fleet-context; then
+    echo "fleet: --fleet-context comes from this program's configuration" >&2; exit 2
+  fi
+  if [ -n "$FLEET_PROGRAM" ] && { [ "$command" = turn ] || [ "$command" = fresh ]; }; then
+    local brief_host=${REMOTE_HOST:-} brief_context
+    brief_context=$(jq -nc --arg program "$FLEET_PROGRAM" --arg host "${brief_host##*@}" '{program:$program,remoteHost:$host}')
+    args+=(--fleet-context "$brief_context")
+  fi
   if [ "$command" = end ]; then
     if [ "$where" = local ]; then args+=(--fleet-program "$orch")
     else args+=(--fleet-program "$(dirname "$REMOTE_STATE_DIR")")

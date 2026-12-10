@@ -29,7 +29,7 @@ import { isEntryPoint } from "../shared/plugin-roots.mjs";
 const WRITE_TOOL = /(?:^|[_-])(?:update|set|create|move|transition|edit)(?:[_-]|$)/i;
 
 /**
- * The guards each tool runs, in order; hooks.json's PreToolUse matcher names exactly these tools and every MCP tool. A guard
+ * The guards each tool runs, in order. A guard
  * marked `activated` runs only in a chat that activated vibe (activation.mjs); the others check their own
  * scope (a vibe worktree, a vibe or fleet conversation, or its startup record) before they act.
  */
@@ -57,8 +57,7 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
 });
 
 /**
- * The guards of an MCP tool call: the rules a bound provider supplies as data for its tools (hooks.json matches every
- * `mcp__` tool, and each rule names its own); with no provider bound they do nothing.
+ * The guards of an MCP tool call run the bound provider's rules for its tools. With no provider bound they do nothing.
  */
 export const MCP_ROUTE = Object.freeze([
   { name: "ticket-project-guard", run: ticketProjectGuard },

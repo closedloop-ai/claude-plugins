@@ -72,6 +72,32 @@ test('a single machine needs no config: local sessions use <orchDir>/sessions', 
   assert.ok(existsSync(join(f.orch, 'sessions')));
 });
 
+test('fresh and turn carry only the owning program and configured host into the writer launcher', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const program = join(f.root, 'programs', 'example');
+  const state = join(program, 'sessions');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(program, 'config.env'), 'REMOTE_HOST=fixture-user@fixture-box\n');
+  writeFileSync(join(program, 'rulings.md'), '# Rulings\n');
+  writeFileSync(join(program, 'plugin-version.json'), readFileSync(join(f.orch, 'plugin-version.json')));
+  writeFileSync(join(state, 'w1.json'), JSON.stringify({ threadId: 'test', cwd: '/wt', ticket: 'ISS-1', loadedSkill: loadEvidence('test') }));
+  const call = (command, args = []) => spawnSync('bash', [FLEET, program, 'local', 'session', command, 'w1', '--prompt-file', f.prompt, ...args], {
+    encoding: 'utf8', env: { ...process.env, ...f.bound, CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' },
+  });
+  for (const command of ['turn', 'fresh']) {
+    const result = call(command);
+    assert.equal(result.status, 0, result.stderr);
+    const argv = f.argv(result);
+    const context = argv.indexOf('--fleet-context');
+    assert.notEqual(context, -1);
+    assert.deepEqual(JSON.parse(argv[context + 1]), { program: 'example', remoteHost: 'fixture-box' });
+  }
+  const spoof = call('turn', ['--fleet-context={"program":"other","remoteHost":"other-box"}']);
+  assert.equal(spoof.status, 2);
+  assert.match(spoof.stderr, /comes from this program's configuration/);
+});
+
 test('local turn, steer and reload send the target Codex installed root to skill-freshness and the session', TIMEOUT, () => {
   const f = fixture();
   const installed = join(f.root, 'installed');
