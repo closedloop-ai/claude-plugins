@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import os, { hostname } from "node:os";
+import { currentMachineId } from "../../../lib/vibe/scripts/machine-id.mjs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -546,7 +547,7 @@ test("ISS-14225: the gate accepts a fresh probe from the host that ran the lanes
   const wt = path.join(f.root, "wt"); mkdirSync(wt);
   git(wt, ["init", "--quiet"], f.home); git(wt, ["commit", "--quiet", "--allow-empty", "-m", "published head"], f.home);
   const commit = git(wt, ["rev-parse", "HEAD"], f.home); const gitTree = git(wt, ["rev-parse", "HEAD^{tree}"], f.home);
-  const probe = { probedCommit: "1".repeat(40), host: "heavy-slot", gitTree, runnerWorktree: "/Users/fixture/slot", probeScript: "/opt/vibe/e2e-capability-probe.mjs",
+  const probe = { probedCommit: "1".repeat(40), host: "heavy-slot", machineId: "a".repeat(64), gitTree, runnerWorktree: "/Users/fixture/slot", probeScript: "/opt/vibe/e2e-capability-probe.mjs",
     container: { dockerPresent: true, dockerReachable: true, memoryGiB: 23.4, diskGiB: 936, minimumMemoryGiB: 20, minimumDiskGiB: 64, command: "docker info",
       runnable: false, notRunnableReason: "CLERK_SECRET_KEY unset", secretsSet: { CLERK_SECRET_KEY: false, NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: true, DEVOPS_CLOSEDLOOP_APP_PWD: true } },
     desktopHarness: { available: false, reason: "no supported displayless Linux Electron harness", probe: "darwin" } };
@@ -556,6 +557,9 @@ test("ISS-14225: the gate accepts a fresh probe from the host that ran the lanes
   assert.deepEqual(capabilityProbeProblems(evidence, wt, commit, reprobe(probe)), []);
   assert.deepEqual(asked.map((request) => request.remote?.host), ["heavy-slot"], "the recorded host is re-probed, never this machine");
   assert.equal(asked[0].remote.gitTree, gitTree);
+  const sameHostname = { ...probe, host: hostname() };
+  assert.deepEqual(capabilityProbeProblems({ ...evidence, e2eCapability: sameHostname }, wt, commit, reprobe(sameHostname)), []);
+  assert.equal(asked.at(-1).remote?.host, hostname(), "a different machine with the same hostname still uses the remote route");
   const refused = (candidate, answer, pattern) => assert.match(capabilityProbeProblems(candidate, wt, commit, reprobe(answer)).join(), pattern);
   refused({ ...evidence, e2eCapability: { ...evidence.e2eCapability, gitTree: "2".repeat(40) } }, probe, /not bound to the final committed HEAD/);
   const { host, ...hostless } = evidence.e2eCapability;
@@ -563,11 +567,13 @@ test("ISS-14225: the gate accepts a fresh probe from the host that ran the lanes
   refused(evidence, { ...probe, container: { ...probe.container, dockerReachable: false } }, /Docker runtime probe differs/);
   refused(evidence, { ...probe, gitTree: "2".repeat(40) }, /incomplete/);
   refused(evidence, { ...probe, host: "other-slot" }, /incomplete/);
+  refused(evidence, { ...probe, machineId: "b".repeat(64) }, /incomplete/);
+  refused({ ...evidence, e2eCapability: { ...evidence.e2eCapability, machineId: undefined } }, probe, /missing a machine ID/);
   refused(evidence, () => { throw new Error("ssh refused"); }, /could not be verified/);
   asked.length = 0;
-  const here = { ...evidence, e2eCapability: { ...evidence.e2eCapability, host: hostname() } };
-  assert.deepEqual(capabilityProbeProblems(here, wt, commit, reprobe({ ...probe, host: hostname(), probedCommit: commit })), []);
-  assert.equal(asked[0].remote, undefined, "a probe from this machine is compared with this machine");
+  const here = { ...evidence, e2eCapability: { ...evidence.e2eCapability, host: "local-alias", machineId: currentMachineId() } };
+  assert.deepEqual(capabilityProbeProblems(here, wt, commit, reprobe({ ...probe, host: hostname(), machineId: currentMachineId(), probedCommit: commit })), []);
+  assert.equal(asked[0].remote, undefined, "a probe from this machine is local even under a different SSH name");
 });
 
 test("the verifier's private shape check rejects path-only evidence and accepts exact entries", (t) => {

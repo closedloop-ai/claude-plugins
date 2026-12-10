@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - PR preflight validates explicitly cited all-numeric short commit IDs, such as one written after "head" or "checks ran at", and reports any that this checkout cannot resolve, the same as other cited commits.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 849 words longer than v1.1.132. The count excludes the generated ClosedLoop edition. Measurement from instruction-words.mjs against 022fb914.
 - ISS-15263: Main sync captures the Biome producer and its helper from the commit that was tested, so the check runs the same producer code that was tested. It still refuses a dirty or impure producer. The affected typecheck wrapper uses the reviewed executable program, and comment-only revisions to that program are accepted.
+- Remote scratch leases and handoff E2E capability probes identify fleet machines by a machine ID instead of the hostname. A carried scratch lease is refused when it has no valid machine ID or is held by this same machine, and a capability proof counts as remote when its recorded machine ID differs from the current one.
 
 ### vibe-core v1.0.17
 

@@ -15,7 +15,7 @@ import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, lstatSync, realpathSync } from "node:fs";
-import { hostname } from "node:os";
+import { currentMachineId, isMachineId } from "../../../lib/vibe/scripts/machine-id.mjs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { repositoryLaneReportProblems, laneReportLabel } from "./ci-job-shape.mjs";
@@ -526,7 +526,11 @@ export function capabilityProbeProblems(evidence, worktree, commit, probeCapabil
     .filter((run) => run?.status === "not-run" && typeof run.path === "string" && isE2ePath(run.path));
   if (carried.length === 0) return [];
   const recorded = evidence?.e2eCapability;
-  const remote = typeof recorded?.host === "string" && recorded.host !== hostname();
+  const hasRunnerIdentity = recorded?.host !== undefined || recorded?.machineId !== undefined;
+  if (hasRunnerIdentity && !isMachineId(recorded.machineId)) return ["E2E capability evidence is missing a machine ID; rerun the capability probe on its runner"];
+  const localId = hasRunnerIdentity ? currentMachineId() : null;
+  if (hasRunnerIdentity && !localId) return ["could not identify the local machine to verify the E2E capability probe"];
+  const remote = hasRunnerIdentity && recorded.machineId !== localId;
   const gitTree = commit && (remote || recorded?.probedCommit !== commit) ? treeOf(worktree, commit) : null;
   if (!commit || (recorded?.probedCommit !== commit && !boundProbeCommit(recorded, commit, gitTree))) return ["E2E capability probe is not bound to the final committed HEAD"];
   let current;
@@ -535,7 +539,7 @@ export function capabilityProbeProblems(evidence, worktree, commit, probeCapabil
       probeScript: recorded.probeScript, gitTree } } : { worktree, commit: currentCommit });
   } catch { return ["current E2E capability probe could not be verified; do not carry specs to CI"]; }
   const fresh = remote ? current?.host === recorded.host && Boolean(gitTree) && current.gitTree === gitTree : current?.probedCommit === currentCommit;
-  if (!current?.container || !current.desktopHarness || !fresh) {
+  if (!current?.container || !current.desktopHarness || !fresh || (hasRunnerIdentity && current.machineId !== recorded.machineId)) {
     return ["current E2E capability probe is incomplete; do not carry specs to CI"];
   }
   const named = recorded.container;

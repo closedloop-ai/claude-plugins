@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { captureScratchLease, exportScratchProof, runScratchStack, scratchLeaseTerminal, scratchOverlay } from './scratch-cleanup.mjs';
+import { currentMachineId } from '../../vibe/scripts/machine-id.mjs';
 import { exportProofSession } from '../../vibe/scripts/session-record.mjs';
+
+const OTHER_MACHINE = 'a'.repeat(64);
 
 test('scratch overlay labels services, named volumes and networks and refuses local image builds', () => {
   const project = 'vibe-scratch-test';
@@ -137,16 +140,21 @@ test('AC-17 AC-19: a heavy-host scratch start for a lease on another host succee
   const orchDir = path.join(root, 'program');
   mkdirSync(orchDir);
   assert.throws(() => exportScratchProof(orchDir, { owner: 'other', ticket: 'ISS-1', worktree: lead }), /machine that holds the live writer lease/);
-  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: 'lead-host' });
-  assert.deepEqual(carried, { host: 'lead-host', owner: 'iss-1', ticket: 'ISS-1',
+  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: os.hostname(), machineId: OTHER_MACHINE });
+  assert.deepEqual(carried, { host: os.hostname(), machineId: OTHER_MACHINE, owner: 'iss-1', ticket: 'ISS-1',
     binding: { sessionId: 'iss-1', head: git(lead, 'rev-parse', 'HEAD'), tree: git(lead, 'rev-parse', 'HEAD^{tree}') } });
   assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1'), /machine that holds the live writer lease/, 'refused without the route');
-  assert.deepEqual(captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried), { kind: 'carried', host: 'lead-host',
-    head: carried.binding.head, sessionId: 'iss-1', owner: 'iss-1', ticket: 'ISS-1' }, 'the carried lease records the same owner and ticket');
+  assert.deepEqual(captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried), { kind: 'carried', host: os.hostname(), machineId: OTHER_MACHINE,
+    head: carried.binding.head, sessionId: 'iss-1', owner: 'iss-1', ticket: 'ISS-1' }, 'two machines with the same hostname can carry a lease');
   assert.throws(() => captureScratchLease(orchDir, 'other', proof, 'ISS-1', carried), /carried lease/, 'another owner');
   assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-2', carried), /carried lease/, 'another ticket');
-  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', { ...carried, host: os.hostname() }),
-    /carried lease/, 'a lease that names this host is not carried');
+  const local = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: 'local-alias' });
+  assert.match(currentMachineId(), /^[a-f0-9]{64}$/);
+  assert.equal(local.machineId, currentMachineId());
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', local), /held by this same fleet machine/,
+    'another hostname does not make the same machine remote');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', { ...carried, machineId: undefined }), /export it again/,
+    'a hostname-only proof cannot establish another machine');
   assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1',
     { ...carried, binding: { ...carried.binding, head: '0'.repeat(40) } }), /exact commit/, 'another commit');
   const later = new Date(Date.now() + 3_600_000).toISOString();
@@ -179,7 +187,7 @@ test('a mid-build lead carries its last commit and tree to a remote scratch star
   const orchDir = path.join(root, 'program');
   mkdirSync(orchDir);
   assert.throws(() => exportProofSession(lead), /clean originating worktree/, 'the handoff proof export still needs a clean lead');
-  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: 'lead-host' });
+  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: os.hostname(), machineId: OTHER_MACHINE });
   assert.deepEqual(carried.binding, { sessionId: 'iss-1', head: git(lead, 'rev-parse', 'HEAD'), tree: git(lead, 'rev-parse', 'HEAD^{tree}') },
     'the binding is the last commit and its tree, never the uncommitted edits');
   assert.equal(captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried).head, carried.binding.head);
@@ -206,5 +214,6 @@ test('a mid-build lead carries its last commit and tree to a remote scratch star
   const registered = JSON.parse(readFileSync(path.join(orchDir, 'helpers.json'), 'utf8'))['lane-db'];
   assert.equal(registered.project, stack.project);
   assert.equal(registered.writerLease.kind, 'carried');
+  assert.equal(registered.writerLease.machineId, OTHER_MACHINE);
   assert.ok(Date.parse(registered.expiresAt) > Date.now(), 'its TTL is recorded, so the cleanup sweep reclaims it');
 });
