@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Claude cloud validation runs on a pool of reusable routines per account and environment, three by default, instead of the single standing routine. Set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment to change the size; the environment value wins and both must be positive integers. The routine ledger records each pooled routine with its slot, verified account and environment, refuses a pool owned by another account, and ties every run, receipt and validation reservation to the routine it used.
 - When Claude refuses a run because one routine hit its hourly limit, the launcher records that routine's cooldown and retries on another free routine. An account-wide limit is still refused, and the launch waits with `CLOUD_ROUTINE_POOL_BUSY` when every configured routine is busy or cooling down.
 - An abandoned pooled run retires its routine in the ledger, and a vacant pool slot can adopt a routine through the cloud worker's routines command. A routine the pool owns is never removed by legacy receipt cleanup, even when an older launcher queued it for removal.
+- Claude cloud validation accepts several committed web E2E specs, one optional Playwright project, and the CI quarantine exclusion in one containerized lane, so the whole selection runs on one shared Compose stack.
 
 #### Fixed
 

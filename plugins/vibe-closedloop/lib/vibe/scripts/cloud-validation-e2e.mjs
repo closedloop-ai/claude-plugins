@@ -4,6 +4,8 @@ import { cloudRecipe } from "./cloud-validation-recipes.mjs";
 import { workflowSuiteSteps } from "./workflow-lane-definitions.mjs";
 const WEB_LIST = "e2e/run-containerized.sh -- --list";
 const SPEC = /^test\/e2e\/[A-Za-z0-9/_.-]+\.spec\.[cm]?[jt]sx?$/;
+const CONTAINER_SPEC = /^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.spec\.[cm]?[jt]sx?$/;
+const CONTAINER_PROJECT = /^--project=[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const E2E_INTENT = /(?:\b(?:docker:ensure|e2e:containerized)\b|run-containerized\.sh|(?:^|\s|:)test:e2e\b|\bplaywright\s+test\b|(?:^|[\s"'])e2e\/|\/test\/e2e\/)/i;
 
 const unavailable = (detail) => `{ printf '%s\\n' 'CLOUD_E2E_UNAVAILABLE: ${detail}' >&2; exit 78; }`;
@@ -72,28 +74,38 @@ export function desktopSuiteCommand(workflow, directory, spec) {
   return [...parts, step({ ...plan.suite, run: suite })].join("; ");
 }
 
-/**
- * Resolve the repo-owned pnpm commands and capture their full output inside the cloud VM. A spec may name one
- * Playwright project the way the repository documents it (`-- --project=<name> <spec>`). The wrapper prints its log
- * and exit-file paths first and writes the exit code to that file, so a lane the Bash tool moves to the background
- * after 10 minutes can be polled to completion across calls.
- */
 export const LANE_INDEX = "__VIBE_LANE_INDEX__";
 
+/** Collect committed spec paths while allowing only one project and the CI quarantine exclusion. */
+function containerSpecPaths(args) {
+  if (args.length === 1 && args[0] === "--list") return [];
+  const specs = [];
+  let project = false;
+  let excludeQuarantine = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("-") && CONTAINER_SPEC.test(arg)) specs.push(arg.startsWith("e2e/") ? arg : `e2e/${arg}`);
+    else if (!project && CONTAINER_PROJECT.test(arg)) project = true;
+    else if (!excludeQuarantine && arg === "--grep-invert" && args[index + 1] === "@quarantine") {
+      excludeQuarantine = true;
+      index += 1;
+    } else return null;
+  }
+  return specs.length ? specs : null;
+}
+
+/** Resolve a repo-owned pnpm command. One invocation runs the whole spec selection on one Compose stack. */
 export function pnpmContainerLane(command, readCommitted) {
   if (!/^pnpm (?:docker:ensure|e2e:containerized)(?:\s|$)/.test(command)) return null;
   const words = command.split(" ");
   const [, script, separator, ...rest] = words;
-  const project = rest.length === 2 && /^--project=[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(rest[0]) ? rest[0] : null;
-  const argument = project ? rest[1] : rest[0];
-  const singleSpec = /^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.spec\.[cm]?[jt]sx?$/;
-  const shaped = words.length === 2 || (script === "e2e:containerized" && separator === "--" &&
-    ((rest.length === 1 && (argument === "--list" || singleSpec.test(argument))) || (project && singleSpec.test(argument))));
-  if (!shaped) throw new Error("Cloud E2E lanes require the exact pnpm entry point and a documented container argument");
+  const specPaths = words.length === 2 ? []
+    : script === "e2e:containerized" && separator === "--" ? containerSpecPaths(rest) : null;
+  if (!specPaths) throw new Error("Cloud E2E lanes require the exact pnpm entry point and a documented container argument");
   try {
     const scripts = JSON.parse(readCommitted("package.json")).scripts;
     if (typeof scripts?.[script] !== "string" || !scripts[script].trim()) throw new Error("missing script");
-    if (argument && argument !== "--list") readCommitted(argument.startsWith("e2e/") ? argument : "e2e/" + argument);
+    for (const file of specPaths) readCommitted(file);
   } catch { throw new Error("CLOUD_E2E_UNAVAILABLE: required pnpm script or spec missing from the exact commit"); }
   // validationLanes replaces LANE_INDEX with the lane's final position. When the brief's private stream directory $d
   // exists, the wrapper writes its two summary lines into $d/<index>.stdout itself, so the machine record does not

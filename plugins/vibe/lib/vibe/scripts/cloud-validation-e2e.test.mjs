@@ -184,6 +184,7 @@ function fixture(t) {
   makeCheckout({ ...f, checkout: worktree, files: {
     "package.json": JSON.stringify({ scripts: { "docker:ensure": "node scripts/docker.mjs", "e2e:containerized": "bash e2e/run-containerized.sh" } }),
     "e2e/small.spec.ts": "export {};\n",
+    "e2e/checks/other.spec.ts": "export {};\n",
     [desktopPath]: "export {};\n",
     ".github/workflows/desktop-e2e-validation.yml": DESKTOP_WORKFLOW,
     "e2e/run-containerized.sh": "#!/bin/sh\nprintf '%s\\n' SAFE-WEB-RUNNER\n",
@@ -578,6 +579,47 @@ test("AC-101 the documented single-project spec form is admitted and a long lane
     "pnpm docker:ensure -- --project=web e2e/small.spec.ts"]) {
     assert.throws(() => validationLanes(f.request(bad)), bad);
   }
+});
+
+test("one containerized web lane forwards all selected specs to one pnpm invocation", (t) => {
+  const f = fixture(t);
+  f.command("pnpm", "printf 'invocation\\n'; printf '%s\\n' \"$@\"");
+  const specs = ["e2e/small.spec.ts", "checks/other.spec.ts"];
+  for (const selection of [
+    specs,
+    [...specs, "--grep-invert", "@quarantine"],
+    ["--project=local-trusted", ...specs, "--grep-invert", "@quarantine"],
+    [...specs, "--project=local-trusted", "--grep-invert", "@quarantine"],
+  ]) {
+    const args = ["e2e:containerized", "--", ...selection];
+    const lanes = validationLanes(f.request(`pnpm ${args.join(" ")}`)).lanes.filter(lane => lane.containerPnpm);
+    assert.equal(lanes.length, 1);
+    const result = f.run(lanes[0].cloudE2E);
+    assert.equal(result.status, 0, result.stderr);
+    const log = /^exit=0 log=(.+)$/m.exec(result.stdout)?.[1];
+    assert.ok(log, result.stdout);
+    t.after(() => rmSync(path.dirname(log), { recursive: true, force: true }));
+    assert.equal(readFileSync(log, "utf8"), ["invocation", ...args, ""].join("\n"));
+  }
+});
+
+test("the containerized group refuses unsafe arguments and checks every spec against the commit", (t) => {
+  const f = fixture(t);
+  const prefix = "pnpm e2e:containerized --";
+  for (const selection of [
+    "e2e/small.spec.ts ../other.spec.ts",
+    "e2e/small.spec.ts --headed",
+    "e2e/small.spec.ts --grep-invert @other",
+    "e2e/small.spec.ts --grep-invert",
+    "e2e/small.spec.ts --grep-invert @quarantine --grep-invert @quarantine",
+    "--grep-invert @quarantine",
+    "e2e/small.spec.ts --list",
+    "e2e/small.spec.ts e2e/checks/other.spec.ts; pwd",
+  ]) {
+    assert.throws(() => validationLanes(f.request(`${prefix} ${selection}`)), selection);
+  }
+  assert.throws(() => validationLanes(f.request(`${prefix} e2e/small.spec.ts e2e/missing.spec.ts --grep-invert @quarantine`)),
+    /required pnpm script or spec missing from the exact commit/);
 });
 
 test("the container wrapper writes its own summary into the lane's stream file, so an unredirected backgrounded lane still yields its record", async (t) => {
