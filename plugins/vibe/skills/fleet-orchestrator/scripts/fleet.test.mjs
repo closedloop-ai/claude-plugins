@@ -137,6 +137,22 @@ test('prompt preflight delegates stale turns to checked idle migration, admits r
   assert.equal(result.status, 0, result.stderr);
 });
 
+test('a stale remote steer prints the cross-host approval limit and reload steps', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  mkdirSync(remoteState, { recursive: true });
+  writeFileSync(join(remoteState, 'w1.json'), JSON.stringify({
+    threadId: 'remote-writer', cwd: '/wt', loadedSkill: { ...loadEvidence('remote-writer'), version: '1.0.85' },
+  }));
+  const result = f.run(['remote', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /skill-freshness: .*loaded 1\.0\.85/);
+  assert.ok(result.stderr.includes("A one-reply approval can't be used across hosts. Run `fleet.sh <program> remote session reload <name>` and then steer again. If reload can't complete, use `fleet.sh <program> remote session fresh <name> --prompt-file <brief>`."), result.stderr);
+  assert.deepEqual(f.argv(result), [], 'the refusal comes from preflight before the writer is called');
+});
+
 test('a remote session ships the scripts and prompt file and runs in the remote state dir', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));

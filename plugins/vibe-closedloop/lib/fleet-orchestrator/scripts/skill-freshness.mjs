@@ -23,7 +23,7 @@ function readJson(file) {
 }
 
 /** Why the loaded skill release cannot send another brief, or null. */
-export function skillFreshnessProblem(record, { pluginRoot, actorId, worktree } = {}) {
+export function skillFreshnessProblem(record, { pluginRoot, actorId, worktree, remoteSteer } = {}) {
   pluginRoot ??= vibeRoot(worktree ?? process.cwd());
   if (!record) return "the program has no plugin version record; run the version check and reload the current skill before sending a brief";
   const actor = actorId ?? record.loadedSkill?.actorId;
@@ -32,6 +32,11 @@ export function skillFreshnessProblem(record, { pluginRoot, actorId, worktree } 
   if (!actor) return loadedSkillRequired(record) ? "the target actor has no hook-observed loaded skill version" : null;
   const problem = loadedSkillEvidenceProblem(record.loadedSkill, { actorId: actor, pluginRoot });
   if (problem && record.loadedSkill?.runtime === "codex") {
+    if (remoteSteer) {
+      return `${problem}. A one-reply approval can't be used across hosts. `
+        + "Run `fleet.sh <program> remote session reload <name>` and then steer again. "
+        + "If reload can't complete, use `fleet.sh <program> remote session fresh <name> --prompt-file <brief>`.";
+    }
     return `${problem}. Finish with fleet.sh <program> <local|remote> session reload <name>. If reload cannot complete, use fleet.sh <program> <local|remote> session fresh <name> --prompt-file <brief>.`;
   }
   return problem ? `${problem}. Stop any retry with the version-independent owned-PID stop entry, run writer-state.mjs migrate for the recorded writer, reload, then relaunch the same request.` : null;
@@ -70,6 +75,8 @@ async function main(argv) {
   }
   const [workDir, promptFile, ...extra] = positionals;
   if (!workDir || !promptFile || extra.length) throw new Error("Usage: skill-freshness.mjs <orchDir> <prompt-file> [--runtime codex|claude]");
+  // fleet.sh passes the literal remote marker to its target-side preflight.
+  const remoteSteer = workDir === "remote" && values.command === "steer";
   const program = values["actor-state"] ? null : resolveWorkDir(workDir).dir;
   const actorState = values["actor-state"] ? readJson(path.resolve(values["actor-state"])) : null;
   const record = values["actor-state"] ? (actorState?.loadedSkill ? { loadedSkill: actorState.loadedSkill } : null)
@@ -101,7 +108,7 @@ async function main(argv) {
     ...(values["expected-version"] && (expectedOrder === null || expectedOrder < 0)
       ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
     ...(bootstrap || legacyThread ? pluginScriptProblems(prompt, values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree)
-      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree, deferFreshness })),
+      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree, deferFreshness, remoteSteer })),
     ...(migration ? pluginScriptProblems(prompt, values['plugin-root'] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree) : []),
   ];
   if (problems.length) throw new Error(problems.join("; "));
