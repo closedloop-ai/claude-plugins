@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -29,7 +29,8 @@ function reloadFixture(t) {
   mkdirSync(join(pluginRoot, '.codex-plugin'), { recursive: true });
   mkdirSync(join(pluginRoot, 'skills/vibe'), { recursive: true });
   writeFileSync(join(pluginRoot, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'vibe', version: '1.1.48' }));
-  writeFileSync(join(pluginRoot, 'skills/vibe/SKILL.md'), Array.from({ length: 205 }, (_, n) => `skill line ${n + 1}`).join('\n'));
+  // Keep the first page exact and make the full fixture exceed one delivery.
+  writeFileSync(join(pluginRoot, 'skills/vibe/SKILL.md'), Array.from({ length: 205 }, (_, n) => `skill line ${n + 1}${n < 160 ? '' : 'x'.repeat(1790)}`).join('\n'));
   const loadedSkill = { ...loadedSkillEvidence('T1', 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn), version: '1.1.38' };
   const saved = { threadId: 'T1', cwd: dir, model: 'm', effort: 'high', turns: [], loadedSkill,
     custom: { retained: true }, ticket: 'fixture-ticket' };
@@ -206,6 +207,60 @@ test('a page acknowledged with trailing whitespace advances every page and repla
   assert.equal(saved.loadedSkill.version, '1.1.48');
   assert.equal(saved.loadedSkill.basis, 'reload-acknowledged');
   assert.match(server.sent().at(-1), /^retained brief after reload\nVIBE_RETAINED_BRIEF v1 /);
+});
+
+test('one ACK for the installed definition lets the next normal turn finish reload', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f); const client = realShapedReload(server);
+  writeFileSync(join(f.pluginRoot, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'vibe', version: '1.1.129' }));
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), Array.from({ length: 1020 }, () => 'Installed skill guidance.').join('\n'));
+  saveState(f.dir, 'w1', { ...f.saved, loadedSkill: { ...f.saved.loadedSkill, version: '1.1.128' } });
+  writeFileSync(f.promptFile, 'retained original request');
+  await run(client, f.options('turn'), f.lockDirs);
+  const page = loadState(f.dir, 'w1').reload.delivery.page;
+  assert.equal(page.end, page.total);
+  server.ack(); server.finish();
+  await run(client, f.options('turn'), f.lockDirs);
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.129');
+  assert.equal(loadState(f.dir, 'w1').reload, undefined);
+  assert.equal(server.sent().filter(text => text.startsWith('retained original request')).length, 1);
+});
+
+test('an operator can approve exactly one stale-skill steer without refreshing the recorded load', async (t) => {
+  const f = reloadFixture(t);
+  const chat = '0198ba00-a7c5-4838-9d00-f6ad4e10279c';
+  const root = join(f.dir, '.claude', 'projects', 'fixture');
+  mkdirSync(root, { recursive: true });
+  const transcript = join(root, `${chat}.jsonl`);
+  writeFileSync(transcript, '', { mode: 0o600 });
+  const peer = join(f.dir, '.claude', 'projects', 'second-fixture');
+  mkdirSync(peer, { recursive: true });
+  const secondTranscript = join(peer, `${chat}.jsonl`);
+  writeFileSync(secondTranscript, '', { mode: 0o600 });
+  const stamp = new Date('2026-01-01T00:00:00Z');
+  utimesSync(transcript, stamp, stamp);
+  utimesSync(secondTranscript, stamp, stamp);
+  const deps = { ...f.lockDirs, approvalEnv: { HOME: f.dir, CLAUDE_CODE_SESSION_ID: chat } };
+  writeFileSync(f.promptFile, 'one explicitly approved brief');
+  const messages = [];
+  const client = stubClient({ 'turn/steer': params => { messages.push(params.input[0].text); return { turnId: 'U1' }; },
+    'thread/read': { thread: { id: 'T1', status: { type: 'active' }, turns: [{ id: 'U1', status: 'inProgress' }] } },
+    'thread/turns/list': { data: [{ id: 'U1', status: 'inProgress' }] } });
+  let reply;
+  await assert.rejects(run(client, f.options('steer'), deps), error => {
+    reply = /Approve vibe override [a-f0-9]{12}/.exec(error.message)?.[0];
+    return Boolean(reply);
+  });
+  const receipts = join(f.dir, '.git', 'hook-overrides');
+  const [challenge] = readdirSync(receipts).filter(name => name.endsWith('.pending.json'));
+  assert.equal(JSON.parse(readFileSync(join(receipts, challenge), 'utf8')).transcript, realpathSync(transcript),
+    'equal modification times prefer the first canonical path');
+  appendFileSync(transcript, JSON.stringify({ type: 'user', entrypoint: 'cli', sessionId: chat,
+    timestamp: new Date(Date.now() + 1000).toISOString(), message: { role: 'user', content: reply } }) + '\n');
+  await run(client, f.options('steer'), deps);
+  assert.equal(messages.length, 1);
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, f.saved.loadedSkill.version);
+  await assert.rejects(run(client, f.options('steer'), deps), /loaded .*another skill definition/);
+  assert.equal(messages.length, 1);
 });
 
 test('retry after a lost page reply keeps the nonce and binds a whitespace-padded ACK without resending', async (t) => {

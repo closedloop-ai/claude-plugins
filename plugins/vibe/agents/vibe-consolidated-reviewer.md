@@ -35,6 +35,16 @@ never edit files.
 > Provider `plans` (block `plan-exclude` of `agents/vibe-consolidated-reviewer.md`)
   anything changed.
 
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Apply the separate reviewers' Existing path comparison instructions to the
+plan and the diff. Refuse a flagged plan or diff that lacks the section or
+omits one of the five dimensions without a stated reason. Before attributing
+a failure on copied or production-like data to the new code, read and record
+main's behavior on that same data (`../skills/vibe/references/quality-loop.md`,
+"Failures already on main").
+
 ## Findings JSON
 
 - Each finding in the file is a claim to confirm or reject against the code,

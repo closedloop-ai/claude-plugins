@@ -10,6 +10,7 @@
 //
 // Usage: session-plan.mjs --worktree <path> [--out <file>] [--published <file>]
 //        session-plan.mjs paths --worktree <path>
+//        session-plan.mjs check-existing-path --worktree <path>
 //
 // Prints one JSON object: `{ ok, empty, plans, out, digest }`, plus `current`
 // with `--published` (the latest plan document version's text saved by the ticket
@@ -32,6 +33,7 @@ import { knownLocalPlanPrefixes, localPlanPaths, sessionLocalPlanPrefix } from "
 import { checkPublishableText } from "./publishable-text.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { existingPathComparisonProblems } from "../../../lib/vibe/scripts/existing-path-comparison.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -127,7 +129,7 @@ export function planDigest(body) {
  * are the publishable-text context. Returns `{ plans, body, problems }`; each
  * problem names the plan file and its line.
  */
-export function renderSessionPlan(worktree, { roots, privateWords }) {
+export function renderSessionPlan(worktree, { roots, privateWords, comparisonOnly = false }) {
   const plans = localPlanFiles(worktree);
   const problems = [];
   const bodies = plans.map((file) => {
@@ -136,11 +138,14 @@ export function renderSessionPlan(worktree, { roots, privateWords }) {
       problems.push({ file, line: 0, kind: "plan is a symlink" });
       return "";
     }
-    const checked = checkPublishableText(readFileSync(absolute, "utf8"), { roots, privateWords });
+    const text = readFileSync(absolute, "utf8");
+    problems.push(...existingPathComparisonProblems(text).map((problem) => ({ file, ...problem })));
+    if (comparisonOnly) return "";
+    const checked = checkPublishableText(text, { roots, privateWords });
     problems.push(...checked.problems.map((problem) => ({ file, ...problem })));
     return checked.text.trim();
   });
-  return { plans, body: plans.length ? `${SELF_APPROVED_MARKER}\n\n${bodies.join(PLAN_SEPARATOR)}\n` : "", problems };
+  return { plans, body: plans.length && !comparisonOnly ? `${SELF_APPROVED_MARKER}\n\n${bodies.join(PLAN_SEPARATOR)}\n` : "", problems };
 }
 
 /** The checkout paths that become repo-relative: the session worktree, then the main checkout. */
@@ -165,6 +170,10 @@ function main() {
     chmodSync(evidence.root, 0o700);
     chmodSync(evidence.users, 0o700);
     return { ok: true, ...evidence };
+  }
+  if (positionals[0] === "check-existing-path") {
+    const { plans, problems } = renderSessionPlan(worktree, { comparisonOnly: true });
+    return { ok: problems.length === 0, plans, problems };
   }
   if (positionals.length) throw new Error(`Unknown command ${positionals[0]}.`);
   const { plans, body, problems } = renderSessionPlan(worktree, {

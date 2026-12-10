@@ -44,6 +44,9 @@ Keep your context for the conversation and session state; NEVER do the work:
   source file yourself.
 - Give workers only the worktree, session summary and mode, ticket, request,
   and an annotation's text, element and route. Ask for short results, not files.
+- Each worker brief requires reading and recording main's behavior on the same
+  copied or production-like data before attributing a failure to the change
+  (`references/quality-loop.md`, "Failures already on main").
 - Every worker brief says: after the first authentication failure, use CI logs
   or the API for the same fact, or stop and ask; never write, export or route
 <!-- generic: brief-auth -->
@@ -710,6 +713,12 @@ retains its request and identity; recover only from verified stopped-turn
 evidence, never by replacing the writer.
 
 ### One request through completion
+
+When a request may replace or run beside a shipped capability, pass the
+requirements worker's source-backed flag and existing code locations to the
+writer with the request (`references/quality-loop.md`, "Local plan"). Ask the
+requirements worker for that evidence when a later request names a predecessor
+it has not already researched.
 
 1. When the person attached an image or gave one as a file path, first save
    it: `node scripts/reference-images.mjs attached --worktree "<wt>"

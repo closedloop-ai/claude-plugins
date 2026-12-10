@@ -52,6 +52,21 @@ export function cloudSetupScript({ recipe = cloudRecipe, root = VIBE_ROOT } = {}
 
 export const CLAUDE_ENV_VAR = "VIBE_CLOUD_CLAUDE_ENV";
 export const CLAUDE_ENV_CONFIG_KEY = "CLOUD_CLAUDE_ENV";
+export const CLAUDE_ROUTINE_POOL_VAR = "VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE";
+export const CLAUDE_ROUTINE_POOL_CONFIG_KEY = "CLOUD_CLAUDE_ROUTINE_POOL_SIZE";
+
+/** Size of the account's validation pool, with the environment overriding fleet config. */
+export function resolveClaudeRoutinePoolSize({ env = process.env } = {}) {
+  const file = path.join(defaultHome(env), "config.env");
+  const setting = env[CLAUDE_ROUTINE_POOL_VAR]?.trim()
+    || (existsSync(file) ? parseConfig(readFileSync(file, "utf8"))[CLAUDE_ROUTINE_POOL_CONFIG_KEY] : undefined)
+    || "3";
+  const size = Number(setting);
+  if (!/^\d+$/.test(setting) || !Number.isSafeInteger(size) || size < 1) {
+    throw new Error(`${CLAUDE_ROUTINE_POOL_VAR} or ${CLAUDE_ROUTINE_POOL_CONFIG_KEY} must be a positive integer`);
+  }
+  return size;
+}
 // No script can read which Claude account Chrome or its extension is signed in to (extension storage and encrypted cookies).
 const CHROME_ACCOUNT = "cannot verify by script which Claude account Chrome and the Claude in Chrome extension are signed in to. Check by hand on each machine that launches cloud workers: Chrome is signed in to the same account on every such machine, and claude.ai in Chrome and the Claude in Chrome extension both show the Claude account that `claude auth status` shows.";
 const NOTHING_RECORDED = "no vibe cloud worker routine is recorded on this machine yet; the first cloud run creates it";

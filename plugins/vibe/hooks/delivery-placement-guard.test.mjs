@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { deliveryPlacementProblem } from "../lib/fleet-orchestrator/scripts/delivery-placement.mjs";
+import { bindChat, chatBinding } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { rememberBacklogProject, recordTicketProjectObservation } from "../../vibe/skills/vibe/scripts/ticket-project.mjs";
 import { bindProvider, makeHome } from "../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
@@ -70,5 +71,39 @@ test("ISS-15204 delivery placement refusal shows every supported form", () => {
   const problem = deliveryPlacementProblem({ content: "Delivery placement: unrelated to composer", repository: "acme/widgets", board: BOARD });
   for (const form of ["Delivery placement: unit ", "Delivery placement: open PR #", "Delivery placement: unrelated: "]) {
     assert.ok(problem.includes(form), problem);
+  }
+});
+
+test("a registered fleet writer checks its orchestrator's board without taking its binding", (t) => {
+  const { root, home, cleanup } = makeHome("fleet-writer-placement-");
+  t.after(cleanup);
+  const dir = path.join(root, "programs", "program");
+  const worktree = path.join(root, "checkout");
+  mkdirSync(path.join(dir, "sessions"), { recursive: true });
+  mkdirSync(path.join(root, "programs", "another"));
+  mkdirSync(worktree);
+  writeFileSync(path.join(root, "current"), "another\n");
+  writeFileSync(path.join(dir, "board.json"), JSON.stringify({
+    ...BOARD,
+    writers: { ...BOARD.writers, worker: { worktree, where: "local", runtime: "codex" } },
+  }));
+  writeFileSync(path.join(dir, "sessions", "worker.json"), JSON.stringify({ threadId: "writer", cwd: worktree }));
+  const env = { HOME: home, FLEET_HOME: root };
+  bindChat("owner", root, "program", env);
+  const input = { content: "Delivery placement: unrelated: composer changes UI; this changes release tooling.",
+    repository: "acme/widgets", operation: "pull-request", worktree, env };
+  assert.equal(deliveryPlacementProblem({ ...input, chat: "writer" }), null);
+  assert.match(deliveryPlacementProblem({ ...input, chat: "other" }), /current fleet board could not be read/);
+  assert.equal(chatBinding("writer", env), null);
+  writeFileSync(path.join(root, "programs", "another", "board.json"), JSON.stringify({ units: {}, writers: {} }));
+  bindChat("writer", root, "another", env);
+  const overlapping = { ...input, content: "Delivery placement: unrelated: this changes release tooling." };
+  assert.match(deliveryPlacementProblem({ ...overlapping, chat: "writer" }), /composer/);
+  assert.equal(deliveryPlacementProblem({ ...input, chat: "writer" }), null);
+  assert.equal(chatBinding("writer", env).program, "another");
+  assert.equal(chatBinding("owner", env).program, "program");
+  for (const invalid of ["unreadable program board", "null", '{"writers": []}', '{"units": {"composer": null}}']) {
+    writeFileSync(path.join(dir, "board.json"), invalid);
+    assert.match(deliveryPlacementProblem({ ...input, env: { HOME: home }, chat: "writer" }), /current fleet board could not be read/);
   }
 });

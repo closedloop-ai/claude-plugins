@@ -17,6 +17,7 @@ const TICKET_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), ".
 const ENVIRONMENT_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../../vibe-closedloop-provider/skills/closedloop-provider/references/agents/vibe-environment-worker.md");
 const WORKTREE = "/Users/vibe-person/symphony-alpha/.claude/worktrees/vibe-board";
 const CHECKOUT = "/Users/vibe-person/symphony-alpha";
+const agentBrief = (role) => readFileSync(new URL(`../../../../vibe-closedloop/agents/vibe-${role}.md`, import.meta.url), "utf8");
 
 function kinds(text, context = {}) {
   return checkPublishableText(text, context).problems.map((problem) => problem.kind);
@@ -89,6 +90,46 @@ test("plans are the top-level markdown files in request ID order; subfolders sta
   const rendered = renderSessionPlan(checkout, { roots: [checkout] });
   assert.equal(rendered.body, `${SELF_APPROVED_MARKER}\n\n# Two\n\n---\n\n# Ten\n`);
   assert.deepEqual(rendered.problems, []);
+});
+
+test("a requirements flag for a replacement engine requires a complete Existing path comparison", (t) => {
+  const { checkout, home } = setup(t);
+  const file = "engine-v2.md";
+  const flag = /`(- Replaces or parallels an existing capability: new version)`/.exec(agentBrief("requirements-worker"))?.[1];
+  assert.ok(flag, "the requirements brief emits the new-version flag for an engine 2.0");
+  const plan = `# Engine 2.0\n\n## Architecture Fit\n\n${flag}\n`;
+  const context = { roots: [checkout] };
+  writePlan(checkout, file, plan + "\n```md\n### Existing path comparison\n```\n");
+  assert.match(renderSessionPlan(checkout, context).problems[0].kind, /needs an Existing path comparison/);
+  const gate = () => runNode(SCRIPT, ["check-existing-path", "--worktree", checkout], home);
+  assert.equal(gate().status, 1);
+
+  const comparison = "\n### Existing path comparison\n\n- Existing code: `src/old-engine.ts` (`persistBatch`)\n" +
+    "- Size and scale: Existing: one record per batch | Proposed: ten per batch | Why: reduce request overhead\n" +
+    "- Retries and idempotency: Existing: upsert by ID | Proposed: same | Why: preserve retry semantics\n" +
+    "- Request time limits: Not applicable because both paths run outside request handlers.\n" +
+    "- Memory: Existing: one record | Proposed: at most ten | Why: ten fit in the worker limit\n";
+  writePlan(checkout, file, plan + comparison + "## Tasks\n- Pre-existing persisted data: no changes.\n");
+  assert.match(renderSessionPlan(checkout, context).problems[0].kind, /Pre-existing persisted data/);
+  writePlan(checkout, file, plan + comparison + "- Pre-existing persisted data: Not applicable\n");
+  assert.match(renderSessionPlan(checkout, context).problems[0].kind, /Pre-existing persisted data/);
+  writePlan(checkout, file, plan + comparison + "- Pre-existing persisted data: Existing: uses old rows | Proposed: reads old rows | Why: keep upgrades compatible\n");
+  assert.deepEqual(renderSessionPlan(checkout, context).problems, []);
+  assert.equal(gate().status, 0);
+});
+
+test("requirements and review briefs keep the replacement and copied-data checks in the shipped agent definitions", () => {
+  const requirements = agentBrief("requirements-worker");
+  assert.match(requirements, /Replaces or parallels an existing capability: new version/);
+  assert.match(requirements, /(?:2\.0)[\s\S]{0,140}engine/);
+  assert.match(requirements, /existing.*files and functions/i);
+  for (const role of ["guardrails-reviewer", "adversarial-reviewer", "consolidated-reviewer"]) {
+    const brief = agentBrief(role);
+    assert.match(brief, /## Existing path comparison[\s\S]*check-existing-path/);
+    assert.match(brief, /refuse[\s\S]*omits one of the five dimensions/i);
+    assert.match(brief, /copied or production-like data[\s\S]*main/i);
+    assert.ok(brief.indexOf("## Existing path comparison") < brief.indexOf("## Output"), role);
+  }
 });
 
 test("AC-018 an adopted provider-neutral session still renders its 1.1.94 local plans", (t) => {

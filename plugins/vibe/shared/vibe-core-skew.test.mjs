@@ -61,7 +61,8 @@ for (const layout of LAYOUTS) {
       const probe = `${layout}-${event}`;
       const seen = assertServed(m.run(event, { probe }), event, "served", layout);
       assert.equal(seen.probe, probe, "the stdin event reaches runHook");
-      assert.deepEqual(seen.core, { root: m.core, version: CORE_VERSION, contract: HIGHEST });
+      assert.deepEqual(seen.core, { root: m.core, version: CORE_VERSION, contract: HIGHEST,
+        ...(layout === Layout.Checkout ? {} : { runtime: layout }) });
     }
   });
 }

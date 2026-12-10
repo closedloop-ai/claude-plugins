@@ -416,10 +416,10 @@ function checkPublication(event, calls, home) {
       (target?.cwd && (inVibeSession(target.cwd) || vibeWorktree(target.cwd) === true)));
   const scope = conversationSkill(event, home);
   if (!scope && !recorded && !calls.some(call => call.host)) return null;
-  const placement = (call) => {
+  const placement = (call, worktree) => {
     try {
       return deliveryPlacementProblem({ content: call.bodyFile ? readPrBodyFile(call.bodyFile) : "", operation: "pull-request",
-        repository: call.host?.repository ?? deliveryRepository(call.cwd), chat: validChat(event.session_id),
+        repository: call.host?.repository ?? deliveryRepository(call.cwd), chat: validChat(event.session_id), worktree,
         ...(call.host?.kind === "bitbucket" ? { isOpenPullRequest: (_, number) => {
           try { return call.host.pullRequest(number).state === "OPEN"; } catch { return null; }
         } } : {}) });
@@ -484,7 +484,7 @@ function checkPublication(event, calls, home) {
     };
     const missingPlacement = () => {
       if (!scope && worktreeRecord(target?.cwd ?? call.cwd)?.status !== "active") return null;
-      const problem = placement(call);
+      const problem = placement(call, target?.cwd ?? call.cwd);
       return problem ? refuse(problem, "record where the work will be delivered before opening a pull request") : null;
     };
     if (target?.unownedVibe || target?.uncertain) {

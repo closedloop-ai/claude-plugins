@@ -4,7 +4,6 @@
 // or another skill's session never gets that skill's refusals or reminders.
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { StringDecoder } from "node:string_decoder";
 import { VIBE_NAME_PATTERN, vibeSkillPattern } from "../shared/plugin-roots.mjs";
 import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation.mjs";
 
@@ -62,6 +61,11 @@ export function transcriptPosition(file) {
 
 /** Yield contiguous, complete rollout records, optionally from a previously observed file position. */
 export function* transcriptLines(file, position) {
+  for (const { line } of transcriptRows(file, position)) yield line;
+}
+
+/** Offsets are bytes in the original file, including across split UTF-8 characters. */
+function* transcriptRows(file, position) {
   if (typeof file !== "string" || !file) return;
   assertIsolatedTestRead(file);
   let fd;
@@ -76,16 +80,23 @@ export function* transcriptLines(file, position) {
       if (dev !== String(stat.dev) || ino !== String(stat.ino) || !Number.isSafeInteger(offset) || offset < 0 || offset > size) return;
     }
     const buffer = Buffer.alloc(64 * 1024);
-    const decoder = new StringDecoder("utf8");
-    let pending = "";
+    let byteOffset = offset;
+    let pending = [];
     while (offset < size) {
       const count = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
       if (!count) return;
+      const chunk = buffer.subarray(0, count);
+      let start = 0;
+      for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+        const tail = chunk.subarray(start, end);
+        const line = pending.length === 0 ? tail.toString("utf8") : Buffer.concat([...pending, tail]).toString("utf8");
+        yield { line, byteOffset };
+        pending = [];
+        start = end + 1;
+        byteOffset = offset + start;
+      }
+      if (start < count) pending.push(Buffer.from(chunk.subarray(start)));
       offset += count;
-      const lines = decoder.write(buffer.subarray(0, count)).split("\n");
-      lines[0] = pending + lines[0];
-      pending = lines.pop();
-      yield* lines;
     }
   } catch {
     // A missing or incomplete transcript cannot prove a notice was absent.
@@ -110,25 +121,39 @@ export function codexUserMessage(row) {
 
 /** Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context. */
 export function* userReplies(file, position, chat, runtime) {
-  for (const line of transcriptLines(file, position)) {
+  for (const { text } of userReplyRecords(file, position, chat, runtime)) yield text;
+}
+
+/** Verified user replies with their harness timestamps and stable references in the supplied transcript. */
+export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false } = {}) {
+  for (const { line, byteOffset } of transcriptRows(file, position)) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
-    if (runtime === "codex") {
-      const message = codexUserMessage(row);
-      if (typeof message?.event?.message === "string") yield message.event.message.trim();
-      const content = message?.content;
-      if (content?.length === 1 && content[0]?.type === "input_text" && typeof content[0].text === "string") {
-        yield content[0].text.trim();
-      }
-      continue;
-    }
-    if (row?.sessionId !== chat || row.type !== "user" || row.isSidechain === true || row.isMeta === true ||
-        row.toolUseResult !== undefined || row.message?.role !== "user") continue;
-    const { content } = row.message;
-    if (typeof content === "string") yield content.trim();
-    else if (Array.isArray(content) && content.length === 1 && content[0]?.type === "text" && typeof content[0].text === "string") {
+    if (interactiveOnly && runtime === "claude" && row?.entrypoint !== "cli") continue;
+    const recordId = runtime === "codex" ? row?.payload?.id ?? row?.id : row?.uuid ?? row?.message?.id;
+    const recordRef = { transcriptPath: file, byteOffset };
+    if (typeof recordId === "string" && recordId) recordRef.recordId = recordId;
+    const timestamp = typeof row?.timestamp === "string" ? row.timestamp : null;
+    for (const text of verifiedReplyText(row, chat, runtime)) yield { text, timestamp, recordRef };
+  }
+}
+
+function* verifiedReplyText(row, chat, runtime) {
+  if (runtime === "codex") {
+    const message = codexUserMessage(row);
+    if (typeof message?.event?.message === "string") yield message.event.message.trim();
+    const content = message?.content;
+    if (content?.length === 1 && content[0]?.type === "input_text" && typeof content[0].text === "string") {
       yield content[0].text.trim();
     }
+    return;
+  }
+  if (row?.sessionId !== chat || row.type !== "user" || row.isSidechain === true || row.isMeta === true ||
+      row.toolUseResult !== undefined || row.message?.role !== "user") return;
+  const { content } = row.message;
+  if (typeof content === "string") yield content.trim();
+  else if (Array.isArray(content) && content.length === 1 && content[0]?.type === "text" && typeof content[0].text === "string") {
+    yield content[0].text.trim();
   }
 }
 

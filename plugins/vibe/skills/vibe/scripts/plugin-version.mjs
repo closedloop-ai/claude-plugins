@@ -93,6 +93,7 @@ import { vibeCore, vibeCoreProblem } from "../../../shared/vibe-core.mjs";
 import { codexHookApproval, FIRST_SPLIT_VIBE, HookApproval, hookApprovalLine } from "./vibe-core-hooks.mjs";
 import { BUNDLED_CODEX, findCli, installedPlugins, listPlugins, MARKETPLACE, OWN_PLUGIN } from "./plugin-cli.mjs";
 import { Choice, Connection, runWithoutVibeCore } from "./plugin-version-bootstrap.mjs";
+import { pluginUpdateProblem, updateCommandText } from "./plugin-update-command.mjs";
 import { contextLines, sessionContext } from "./session-context.mjs";
 
 import { CLI_TIMEOUT_MS, migrateStrandedWriters, writersBoundBefore } from "./plugin-writer-migration.mjs";
@@ -142,9 +143,7 @@ const REQUIRED_FROM = Object.freeze(Object.fromEntries(VIBE_PLUGIN_NAMES.map((na
 export const CheckConflict = Object.freeze({ BothInstalled: "both-installed" });
 const DEFAULT_TIMEOUT_MS = 5_000;
 export const ESCALATION_JUSTIFICATION = "Check whether vibe is up to date";
-const UPDATE_TIMEOUT_MS = 180_000;
 const STARTUP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const SAFE_WORD = /^[\w@%+=:,./-]+$/;
 
 /**
  * The skill release this conversation loaded. On the first check after an
@@ -280,7 +279,7 @@ async function updateTarget({ clis, latestBase, timeoutMs, env, home }) {
 }
 
 /** Updates every outdated plugin `record` lists, then lists again; never throws. */
-export function updatePlugins(record, { clis = {}, env = process.env, home = os.homedir() } = {}) {
+export function updatePlugins(record, { clis = {}, env = process.env, home = os.homedir(), run, pause } = {}) {
   const commands = [];
   const plugins = [];
   const restart = [];
@@ -290,17 +289,11 @@ export function updatePlugins(record, { clis = {}, env = process.env, home = os.
       continue;
     }
     const cli = clis[entry.harness] ?? entry.cli ?? findCli(entry.harness, env, home);
-    let failure = entry.harness === Harness.Codex ? localMarketplaceProblem(outdated) : null;
+    const codex = entry.harness === Harness.Codex;
+    let failure = codex ? localMarketplaceProblem(outdated) : null;
     for (const argv of updateCommands(entry.harness, cli, outdated)) {
-      commands.push(argv.map(shellWord).join(" "));
-      if (failure) {
-        continue;
-      }
-      try {
-        execFileSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: UPDATE_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-      } catch (error) {
-        failure = `${argv.slice(0, 4).join(" ")} failed: ${firstLine(error.stderr) || error.message}`;
-      }
+      commands.push(updateCommandText(argv));
+      if (!failure) failure = pluginUpdateProblem(argv, { codex, run, pause });
     }
     const after = listInstalled(entry.harness, cli);
     for (const plugin of outdated) {
@@ -591,10 +584,6 @@ function sweepStartup(home, now) {
       // Another process removed it.
     }
   }
-}
-
-function shellWord(word) {
-  return SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", String.raw`'\''`)}'`;
 }
 
 /**

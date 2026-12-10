@@ -32,6 +32,8 @@ const CLAIM = /\b(?:(?:pixel|byte)[- ]identical|identical to|no (?:visual |pixel
 const MEASURED = /\b\d[\d,.]*\s*(?:%|px\b|pixels?\b|bytes?\b|lines?\b|differ\w*|diffs?\b|of\s+\d)/i;
 // A hex token of 7 to 40 characters with at least one digit and one letter, not part of a path, URL or ref name.
 const COMMIT_TOKEN = /(?<![\w/#.:-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/:-])/g;
+// An explicit commit citation can also be entirely numeric or entirely alphabetic.
+const NAMED_COMMIT = /\b(?:(?:checks?|tests?|lanes?)\s+(?:ran\s+)?(?:at|on)\s+|(?:head|commit)\s+)`?([0-9a-f]{7,40})(?![\w/:-])/gi;
 const CHECK_WORD = /\b(typecheck|type-check|lint|test|build)\b/gi;
 const PASS_WORD = /\b(?:pass(?:es|ed)?|ran|green|clean|succeed(?:s|ed)?)\b/i;
 const BACKTICKED = /`([^`\n]+)`/g;
@@ -100,7 +102,8 @@ export function testedCommitProblems(body, worktree, base) {
   const from = (main ? tryGit(worktree, ["merge-base", head, main]) : null) ?? base ?? null;
   const changed = from ? git(worktree, ["diff", "--name-only", "--no-renames", from, head, "--"]).split("\n").filter(Boolean) : null;
   const problems = [];
-  for (const token of new Set(body.match(COMMIT_TOKEN) ?? [])) {
+  const citations = [...body.matchAll(NAMED_COMMIT)].map(([, oid]) => oid.toLowerCase());
+  for (const token of new Set([...(body.match(COMMIT_TOKEN) ?? []), ...citations])) {
     const commit = tryGit(worktree, ["rev-parse", "--verify", "--quiet", `${token}^{commit}`]);
     if (!commit) {
       problems.push(`the body names commit ${token}, which this checkout cannot resolve; cite the pushed head ${head.slice(0, 10)} and rerun what was claimed there`);

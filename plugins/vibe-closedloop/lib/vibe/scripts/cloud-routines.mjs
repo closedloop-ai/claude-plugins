@@ -2,10 +2,9 @@
  * The Claude routines vibe creates, and their removal. Every cloud run used to
  * create a new RemoteTrigger routine and leave it on the account for the
  * person to delete by hand. RemoteTrigger has no delete action, so
- * vibe now owns one standing routine per machine, "vibe cloud worker", and
- * reuses it for every dispatch and validate: under a machine lock it updates
- * the routine's job_config and runs it, and binds the run by the session id the
- * run call returns (operator ruling, 2026-11-13, q1 and q3).
+ * vibe reuses standing routines instead (operator ruling, 2026-11-13, q1 and q3).
+ * Dispatch and validation take a free account and environment slot, update it
+ * under the machine lock, and keep the run bound to its routine and session ids.
  *
  * The ledger lives outside any worktree, in the home folder's .codex/vibe/cloud,
  * so it survives a crash and a worktree removal. An intent is written before
@@ -31,6 +30,7 @@ import { legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs"
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
 import { checkEnvironmentPin, currentClaudeAccount } from "./cloud-account-pin.mjs";
+import { findRun, LAUNCH_WINDOW_MS, recoverValidationReservation, routineRuns, routineValidationReservations } from "./cloud-validation-admission.mjs";
 import { TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
 export const ROUTINE_NAME = "vibe cloud worker";
@@ -65,7 +65,7 @@ const RECEIPT_BYTES = 1024 * 1024;
 const LOCK_POLL_MS = 1000;
 /** An intent older than one RemoteTrigger command (90 s in cloud-worker.mjs), or whose process is gone, lost its create answer. */
 const STALE_INTENT_MS = 90 * 1000;
-/** A stale intent is looked up in this many sweeps at most; one never listed by then is dropped (its create made nothing). */
+/** Legacy intents have a bounded lookup count. A pooled slot needs a complete provider inventory before it can reopen. */
 const INTENT_LOOKUPS = 5;
 /**
  * An intent this old is past any create its own `claude -p` could still finish, even one whose parent process died
@@ -101,7 +101,7 @@ export function pendingLine(count) {
 export function ledgerPath(home = os.homedir()) { return path.join(home, ".codex", "vibe", "cloud", "routines.json"); }
 export function routineLockDir(home = os.homedir()) { return path.join(home, ".codex", "vibe", "locks", "cloud-routine"); }
 
-function emptyLedger() { return { schema: LEDGER_SCHEMA, standing: null, intents: [], removal: [], removed: [], runs: [], connectorRefreshes: [], githubTokenMissingAt: null, environmentPin: null, environmentAccounts: {} }; }
+function emptyLedger() { return { schema: LEDGER_SCHEMA, standing: null, pool: [], intents: [], removal: [], removed: [], runs: [], connectorRefreshes: [], githubTokenMissingAt: null, environmentPin: null, environmentAccounts: {} }; }
 
 /** The ledger, or an empty one when none exists; an unreadable or unknown one is refused, never overwritten. */
 export function readLedger(home = os.homedir()) {
@@ -123,7 +123,8 @@ export async function recordEnvironmentPin({ home = os.homedir(), environmentId,
   if (invalid) throw invalid;
   return withRoutineLock(home, waitMs, () => {
     let ledger = readLedger(home);
-    const previous = ledger.environmentPin?.accountUuid;
+    const previous = ledger.environmentPin?.accountUuid ?? ledger.pool[0]?.accountUuid
+      ?? ledger.intents.find(intent => intent.slot)?.slot.accountUuid;
     if (previous && previous !== accountUuid) {
       // A different account cannot use or retire the previous account's routine.
       // Keep its exact state so re-pinning the former account can safely resume it.
@@ -170,7 +171,7 @@ function userEvent(content) {
 }
 
 function queueRemoval(ledger, entry) {
-  if (!ROUTINE_ID.test(entry.id ?? "") || ledger.standing?.id === entry.id) return false;
+  if (!ROUTINE_ID.test(entry.id ?? "") || ledger.standing?.id === entry.id || ledger.pool.some(routine => routine.id === entry.id)) return false;
   if (ledger.removal.some((item) => item.id === entry.id) || ledger.removed.some((item) => item.id === entry.id)) return false;
   ledger.removal.push({ attempts: 0, lastAttemptAt: null, lastError: null, recordedAt: new Date().toISOString(), ...entry });
   return true;
@@ -187,16 +188,17 @@ function retireStanding(ledger) {
  * Claude Code refused before running (TOOL_NOT_EXECUTED) made nothing either: its intent is dropped and one fresh
  * create, with a new intent, is sent; a second such refusal is thrown.
  */
-function createStanding(ledger, { home, remote, ccr, environment, refusal }) {
+function createStanding(ledger, { home, remote, ccr, environment, refusal }, slot) {
   let created;
   let token;
+  const name = slot ? pooledName(slot) : ROUTINE_NAME;
   for (let attempt = 1; ; attempt += 1) {
     token = randomUUID();
-    ledger.intents.push({ token, name: ROUTINE_NAME, requestedAt: new Date().toISOString(), pid: process.pid });
+    ledger.intents.push({ token, name, ...(slot ? { slot } : {}), requestedAt: new Date().toISOString(), pid: process.pid });
     writeLedger(home, ledger);
     try {
       created = remote("create", { body: {
-        name: ROUTINE_NAME, enabled: false, cron_expression: STANDING_CRON,
+        name, enabled: false, cron_expression: STANDING_CRON,
         job_config: { ccr: { ...ccr, events: [userEvent(`${TOKEN_LINE} ${token}`)] } },
       } }, { intent: token, home });
       break;
@@ -216,13 +218,109 @@ function createStanding(ledger, { home, remote, ccr, environment, refusal }) {
   if (!id) throw new Error("RemoteTrigger create returned no routine id");
   ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
   ledger.githubTokenMissingAt = null;
-  ledger.standing = {
-    id, name: ROUTINE_NAME, environmentId: environment.id, createdAt: new Date().toISOString(),
+  const routine = {
+    id, name, environmentId: environment.id, ...(slot ?? {}), createdAt: new Date().toISOString(),
     // Connector descriptors exist only in a create answer; an allow-listed run attaches them by update.
     connectors: Array.isArray(created.trigger.mcp_connections) ? created.trigger.mcp_connections : null,
   };
+  if (slot) ledger.pool.push(routine);
+  else ledger.standing = routine;
   writeLedger(home, ledger);
-  return ledger.standing;
+  return routine;
+}
+
+function pooledName({ email, environmentId, slot }) {
+  return `${ROUTINE_NAME} · ${email} · ${environmentId} · ${slot}`;
+}
+
+/** Pool entries belong to the verified account and selected environment. */
+function poolScope(ledger, pool, environment, home, account) {
+  if (!Number.isSafeInteger(pool.size) || pool.size < 1 || !/^[^\s@·]+@[^\s@·]+$/.test(pool.email ?? "")) {
+    throw new Error("Claude routine pool needs a positive size and a verified account email");
+  }
+  const accountUuid = account({ home });
+  const problem = checkEnvironmentPin(environment, ledger.environmentPin, accountUuid);
+  if (problem) throw problem;
+  if (pool.accountUuid !== accountUuid || ledger.pool.some(row => row.accountUuid !== accountUuid)) {
+    throw new Error("the Claude routine pool belongs to another account");
+  }
+  return { accountUuid, email: pool.email, environmentId: environment.id };
+}
+
+function sameSlot(left, right) {
+  return left.accountUuid === right.accountUuid && left.environmentId === right.environmentId && left.slot === right.slot;
+}
+
+/** A provider run can remain visible as active after its worker has finished. */
+function terminalRoutineRun(run) {
+  return ["completed", "failed", "canceled", "cancelled", "archived"].includes(run?.status)
+    || run?.status === "active" && run.worker_status === "idle";
+}
+
+function providerRoutineIdle(remote, id) {
+  try {
+    for (const run of routineRuns(remote, id, { complete: true })) if (!terminalRoutineRun(run)) return false;
+    return true;
+  } catch (error) { return error?.httpStatus === 404; }
+}
+
+/** A routine is occupied until its exact run ends or an unacknowledged launch is safe to reclaim. */
+function routineBusy(ledger, id, { home, remote }) {
+  const pending = ledger.pool.find(row => row.id === id)?.unacknowledgedAt;
+  if (pending && (Date.now() - pending < LAUNCH_WINDOW_MS || !providerRoutineIdle(remote, id))) return true;
+  for (const { entry, alive } of routineValidationReservations(home, id)) {
+    if (alive) return true;
+    const disposition = recoverValidationReservation(entry, { ledger, remote });
+    const reclaimable = !entry.launch.runId && !existsSync(entry.receipt) && disposition === "unknown"
+      && Date.now() - Date.parse(entry.launch.startedAt) >= LAUNCH_WINDOW_MS;
+    if (!reclaimable && disposition !== "terminal") return true;
+  }
+  for (const run of ledger.runs.filter(row => row.routineId === id && row.status === "started")) {
+    let observed;
+    try { observed = findRun(remote, id, run.runId); } catch { return true; }
+    if (terminalRoutineRun(observed)) run.status = observed.status === "active" ? "completed" : observed.status;
+    else return true;
+  }
+  return false;
+}
+
+function firstFreeSlot(ledger, scope, size, options) {
+  const rows = ledger.pool.filter(row => row.environmentId === scope.environmentId && row.slot <= size);
+  const reusable = rows.find(row => !(row.retryAfter > Date.now()) && !routineBusy(ledger, row.id, options));
+  if (reusable) return { routine: reusable, slot: { ...scope, slot: reusable.slot } };
+  const slot = vacantSlot(ledger, scope, size);
+  return slot ? { routine: null, slot } : null;
+}
+
+function vacantSlot(ledger, scope, size) {
+  const rows = ledger.pool.filter(row => row.environmentId === scope.environmentId);
+  const occupied = new Set(rows.map(row => row.slot));
+  for (const { slot } of [...ledger.intents, ...ledger.removal]) {
+    if (slot?.accountUuid === scope.accountUuid && slot.environmentId === scope.environmentId) occupied.add(slot.slot);
+  }
+  let slot = 1;
+  while (slot <= size && (occupied.has(slot) || ledger.removal.some(row => row.name === pooledName({ ...scope, slot })))) slot += 1;
+  return slot <= size ? { ...scope, slot } : null;
+}
+
+function dropRoutine(ledger, routine, slot) {
+  if (slot) ledger.pool = ledger.pool.filter(row => row.id !== routine.id);
+  else ledger.standing = null;
+}
+
+/** Keep the slot reserved until recorded cleanup proves the old routine gone. */
+function retirePoolRoutine(ledger, routine, reason, source = "ledger") {
+  const { id, name, accountUuid, environmentId, slot } = routine;
+  dropRoutine(ledger, routine, routine);
+  ledger.removal = ledger.removal.filter(entry => entry.id !== id);
+  queueRemoval(ledger, { id, name, reason, source, slot: { accountUuid, environmentId, slot } });
+}
+
+function poolBusy() {
+  const detail = "Every Claude validation routine for this account and environment is busy or cooling down";
+  return Object.assign(new Error(`CLOUD_ROUTINE_POOL_BUSY: ${detail}`), {
+    code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: detail,
+  });
 }
 
 /** The descriptors an allow list names, or null when the recorded ones do not hold every name. */
@@ -252,75 +350,119 @@ function confirmConnectors(updated, allowlist) {
  * run it, and record the run's session id in the ledger before the lock is released. `afterRun` receives the
  * launch with the acknowledged run and session ids before the ledger is written.
  */
-export async function runOnStanding({ remote, home = os.homedir(), environment, ccr, brief, allowlist = [], label, waitMs, refusal, account = currentClaudeAccount, requestKey, beforeRun, afterRun }) {
+export async function runOnStanding({ remote, home = os.homedir(), environment, waitMs, account = currentClaudeAccount,
+  pool, onRetry, ...options }) {
   return withRoutineLock(home, waitMs, async () => {
     const ledger = readLedger(home);
     requireLedgerPin(ledger, environment, home, account);
-    let standing = ledger.standing;
-    const wanted = JSON.stringify([...allowlist].sort());
-    const noDetails = standing && allowlist.length > 0 && !Array.isArray(standing.connectors);
-    const staleDetails = standing && allowlist.length > 0 && !noDetails && !allowedConnectors(standing, allowlist) && !ledger.connectorRefreshes.includes(wanted);
-    if (noDetails || staleDetails) {
-      // Only a create answer carries the account's connector details: make one replacement with them attached and
-      // queue the old routine. Recorded details that lack a connector are refreshed once per allow list.
-      if (staleDetails) ledger.connectorRefreshes.push(wanted);
-      retireStanding(ledger);
-      writeLedger(home, ledger);
-      standing = null;
-    }
-    standing ??= createStanding(ledger, { home, remote, ccr, environment, refusal });
-    // An allow-listed connector is set on the same routine through update; one a fresh create did not attach is refused.
-    const connectorsFor = (routine) => {
-      if (allowlist.length === 0) return [];
-      const allowed = allowedConnectors(routine, allowlist);
-      if (!allowed) {
-        const missing = allowlist.filter((name) => !routine?.connectors?.some((entry) => entry?.name?.toLowerCase() === name));
-        throw new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
+    const input = { ...options, home, remote, environment, waitMs };
+    if (!pool) return runOnRoutine(ledger, ledger.standing, input);
+    const scope = poolScope(ledger, pool, environment, home, account);
+    let refused;
+    for (;;) {
+      const selection = firstFreeSlot(ledger, scope, pool.size, input);
+      if (!selection) throw refused ?? poolBusy();
+      try {
+        return await runOnRoutine(ledger, selection.routine, input, selection.slot);
+      } catch (error) {
+        if (error.code !== "CLOUD_ROUTINE_HOURLY_LIMIT" || !error.routineId) throw error;
+        const routine = ledger.pool.find(row => row.id === error.routineId);
+        if (!routine) throw error;
+        routine.retryAfter = routineRetryAfter(error.cause);
+        writeLedger(home, ledger);
+        await onRetry?.();
+        refused = error;
       }
-      return allowed;
-    };
-    const binding = ledger.environmentPin ? {accountUuid:ledger.environmentPin.accountUuid,environmentId:environment.id} : {};
-    const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(),...binding} : null;
-    if (launch) brief = brief.replace(/^[^\n]*/, opening =>
-      opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
-    const updateStanding = () => {
-      const body = updateBody(ccr, brief, connectorsFor(standing));
-      try { return remote("update", { trigger_id: standing.id, body }); }
-      catch (error) { throw noteLaunchRefusal(error); }
-    };
-    let updated;
-    try { updated = updateStanding(); }
-    catch (error) {
-      if (error?.httpStatus !== 404) throw error;
-      // The standing routine is gone from the account: that is its proof of removal; make a new one.
-      ledger.removed.push({ id: standing.id, provedAt: new Date().toISOString() });
-      ledger.standing = null;
-      standing = createStanding(ledger, { home, remote, ccr, environment, refusal });
-      updated = updateStanding();
     }
-    confirmConnectors(updated, allowlist);
-    await beforeRun?.({...launch,routineId:standing.id});
-    let started;
-    try { started = remote("run", { trigger_id: standing.id }); }
-    catch (error) {
-      if (error.httpStatus === RATE_LIMITED) throw hourlyLimit(error);
-      // A recognizable provider refusal proves no run was accepted. An ambiguous transport failure still needs recovery.
-      if (isLaunchLimit(error)) throw noteLaunchRefusal(error);
-      if (![400,401,403,404].includes(error.httpStatus)) error.launchUncertain = true;
-      throw error;
-    }
-    const runId = started?.run_id ?? started?.run?.id ?? started?.session_id;
-    if (!runId) throw Object.assign(new Error("RemoteTrigger run returned no run or session id"),{code:"CLOUD_RUN_NOT_CREATED"});
-    const sessionId = started?.session_id ?? null;
-    // The acknowledged run goes on the caller's reservation first; a failure there still leaves the ledger row.
-    let unrecorded;
-    try { await afterRun?.({ ...launch, routineId: standing.id, runId, sessionId }); } catch (error) { unrecorded = error; }
-    ledger.runs.push({ runId, sessionId, routineId: standing.id,
-      ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null, startedAt: new Date().toISOString(), status: "started", maxWallMs: waitMs, ...(requestKey ? { requestKey } : {}) });
-    try { writeLedger(home, ledger); } catch (error) { error.launchUncertain = true; throw error; }
-    if (unrecorded) { unrecorded.launchUncertain = true; throw unrecorded; }
-    return { routineId: standing.id, runId, sessionId };
   });
+}
+
+async function runOnRoutine(ledger, standing, options, slot) {
+  const { remote, home, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun } = options;
+  let brief = originalBrief;
+  const wanted = JSON.stringify([...allowlist].sort());
+  const noDetails = standing && allowlist.length > 0 && !Array.isArray(standing.connectors);
+  const staleDetails = standing && allowlist.length > 0 && !noDetails && !allowedConnectors(standing, allowlist) && !ledger.connectorRefreshes.includes(wanted);
+  if (noDetails || staleDetails) {
+    // Only a create answer carries the account's connector details: make one replacement with them attached and
+    // queue the old routine. Recorded details that lack a connector are refreshed once per allow list.
+    if (staleDetails) ledger.connectorRefreshes.push(wanted);
+    if (slot) {
+      retirePoolRoutine(ledger, standing, "retired-standing");
+      writeLedger(home, ledger);
+      throw poolBusy();
+    } else retireStanding(ledger);
+    writeLedger(home, ledger);
+    standing = null;
+  }
+  standing ??= createStanding(ledger, options, slot);
+  // An allow-listed connector is set on the same routine through update; one a fresh create did not attach is refused.
+  const connectorsFor = (routine) => {
+    if (allowlist.length === 0) return [];
+    const allowed = allowedConnectors(routine, allowlist);
+    if (!allowed) {
+      const missing = allowlist.filter((name) => !routine?.connectors?.some((entry) => entry?.name?.toLowerCase() === name));
+      throw new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
+    }
+    return allowed;
+  };
+  const binding = slot ? { accountUuid: slot.accountUuid, environmentId: slot.environmentId }
+    : ledger.environmentPin ? {accountUuid:ledger.environmentPin.accountUuid,environmentId:environment.id} : {};
+  const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(),...binding} : null;
+  if (launch) brief = brief.replace(/^[^\n]*/, opening =>
+    opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
+  const updateStanding = () => {
+    const body = { ...updateBody(ccr, brief, connectorsFor(standing)), ...(slot ? { name: pooledName(slot) } : {}) };
+    try { return remote("update", { trigger_id: standing.id, body }); }
+    catch (error) { throw noteLaunchRefusal(error); }
+  };
+  let updated;
+  try { updated = updateStanding(); }
+  catch (error) {
+    if (error?.httpStatus !== 404) throw error;
+    // The standing routine is gone from the account: that is its proof of removal; make a new one.
+    ledger.removed.push({ id: standing.id, provedAt: new Date().toISOString() });
+    dropRoutine(ledger, standing, slot);
+    standing = createStanding(ledger, options, slot);
+    updated = updateStanding();
+  }
+  confirmConnectors(updated, allowlist);
+  await beforeRun?.({...launch,routineId:standing.id});
+  // Validation has a launch reservation. A pooled dispatch uses this marker
+  // to hold the slot if the provider accepts the run but its reply is lost.
+  const trackDispatch = slot && !beforeRun;
+  if (trackDispatch) {
+    standing.unacknowledgedAt = Date.now();
+    writeLedger(home, ledger);
+  }
+  let started;
+  try { started = remote("run", { trigger_id: standing.id }); }
+  catch (error) {
+    if (trackDispatch && ([400,401,403,404,429].includes(error.httpStatus) || isLaunchLimit(error))) {
+      delete standing.unacknowledgedAt;
+      writeLedger(home, ledger);
+    }
+    if (error.httpStatus === RATE_LIMITED && (!slot || isRoutineLimit(error))) throw hourlyLimit(error, standing.id);
+    if (slot && error.httpStatus === undefined && isLaunchLimit(error) && isRoutineLimit(error)) throw hourlyLimit(error, standing.id);
+    if (error.httpStatus === RATE_LIMITED) throw noteLaunchRefusal(error);
+    // A recognizable provider refusal proves no run was accepted. An ambiguous transport failure still needs recovery.
+    if (isLaunchLimit(error)) throw noteLaunchRefusal(error);
+    if (![400,401,403,404].includes(error.httpStatus)) error.launchUncertain = true;
+    throw error;
+  }
+  const runId = started?.run_id ?? started?.run?.id ?? started?.session_id;
+  if (!runId) throw Object.assign(new Error("RemoteTrigger run returned no run or session id"),{code:"CLOUD_RUN_NOT_CREATED"});
+  delete standing.unacknowledgedAt;
+  delete standing.adopting;
+  const sessionId = started?.session_id ?? null;
+  // The acknowledged run goes on the caller's reservation first; a failure there still leaves the ledger row.
+  let unrecorded;
+  try { await afterRun?.({ ...launch, routineId: standing.id, runId, sessionId }); } catch (error) { unrecorded = error; }
+  ledger.runs.push({ runId, sessionId, routineId: standing.id, ...(slot ? { poolSlot: slot.slot } : {}),
+    ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null, startedAt: new Date().toISOString(), status: "started", maxWallMs: waitMs, ...(requestKey ? { requestKey } : {}) });
+  try { writeLedger(home, ledger); } catch (error) { error.launchUncertain = true; throw error; }
+  if (unrecorded) { unrecorded.launchUncertain = true; throw unrecorded; }
+  return { routineId: standing.id, runId, sessionId };
 }
 
 /** Restore the nonce-proven launch to the same account ledger before a recovered report is imported. */
@@ -329,7 +471,8 @@ export async function restoreValidationRun(home,entry,run,waitMs) {
   if (!launch?.launchToken || run.launchToken !== launch.launchToken || run.routineId !== launch.routineId) return;
   await withRoutineLock(home,waitMs,() => {
     const ledger = readLedger(home);
-    if (launch.accountUuid !== ledger.environmentPin?.accountUuid || launch.environmentId !== ledger.environmentPin?.environmentId) return;
+    const owner = ledger.pool.find(row => row.id === launch.routineId) ?? ledger.environmentPin;
+    if (launch.accountUuid !== owner?.accountUuid || launch.environmentId !== owner?.environmentId) return;
     if (ledger.runs.some(row => row.runId === run.runId && row.routineId === run.routineId)) return;
     ledger.runs.push({...launch,runId:run.runId,sessionId:run.sessionId,requestKey:entry.key,status:"started",maxWallMs:waitMs});
     writeLedger(home,ledger);
@@ -337,13 +480,20 @@ export async function restoreValidationRun(home,entry,run,waitMs) {
 }
 
 /** Mark a recorded run imported, abandoned or finished; an unknown run id changes nothing. */
-export async function markRun(home, runId, status, waitMs) {
+export async function markRun(home, runId, status, waitMs, routineId) {
   return withRoutineLock(home, waitMs, () => {
     const ledger = readLedger(home);
-    const run = ledger.runs.find((entry) => entry.runId === runId);
-    if (!run) return false;
+    const matches = ledger.runs.filter(entry => entry.runId === runId && (!routineId || entry.routineId === routineId));
+    if (matches.length !== 1) return false;
+    const [run] = matches;
     run.status = status;
     run.updatedAt = new Date().toISOString();
+    const pooled = status === "abandoned" && ledger.pool.find(row => row.id === run.routineId);
+    if (pooled) {
+      // Abandon ends our ownership, but cannot prove the provider stopped. Retire
+      // this routine rather than launching a second run on it.
+      retirePoolRoutine(ledger, pooled, "abandoned-run");
+    }
     writeLedger(home, ledger);
     return true;
   });
@@ -361,8 +511,8 @@ function gitDirs(worktree) {
 }
 
 function archivedRoutineIds(ledger) {
-  return new Set(Object.values(ledger.environmentAccounts).flatMap(({ standing, removal, removed, runs }) =>
-    [standing?.id, ...removal.map(({ id }) => id), ...removed.map(({ id }) => id), ...runs.map(({ routineId }) => routineId)]));
+  return new Set(Object.values(ledger.environmentAccounts).flatMap(({ standing, pool = [], removal, removed, runs }) =>
+    [standing?.id, ...pool.map(({ id }) => id), ...removal.map(({ id }) => id), ...removed.map(({ id }) => id), ...runs.map(({ routineId }) => routineId)]));
 }
 
 /** Routine ids that ended runs of older vibe versions recorded in this repository's receipts. */
@@ -449,8 +599,8 @@ function processGone(pid) {
 /**
  * Find the routine of each stale intent (its create answer was lost) by its token on the first list page (the
  * RemoteTrigger list takes no cursor): with no standing routine it becomes the standing one, otherwise it is queued
- * for removal. An intent not found is looked for again at each sweep, at most INTENT_LOOKUPS times, then dropped;
- * one older than SETTLED_INTENT_MS that a complete list (`has_more: false`) does not show is dropped at once.
+ * for removal. An intent not found is checked again at each sweep. A pooled
+ * intent stays until a complete list (`has_more: false`) proves it absent after the settle window.
  */
 function resolveIntents(ledger, remote, now) {
   const age = (intent) => now - Date.parse(intent.requestedAt ?? "");
@@ -465,13 +615,21 @@ function resolveIntents(ledger, remote, now) {
     const routine = routines.find((item) => firstPrompt(item).some((prompt) => prompt.trim() === line));
     if (!ROUTINE_ID.test(routine?.id ?? "")) {
       intent.lookups = (intent.lookups ?? 0) + 1;
-      if (intent.lookups >= INTENT_LOOKUPS || (complete && age(intent) > SETTLED_INTENT_MS)) {
+      if ((!intent.slot && intent.lookups >= INTENT_LOOKUPS) || (complete && age(intent) > SETTLED_INTENT_MS)) {
         ledger.intents = ledger.intents.filter((entry) => entry.token !== intent.token);
       }
       continue;
     }
     ledger.intents = ledger.intents.filter((entry) => entry.token !== intent.token);
-    if (ledger.standing?.id === routine.id) continue;
+    if (ledger.standing?.id === routine.id || ledger.pool.some(row => row.id === routine.id)) continue;
+    if (intent.slot) {
+      if (!ledger.pool.some(row => sameSlot(row, intent.slot))) {
+        ledger.pool.push({ ...intent.slot, id: routine.id, name: intent.name, createdAt: intent.requestedAt,
+          connectors: Array.isArray(routine.mcp_connections) ? routine.mcp_connections : null });
+        ledger.removal = ledger.removal.filter(entry => entry.id !== routine.id);
+      } else queueRemoval(ledger, { id: routine.id, name: intent.name, reason: "lost-create", source: "ledger intent", slot: intent.slot });
+      continue;
+    }
     if (!ledger.standing) {
       ledger.standing = {
         id: routine.id, name: ROUTINE_NAME, environmentId: routine.job_config?.ccr?.environment_id ?? null, createdAt: intent.requestedAt,
@@ -520,7 +678,8 @@ export const NO_EXECUTOR = null;
  * (except one still serving a run, or inside its backoff window), prove again, and record each failure for the
  * next run. Never throws: a removal problem never stops a cloud run.
  */
-export async function sweepRemovals({ home = os.homedir(), remote, worktree, executor = chromeRemoval(), waitMs = 60_000, now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeAccount } = {}) {
+export async function sweepRemovals({ home = os.homedir(), remote, worktree, executor = chromeRemoval(), waitMs = 60_000,
+  now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeAccount, pool, environment } = {}) {
   const outcome = { proved: [], pending: 0 };
   try {
     let queued = [];
@@ -528,6 +687,21 @@ export async function sweepRemovals({ home = os.homedir(), remote, worktree, exe
       const ledger = readLedger(home);
       requireLedgerPin(ledger, null, home, account);
       resolveIntents(ledger, remote, now());
+      // An older installed launcher may have interpreted a pooled receipt as
+      // a disposable legacy routine. Active pool ownership wins that claim.
+      const pooled = new Set(ledger.pool.map(row => row.id));
+      ledger.removal = ledger.removal.filter(entry => !pooled.has(entry.id));
+      if (pool && environment) {
+        const scope = poolScope(ledger, pool, environment, home, account);
+        for (const routine of ledger.pool) {
+          if (routine.environmentId === scope.environmentId && routine.slot > pool.size && !routineBusy(ledger, routine.id, { home, remote })) {
+            retirePoolRoutine(ledger, routine, "pool-resized");
+          }
+        }
+        if (ledger.standing && !routineBusy(ledger, ledger.standing.id, { home, remote }) && providerRoutineIdle(remote, ledger.standing.id)) {
+          retireStanding(ledger);
+        }
+      }
       const archived = archivedRoutineIds(ledger);
       for (const entry of legacyRoutines(worktree)) if (!archived.has(entry.id)) queueRemoval(ledger, entry);
       outcome.proved.push(...prove(ledger, remote, { at: new Date(now()) }));
@@ -576,20 +750,50 @@ export async function retireRoutine({ home = os.homedir(), remote, id, waitMs = 
     if (typeof trigger?.name !== "string" || !trigger.name.startsWith(ROUTINE_NAME)) throw new Error(`routine ${id} is not named ${ROUTINE_NAME}`);
     const ledger = readLedger(home);
     if (ledger.standing?.id === id) retireStanding(ledger);
-    else queueRemoval(ledger, { id, name: trigger.name, reason: "retired", source: "routines --retire" });
+    else {
+      const pooled = ledger.pool.find(row => row.id === id);
+      if (pooled) retirePoolRoutine(ledger, pooled, "retired", "routines --retire");
+      else queueRemoval(ledger, { id, name: trigger.name, reason: "retired", source: "routines --retire" });
+    }
     writeLedger(home, ledger);
     return { id, gone: false, name: trigger.name };
   });
 }
 
 /** Record routine `id` as this machine's standing routine after `get` shows it is named "vibe cloud worker". */
-export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 60_000 }) {
+export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 60_000, pool, account = currentClaudeAccount }) {
   if (!ROUTINE_ID.test(id ?? "")) throw new Error("a routine id is required");
   return withRoutineLock(home, waitMs, () => {
     const answer = remote("get", { trigger_id: id });
     const trigger = answer?.trigger ?? answer;
-    if (trigger?.name !== ROUTINE_NAME) throw new Error(`routine ${id} is not named ${ROUTINE_NAME}`);
     const ledger = readLedger(home);
+    if (pool) {
+      const environmentId = trigger?.job_config?.ccr?.environment_id;
+      const scope = poolScope(ledger, pool, { id: environmentId }, home, account);
+      if (!/^env_[A-Za-z0-9]+$/.test(environmentId ?? "") || archivedRoutineIds(ledger).has(id)) {
+        throw new Error("cannot adopt a routine with an unverified environment or another account's ownership");
+      }
+      const recorded = ledger.pool.find(row => row.id === id);
+      const slot = recorded ?? vacantSlot(ledger, scope, pool.size);
+      if (!slot || ledger.pool.some(row => sameSlot(row, slot) && row.id !== id)) throw poolBusy();
+      const name = pooledName(slot);
+      if (trigger.name !== ROUTINE_NAME && trigger.name !== name) throw new Error("routine name does not match this account, environment and slot");
+      if ((!recorded || trigger.name !== name) && (routineBusy(ledger, id, { home, remote }) || !providerRoutineIdle(remote, id))) throw poolBusy();
+      if (ledger.standing?.id === id) ledger.standing = null;
+      const owned = recorded ?? { ...slot, id, name, createdAt: trigger.created_at ?? new Date().toISOString(), connectors: null };
+      if (!recorded) ledger.pool.push(owned);
+      ledger.removal = ledger.removal.filter(entry => entry.id !== id);
+      if (trigger.name !== name) {
+        owned.adopting = true;
+        writeLedger(home, ledger);
+        const updated = remote("update", { trigger_id: id, body: { name } });
+        if ((updated?.trigger ?? updated)?.name !== name) throw new Error("Claude routine rename could not be verified");
+      }
+      delete owned.adopting;
+      writeLedger(home, ledger);
+      return ledger;
+    }
+    if (trigger?.name !== ROUTINE_NAME) throw new Error(`routine ${id} is not named ${ROUTINE_NAME}`);
     if (ledger.standing?.id !== id) retireStanding(ledger);
     ledger.standing = { id, name: ROUTINE_NAME, environmentId: trigger.job_config?.ccr?.environment_id ?? null, createdAt: trigger.created_at ?? new Date().toISOString(), connectors: null };
     ledger.removal = ledger.removal.filter((entry) => entry.id !== id);
@@ -599,6 +803,19 @@ export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 
 }
 
 /** Claude refused the run as rate-limited, so no run started: name the documented cap and when to retry. */
-function hourlyLimit(cause) {
-  return Object.assign(new Error(`CLOUD_ROUTINE_HOURLY_LIMIT: Claude refused the run as rate-limited (HTTP ${RATE_LIMITED}). A routine may start ${ROUTINE_RUNS_PER_HOUR} runs an hour (https://code.claude.com/docs/en/routines, "Usage and limits"); no run started. Retry the same request after the hour's oldest run ages out`), { code: "CLOUD_ROUTINE_HOURLY_LIMIT", validationLaunchRefusal: cause.providerMessage || cause.message, cause });
+function hourlyLimit(cause, routineId) {
+  return Object.assign(new Error(`CLOUD_ROUTINE_HOURLY_LIMIT: Claude refused the run as rate-limited (HTTP ${RATE_LIMITED}). A routine may start ${ROUTINE_RUNS_PER_HOUR} runs an hour (https://code.claude.com/docs/en/routines, "Usage and limits"); no run started. Retry the same request after the hour's oldest run ages out`), { code: "CLOUD_ROUTINE_HOURLY_LIMIT", routineId, validationLaunchRefusal: cause.providerMessage || cause.message, cause });
+}
+
+function isRoutineLimit(error) {
+  const detail = error.providerMessage || error.message;
+  if (/(?:account|organi[sz]ation)[ -](?:wide|level|api|hourly)|(?:account|organi[sz]ation).*?\b100\b/i.test(detail)) return false;
+  return error.code === "CLOUD_ROUTINE_HOURLY_LIMIT"
+    || /(?:scheduled task|routine).*?(?:too many|hourly|per hour)|(?:too many|hourly|per hour).*?(?:scheduled task|routine)/i.test(detail);
+}
+
+function routineRetryAfter(error) {
+  const delay = /try again in\s+(?:(\d+)m\s*)?(?:(\d+)s)?/i.exec(error.providerMessage || error.message);
+  const seconds = delay ? Number(delay[1] ?? 0) * 60 + Number(delay[2] ?? 0) : 3600;
+  return Date.now() + (seconds || 3600) * 1000;
 }

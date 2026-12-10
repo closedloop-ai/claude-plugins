@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { finalMerge, invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
+import { verifyAffectedTypecheckOwner } from "./main-sync-budget.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
@@ -10,6 +11,21 @@ afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 // captured main, as Biome already does. Pinned to the last deploy, every main merge widened it by all of main's
 // changes since then, and publication never converged.
 describe("production fixed validation budgets", () => {
+  it("accepts updated committed wrapper comments while refusing working edits or a changed executable program", () => {
+    const value = syncFixture(); fixtures.push(value);
+    const path = "scripts/typecheck-affected.sh";
+    const source = readFileSync(join(value.worktree, path), "utf8");
+    const updated = source.replace("#!/usr/bin/env sh\n", "#!/usr/bin/env sh\n# Later wrapper documentation.\n");
+    value.write(path, updated);
+    value.git(["add", path]); value.git(["commit", "-m", "Update affected wrapper documentation"]);
+    const tested = value.git(["rev-parse", "HEAD"]);
+    expect(() => verifyAffectedTypecheckOwner(value.worktree, tested)).not.toThrow();
+
+    value.write(path, updated.replace("exec pnpm turbo typecheck", "exec pnpm turbo test"));
+    expect(() => verifyAffectedTypecheckOwner(value.worktree, tested)).toThrow(/differ from tested HEAD/);
+    value.git(["add", path]); value.git(["commit", "-m", "Change the selected task"]);
+    expect(() => verifyAffectedTypecheckOwner(value.worktree, value.git(["rev-parse", "HEAD"]))).toThrow(/no selected producer authority/);
+  });
   it.each(["selected", "empty"] as const)("permits the actually empty affected wrapper but requires %s typecheck of the session's diff against captured main", (pinned) => {
     const value = syncFixture(); fixtures.push(value);
     Object.assign(value.record.vercel, { lastDeployedCommit: value.baseCommit }); value.save();
