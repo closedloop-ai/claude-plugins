@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Containerized web E2E validation uses the shipped managed runner. The runner refuses to resume a restarted phase, and it reports interrupted lanes as not run from its own records.
 - PR preflight validates explicitly cited all-numeric short commit IDs, such as one written after "head" or "checks ran at", and reports any that this checkout cannot resolve, the same as other cited commits.
 - Across all plugin Markdown, including eval prompts and graders, the release is about 849 words longer than v1.1.132. The count excludes the generated ClosedLoop edition. Measurement from instruction-words.mjs against 022fb914.
+- ISS-15263: Main sync captures the Biome producer and its helper from the commit that was tested, so the check runs the same producer code that was tested. It still refuses a dirty or impure producer. The affected typecheck wrapper uses the reviewed executable program, and comment-only revisions to that program are accepted.
 
 ### vibe-core v1.0.17
 

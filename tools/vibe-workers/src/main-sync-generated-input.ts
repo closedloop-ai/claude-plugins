@@ -1,18 +1,16 @@
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { MainSyncError } from "./main-sync-contracts.js";
 import { failureCause } from "./main-sync-failure.js";
+import { BIOME_PRODUCER, BIOME_PRODUCER_HELPER, verifyBiomeProducerModule } from "./main-sync-biome-producer.js";
+import { MAX_INPUT_BYTES, readRegularValidationInput as readRegular, readVerifiedCommittedInput } from "./main-sync-committed-source.js";
 
 export const GENERATED_BIOME_PATH = ".biome-noscan.jsonc";
-export const MAX_INPUT_BYTES = 128 * 1024 * 1024;
-const PRODUCER_FILES = [
-  { path: "lint-staged.config.js", sha256: "cab246172e6fb362d97a1dc634a5741dbd5027a8ec18f891aebe145c15c990fd" },
-  { path: "scripts/exec-git.ts", sha256: "a884fc8d0dc9735933eed6a6d5eaca4b935ddb9957ba873495a38adc973ac17e" },
-] as const;
+export { MAX_INPUT_BYTES } from "./main-sync-committed-source.js";
+const PRODUCER_FILES = [BIOME_PRODUCER, BIOME_PRODUCER_HELPER] as const;
 const HASH = /^[a-f0-9]{64}$/;
 const probeSchema = z.object({ path: z.string(), bytes: z.number().int().nonnegative().max(MAX_INPUT_BYTES),
   sha256: z.string().regex(HASH) }).strict();
@@ -32,7 +30,7 @@ const check = () => {
   }
 };
 check();
-const owner = await import(pathToFileURL(join(process.cwd(), 'lint-staged.config.js')).href);
+const owner = await import(pathToFileURL(join(process.cwd(), '${BIOME_PRODUCER}')).href);
 const path = join(process.cwd(), '.biome-noscan.jsonc');
 if (owner.NO_SCAN_BIOME_CONFIG !== path || typeof owner.noScanBiomeConfig !== 'function') throw new Error('Canonical pure export unavailable');
 const output = owner.noScanBiomeConfig(input.config);
@@ -45,15 +43,12 @@ process.stdout.write(JSON.stringify({path,bytes:Buffer.byteLength(output),sha256
 export function verifyGeneratedBiomeInput(root: string, headSha: string) {
   try {
     const artifact = readRegular(root, GENERATED_BIOME_PATH);
-    const files = PRODUCER_FILES.map((file) => {
-      const committed = rawBlob(root, headSha, file.path);
-      if (sha256(committed) !== file.sha256 || !readRegular(root, file.path).equals(committed)) {
-        throw new MainSyncError(`Canonical generated-input producer is not the reviewed committed source: ${file.path}`, "NEEDS_CHANGE");
-      }
-      return file;
+    const files = PRODUCER_FILES.map((path) => {
+      const committed = readVerifiedCommittedInput(root, headSha, path);
+      verifyBiomeProducerModule(path, committed);
+      return { path, sha256: sha256(committed) };
     });
-    const config = rawBlob(root, headSha, "biome.jsonc");
-    if (!readRegular(root, "biome.jsonc").equals(config)) throw new MainSyncError("Canonical committed Biome config changed", "NEEDS_CHANGE");
+    const config = readVerifiedCommittedInput(root, headSha, "biome.jsonc");
     const inputs = [...files, { path: "biome.jsonc", sha256: sha256(config) }];
     const result = spawnSync("pnpm", ["exec", "node", "--import", "tsx/esm", "--input-type=module", "--eval", PURE_PROBE], {
       cwd: root, encoding: "utf8", input: JSON.stringify({ files: inputs, config: config.toString("utf8"), maxBytes: MAX_INPUT_BYTES }),
@@ -72,20 +67,6 @@ export function verifyGeneratedBiomeInput(root: string, headSha: string) {
     if (error instanceof MainSyncError) throw error;
     throw new MainSyncError(`Could not verify the exact bounded canonical generated Biome input (${failureCause(error)}); preserve files and block publication`, "NEEDS_CHANGE");
   }
-}
-
-function readRegular(root: string, file: string) {
-  const path = join(root, file);
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size > MAX_INPUT_BYTES || (stat.mode & 0o111) || realpathSync(path) !== path) {
-    throw new MainSyncError(`Generated-input verification requires a bounded canonical regular file: ${file}`, "NEEDS_CHANGE");
-  }
-  return readFileSync(path);
-}
-
-function rawBlob(root: string, headSha: string, file: string) {
-  // The shared text Git helper trims stdout; derivative identity needs the complete committed blob bytes.
-  return execFileSync("git", ["show", `${headSha}:${file}`], { cwd: root, timeout: 10000, maxBuffer: MAX_INPUT_BYTES });
 }
 
 function sha256(bytes: Buffer) { return createHash("sha256").update(bytes).digest("hex"); }

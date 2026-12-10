@@ -4450,13 +4450,13 @@ var require_resolve_block_scalar = __commonJS({
   "node_modules/yaml/dist/compose/resolve-block-scalar.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
-    function resolveBlockScalar(ctx, scalar, onError) {
-      const start = scalar.offset;
-      const header = parseBlockScalarHeader(scalar, ctx.options.strict, onError);
+    function resolveBlockScalar(ctx, scalar2, onError) {
+      const start = scalar2.offset;
+      const header = parseBlockScalarHeader(scalar2, ctx.options.strict, onError);
       if (!header)
         return { value: "", type: null, comment: "", range: [start, start, start] };
       const type = header.mode === ">" ? Scalar.Scalar.BLOCK_FOLDED : Scalar.Scalar.BLOCK_LITERAL;
-      const lines = scalar.source ? splitLines(scalar.source) : [];
+      const lines = scalar2.source ? splitLines(scalar2.source) : [];
       let chompStart = lines.length;
       for (let i = lines.length - 1; i >= 0; --i) {
         const content = lines[i][1];
@@ -4468,12 +4468,12 @@ var require_resolve_block_scalar = __commonJS({
       if (chompStart === 0) {
         const value2 = header.chomp === "+" && lines.length > 0 ? "\n".repeat(Math.max(1, lines.length - 1)) : "";
         let end2 = start + header.length;
-        if (scalar.source)
-          end2 += scalar.source.length;
+        if (scalar2.source)
+          end2 += scalar2.source.length;
         return { value: value2, type, comment: header.comment, range: [start, end2, end2] };
       }
-      let trimIndent = scalar.indent + header.indent;
-      let offset = scalar.offset + header.length;
+      let trimIndent = scalar2.indent + header.indent;
+      let offset = scalar2.offset + header.length;
       let contentStart = 0;
       for (let i = 0; i < chompStart; ++i) {
         const [indent, content] = lines[i];
@@ -4551,7 +4551,7 @@ var require_resolve_block_scalar = __commonJS({
         default:
           value += "\n";
       }
-      const end = start + header.length + scalar.source.length;
+      const end = start + header.length + scalar2.source.length;
       return { value, type, comment: header.comment, range: [start, end, end] };
     }
     function parseBlockScalarHeader({ offset, props }, strict, onError) {
@@ -4606,9 +4606,9 @@ var require_resolve_block_scalar = __commonJS({
           default: {
             const message = `Unexpected token in block scalar header: ${token.type}`;
             onError(token, "UNEXPECTED_TOKEN", message);
-            const ts5 = token.source;
-            if (ts5 && typeof ts5 === "string")
-              length += ts5.length;
+            const ts6 = token.source;
+            if (ts6 && typeof ts6 === "string")
+              length += ts6.length;
           }
         }
       }
@@ -4634,8 +4634,8 @@ var require_resolve_flow_scalar = __commonJS({
     "use strict";
     var Scalar = require_Scalar();
     var resolveEnd = require_resolve_end();
-    function resolveFlowScalar(scalar, strict, onError) {
-      const { offset, type, source, end } = scalar;
+    function resolveFlowScalar(scalar2, strict, onError) {
+      const { offset, type, source, end } = scalar2;
       let _type;
       let value;
       const _onError = (rel, code, msg) => onError(offset + rel, code, msg);
@@ -4654,7 +4654,7 @@ var require_resolve_flow_scalar = __commonJS({
           break;
         /* istanbul ignore next should not happen */
         default:
-          onError(scalar, "UNEXPECTED_TOKEN", `Expected a flow scalar value, but found: ${type}`);
+          onError(scalar2, "UNEXPECTED_TOKEN", `Expected a flow scalar value, but found: ${type}`);
           return {
             value: "",
             type: null,
@@ -4869,26 +4869,26 @@ var require_compose_scalar = __commonJS({
         tag = findScalarTagByTest(ctx, value, token, onError);
       else
         tag = ctx.schema[identity.SCALAR];
-      let scalar;
+      let scalar2;
       try {
         const res = tag.resolve(value, (msg) => onError(tagToken ?? token, "TAG_RESOLVE_FAILED", msg), ctx.options);
-        scalar = identity.isScalar(res) ? res : new Scalar.Scalar(res);
+        scalar2 = identity.isScalar(res) ? res : new Scalar.Scalar(res);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         onError(tagToken ?? token, "TAG_RESOLVE_FAILED", msg);
-        scalar = new Scalar.Scalar(value);
+        scalar2 = new Scalar.Scalar(value);
       }
-      scalar.range = range;
-      scalar.source = value;
+      scalar2.range = range;
+      scalar2.source = value;
       if (type)
-        scalar.type = type;
+        scalar2.type = type;
       if (tagName)
-        scalar.tag = tagName;
+        scalar2.tag = tagName;
       if (tag.format)
-        scalar.format = tag.format;
+        scalar2.format = tag.format;
       if (comment)
-        scalar.comment = comment;
-      return scalar;
+        scalar2.comment = comment;
+      return scalar2;
     }
     function findScalarTagByName(schema, value, tagName, tagToken, onError) {
       if (tagName === "!")
@@ -4918,9 +4918,9 @@ var require_compose_scalar = __commonJS({
       if (schema.compat) {
         const compat = schema.compat.find((tag2) => tag2.default && tag2.test?.test(value)) ?? schema[identity.SCALAR];
         if (tag.tag !== compat.tag) {
-          const ts5 = directives.tagString(tag.tag);
+          const ts6 = directives.tagString(tag.tag);
           const cs = directives.tagString(compat.tag);
-          const msg = `Value may be parsed as either ${ts5} or ${cs}`;
+          const msg = `Value may be parsed as either ${ts6} or ${cs}`;
           onError(token, "TAG_RESOLVE_FAILED", msg, true);
         }
       }
@@ -6716,37 +6716,37 @@ var require_parser = __commonJS({
           };
         }
       }
-      *scalar(scalar) {
+      *scalar(scalar2) {
         if (this.type === "map-value-ind") {
           const prev = getPrevProps(this.peek(2));
           const start = getFirstKeyStartProps(prev);
           let sep5;
-          if (scalar.end) {
-            sep5 = scalar.end;
+          if (scalar2.end) {
+            sep5 = scalar2.end;
             sep5.push(this.sourceToken);
-            delete scalar.end;
+            delete scalar2.end;
           } else
             sep5 = [this.sourceToken];
           const map = {
             type: "block-map",
-            offset: scalar.offset,
-            indent: scalar.indent,
-            items: [{ start, key: scalar, sep: sep5 }]
+            offset: scalar2.offset,
+            indent: scalar2.indent,
+            items: [{ start, key: scalar2, sep: sep5 }]
           };
           this.onKeyLine = true;
           this.stack[this.stack.length - 1] = map;
         } else
-          yield* this.lineEnd(scalar);
+          yield* this.lineEnd(scalar2);
       }
-      *blockScalar(scalar) {
+      *blockScalar(scalar2) {
         switch (this.type) {
           case "space":
           case "comment":
           case "newline":
-            scalar.props.push(this.sourceToken);
+            scalar2.props.push(this.sourceToken);
             return;
           case "scalar":
-            scalar.source = this.source;
+            scalar2.source = this.source;
             this.atNewLine = true;
             this.indent = 0;
             if (this.onNewLine) {
@@ -9149,7 +9149,7 @@ var require_picomatch2 = __commonJS({
 // node_modules/typescript/lib/typescript.js
 var require_typescript = __commonJS({
   "node_modules/typescript/lib/typescript.js"(exports, module12) {
-    var ts5 = {};
+    var ts6 = {};
     ((module13) => {
       "use strict";
       var __defProp2 = Object.defineProperty;
@@ -219877,9 +219877,9 @@ Additional information: BADCLIENT: Bad error code, ${badCode} not found in range
         };
       }
     })({ get exports() {
-      return ts5;
+      return ts6;
     }, set exports(v) {
-      ts5 = v;
+      ts6 = v;
       if (typeof module12 !== "undefined" && module12.exports) {
         module12.exports = v;
       }
@@ -219991,7 +219991,7 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module2;
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync, existsSync as existsSync13, lstatSync as lstatSync9, mkdtempSync as mkdtempSync3, openSync, readFileSync as readFileSync20, realpathSync as realpathSync13, rmSync as rmSync6, writeFileSync as writeFileSync8 } from "node:fs";
+import { closeSync, existsSync as existsSync13, lstatSync as lstatSync9, mkdtempSync as mkdtempSync3, openSync, readFileSync as readFileSync19, realpathSync as realpathSync13, rmSync as rmSync6, writeFileSync as writeFileSync8 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
 import { isAbsolute as isAbsolute6, join as join22 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -227278,7 +227278,7 @@ function isDesktopE2eLimitation(root, item) {
 // src/main-sync-checks.ts
 import { spawnSync as spawnSync8 } from "node:child_process";
 import { createHash as createHash6 } from "node:crypto";
-import { existsSync as existsSync12, lstatSync as lstatSync8, readFileSync as readFileSync19, readlinkSync, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync8, readFileSync as readFileSync18, readlinkSync, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join20 } from "node:path";
 
 // src/main-sync-main-comparison.ts
@@ -227574,16 +227574,128 @@ function classifyAgainstMain(mainSha, failed, main, sessionTimedOut, rerun) {
 }
 
 // src/main-sync-generated-input.ts
-import { execFileSync as execFileSync2, spawnSync as spawnSync4 } from "node:child_process";
+import { spawnSync as spawnSync4 } from "node:child_process";
 import { createHash as createHash4 } from "node:crypto";
+import { join as join12 } from "node:path";
+
+// src/main-sync-biome-producer.ts
+var import_typescript4 = __toESM(require_typescript(), 1);
+var BIOME_PRODUCER = "lint-staged.config.js";
+var BIOME_PRODUCER_HELPER = "scripts/exec-git.ts";
+var RENDERER = "noScanBiomeConfig";
+var RESERVED_BINDINGS = /* @__PURE__ */ new Set(["Error", "then"]);
+var IMPORTS = {
+  [BIOME_PRODUCER]: ["node:fs", "node:path", `./${BIOME_PRODUCER_HELPER}`],
+  [BIOME_PRODUCER_HELPER]: ["node:child_process"]
+};
+function verifyBiomeProducerModule(file, bytes) {
+  const source = import_typescript4.default.createSourceFile(file, bytes.toString("utf8"), import_typescript4.default.ScriptTarget.Latest, true);
+  const scalarNames = /* @__PURE__ */ new Set();
+  const pureNames = /* @__PURE__ */ new Set();
+  let hasPath = false;
+  let renderer;
+  const fail = () => new MainSyncError(`Canonical generated-input producer is not a reviewed import-safe, pure interface: ${file}`, "NEEDS_CHANGE");
+  for (const statement of source.statements) {
+    if (import_typescript4.default.isImportDeclaration(statement)) {
+      if (!import_typescript4.default.isStringLiteral(statement.moduleSpecifier) || !IMPORTS[file]?.includes(statement.moduleSpecifier.text) || statement.attributes) throw fail();
+      const clause = statement.importClause;
+      const named = clause?.namedBindings;
+      const names = named ? import_typescript4.default.isNamespaceImport(named) ? [named.name] : named.elements.map((item) => item.name) : [];
+      if ([clause?.name, ...names].some((name) => name && RESERVED_BINDINGS.has(name.text))) throw fail();
+      if (statement.moduleSpecifier.text === "node:path" && statement.importClause?.name?.text === "path") hasPath = true;
+      continue;
+    }
+    if (import_typescript4.default.isTypeAliasDeclaration(statement) || import_typescript4.default.isInterfaceDeclaration(statement)) continue;
+    if (import_typescript4.default.isFunctionDeclaration(statement) && statement.body) {
+      if (statement.name && RESERVED_BINDINGS.has(statement.name.text)) throw fail();
+      if (statement.name?.text === RENDERER) renderer = statement;
+      continue;
+    }
+    if (import_typescript4.default.isExportAssignment(statement) && !statement.isExportEquals && inert(statement.expression, scalarNames, hasPath)) continue;
+    if (!import_typescript4.default.isVariableStatement(statement) || !(statement.declarationList.flags & import_typescript4.default.NodeFlags.Const)) throw fail();
+    for (const { name, initializer } of statement.declarationList.declarations) {
+      if (!import_typescript4.default.isIdentifier(name) || RESERVED_BINDINGS.has(name.text) || !initializer || !inert(initializer, scalarNames, hasPath)) throw fail();
+      if (scalar(initializer, scalarNames, hasPath)) scalarNames.add(name.text);
+      if (import_typescript4.default.isRegularExpressionLiteral(initializer) || scalarNames.has(name.text)) pureNames.add(name.text);
+      if (name.text === RENDERER && (import_typescript4.default.isArrowFunction(initializer) || import_typescript4.default.isFunctionExpression(initializer))) renderer = initializer;
+    }
+  }
+  if (file === BIOME_PRODUCER && (!renderer || !pureFunction(renderer, pureNames))) throw fail();
+}
+function scalar(node, names, hasPath) {
+  if (import_typescript4.default.isIdentifier(node)) return names.has(node.text);
+  if (import_typescript4.default.isStringLiteralLike(node) || import_typescript4.default.isNumericLiteral(node) || node.kind === import_typescript4.default.SyntaxKind.TrueKeyword || node.kind === import_typescript4.default.SyntaxKind.FalseKeyword) return true;
+  if (import_typescript4.default.isBinaryExpression(node)) return node.operatorToken.kind === import_typescript4.default.SyntaxKind.AsteriskToken && scalar(node.left, names, hasPath) && scalar(node.right, names, hasPath);
+  if (import_typescript4.default.isTemplateExpression(node)) return node.templateSpans.every(({ expression }) => scalar(expression, names, hasPath));
+  if (import_typescript4.default.isPropertyAccessExpression(node)) {
+    return import_typescript4.default.isMetaProperty(node.expression) && node.expression.keywordToken === import_typescript4.default.SyntaxKind.ImportKeyword && node.expression.name.text === "meta" && node.name.text === "dirname" || hasPath && import_typescript4.default.isIdentifier(node.expression) && node.expression.text === "path" && node.name.text === "sep";
+  }
+  return hasPath && import_typescript4.default.isCallExpression(node) && import_typescript4.default.isPropertyAccessExpression(node.expression) && import_typescript4.default.isIdentifier(node.expression.expression) && node.expression.expression.text === "path" && node.expression.name.text === "join" && node.arguments.every((arg) => scalar(arg, names, hasPath));
+}
+function inert(node, names, hasPath) {
+  if (scalar(node, names, hasPath) || import_typescript4.default.isRegularExpressionLiteral(node) || import_typescript4.default.isArrowFunction(node) || import_typescript4.default.isFunctionExpression(node)) return true;
+  if (import_typescript4.default.isArrayLiteralExpression(node)) return node.elements.every((item) => inert(item, names, hasPath));
+  return import_typescript4.default.isObjectLiteralExpression(node) && node.properties.every((property) => import_typescript4.default.isPropertyAssignment(property) && !import_typescript4.default.isComputedPropertyName(property.name) && inert(property.initializer, names, hasPath));
+}
+function pureFunction(fn, bindings) {
+  const scope = new Set(bindings);
+  if (fn.modifiers?.some((modifier) => modifier.kind !== import_typescript4.default.SyntaxKind.ExportKeyword) || "asteriskToken" in fn && fn.asteriskToken) return false;
+  for (const param of fn.parameters) {
+    if (!import_typescript4.default.isIdentifier(param.name) || param.name.text === "Error" || param.initializer || param.dotDotDotToken) return false;
+    scope.add(param.name.text);
+  }
+  return Boolean(fn.body && pureSyntax(fn.body, scope));
+}
+var PURE_CONTAINERS = /* @__PURE__ */ new Set([
+  import_typescript4.default.SyntaxKind.Block,
+  import_typescript4.default.SyntaxKind.IfStatement,
+  import_typescript4.default.SyntaxKind.ReturnStatement,
+  import_typescript4.default.SyntaxKind.ThrowStatement,
+  import_typescript4.default.SyntaxKind.ParenthesizedExpression,
+  import_typescript4.default.SyntaxKind.TemplateExpression,
+  import_typescript4.default.SyntaxKind.TemplateSpan,
+  import_typescript4.default.SyntaxKind.TemplateHead,
+  import_typescript4.default.SyntaxKind.TemplateMiddle,
+  import_typescript4.default.SyntaxKind.TemplateTail
+]);
+function pureSyntax(node, names) {
+  if (import_typescript4.default.isIdentifier(node)) return names.has(node.text);
+  if (import_typescript4.default.isStringLiteralLike(node) || import_typescript4.default.isRegularExpressionLiteral(node)) return true;
+  if (import_typescript4.default.isArrowFunction(node)) return pureFunction(node, names);
+  if (import_typescript4.default.isPrefixUnaryExpression(node)) return node.operator === import_typescript4.default.SyntaxKind.ExclamationToken && pureSyntax(node.operand, names);
+  if (import_typescript4.default.isNewExpression(node)) return import_typescript4.default.isIdentifier(node.expression) && node.expression.text === "Error" && Boolean(node.arguments?.every((arg) => pureSyntax(arg, names)));
+  if (import_typescript4.default.isCallExpression(node)) return import_typescript4.default.isPropertyAccessExpression(node.expression) && ["test", "replace", "replaceAll"].includes(node.expression.name.text) && pureSyntax(node.expression.expression, names) && node.arguments.every((arg) => pureSyntax(arg, names));
+  return PURE_CONTAINERS.has(node.kind) && !import_typescript4.default.forEachChild(node, (child) => !pureSyntax(child, names) || void 0);
+}
+
+// src/main-sync-committed-source.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
 import { lstatSync as lstatSync3, readFileSync as readFileSync12, realpathSync as realpathSync8 } from "node:fs";
 import { join as join11 } from "node:path";
-var GENERATED_BIOME_PATH = ".biome-noscan.jsonc";
 var MAX_INPUT_BYTES = 128 * 1024 * 1024;
-var PRODUCER_FILES = [
-  { path: "lint-staged.config.js", sha256: "cab246172e6fb362d97a1dc634a5741dbd5027a8ec18f891aebe145c15c990fd" },
-  { path: "scripts/exec-git.ts", sha256: "a884fc8d0dc9735933eed6a6d5eaca4b935ddb9957ba873495a38adc973ac17e" }
-];
+function readRegularValidationInput(root, file) {
+  const path4 = join11(root, file);
+  const stat = lstatSync3(path4);
+  if (!stat.isFile() || stat.size > MAX_INPUT_BYTES || stat.mode & 73 || realpathSync8(path4) !== path4) {
+    throw new MainSyncError(`Generated-input verification requires a bounded canonical regular file: ${file}`, "NEEDS_CHANGE");
+  }
+  return readFileSync12(path4);
+}
+function readVerifiedCommittedInput(root, headSha, file) {
+  const bytes = execFileSync2("git", ["show", `${headSha}:${file}`], { cwd: root, timeout: 1e4, maxBuffer: MAX_INPUT_BYTES });
+  const entry = execFileSync2("git", ["ls-tree", "-z", headSha, "--", file], { cwd: root, encoding: "utf8", timeout: 1e4 });
+  if (!/^100644 blob [a-f0-9]+\t/.test(entry) || !entry.endsWith(`	${file}\0`)) {
+    throw new MainSyncError(`Generated-input verification requires a committed regular non-executable file: ${file}`, "NEEDS_CHANGE");
+  }
+  if (!readRegularValidationInput(root, file).equals(bytes)) {
+    throw new MainSyncError(`Committed validation inputs differ from tested HEAD: ${file}`, "NEEDS_CHANGE");
+  }
+  return bytes;
+}
+
+// src/main-sync-generated-input.ts
+var GENERATED_BIOME_PATH = ".biome-noscan.jsonc";
+var PRODUCER_FILES = [BIOME_PRODUCER, BIOME_PRODUCER_HELPER];
 var HASH = /^[a-f0-9]{64}$/;
 var probeSchema = external_exports.object({
   path: external_exports.string(),
@@ -227606,7 +227718,7 @@ const check = () => {
   }
 };
 check();
-const owner = await import(pathToFileURL(join(process.cwd(), 'lint-staged.config.js')).href);
+const owner = await import(pathToFileURL(join(process.cwd(), '${BIOME_PRODUCER}')).href);
 const path = join(process.cwd(), '.biome-noscan.jsonc');
 if (owner.NO_SCAN_BIOME_CONFIG !== path || typeof owner.noScanBiomeConfig !== 'function') throw new Error('Canonical pure export unavailable');
 const output = owner.noScanBiomeConfig(input.config);
@@ -227616,16 +227728,13 @@ process.stdout.write(JSON.stringify({path,bytes:Buffer.byteLength(output),sha256
 `;
 function verifyGeneratedBiomeInput(root, headSha) {
   try {
-    const artifact = readRegular(root, GENERATED_BIOME_PATH);
-    const files = PRODUCER_FILES.map((file) => {
-      const committed = rawBlob(root, headSha, file.path);
-      if (sha256(committed) !== file.sha256 || !readRegular(root, file.path).equals(committed)) {
-        throw new MainSyncError(`Canonical generated-input producer is not the reviewed committed source: ${file.path}`, "NEEDS_CHANGE");
-      }
-      return file;
+    const artifact = readRegularValidationInput(root, GENERATED_BIOME_PATH);
+    const files = PRODUCER_FILES.map((path4) => {
+      const committed = readVerifiedCommittedInput(root, headSha, path4);
+      verifyBiomeProducerModule(path4, committed);
+      return { path: path4, sha256: sha256(committed) };
     });
-    const config = rawBlob(root, headSha, "biome.jsonc");
-    if (!readRegular(root, "biome.jsonc").equals(config)) throw new MainSyncError("Canonical committed Biome config changed", "NEEDS_CHANGE");
+    const config = readVerifiedCommittedInput(root, headSha, "biome.jsonc");
     const inputs = [...files, { path: "biome.jsonc", sha256: sha256(config) }];
     const result = spawnSync4("pnpm", ["exec", "node", "--import", "tsx/esm", "--input-type=module", "--eval", PURE_PROBE], {
       cwd: root,
@@ -227636,28 +227745,17 @@ function verifyGeneratedBiomeInput(root, headSha) {
     });
     if (result.error || result.status !== 0) throw new MainSyncError("Read-only canonical generated-input probe failed; no source check or publication permitted", "NEEDS_CHANGE");
     const proof = probeSchema.parse(capturedJson(result.stdout));
-    if (proof.path !== join11(root, GENERATED_BIOME_PATH) || proof.bytes !== artifact.length || proof.sha256 !== sha256(artifact)) {
+    if (proof.path !== join12(root, GENERATED_BIOME_PATH) || proof.bytes !== artifact.length || proof.sha256 !== sha256(artifact)) {
       throw new MainSyncError("Generated Biome input differs from the exact committed-config derivative; preserve the artifact", "NEEDS_CHANGE");
     }
     for (const file of inputs) {
-      if (sha256(readRegular(root, file.path)) !== file.sha256) throw new MainSyncError("Canonical generated-input source changed during the probe", "NEEDS_CHANGE");
+      if (sha256(readRegularValidationInput(root, file.path)) !== file.sha256) throw new MainSyncError("Canonical generated-input source changed during the probe", "NEEDS_CHANGE");
     }
-    if (!readRegular(root, GENERATED_BIOME_PATH).equals(artifact)) throw new MainSyncError("Generated Biome input changed during the probe", "NEEDS_CHANGE");
+    if (!readRegularValidationInput(root, GENERATED_BIOME_PATH).equals(artifact)) throw new MainSyncError("Generated Biome input changed during the probe", "NEEDS_CHANGE");
   } catch (error) {
     if (error instanceof MainSyncError) throw error;
     throw new MainSyncError(`Could not verify the exact bounded canonical generated Biome input (${failureCause(error)}); preserve files and block publication`, "NEEDS_CHANGE");
   }
-}
-function readRegular(root, file) {
-  const path4 = join11(root, file);
-  const stat = lstatSync3(path4);
-  if (!stat.isFile() || stat.size > MAX_INPUT_BYTES || stat.mode & 73 || realpathSync8(path4) !== path4) {
-    throw new MainSyncError(`Generated-input verification requires a bounded canonical regular file: ${file}`, "NEEDS_CHANGE");
-  }
-  return readFileSync12(path4);
-}
-function rawBlob(root, headSha, file) {
-  return execFileSync2("git", ["show", `${headSha}:${file}`], { cwd: root, timeout: 1e4, maxBuffer: MAX_INPUT_BYTES });
 }
 function sha256(bytes) {
   return createHash4("sha256").update(bytes).digest("hex");
@@ -227665,7 +227763,7 @@ function sha256(bytes) {
 
 // src/main-sync-private-inputs.ts
 import { existsSync as existsSync9, lstatSync as lstatSync4, realpathSync as realpathSync9 } from "node:fs";
-import { dirname as dirname7, join as join12, relative as relative4, resolve as resolve6, sep } from "node:path";
+import { dirname as dirname7, join as join13, relative as relative4, resolve as resolve6, sep } from "node:path";
 var analyzed;
 function verifyPrivateInput(root, file, head, bounds = {}) {
   verifyEvidencePath(root, file);
@@ -227683,8 +227781,8 @@ function verifyPrivateRoot(root) {
   const invalid = /* @__PURE__ */ new Map();
   for (const path4 of [...new Set(paths)].sort()) {
     if ([...invalid.keys()].some((parent) => path4.startsWith(parent + "/"))) continue;
-    const stat = lstatSync4(join12(root, path4), { throwIfNoEntry: false });
-    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync9(join12(root, path4)) !== join12(root, path4))) {
+    const stat = lstatSync4(join13(root, path4), { throwIfNoEntry: false });
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync9(join13(root, path4)) !== join13(root, path4))) {
       invalid.set(path4, "Private planning evidence requires its canonical owned directory; no symlink or alias is accepted");
     }
   }
@@ -227694,15 +227792,15 @@ function invalidReportParent(root, file) {
   const parts = file.split("/");
   let parent = "";
   for (const part of parts.slice(0, -1)) {
-    parent = join12(parent, part);
-    const stat = lstatSync4(join12(root, parent), { throwIfNoEntry: false });
+    parent = join13(parent, part);
+    const stat = lstatSync4(join13(root, parent), { throwIfNoEntry: false });
     if (!stat) break;
     if (!stat.isDirectory()) return parent;
   }
   return void 0;
 }
 function verifyEvidencePath(root, file, label = "Private planning evidence") {
-  const target = join12(root, file);
+  const target = join13(root, file);
   const stat = lstatSync4(target);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_INPUT_BYTES || realpathSync9(target) !== target) {
     throw new MainSyncError(`${label} requires a bounded canonical regular file`, "NEEDS_CHANGE");
@@ -227718,7 +227816,7 @@ function referencesPrivateInputs(root, privatePaths, bounds) {
   return committedInputReferences(root, (file, reference) => {
     if (explicitPlanningReference(root, file, reference) || referenceMatches(root, file, reference, privatePaths)) return true;
     if (reference.kind !== "path") return false;
-    const path4 = resolve6(reference.base === "module" ? dirname7(join12(root, file)) : root, reference.value);
+    const path4 = resolve6(reference.base === "module" ? dirname7(join13(root, file)) : root, reference.value);
     return existsSync9(path4) && isPlanFile(root, relative4(root, realpathSync9(path4)));
   }, { ...bounds, unparsed: (_file, text) => [...privatePaths, ...folders].some((name) => text.includes(name)) });
 }
@@ -227726,15 +227824,15 @@ function referencesPrivateInputs(root, privatePaths, bounds) {
 // src/main-sync-input-catalog.ts
 import { existsSync as existsSync10, lstatSync as lstatSync6, readFileSync as readFileSync14, readdirSync as readdirSync4 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname as dirname9, join as join14, relative as relative5, sep as sep3 } from "node:path";
+import { dirname as dirname9, join as join15, relative as relative5, sep as sep3 } from "node:path";
 import { realpathSync as realpathSync11 } from "node:fs";
 var import_yaml4 = __toESM(require_dist(), 1);
 
 // src/main-sync-input-files.ts
 import { lstatSync as lstatSync5, readFileSync as readFileSync13, readdirSync as readdirSync3, realpathSync as realpathSync10 } from "node:fs";
-import { dirname as dirname8, join as join13, sep as sep2 } from "node:path";
+import { dirname as dirname8, join as join14, sep as sep2 } from "node:path";
 function originFile(root, file) {
-  const target = join13(root, file);
+  const target = join14(root, file);
   const stat = lstatSync5(target);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.mode & 73 || stat.size > MAX_INPUT_BYTES || realpathSync10(target) !== target) throw new MainSyncError(`Generated input must be a bounded canonical non-executable regular file: ${file}`, "NEEDS_CHANGE");
   for (let parent = dirname8(target); parent !== root; parent = dirname8(parent)) {
@@ -227745,7 +227843,7 @@ function originFile(root, file) {
   return originFileSchema.parse({ path: file, bytes: stat.size, sha256: digest(readFileSync13(target)), mode: "100644" });
 }
 function originTree(root, path4, allowed) {
-  const target = join13(root, path4);
+  const target = join14(root, path4);
   const stat = lstatSync5(target, { throwIfNoEntry: false });
   if (!stat) return [];
   if (stat.isSymbolicLink() || realpathSync10(target) !== target) throw new MainSyncError(`Generated output root cannot be a symlink or alias: ${path4}`, "NEEDS_CHANGE");
@@ -227911,7 +228009,7 @@ function producerFor(root, path4) {
   return inputProducers(root).find((producer) => producer.roots.some((root2) => path4 === root2 || path4.startsWith(`${root2}/`)));
 }
 function presentProducers(root, candidates = inputProducers(root)) {
-  return candidates.filter((producer) => producer.roots.some((path4) => lstatSync6(join14(root, path4), { throwIfNoEntry: false })));
+  return candidates.filter((producer) => producer.roots.some((path4) => lstatSync6(join15(root, path4), { throwIfNoEntry: false })));
 }
 function producerFiles(root, producer, allowed) {
   return producer.roots.flatMap((path4) => originTree(root, path4, allowed));
@@ -227919,8 +228017,8 @@ function producerFiles(root, producer, allowed) {
 function producerPackage(root, producer) {
   if (!producer.package) return void 0;
   const owner = producer.package;
-  const lookup = createRequire(join14(root, owner.dir, "package.json")).resolve.paths(owner.name) ?? [];
-  const file = lookup.map((directory) => join14(directory, owner.name, "package.json")).find((candidate) => existsSync10(candidate));
+  const lookup = createRequire(join15(root, owner.dir, "package.json")).resolve.paths(owner.name) ?? [];
+  const file = lookup.map((directory) => join15(directory, owner.name, "package.json")).find((candidate) => existsSync10(candidate));
   if (!file) throw new MainSyncError(`Canonical installed producer is not installed: ${producer.id}`, "NEEDS_CHANGE");
   const canonical = realpathSync11(file);
   if (!canonical.startsWith(`${root}${sep3}`) || !lstatSync6(canonical).isFile()) {
@@ -227933,10 +228031,10 @@ function producerPackage(root, producer) {
   return { path: relative5(root, canonical), directory: dirname9(canonical), version: data.version };
 }
 function targetPackageVersion(root, owner, installed) {
-  const manifest = manifestSchema2.parse(JSON.parse(readFileSync14(join14(root, owner.dir, "package.json"), "utf8")));
+  const manifest = manifestSchema2.parse(JSON.parse(readFileSync14(join15(root, owner.dir, "package.json"), "utf8")));
   const specifier = manifest.dependencies?.[owner.name] ?? manifest.devDependencies?.[owner.name] ?? manifest.optionalDependencies?.[owner.name];
   if (!specifier?.startsWith("catalog:")) return installed;
-  const file = join14(root, WORKSPACE);
+  const file = join15(root, WORKSPACE);
   if (!existsSync10(file)) throw new MainSyncError(`Catalog-backed producer has no pnpm workspace: ${owner.name}`, "NEEDS_CHANGE");
   const workspace2 = workspaceSchema.parse((0, import_yaml4.parse)(readFileSync14(file, "utf8")));
   const catalogName = specifier.slice("catalog:".length);
@@ -227947,11 +228045,11 @@ function targetPackageVersion(root, owner, installed) {
 function producerOwnerInputs(root, producer, allowed) {
   const owner = producerPackage(root, producer);
   if (!owner) return [];
-  const shims = join14(owner.directory, "node_modules", ".bin");
+  const shims = join15(owner.directory, "node_modules", ".bin");
   const result = [];
   const walk = (directory) => {
     for (const name of readdirSync4(directory).sort()) {
-      const path4 = join14(directory, name);
+      const path4 = join15(directory, name);
       if (path4 === shims) continue;
       const file = relative5(root, path4);
       const stat = lstatSync6(path4);
@@ -227995,30 +228093,51 @@ function verifyProducerInputPaths(root, producers, untracked) {
   if (problem) throw new MainSyncError(problem.reason, "NEEDS_CHANGE");
   for (const producer of producers) {
     for (const input of producer.inputs) {
-      if (!lstatSync6(join14(root, input), { throwIfNoEntry: false })) continue;
-      if (realpathSync11(join14(root, input)) !== join14(root, input)) throw new MainSyncError(`Producer input is not canonical: ${input}`, "NEEDS_CHANGE");
+      if (!lstatSync6(join15(root, input), { throwIfNoEntry: false })) continue;
+      if (realpathSync11(join15(root, input)) !== join15(root, input)) throw new MainSyncError(`Producer input is not canonical: ${input}`, "NEEDS_CHANGE");
     }
   }
 }
 
 // src/main-sync-budget.ts
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { readFileSync as readFileSync15 } from "node:fs";
-import { join as join15 } from "node:path";
 import { createHash as createHash5 } from "node:crypto";
 var GENERAL_CHECK_MS = 15 * 60 * 1e3;
 var tasksSchema = external_exports.object({ tasks: external_exports.array(external_exports.object({ taskId: external_exports.string().min(1), package: external_exports.string().min(1) }).passthrough()).max(5e4) }).passthrough();
 var affectedFilterSchema = external_exports.string().regex(/^\.\.\.\[[a-f0-9]{40}\]$/);
 var wrapperSchema = external_exports.object({ scripts: external_exports.record(external_exports.string()) }).passthrough();
-var AFFECTED_TYPECHECK_SHA = "01c2c50b267a071fa3ed193612c6d2c94f18fde6d01c78c6c47bfd81b56aad69";
+var AFFECTED_WRAPPER = "scripts/typecheck-affected.sh";
+var REVIEWED_AFFECTED_PROGRAMS = /* @__PURE__ */ new Set([
+  "1a1bb377e043f6cfc92c3e8f279c94ca7f3768063e34669dd3becf0f191eac72",
+  "0edd59f1a7ceb7b6b90dc917c7a01e0c3bb431be397d37ee051371cd3796fdf5"
+]);
+function affectedProgram(source) {
+  const lines = [];
+  let hereDocument = false;
+  let continued = false;
+  for (const line of source.split("\n")) {
+    if (!hereDocument && !continued && /^\s*#/.test(line)) continue;
+    lines.push(line);
+    if (hereDocument && line === "COMMANDS") hereDocument = false;
+    else if (line.endsWith("<<COMMANDS")) hereDocument = true;
+    continued = line.endsWith("\\");
+  }
+  return lines.join("\n");
+}
+function verifyAffectedTypecheckOwner(root, headSha) {
+  const manifest = readVerifiedCommittedInput(root, headSha, "package.json");
+  const wrapper = readVerifiedCommittedInput(root, headSha, AFFECTED_WRAPPER);
+  const pkg = wrapperSchema.parse(JSON.parse(manifest.toString("utf8")));
+  const program = createHash5("sha256").update(affectedProgram(wrapper.toString("utf8"))).digest("hex");
+  if (pkg.scripts["typecheck:affected"] !== `sh ${AFFECTED_WRAPPER}` || !REVIEWED_AFFECTED_PROGRAMS.has(program)) {
+    throw new MainSyncError("Affected typecheck wrapper owner changed; no selected producer authority", "NEEDS_CHANGE");
+  }
+}
 function commandSelection(root, command, timeoutMs = GENERAL_CHECK_MS) {
   let argv;
   if (command.argv[0] === "pnpm" && command.argv[1] === "turbo") argv = [...command.argv.slice(1), "--dry=json"];
   else if (command.argv.join(" ") === "pnpm typecheck:affected") {
-    const pkg = wrapperSchema.parse(JSON.parse(readFileSync15(join15(root, "package.json"), "utf8")));
-    if (pkg.scripts["typecheck:affected"] !== "sh scripts/typecheck-affected.sh" || createHash5("sha256").update(readFileSync15(join15(root, "scripts/typecheck-affected.sh"))).digest("hex") !== AFFECTED_TYPECHECK_SHA) {
-      throw new MainSyncError("Affected typecheck wrapper owner changed; no selected producer authority", "NEEDS_CHANGE");
-    }
+    verifyAffectedTypecheckOwner(root, git(root, ["rev-parse", "HEAD"]));
     argv = ["turbo", "typecheck", `--filter=${affectedFilter(root)}`, "--concurrency=1", "--dry=json"];
   } else return void 0;
   verifyReportExecution(root, root, ReportExecutionOwner.TurboSelection, ["pnpm", ...argv]);
@@ -228062,20 +228181,20 @@ function verifyCheckExecution(root, command, selection) {
 }
 
 // src/main-sync-check-production.ts
-import { readFileSync as readFileSync18 } from "node:fs";
+import { readFileSync as readFileSync17 } from "node:fs";
 import { join as join19 } from "node:path";
 
 // src/main-sync-input-origin.ts
 import { spawnSync as spawnSync7 } from "node:child_process";
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { lstatSync as lstatSync7, mkdtempSync as mkdtempSync2, readFileSync as readFileSync17, realpathSync as realpathSync12, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { lstatSync as lstatSync7, mkdtempSync as mkdtempSync2, readFileSync as readFileSync16, realpathSync as realpathSync12, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join18 } from "node:path";
 
 // src/main-sync-input-pure.ts
-var import_typescript4 = __toESM(require_typescript(), 1);
+var import_typescript5 = __toESM(require_typescript(), 1);
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { readFileSync as readFileSync16, writeFileSync as writeFileSync5 } from "node:fs";
+import { readFileSync as readFileSync15, writeFileSync as writeFileSync5 } from "node:fs";
 import { join as join17, relative as relative6 } from "node:path";
 var PURE_OWNER_PROBE = String.raw`
 import {readFileSync,lstatSync,realpathSync} from 'node:fs';
@@ -228148,11 +228267,11 @@ function huskyBody(root, producer) {
   const owner = producerPackage(root, producer);
   if (!owner) throw new MainSyncError("Locked Husky owner is unavailable", "NEEDS_CHANGE");
   const file = join17(owner.directory, "index.js");
-  const source = import_typescript4.default.createSourceFile(relative6(root, file), readFileSync16(file, "utf8"), import_typescript4.default.ScriptTarget.Latest, true);
+  const source = import_typescript5.default.createSourceFile(relative6(root, file), readFileSync15(file, "utf8"), import_typescript5.default.ScriptTarget.Latest, true);
   const candidates = [];
   const inspect = (node) => {
-    if (import_typescript4.default.isVariableDeclaration(node) && import_typescript4.default.isIdentifier(node.name) && node.name.text === "msg" && node.initializer && import_typescript4.default.isStringLiteralLike(node.initializer)) candidates.push(node.initializer.text);
-    import_typescript4.default.forEachChild(node, inspect);
+    if (import_typescript5.default.isVariableDeclaration(node) && import_typescript5.default.isIdentifier(node.name) && node.name.text === "msg" && node.initializer && import_typescript5.default.isStringLiteralLike(node.initializer)) candidates.push(node.initializer.text);
+    import_typescript5.default.forEachChild(node, inspect);
   };
   inspect(source);
   if (candidates.length !== 1) throw new MainSyncError("Locked Husky support literal has no recognized read-only interface", "NEEDS_CHANGE");
@@ -228304,7 +228423,7 @@ function prepareInputOrigins(value, before, producers) {
     assertTracked(root, before);
     verifyProducerInputs(root, before.headSha, producers);
     writeLog();
-    const logSha256 = digest(readFileSync17(log));
+    const logSha256 = digest(readFileSync16(log));
     for (const producer of evidence) producer.logSha256 = logSha256;
     return proof();
   } finally {
@@ -228413,7 +228532,7 @@ function selectedProducer(root, id, command, selection) {
   if (!direct && command.argv.join(" ") !== "pnpm typecheck:affected" || !selection) return false;
   const owner = id === "fumadocs" ? "web" : id === "next-api" ? "api" : id === "next-app" ? "app" : id.startsWith("desktop-") ? "desktop" : void 0;
   if (!owner || !selection.tasks.some((task) => task.package === owner && task.taskId.endsWith("#typecheck"))) return false;
-  const script = packageSchema4.parse(JSON.parse(readFileSync18(join19(root, "apps", owner, "package.json"), "utf8"))).scripts?.typecheck;
+  const script = packageSchema4.parse(JSON.parse(readFileSync17(join19(root, "apps", owner, "package.json"), "utf8"))).scripts?.typecheck;
   const first = script?.split("&&")[0]?.trim();
   if (owner === "web") return first === "fumadocs-mdx";
   if (owner === "app" || owner === "api") return first === "next typegen";
@@ -228605,7 +228724,7 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
     }
     const stat = lstatSync8(producer.log);
     const name = producer.log.slice(metadata.length + 1);
-    if (!producer.log.startsWith(`${metadata}/`) || !/^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(name) || !stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024 || digest(readFileSync19(producer.log)) !== producer.logSha256) {
+    if (!producer.log.startsWith(`${metadata}/`) || !/^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(name) || !stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024 || digest(readFileSync18(producer.log)) !== producer.logSha256) {
       throw new MainSyncError("Actual generated-origin execution evidence changed", "NEEDS_CHANGE");
     }
   }
@@ -228623,7 +228742,7 @@ function trackedInputs(root) {
     if (kind !== "blob" || !existsSync12(target)) throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
     const stat = lstatSync8(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
-    const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync19(target) : void 0;
+    const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync18(target) : void 0;
     const actual = content && createHash6("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
     const executable = Boolean(stat.mode & 73);
     if (!content || actual !== object || mode !== "120000" && executable !== (mode === "100755")) {
@@ -229021,7 +229140,7 @@ function readFleetMainSyncReport(file) {
   const stat = lstatSync9(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new MainSyncError("The remote check report must be a regular file");
   if (stat.size > REMOTE_REPORT_MAX_BYTES) throw new MainSyncError("The remote check report is larger than its limit");
-  const lines = readFileSync20(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
+  const lines = readFileSync19(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
   if (lines.length !== 1) throw new MainSyncError("The fleet check returned no unique exact-tree report", "NEEDS_CHANGE");
   return mainSyncRemoteInputSchema.shape.report.parse(JSON.parse(lines[0].slice(REPORT_PREFIX.length + 1)));
 }
@@ -229456,7 +229575,7 @@ function validationMatches(value, receipt, identity) {
     for (const { log: file, sha256: sha2562 } of evidence) {
       if (!permitted.includes(file)) throw new MainSyncError("Actual command evidence path changed", "NEEDS_CHANGE");
       const stat = lstatSync9(file, { throwIfNoEntry: false });
-      if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync20(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
+      if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync19(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
     }
     if (command.comparison && command.comparison.mainSha !== receipt.mainSha) throw new MainSyncError("Main comparison names another main", "NEEDS_CHANGE");
   }
