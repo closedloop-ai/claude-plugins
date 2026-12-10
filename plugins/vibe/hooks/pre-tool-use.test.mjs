@@ -5,12 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentLaunchProblem } from "./agent-guard.mjs";
 import { AWAY_CHECKLIST } from "./away-protocol.mjs";
 import { mergeResults, runGuards } from "./hook-dispatch.mjs";
 import { killProblems } from "./kill-guard.mjs";
 import { TASKSTOP_REMINDER } from "./pause-guard.mjs";
-import { MCP_ROUTE, PRE_TOOL_USE_ROUTES, preToolUse, scratchCreationProblem } from "./pre-tool-use.mjs";
+import { PRE_TOOL_USE_ROUTES, preToolUse, scratchCreationProblem } from "./pre-tool-use.mjs";
 import { forcePushProblem } from "./shell-safety-guard.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 
@@ -90,25 +89,19 @@ const killReason = (command) => `Signal only processes this session started and 
 // chat that never did.
 const ACTIVATED_SESSION = "vibe-chat";
 
-test("DT-01/02 AC-2/4 fleet delegation runs at the PreToolUse boundary", (t) => {
+test("fleet process tools run without a launch, PR, tracker or question refusal", (t) => {
   const { dir, run } = sandbox(t);
   recordHookSkill("fleet", "vibe:fleet-orchestrator", dir);
-  const call = (tool_name, tool_input, session_id = "fleet") => run(PRE_TOOL_USE, { tool_name, tool_input, session_id, cwd: dir }).stdout;
-  for (const command of ["codex exec -m example -s read-only < analysis.md", "git status && env codex exec review", "sh -c 'codex exec QA'", "codex review --uncommitted"]) {
-    assert.match(call("Bash", { command }), /codex-reviewer\.mjs/, command);
-    assert.equal(call("Bash", { command }, ACTIVATED_SESSION), "");
-  }
-  for (const input of [{ subagent_type: "Explore", description: "Analyze ticket requirements", prompt: "Inspect the acceptance criteria" },
-    { subagent_type: "general-purpose", prompt: "Check this diff for bugs" },
-    { subagent_type: "general-purpose", prompt: "Run the visual QA recheck" }, { subagent_type: "code-reviewer", prompt: "Check the change" }]) {
-    assert.match(call("Agent", input), /vibe-requirements-worker/);
-  }
-  assert.match(call("Bash", { command: "action=review; codex $action" }), /codex-reviewer\.mjs/);
-  for (const command of ["node skills/vibe/scripts/dist/claude-worker.mjs < requirements.json",
-    "node skills/vibe/scripts/dist/codex-reviewer.mjs run", "fleet.sh program local session turn writer",
-    "node skills/vibe/scripts/dist/codex-reviewer.mjs run --role visual-qa-critic --agent-definition .claude/agents/visual-qa-critic.md",
-    "git status", "gh pr view 12", "cat board.md", "echo 'codex exec review'"]) {
-    assert.equal(call("Bash", { command }), "", command);
+  const events = [
+    { tool_name: "Bash", tool_input: { command: "codex exec resume previous-thread 'Follow up on the finding.'" } },
+    { tool_name: "Bash", tool_input: { command: "gh pr create --draft" } },
+    { tool_name: "Agent", tool_input: { subagent_type: "vibe:vibe-change-worker", prompt: "Resume the session." } },
+    { tool_name: "mcp__tracker__update-document", tool_input: { documentId: "ISS-1", status: "DONE" } },
+    { tool_name: "AskUserQuestion", tool_input: { questions: [] } },
+  ];
+  for (const event of events) {
+    const result = run(PRE_TOOL_USE, { ...event, session_id: "fleet", cwd: dir });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""], event.tool_name);
   }
 });
 
@@ -130,11 +123,6 @@ test("each routed refusal retains its original reason and includes instructions 
   const bash = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command: FORCE_PUSH } });
   assertDenial(bash, forcePushProblem(FORCE_PUSH));
   assert.equal(bash.stderr, "");
-
-  const worker = "vibe:vibe-change-worker";
-  const agent = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Agent", cwd: dir, tool_input: { subagent_type: worker, prompt: "go" } });
-  assertDenial(agent, agentLaunchProblem({ subagent_type: worker }));
-  assert.equal(agent.stderr, "");
 
   const message = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "SendMessage", cwd: dir, tool_input: { to: "w", message: "HOLD everything" } });
   assert.deepEqual([message.status, message.stdout, message.stderr], [0, line({ hookEventName: "PreToolUse", additionalContext: TASKSTOP_REMINDER }), ""]);
@@ -241,14 +229,6 @@ function brokenSession(t) {
 test("a guard whose bound provider is broken refuses the action it guards, with the reason and fix, and only warns on others", (t) => {
   const cwd = brokenSession(t);
   const run = (route, event) => mergeResults("PreToolUse", runGuards(route, { cwd, ...event }, () => {}, () => true));
-  const write = run(MCP_ROUTE, { tool_name: "mcp__tracker__update-document", tool_input: { documentId: "ISS-1", status: "DONE" } });
-  assert.equal(write.hookSpecificOutput.permissionDecision, "deny", "the generic default (no status rule) would relax the bound rule");
-  assert.match(write.hookSpecificOutput.permissionDecisionReason, /unit-status-guard cannot read its bound provider rule.*no longer installed.*Fix: reinstall or update the acme-provider plugin/);
-  assert.match(write.systemMessage, /^vibe unit-status-guard: provider-broken: /);
-  const read = run(MCP_ROUTE, { tool_name: "mcp__tracker__get-document-comments", tool_input: { documentId: "ISS-1", status: "OPEN" } });
-  assert.equal(read.hookSpecificOutput.permissionDecision, undefined, "a read that filters by status is not the guarded write");
-  assert.match(read.systemMessage, /provider-broken: .*no longer installed/);
-
   const bash = PRE_TOOL_USE_ROUTES.Bash.filter((guard) => guard.name === "shell-safety-guard");
   const e2e = run(bash, { tool_name: "Bash", tool_input: { command: "~/vibe-remote/e2e-slot.sh run-tests ISS-1" } });
   assert.equal(e2e.hookSpecificOutput.permissionDecision, "deny", "the slot wrapper's rule cannot be read, so an e2e script is refused");

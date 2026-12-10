@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { askQuestion, answerQuestion } from "./session-questions.mjs";
 import { readVibeUserConfig, updateVibeUserConfig } from "../../../lib/vibe/scripts/vibe-user-config.mjs";
-import { regularJson, writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { regularJson } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 import { providerDataOr, sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
@@ -20,7 +20,6 @@ const isIssue = (slug) => {
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const RANGE = /(\d{1,2})\/(\d{1,2})\s*[-–]\s*(\d{1,2})\/(\d{1,2})/;
 const SOURCE_STATUS = new Set(["TRIAGE", "BACKLOG", "TODO"]);
-const INITIAL_STATUS = new Set([undefined, "TRIAGE", "BACKLOG", "TODO"]);
 const SESSION_KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 const DAY_MS = 86_400_000;
 const OBSERVATION_AGE_MS = 30 * 60_000;
@@ -45,11 +44,6 @@ function actorKey(actor) {
  */
 function inActorOrganization(record, actor) {
   return validActor(actor) && (record?.organizationId == null || record.organizationId === actor.organizationId);
-}
-
-/** A tracker row with an exact ID and, when it names one, an exact organization. */
-function trackerRow(value) {
-  return UUID.test(value?.id ?? "") && (value.organizationId == null || UUID.test(value.organizationId));
 }
 
 function projectedProject(project, actor) {
@@ -175,74 +169,10 @@ export function ticketWorkStart(actor, ticket, projects, now = Date.now()) {
   return { documentId: ticket.slug, projectId: unique[0].id, status: "IN_PROGRESS", expectedStatus: ticket.status };
 }
 
-const NAMED_PROJECT = "To use a project the person named, read that project from the tracker in this conversation (its URL, ID or slug, or every project page for an exact name) and use its exact ID.";
-
-/** Whether `projectId` is a project the tracker returned to this conversation in the actor's organization. */
-function trackerConfirmed(projectId, projects, actor) {
-  return typeof projectId === "string" && projects.some((project) => project?.id === projectId && projectedProject(project, actor));
-}
-
-/**
- * Explain why the tracker write must wait: a create goes to the saved backlog project or a project the tracker
- * confirmed, an unstarted ticket moves only to a confirmed project, and the In Progress move is the verified start-work one.
- */
-export function projectWriteProblem({ input, action, actor, projects = [], complete = true, ticket, home, now }) {
-  if (action === "create") {
-    if (!INITIAL_STATUS.has(input.status)) return "Create the ticket at Triage, Backlog or Todo, then use the separate In Progress work-start update.";
-    if (!validActor(actor)) return "Read the tracker’s current-user record and run ticket-project.mjs ask for the saved backlog project or the existing question before creating a ticket.";
-    if (input.projectId === savedBacklogProject(actor, home)?.id || trackerConfirmed(input.projectId, projects, actor)) return null;
-    return `${NAMED_PROJECT} For the default, use the saved backlog project ID ticket-project.mjs ask reports.`;
-  }
-  if (input.projectId === undefined) return null;
-  if (input.status !== "IN_PROGRESS") {
-    const unstarted = ticket && inActorOrganization(ticket, actor) && SOURCE_STATUS.has(ticket.status) && isIssue(ticket.slug)
-      && String(input.documentId ?? "").toUpperCase() === ticket.slug.toUpperCase();
-    if (!unstarted || input.projectId === null || (input.status !== undefined && !SOURCE_STATUS.has(input.status))) {
-      return "Read this unstarted ticket from the tracker; it moves to a named project at Triage, Backlog or Todo, or into the current week with the In Progress start-work update.";
-    }
-    return trackerConfirmed(input.projectId, projects, actor) ? null : NAMED_PROJECT;
-  }
-  try {
-    if (!complete) throw new Error("project list is incomplete");
-    const expected = ticketWorkStart(actor, ticket, projects, now);
-    if (input.documentId === expected.documentId && input.projectId === expected.projectId && input.expectedStatus === expected.expectedStatus) return null;
-  } catch { /* The reason below covers absent, stale, ambiguous and unrelated sources. */ }
-  return "Read this unstarted ticket and the current-week projects through the tracker, then use ticket-project.mjs start for the exact verified status/project update.";
-}
-
 /** Keep tracker observations in separate private slots so parallel project/identity reads cannot erase each other. */
 export function ticketProjectEvidencePath(session, home = os.homedir()) {
   if (!SESSION_KEY.test(session ?? "")) throw new Error("a valid harness conversation ID is required");
   return path.join(home, ".vibe-hook-scope", "ticket-project", session);
-}
-
-/** Persist only authority-bearing project, identity and ticket fields from the tracker's successful read response. */
-export function recordTicketProjectObservation(session, kind, input, response, { home = os.homedir(), now = Date.now() } = {}) {
-  const directory = ticketProjectEvidencePath(session, home);
-  const actor = (value) => ({ id: value?.id, organizationId: value?.organizationId ?? null });
-  const project = (value) => ({ ...actor(value), name: value.name, slug: value.slug ?? null });
-  let key;
-  let observed;
-  if (kind === "identity" && validActor(response)) {
-    key = "actor";
-    observed = actor(response);
-  } else if (kind === "project" && trackerRow(response) && response.name) {
-    key = `project-${response.id}`;
-    observed = project(response);
-  } else if (kind === "ticket" && trackerRow(response) && isIssue(response.slug)) {
-    key = `ticket-${response.slug.toUpperCase()}`;
-    observed = { ...actor(response), slug: response.slug, status: response.status };
-  } else if (kind === "projects") {
-    const rows = Array.isArray(response) ? response : response?.projects ?? response?.items ?? response?.data;
-    if (!Array.isArray(rows)) return;
-    const offset = input.offset ?? 0;
-    const limit = input.limit ?? 50;
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return;
-    key = `page-${offset}`;
-    const hasMore = response?.hasMore ?? response?.pagination?.hasMore ?? (typeof response?.total === "number" ? offset + rows.length < response.total : rows.length >= limit);
-    observed = { projects: rows.filter((row) => trackerRow(row) && row.name).map(project), next: hasMore ? offset + rows.length : null };
-  }
-  if (key) writeAtomic(path.join(directory, `${key}.json`), { at: now, observed });
 }
 
 /** Read fresh, exact tracker evidence for this conversation without printing its identity or raw tool replies. */
@@ -271,7 +201,7 @@ export function readTicketProjectEvidence(session, home = os.homedir(), now = Da
 
 async function main(argv, home = os.homedir()) {
   const [action, ...rest] = argv;
-  const { values } = parseArgs({ args: rest, options: { session: { type: "string" }, answer: { type: "string" }, repo: { type: "string" },
+  const { values } = parseArgs({ args: rest, options: { session: { type: "string" }, evidence: { type: "string" }, answer: { type: "string" }, repo: { type: "string" },
     "verified-choice": { type: "string" }, ticket: { type: "string" } } });
   if (action === "remember-repo") {
     if (!values.repo) throw new Error("remember-repo needs --repo");
@@ -281,7 +211,7 @@ async function main(argv, home = os.homedir()) {
     const choice = JSON.parse(readFileSync(values["verified-choice"], "utf8"));
     return { ok: true, project: await rememberBacklogProject(choice.actor, choice.project, home) };
   }
-  const observed = readTicketProjectEvidence(values.session, home);
+  const observed = values.evidence ? regularJson(path.resolve(values.evidence)) : readTicketProjectEvidence(values.session, home);
   if (action === "ask") return backlogProjectQuestion(observed.actor, { home, answer: values.answer, projects: observed.projects ?? [], complete: observed.complete === true });
   if (action === "place") {
     if (!values.answer) throw new Error("place needs --answer with the project the person named");

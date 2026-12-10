@@ -113,10 +113,7 @@ These are checked by the skill, not the script:
   definition, by the steps the setup check's hook line names, before relying on its PreToolUse refusals.
   Installing the plugin alone does not trust hooks; until a hook has recorded
   the conversation, `plugin-version.mjs loaded` reports `enforced: false` and
-  sessions start without the loaded-skill gate. Current official Codex
-  hooks documentation confirms Bash and Agent routing but does not establish
-  whether `request_user_input` invokes PreToolUse; treat the question guard's
-  Codex coverage for that tool as UNVERIFIED, never as a safety gate.
+  work can continue without recorded load evidence.
 
 ## Commands the sandbox blocks
 

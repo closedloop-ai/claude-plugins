@@ -21,7 +21,7 @@ import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { assertRecoveryWorktree } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import path, { resolve } from 'node:path';
 import os from 'node:os';
@@ -43,9 +43,6 @@ const { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } = awai
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
-const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
-const { nativeReplyTranscripts } = await vibeCore("lib/vibe/scripts/native-session-transcript.mjs");
-const { applyHookOverride } = await vibeCore("hooks/hook-override.mjs");
 const { recordWorkerScope } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { parseLeadBinding, providerProbeProblem, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { canonicalWorktree, ensureReloadFence, regularJson, releaseReloadFence, writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
@@ -821,26 +818,6 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
   return `${options.name} recovered ${journal.threadId} ${turn.id}`;
 }
 
-/** Challenge this writer's exact stale-skill steer without changing its loaded-skill evidence. */
-function approvedStaleSteer({ saved, options, pluginRoot, prompt, reason, approvalEnv }) {
-  const actor = harnessActor(approvalEnv);
-  if (!actor) return reason;
-  const home = approvalEnv?.HOME ?? os.userInfo().homedir;
-  const current = [...nativeReplyTranscripts({ env: {}, home, chat: actor.id, notBefore: 0 })]
-    .filter(file => file.runtime === actor.runtime)
-    .sort((left, right) => statSync(right.file).mtimeMs - statSync(left.file).mtimeMs || left.file.localeCompare(right.file))[0];
-  if (!current) return reason;
-  const installed = loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged);
-  const event = { session_id: actor.id, tool_use_id: randomUUID(), transcript_path: current.file,
-    tool_name: 'VibeFleetSkillFreshness', cwd: saved.cwd,
-    tool_input: { command: options.command, writer: saved.threadId, installed,
-      promptSha256: createHash('sha256').update(prompt).digest('hex') },
-  };
-  const result = applyHookOverride(event, { hookSpecificOutput: { hookEventName: 'PreToolUse',
-    permissionDecision: 'deny', permissionDecisionReason: reason } }, { runtime: actor.runtime, interactive: false, env: { HOME: home } });
-  return result?.hookSpecificOutput?.permissionDecisionReason ?? null;
-}
-
 async function runControlled(client, options, { warn = (text) => console.error(`codex-session: ${text}`), ...dependencies } = {}) {
   let saved = loadState(options.stateDir, options.name);
   const fresh = options.command === 'fresh';
@@ -903,16 +880,11 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     const stale = loadedSkillEvidenceProblem(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const recoverable = reloadableSkill(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const mechanical = isSkillReload(prompt);
+    if (mechanical && stale && !recoverable) throw new Error(stale);
     const migration = stale && recoverable && options.command === 'turn' && !saved.reload;
     beginIdleReload = Boolean(migration && !mechanical);
-    const deferFreshness = Boolean(stale && recoverable && options.command === 'steer' && !mechanical && !saved.reload);
-    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, deferFreshness });
-    if (problems.length) throw new Error(problems.join('; ') + (stale ? `; use ${recoveryCommand(options.name)}` : ''));
-    if (deferFreshness) {
-      const reason = approvedStaleSteer({ saved, options, pluginRoot, prompt, reason: `${stale}; use ${recoveryCommand(options.name)}`,
-        approvalEnv: dependencies.approvalEnv });
-      if (reason) throw new Error(reason);
-    }
+    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
+    if (problems.length) throw new Error(problems.join('; '));
     if (migration) {
       const originalProblems = promptProblems({ loadedSkill: loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged) },
         prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });

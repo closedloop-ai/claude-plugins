@@ -9,7 +9,6 @@ import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-q
 import { localPlanPaths } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
-import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 
@@ -79,7 +78,7 @@ export function recordBaseline(worktree, sha, id = "base-1") {
 
 /**
  * A vibe worktree whose branch adds one UI file over a pushed main, a findings writer for its head whose head round
- * carries `disposition` (none when null) and cites a base round on `baseRoundHead`, the PR-create override path,
+ * carries `disposition` (none when null) and cites a base round on `baseRoundHead`,
  * the finding brief and, with `gate`, a session record and review receipts so the handoff gate can record a witness.
  */
 export function overflowSession(t, { gate: gated = false } = {}) {
@@ -133,14 +132,6 @@ export function overflowSession(t, { gate: gated = false } = {}) {
     recordAcceptedCritic(worktree, head, fingerprint);
     critic = { report: fingerprint, source: { head }, worktree, role: "visual-qa-critic", acceptedAt: "2026-01-01T00:00:00Z" };
   };
-  /** The override path's `gh pr create` naming `file` inline, with the PR body's Visual QA section for that file. */
-  const create = async (file) => {
-    const { prCreateGuard } = await vibeCore("hooks/pr-create-guard.mjs");
-    accept(file);
-    writeFileSync(body, `Delivers ISS-123.\nVibe gate override: ISS-900: session record, handoff gate: exercise inline findings with no publication witness.\n\n${section(file)}\n`);
-    return prCreateGuard({ cwd: worktree, session_id: process.env.CLAUDE_CODE_SESSION_ID, transcript_path: null,
-      tool_input: { command: `VISUAL_QA_FINDINGS=${file} gh pr create --base main --title "ISS-123: Board" --body-file ${body}` } });
-  };
   /** Write the session decision table with one row per id. */
   const table = (...ids) => {
     const file = localPlanPaths(worktree).decisionTable;
@@ -166,5 +157,5 @@ export function overflowSession(t, { gate: gated = false } = {}) {
     try { recordHandoffGate({ worktree, base: "main", body: gateBody, runs: receipts[0], receipts, ticket, audit: ticket, matrix: ticket, members, title: "ISS-123: Board", visualQa: file }, { runScript }); return ""; }
     catch (error) { return error.message; }
   };
-  return { root, worktree, git, older, base, head, findings, create, table, brief, gate, accept, acceptedHelpers: () => critic ? { critic } : {} };
+  return { root, worktree, git, older, base, head, findings, table, brief, gate, accept, acceptedHelpers: () => critic ? { critic } : {} };
 }

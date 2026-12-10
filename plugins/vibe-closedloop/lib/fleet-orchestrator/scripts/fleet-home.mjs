@@ -332,7 +332,7 @@ function pluginVersionLine(programDir) {
     return `PLUGIN-VERSION-UNANSWERED ${record.versions}: ask the operator to update now or proceed knowing an outdated plugin could give worse results, and record it with plugin-version.mjs choose --state ${file}`;
   }
   const freshness = skillFreshnessProblem(record);
-  if (freshness) return `PLUGIN-RELOAD-REQUIRED: ${freshness}`;
+  if (freshness) return `PLUGIN-SKILL-STALE: ${freshness}`;
   return `PLUGIN-VERSION ${record.status}${record.choice ? ` ${record.choice.choice}` : ""} at ${record.checkedAt}: run \`${check}\` in every chat; in the same chat it keeps the recorded answer`;
 }
 

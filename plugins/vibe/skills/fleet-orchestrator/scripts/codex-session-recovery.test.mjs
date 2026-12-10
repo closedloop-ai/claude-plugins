@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -112,24 +112,20 @@ async function admissionBarrier(condition) {
   throw new Error('admission barrier timed out');
 }
 
-test('stale running writer accepts only reload steer and stays stale until delivery', async (t) => {
+test('stale running writer accepts ordinary steers and stays stale until reload delivery', async (t) => {
   const f = reloadFixture(t);
+  const identityOf = () => 'fixture identity';
+  const dependencies = { ...f.lockDirs, identityOf, control: { identityOf } };
   const active = stubClient({ 'thread/read': { thread: { turns: [{ id: 'U1', status: 'inProgress' }] } }, 'turn/steer': { turnId: 'U1' } });
-  await assert.rejects(run(active, f.options('steer')), /loaded 1\.1\.38/);
-  assert.equal(active.calls.length, 0);
-  for (const text of ['VIBE_SKILL_RELOAD v1\ncontinue', 'VIBE_SKILL_RELOAD v1 ']) {
-    writeFileSync(f.promptFile, text);
-    await assert.rejects(run(active, f.options('steer')), /loaded 1\.1\.38/);
-  }
+  assert.equal(await run(active, f.options('steer'), dependencies), 'w1 steer T1 U1');
   writeFileSync(f.promptFile, 'VIBE_SKILL_RELOAD v1');
-  assert.equal(await run(active, f.options('steer')), 'w1 steer T1 U1');
-  const sent = active.calls.find(c => c.method === 'turn/steer').params.input[0].text;
+  assert.equal(await run(active, f.options('steer'), dependencies), 'w1 steer T1 U1');
+  const sent = active.calls.findLast(c => c.method === 'turn/steer').params.input[0].text;
   assert.equal(sent, 'VIBE_SKILL_RELOAD v1');
-  assert.deepEqual(active.calls.find(c => c.method === 'turn/steer').params.input,
+  assert.deepEqual(active.calls.findLast(c => c.method === 'turn/steer').params.input,
     [{ type: 'text', text: 'VIBE_SKILL_RELOAD v1', text_elements: [] }]);
   assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.38');
   writeFileSync(f.promptFile, 'continue');
-  await assert.rejects(run(active, f.options('steer')), /loaded 1\.1\.38/);
 });
 
 test('idle migration updates the load record after actor acknowledgements and replays retained work', async (t) => {
@@ -261,44 +257,6 @@ test('one ACK for the installed definition lets the next normal turn finish relo
   assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.129');
   assert.equal(loadState(f.dir, 'w1').reload, undefined);
   assert.equal(server.sent().filter(text => text.startsWith('retained original request')).length, 1);
-});
-
-test('an operator can approve exactly one stale-skill steer without refreshing the recorded load', async (t) => {
-  const f = reloadFixture(t);
-  const chat = '0198ba00-a7c5-4838-9d00-f6ad4e10279c';
-  const root = join(f.dir, '.claude', 'projects', 'fixture');
-  mkdirSync(root, { recursive: true });
-  const transcript = join(root, `${chat}.jsonl`);
-  writeFileSync(transcript, '', { mode: 0o600 });
-  const peer = join(f.dir, '.claude', 'projects', 'second-fixture');
-  mkdirSync(peer, { recursive: true });
-  const secondTranscript = join(peer, `${chat}.jsonl`);
-  writeFileSync(secondTranscript, '', { mode: 0o600 });
-  const stamp = new Date('2026-01-01T00:00:00Z');
-  utimesSync(transcript, stamp, stamp);
-  utimesSync(secondTranscript, stamp, stamp);
-  const deps = { ...f.lockDirs, approvalEnv: { HOME: f.dir, CLAUDE_CODE_SESSION_ID: chat } };
-  writeFileSync(f.promptFile, 'one explicitly approved brief');
-  const messages = [];
-  const client = stubClient({ 'turn/steer': params => { messages.push(params.input[0].text); return { turnId: 'U1' }; },
-    'thread/read': { thread: { id: 'T1', status: { type: 'active' }, turns: [{ id: 'U1', status: 'inProgress' }] } },
-    'thread/turns/list': { data: [{ id: 'U1', status: 'inProgress' }] } });
-  let reply;
-  await assert.rejects(run(client, f.options('steer'), deps), error => {
-    reply = /Approve vibe override [a-f0-9]{12}/.exec(error.message)?.[0];
-    return Boolean(reply);
-  });
-  const receipts = join(f.dir, '.git', 'hook-overrides');
-  const [challenge] = readdirSync(receipts).filter(name => name.endsWith('.pending.json'));
-  assert.equal(JSON.parse(readFileSync(join(receipts, challenge), 'utf8')).transcript, realpathSync(transcript),
-    'equal modification times prefer the first canonical path');
-  appendFileSync(transcript, JSON.stringify({ type: 'user', entrypoint: 'cli', sessionId: chat,
-    timestamp: new Date(Date.now() + 1000).toISOString(), message: { role: 'user', content: reply } }) + '\n');
-  await run(client, f.options('steer'), deps);
-  assert.equal(messages.length, 1);
-  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, f.saved.loadedSkill.version);
-  await assert.rejects(run(client, f.options('steer'), deps), /loaded .*another skill definition/);
-  assert.equal(messages.length, 1);
 });
 
 test('retry after a lost page reply keeps the nonce and binds a whitespace-padded ACK without resending', async (t) => {
@@ -966,12 +924,6 @@ test("a page acknowledged on a later turn of the same thread is accepted and the
   assert.match(server.sent().at(-1), /"start":161/, "the next page went out, not page one again");
   server.ack(); server.finish();
   assert.equal((await server.pump()).complete, true);
-});
-
-test("a Codex stale evidence refusal identifies the fleet recovery command", async (t) => {
-  const f = reloadFixture(t); const server = reloadServer(f);
-  await assert.rejects(run(server.client, f.options('steer'), f.lockDirs),
-    error => /session fresh w1/.test(error.message) && !/writer-state.mjs migrate/.test(error.message));
 });
 
 test("a fresh fleet thread preserves the Vibe session and archives the old state", async (t) => {

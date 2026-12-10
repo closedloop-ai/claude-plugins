@@ -3,8 +3,7 @@
 // env -C and sudo -D prefixes, literal and exported variables, subshell and
 // pipeline scopes, and the eval and shell -c payloads commandSegments expands.
 // A directory or value it cannot prove is reported as unknown, never guessed.
-// Shared by the guards that act on where a command runs (pr-create-guard.mjs,
-// merge-guard.mjs).
+// Shared by consumers that need to know where a command runs.
 
 import path from "node:path";
 import { commandSegments } from "./command-segments.mjs";

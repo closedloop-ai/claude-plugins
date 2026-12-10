@@ -114,8 +114,7 @@ record's bytes into its witness; a later gate run that does not pass removes
 both. The merge guard reads the witness of the checkout holding the PR head
 branch, including a matching fleet writer checkout when run outside Git. The
 remote board reads that witness from its configured writer host. Both require
-the witness to bind the head, findings and dispositions. The PR-create guard's
-override path checks against its own checkout. Far-end coverage is measured only for entries the probe did
+the witness to bind the head, findings and dispositions. Far-end coverage is measured only for entries the probe did
 not block, so list a designed scroller in `horizontalScrollers` first: a
 disposition clears only the overflow refusal, and a measured blank far end
 still fails. Write dispositions before the visual QA critic's findings are

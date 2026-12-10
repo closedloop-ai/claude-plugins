@@ -46,7 +46,6 @@ import { isLocalPlanPath, sessionLocalPlanPrefix } from "./local-plans.mjs";
 import { execCommand, parseJson, stdoutOf, tailLines } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { codeHost, isBitbucketRemote } from "../../../lib/vibe/scripts/code-host.mjs";
-import { hostPublicationGate } from "../../../hooks/pr-create-guard.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -418,8 +417,6 @@ export function createEnvCtl({
       if (currentBranch !== branch || currentHead !== commit) {
         return { status: Status.Blocked, error: "Run publication from the verified Bitbucket source branch and commit." };
       }
-      const refusal = hostPublicationGate(host, { worktree, head: branch, base: destination, title, bodyFile, findings: env.VISUAL_QA_FINDINGS });
-      if (refusal) return { status: Status.Blocked, error: refusal.reason };
       return { status: Status.Done, created: true, url: host.openPullRequest({ title, bodyFile, source: branch, destination, expectedHead: commit, draft }) };
     }
     const created = gh(["pr", "create", "--repo", activeRepo, "--head", branch, "--base", defaultBranch(worktree), "--title", title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])]);

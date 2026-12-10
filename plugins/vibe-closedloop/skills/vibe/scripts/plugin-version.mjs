@@ -79,8 +79,7 @@
 // turn, a Codex writer, or a recorded release still installed; the session
 // migrates when it resumes) or `failed` with its reason.
 // `vibe-sessions.mjs new` refuses to create a session while this
-// conversation's record is outdated with no choice, and the vibe hooks refuse
-// worker launches in Claude Code while it is (hooks/plugin-version-guard.mjs).
+// conversation's record is outdated with no choice.
 
 import { firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
