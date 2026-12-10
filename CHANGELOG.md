@@ -33,9 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Existing path comparison gate now covers a replacement, next-version or parallel capability. The change worker writes the comparison before editing source and checks it with `session-plan.mjs check-existing-path`, and the adversarial reviewer refuses a flagged plan or diff that lacks it. Reviewers also read main's behavior on the same copied or production-like data before attributing a failure to the new code (ISS-15792).
 - Containerized web E2E validation uses the shipped managed runner. The runner refuses to resume a restarted phase, and it reports interrupted lanes as not run from its own records.
 - PR preflight validates explicitly cited all-numeric short commit IDs, such as one written after "head" or "checks ran at", and reports any that this checkout cannot resolve, the same as other cited commits.
-- Across all plugin Markdown, including eval prompts and graders, the release is about 849 words longer than v1.1.132. The count excludes the generated ClosedLoop edition. Measurement from instruction-words.mjs against 022fb914.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 846 words longer than v1.1.132. The count excludes the generated ClosedLoop edition. Measurement from instruction-words.mjs against 022fb914.
 - ISS-15263: Main sync captures the Biome producer and its helper from the commit that was tested, so the check runs the same producer code that was tested. It still refuses a dirty or impure producer. The affected typecheck wrapper uses the reviewed executable program, and comment-only revisions to that program are accepted.
 - Remote scratch leases and handoff E2E capability probes identify fleet machines by a machine ID instead of the hostname. A carried scratch lease is refused when it has no valid machine ID or is held by this same machine, and a capability proof counts as remote when its recorded machine ID differs from the current one.
+- The vibe adversarial reviewer is restored as the managed reviewer role and invokes the `closedloop-core:decision-table` skill by name for its table reads, with its prompt trimmed to stay within the prompt cap. The vibe-workers main-sync test again uses the default timeout budget.
 
 ### vibe-core v1.0.17
 

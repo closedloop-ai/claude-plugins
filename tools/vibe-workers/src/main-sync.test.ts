@@ -95,7 +95,7 @@ describe("production main-sync publication CLIs", () => {
     const file = "lint-staged.config.js";
     value.write(file, `${readFileSync(join(value.worktree, file), "utf8")}\n// Uncommitted working copy edit.\n`);
     expect(() => inspectInputInventory(value.worktree)).toThrow(/lint-staged\.config\.js/);
-  }, 30000);
+  });
   it.each(["edited", "trimmed", "stale", "dirty-config", "staged-config", "dirty-owner", "committed-owner", "committed-import", "committed-impure-export",
     "missing-owner", "symlink", "dangling-symlink", "directory", "oversized", "unignored", "nested", "suffix", "temporary", "pure-throw"] as const)(
     "rejects %s generated-input counterfactual before capture/check/receipt/publication and preserves files", (failure) => {
