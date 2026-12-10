@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { blockingProblem, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, updateCommands, versionsText } from "./plugin-version.mjs";
+import { blockingProblem, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, updateCommands, updatePlugins, versionsText } from "./plugin-version.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { shippedFiles } from "../../../shared/ship-plugins.mjs";
 
@@ -891,12 +891,53 @@ test("a disconnected binding's setup block names the provider's connection keys,
   assert.match(JSON.stringify(disconnected.result), /Report the connection checks with --connection tracker=<state> --connection graph=<state>/);
 });
 
-test("ISS-15204 remote target discovery updates both harnesses from target state", async (t) => {
+test("Codex retries each transient update step independently", (t) => {
+  const { bin } = sandbox(t);
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: { vibe: "1.0.53" } });
+  const record = { harnesses: [{ harness: "codex", cli: codex.file, plugins: [
+    { id: "vibe@closedloop-ai", name: "vibe", status: "outdated", version: "1.0.52", latest: "1.0.53" },
+  ] }] };
+  const commands = [];
+  const pauses = [];
+  const result = updatePlugins(record, { pause: (ms) => pauses.push(ms), run(command, args, options) {
+    const step = args[1];
+    if (!commands.includes(step)) {
+      commands.push(step);
+      throw Object.assign(new Error("update failed"), { stderr: step === "marketplace" ? "fatal: Connection reset by peer" : "API Error: 503" });
+    }
+    commands.push(step);
+    return execFileSync(command, args, options);
+  } });
+  assert.equal(result.status, "updated");
+  assert.deepEqual(commands, ["marketplace", "marketplace", "add", "add"]);
+  assert.deepEqual(pauses, [1000, 1000]);
+});
+
+test("Codex stops after the retry limit and reports the exact failed command", (t) => {
+  const { bin } = sandbox(t);
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: { vibe: "1.0.53" } });
+  const record = { harnesses: [{ harness: "codex", cli: codex.file, plugins: [
+    { id: "vibe@closedloop-ai", name: "vibe", status: "outdated", version: "1.0.52", latest: "1.0.53" },
+  ] }] };
+  const attempts = [];
+  const pauses = [];
+  const result = updatePlugins(record, { pause: (ms) => pauses.push(ms), run(_command, args) {
+    attempts.push(args);
+    throw Object.assign(new Error("update failed"), { stderr: "fatal: The requested URL returned error: 502" });
+  } });
+  assert.equal(result.status, "failed");
+  assert.deepEqual(attempts, Array.from({ length: 3 }, () => ["plugin", "marketplace", "upgrade", "closedloop-ai"]));
+  assert.deepEqual(pauses, [1000, 2000]);
+  assert.equal(result.plugins[0].reason, `${result.commands[0]} failed: fatal: The requested URL returned error: 502. To retry, run \`${result.commands[0]}\`.`);
+});
+
+test("remote target discovery retries transient Codex updates from the shipped updater", async (t) => {
   const { home, bin } = sandbox(t);
   const versions = { vibe: "1.0.53" };
   const main = await marketplace(t, { files: mainFiles(versions) });
   const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.50" }], main: versions });
-  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions,
+    networkFailures: { "plugin marketplace upgrade closedloop-ai": "Connection timed out", "plugin add vibe@closedloop-ai": "HTTP 502" } });
   const state = path.join(home, "lead-choice.json");
   const authorization = JSON.stringify({ choice: { choice: "update" }, harnesses: [{ harness: "claude" }] });
   writeFileSync(state, authorization);
@@ -914,7 +955,8 @@ test("ISS-15204 remote target discovery updates both harnesses from target state
     [["claude", "updated", "1.0.53"], ["codex", "updated", "1.0.53"]]);
   assert.equal(readFileSync(state, "utf8"), authorization);
   assert.ok(claude.state().calls.includes("plugin marketplace update closedloop-ai"));
-  assert.ok(codex.state().calls.includes("plugin marketplace upgrade closedloop-ai"));
+  assert.equal(codex.state().calls.filter((call) => call === "plugin marketplace upgrade closedloop-ai").length, 2);
+  assert.equal(codex.state().calls.filter((call) => call === "plugin add vibe@closedloop-ai").length, 2);
 });
 
 test("ISS-15204 remote update reports one failed harness and still verifies the other", async (t) => {
@@ -936,4 +978,6 @@ test("ISS-15204 remote update reports one failed harness and still verifies the 
   assert.deepEqual(result.harnesses.map(({ harness, status }) => [harness, status]),
     [["claude", "updated"], ["codex", "not-updated"]]);
   assert.match(result.harnesses[1].reason, /marketplace upgrade.*failed/);
+  assert.equal(codex.state().calls.filter((call) => call === "plugin marketplace upgrade closedloop-ai").length, 1);
+  assert.ok(result.harnesses[1].reason.includes(`To retry, run \`${result.commands.find((command) => command.includes("marketplace upgrade"))}\``));
 });

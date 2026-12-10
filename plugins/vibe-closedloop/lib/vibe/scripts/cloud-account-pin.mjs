@@ -13,7 +13,7 @@ export const REPIN_CLAUDE_ENV = "Sign in to the organization that owns the envir
 const pinError = (code, detail) => Object.assign(new Error(`${code}: ${detail} ${REPIN_CLAUDE_ENV}`), { code });
 
 /** Identify the current Claude account and organization without reading tokens or exposing login metadata. */
-export function currentClaudeIdentity({ home = os.homedir(), run = spawnSync, profile = readOAuthProfile } = {}) {
+export function currentClaudeAccountIdentity({ home = os.homedir(), run = spawnSync, profile = readOAuthProfile } = {}) {
   const result = run("claude", ["auth", "status", "--json"], {
     cwd: home, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -28,7 +28,7 @@ export function currentClaudeIdentity({ home = os.homedir(), run = spawnSync, pr
     }
     const organizationUuid = liveOrg || storedOrg;
     const scope = organizationUuid ? { organizationUuid } : {};
-    if (UUID.test(status.accountUuid ?? "")) return { accountUuid: status.accountUuid.toLowerCase(), ...scope };
+    if (UUID.test(status.accountUuid ?? "")) return { accountUuid: status.accountUuid.toLowerCase(), ...scope, email: status.email };
     // Claude's CLI verifies the active login. Older versions keep the UUID only
     // in the same configuration's OAuth profile, so bind it to that live login.
     const config = status.configDirectory;
@@ -38,10 +38,21 @@ export function currentClaudeIdentity({ home = os.homedir(), run = spawnSync, pr
     if (!UUID.test(account?.accountUuid ?? "") || !status.email || account.emailAddress?.toLowerCase() !== status.email.toLowerCase()) {
       throw new Error("unverified OAuth identity");
     }
-    return { accountUuid: account.accountUuid.toLowerCase(), ...scope };
+    return { accountUuid: account.accountUuid.toLowerCase(), ...scope, email: status.email };
   } catch {
     throw pinError(CLOUD_ACCOUNT_UNVERIFIED, "The active Claude login could not be verified against its account profile.");
   }
+}
+
+/** Account identifier used for pinning and comparing existing receipts. */
+export function currentClaudeAccount(options = {}) {
+  return currentClaudeAccountIdentity(options).accountUuid;
+}
+
+/** Organization binding for receipts, without login metadata. */
+export function currentClaudeIdentity(options = {}) {
+  const { email, ...identity } = currentClaudeAccountIdentity(options);
+  return identity;
 }
 
 /** Read a current identity or an account-only binding issued before organization pins existed. */

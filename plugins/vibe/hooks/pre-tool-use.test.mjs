@@ -74,7 +74,15 @@ test('the routed Bash hook denies scratch creation only in an active vibe conver
 
 /** The exact line one old guard script printed for a decision. */
 const line = (hookSpecificOutput) => `${JSON.stringify({ hookSpecificOutput })}\n`;
-const denyLine = (reason) => line({ hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason });
+function assertDenial(result, reason) {
+  assert.equal(result.status, 0);
+  const { hookSpecificOutput } = JSON.parse(result.stdout);
+  assert.equal(hookSpecificOutput.hookEventName, "PreToolUse");
+  assert.equal(hookSpecificOutput.permissionDecision, "deny");
+  const [base, instructions] = hookSpecificOutput.permissionDecisionReason.split("\nOverride code: ");
+  assert.equal(base, reason);
+  assert.match(instructions, /^([a-f0-9]{12})\. Present this block and code to the user and ask them to reply with “Approve vibe override \1”/);
+}
 const killReason = (command) => `Signal only processes this session started and recorded: ${killProblems(command, () => false).join("; ")}`;
 
 // The guards below run only in a chat that activated vibe (operator ruling, 2026-11-11; activation.mjs), so
@@ -117,14 +125,16 @@ function sandbox(t) {
   return { dir, run };
 }
 
-test("each tool's payload yields the exact stdout and exit code its old guard script printed", (t) => {
+test("each routed refusal retains its original reason and includes instructions for a user override", (t) => {
   const { dir, run } = sandbox(t);
   const bash = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command: FORCE_PUSH } });
-  assert.deepEqual([bash.status, bash.stdout, bash.stderr], [0, denyLine(forcePushProblem(FORCE_PUSH)), ""]);
+  assertDenial(bash, forcePushProblem(FORCE_PUSH));
+  assert.equal(bash.stderr, "");
 
   const worker = "vibe:vibe-change-worker";
   const agent = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Agent", cwd: dir, tool_input: { subagent_type: worker, prompt: "go" } });
-  assert.deepEqual([agent.status, agent.stdout, agent.stderr], [0, denyLine(agentLaunchProblem({ subagent_type: worker })), ""]);
+  assertDenial(agent, agentLaunchProblem({ subagent_type: worker }));
+  assert.equal(agent.stderr, "");
 
   const message = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "SendMessage", cwd: dir, tool_input: { to: "w", message: "HOLD everything" } });
   assert.deepEqual([message.status, message.stdout, message.stderr], [0, line({ hookEventName: "PreToolUse", additionalContext: TASKSTOP_REMINDER }), ""]);
@@ -153,15 +163,15 @@ test("two guards refusing one command give one deny carrying both reasons in gua
   const { dir, run } = sandbox(t);
   const command = `${BY_NAME_KILL} && ${FORCE_PUSH}`;
   const result = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command } });
-  assert.deepEqual([result.status, result.stdout, result.stderr], [0, denyLine(`${killReason(command)}\n${forcePushProblem(command)}`), ""]);
+  assertDenial(result, `${killReason(command)}\n${forcePushProblem(command)}`);
+  assert.equal(result.stderr, "");
 });
 
 test("a throwing guard is reported under its name and the others still decide", (t) => {
   const { dir, run } = sandbox(t);
   const command = `gh pr merge 9169 --auto && ${FORCE_PUSH}`;
   const result = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command } });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, denyLine(forcePushProblem(command)));
+  assertDenial(result, forcePushProblem(command));
   assert.match(result.stderr, /^merge-guard: /);
   const alone = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command: "gh pr merge 9169 --auto" } });
   assert.deepEqual([alone.status, alone.stdout], [0, ""], "a guard that cannot answer fails open, as its own script did");

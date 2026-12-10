@@ -1,5 +1,3 @@
-import { cloudRecipe } from "./cloud-validation-recipes.mjs";
-
 /** The storage drivers a cloud lane tries, in order, when it starts its own dockerd. */
 export const DOCKER_DRIVERS = ["default", "vfs"];
 /** The vfs daemon keeps its own data root, apart from state a failed default daemon left. */
@@ -11,7 +9,7 @@ const DAEMON_ARGUMENT = /^--[a-z][a-z0-9-]*(?:=[A-Za-z0-9._:/@%+,=-]+)?$/;
  * cloud validation recipe. No provider data means no extra arguments. A value that is not one `--flag` or
  * `--flag=value` word is refused, so provider data can never add a shell word or a second command.
  */
-export function providerDaemonArgs(recipe = cloudRecipe) {
+export function providerDaemonArgs(recipe) {
   const args = recipe?.dockerDaemonArgs;
   if (args === undefined) return [];
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string" || !DAEMON_ARGUMENT.test(arg))) {
@@ -26,7 +24,7 @@ export function providerDaemonArgs(recipe = cloudRecipe) {
  * probe adds only its private socket, exec root and pid file, and for the default driver its private data root on the
  * default data root's filesystem; the vfs data root is the lane's own.
  */
-export function dockerDaemonArgs(driver, recipe = cloudRecipe) {
+export function dockerDaemonArgs(driver, recipe) {
   if (!DOCKER_DRIVERS.includes(driver)) throw new Error(`unknown Docker storage driver ${driver}`);
   return [...providerDaemonArgs(recipe), ...(driver === "vfs" ? ["--data-root", VFS_DATA_ROOT, "--storage-driver", "vfs"] : [])];
 }

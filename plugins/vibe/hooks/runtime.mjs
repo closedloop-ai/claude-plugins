@@ -16,13 +16,14 @@ export const CONTRACTS = Object.freeze([1]);
 const DISPATCH = Object.freeze(Object.assign(Object.create(null), {
   PreToolUse: async () => (await import("./pre-tool-use.mjs")).preToolUse,
   PostToolUse: async () => (await import("./post-tool-use.mjs")).postToolUse,
+  PostToolUseFailure: async () => (await import("./post-tool-use.mjs")).postToolUseFailure,
   PreCompact: async () => { const { compactionInstructions } = await import("./context-guard.mjs"); return (input) => compactionInstructions(input); },
   UserPromptSubmit: async () => (await import("./user-prompt-submit.mjs")).userPromptSubmit,
   SessionStart: async () => (await import("./session-start.mjs")).sessionStart,
 }));
 
 /** Contract 1 output. Capable writers accept an optional afterOutput callback registration for pending receipts. */
-export async function runHook({ event, input, report = (line) => process.stderr.write(`${line}\n`), afterOutput }) {
+export async function runHook({ event, input, core, report = (line) => process.stderr.write(`${line}\n`), afterOutput }) {
   const load = DISPATCH[event];
-  return load ? (await load())(input ?? {}, report, afterOutput) ?? null : null;
+  return load ? (await load())(input ?? {}, report, afterOutput, { runtime: core?.runtime }) ?? null : null;
 }

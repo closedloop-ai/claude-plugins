@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { experimentBriefProblem } from "./experiment-brief.mjs";
 
-test("ISS-15204 an experiment brief records a search of rulings and the experiment ledger", () => {
+test("an experiment brief records a search of rulings and the experiment ledger", () => {
   const draft = "$vibe #27\nExperiment: compare cache retention with one fixed dataset.";
   assert.match(experimentBriefProblem(draft), /Rulings and ledger searched:/);
   assert.match(experimentBriefProblem("Rerun the retention experiment."), /Rulings and ledger searched:/);

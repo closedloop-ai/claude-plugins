@@ -8,6 +8,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { prCreateGuard } from "./pr-create-guard.mjs";
+import { preToolUse } from "./pre-tool-use.mjs";
+import { prLaneLocalLimitation } from "../skills/vibe/scripts/pre-pr-lanes.mjs";
 import { resumedCodexReply } from "./codex-reply-test-fixtures.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
 import { ciRepository, recordLanes } from "../lib/handoff/scripts/full-ci-fixture.mjs";
@@ -48,6 +50,37 @@ const openReply = (result) => {
   assert.ok(reply, message || result.reason);
   return reply;
 };
+
+test("one exact-tool approval reaches the CI, placement, and handoff PR refusals", (t) => {
+  const r = ciRepository(t);
+  r.git("branch", "-m", "vibe/example");
+  r.git("remote", "add", "origin", "https://github.com/fixture/repo.git");
+  const gitDir = r.git("rev-parse", "--absolute-git-dir");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ status: "active", slug: "example",
+    branch: "vibe/example", baseCommit: r.git("rev-parse", "main") }));
+  const home = mkdtempSync(path.join(tmpdir(), "pr-hook-override-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const transcript = path.join(home, "session.jsonl");
+  writeFileSync(transcript, "");
+  const body = path.join(home, "body.md");
+  writeFileSync(body, "## Summary\nFixture change.\n");
+  const session_id = "pr-approver";
+  const command = `gh pr create --base main --body-file ${body}`;
+  const options = { runtime: "codex", interactive: false, stateDir: path.join(home, "approval"), env: { HOME: home }, now: () => 1 };
+  const invoke = (input = command) => preToolUse({ tool_name: "Bash", session_id, cwd: r.worktree,
+    transcript_path: transcript, tool_input: { command: input } }, assert.fail, undefined, options);
+  const reason = invoke().hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /CI decision required/);
+  assert.match(reason, /handoff gate has not passed/);
+  assert.match(reason, /record one Delivery placement line/);
+  const reply = /Approve vibe override [0-9a-f]{12}/.exec(reason)?.[0];
+  assert.ok(reply);
+  appendFileSync(transcript, JSON.stringify({ timestamp: new Date(2).toISOString(), type: "event_msg",
+    payload: { type: "user_message", message: reply } }) + "\n");
+  assert.equal(invoke(`${command} --draft`).hookSpecificOutput.permissionDecision, "deny");
+  assert.notEqual(invoke()?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.equal(invoke().hookSpecificOutput.permissionDecision, "deny", "approval is consumed once");
+});
 
 test("an unwitnessed new PR asks once, lists jobs and limitations, and opens only after the user answers on this head", (t) => {
   const r = ciQuestion(t);
@@ -183,7 +216,7 @@ function packagePr(t, { declared = false, testScript = "vitest run", selection =
 const FULL_TEST = "pnpm turbo run test --filter=api --force";
 const COMPATIBILITY = "pnpm --filter=api test:compatibility";
 
-test("the PR hook offers opaque package checks on a displayless execution host", (t) => {
+test("the PR hook offers package checks on a host without the displayless harness; only one that could start Electron needs another host", (t) => {
   const r = packagePr(t);
   const originalPath = process.env.PATH;
   const platform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -195,7 +228,10 @@ test("the PR hook offers opaque package checks on a displayless execution host",
   });
   const refusal = r.guard("gh pr create --fill");
   assert.equal(refusal?.decision, "deny");
-  assert.match(refusal.systemMessage, /api#test \(can’t run on this machine, use a displayless Linux validation host with pre-pr-lanes\.mjs run --fleet-where remote\)/);
+  assert.match(refusal.systemMessage, /^- api#test$/m, "a non-Electron package check runs natively without the harness");
+  assert.doesNotMatch(refusal.systemMessage, /api#test \(can’t run on this machine/);
+  assert.equal(prLaneLocalLimitation({ kind: "package", command: "pnpm turbo run test --filter=desktop --force" }, r.worktree),
+    "use a displayless Linux validation host with pre-pr-lanes.mjs run --fleet-where remote", "a Desktop package check still needs a host with the harness");
 });
 
 const NATIVE_CONTEXT = "local-ci/vibe-receipt-v1";

@@ -1,47 +1,17 @@
 import path from "node:path";
-import { DOCKER_DRIVERS, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
+import { WEB_LIST, dockerStartCommand as startDocker, webContainerArgv } from "./cloud-validation-container.mjs";
 import { cloudRecipe } from "./cloud-validation-recipes.mjs";
 import { workflowSuiteSteps } from "./workflow-lane-definitions.mjs";
-const WEB_LIST = "e2e/run-containerized.sh -- --list";
 const SPEC = /^test\/e2e\/[A-Za-z0-9/_.-]+\.spec\.[cm]?[jt]sx?$/;
 const E2E_INTENT = /(?:\b(?:docker:ensure|e2e:containerized)\b|run-containerized\.sh|(?:^|\s|:)test:e2e\b|\bplaywright\s+test\b|(?:^|[\s"'])e2e\/|\/test\/e2e\/)/i;
 
 const unavailable = (detail) => `{ printf '%s\\n' 'CLOUD_E2E_UNAVAILABLE: ${detail}' >&2; exit 78; }`;
 const DESKTOP_WORKFLOW = ".github/workflows/desktop-e2e-validation.yml";
 const DESKTOP_SUITE = 'xvfb-run -a --server-args="-screen 0 1920x1080x24" pnpm test:e2e';
-const DOCKER_READY_SECONDS = 60;
-const DOCKER_HELLO_SECONDS = 120;
-const DOCKER_STOP_SECONDS = 30;
 const quoted = (value) => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
 const note = (line) => `printf '%s\\n' ${quoted(line)} >&2`;
 
-/**
- * Start Docker the way the capability probe's `dockerBootstrap` measurement does when no daemon answers yet: a plain
- * root dockerd with the default storage driver that answers and runs hello-world, else, after stopping that daemon,
- * one with `--storage-driver vfs` that does. The Claude cloud starts with no daemon, and its default driver's
- * hello-world passes on some runs and fails on others while vfs passes, so the measurement admits a lane when either
- * driver worked and this start tries both in the same order. Each failed daemon's log tail goes to stderr. Both take
- * their arguments, the repository's own daemon arguments included, from cloud-docker-daemon.mjs.
- */
-export function dockerStartCommand(recipe = cloudRecipe) {
-  const daemon = (driver) => ["dockerd", ...dockerDaemonArgs(driver, recipe).map(quoted)].join(" ");
-  const hello = `if command -v timeout >/dev/null; then timeout ${DOCKER_HELLO_SECONDS} docker run --rm hello-world; else docker run --rm hello-world; fi`;
-  return `command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || ${unavailable("Docker daemon and Compose are required by this containerized lane.")}; ` +
-    `if ! docker info >/dev/null 2>&1; then ` +
-    `command -v dockerd >/dev/null && [ "$(id -u)" = 0 ] || ${unavailable("Docker daemon and Compose are required by this containerized lane; no daemon runs and this lane cannot start one as root.")}; ` +
-    `dd=$(mktemp -d /tmp/vibe-dockerd.XXXXXXXX) || exit 1; up=; for driver in ${DOCKER_DRIVERS.join(" ")}; do ` +
-    `printf '%s\\n' "CLOUD_E2E_DOCKER starting dockerd with the $driver storage driver" >&2; ` +
-    `if [ "$driver" = vfs ]; then ${daemon("vfs")} >"$dd/$driver.log" 2>&1 & else ${daemon("default")} >"$dd/$driver.log" 2>&1 & fi; dp=$!; w=0; ` +
-    // A daemon that already exited ends the wait at once; the check after the loop still decides whether one answers.
-    `until docker info >/dev/null 2>&1; do kill -0 "$dp" 2>/dev/null && [ "$w" -lt ${DOCKER_READY_SECONDS} ] || break; w=$((w+1)); sleep 1; done; ` +
-    `if docker info >/dev/null 2>&1 && { ${hello}; } >>"$dd/$driver.log" 2>&1; then up=$driver; break; fi; ` +
-    `printf '%s\\n' "CLOUD_E2E_DOCKER the dockerd with the $driver storage driver did not answer and run hello-world:" >&2; tail -n 20 "$dd/$driver.log" >&2; ` +
-    // Stop only the daemon this lane started, and wait for it to release the socket and pid file before the next start.
-    `if [ "$dp" -gt 1 ] && kill -0 "$dp" 2>/dev/null; then kill -TERM "$dp" 2>/dev/null; w=0; ` +
-    `while kill -0 "$dp" 2>/dev/null && [ "$w" -lt ${DOCKER_STOP_SECONDS} ]; do w=$((w+1)); sleep 1; done; fi; done; ` +
-    `[ -n "$up" ] || ${unavailable("no dockerd this lane started answered and ran hello-world, with the default or the vfs storage driver.")}; ` +
-    `printf '%s\\n' "CLOUD_E2E_DOCKER dockerd runs with the $up storage driver" >&2; fi`;
-}
+export const dockerStartCommand = (recipe = cloudRecipe) => startDocker(recipe);
 
 /**
  * The committed Desktop workflow's own pre-suite steps and suite wrapper, run for one spec or the whole suite: every
@@ -72,29 +42,11 @@ export function desktopSuiteCommand(workflow, directory, spec) {
   return [...parts, step({ ...plan.suite, run: suite })].join("; ");
 }
 
-/**
- * Resolve the repo-owned pnpm commands and capture their full output inside the cloud VM. A spec may name one
- * Playwright project the way the repository documents it (`-- --project=<name> <spec>`). The wrapper prints its log
- * and exit-file paths first and writes the exit code to that file, so a lane the Bash tool moves to the background
- * after 10 minutes can be polled to completion across calls.
- */
 export const LANE_INDEX = "__VIBE_LANE_INDEX__";
 
+/** Resolve a repo-owned pnpm command. One invocation runs the whole spec selection on one Compose stack. */
 export function pnpmContainerLane(command, readCommitted) {
-  if (!/^pnpm (?:docker:ensure|e2e:containerized)(?:\s|$)/.test(command)) return null;
-  const words = command.split(" ");
-  const [, script, separator, ...rest] = words;
-  const project = rest.length === 2 && /^--project=[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(rest[0]) ? rest[0] : null;
-  const argument = project ? rest[1] : rest[0];
-  const singleSpec = /^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.spec\.[cm]?[jt]sx?$/;
-  const shaped = words.length === 2 || (script === "e2e:containerized" && separator === "--" &&
-    ((rest.length === 1 && (argument === "--list" || singleSpec.test(argument))) || (project && singleSpec.test(argument))));
-  if (!shaped) throw new Error("Cloud E2E lanes require the exact pnpm entry point and a documented container argument");
-  try {
-    const scripts = JSON.parse(readCommitted("package.json")).scripts;
-    if (typeof scripts?.[script] !== "string" || !scripts[script].trim()) throw new Error("missing script");
-    if (argument && argument !== "--list") readCommitted(argument.startsWith("e2e/") ? argument : "e2e/" + argument);
-  } catch { throw new Error("CLOUD_E2E_UNAVAILABLE: required pnpm script or spec missing from the exact commit"); }
+  if (!command.startsWith("pnpm ") || !webContainerArgv(command, readCommitted)) return null;
   // validationLanes replaces LANE_INDEX with the lane's final position. When the brief's private stream directory $d
   // exists, the wrapper writes its two summary lines into $d/<index>.stdout itself, so the machine record does not
   // depend on the agent redirecting a lane the Bash tool moved to the background; the exit-file pointer goes to stderr.
@@ -121,8 +73,8 @@ export function resolveCloudE2ELane(command, readCommitted) {
     catch { throw new Error(`CLOUD_E2E_UNAVAILABLE: required committed file ${file} is missing from the exact checkout`); }
   };
   if (command === WEB_LIST) {
-    committed("e2e/run-containerized.sh");
-    return `(${dockerStartCommand()}; ${WEB_LIST})`;
+    webContainerArgv(command, readCommitted);
+    return `((${dockerStartCommand()}) && ${WEB_LIST})`;
   }
   const directory = cloudRecipe.desktopRoot;
   const suite = `pnpm --dir ${directory} test:e2e`;

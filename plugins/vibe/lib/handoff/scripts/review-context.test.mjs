@@ -41,6 +41,22 @@ function unitFixture(t, { members = ["TASK-43"] } = {}) {
 
 const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
 
+test("a read ticket without review criteria names the ticket and gives both ways forward", (t) => {
+  const { reads } = unitFixture(t);
+  const content = "## Why\nExplain the change.\n\n## Scope\nUpdate the header.\n";
+  writeFileSync(reads["TASK-42"], JSON.stringify({ slug: "TASK-42", latestVersion: 2, version: { version: 2, content } }));
+  assert.throws(() => formatReviewContext("TASK-42", reads["TASK-42"]), {
+    message: "Ticket TASK-42 was read, but it has no acceptance criteria to review. Bind the review to a ticket with an acceptance-criteria section or review checklist, or have the ticket owner add criteria. Agents must not invent criteria.",
+  });
+});
+
+test("a ticket without a tracker read still asks for the full ticket and a review-ticket block", (t) => {
+  const { worktree, orchDir } = unitFixture(t);
+  assert.throws(() => boundReviewContext("Review the header.", worktree, orchDir), {
+    message: "Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].",
+  });
+});
+
 test("ISS-15191 Done when binds the same criteria and continuation text as Acceptance criteria", (t) => {
   const { orchDir, worktree, reads } = unitFixture(t, { members: null });
   const bind = (heading) => {

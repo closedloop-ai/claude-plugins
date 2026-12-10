@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { capabilityFailureLine, electronProbeArgs, probeCloudCapabilities, startDockerProbe } from "./cloud-capability-probe.mjs";
 import { probeCloudHostRuntime, redactSecrets, redactUserinfo } from "./cloud-validation-host.mjs";
@@ -466,4 +467,20 @@ test("ISS-15030 AC-3 a cloud-capabilities validate request without repository ta
   checkout(other, "https://github.com/example-org/other-repo");
   assert.throws(() => validateValidationRequest({ ...request, worktree: other, commit: git(other, ["rev-parse", "HEAD"], f.home) }),
     /CLOUD_CAPABILITY_UNAVAILABLE/, "an origin that is not the tooling repository is still refused");
+});
+
+test("a probe step that never returns is reported as stalled by name and the probe finishes the rest", async (t) => {
+  const home = makeHome("vibe-probe-stalled-");
+  t.after(home.cleanup);
+  const started = Date.now();
+  const outcome = await probeCloudCapabilities({ directory: home.root, recipe: {}, now: () => 0, wait: async () => {}, socketExists: () => true,
+    start: () => ({ status: () => null, output: () => "", stop: async () => true }),
+    stepGrace: { graceMs: 20, timer: () => sleep(50) },
+    command: (file, args) => args[0] === "compose" ? new Promise(() => {})
+      : Promise.resolve(YES(file === "xvfb-run" ? "v43.8.4 Electron loaded about:blank on its virtual display" : "daemon ready")) });
+  assert.equal(outcome.compose.result, "NO");
+  assert.match(outcome.compose.reason, /^step stalled: docker compose version did not return within 10s and a 0s grace$/);
+  assert.equal(outcome.electron.window.result, "YES", "the steps after the stalled one still ran");
+  assert.ok(Date.now() - started < 5_000);
+  assert.match(capabilityFailureLine(outcome), /step stalled: docker compose version/);
 });

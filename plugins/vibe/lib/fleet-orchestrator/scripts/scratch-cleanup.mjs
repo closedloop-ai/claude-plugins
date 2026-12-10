@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureOwnedDockerResources, removeOwnedDockerResources } from '../../vibe/scripts/owned-docker.mjs';
 import { defaultLockDir, sameWorktreeEntry } from '../../vibe/scripts/e2e-lock.mjs';
+import { currentMachineId, isMachineId } from '../../vibe/scripts/machine-id.mjs';
 import { exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket,
   sessionRecordPath } from '../../vibe/scripts/session-record.mjs';
 import { acquireLedgerLock, helperEntries, isAlive, pendingRecordedProcess, read, readIdentity, write } from './helpers.mjs';
@@ -30,24 +31,32 @@ export function prepareScratchLease(orchDir, owner, worktree, ticket, carried) {
   };
 }
 
-/** Confirm the lead's live scratch lease and export only its routing identity and proof tuple. */
-export function exportScratchProof(orchDir, { owner, ticket, worktree }, { host = os.hostname() } = {}) {
+/** Confirm the lead's live scratch lease and export its machine identity and proof tuple. */
+export function exportScratchProof(orchDir, { owner, ticket, worktree }, { host = os.hostname(), machineId = currentMachineId() } = {}) {
   if (!owner || !ticket || !worktree) throw new Error('proof-session needs owner, ticket and worktree');
   if (!/^[a-zA-Z0-9_.-]+$/.test(owner)) throw new Error('proof-session owner is malformed');
   const record = readSessionRecord(worktree);
-  if (!record || sessionLiveTicket(record) !== ticket) throw new Error('proof-session ticket differs from the originating session');
+  if (!record) {
+    throw new Error(`proof-session found no vibe session record for the lead worktree ${worktree}; remote scratch-run carries a vibe session's proof, so name the lead's vibe session worktree`);
+  }
+  if (sessionLiveTicket(record) !== ticket) throw new Error('proof-session ticket differs from the originating session');
   readScratchLease(orchDir, owner, worktree, sessionRecordPath(worktree), ticket, undefined, true);
-  return { binding: exportProofSession(worktree), host, owner, ticket };
+  if (!isMachineId(machineId)) throw new Error('proof-session cannot identify this fleet machine');
+  return { binding: exportProofSession(worktree, { committed: true }), host, machineId, owner, ticket };
 }
 
 function readScratchLease(orchDir, owner, worktree, sessionFile, ticket, carried, exporting = false) {
   if (carried !== undefined) {
-    const { binding, host, owner: issuerOwner, ticket: issuerTicket } = carried ?? {};
-    if (issuerOwner !== owner || issuerTicket !== ticket || typeof host !== 'string' || !host || host === os.hostname()) {
+    const { binding, host, machineId, owner: issuerOwner, ticket: issuerTicket } = carried ?? {};
+    if (issuerOwner !== owner || issuerTicket !== ticket || typeof host !== 'string' || !host) {
       throw new Error(`scratch start refused: the carried lease is not a live ${owner} lease for ${ticket} held on another fleet host`);
     }
+    if (!isMachineId(machineId)) throw new Error('scratch start refused: the carried lease has no valid machine ID; export it again with the current fleet scripts');
+    const localId = currentMachineId();
+    if (!localId) throw new Error('scratch start refused: could not identify this fleet machine');
+    if (machineId === localId) throw new Error('scratch start refused: the carried lease is held by this same fleet machine');
     const proof = proofSession(worktree, binding);
-    return { kind: 'carried', host, head: proof.head, sessionId: proof.sessionId, owner, ticket };
+    return { kind: 'carried', host, machineId, head: proof.head, sessionId: proof.sessionId, owner, ticket };
   }
   let session;
   try { session = readSessionRecordFile(sessionFile); } catch { /* Fleet state is checked below. */ }

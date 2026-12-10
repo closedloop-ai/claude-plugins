@@ -21,9 +21,10 @@ import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { assertRecoveryWorktree } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import path, { resolve } from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
@@ -42,6 +43,9 @@ const { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } = awai
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
+const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
+const { nativeReplyTranscripts } = await vibeCore("lib/vibe/scripts/native-session-transcript.mjs");
+const { applyHookOverride } = await vibeCore("hooks/hook-override.mjs");
 const { recordWorkerScope } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { parseLeadBinding, providerProbeProblem, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { canonicalWorktree, ensureReloadFence, regularJson, releaseReloadFence, writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
@@ -444,7 +448,13 @@ async function deliverReloadFenced(client, options, dependencies) {
       receipt = { items: [], more: false };
     }
     const { items } = receipt;
-    const acknowledged = items.some(item => isReloadAck(item, pending.nonce));
+    let acknowledged = items.some(item => isReloadAck(item, pending.nonce));
+    let ackTurn = turnId;
+    // The writer may answer the page on a later turn of the same thread; its nonce is unique to this delivery.
+    if (!acknowledged && pending.kind === 'page' && pending.sent && live.turn.id !== turnId) {
+      const later = await reloadItems(client, state.threadId, live.turn.id, item => isReloadAck(item, pending.nonce), undefined, () => {});
+      if (later.items.some(item => isReloadAck(item, pending.nonce))) { acknowledged = true; ackTurn = live.turn.id; }
+    }
     const replayed = items.some(item => userText(item) === pending.text);
     if (!pending.turnId && (acknowledged || replayed)) {
       pending.turnId = turnId;
@@ -455,7 +465,7 @@ async function deliverReloadFenced(client, options, dependencies) {
     if (receipt.more) return { complete: false, waitingFor: 'receipt scan', threadId: state.threadId, turnId };
     if (pending.kind === 'page' && acknowledged) {
       state.reload.cursor = pending.end;
-      state.reload.turnId = turnId;
+      state.reload.turnId = ackTurn;
       delete state.reload.delivery;
       persist();
     } else if (pending.kind === 'brief' && replayed) {
@@ -465,7 +475,9 @@ async function deliverReloadFenced(client, options, dependencies) {
     } else {
       if (live.turn.id !== (pending.turnId ?? pending.baselineTurnId)
         && !(options.retry && live.turn.id === state.reload.turnId)) throw new Error('reload delivery turn changed without acknowledgement; retained for reconciliation');
-      if (pending.sent && !options.retry) return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', turnId };
+      if (pending.sent && !options.retry) {
+        return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', turnId, ...reloadProgress(pending) };
+      }
     }
   }
   if (live.turn.id !== state.reload.turnId) throw new Error('App Server reload turn differs from the recorded writer turn');
@@ -475,10 +487,14 @@ async function deliverReloadFenced(client, options, dependencies) {
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > lines.length) throw new Error('invalid reload cursor');
     const nonce = randomUUID();
     if (cursor < lines.length) {
-      const end = Math.min(cursor + 160, lines.length);
-      const page = { threadId: state.threadId, nonce, definition: target.definition, definitionSha256: target.definitionSha256,
-        start: cursor + 1, end, total: lines.length, content: lines.slice(cursor, end).join('\n') };
-      state.reload.delivery = { kind: 'page', nonce, end, page, text: skillReloadPage(page), baselineTurnId: live.turn.id };
+      const makePage = end => ({ threadId: state.threadId, nonce, definition: target.definition, definitionSha256: target.definitionSha256,
+        start: cursor + 1, end, total: lines.length, content: lines.slice(cursor, end).join('\n') });
+      // Send an ordinary installed definition in one delivery. Large definitions
+      // and existing partial reloads keep the resumable page protocol.
+      const full = makePage(lines.length);
+      const page = cursor === 0 && Buffer.byteLength(skillReloadPage(full)) <= 80 * 1024
+        ? full : makePage(Math.min(cursor + 160, lines.length));
+      state.reload.delivery = { kind: 'page', nonce, end: page.end, page, text: skillReloadPage(page), baselineTurnId: live.turn.id };
     } else {
       state.loadedSkill = target; // every page has a causal assistant acknowledgement on its recorded App Server turn
       if (!state.reload.pendingPrompt) { delete state.reload; persist(); return { complete: true, threadId: state.threadId }; }
@@ -513,7 +529,12 @@ async function deliverReloadFenced(client, options, dependencies) {
     return { complete: true, replayed: true, threadId: state.threadId, turnId: state.reloadReceipt.turnId };
   }
   persist();
-  return { complete: false, waitingFor: 'actor acknowledgement', threadId: state.threadId, turnId: delivery.turnId };
+  return { complete: false, waitingFor: 'actor acknowledgement', threadId: state.threadId, turnId: delivery.turnId, ...reloadProgress(delivery) };
+}
+
+/** Which definition page a page delivery carries, so each pump's result shows how far the reload has come. */
+function reloadProgress(delivery) {
+  return delivery?.kind === 'page' && delivery.page ? { page: { start: delivery.page.start, end: delivery.page.end, total: delivery.page.total } } : {};
 }
 
 /** Interrupt through the owned protocol, persist why before dispatch, and confirm the exact turn stopped. */
@@ -752,6 +773,26 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
   return `${options.name} recovered ${journal.threadId} ${turn.id}`;
 }
 
+/** Challenge this writer's exact stale-skill steer without changing its loaded-skill evidence. */
+function approvedStaleSteer({ saved, options, pluginRoot, prompt, reason, approvalEnv }) {
+  const actor = harnessActor(approvalEnv);
+  if (!actor) return reason;
+  const home = approvalEnv?.HOME ?? os.userInfo().homedir;
+  const current = [...nativeReplyTranscripts({ env: {}, home, chat: actor.id, notBefore: 0 })]
+    .filter(file => file.runtime === actor.runtime)
+    .sort((left, right) => statSync(right.file).mtimeMs - statSync(left.file).mtimeMs || left.file.localeCompare(right.file))[0];
+  if (!current) return reason;
+  const installed = loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged);
+  const event = { session_id: actor.id, tool_use_id: randomUUID(), transcript_path: current.file,
+    tool_name: 'VibeFleetSkillFreshness', cwd: saved.cwd,
+    tool_input: { command: options.command, writer: saved.threadId, installed,
+      promptSha256: createHash('sha256').update(prompt).digest('hex') },
+  };
+  const result = applyHookOverride(event, { hookSpecificOutput: { hookEventName: 'PreToolUse',
+    permissionDecision: 'deny', permissionDecisionReason: reason } }, { runtime: actor.runtime, interactive: false, env: { HOME: home } });
+  return result?.hookSpecificOutput?.permissionDecisionReason ?? null;
+}
+
 async function runControlled(client, options, { warn = (text) => console.error(`codex-session: ${text}`), ...dependencies } = {}) {
   let saved = loadState(options.stateDir, options.name);
   const fresh = options.command === 'fresh';
@@ -796,6 +837,16 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   const promptFile = resolve(options.promptFile);
   if (options.command === 'turn') nextState(saved, options); // validate identity/options before queue persistence
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
+  if (options.command === 'turn' && saved?.reload && !isSkillReload(prompt)) {
+    const retained = saved.reload.pendingPrompt;
+    const reload = await deliverReloadControlled(client, options, dependencies);
+    if (!reload.complete) throw new Error(`skill reload is waiting for ${reload.waitingFor}; the new brief was not sent`);
+    if (reload.replayed) {
+      if (retained !== prompt) throw new Error('the previously queued brief resumed; send the new brief after that turn ends');
+      return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
+    }
+    saved = loadState(options.stateDir, options.name);
+  }
   if (!fresh && saved?.reload && !isSkillReload(prompt) && !loadedSkillEvidenceProblem(saved.loadedSkill, { actorId: saved.threadId, pluginRoot })) {
     throw new Error('finish the queued reload delivery before another brief');
   }
@@ -805,8 +856,14 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     const mechanical = isSkillReload(prompt);
     const migration = stale && recoverable && options.command === 'turn' && !saved.reload;
     beginIdleReload = Boolean(migration && !mechanical);
-    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
+    const deferFreshness = Boolean(stale && recoverable && options.command === 'steer' && !mechanical && !saved.reload);
+    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, deferFreshness });
     if (problems.length) throw new Error(problems.join('; ') + (stale ? `; use ${recoveryCommand(options.name)}` : ''));
+    if (deferFreshness) {
+      const reason = approvedStaleSteer({ saved, options, pluginRoot, prompt, reason: `${stale}; use ${recoveryCommand(options.name)}`,
+        approvalEnv: dependencies.approvalEnv });
+      if (reason) throw new Error(reason);
+    }
     if (migration) {
       const originalProblems = promptProblems({ loadedSkill: loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged) },
         prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });

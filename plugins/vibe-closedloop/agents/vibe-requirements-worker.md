@@ -113,6 +113,16 @@ must not be written as if it had been made. Without the script, work as below.
    query such as `code_symbols` or `code_importers`, a FEATURE_MAP entry, or a
    read of the worktree). Never list a file you only guess; with no such
    evidence, return no `likelyFiles`.
+
+   Check whether the requested capability replaces, upgrades or runs beside
+   one already shipped. A 2.0 engine beside its predecessor qualifies even
+   when both implementations use different files. Apply the same check to a
+   pipeline, service, route family, upload, sync or persistence of the same
+   entity, or screen. Read the existing files and functions and cite them with
+   the source that established the relationship. For a match, return
+   `- Replaces or parallels an existing capability: new version` (or
+   `replacement` or `parallel`) with an `Existing code` line for each file and
+   function. The writer carries this flag and the cited code into its plan.
 4. Note in-flight work on that code: run `blast_radius_tickets` on its route
    and main component files. List open GitHub pull requests and inspect their
    changed files, reporting every open pull request that touches any of those
@@ -221,3 +231,5 @@ net-new screen. Or
 existing tickets they mean), with decision-research evidence and why the answer
 is absolutely necessary. End with the Graph block
 (`../skills/vibe/references/closedloop-graph.md`); the graph is required.
+
+Include the replacement flag and existing files and functions when applicable.

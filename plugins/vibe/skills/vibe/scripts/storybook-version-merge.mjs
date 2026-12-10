@@ -6,7 +6,7 @@
 // hand each time kept a publication from ever converging.
 //
 // It takes main's version, bumps it by the level the session bumped its own
-// base version (major, minor or patch), writes that into main's version file,
+// base version (major, minor or patch), merges the other manifest fields,
 // and in each Version History file keeps both entries, the session's on top
 // with the new version. It stages those files and changes nothing else; ROOT
 // still commits the merge. The session's entry keeps its own contents counts,
@@ -28,7 +28,7 @@ import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { pathMatcher } from "../../handoff/scripts/path-gates.mjs";
 import { bumpLevel, readStorybookRules } from "../../handoff/scripts/storybook-rules.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -92,11 +92,51 @@ function sessionInsert(base, ours) {
   return { before: b.slice(0, prefix), added: o.slice(prefix, o.length - suffix).join("") };
 }
 
-/** The version file's text with `field` set to `version`, keeping the rest of main's file. */
+/** Set only the top-level release field, preserving unrelated formatting in a clean merge. */
 export function setVersion(text, field, version) {
-  const pattern = new RegExp(`("${field}"\\s*:\\s*")[^"]*(")`);
-  if (!pattern.test(text)) throw new Error(`the version file has no "${field}"`);
-  return text.replace(pattern, `$1${version}$2`);
+  const tokens = [...text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:]/g)];
+  let depth = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token[0] === "{" || token[0] === "[") depth += 1;
+    if (token[0] === "}" || token[0] === "]") depth -= 1;
+    if (depth !== 1 || !token[0].startsWith('"') || tokens[index + 1]?.[0] !== ":"
+      || JSON.parse(token[0]) !== field) continue;
+    const value = tokens[index + 2];
+    if (!value?.[0].startsWith('"')) break;
+    return text.slice(0, value.index) + JSON.stringify(version) + text.slice(value.index + value[0].length);
+  }
+  throw new Error(`the version file has no top-level string field "${field}"`);
+}
+
+/** Merge each JSON field against its original value. Arrays and incompatible replacements need manual resolution. */
+function mergeManifestValue(base, ours, theirs, field) {
+  if (isDeepStrictEqual(ours, theirs) || isDeepStrictEqual(base, theirs)) return ours;
+  if (isDeepStrictEqual(base, ours)) return theirs;
+  const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (object(ours) && object(theirs) && (base === undefined || object(base))) {
+    const keys = new Set([...Object.keys(theirs), ...Object.keys(ours)]);
+    return Object.fromEntries([...keys].map(key => [
+      key, mergeManifestValue(base && Object.hasOwn(base, key) ? base[key] : undefined,
+        Object.hasOwn(ours, key) ? ours[key] : undefined, Object.hasOwn(theirs, key) ? theirs[key] : undefined,
+        field ? `${field}.${key}` : key),
+    ]).filter(([, value]) => value !== undefined));
+  }
+  throw new Error(`conflicting edits at ${field}`);
+}
+
+function mergeVersionFile(texts, field, version) {
+  const [base, ours, theirs] = texts.map(text => {
+    const manifest = JSON.parse(text);
+    delete manifest[field];
+    return manifest;
+  });
+  const merged = mergeManifestValue(base, ours, theirs, "");
+  const order = JSON.parse(texts[2]);
+  const keys = new Set([...Object.keys(order), ...Object.keys(merged)]);
+  const fields = [...keys].filter(key => key === field || Object.hasOwn(merged, key));
+  const indent = /\n([ \t]+)"/.exec(texts[2])?.[1] ?? "";
+  return JSON.stringify(Object.fromEntries(fields.map(key => [key, key === field ? version : merged[key]])), null, indent) + "\n";
 }
 
 function git(worktree, args) {
@@ -147,8 +187,15 @@ function main(argv) {
       resolved.set(file, merged);
     }
   }
-  const versionText = versionConflicted ? show(":3", release.versionFile) : readFileSync(path.join(worktree, release.versionFile), "utf8");
-  writeFileSync(path.join(worktree, release.versionFile), setVersion(versionText, field, version));
+  let versionText;
+  try {
+    versionText = versionConflicted
+      ? mergeVersionFile(sides.map(stage => show(stage, release.versionFile)), field, version)
+      : setVersion(readFileSync(path.join(worktree, release.versionFile), "utf8"), field, version);
+  } catch (error) {
+    return refuse(`${release.versionFile}: ${error.message}; resolve the manifest before staging`);
+  }
+  writeFileSync(path.join(worktree, release.versionFile), versionText);
   resolved.forEach((text, file) => writeFileSync(path.join(worktree, file), text));
   const files = [...new Set([...conflicted, release.versionFile, ...resolved.keys()])];
   git(worktree, ["add", "--", ...files]);

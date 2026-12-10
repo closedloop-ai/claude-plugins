@@ -77,11 +77,12 @@ test("a changed visual baseline needs a counted, sourced element ledger (#9188)"
   assert.equal(spawnSync(process.execPath, [SCRIPT, "--title", "ISS-12901: Fix baselines", "--body-file", body, "--worktree", dir, "--base", base], { encoding: "utf8" }).status, 0);
 });
 
-function repoWithOrigin(t) {
+function repoWithOrigin(t, { commitDate } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "pr-preflight-commits-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // Keep the short commit names used by the assertions stable across test runs.
-  const env = { ...process.env, GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z" };
+  const date = commitDate ?? "2020-01-01T00:00:00Z";
+  const env = { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
   const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env }).trim();
   const commit = (file, text, message) => {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -126,6 +127,15 @@ test("a named tested commit must be the head or an ancestor equal to it on chang
   assert.match(testedCommitProblems(`Checks at head ${tested.slice(0, 10)}.`, dir).join(), /not the pushed head .* or one of its ancestors/);
   assert.match(testedCommitProblems("Checks at head e8696cbc10 pass.", dir).join(), /cannot resolve/);
   assert.deepEqual(testedCommitProblems("Story id live-issues-v-2, 1879 stories, ISS-13897 and https://x.test/deadbeef1 are not commits.", dir), []);
+});
+
+test("an explicit all-numeric tested commit still checks changed paths", (t) => {
+  const { dir, commit } = repoWithOrigin(t, { commitDate: "2026-12-10T05:22:45Z" });
+  const tested = commit("story.tsx", "tested\n", "feature").slice(0, 10);
+  assert.match(tested, /^\d{10}$/, "the CI fixture recreates the all-numeric prefix");
+  commit("notes.md", "unrelated\n", "notes");
+  assert.match(testedCommitProblems(`Checks at ${tested} pass.`, dir).join(), /1 changed path differs .*notes\.md/);
+  assert.deepEqual(testedCommitProblems(`The change covers ${tested} rows.`, dir), []);
 });
 
 test("a check claimed for a workspace package needs that package's script (PR #9732 claimed storybook typecheck)", (t) => {

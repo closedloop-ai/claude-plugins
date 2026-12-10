@@ -68,6 +68,14 @@ function launcherAlive(entry, identityOf) {
   return Boolean(entry?.pid) && processIdentityStatus(entry.pid, entry.identity, { identityOf }) !== "dead";
 }
 
+/** Atomic snapshots of launches that reserved a particular provider routine. */
+export function routineValidationReservations(home, routineId, identityOf = readProcessIdentity) {
+  return reservationFiles(home).flatMap(file => {
+    const entry = readQueue(file).active;
+    return entry?.launch?.routineId === routineId ? [{ entry, alive: launcherAlive(entry, identityOf) }] : [];
+  });
+}
+
 function abandonedRecord(entry, reason) {
   return { key: entry.key, reason, ...(entry.launch?.sessionId ? { sessionId: entry.launch.sessionId } : {}) };
 }
@@ -211,18 +219,27 @@ export async function releaseValidationReservation({ home, key, receiptFile, rec
   };
   // The runs this abandon ends: a receipt it abandons names its run, normally the one the reservation recorded too; a
   // terminal receipt's run has ended already, so nothing is marked.
-  const ends = (entry) => [...new Set(receipt ? (receipt.runId ? [receipt.runId, entry?.launch?.runId] : []) : [entry?.launch?.runId])].filter(Boolean);
+  const ends = (entry) => {
+    const launched = entry?.launch;
+    if (receipt?.routineId && launched?.routineId && receipt.routineId !== launched.routineId) {
+      throw new Error("the validation receipt and reservation name different routines");
+    }
+    if (receipt && !receipt.runId) return [];
+    const routineId = receipt?.routineId ?? launched?.routineId;
+    return [...new Set([receipt?.runId, launched?.runId].filter(Boolean))].map(runId => ({ runId, routineId }));
+  };
   if (!confirm) {
     const held = file ? readQueue(file).active : null;
     const kept = held?.key === key && live(held);
     const release = held?.key === key && !kept ? { queue: file, active: entryView(held), releases: held.token,
-      ...(held.launch?.runId && ends(held).includes(held.launch.runId) ? { marksRunAbandoned: held.launch.runId } : {}) } : {};
+      ...(held.launch?.runId && ends(held).some(run => run.runId === held.launch.runId) ? { marksRunAbandoned: held.launch.runId } : {}) } : {};
     return unconfirmed({ ...receipt?.plan, ...release, ...(kept ? { keepsReservation: held.token } : {}) });
   }
   const released = !file ? (receipt.write(), null) : await updateQueue(file, (state) => {
     const entry = state.active?.key === key ? state.active : null;
     if (!entry && !receipt) throw new Error("the queue reservation changed during abandon; rerun abandon");
     const kept = entry !== null && live(entry);
+    ends(entry);
     receipt?.write();
     if (!entry || kept) return null;
     state.abandoned = [...state.abandoned, abandonedRecord(entry, receipt ? "abandoned locally with its receipt" : "abandoned locally; its launch wrote no receipt")].slice(-200);
@@ -230,17 +247,20 @@ export async function releaseValidationReservation({ home, key, receiptFile, rec
     return entry;
   });
   // After the queue lock is released: a launch takes the routine lock, then the queue lock.
-  for (const runId of ends(released)) await markRun(runId);
+  for (const { runId, routineId } of ends(released)) await markRun(runId, routineId);
   return { status: "abandoned", queue: file ?? null, released: entryView(released), active: file ? entryView(readQueue(file).active) : null };
 }
 
 const LIST_RUNS_PAGES = 10;
 class IncompleteRunInventory extends Error {}
 /** A routine's run by id: the standing routine serves every run, so pages after the newest are read too. */
-function *routineRuns(remote,routineId) {
+export function *routineRuns(remote, routineId, { complete = false } = {}) {
   let cursor;
   for (let page = 0; page < LIST_RUNS_PAGES; page += 1) {
     const listed = remote("list_runs", { trigger_id: routineId, ...(cursor ? { cursor } : {}) });
+    if (complete && (!Array.isArray(listed?.data) || listed.has_more && !listed.next_cursor)) {
+      throw new IncompleteRunInventory("routine run inventory could not be read in full");
+    }
     yield* listed?.data ?? [];
     if (!listed?.next_cursor) return;
     cursor = listed.next_cursor;
@@ -249,24 +269,22 @@ function *routineRuns(remote,routineId) {
 }
 
 /** Find an exact run id, including older pages on a shared standing routine. */
-export function findRun(remote,routineId,runId) {
-  for (const run of routineRuns(remote,routineId)) if (run.id === runId) return run;
+export function findRun(remote,routineId,runId,sessionId) {
+  for (const run of routineRuns(remote,routineId)) if (run.id === runId || (sessionId && run.session_id === sessionId)) return run;
 }
 
 /** Retry an incomplete bounded inventory until the original deadline. An unseen run may still be active. */
 export async function visibleRun(remote, receipt, {waitForVisibility, deadline, now, sleep, pollMs}) {
   for (;;) {
-    let incomplete = false;
     try {
-      const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId);
+      const run = findRun(remote, receipt.routineId, receipt.runId ?? receipt.taskId, receipt.sessionId);
       if (run || !waitForVisibility) return {run};
     } catch (error) {
       if (!(error instanceof IncompleteRunInventory) || !waitForVisibility) throw error;
-      incomplete = true;
     }
     const observedAt = now();
-    if (observedAt >= deadline) return incomplete ? {unknownAt:observedAt} : {};
-    await sleep(Math.min(pollMs, deadline-observedAt));
+    if (observedAt >= deadline) return {unknownAt:observedAt};
+    await sleep(Math.min(pollMs, deadline - observedAt));
   }
 }
 
@@ -296,7 +314,10 @@ const unproven = (error) => error instanceof IncompleteRunInventory ? "unknown" 
 export function recoverValidationReservation(entry, { ledger, remote }) {
   const receipt = existsSync(entry.receipt) ? regularJson(entry.receipt) : null;
   if (receipt && TERMINAL.has(receipt.status)) return "terminal";
-  let run = receipt ?? ledger.runs.find(row => row.requestKey === entry.key && (!entry.launch?.launchToken || row.launchToken === entry.launch.launchToken));
+  let run = receipt ?? ledger.runs.find(row => row.requestKey === entry.key &&
+    (!entry.launch?.routineId || row.routineId === entry.launch.routineId) &&
+    (!entry.launch?.launchToken || row.launchToken === entry.launch.launchToken));
+  if (receipt && entry.launch?.routineId && receipt.routineId !== entry.launch.routineId) return "unreadable";
   // The reservation records an acknowledged run before the ledger row and the receipt are written.
   if (!run && entry.launch?.runId) run = entry.launch;
   if (!run) {

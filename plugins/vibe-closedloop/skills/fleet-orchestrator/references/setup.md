@@ -80,6 +80,10 @@ Then set the slot counts from this machine's core count, write the file, and run
 5. On each machine, check closedloop-graph answers (its `sync_status` tool) from Claude Code and from Codex.
 6. Check the transport with `fleet.sh <orchDir> local|remote session last <name>` on an existing session.
    For Claude cloud workers, set `CLOUD_CLAUDE_ENV=<env id>` in `config.env` then run `../vibe/scripts/cloud-worker.mjs pin` and `check --fleet-dir <orchDir>`.
+   Claude cloud validation keeps three reusable routines per account and environment by default. To change the
+   size, set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or set
+   `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment. The environment wins and both accept
+   positive integers. The launcher waits when all the configured routines are occupied or within their hourly cooldown.
    Check that vibe-core, which runs vibe's hooks, is installed beside vibe.
 7. On each Codex machine, have the person trust vibe-core's hooks by the steps
    the setup check's hook line names before relying on fleet's PreToolUse guards.

@@ -44,7 +44,9 @@ function checkBinding(binding, expectedTicket) {
   const section = start < 0 ? null : version.content.split(/\r\n|\n|\r/).slice(visible[start][0] + 1, visible[end]?.[0]).join("\n");
   const checklist = ticketCriteria(version.content, { forReview: true });
   if (!checklist.length && !sectionLines.some(([, line]) =>
-    /^\s*(?:[-*+]\s+|(?:AC[ -]?)?\d+[.):]\s+)\S/i.test(line))) throw new Error(supply);
+    /^\s*(?:[-*+]\s+|(?:AC[ -]?)?\d+[.):]\s+)\S/i.test(line))) {
+    throw new Error(`Ticket ${ticket} was read, but it has no acceptance criteria to review. Bind the review to a ticket with an acceptance-criteria section or review checklist, or have the ticket owner add criteria. Agents must not invent criteria.`);
+  }
   const criteria = [section?.trim(), ...checklist.map(item => item.text)].filter(Boolean);
   const amended = version.content.split(/\r?\n/).filter(line => /^\s*[-*]\s*Ruling\b/i.test(line) && !/\(orchestrator\)/i.test(line));
   return { ticket, version: read.latestVersion, sha256: createHash("sha256").update(JSON.stringify(binding)).digest("hex"),

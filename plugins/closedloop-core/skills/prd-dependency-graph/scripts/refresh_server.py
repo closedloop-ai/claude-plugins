@@ -256,6 +256,7 @@ def fetch_graph(cfg, api):
     Once the drawn tickets are known, every BLOCKS link between two of them is drawn too, wherever
     they sit (for example one downstream ticket blocking another). That pass reads the links of each
     drawn ticket not already read during the walk, once, and adds links only, never tickets.
+    PRODUCES links between drawn tickets show lineage without expanding the graph's scope.
     """
     source = cfg["refresh"]
     app_base = source.get("app_issue_base", "")
@@ -316,6 +317,13 @@ def fetch_graph(cfg, api):
                         node["external"] = True
                         nodes[s] = node
         read_links(sorted(slug for slug in nodes if slug not in links_of))
+        # The scope root's outgoing lineage was already read to select the in-scope tickets.
+        lineage_sources = sorted(slug for slug in nodes if not nodes[slug].get("root"))
+        for link_list in pool.map(lambda slug: api.links(slug, "PRODUCES", "target"), lineage_sources):
+            for link in link_list:
+                s, d = endpoints(link)
+                if s in nodes and d in nodes:
+                    produces.add((s, d))
     for link_list in links_of.values():
         for link in link_list:
             s, d = endpoints(link)

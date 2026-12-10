@@ -1193,17 +1193,59 @@ test('ISS-14116 a RemoteTrigger read that times out locally is retried with a lo
   assert.equal(always, 3, 'the retry is bounded');
 });
 
-test('ISS-14116 a poll whose calls keep timing out locally says the cloud task may still be running and resumes from its receipt', async (t) => {
+test('validate retries network failures during polling on the same run', async (t) => {
   const worktree = checkout(t);
   const request = validationRequest(worktree);
+  const { calls, remote: working } = fakeRemote(machineTestReport(request,[0,1]));
+  const pauses = [];
+  const pollFailures = [Object.assign(new Error('timed out'), { code: CloudCallError.Timeout }),
+    Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('service unavailable'), { httpStatus: 503 })];
+  const statusReads = [];
+  let logReads = 0;
+  let time = Date.now();
+  const result = await validateCommit(request, { home: homeOf(worktree), now: () => time,
+    sleep: async (ms) => { pauses.push(ms); time += ms; }, remote(action, payload) {
+      if (action === 'list_runs') {
+        statusReads.push(payload);
+        if (pollFailures.length) throw pollFailures.shift();
+      }
+      if (action === 'get_run_log' && ++logReads === 2) throw Object.assign(new Error('bad gateway'), { httpStatus: 502 });
+      return working(action, payload);
+    } });
+  assert.equal(result.taskId, 'run_v');
+  assert.equal(result.sessionId, 'session_v');
+  assert.deepEqual(pauses, [1000, 2000, 4000, 1000]);
+  assert.deepEqual(statusReads, Array.from({ length: 4 }, () => ({ trigger_id: 'routine_v' })));
+  assert.equal(calls.filter(({ action }) => action === 'run').length, 1);
+  assert.deepEqual(calls.filter(({ action }) => action === 'get_run_log').map(({ payload }) => payload),
+    [{ session_id: 'session_v' }, { session_id: 'session_v' }]);
+});
+
+test('validate stops immediately on a definite poll error and names how to resume', async (t) => {
+  const worktree = checkout(t);
+  const request = validationRequest(worktree);
+  const { remote: working } = fakeRemote(machineTestReport(request,[0,1]));
+  await assert.rejects(validateCommit(request, { home: homeOf(worktree),
+    sleep: () => assert.fail('an authentication refusal should not back off'), remote(action, payload) {
+      if (action === 'list_runs') throw Object.assign(new Error('HTTP 401 unauthorized'), { httpStatus: 401 });
+      return working(action, payload);
+    } }), /HTTP 401 unauthorized.*same cloud-worker\.mjs validate --request again/);
+});
+
+test('validate stops retrying a network timeout at the wall budget and can resume the recorded run', async (t) => {
+  const worktree = checkout(t);
+  const request = { ...validationRequest(worktree), maxWallMs: 3000 };
   const { calls, remote: working } = fakeRemote(machineTestReport(request,[0,1]));
   const slow = (action, payload) => {
     if (action === 'list_runs') throw Object.assign(new Error('Claude RemoteTrigger list_runs timed out on this machine'), { code: CloudCallError.Timeout });
     return working(action, payload);
   };
-  const error = await validateCommit(request, { remote: slow, sleep: async () => {}, home: homeOf(worktree) }).catch((caught) => caught);
+  let time = Date.now();
+  const error = await validateCommit(request, { remote: slow, now: () => time, sleep: async (ms) => { time += ms; }, home: homeOf(worktree) }).catch((caught) => caught);
   assert.equal(error.code, CloudCallError.PollTimeout);
   assert.match(error.message, /timed out on this machine/);
+  assert.match(error.message, /wall budget/);
   assert.match(error.message, /session session_v may still be running in the cloud/);
   assert.match(error.message, /run the same cloud-worker\.mjs validate --request again/);
   assert.match(error.message, /cloud-validate-a85ef364cf20-[0-9a-f]{12}\.json/);

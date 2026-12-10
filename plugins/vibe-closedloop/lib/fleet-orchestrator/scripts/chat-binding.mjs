@@ -96,15 +96,12 @@ export function programWorktrees(chat, env = process.env) {
   }
 }
 
-/** Writer registrations from known fleet programs (under FLEET_HOME or bound to a chat), with their program directory. */
-export function fleetWriterRegistrations(env = process.env) {
-  const listDir = (dir) => {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return [];
-    }
-  };
+function listDir(dir) {
+  try { return readdirSync(dir); } catch { return []; }
+}
+
+/** Program directories known through configured homes or recorded chat bindings. */
+function knownFleetPrograms(env) {
   const programs = new Set();
   // One home, however it is spelled (a symlink or a relative FLEET_HOME), is one set of programs.
   if (env.FLEET_HOME) {
@@ -119,14 +116,80 @@ export function fleetWriterRegistrations(env = process.env) {
       }
     } catch { /* A broken file is not a fleet binding. */ }
   }
-  return [...programs].flatMap((program) => {
+  return programs;
+}
+
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Read the board object, rejecting a damaged board before treating it as empty. */
+export function readFleetBoard(file) {
+  const board = JSON.parse(readFileSync(file, "utf8"));
+  if (!isRecord(board) || ["writers", "units"].some(key => Object.hasOwn(board, key) &&
+    (!isRecord(board[key]) || Object.values(board[key]).some(value => !isRecord(value))))) {
+    throw new Error("invalid fleet board");
+  }
+  return board;
+}
+
+/** An unreadable or ambiguous writer-owned board cannot use the unbound fallback. */
+export class OwningFleetBoardError extends Error {}
+
+/** Writer registrations from known fleet programs (under FLEET_HOME or bound to a chat), with their program directory. */
+export function fleetWriterRegistrations(env = process.env, { onUnreadable = () => {} } = {}) {
+  return [...knownFleetPrograms(env)].flatMap((program) => {
     try {
-      const board = JSON.parse(readFileSync(path.join(program, "board.json"), "utf8"));
-      return Object.values(board?.writers ?? {}).map((writer) => ({ program, writer }));
+      const board = readFleetBoard(path.join(program, "board.json"));
+      return Object.entries(board.writers ?? {}).map(([name, writer]) => ({ program, name, writer }));
     } catch {
+      onUnreadable(program);
       return [];
     }
   });
+}
+
+/** Read a local writer state only when it still owns the exact checkout. */
+function registeredWriterActor(program, name, checkout) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return null;
+  try {
+    const stateFile = path.join(program, "sessions", `${name}.json`);
+    if (realpathSync(stateFile) !== stateFile || !lstatSync(stateFile).isFile()) return null;
+    const state = JSON.parse(readFileSync(stateFile, "utf8"));
+    const actor = state.threadId ?? state.sessionId;
+    return !state.ended && validChat(actor) && realpathSync(state.cwd ?? state.worktree) === checkout ? actor : null;
+  } catch { return null; }
+}
+
+/** The unique bound program shared by this checkout's writer and the program holder. This grants no writes. */
+export function boundWriterProgram(worktree, chat, env = process.env, { requireBoard = false } = {}) {
+  if (!worktree || !validChat(chat) || takenOver(chat, env)) return null;
+  let checkout;
+  try { checkout = realpathSync(worktree); } catch { return null; }
+  const holderFor = program => claimHolder(path.dirname(path.dirname(program)), path.basename(program), env);
+  const onUnreadable = program => {
+    if (!requireBoard) return;
+    const holder = holderFor(program);
+    if (holder && listDir(path.join(program, "sessions")).some(file => {
+      const actor = file.endsWith(".json") && registeredWriterActor(program, file.slice(0, -5), checkout);
+      return actor && (actor === chat || holder.chat === chat);
+    })) throw new OwningFleetBoardError("the owning fleet board could not be read");
+  };
+  const matches = new Map();
+  let hasOwner = false;
+  for (const { program, name, writer } of fleetWriterRegistrations(env, { onUnreadable })) {
+    if (!writer?.worktree || writer.retiredAt || writer.where === "remote") continue;
+    try {
+      if (realpathSync(writer.worktree) !== checkout) continue;
+      const actor = registeredWriterActor(program, name, checkout);
+      if (!actor) continue;
+      const holder = holderFor(program);
+      if (!holder) continue;
+      hasOwner = true;
+      if (actor === chat || holder.chat === chat) matches.set(`${program}\0${actor}`, { dir: program, chat: holder.chat, writer: actor });
+    } catch { /* An absent, invalid or moved writer cannot use a program's binding. */ }
+  }
+  if (requireBoard && matches.size > 1) throw new OwningFleetBoardError("more than one fleet board registers this checkout and actor");
+  if (requireBoard && hasOwner && matches.size === 0) throw new OwningFleetBoardError("this chat cannot read the owning fleet board");
+  return matches.size === 1 ? matches.values().next().value : null;
 }
 
 /** Every fleet program whose board registers the checkout. */

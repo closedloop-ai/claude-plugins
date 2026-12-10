@@ -85,6 +85,10 @@ checks below by hand.
 
 ## Existing checks
 
+Before attributing a failure on copied or production-like data to the change,
+read and record main's behavior on the same data (`quality-loop.md`, "Failures
+already on main"). Leave causation open if the comparison is inconclusive.
+
 macOS has no `timeout` or `gtimeout` command. To bound or wait on a long check,
 use your tool's own timeout setting or `node ../skills/vibe/scripts/run-bounded.mjs <seconds> <command>` (exit 124 on time out), never `timeout <n> ...`. Stop a hung run only by its own pid, never with `pkill`, `killall` or a pattern.
 

@@ -61,7 +61,8 @@ export async function marketplace(t, { files = {}, status, hang = false } = {}) 
 /**
  * A fake `claude` or `codex` CLI backed by a JSON state file: `installed` ({name, version}),
  * `main` (the versions a refreshed marketplace offers), `fail` (an argv prefix that exits 1)
- * and `stuck` (an update that changes nothing). Every call is appended to `calls`.
+ * and `stuck` (an update that changes nothing). `networkFailures` maps whole commands to one-shot errors.
+ * Every call is appended to `calls`.
  */
 export function fakeCli(dir, kind, state) {
   const stateFile = path.join(dir, `${kind}-state.json`);
@@ -74,6 +75,11 @@ const a = process.argv.slice(2);
 const line = a.join(" ");
 s.calls.push(line);
 const save = () => fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(s));
+if (s.networkFailures?.[line]) {
+  const message = s.networkFailures[line];
+  delete s.networkFailures[line];
+  save(); process.stderr.write(message + "\\n"); process.exit(1);
+}
 if (s.fail && line.startsWith(s.fail)) { save(); process.stderr.write("boom: " + line + "\\n"); process.exit(1); }
 // A Codex App Server that answers hooks/list from the installed plugins: one vibe-core hook, \`hookTrust\` (default trusted),
 // or an App Server without hooks/list when \`noHooksList\` is set.

@@ -262,7 +262,8 @@ export function repairHostPackages({ environment = process.env, uid = process.ge
 function processResult(child) {
   const exitCode = Number.isInteger(child.status) ? child.status : child.error?.code === "ETIMEDOUT" ? 124 : 78;
   return { exitCode, stdoutTail: String(child.stdout ?? ""), stderrTail: String(child.stderr ?? ""),
-    diagnosis: child.error ? String(child.error.code ?? child.error.message) : child.signal ? `terminated by ${child.signal}` : "" };
+    diagnosis: child.error ? String(child.error.code ?? child.error.message) : child.signal ? `terminated by ${child.signal}` : "",
+    ...(child.signal ? { signal: child.signal } : {}) };
 }
 
 function execFile(command, args, options) {
@@ -648,7 +649,8 @@ function skipped(name, why) { return { name, exitCode: null, notRun: why, stdout
  */
 export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environment = process.env,
   contract, run = execFile, provision = ownTree, allocate = reserveCloudPorts, browser = prepareHostChromium, leaseDirectory,
-  install = null, provisioned = false, onLane = () => {}, now = Date.now, laneLimits, repair = run === execFile ? repairHostPackages : () => null,
+  install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, now = Date.now, laneLimits,
+  containerCommand, containerResult, repair = run === execFile ? repairHostPackages : () => null,
 }) {
   const actor = validationHostActor({ uid, gid });
   const root = realpathSync(checkout);
@@ -731,6 +733,20 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     for (const lane of lanes) reserved.push(allocate(leases));
     const runOne = (lane, index) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
+      if (lane.container === true) {
+        if (!containerCommand || !containerResult) throw new Error("containerized web E2E requires the shipped managed container runner");
+        const argv = containerCommand(lane.command, (file) => {
+          const target = path.join(root, file);
+          if (!lstatSync(target).isFile() || realpathSync(target) !== target) throw new Error("the committed container input must be a regular file");
+          return readFileSync(target, "utf8");
+        }, contract?.data?.recipes?.cloudValidation);
+        // The container path starts the repository's Docker stack itself and requires the cloud runner's identity.
+        const env = rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root);
+        if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
+        const options = { cwd: root, env };
+        const result = streams ? runLane(...argv, options, streams, index, laneLimits) : run(...argv, options);
+        return { name: lane.name, ...containerResult(result) };
+      }
       const ports = reserved[index];
       const registry = path.join(home, `control-${index}-${ports.first}-${ports.last}`);
       mkdirSync(registry, { recursive: true, mode: 0o700 });
@@ -793,6 +809,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     // Each lane reports its own wall time as it ends, so a run cut off by a host limit still shows where the time went.
     return lanes.map((lane, index) => {
       const started = now();
+      onLaneStart(lane);
       const result = runOne(lane, index);
       onLane(result, (now() - started) / 1000);
       return result;
@@ -1012,16 +1029,26 @@ export function runsAsScript(moduleUrl, entry = process.argv[1]) {
 
 if (runsAsScript(import.meta.url)) {
   const runner = fileURLToPath(import.meta.url);
-  const phase = process.argv[2] === "lanes" ? "lanes" : "setup";
+  const phase = ["lanes", "report-interrupted"].includes(process.argv[2]) ? process.argv[2] : "setup";
   let output = "";
+  let writesExit = true;
+  let cleanupAfterExit;
   const emit = (line, stream = process.stdout) => { stream.write(line + "\n"); output += line + "\n"; };
   try {
     if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true" || process.argv.length !== 3) {
       throw new Error("run the exact checked Cloud validation host plan on Claude cloud Linux");
     }
-    if (phase === "setup") writeFileSync(runner + ".plan.json", process.argv[2], { mode: 0o600 });
-    else if (!existsSync(runner + ".plan.json")) throw new Error("run the setup call with the plan before the lanes call");
-    const plan = JSON.parse(readFileSync(runner + ".plan.json", "utf8"));
+    if (phase !== "setup" && !existsSync(runner + ".plan.json")) throw new Error("run the setup call with the plan before the lanes call");
+    const plan = JSON.parse(phase === "setup" ? process.argv[2] : readFileSync(runner + ".plan.json", "utf8"));
+    const managedWeb = plan.lanes.some((lane) => lane.container === true);
+    if (managedWeb || phase === "report-interrupted" || existsSync(runner + ".setup.started")) writesExit = false;
+    if (phase === "report-interrupted" && !managedWeb) throw new Error("report-interrupted requires a managed container plan");
+    const lifecycle = !writesExit ? await import("./cloud-host-lifecycle.mjs") : null;
+    if (phase === "setup") {
+      if (lifecycle) lifecycle.claimManagedPhase(runner, phase);
+      writesExit = true;
+      writeFileSync(runner + ".plan.json", process.argv[2], { mode: 0o600 });
+    }
     const checkout = realpathSync(process.cwd());
     const head = execFile("git", ["rev-parse", "HEAD"], { cwd: checkout });
     if (head.exitCode !== 0 || head.stdoutTail.trim() !== plan.commit) throw new Error("cloud host plan checkout differs from the exact validation commit");
@@ -1045,11 +1072,24 @@ if (runsAsScript(import.meta.url)) {
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
       } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
     } else {
+      if (phase === "report-interrupted") lifecycle.claimInterruptedReport(runner);
+      else if (lifecycle && existsSync(runner + ".lanes.started")) lifecycle.claimManagedPhase(runner, phase);
+      if (!existsSync(setupResults)) throw new Error("the setup call did not finish; read its output");
+      if (lifecycle && phase === "lanes") lifecycle.claimManagedPhase(runner, phase);
+      writesExit = true;
+      let reported = false;
       try {
-        if (!existsSync(setupResults)) throw new Error("the setup call did not finish; run it first");
-        const lanes = mergeHostPhases(plan, JSON.parse(readFileSync(setupResults, "utf8")), () =>
-          runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "lanes"), leaseDirectory: ports, contract, onLane, provisioned: true }));
-        if (plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
+        const setup = JSON.parse(readFileSync(setupResults, "utf8"));
+        const container = managedWeb && phase === "lanes" ? await import("./cloud-validation-container.mjs") : null;
+        const requested = hostPhaseLanes(plan, "lanes");
+        const requestedNames = new Set(requested.map(({ name }) => name));
+        const lanes = phase === "report-interrupted" ? lifecycle.interruptedManagedLanes(directory, plan.lanes, setup) :
+          mergeHostPhases(plan, setup, () => runCloudHostPlan({ checkout: target, directory, lanes: requested,
+            leaseDirectory: ports, contract, provisioned: true,
+            onLaneStart: lifecycle ? (lane) => lifecycle.recordManagedLaneStart(directory, lane.name) : undefined,
+            onLane: (result, seconds) => { if (requestedNames.has(result.name)) lifecycle?.recordManagedLaneEnd(directory, result); onLane(result, seconds); },
+            containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult }));
+        if (phase === "lanes" && plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
           const source = realpathSync(path.join(target, plan.legacyPath));
           const output = path.join(checkout, plan.legacyPath);
           if (!source.startsWith(target + path.sep) || realpathSync(path.dirname(output)) !== path.dirname(output)) {
@@ -1066,12 +1106,14 @@ if (runsAsScript(import.meta.url)) {
         const report = plan.reporter ? runHostReporter(checkout, plan, laneDirectory) : null;
         for (const { line, error } of hostResultLines(laneDirectory, lanes.length, report)) emit(line, error ? process.stderr : process.stdout);
         if (report && report.exitCode !== 0) process.exitCode = 1;
-      } finally { rmSync(directory, { recursive: true, force: true }); }
+        reported = true;
+      } finally { if (reported || !managedWeb) cleanupAfterExit = directory; }
     }
   } catch (error) {
     emit(`CLOUD_HOST_UNAVAILABLE: ${error.message}`, process.stderr);
     process.exitCode = 78;
   } finally {
-    writeHostRunFiles(phase === "setup" ? runner + ".setup" : runner, output, process.exitCode ?? 0);
+    if (writesExit) writeHostRunFiles(phase === "setup" ? runner + ".setup" : runner, output, process.exitCode ?? 0);
+    if (cleanupAfterExit) rmSync(cleanupAfterExit, { recursive: true, force: true });
   }
 }

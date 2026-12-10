@@ -13,6 +13,12 @@
 //          --links <confirmed BLOCKS links JSON> [--pr-tickets <PR-number-to-ticket JSON>]
 //        rulings-check.mjs --record-answer --program <rulings.md> --date <YYYY-MM-DD> --source <channel: locator>
 //          --question <recorded question> --answer <verbatim answer> [--operator <configured name>]
+//        rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words>
+//        rulings-check.mjs --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>] [--launch <what>] [--worktree <checkout>]
+//
+// `--lookup` prints every matching program, standing and repo-memory ruling with its source line and writes the
+// dated lookup receipt. Shell launchers call `--require` to do a fresh lookup (exit 3 on refusal).
+// lib/fleet-orchestrator/scripts/rulings-lookup.mjs holds both.
 //
 // A ruling in a record is a line `Ruling <anything>: <decision>` (the resume
 // log's `- Ruling (operator): ...`, or the same line in a QA record). The
@@ -48,6 +54,7 @@ import { issueKey, requirementsKey, trackerKey } from "../../vibe/scripts/tracke
 import { criteriaStates, visibleMarkdownLines } from "./criteria-list.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { lookupLines, lookupRulings, requireLaunchRulings } from "../../../lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
 
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -316,6 +323,18 @@ export function readOperatorRuling(line, { operator = null } = {}) {
   return { ruling: { date, channel, source, decision, quote, ...(exchange ? { question: exchange.question } : {}) } };
 }
 
+/** Read a ruling from a live ticket body, including dated legacy records with a named chat source. */
+export function readRecordedTicketRuling(line, { operator } = {}) {
+  const parsed = readOperatorRuling(line, { operator });
+  if (parsed.ruling) return parsed;
+  const legacy = /^\s*[-*]\s*Ruling\s+([A-Z0-9-]+)\s+(\d{4}-\d{2}-\d{2})\s+\(([^)]+)\):\s*(.+)$/.exec(line);
+  if (!legacy || !operator) return parsed;
+  const [, , date, source, decision] = legacy;
+  const namedSource = source.toLowerCase().startsWith(`${operator.toLowerCase()},`);
+  if (!namedSource || !operatorSource(source, operator) || !/\bchat\s+~?\d{1,2}:\d{2}/i.test(source)) return parsed;
+  return { ruling: { date, source, quote: decision } };
+}
+
 /** Decode only the named answer/question fields of an exchange, keeping either string verbatim. */
 function recordedExchange(decision) {
   const match = EXCHANGE.exec(decision);
@@ -529,6 +548,29 @@ export function recordAnswer({ program, date, source, operator, question, answer
   return { ok: true, line: read().split(/\r?\n/).indexOf(entry) + 1 };
 }
 
+/** Run a standalone lookup or the shell launcher admission check. */
+function rulingsLookupMain(values) {
+  const keys = ["lookup", "require", "orch-dir", "action", "target", "query", "launch", "worktree"];
+  if (Object.keys(values).some(key => !keys.includes(key)) || (values.lookup && values.require) || !values["orch-dir"] || !values.action || !values.target) {
+    throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>]");
+  }
+  try {
+    if (values.lookup) {
+      const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query });
+      process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
+    } else {
+      if (values.query !== undefined) throw new Error("Launch admission derives its own query.");
+      const names = values.target.split(",").map(word => word.trim()).filter(Boolean);
+      requireLaunchRulings({ orchDir: values["orch-dir"], action: values.action, names, launch: values.launch, cwd: values.worktree });
+    }
+  } catch (error) {
+    if (!/^RULINGS_/.test(error.code ?? "")) throw error;
+    process.stderr.write(`${error.message}\n`);
+    return 3;
+  }
+  return 0;
+}
+
 function main(argv) {
   const { values } = parseArgs({ args: argv, options: {
     ticket: { type: "string" }, program: { type: "string" }, record: { type: "string", multiple: true },
@@ -537,7 +579,10 @@ function main(argv) {
     "record-sequencing": { type: "string" }, "pr-tickets": { type: "string" }, links: { type: "string" },
     "record-answer": { type: "boolean" }, date: { type: "string" }, source: { type: "string" }, operator: { type: "string" },
     question: { type: "string" }, answer: { type: "string" },
+    lookup: { type: "boolean" }, require: { type: "boolean" }, "orch-dir": { type: "string" }, action: { type: "string" },
+    target: { type: "string" }, query: { type: "string" }, launch: { type: "string" }, worktree: { type: "string" },
   } });
+  if (values.lookup || values.require) return rulingsLookupMain(values);
   if (values["record-answer"]) {
     if (Object.keys(values).some(key => !["record-answer", "program", "date", "source", "operator", "question", "answer"].includes(key))) {
       throw new Error("--record-answer cannot be combined with other checks");

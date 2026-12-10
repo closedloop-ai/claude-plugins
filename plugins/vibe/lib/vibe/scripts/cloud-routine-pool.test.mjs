@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import * as routines from "./cloud-routines.mjs";
+import * as environmentConfig from "./cloud-environment.mjs";
+import { findRun, recoverValidationReservation, releaseValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
+
+const identity = { accountUuid: "8df1cce1-cdf0-4055-a4a3-6bf28f9ba361", email: "operator@example.invalid" };
+const environment = { id: "env_Test" };
+const routineName = slot => `vibe cloud worker · ${identity.email} · ${environment.id} · ${slot}`;
+
+async function fixture(t, size = 2) {
+  const home = mkdtempSync(path.join(os.tmpdir(), "vibe-routine-pool-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await routines.recordEnvironmentPin({ home, environmentId: environment.id, accountUuid: identity.accountUuid });
+  const remoteRoutines = new Map();
+  const refusals = new Map();
+  const launches = [];
+  let createCount = 0;
+  const remote = (action, { trigger_id: id, body }) => {
+    switch (action) {
+      case "create": {
+        assert.ok(routines.readLedger(home).intents.some(intent => intent.name === body.name), "intent precedes create");
+        const trigger = { ...body, id: `routine-${++createCount}`, mcp_connections: [], runs: [] };
+        remoteRoutines.set(trigger.id, trigger);
+        return { trigger };
+      }
+      case "get": {
+        if (!remoteRoutines.has(id)) throw Object.assign(new Error("routine removed"), { httpStatus: 404 });
+        return { trigger: remoteRoutines.get(id) };
+      }
+      case "update": {
+        const trigger = Object.assign(remoteRoutines.get(id), body);
+        return { trigger };
+      }
+      case "run": {
+        const trigger = remoteRoutines.get(id);
+        launches.push(id);
+        if (refusals.has(id)) throw refusals.get(id);
+        const run = { id: `provider-run-${trigger.runs.length}`, session_id: `session-${id}-${trigger.runs.length}`, status: "active", worker_status: "busy" };
+        trigger.runs.unshift(run);
+        return { run_id: run.id, session_id: run.session_id };
+      }
+      case "list_runs": return { data: remoteRoutines.get(id)?.runs ?? [] };
+      case "get_run_log": return { log: "" };
+      default: throw new Error(`unexpected ${action}`);
+    }
+  };
+  const pool = { ...identity, size };
+  const start = (key, options = {}) => routines.runOnStanding({
+    home, environment, remote, pool, account: () => identity.accountUuid, requestKey: key,
+    ccr: { environment_id: environment.id }, brief: "Validate the pinned checkout", waitMs: 1000, ...options,
+  });
+  const providerRun = run => findRun(remote, run.routineId, run.runId);
+  return { home, remoteRoutines, refusals, launches, start, remote, pool, providerRun };
+}
+
+test("ISS-14766 AC2 resolves the operator default 3 and config.env and environment overrides", async (t) => {
+  const f = await fixture(t);
+  const env = { HOME: f.home, FLEET_HOME: f.home };
+  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 3);
+  writeFileSync(path.join(f.home, "config.env"), "CLOUD_CLAUDE_ROUTINE_POOL_SIZE=2\n");
+  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 2);
+  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env: { ...env, VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE: "1" } }), 1);
+  assert.throws(() => environmentConfig.resolveClaudeRoutinePoolSize({ env: { ...env, VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE: "0" } }), /positive integer/);
+});
+
+test("ISS-14766 AC1 AC3 AC6 two active routines preserve their own run and a third waits for one to finish", async (t) => {
+  const f = await fixture(t);
+  const [a, b] = await Promise.all([f.start("a"), f.start("b")]);
+  assert.notEqual(a.routineId, b.routineId);
+  assert.equal(f.providerRun(a).session_id, a.sessionId);
+  assert.equal(f.providerRun(b).session_id, b.sessionId);
+  await assert.rejects(f.start("c"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  f.providerRun(a).status = "completed";
+  await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
+  assert.equal(routines.readLedger(f.home).runs.find(run => run.routineId === b.routineId).status, "started");
+  assert.equal((await f.start("c")).routineId, a.routineId);
+});
+
+test("ISS-14766 AC4 AC6 receipt-less abandon releases only its routine", async (t) => {
+  const f = await fixture(t);
+  const a = await f.start("a");
+  const b = await f.start("b");
+  const receipt = path.join(f.home, "no-receipt.json");
+  await assert.rejects(withCloudValidationAdmission({ home: f.home, key: "abandon", receipt, timeoutMs: 1000 }, async ({ launching }) => {
+    await launching({ ...a, launchToken: "acknowledged" });
+    throw Object.assign(new Error("lost receipt"), { launchUncertain: true });
+  }), /lost receipt/);
+  await releaseValidationReservation({ home: f.home, key: "abandon", receiptFile: receipt, confirm: true,
+    markRun: (runId, routineId) => routines.markRun(f.home, runId, "abandoned", 1000, routineId) });
+  assert.ok(routines.readLedger(f.home).removal.some(entry => entry.id === a.routineId));
+  await assert.rejects(f.start("replacement"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  const removed = [];
+  await routines.sweepRemovals({ home: f.home, remote: f.remote, account: () => identity.accountUuid,
+    executor: entries => {
+      for (const { id } of entries) {
+        removed.push(id);
+        f.remoteRoutines.delete(id);
+      }
+    } });
+  assert.deepEqual(removed, [a.routineId]);
+  const replacement = await f.start("replacement");
+  assert.notEqual(replacement.routineId, a.routineId);
+  assert.notEqual(replacement.routineId, b.routineId);
+  assert.equal(f.remoteRoutines.get(replacement.routineId).name, routineName(1));
+  assert.equal(routines.pendingCount(routines.readLedger(f.home)), 0);
+  assert.equal(f.providerRun(b).session_id, b.sessionId);
+});
+
+test("ISS-14766 AC4 AC6 an unacknowledged crashed launch is reclaimed without releasing a live peer", async (t) => {
+  const f = await fixture(t);
+  const a = await f.start("a");
+  const b = await f.start("b");
+  f.providerRun(a).status = "completed";
+  await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
+  const receipt = path.join(f.home, "crashed.json");
+  await assert.rejects(withCloudValidationAdmission({ home: f.home, key: "crashed", receipt, timeoutMs: 1000,
+    now: () => Date.now() - 20 * 60_000 }, async ({ launching }) => {
+    await launching({ routineId: a.routineId, launchToken: "missing-provider-launch", startedAt: new Date(Date.now() - 20 * 60_000).toISOString() });
+    throw Object.assign(new Error("crashed before acknowledgement"), { launchUncertain: true });
+  }), /crashed before acknowledgement/);
+  const recover = entry => recoverValidationReservation(entry, { ledger: routines.readLedger(f.home), remote: f.remote });
+  const reused = await withCloudValidationAdmission({ home: f.home, key: "crashed", receipt, timeoutMs: 1000, recover }, () => f.start("crashed"));
+  assert.equal(reused.routineId, a.routineId);
+  assert.equal(f.providerRun(b).session_id, b.sessionId);
+});
+
+test("ISS-14766 AC5 AC6 creation and adoption use the verified account, environment and slot", async (t) => {
+  const f = await fixture(t);
+  const a = await f.start("a");
+  assert.equal(f.remoteRoutines.get(a.routineId).name, routineName(1));
+  f.remoteRoutines.set("legacy", { id: "legacy", name: "vibe cloud worker", job_config: { ccr: { environment_id: environment.id } } });
+  await routines.adoptStanding({ home: f.home, remote: f.remote, id: "legacy", pool: f.pool, account: () => identity.accountUuid });
+  assert.equal(f.remoteRoutines.get("legacy").name, routineName(2));
+  await assert.rejects(f.start("foreign", { pool: { ...f.pool, accountUuid: "a".repeat(36) } }), /account/);
+  const ledger = routines.readLedger(f.home);
+  ledger.pool[0].accountUuid = "bf9b7f60-77af-4eb9-9ceb-a743e5912894";
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  await assert.rejects(f.start("foreign-record"), /belongs to another account/);
+  assert.equal(f.launches.length, 1);
+});
+
+test("ISS-14766 AC3 AC4 an identical retry adopts the exact acknowledged run while the peer stays active", async (t) => {
+  const f = await fixture(t);
+  const peer = await f.start("peer");
+  const receipt = path.join(f.home, "identical.json");
+  const recover = entry => recoverValidationReservation(entry, { ledger: routines.readLedger(f.home), remote: f.remote });
+  const options = { home: f.home, key: "identical", receipt, timeoutMs: 1000, recover };
+  await assert.rejects(withCloudValidationAdmission(options, ({ launching }) =>
+    f.start("identical", { beforeRun: launching, async afterRun(ack) {
+      await launching(ack);
+      writeFileSync(receipt, JSON.stringify({ ...ack, provider: "claude", status: "running", requestDigest: "identical" }));
+      throw new Error("launcher stopped after acknowledgement");
+    } })), /stopped after acknowledgement/);
+  const adopted = await withCloudValidationAdmission(options, () => JSON.parse(readFileSync(receipt, "utf8")));
+  assert.equal(f.launches.length, 2);
+  assert.notEqual(adopted.routineId, peer.routineId);
+  assert.equal(f.providerRun(adopted).session_id, adopted.sessionId);
+  assert.equal(f.providerRun(peer).session_id, peer.sessionId);
+});
+
+test("ISS-14766 AC6 a one-slot pool waits and a routine limit rotates a two-slot pool before backing off", async (t) => {
+  const one = await fixture(t, 1);
+  const only = await one.start("only");
+  await assert.rejects(one.start("waiting"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  one.providerRun(only).status = "completed";
+  await routines.markRun(one.home, only.runId, "completed", 1000, only.routineId);
+  assert.equal((await one.start("waiting")).routineId, only.routineId);
+  const two = await fixture(t);
+  const first = await two.start("first");
+  two.providerRun(first).status = "completed";
+  await routines.markRun(two.home, first.runId, "completed", 1000, first.routineId);
+  two.refusals.set(first.routineId, Object.assign(new Error("This scheduled task has been fired too many times in the past hour"), { httpStatus: 429 }));
+  assert.notEqual((await two.start("next")).routineId, first.routineId);
+  assert.deepEqual(two.launches.slice(0, 2), [first.routineId, first.routineId]);
+});
+
+test("an account-wide hourly refusal does not rotate routines", async (t) => {
+  const f = await fixture(t);
+  const a = await f.start("first");
+  f.providerRun(a).status = "completed";
+  await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
+  f.refusals.set(a.routineId, Object.assign(new Error("account API fires hourly rate limit exceeded"), { httpStatus: 429 }));
+  await assert.rejects(f.start("next"), /account API fires/);
+  assert.equal(f.remoteRoutines.size, 1);
+});
+
+test("an incomplete provider list holds the lost create slot until cleanup can reconcile it", async (t) => {
+  const f = await fixture(t, 1);
+  let lost;
+  let visible = false;
+  const remote = (action, input) => {
+    if (action === "create") {
+      lost = f.remote(action, input).trigger;
+      throw new Error("connection lost after creation");
+    }
+    if (action === "list") return { data: visible ? [lost] : [], has_more: !visible };
+    return f.remote(action, input);
+  };
+  await assert.rejects(f.start("lost", { remote }), /connection lost/);
+  const sweep = () => routines.sweepRemovals({ home: f.home, remote, account: () => identity.accountUuid,
+    executor: routines.NO_EXECUTOR, now: () => Date.now() + 20 * 60_000 });
+  for (let attempt = 0; attempt < 6; attempt += 1) await sweep();
+  assert.equal(routines.readLedger(f.home).intents.length, 1);
+  await assert.rejects(f.start("next"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  visible = true;
+  await sweep();
+  assert.equal((await f.start("next")).routineId, lost.id);
+  assert.equal(f.remoteRoutines.size, 1);
+});

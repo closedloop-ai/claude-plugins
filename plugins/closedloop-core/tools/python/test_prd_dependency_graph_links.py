@@ -167,6 +167,40 @@ def test_a_refresh_from_the_page_draws_a_new_link_on_the_root(world, helper, tmp
     assert "ISS-30 added (Waits on the PRD, Lee, TODO)" in cfg["last_refresh"]["changes"]
 
 
+@pytest.fixture
+def folded_world(graph):
+    """Two PRD tickets, a downstream dependent, and a child outside the graph."""
+    api = graph.api
+    api.children["PRD-9"] = ["ISS-1", "ISS-2"]
+    api.tickets["ISS-2"] = ("Folded work", "Pat", "DONE")
+    api.blocks = [("ISS-1", "ISS-2"), ("ISS-1", "ISS-3"), ("ISS-2", "ISS-3")]
+    return graph
+
+
+def test_refresh_draws_ticket_lineage_alongside_blocks(folded_world, helper, tmp_path):
+    page = tmp_path / "graph.html"
+    new_graph(folded_world, "PRD-9", output=page)
+    folded_world.api.children["ISS-1"] = ["ISS-2", "ISS-4"]
+    folded_world.api.children["ISS-2"] = ["ISS-3"]  # Outside the PRD, drawn because of BLOCKS.
+
+    resp = helper("POST", "/v2/refresh", refresh_body(page))
+
+    assert resp.status == 200
+    cfg = embedded(folded_world, page, "prd-9")
+    text = page.read_text(encoding="utf-8")
+    produces = {(e["from"], e["to"]) for e in cfg["produces"]}
+    assert produces == {("PRD-9", "ISS-1"), ("PRD-9", "ISS-2"), ("ISS-1", "ISS-2"), ("ISS-2", "ISS-3")}
+    assert {n["id"] for n in cfg["nodes"]} == {"PRD-9", "ISS-1", "ISS-2", "ISS-3"}
+    assert "new link: ISS-1 produces ISS-2" in cfg["last_refresh"]["changes"]
+    assert drawn_edges(text) == edges_of(cfg) == set(folded_world.api.blocks)
+    assert legend_count(text) == len(folded_world.api.blocks)
+    paths = {(cls, parent, child): path for cls, parent, child, path in re.findall(
+        r'<path class="(edge[^"]*)" data-from="([^"]+)" data-to="([^"]+)" d="([^"]+)"', text
+    )}
+    for parent, child, blocks_class in (("ISS-1", "ISS-2", "edge open"), ("ISS-2", "ISS-3", "edge")):
+        assert paths["edge produces", parent, child] != paths[blocks_class, parent, child]
+
+
 @pytest.mark.parametrize("depth", ["1", "all"])
 def test_a_downstream_tickets_other_blocker_is_drawn_and_not_followed(world, tmp_path, depth):
     # The scope blocks Z (ISS-13) and W (ISS-14), outside the scope, also blocks Z. U (ISS-16) blocks W.

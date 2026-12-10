@@ -15,6 +15,7 @@ const ELECTRON_SMOKE = fileURLToPath(new URL("./cloud-capability-electron.cjs", 
 const READINESS_MS = 25_000;
 const CAPTURE_BYTES = 7000;
 const DEFAULT_DATA_PARENT = "/var/lib";
+const STEP_GRACE_MS = 30_000;
 
 function result(code, output, reason) {
   return { result: code === 0 ? "YES" : "NO", exitCode: code, output, ...(reason ? { reason } : {}) };
@@ -27,6 +28,19 @@ async function run(command, args, seconds) {
     const { code, output } = await runBoundedDetailed(command, args, { seconds, capture: true, captureBytes: CAPTURE_BYTES, drainGroup: true });
     return result(code, output, code === 124 ? "timed out" : null);
   } catch (error) { return fail(error.code ?? error.message); }
+}
+
+/**
+ * `command` with a hard stop: a step still pending `graceMs` after its own bound ends as a failure that names the step,
+ * so one call that never returns (a child holding the captured streams open) cannot hold the probe.
+ */
+export function boundedSteps(command, { graceMs = STEP_GRACE_MS, timer = (ms) => sleep(ms, null, { ref: false }) } = {}) {
+  return (file, args, seconds) => {
+    const step = [file, ...args].join(" ");
+    const stalled = timer(seconds * 1000 + graceMs)
+      .then(() => fail(`step stalled: ${step} did not return within ${seconds}s and a ${Math.round(graceMs / 1000)}s grace`));
+    return Promise.race([command(file, args, seconds), stalled]);
+  };
 }
 
 /** Measure the lane tools the cloud worker shell actually selects: zsh's configured packages and the exact tool versions. */
@@ -142,8 +156,9 @@ export function electronProbeArgs(root = process.getuid?.() === 0) {
 }
 
 /** Observe fixed capability commands only. Absent capabilities are measured outcomes, with every command captured. */
-export async function probeCloudCapabilities({ directory, defaultDirectory = path.join(directory, "overlay-default"), command = run, start = startDockerProbe, socketExists = existsSync, wait = sleep,
-  now = Date.now, root = process.getuid?.() === 0, recipe } = {}) {
+export async function probeCloudCapabilities({ directory, defaultDirectory = path.join(directory, "overlay-default"), command: unbounded = run, start = startDockerProbe, socketExists = existsSync, wait = sleep,
+  now = Date.now, root = process.getuid?.() === 0, recipe, stepGrace } = {}) {
+  const command = boundedSteps(unbounded, stepGrace);
   const dependencies = { command, start, socketExists, wait, now, recipe };
   const compose = await command("docker", ["compose", "version"], 10);
   const defaultDriver = await dockerDriver("default", defaultDirectory, dependencies);
@@ -271,9 +286,9 @@ if (isEntryPoint(import.meta.url)) {
       else {
         const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 }).trim();
         const host = probeCloudHostRuntime(root);
-        const docker = await run("docker", ["info", "--format", "{{.ServerVersion}}"], 10);
+        const docker = await boundedSteps(run)("docker", ["info", "--format", "{{.ServerVersion}}"], 10);
         const laneToolFailures = {};
-        const checks = { ...host.checks, ...await measureLaneTools(run, laneToolFailures), docker: docker.result === "YES" && outcome.compose.result === "YES",
+        const checks = { ...host.checks, ...await measureLaneTools(boundedSteps(run), laneToolFailures), docker: docker.result === "YES" && outcome.compose.result === "YES",
           dockerBootstrap: dockerBootstrapMeasured(outcome, docker),
           display: outcome.electron.version.result === "YES" && outcome.electron.window.result === "YES" };
         process.stdout.write(`CLOUD_HOST_DETAILS ${JSON.stringify(host.details)}\n`);
@@ -290,5 +305,7 @@ if (isEntryPoint(import.meta.url)) {
       // Preserve files for a daemon whose stop could not be confirmed.
       if (process.exitCode !== 78) { removeProbeState(root); removeProbeState(defaultRoot); }
     }
+    // A stalled step's child may still hold the event loop open; the report is written, so end the run.
+    setTimeout(() => process.exit(), 5_000).unref();
   }
 }
