@@ -8,7 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Added
 
-- ISS-15819: Detect database changes from committed source, including SQL, ORM calls, query wrappers, migrations, and scheduled jobs. Validate change-bound workload and query cost evidence.
+- ISS-15819: Require a database specialist for database plans and the final committed source. The push check validates the caller inventory and base and head cost measurements for both flag settings.
+- ISS-15819: Record fleet incident observations and authorized worker stops. Check revert feasibility, production caller containment, and hotfix eligibility before delivery.
+
+### vibe-closedloop-provider v1.0.17
+
+#### Added
+
+- Require the production-scale cost receipt for session attribution work and identify the attribution engine flag to measure.
 
 ### vibe v1.1.135
 

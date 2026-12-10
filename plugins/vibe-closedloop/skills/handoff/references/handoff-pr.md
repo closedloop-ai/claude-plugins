@@ -67,7 +67,15 @@ after a source change, then capture its new result; an old source receipt
 cannot pass. Pass the four receipts (guardrails, adversarial, Storybook
 decomposer and final verifier), criteria audit and matrix paths, and verifier evidence path to
 the PR worker. A hand-written empty findings list is never a receipt. Any
-current blocking finding prevents the PR, even if someone marks it waived.
+current blocking finding prevents the PR until the applicable reviewer
+verifies the correction. Database findings follow the recorded disposition
+rules below.
+
+If the committed diff includes SQL, ORM, schema, migrations or schedule
+changes, add `vibe-database-reviewer` to the mandatory roles and include its
+receipt for the exact final head. The design receipt cannot clear handoff.
+Read [Database change evidence](../../../lib/handoff/scripts/database-evidence.md)
+before preparing the push or briefing the reviewer.
 In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.
 
 After composing the final PR body, the PR worker runs `handoff-gate.mjs`

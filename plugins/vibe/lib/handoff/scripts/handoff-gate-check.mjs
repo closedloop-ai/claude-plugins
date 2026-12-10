@@ -12,6 +12,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
+import { databaseFindingProblems, databasePublicationProblems } from "./database-publication.mjs";
 import { reviewReceiptProblems } from "./review-receipts.mjs";
 import { missingTicketNames } from "./ticket-names.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
@@ -113,7 +114,8 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
     if (record.branch !== branch || !record.inventoryPassed || !record.prBodyPassed || !record.prEvidencePassed || !record.reviewPassed) {
       return "handoff gate has no passing pull-request inventory for this branch";
     }
-    if (!sameSource(record.source, sourceIdentity(worktree))) return "handoff gate is stale for the current source";
+    const source = sourceIdentity(worktree);
+    if (!sameSource(record.source, source)) return "handoff gate is stale for the current source";
     const citationProblem = pathCitationProblem(worktree, record.pathCitations, record.pathCitationEvidence);
     if (citationProblem) return citationProblem;
     const tableProblems = decisionTableProblems(worktree);
@@ -143,8 +145,13 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
       if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
     }
     if (!Array.isArray(record.receipts)) return "handoff review receipt changed";
-    if (reviewReceiptProblems(readReviewReceipts(record.receipts), sourceIdentity(worktree),
-      { worktree, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []) }).problems.length) return "handoff review evidence is stale or incomplete";
+    const database = databasePublicationProblems({ worktree, base: currentBase.oid, head: source.head, bodyText: readFileSync(bodyFile, "utf8") });
+    if (database.problems.length) return database.problems.join(", ");
+    const review = reviewReceiptProblems(readReviewReceipts(record.receipts), source,
+      { worktree, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []), database: Boolean(database.changes.length) });
+    if (review.problems.length) return "handoff review evidence is stale or incomplete";
+    const findings = databaseFindingProblems(worktree, { source, findings: review.findings }, database);
+    if (findings.length) return findings.join(", ");
     return null;
   } catch {
     return "handoff gate could not verify the current source";

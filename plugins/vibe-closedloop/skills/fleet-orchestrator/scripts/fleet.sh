@@ -57,7 +57,7 @@ case "$where" in
   *) usage ;;
 esac
 
-ship=(codex-fleet-monitor/scripts/liveness.mjs fleet-orchestrator/scripts/launch-check.mjs fleet-orchestrator/scripts/turn-end-check.mjs codex-fleet-monitor/scripts/watcher.mjs codex-fleet-monitor/scripts/thread-sidebar.mjs codex-fleet-monitor/scripts/work-dir.mjs fleet-orchestrator/scripts/codex-session.mjs fleet-orchestrator/scripts/fleet-remote-evidence.mjs fleet-orchestrator/scripts/skill-freshness.mjs fleet-orchestrator/scripts/writer-launch.mjs vibe/scripts/owned-state.mjs vibe/scripts/capture-guard.mjs fleet-orchestrator/scripts/slot-lock.sh fleet-orchestrator/scripts/load-check.sh fleet-orchestrator/scripts/request-visual.mjs fleet-orchestrator/scripts/fleet-admission.sh fleet-orchestrator/scripts/fleet-atomic-install.sh fleet-orchestrator/scripts/fleet-plugin-preflight.mjs)
+ship=(codex-fleet-monitor/scripts/liveness.mjs fleet-orchestrator/scripts/launch-check.mjs fleet-orchestrator/scripts/turn-end-check.mjs codex-fleet-monitor/scripts/watcher.mjs codex-fleet-monitor/scripts/thread-sidebar.mjs codex-fleet-monitor/scripts/work-dir.mjs fleet-orchestrator/scripts/codex-session.mjs fleet-orchestrator/scripts/incident.mjs fleet-orchestrator/scripts/incident-preflight.mjs fleet-orchestrator/scripts/fleet-remote-evidence.mjs fleet-orchestrator/scripts/skill-freshness.mjs fleet-orchestrator/scripts/writer-launch.mjs vibe/scripts/owned-state.mjs vibe/scripts/capture-guard.mjs fleet-orchestrator/scripts/slot-lock.sh fleet-orchestrator/scripts/load-check.sh fleet-orchestrator/scripts/request-visual.mjs fleet-orchestrator/scripts/fleet-admission.sh fleet-orchestrator/scripts/fleet-atomic-install.sh fleet-orchestrator/scripts/fleet-plugin-preflight.mjs)
 ship=("${ship[@]/#/skills/}" lib/fleet-orchestrator/scripts/codex-argv.mjs)
 extra=()
 
@@ -230,7 +230,7 @@ session() {
     brief_context=$(jq -nc --arg program "$FLEET_PROGRAM" --arg host "${brief_host##*@}" '{program:$program,remoteHost:$host}')
     args+=(--fleet-context "$brief_context")
   fi
-  if [ "$command" = end ]; then
+  if [ "$command" = end ] || [ "$command" = interrupt ]; then
     if [ "$where" = local ]; then args+=(--fleet-program "$orch")
     else args+=(--fleet-program "$(dirname "$REMOTE_STATE_DIR")")
     fi

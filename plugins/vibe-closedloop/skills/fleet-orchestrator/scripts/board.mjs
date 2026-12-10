@@ -133,6 +133,7 @@ import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
+import { incidentAlerts, incidentAssignmentProblem } from "./incident.mjs";
 import { pushProofLines } from "./push-proof.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
@@ -145,6 +146,7 @@ const { homeProblems, programShape, Shape } = await vibeCore("lib/fleet-orchestr
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
+const { databaseEvidencePath, databasePublicationProblems } = await vibeCore("lib/handoff/scripts/database-publication.mjs");
 const { fullCiProblem, pushCheckAsksPrePrChecks } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
 const { failScript, providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -662,7 +664,7 @@ async function main(argv) {
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
-      "launch-brief": { type: "string" },
+      "launch-brief": { type: "string" }, "incident-action": { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, runs: { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
@@ -710,6 +712,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return { usage: usageProblems(rows), missing, signals: [...idle, ...(runtime ? [runtime] : [])] };
   };
   if (action === "watch-lines") {
+    for (const line of incidentAlerts(orchDir)) process.stdout.write(`board ${line}\n`);
     for (const line of missingHandoffs(board, orchDir, now)) process.stdout.write(`board ${line}\n`);
     for (const line of capacity().signals) process.stdout.write(`board ${line}\n`);
     for (const line of unreadyCommits(board, pushedHeads(board, values.pushed ?? []))) process.stdout.write(`board ${line}\n`);
@@ -724,6 +727,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return 0;
   }
   if (action === "status") {
+    for (const line of incidentAlerts(orchDir)) process.stdout.write(`${line}\n`);
     const ticketFindings = trackerBound() ? liveTicketStatusFindings(readStatusSnapshot(path.join(orchDir, "status-audit.json")), board.units, board.writers) : [];
     for (const finding of ticketFindings) process.stdout.write(ticketStatusLine(finding) + "\n");
     const pushed = pushedHeads(board, values.pushed ?? []);
@@ -830,6 +834,23 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
         const problem = !base ? "missing trusted release base" : releaseSuiteProblem(git, base, head, report);
         if (problem) { process.stdout.write(`NOT-READY ${name}: ${problem}\n`); return 1; }
       }
+      try {
+        const bodyText = values.body ? readFileSync(values.body, "utf8") : "";
+        let upstream = null;
+        try { upstream = git("rev-parse", "@{upstream}"); } catch { /* Newly created branches have no upstream. */ }
+        const base = trustedBaseOid(row, git, row.where === "remote" ? null : upstream);
+        // An unchanged upstream head was already accepted. Every new head is classified against its target.
+        const database = head === upstream ? { problems: [] }
+          : databasePublicationProblems({ worktree: row.worktree, git, base, head, program: orchDir, bodyText,
+          ...(row.where === "remote" ? { read: () => JSON.parse(remoteWriterRead(remoteHost, ["cat", databaseEvidencePath(git)])) } : {}) });
+        if (database.problems.length) {
+          for (const problem of database.problems) process.stdout.write(`DATABASE-EVIDENCE ${name} ${head}: ${problem}\n`);
+          return 1;
+        }
+      } catch (error) {
+        process.stdout.write(`DATABASE-EVIDENCE ${name} ${head}: ${error.message}\n`);
+        return 1;
+      }
       if (row.where !== "remote" && prePrChecks) {
         const prefix = `CI-NOT-RUN ${name} ${values.head}:`;
         try {
@@ -839,6 +860,10 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
           process.stdout.write(`${prefix} could not check CI evidence: ${error.message}\n`);
         }
       }
+    }
+    if (!row.worktree && row.repo) {
+      process.stdout.write(`DATABASE-EVIDENCE ${name} ${values.head}: register the writer worktree so its database impact can be checked\n`);
+      return 1;
     }
     const visual = readyVisualQaProblem(row);
     if (visual) {
@@ -977,6 +1002,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       if (!named.includes(ticket)) named.push(ticket);
     }
     const taking = board.writers[name] && !values["launch-brief"] ? named.filter((ticket) => !(row.tickets ?? []).includes(ticket)) : writerTickets(board, name, { tickets: named });
+    const incidentProblem = incidentAssignmentProblem(orchDir, taking, values["incident-action"] ?? row.incidentAction);
+    if (incidentProblem) throw new Error(incidentProblem);
     const fold = recordFold(orchDir, board, { writer: name, tickets: taking }, values, at);
     const assignedFolds = foldedTickets(board, name);
     const needsPlacement = taking.filter(ticket => !assignedFolds.has(ticket));
@@ -1004,7 +1031,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
       scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at);
     requireAssignmentStatus(orchDir, [...new Set([...named, ...taking])], { repo: repo ?? admittedRepo, pr: values.pr ?? row.pr });
-    const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
+    const update = Object.fromEntries(Object.entries({ incidentAction: values["incident-action"], pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
       head: values.head, ready: values.ready, status: values.status, runtime: values.runtime, worktree, where: values.where })
       .filter(([, value]) => value !== undefined));
     if (named.length > 0) update.tickets = [...new Set([...(row.tickets ?? []), ...named])];

@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { assertVibeSession, loadState, parseCli, run, saveState } from './codex-session.mjs';
 import * as sessions from './codex-session.mjs';
@@ -330,6 +330,8 @@ test('page delivery rejection preserves stale evidence and retries the same nonc
   assert.equal(loadState(f.dir, 'w1').reload.cursor, 0);
 });
 
+const control = { identityOf: () => 'isolated test process' };
+
 test('interrupt confirms stop, records reason and resumes the same thread', async () => {
   const { dir, promptFile } = workDir();
   saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', turns: [], custom: 'kept' });
@@ -343,22 +345,29 @@ test('interrupt confirms stop, records reason and resumes the same thread', asyn
       stopped = true; return {};
     },
   });
-  assert.equal(await run(client, parseCli(['interrupt', dir, 'w1', '--reason', 'reload cannot wait: priority lock yield'])), 'w1 interrupted T1 U1');
+  const options = parseCli(['interrupt', dir, 'w1', '--incident', 'outage', '--reason', 'reload cannot wait: priority lock yield']);
+  await assert.rejects(run(client, options, { control, authorizeStop: () => { throw new Error('operator approval required'); } }), /operator approval/);
+  assert.equal(stopped, false);
+  assert.equal(loadState(dir, 'w1').interrupt, undefined);
+  assert.equal(await run(client, options, { control, authorizeStop: (target) => {
+    assert.deepEqual(target, { program: dirname(dir), incident: 'outage', worker: 'w1', thread: 'T1', turn: 'U1',
+      reason: 'reload cannot wait: priority lock yield' });
+  } }), 'w1 interrupted T1 U1');
   assert.ok(loadState(dir, 'w1').interrupt.completedAt);
   assert.equal(loadState(dir, 'w1').ended, undefined);
-  await run(stubClient({ 'thread/resume': {}, 'turn/start': { turn: { id: 'U2' } } }), parseCli(['turn', dir, 'w1', '--prompt-file', promptFile]));
+  await run(stubClient({ 'thread/resume': {}, 'turn/start': { turn: { id: 'U2' } } }), parseCli(['turn', dir, 'w1', '--prompt-file', promptFile]), { control });
   assert.equal(loadState(dir, 'w1').custom, 'kept');
   assert.equal(loadState(dir, 'w1').interrupt.reason, 'reload cannot wait: priority lock yield');
 });
 
 test('interrupt rejects blank reason and preserves failed request evidence', async () => {
   for (const args of [[], ['--reason', ''], ['--reason', '  '], ['--reason']]) {
-    assert.throws(() => parseCli(['interrupt', 'state', 'w1', ...args]), /reason|argument/);
+    assert.throws(() => parseCli(['interrupt', 'state', 'w1', '--incident', 'outage', ...args]), /reason|argument/);
   }
   const { dir } = workDir();
   saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', turns: [] });
   await assert.rejects(run(endClient('inProgress', { 'turn/interrupt': () => { throw new Error('RPC failed'); } }),
-    parseCli(['interrupt', dir, 'w1', '--reason', 'reload cannot wait'])), /RPC failed/);
+    parseCli(['interrupt', dir, 'w1', '--incident', 'outage', '--reason', 'reload cannot wait']), { control, authorizeStop: () => {} }), /RPC failed/);
   assert.equal(loadState(dir, 'w1').interrupt.reason, 'reload cannot wait');
   assert.equal(loadState(dir, 'w1').interrupt.completedAt, undefined);
 });
@@ -429,8 +438,8 @@ test('unconfirmed interrupt is bounded and never claims a completed stop', async
   const { dir } = workDir();
   saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', turns: [] });
   const client = endClient('inProgress', { 'turn/interrupt': {} });
-  await assert.rejects(run(client, parseCli(['interrupt', dir, 'w1', '--reason', 'reload cannot wait']),
-    { attempts: 2, wait: async () => {} }), /stop is unconfirmed/);
+  await assert.rejects(run(client, parseCli(['interrupt', dir, 'w1', '--incident', 'outage', '--reason', 'reload cannot wait']),
+    { control, authorizeStop: () => {}, attempts: 2, wait: async () => {} }), /stop is unconfirmed/);
   assert.equal(client.calls.filter(c => c.method === 'thread/turns/list').length, 3);
   assert.equal(loadState(dir, 'w1').interrupt.completedAt, undefined);
 });
@@ -816,7 +825,7 @@ test('confirmed interruption releases the fence and reload resumes on the same t
   const f = reloadFixture(t); const server = reloadServer(f);
   await run(server.client, f.options('turn'), f.lockDirs);
   const original = loadState(f.dir, 'w1').reload.fence;
-  await run(server.client, parseCli(['interrupt', f.dir, 'w1', '--reason', 'reload cannot wait']), f.lockDirs);
+  await run(server.client, parseCli(['interrupt', f.dir, 'w1', '--incident', 'outage', '--reason', 'reload cannot wait']), { ...f.lockDirs, authorizeStop: () => {} });
   assert.equal(existsSync(original.file), false);
   assert.equal(loadState(f.dir, 'w1').reload.fence, undefined);
   writeFileSync(f.promptFile, 'VIBE_SKILL_RELOAD v1');

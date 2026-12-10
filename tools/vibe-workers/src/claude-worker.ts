@@ -71,11 +71,11 @@ const workerResultJsonSchema = { type: "object", additionalProperties: false,
     data: { type: "object", additionalProperties: true } }, required: ["status", "summary"] };
 const structuredOutputTool = "StructuredOutput";
 const readerRoles = new Set([
-  "vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-handoff-summarizer",
+  "vibe-database-reviewer", "vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-handoff-summarizer",
   "vibe-requirements-worker", "vibe-backend-worker", "vibe-primitive-worker", "vibe-storybook-decomposer",
   "vibe-verify-worker",
 ]);
-const receiptRoles = new Set(["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker"]);
+const receiptRoles = new Set(["vibe-database-reviewer", "vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker"]);
 
 /** Only a reviewer's brief must name scripts that already exist in the review worktree; any other role may name one its change adds. */
 export function reviewsSource(agentName: string): boolean {

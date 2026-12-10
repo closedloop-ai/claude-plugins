@@ -10,7 +10,7 @@ scripts/fleet.sh <orchDir> local|remote session turn  <name> --prompt-file <file
 scripts/fleet.sh <orchDir> local|remote session steer <name> --prompt-file <file>
 scripts/fleet.sh <orchDir> local|remote session last  <name> [--count <n>]
 scripts/fleet.sh <orchDir> local|remote session end   <name> --reason stopped|merged
-scripts/fleet.sh <orchDir> local|remote session interrupt <name> --reason <why-reload-cannot-wait>
+scripts/fleet.sh <orchDir> local|remote session interrupt <name> --incident <id> --reason <operator-authorized-reason>
 scripts/fleet.sh <orchDir> local|remote session reload <name> [--retry]
 ```
 
@@ -21,7 +21,7 @@ scripts/fleet.sh <orchDir> local|remote session reload <name> [--retry]
 - On `SKILL-STALE <writer> <loaded> -> <installed>`, queue that writer's reload at its next milestone. Send `steer --prompt-file <file>` containing exactly `VIBE_SKILL_RELOAD v1` (one final newline allowed). No other instruction fits this envelope. Ordinary stale steers remain refused. An idle writer's next `turn` starts reload in place and retains its brief until loading finishes.
 - A one-reply approval can't be used across hosts. Run `fleet.sh <program> remote session reload <name>` and then steer again. If reload can't complete, use `fleet.sh <program> remote session fresh <name> --prompt-file <brief>`.
 - `reload` can start on an idle writer even before a reload turn is bound. It fences the canonical worktree in existing machine slot locks through evidence completion. Jobs register before checking that fence; admitted jobs block reload. Heavy admission waits at most 60 seconds; E2E keeps its wait budget. Receipt scans resume; `--retry` preserves nonce/text. Retained work stays durable until confirmed delivery. Thread, worktree, branch, session record and board row survive.
-- Use `interrupt` only when reload cannot wait. It records the reason, sends `turn/interrupt`, and confirms the turn stopped; unconfirmed stops remain visible failures. Resume with `turn`; never archive or replace the writer for reload.
+- Use `interrupt` after the exact turn has the [operator authorization](incidents.md). It records the reason, sends `turn/interrupt` and confirms the turn stopped; unconfirmed stops remain visible failures. Resume with `turn`; never archive or replace the writer for reload.
 - `end` records stopped/merged and archives only an idle thread; `turn` reopens it. Recovery skips ended sessions.
 - On `PENDING-REMOTE`, run `fleet.sh <orchDir> remote session recover-marker <name>`; it uses the saved target and refuses a live local or remote launcher. After proving exact launcher death, it re-reads state, journal and claim before clearing a pre-dispatch attempt; newer launch evidence keeps pending. The shell execs the launcher in its claimed PID, and a missing claim is canceled exclusively. Same-name turns and recovery serialize.
 - Run high effort, never maximum; vibe chooses sub-agent models. No Codex computer use: use the code host CLI and `request-visual.mjs` ([template](./templates.md#visual-request)) for Claude visual checks.

@@ -26,6 +26,11 @@ function connectReviewProxy(discover, connect, resolveCli = findCli) {
   return connect(discover(codex), codex);
 }
 
+/** Admit roles that use the managed source and finding receipt, excluding visual-only critics. */
+function isSupportedReceiptRole(resolveReviewRole, role) {
+  try { return role !== "visual-qa-critic" && resolveReviewRole(role) === role; } catch { return false; }
+}
+
 /** Open the independent receipt reader's proxy connection. */
 export function reviewReadClient({ discover = daemonSocket, connect = connectViaProxy, resolveCli } = {}) {
   return connectReviewProxy(discover, connect, resolveCli);
@@ -145,14 +150,14 @@ export async function launchQaGuide(input, openClient = managedReviewClient, res
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
 export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory } = {}) {
-  const { REVIEW_ROLES, nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
+  const { nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
   const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
     throw new Error(`Unknown reviewer effort: ${input.effort}. Use one of ${REASONING_EFFORTS.join(", ")}`);
   }
   input = { ...input, role: resolveReviewRole(input.role) };
   const critic = input.role === "visual-qa-critic";
-  if (!critic && !REVIEW_ROLES.includes(input.role)) throw new Error("Unknown native review role: " + input.role);
+  if (!critic && !isSupportedReceiptRole(resolveReviewRole, input.role)) throw new Error("Unknown native review role: " + input.role);
   if (critic !== Boolean(input.agentDefinition)) throw new Error("Only visual-qa-critic runs require --agent-definition <repo-agent-file>");
   const { runTurn, parseGenericCallback, EVENT_PREFIX } =
     await import("../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs");
@@ -275,13 +280,13 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
 
 /** Record the coordinator's acceptance and capture the native receipt using its registered report. */
 export async function acceptManagedReviewer(input, runtimeRead = readCodexReviewTurn) {
-  const { captureNativeReviewReceipt, REVIEW_ROLES } = await import("./review-receipts.mjs");
+  const { captureNativeReviewReceipt, resolveReviewRole } = await import("./review-receipts.mjs");
   const orchDir = realpathSync(resolveWorkDir(input.orchDir).dir);
   const helper = readHelpers(orchDir)[input.helper];
   const report = realpathSync(input.report);
   const directory = path.dirname(report);
   if (!helper?.finalizedAt || helper.abandonedAt || helper.loadedSkill?.runtime !== "codex" ||
-      !REVIEW_ROLES.includes(helper.role) || helper.finalReportPath !== report ||
+      !isSupportedReceiptRole(resolveReviewRole, helper.role) || helper.finalReportPath !== report ||
       path.dirname(directory) !== orchDir || !path.basename(directory).startsWith("codex-review-") || path.basename(report) !== "report.json") {
     throw new Error("Use the finalized report returned by this managed reviewer");
   }

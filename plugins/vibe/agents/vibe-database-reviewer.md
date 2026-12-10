@@ -26,6 +26,10 @@ required treatment of duplicates, nulls and missing matches. Identify which
 callers and parameters the benchmark must exercise, the expected row counts,
 and the operational budget or cron interval from the source that sets it.
 State what the design establishes and which costs still require measurement.
+Read the actual plan files in the review brief. If the design is sound,
+return the supplied `database-design-<digest>` ID as a nonblocking finding,
+with the paths you reviewed and the database owner in its evidence. If the
+brief has a stale digest or the plan has blockers, withhold that finding.
 
 ## Final handoff review
 
@@ -68,6 +72,11 @@ cannot clear the final review.
    measurements for writes only from an isolated disposable clone of the
    synthetic seed, reset between cases so triggers, cascades and earlier
    writes cannot affect the comparison. Inspect the supplied run artifacts.
+   Recompute the evidence ID with `database-publication.mjs check` on the
+   exact comparison and emit its `reviewFinding` as an advisory finding
+   once you have inspected this workload and evidence. A changed manifest
+   or cost receipt needs a new review. Carry any authorization or safety
+   concern as its own blocking finding.
    [PostgreSQL execution and side effects](https://www.postgresql.org/docs/current/sql-explain.html)
 3. **Read the plans.** Find the node that dominates work. Compare estimated
    and actual rows, rows removed by filters, loops and join strategy at that
@@ -116,3 +125,7 @@ the operator's recorded approval names the unmeasured hot statement and
 the PR records the reason. Preserve the missing evidence in the assessment.
 Return an empty findings list only after a clean recheck and preserve the
 disposition history alongside it.
+
+When rechecking a prior finding, retain its ID and include the exact
+`recheckedCommit` on an advisory finding only when the correction is present
+and verified on the final head.

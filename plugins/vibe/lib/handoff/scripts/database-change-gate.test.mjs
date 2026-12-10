@@ -45,15 +45,17 @@ test("classifies ordinary Prisma selects, aliased wrappers, deleted SQL, schema 
     "src/handler.ts": "import { fetchRows as read } from '@/bridge';\nexport const run = () => read(5);",
     "src/old.ts": "export const result = Prisma.sql`SELECT id FROM users`;",
     "vercel.json": '{"crons":[{"path":"/tick","schedule":"*/5 * * * *"}]}',
+    ".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 3 * * *'\n",
   }, {
     "src/accounts.ts": "export const load = () => prisma.account.findMany({ select: { email: true } });",
     "src/handler.ts": "import { fetchRows as read } from '@/bridge';\nexport const run = () => read(100);",
     "src/old.ts": null,
     "prisma/schema.prisma": "model Account { id Int @id }",
     "vercel.json": '{"crons":[{"path":"/tick","schedule":"* * * * *"}]}',
+    ".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 4 * * *'\n",
   });
   assert.deepEqual(classifyDatabaseChange(input).changes.map(item => item.file), [
-    "prisma/schema.prisma", "src/accounts.ts", "src/handler.ts", "src/old.ts", "vercel.json",
+    ".github/workflows/nightly.yml", "prisma/schema.prisma", "src/accounts.ts", "src/handler.ts", "src/old.ts", "vercel.json",
   ]);
 });
 
@@ -68,7 +70,7 @@ function evidence({ base, head }) {
       }],
     },
     cost: {
-      ...identity,
+      ...identity, seedScale: "production", seedEvidence: "published seed manifest", runEvidence: "immutable benchmark log",
       measurements: ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
         ...identity, version, flagState, statement: "account-read", benchmark: "large organization",
         elapsedMs: 42, explain: [{ Plan: { "Node Type": "Index Scan" } }],
@@ -83,6 +85,9 @@ test("requires complete workload and base/head by OFF/ON cost evidence for the s
   const valid = evidence(input);
   assert.deepEqual(checkDatabaseChange(input).problems, ["workload manifest is missing or does not match the selected base and head"]);
   assert.deepEqual(checkDatabaseChange({ ...input, ...valid }).problems, []);
+  const unqualifiedSeed = structuredClone(valid);
+  unqualifiedSeed.cost.seedScale = "fixture";
+  assert.match(checkDatabaseChange({ ...input, ...unqualifiedSeed }).problems.join("\n"), /account-read.*head.*on/i);
   const staleCost = structuredClone(valid);
   staleCost.cost.measurements[3].head = input.base;
   assert.match(checkDatabaseChange({ ...input, ...staleCost }).problems.join("\n"), /account-read.*head.*on/i);
@@ -95,4 +100,49 @@ test("requires complete workload and base/head by OFF/ON cost evidence for the s
   const incomplete = structuredClone(valid);
   incomplete.cost.measurements.pop();
   assert.match(checkDatabaseChange({ ...input, ...incomplete }).problems.join("\n"), /account-read.*head.*on/i);
+});
+
+test("push gate checks private evidence and an exact operator reply before accepting a recorded cost exception", async t => {
+  const { databasePublicationProblems, databaseEvidencePath, databaseFindingProblems } = await import("./database-publication.mjs");
+  const input = history(t, { "src/read.ts": "export const limit = 1;" },
+    { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
+  const gitDir = input.git("rev-parse", "--show-toplevel").trim();
+  const worktree = gitDir;
+  const valid = evidence(input);
+  const options = { ...input, worktree, program: "/fictional/programs/normal", binding: null, policy: { flag: "query-switch", receiptRequiredPrograms: ["strict"] } };
+  assert.match(databasePublicationProblems(options).problems.join("\n"), /vibe-database-evidence/);
+  writeFileSync(databaseEvidencePath(input.git), JSON.stringify(valid));
+  const publication = databasePublicationProblems(options);
+  assert.deepEqual(publication.problems, []);
+  const { committedSourceIdentity } = await import("../../vibe/scripts/tested-head.mjs");
+  const source = committedSourceIdentity(worktree, input.head);
+  const findings = [{ id: publication.reviewFinding, role: "vibe-database-reviewer", blocking: false }];
+  assert.deepEqual(databaseFindingProblems(worktree, { source, findings }, publication), []);
+  const retimed = structuredClone(valid);
+  retimed.cost.measurements[0].elapsedMs += 4;
+  const changed = databasePublicationProblems({ ...options, read: () => retimed });
+  assert.match(databaseFindingProblems(worktree, { source, findings }, changed).join("\n"), /current workload/);
+  const read = () => ({ workload: valid.workload });
+  const bodyText = "Vibe gate override: #1: database cost: seed access is pending";
+  const refused = databasePublicationProblems({ ...options, bodyText, read, verifyReply: () => null });
+  assert.match(refused.problems.join("\n"), /account-read/);
+  const verifyReply = (_program, text) => text ===
+    `Approve database cost ${input.base} ${input.head} [account-read]: seed access is pending`;
+  assert.deepEqual(databasePublicationProblems({ ...options, bodyText, read, verifyReply }).problems, []);
+  assert.match(databasePublicationProblems({ ...options, program: "/fictional/programs/strict", bodyText, read, verifyReply }).problems.join("\n"), /required for this program/);
+  assert.match(databasePublicationProblems({ ...options, bodyText, read: () => ({}), verifyReply }).problems.join("\n"), /workload manifest/);
+});
+
+test("handoff requires the specialist for a database diff and refuses a receipt from another commit", async t => {
+  const { DATABASE_REVIEW_ROLE } = await import("./database-change-gate.mjs");
+  const { reviewReceiptProblems, resolveReviewRole, REVIEW_ROLES } = await import("./review-receipts.mjs");
+  const input = history(t, { "src/query.ts": "export const constant = 1;" }, { "src/query.ts": "export const constant = 2;" });
+  const source = { head: input.head, diffSha256: "a".repeat(64), treeSha256: "b".repeat(64) };
+  assert.equal(resolveReviewRole("database"), DATABASE_REVIEW_ROLE);
+  assert.doesNotMatch(reviewReceiptProblems([], source).problems.join("\n"), /database/);
+  assert.match(reviewReceiptProblems([], source, { database: true }).problems.join("\n"), /database-reviewer: need exactly one/);
+  assert.equal(REVIEW_ROLES.length, 4);
+  const stale = { role: DATABASE_REVIEW_ROLE, source: { ...source, head: input.base }, findings: [] };
+  assert.match(reviewReceiptProblems([stale], source, { roles: [DATABASE_REVIEW_ROLE], reusableRoles: new Set([DATABASE_REVIEW_ROLE]) })
+    .problems.join("\n"), /review source differs/);
 });

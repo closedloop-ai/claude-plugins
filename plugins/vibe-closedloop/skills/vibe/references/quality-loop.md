@@ -374,6 +374,14 @@ Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path
 before coding. Plan publication runs the same structural check. Reviewers verify
 that the comparison matches the code and that the reasons hold.
 
+When that check reports `databaseReview`, dispatch its read-only database
+reviewer on the local plans before implementation. Include the plan files
+and the exact `finding` from the check in the brief. The reviewer returns
+that advisory finding only after reviewing this version without unresolved
+design blockers. Capture its launcher receipt at the reported `receipt`
+path. Plan publication requires that receipt. Repeat after every material
+plan change. Run the database review again on the final committed head.
+
 Write the technical plan inside the session worktree at
 `.closedloop-ai/vibe-plans/<request-id>.md`, with revisions/review evidence in
 subfolders of that exact folder, which stay local. Never commit, deploy or

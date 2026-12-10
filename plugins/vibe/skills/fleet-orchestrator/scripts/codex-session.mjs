@@ -3,7 +3,7 @@
 //   node codex-session.mjs steer <stateDir> <name> --prompt-file <file>
 //   node codex-session.mjs last  <stateDir> <name> [--count <n>]
 //   node codex-session.mjs end   <stateDir> <name> --reason stopped|merged
-//   node codex-session.mjs interrupt <stateDir> <name> --reason <why reload cannot wait>
+//   node codex-session.mjs interrupt <stateDir> <name> --incident <id> --reason <operator-authorized reason>
 //   node codex-session.mjs reload <stateDir> <name> [--retry] (pump actor-acknowledged pages and retained work)
 // `turn` starts a thread bound to --cwd when <stateDir>/<name>.json does not exist (a new session also needs
 // --model, --effort and a prompt that starts with `$vibe`, since every writer is a vibe session), otherwise resumes the thread it names, then starts a turn with the prompt file's text. `steer` adds the prompt to the active turn.
@@ -34,6 +34,7 @@ import {
 import { briefProviderProblem, briefWithProviderLine, launchCwd, recoveryTurnProblem, threadCwd, vibeBriefTicket, VIBE_PROMPT, vibeHookTrustProblem } from './writer-launch.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { requireWorkerStop } from "./incident.mjs";
 import { reloadBlockers } from "./codex-session-reload-blockers.mjs";
 export { reloadBlockers };
 import { listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
@@ -83,6 +84,7 @@ export function parseCli(argv) {
       cwd: { type: 'string' },
       ticket: { type: 'string' },
       reason: { type: 'string' },
+      incident: { type: 'string' },
       model: { type: 'string' },
       effort: { type: 'string' },
       sandbox: { type: 'string' },
@@ -102,7 +104,8 @@ export function parseCli(argv) {
   if (['turn', 'steer', 'fresh'].includes(command)) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
   } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
-  if (command !== 'end' && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end only');
+  if (!['end', 'interrupt'].includes(command) && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end or interrupt only');
+  if ((command === 'interrupt') !== Boolean(values.incident)) throw new Error('interrupt requires --incident <id>');
   if (!['turn', 'fresh'].includes(command) && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn and fresh only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
   if (command === 'interrupt' && (!values.reason?.trim() || values.reason.length > 1000)) throw new Error('interrupt needs a nonempty --reason (at most 1000 characters)');
@@ -129,6 +132,7 @@ export function parseCli(argv) {
     cwd: values.cwd === undefined ? undefined : resolve(values.cwd),
     ticket: values.ticket,
     reason: values.reason,
+    incident: values.incident,
     ...(values['fleet-program'] === undefined ? {} : { fleetProgram: resolve(values['fleet-program']) }),
     ...(values['fleet-context'] === undefined ? {} : { fleetContext: parseFleetContext(values['fleet-context']) }),
     model: values.model,
@@ -567,12 +571,14 @@ function reloadProgress(delivery) {
 }
 
 /** Interrupt through the owned protocol, persist why before dispatch, and confirm the exact turn stopped. */
-async function interruptSession(client, options, state, { wait = delay, attempts = 20 } = {}) {
+async function interruptSession(client, options, state, { wait = delay, attempts = 20, authorizeStop = requireWorkerStop } = {}) {
   if (!options.reason?.trim() || options.reason.length > 1000) throw new Error('interrupt needs a nonempty --reason');
   if (state.ended) throw new Error('cannot interrupt an ended session');
   const current = await readThreadState(client, state.threadId);
   if (current.turn?.status !== 'inProgress') throw new Error('no active turn to interrupt');
   const turnId = current.turn.id;
+  await authorizeStop({ program: options.fleetProgram ?? path.dirname(options.stateDir), incident: options.incident,
+    worker: options.name, thread: state.threadId, turn: turnId, reason: options.reason });
   const next = { ...state, interrupt: { turnId, reason: options.reason, requestedAt: new Date().toISOString() } };
   saveState(options.stateDir, options.name, next);
   await client.request('turn/interrupt', { threadId: state.threadId, turnId });

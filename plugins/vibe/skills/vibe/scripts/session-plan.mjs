@@ -25,7 +25,7 @@
 // tickets on an uncited Out-of-scope line of such a plan.
 
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -148,6 +148,17 @@ export function renderSessionPlan(worktree, { roots, privateWords, comparisonOnl
   return { plans, body: plans.length && !comparisonOnly ? `${SELF_APPROVED_MARKER}\n\n${bodies.join(PLAN_SEPARATOR)}\n` : "", problems };
 }
 
+/** Identify the exact bytes the launcher's design finding must cover. */
+function databaseDesign(plans, worktree, role, needsReview) {
+  const text = plans.map(file => {
+    const absolute = path.resolve(worktree, file);
+    return lstatSync(absolute).isFile() ? readFileSync(absolute, "utf8") : "";
+  }).join(PLAN_SEPARATOR);
+  if (!needsReview(text)) return null;
+  return { role, finding: `database-design-${planDigest(text)}`,
+    receipt: path.join(sessionPlanEvidencePaths(worktree).root, "database-design-review.json") };
+}
+
 /** The checkout paths that become repo-relative: the session worktree, then the main checkout. */
 function checkoutRoots(worktree) {
   const top = git(worktree, ["rev-parse", "--show-toplevel"]);
@@ -156,7 +167,8 @@ function checkoutRoots(worktree) {
   return [worktree, top, realpathSync(top), main, realpathSync(main)];
 }
 
-function main() {
+async function main() {
+  const { DATABASE_REVIEW_ROLE, databaseDesignNeeded } = await vibeCore("lib/handoff/scripts/database-change-gate.mjs");
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: { worktree: { type: "string" }, out: { type: "string" }, published: { type: "string" } },
@@ -173,7 +185,8 @@ function main() {
   }
   if (positionals[0] === "check-existing-path") {
     const { plans, problems } = renderSessionPlan(worktree, { comparisonOnly: true });
-    return { ok: problems.length === 0, plans, problems };
+    const plan = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
+    return { ok: problems.length === 0, plans, problems, ...(plan ? { databaseReview: plan } : {}) };
   }
   if (positionals.length) throw new Error(`Unknown command ${positionals[0]}.`);
   const { plans, body, problems } = renderSessionPlan(worktree, {
@@ -185,6 +198,20 @@ function main() {
   }
   if (!plans.length) {
     return { ok: true, empty: true, plans };
+  }
+  const design = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
+  if (design) {
+    if (!existsSync(design.receipt)) return { ok: false, empty: false, plans, databaseReview: design,
+      problems: [{ kind: "the database design review is required before publishing this version of the plan" }] };
+    const { evidenceObject, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+    const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+    const receipts = [evidenceObject(readEvidence(design.receipt))];
+    const verified = reviewReceiptProblems(receipts, receipts[0].source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
+    if (verified.problems.length || verified.findings.some(item => item.blocking) ||
+        !verified.findings.some(item => item.id === design.finding && item.blocking === false)) {
+      return { ok: false, empty: false, plans, databaseReview: design,
+        problems: [{ kind: "the database design review has blockers or is stale for this version of the plan" }] };
+    }
   }
   const out = path.resolve(values.out ?? evidence.rendered);
   mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
@@ -199,12 +226,11 @@ function main() {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  try {
-    const result = main();
+  main().then(result => {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exitCode = result.ok ? 0 : 1;
-  } catch (error) {
+  }).catch(error => {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
     process.exitCode = scriptExitCode(error, 1);
-  }
+  });
 }

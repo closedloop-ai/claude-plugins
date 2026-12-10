@@ -4,14 +4,15 @@ import path from "node:path";
 import { readEvidence, evidenceObject } from "./handoff-evidence.mjs";
 
 const { posix } = path;
-const ROLE = "vibe-database-reviewer";
+export const DATABASE_REVIEW_ROLE = "vibe-database-reviewer";
 const OID = /^(?:[\da-f]{40}|[\da-f]{64})$/;
 const SOURCE = /\.(?:[cm]?[jt]sx?|py|go|rb|java|kt|cs|rs)$/i;
 const TEST = /(?:^|\/)(?:__tests__|__mocks__|fixtures|tests?)\/|\b(?:test|spec|fixture|mock)s?[.-][^/]+$/i;
-const DB_PATH = /(?:^|\/)(?:prisma|migrations?|sql|query-services?|cron)(?:\/|$)|\.(?:sql|prisma)$|(?:^|\/)(?:[^/]+[-_.])?(?:sql|queries|query|cron|schema|migration)\.[cm]?[jt]sx?$/i;
+const DB_PATH = /(?:^|\/)(?:database|db|prisma|migrations?|sql|query-services?|cron)(?:\/|$)|\.(?:sql|prisma)$|(?:^|\/)(?:[^/]+[-_.])?(?:sql|queries|query|cron|schema|migration)\.[cm]?[jt]sx?$/i;
+const WORKFLOW = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
 const DB_CONFIG = /(?:^|\/)(?:vercel\.json|wrangler\.(?:toml|jsonc?)|[^/]*(?:schedule|cron)[^/]*\.(?:ya?ml|json|toml))$/i;
 const DB_CODE = /\b(?:SELECT\s+[\s\S]{0,500}?\s+FROM|INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+[\w."']+\s+SET|(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX)|NOT\s+EXISTS\s*\(|PrismaClient|prisma\s*\.\s*(?:sql|raw|join|empty)\b|\$\s*(?:queryRaw(?:Unsafe)?|executeRaw(?:Unsafe)?|transaction)\b)|['"](?:@prisma\/client|drizzle-orm(?:\/[^'"]*)?|sequelize|typeorm|knex|kysely|sqlalchemy|psycopg(?:2)?|pg)['"]|\.\s*(?:findUnique(?:OrThrow)?|findFirst(?:OrThrow)?|findMany|findByPk|createMany(?:AndReturn)?|updateMany(?:AndReturn)?|deleteMany|upsert|groupBy)\s*(?:\?\.)?\s*\(|\b(?:prisma|orm|db|tx|trx|client)\s*(?:\?\.|\.)[\w\s$.?]*(?:\.\s*)?(?:aggregate|count|query|execute|select|insert|update|delete|create)\s*\(/i;
-const SCHEDULE = /\b(?:cron|crons|schedule|scheduled|crontab)\b/i;
+const SCHEDULE = /\b(?:cron|crons|schedule|scheduled|crontab|CronJob|cronSchedule)\b/i;
 const IMPORT = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"]([^'"\r\n]+)['"]/g;
 
 function localGit(worktree) {
@@ -67,8 +68,11 @@ function version(git, commit) {
     const resolved = new Set();
     for (const spec of specs) {
       const relative = spec.startsWith(".");
-      if (!relative && !/^[@~]\//.test(spec)) continue;
-      const names = [relative ? posix.normalize(posix.join(posix.dirname(file), spec)) : spec.slice(2)];
+      const alias = /^[@~]\//.test(spec);
+      const scoped = /^@[^/]+\/[^/]+\//.test(spec);
+      if (!relative && !alias && !scoped) continue;
+      const names = [relative ? posix.normalize(posix.join(posix.dirname(file), spec)) : spec.slice(spec.indexOf("/") + 1)];
+      if (scoped) names.push(names[0].replace(/^([^/]+)\//, "$1/src/"));
       if (/\.[cm]?js$/.test(names[0])) names.push(names[0].replace(/\.[cm]?js$/, ""));
       const candidates = names.flatMap(name => [name, ...extensions.flatMap(ext => [name + ext, `${name}/index${ext}`])]);
       const index = files();
@@ -86,6 +90,7 @@ function version(git, commit) {
     return DB_CODE.test(source) ? "SQL or ORM query" : null;
   }
   const inspected = new Map();
+  const importCache = new Map();
   return {
     read, signature,
     dependencies(file, entry) {
@@ -101,7 +106,8 @@ function version(git, commit) {
           return name;
         }
         if (object?.mode?.startsWith("100") && !/^0+$/.test(object.oid)) {
-          for (const target of imports(name, read(object.oid))) pending.push([target, files().get(target)]);
+          if (!importCache.has(name)) importCache.set(name, imports(name, read(object.oid)));
+          for (const target of importCache.get(name)) pending.push([target, files().get(target)]);
         }
       }
       inspected.set(file, null);
@@ -115,7 +121,11 @@ function scheduleChanged(file, entry, before, after) {
   const left = read(before, entry.before);
   const right = read(after, entry.after);
   if (posix.basename(file) === "vercel.json") {
-    return JSON.stringify(left ? JSON.parse(left).crons : null) !== JSON.stringify(right ? JSON.parse(right).crons : null);
+    return JSON.stringify(JSON.parse(left || "{}").crons ?? []) !== JSON.stringify(JSON.parse(right || "{}").crons ?? []);
+  }
+  if (WORKFLOW.test(file)) {
+    const schedule = source => source.split(/\r?\n/).filter(line => /^\s*(?:schedule:|-?\s*cron:)/.test(line)).join("\n");
+    return schedule(left) !== schedule(right);
   }
   return SCHEDULE.test(left) || SCHEDULE.test(right);
 }
@@ -134,7 +144,7 @@ export function classifyDatabaseChange({ worktree, git = localGit(worktree), bas
     let reason;
     if ([entry.before.mode, entry.after.mode].includes("160000")) reason = "submodule changed";
     else if (DB_PATH.test(file)) reason = "database or scheduled job path";
-    else if (DB_CONFIG.test(file) && scheduleChanged(file, entry, before, after)) reason = "schedule changed";
+    else if ((DB_CONFIG.test(file) || WORKFLOW.test(file)) && scheduleChanged(file, entry, before, after)) reason = "schedule changed";
     else if (SOURCE.test(file)) {
       reason = after.signature(file, entry.after) ?? before.signature(file, entry.before);
       if (!reason) {
@@ -185,7 +195,8 @@ function workloadProblems(workload, comparison) {
 }
 
 function costProblems(cost, workload, comparison, requiredFlag) {
-  const valid = sameRevision(cost, comparison) && nonempty(cost.seed) && nonempty(cost.run) && nonempty(cost.flag)
+  const valid = sameRevision(cost, comparison) && nonempty(cost.seed) && cost.seedScale === "production"
+    && nonempty(cost.seedEvidence) && nonempty(cost.run) && nonempty(cost.runEvidence) && nonempty(cost.flag)
     && (!requiredFlag || cost.flag === requiredFlag) && Array.isArray(cost.measurements);
   const problems = [];
   for (const { id, benchmark } of workload.statements) {
@@ -205,8 +216,8 @@ function costProblems(cost, workload, comparison, requiredFlag) {
 }
 
 /** Confirm every changed source and affected statement has a manifest and four reproducible measurement cells. */
-export function checkDatabaseChange({ workload, cost, requiredFlag, ...input }) {
-  const comparison = classifyDatabaseChange(input);
+export function checkDatabaseChange({ workload, cost, requiredFlag, comparison = null, ...input }) {
+  comparison ??= classifyDatabaseChange(input);
   if (!comparison.changes.length) return { ...comparison, problems: [], costProblems: [] };
   const problems = workloadProblems(workload, comparison);
   const measurementProblems = problems.length ? [] : costProblems(cost, workload, comparison, requiredFlag);
@@ -218,4 +229,7 @@ export function readDatabaseEvidence(file) {
   return evidenceObject(readEvidence(file));
 }
 
-export const DATABASE_REVIEW_ROLE = ROLE;
+/** Screen local design plans before a query change reaches implementation. */
+export function databaseDesignNeeded(text) {
+  return /\b(?:raw SQL|SQL|Prisma|ORM|PostgreSQL|database|schema migration|migrations?|cron|schedule cadence|query (?:helper|service|plan)|database schema)\b/i.test(text);
+}

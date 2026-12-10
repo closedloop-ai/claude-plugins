@@ -36,6 +36,8 @@ import { reusableReviewRoles } from "./review-impact.mjs";
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+const { DATABASE_REVIEW_ROLE } = await vibeCore("lib/handoff/scripts/database-change-gate.mjs");
+const { databaseFindingProblems, databasePublicationProblems } = await vibeCore("lib/handoff/scripts/database-publication.mjs");
 const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -186,8 +188,12 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const checkedRuns = readEvidence(runs);
   const runsEvidence = parseRunsEvidence(runs, checkedRuns.text);
   const reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest);
-  const verified = reviewReceiptProblems(parsedReceipts, source, { reusableRoles, worktree });
-  const reviewProblems = [...verified.problems, ...reviewFindingProblems({ source, findings: verified.findings }, source)];
+  const database = databasePublicationProblems({ worktree, base: targets.base.oid, head: source.head, bodyText, binding });
+  if (database.problems.length) throw new Error(database.problems.join(", "));
+  const verified = reviewReceiptProblems(parsedReceipts, source, { reusableRoles, worktree, database: Boolean(database.changes.length) });
+  const otherFindings = verified.findings.filter(finding => finding.role !== DATABASE_REVIEW_ROLE);
+  const reviewProblems = [...verified.problems, ...reviewFindingProblems({ source, findings: otherFindings }, source),
+    ...databaseFindingProblems(worktree, { source, findings: verified.findings }, database)];
   if (reviewProblems.length) throw new Error(reviewProblems.join("; "));
   // A body that verified a citation is bound below by the fingerprint of the bytes read here.
   const cited = new Map();
