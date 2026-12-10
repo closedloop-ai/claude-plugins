@@ -438,9 +438,18 @@ function recordCandidates(board, file) {
   board.collisions = [...edges.values()];
 }
 
-function candidateRepository(board, tickets) {
-  const repos = new Set(tickets.map(ticket => repositoryKey(board.surfaces?.[ticket]?.repo)));
-  return repos.size === 1 ? repos.values().next().value : null;
+function knownRepositories(repositories) {
+  return [...new Set(repositories.map(repositoryKey).filter(Boolean))].sort();
+}
+
+function soleRepository(repositories) {
+  return repositories.length === 1 ? repositories[0] : null;
+}
+
+/** Ticket-specific grouping evidence takes precedence over an inferred program repository. */
+function repositoryCandidates(board, tickets, programRepositories) {
+  const candidates = knownRepositories(tickets.map(ticket => board.surfaces?.[ticket]?.repo));
+  return candidates.length ? candidates : programRepositories;
 }
 
 /** A local launch can resolve its origin even before its managed worktree has been created. */
@@ -450,15 +459,38 @@ function localWriterRepository({ where, worktree }) {
   catch { return null; }
 }
 
+/** An explicit unit or PR repository wins over the assigned writer's launch origin. */
+function unitAdmissionRepository(board, unit) {
+  const writer = board.writers[unit.writer];
+  return unitRepository(unit, writer) ?? (writer ? localWriterRepository(writer) : null);
+}
+
+/** Current program repository evidence from acknowledged work and the active PR watch set. */
+function programRepositories(orchDir, board) {
+  const repositories = [
+    ...Object.values(board.writers).filter(row => !row.retiredAt).map(row => row.repo),
+    ...Object.values(board.units).filter(unit => !unit.closed).map(unit => unitRepository(unit, board.writers[unit.writer])),
+  ];
+  const prs = path.join(orchDir, "prs.txt");
+  if (existsSync(prs)) {
+    for (const line of readFileSync(prs, "utf8").split(/\r?\n/)) {
+      const [repo, number] = line.trim().split(/\s+/);
+      if (/^\d+$/.test(number ?? "")) repositories.push(repo);
+    }
+  }
+  return knownRepositories(repositories);
+}
+
 /** Open units claim their members in their PR repository. Writers retain any separate repository assignment. */
-function activeOwners(orchDir, board) {
+function activeOwners(orchDir, board, repositories = []) {
+  const inferred = tickets => soleRepository(repositoryCandidates(board, tickets, repositories));
   const units = Object.entries(board.units).map(([name, unit]) => [name, { ...unit,
-    repo: unitRepository(unit, board.writers[unit.writer]) ?? candidateRepository(board, unit.tickets),
+    repo: unitAdmissionRepository(board, unit) ?? inferred(unit.tickets),
   }]);
   const owners = units.filter(([, unit]) => !unit.closed).map(([name, unit]) => ({ ...unit, unit: name, label: "unit " + name }));
   for (const [writer, row] of Object.entries(board.writers)) {
     if (row.retiredAt || abandonedWriter(orchDir, writer, row)) continue;
-    const repo = repositoryKey(row.repo) ?? localWriterRepository(row) ?? candidateRepository(board, row.tickets ?? []);
+    const repo = repositoryKey(row.repo) ?? localWriterRepository(row) ?? inferred(row.tickets ?? []);
     const ownedUnits = units.filter(([, unit]) => unit.writer === writer && (!repo || !unit.repo || repo === unit.repo));
     const tickets = (row.tickets ?? []).filter(ticket => !ownedUnits.some(([, unit]) => unit.tickets.includes(ticket)));
     const unresolved = !row.tickets?.length && ownedUnits.length === 0;
@@ -477,16 +509,21 @@ function requireAssignmentStatus(orchDir, tickets, writer) {
   if (problems.length) throw new Error(problems.join("; "));
 }
 
-/** Authorize only the concrete conflicting assignments covered by this operator decision. */
-function admit(orchDir, board, { unit, writer, tickets, repo, placementOnly = false, changes = [] }, values, at) {
+/** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
+function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [] }, values, at) {
   const conflicts = [...changes];
   const target = unit ? "unit " + unit : "writer " + writer;
-  repo = repositoryKey(repo) ?? candidateRepository(board, tickets);
-  if (writer && !repo) throw new Error(`Cannot determine the repository for writer ${writer}; record --repo <owner/repo> or supply grouping evidence for its repository.`);
-  for (const owner of activeOwners(orchDir, board)) {
+  const repositories = programRepositories(orchDir, board);
+  const row = board.writers[writer] ?? {};
+  const candidates = repositoryCandidates(board, scopeTickets, repositories);
+  repo = repositoryKey(repo) ?? repositoryKey(row.repo) ?? localWriterRepository(row) ?? soleRepository(candidates);
+  if (writer && !repo && candidates.length > 1) {
+    throw new Error(`Cannot determine the repository for ${target}; the evidence names multiple repositories (${candidates.join(", ")}). Pass --repo <owner/repo> or supply a worktree with its origin.`);
+  }
+  for (const owner of activeOwners(orchDir, board, repositories)) {
     if (unit && owner.unit === unit || writer && owner.writer === writer && (!unit || !owner.unit)) continue;
+    // With either repository unknown, run the ordinary ownership and grouping checks.
     if (repo && owner.repo && repo !== owner.repo) continue;
-    if (writer && !owner.repo) throw new Error(`Cannot determine the repository for ${owner.label}; record --repo <owner/repo> before assigning ${tickets.join(", ")}.`);
     if (!placementOnly && owner.unresolved) {
       conflicts.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
     }
@@ -518,13 +555,14 @@ function admit(orchDir, board, { unit, writer, tickets, repo, placementOnly = fa
     }
   }
   const outstanding = [...new Set(conflicts)].filter(conflict => !permitted.has(conflict));
-  if (!outstanding.length) return;
+  if (!outstanding.length) return repo;
   const reason = values["separate-reason"]?.trim();
   if (!reason) throw new Error(outstanding.join("; ") + ". To separate, record --separate-reason <operator words>.");
   const rulings = path.join(orchDir, "rulings.md");
   const source = existsSync(rulings) && separationRuling(readFileSync(rulings, "utf8"), reason, tickets);
   if (!source) throw new Error("The separate reason must quote an operator ruling in rulings.md for this ticket assignment.");
   (board.separations ??= []).push({ target, unit, writer, ...(repo ? { repo } : {}), tickets, conflicts: outstanding, reason, source, at });
+  return repo;
 }
 
 function programRulings(orchDir) {
@@ -597,9 +635,12 @@ function recordUnit(orchDir, board, name, values, at) {
     const problem = writerPlacementProblem(board.placements, unit.writer, assigned, { rulings: programRulings(orchDir), worktree: board.writers[unit.writer]?.worktree });
     if (problem) throw new Error(problem);
   }
-  if (assigned.length) admit(orchDir, board, { unit: name, writer: unit.writer, tickets: assigned,
-    repo: unitRepository(unit, board.writers[unit.writer]) ?? candidateRepository(board, unit.tickets), changes }, values, at);
-  if (unit.writer) requireAssignmentStatus(orchDir, assigned, board.writers[unit.writer] ?? {});
+  if (assigned.length) {
+    const repo = admit(orchDir, board, { unit: name, writer: unit.writer, tickets: assigned, scopeTickets: unit.tickets,
+      repo: unitAdmissionRepository(board, unit), changes }, values, at);
+    const row = board.writers[unit.writer] ?? {};
+    if (unit.writer) requireAssignmentStatus(orchDir, assigned, { ...row, repo: row.repo ?? repo });
+  }
   board.units[name] = unit;
   const change = previous ? (added.length ? `folded ${added.join(", ")}` : "updated") : "started";
   write(orchDir, board, `unit ${name} ${change}: ${unit.tickets.join(", ")}`, at);
@@ -958,10 +999,12 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     for (const [key, next] of Object.entries({ pr: values.pr, worktree, branch, repo: values.repo })) {
       if (row[key] && next && next !== row[key]) changes.push(`writer ${name} already owns ${key} ${row[key]}; requested ${next}`);
     }
-    if (taking.length || changes.length) admit(orchDir, board, { writer: name, tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
-      repo: repo ?? candidateRepository(board, [...(row.tickets ?? []), ...taking]), changes }, values, at);
-    requireAssignmentStatus(orchDir, [...new Set([...named, ...taking])], { repo, pr: values.pr ?? row.pr });
-    const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: repo === row.repo ? undefined : repo ?? undefined, branch: branch === row.branch ? undefined : branch,
+    let admittedRepo = repo;
+    if (taking.length || changes.length) admittedRepo = admit(orchDir, board, { writer: name,
+      tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
+      scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at);
+    requireAssignmentStatus(orchDir, [...new Set([...named, ...taking])], { repo: repo ?? admittedRepo, pr: values.pr ?? row.pr });
+    const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
       head: values.head, ready: values.ready, status: values.status, runtime: values.runtime, worktree, where: values.where })
       .filter(([, value]) => value !== undefined));
     if (named.length > 0) update.tickets = [...new Set([...(row.tickets ?? []), ...named])];

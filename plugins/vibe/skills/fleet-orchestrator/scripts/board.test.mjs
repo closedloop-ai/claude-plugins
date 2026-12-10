@@ -162,13 +162,60 @@ test('writer admission compares repositories before shared ticket ownership', (t
   const local = run([dir, 'writer', 'local', '--tickets', 'ISS-2', '--where', 'local', '--worktree', worktree]);
   assert.equal(local.status, 0, local.stderr);
   const current = JSON.parse(readFileSync(boardFile, 'utf8'));
-  assert.equal(current.writers.local.repo, 'o/checkout');
+  assert.equal(current.writers.local.repo, undefined, 'the inferred launch repository is not a recorded PR repository');
+  const attached = run([dir, 'writer', 'local', '--repo', 'o/delivery', '--pr', '19']);
+  assert.equal(attached.status, 0, attached.stderr);
+  const updated = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(updated.writers.local.repo, 'o/delivery');
 
-  delete current.surfaces['ISS-3'].repo;
-  writeFileSync(boardFile, JSON.stringify(current));
-  const unknown = run([dir, 'writer', 'unknown', '--tickets', 'ISS-3']);
-  assert.equal(unknown.status, 2);
-  assert.match(unknown.stderr, /cannot determine (?:the )?repository for writer unknown.*--repo/i);
+  delete updated.surfaces['ISS-3'].repo;
+  writeFileSync(boardFile, JSON.stringify(updated));
+  const ambiguous = run([dir, 'writer', 'ambiguous', '--tickets', 'ISS-3']);
+  assert.equal(ambiguous.status, 2, ambiguous.stderr);
+  assert.match(ambiguous.stderr, /cannot determine the repository for writer ambiguous.*multiple repositories.*--repo/i);
+});
+
+test('legacy writer admission uses one established program repository and refuses only ambiguous fallback', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  placeLocal(t, dir, 'ISS-3');
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  for (const ticket of ['ISS-1', 'ISS-2', 'ISS-3']) delete board.surfaces[ticket].repo;
+  writeFileSync(boardFile, JSON.stringify(board));
+
+  const initial = run([dir, 'writer', 'legacy', '--tickets', 'ISS-1']);
+  assert.equal(initial.status, 0, initial.stderr);
+  const duplicate = run([dir, 'writer', 'duplicate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
+  assert.match(duplicate.stderr, /ISS-1 already belongs to writer legacy/);
+
+  const prs = path.join(dir, 'prs.txt');
+  writeFileSync(prs, 'o/r 7\nO/R 8\n');
+  const distinct = run([dir, 'writer', 'distinct', '--tickets', 'ISS-2']);
+  assert.equal(distinct.status, 0, distinct.stderr);
+  assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).writers.distinct.repo, undefined);
+  const crossRepo = run([dir, 'writer', 'separate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
+  assert.equal(crossRepo.status, 0, crossRepo.stderr);
+
+  const unscoped = run([dir, 'writer', 'unscoped', '--tickets', 'ISS-3']);
+  assert.match(unscoped.stderr, /cannot determine the repository for writer unscoped.*multiple repositories.*--repo/i);
+  const explicit = run([dir, 'writer', 'explicit', '--tickets', 'ISS-3', '--repo', 'o/r']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+});
+
+test('writer admission refuses conflicting ticket repository evidence without an explicit target', (t) => {
+  const dir = tempDir(t);
+  placeLocal(t, dir, 'ISS-2');
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  board.surfaces['ISS-2'].repo = 'o/elsewhere';
+  writeFileSync(boardFile, JSON.stringify(board));
+  const args = [dir, 'writer', 'multi', '--tickets', 'ISS-1,ISS-2'];
+  const ambiguous = run(args);
+  assert.equal(ambiguous.status, 2, ambiguous.stderr);
+  assert.match(ambiguous.stderr, /multiple repositories \(o\/elsewhere, o\/r\)/);
+  const explicit = run([...args, '--repo', 'o/r']);
+  assert.equal(explicit.status, 0, explicit.stderr);
 });
 
 test('writer assignment uses the selected option in the recorded operator answer', (t) => {

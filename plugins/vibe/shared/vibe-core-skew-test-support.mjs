@@ -25,16 +25,18 @@ export const CORE_CONTRACTS = shim.SHIM_CONTRACTS;
 /** The slim core's tri-state lookup of the vibe a session uses. */
 export const { vibeLookup } = await import(pathToFileURL(path.join(CORE_SOURCE, "shared", "vibe-install.mjs")).href);
 
-/** Every event core's hooks.json registers, with the entry file (relative to core's root) its command runs. */
-export const ENTRIES = Object.freeze(Object.fromEntries(Object.entries(JSON.parse(readFileSync(path.join(CORE_SOURCE, "hooks", "hooks.json"), "utf8")).hooks)
-  .map(([event, groups]) => {
-    const commands = groups.flatMap((group) => group.hooks.map((hook) => hook.command));
-    assert.equal(commands.length, 1, `${event} registers one command`);
-    const entry = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/.exec(commands[0])?.[1];
-    assert.ok(entry, `${event}'s command runs one file under the plugin root: ${commands[0]}`);
-    return [event, entry];
-  })));
-export const EVENTS = Object.freeze(Object.keys(ENTRIES));
+// Exercise the same hook events across install layouts and versions. The bundle tests cover the full registry.
+export const EVENTS = Object.freeze(["PreToolUse", "PostToolUse", "PreCompact", "UserPromptSubmit", "Stop", "SessionStart"]);
+const hooks = JSON.parse(readFileSync(path.join(CORE_SOURCE, "hooks", "hooks.json"), "utf8")).hooks;
+const entries = Object.fromEntries(EVENTS.map((event) => {
+  const commands = (hooks[event] ?? []).flatMap((group) => group.hooks.map((hook) => hook.command));
+  assert.equal(commands.length, 1, `${event} registers one command`);
+  const command = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/(hooks\/dispatch\.mjs)" (\w+)$/.exec(commands[0]);
+  assert.ok(command, `${event}'s command runs the generic dispatcher: ${commands[0]}`);
+  const [, script, argument] = command;
+  assert.equal(argument, event, `${event}'s command supplies its registered event`);
+  return [event, { script, argument }];
+}));
 
 const SENTINEL = "\u0000reason\u0000";
 const [NOTICE_HEAD, NOTICE_TAIL] = degradedNotice(SENTINEL).split(SENTINEL);
@@ -152,7 +154,7 @@ export function machine(t, layout, vibes = []) {
     },
     /** Runs `event`'s hook entry file of the core at `coreRoot` with `input` merged into a minimal event. */
     run(event, input = {}, coreRoot = core) {
-      return runEntry(path.join(coreRoot, ENTRIES[event]), { session_id: "skew-session", hook_event_name: event, cwd: project, ...input },
+      return runEntry(coreRoot, event, { session_id: "skew-session", hook_event_name: event, cwd: project, ...input },
         { cwd: project, home });
     },
   };
@@ -160,12 +162,13 @@ export function machine(t, layout, vibes = []) {
   return m;
 }
 
-/** Runs hook file `file` as a harness does: `event` as JSON on stdin, from `cwd`, with HOME at `home`. */
-export function runEntry(file, event, { cwd, home }) {
+/** Runs the manifest's command for `event` with its argument and `input` on stdin, isolated under `home`. */
+export function runEntry(coreRoot, event, input, { cwd, home }) {
+  const { script, argument } = entries[event];
   const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".codex") };
   for (const key of ["CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID"]) Reflect.deleteProperty(env, key);
   // The bound is for a hung child only; nothing asserts on time.
-  return spawnSync(process.execPath, [file], { cwd, env, input: JSON.stringify(event), encoding: "utf8", timeout: 60_000 });
+  return spawnSync(process.execPath, [path.join(coreRoot, script), argument], { cwd, env, input: JSON.stringify(input), encoding: "utf8", timeout: 60_000 });
 }
 
 /**

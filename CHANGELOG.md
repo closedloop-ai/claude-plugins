@@ -10,9 +10,10 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-15808: Check fleet ticket overlap within the target repository and refuse a writer assignment when its repository cannot be established.
+- ISS-15808: Check fleet ticket overlap within the target repository. Infer a missing repository from the writer's worktree or a single known program repository. Keep legacy overlap checks when no repository is known, and refuse when several are possible and the assignment supplies no way to distinguish them.
 - ISS-15808: Use the selected option from a recorded operator answer to authorize a scoped parallel writer assignment.
 - ISS-15808: Reload idle Codex writers in place and include the original session and the program's configured remote host in turn and replacement briefs.
+- Follow the generic dispatcher in hook contract and version-skew tests, including checks for the kill guard, foreground waits, and away and back prompts.
 
 ### vibe-core v1.0.19
 

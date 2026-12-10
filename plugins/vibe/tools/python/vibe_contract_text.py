@@ -53,20 +53,27 @@ def agent(name: str) -> str:
 
 
 def hook_guard_routed(plugin: Path, event: str, guard: str, tool: str | None = None) -> bool:
-    """Whether vibe's hooks run `guard` for `event` (for `tool`, when given, through its matcher and route).
+    """Whether the registered core dispatcher reaches Vibe's guard for the event and optional tool.
 
-    `plugin` is vibe's root; its hooks.json ships in the vibe-core plugin beside it (one command per event), and the
-    guard modules it routes to live in vibe's own hooks directory.
+    Core registers one generic command per event. Vibe's runtime owns the event handler and tool routes.
     """
-    entries = json.loads((plugin.parent / "vibe-core" / "hooks" / "hooks.json").read_text())["hooks"][event]
-    commands = [(entry.get("matcher", ""), hook["command"]) for entry in entries for hook in entry["hooks"]]
+    core_hooks = plugin.parent / "vibe-core" / "hooks"
+    entries = json.loads((core_hooks / "hooks.json").read_text())["hooks"].get(event, [])
+    commands = [(entry.get("matcher"), hook) for entry in entries for hook in entry["hooks"]]
     if len(commands) != 1:
         return False
-    matcher, command = commands[0]
-    script = re.search(r"hooks/([\w.-]+\.mjs)", command)
-    if script is None or (tool is not None and tool not in matcher.split("|")):
+    matcher, hook = commands[0]
+    if tool is not None and matcher not in (None, "", "*") and tool not in matcher.split("|"):
         return False
-    source = (plugin / "hooks" / script.group(1)).read_text()
+    if hook != {"type": "command", "command": f'node "${{CLAUDE_PLUGIN_ROOT}}/hooks/dispatch.mjs" {event}'}:
+        return False
+    if "await runEvent(process.argv[2]);" not in (core_hooks / "dispatch.mjs").read_text():
+        return False
+    runtime = (plugin / "hooks" / "runtime.mjs").read_text()
+    handler = re.search(rf'^\s*{re.escape(event)}:.*?import\("\./([\w.-]+\.mjs)"\)', runtime, re.MULTILINE)
+    if handler is None:
+        return False
+    source = (plugin / "hooks" / handler.group(1)).read_text()
     if tool is None:
         return f'name: "{guard}"' in source
     route = re.search(rf"\b{re.escape(tool)}: Object\.freeze\(\[(.*?)\]\)", source, re.DOTALL)
