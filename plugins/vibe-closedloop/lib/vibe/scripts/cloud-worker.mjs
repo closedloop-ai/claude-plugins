@@ -442,10 +442,10 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
   const readDeadline = enteredAt >= deadline ? enteredAt + COMMAND_MS : deadline;
   const readRemote = (action, payload) => {
     const remaining = readDeadline - now();
-    if (remaining <= 0) {
+    if (remaining < 0) {
       throw Object.assign(new Error("the validation wall budget expired before the provider read"), { code: CloudCallError.Timeout });
     }
-    return remote(action, payload, { timeout: Math.min(RETRIED_MS, remaining), retryTimeouts: false });
+    return remote(action, payload, { timeout: Math.max(1, Math.min(RETRIED_MS, remaining)), retryTimeouts: false });
   };
   return async (read) => {
     let backoff = 1000;

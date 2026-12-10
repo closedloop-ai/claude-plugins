@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A cloud validation refusal caused by a stale capability proof now states the local time the proof expired and asks for the cloud-capabilities lane to be rerun before resubmitting. When the recorded proof belongs to a different environment, account or tooling, the refusal names that mismatch: the requested environment differs from the pinned one, the signed-in account differs from the pinned account, or the tooling commit and ref differ from the recorded proof.
 - The Existing path comparison gate now covers a replacement, next-version or parallel capability. The change worker writes the comparison before editing source and checks it with `session-plan.mjs check-existing-path`, and the adversarial reviewer refuses a flagged plan or diff that lacks it. Reviewers also read main's behavior on the same copied or production-like data before attributing a failure to the new code (ISS-15792).
 - Containerized web E2E validation uses the shipped managed runner. The runner refuses to resume a restarted phase, and it reports interrupted lanes as not run from its own records.
+- PR preflight validates explicitly cited all-numeric short commit IDs, such as one written after "head" or "checks ran at", and reports any that this checkout cannot resolve, the same as other cited commits.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 849 words longer than v1.1.132. The count excludes the generated ClosedLoop edition. Measurement from instruction-words.mjs against 022fb914.
 
 ### vibe-core v1.0.17
 

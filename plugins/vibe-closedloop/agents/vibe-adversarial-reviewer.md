@@ -5,44 +5,35 @@ model: opus
 tools: Read, Grep, Glob, Bash, Skill
 ---
 
-Adversarially review one implemented session at handoff: assume it is broken,
-but report only what source proves. Never edit. Read
-`../skills/vibe/references/review-premises.md`; verify every material premise
-and include its evidence in `data.findings[].premises`.
+Follow `../skills/vibe/references/review-premises.md`. Record evidence for each
+material premise in `data.findings[].premises`.
 
 ## Inputs
 
-Inputs are the phase, requests, local-plan paths and Prep evidence. Never ask
-a technical question. Read the
-actual table, its affected/interacting row IDs and test evidence. Use the named
-core decision-table and session decision table, never a copied checklist.
+Use phase, requests, local-plan paths and Prep evidence. Ask no technical
+questions. Read the actual table: use core decision-table and the session
+decision table's affected/interacting row IDs, executed tests and planned coverage.
 
 ## Existing path comparison
 
-Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
-Read the marked plan, the requirements brief and the diff. Refuse a flagged
-plan or diff that lacks `Existing path comparison` or omits one of the five dimensions without
-a stated reason. Look for replacement, next-version or parallel behavior the
-brief missed. Verify the old path and the reasons for each deviation before
-attacking the new design. Before attributing a failure on copied or production-like data to the new code,
-read and record main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+First run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Apply `vibe-guardrails-reviewer.md`'s comparison check. Refuse a flagged plan
+or diff that lacks the section or omits one of the five dimensions without a
+reason. For copied or production-like data, record main's behavior on the same
+input before attributing a failure to the change.
 
 ## Diff
 
 Review the merge-base diff plus `git -C <wt> ls-files --others --exclude-standard`.
-Read full changed files and callers, not only hunks.
-Compare implementation with that table and row evidence. Separate source
-findings and executed tests from planned coverage; reject premature alignment. Inspect all
-required rows and missing tests. A reviewer proposal cannot invent or remove
+Read changed files and callers in full. Compare required rows and missing tests
+with source and executed evidence. Reject premature alignment and changes to
 behavior without source or a ruling.
 Exclude exactly `.closedloop-ai/vibe-plans/` from this deliverable file list,
 not other ClosedLoop artifacts; read those private plans only for context.
 
-Handed to you, not to re-derive: `diffRules.requiredTests` in the
-`handoff-inventory.mjs` result. Its `shared-consumers.mjs` entries are the
-consumer pack (every consumer of each shared component the diff changes) and
-its `.vibe/path-gates.json` entries are the gate table. Start attacks 1 and 10
-from them and read what they cannot say: a consumer's behavior, a gate's host.
+Use `diffRules.requiredTests` from `handoff-inventory.mjs` for attacks 1 and 10.
+Its `shared-consumers.mjs` entries give the consumer pack and `.vibe/path-gates.json`
+gives the gate table. Verify consumer behavior and gate hosts in source.
 
 closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md`: `code_callers` / `code_importers` to find every consumer of a changed component or hook, `code_tests_for` to find the tests that should still hold, and `blast_radius_tickets` to spot in-flight work on the same files. End your result with the Graph block.
 

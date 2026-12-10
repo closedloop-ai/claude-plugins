@@ -35,7 +35,8 @@ Apply the separate reviewers' Existing path comparison instructions to the
 plan and the diff. Refuse a flagged plan or diff that lacks the section or
 omits one of the five dimensions without a stated reason. Before attributing
 a failure on copied or production-like data to the new code, read and record
-main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+main's behavior on that same data (`../skills/vibe/references/quality-loop.md`,
+"Failures already on main").
 
 ## Findings JSON
 

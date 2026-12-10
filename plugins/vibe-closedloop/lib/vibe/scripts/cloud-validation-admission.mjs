@@ -282,10 +282,9 @@ export async function visibleRun(remote, receipt, {waitForVisibility, deadline, 
     } catch (error) {
       if (!(error instanceof IncompleteRunInventory) || !waitForVisibility) throw error;
     }
-    const remaining = deadline - now();
-    if (remaining > 0) await sleep(Math.min(pollMs, remaining));
     const observedAt = now();
     if (observedAt >= deadline) return {unknownAt:observedAt};
+    await sleep(Math.min(pollMs, deadline - observedAt));
   }
 }
 

@@ -27,8 +27,10 @@ export function pluginUpdateProblem(argv, { codex, run = execFileSync, pause = p
         pause(RETRY_PAUSES_MS[attempt]);
         continue;
       }
+      const detail = firstLine(error.stderr) || error.message;
+      if (!codex) return `${argv.slice(0, 4).join(" ")} failed: ${detail}`;
       const retry = updateCommandText(argv);
-      return `${retry} failed: ${firstLine(error.stderr) || error.message}. To retry, run \`${retry}\`.`;
+      return `${retry} failed: ${detail}. To retry, run \`${retry}\`.`;
     }
   }
 }
