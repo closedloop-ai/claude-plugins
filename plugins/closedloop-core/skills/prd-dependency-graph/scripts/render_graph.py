@@ -216,15 +216,16 @@ def gaps_for_column(c, columns, pos):
 
 
 def route(edges, col, columns, pos):
+    """Route edges in input order, with separate ports for each link between a pair."""
     out_ports = defaultdict(list)
     in_ports = defaultdict(list)
-    for s, d in edges:
-        out_ports[s].append(d)
-        in_ports[d].append(s)
-    for s in out_ports:
-        out_ports[s].sort(key=lambda d: pos[d][1])
-    for d in in_ports:
-        in_ports[d].sort(key=lambda s: pos[s][1])
+    for index, (s, d) in enumerate(edges):
+        out_ports[s].append(index)
+        in_ports[d].append(index)
+    for port_ids in out_ports.values():
+        port_ids.sort(key=lambda index: pos[edges[index][1]][1])
+    for port_ids in in_ports.values():
+        port_ids.sort(key=lambda index: pos[edges[index][0]][1])
 
     def port_y(nid, index, count):
         x, y, h = pos[nid]
@@ -233,11 +234,11 @@ def route(edges, col, columns, pos):
 
     lane_use = defaultdict(int)
     paths = []
-    for s, d in edges:
+    for index, (s, d) in enumerate(edges):
         sx, sy, sh = pos[s]
         dx, dy, dh = pos[d]
-        y1 = port_y(s, out_ports[s].index(d), len(out_ports[s]))
-        y2 = port_y(d, in_ports[d].index(s), len(in_ports[d]))
+        y1 = port_y(s, out_ports[s].index(index), len(out_ports[s]))
+        y2 = port_y(d, in_ports[d].index(index), len(in_ports[d]))
         cs, cd = col[s], col[d]
         if cs == cd:
             xm = sx + BOX_W / 2 + (lane_use[("v", s)] * LANE_STEP)
@@ -847,8 +848,7 @@ JS = JS_SRC.replace("__DG_VERSION__", VERSION)
 def build_svg(data):
     all_nodes = data["nodes"]
     blocks = [tuple(e) for e in data["edges"]]
-    produces = [tuple(e) for e in data.get("produces") or [] if tuple(e) not in set(blocks)]
-    produces_set = set(produces)
+    produces = [tuple(e) for e in data.get("produces") or []]
     edges = blocks + produces
     me = data.get("me")
     linked_ids = {x for e in edges for x in e}
@@ -912,8 +912,7 @@ def build_svg(data):
                    f'<text x="{px + 34}" y="54" class="small">{esc(open_text)}</text>')
         px += 60 + 7 * len(open_text)
     if produces:
-        root_ids = sorted({s for s, _ in produces})
-        produces_text = f"{', '.join(root_ids)} produces the ticket (PRODUCES link)"
+        produces_text = "Dotted arrow: parent produces child (PRODUCES link)"
         out.append(f'<line class="legend-produces" x1="{px}" y1="50" x2="{px + 26}" y2="50"/>'
                    f'<text x="{px + 34}" y="54" class="small">{esc(produces_text)}</text>')
         px += 60 + 7 * len(produces_text)
@@ -932,8 +931,8 @@ def build_svg(data):
         out.append(f'<text x="{LEFT + c * (BOX_W + COL_GAP)}" y="{TOP - 20}" class="small">{esc(label)}</text>')
 
     out.append('<g class="edges">')
-    for s, d, dpath in paths:
-        if (s, d) in produces_set:
+    for index, (s, d, dpath) in enumerate(paths):
+        if index >= len(blocks):
             cls = "edge produces"
         elif (s, d) in open_edges:
             cls = "edge open"
@@ -963,8 +962,8 @@ def build_svg(data):
     return "\n".join(out), n_tickets, len(blocks)
 
 
-HELP = ('<p class="depgraph-help">Hover a ticket: upstream (blocks it) in <span class="k-up">purple</span>, '
-        'downstream (it blocks) in <span class="k-down">teal</span>. Click to pin and show the whole chain; '
+HELP = ('<p class="depgraph-help">Hover a ticket to see incoming links in <span class="k-up">purple</span> '
+        'and outgoing links in <span class="k-down">teal</span>. Click to pin and show the whole chain; '
         'Esc or clicking empty space clears. Shift while hovering also shows the whole chain. Tab moves between '
         'tickets and Enter pins. Double-click opens the ticket. Zoom with the + and − buttons, '
         'pinch, or Ctrl/Cmd + scroll. The graph opens zoomed to fit; click the percentage to fit it again. '
@@ -1111,7 +1110,7 @@ def main():
 
     data = load(args.input, args.graph)
     if args.print_columns:
-        all_edges = data["edges"] + [e for e in data["produces"] if e not in data["edges"]]
+        all_edges = data["edges"] + data["produces"]
         linked_ids = {x for e in all_edges for x in e}
         linked = [n for n in data["nodes"] if n["id"] in linked_ids]
         col = assign_columns(linked, all_edges)
