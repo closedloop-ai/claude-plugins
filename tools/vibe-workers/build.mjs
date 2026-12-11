@@ -11,6 +11,9 @@ const vibeDir = resolve(toolDir, "../../plugins/vibe");
 // The vibe modules the hooks run (lib/**, hooks/**) and the process-identity helper: loaded from vibe's own root at run time.
 const RUN_TIME_MODULES = /^(?:lib|hooks)\/|^shared\/process-identity\.mjs$/;
 const vibeCoreLoader = resolve(toolDir, "../../plugins/vibe/shared/vibe-core.mjs");
+// Only these entry points use the AST parser. Build them together so esbuild
+// emits the pinned compiler in one runtime chunk, leaving other workers independent.
+const compilerEntries = ["main-sync", entries.parser];
 
 // A module under vibe's lib/ or hooks/ is loaded from vibe's own root at run time, never inlined, so a bundled
 // copy cannot diverge from the module the hooks run and its import.meta.url and module-level state stay vibe's
@@ -72,24 +75,32 @@ await buildBundles({
   build,
   toolDir,
   outdir,
-  isEntry: (file) => entries.workers.some(name => file === `${name}.ts`),
-  // The bundled compiler parser initializes its filesystem adapter using CommonJS path globals.
+  isEntry: (file) => entries.workers.some(name => !compilerEntries.includes(name) && file === `${name}.ts`),
   banner,
   extra: { plugins: [loadVibeCoreAtRunTime] },
 });
-await build({
-  entryPoints: [resolve(toolDir, `src/${entries.parser}.ts`)],
-  outfile: resolve(outdir, "qa-impact-parser.mjs"),
+const compilerBuild = await build({
+  entryPoints: compilerEntries.map(name => resolve(toolDir, `src/${name}.ts`)),
+  outdir,
+  outExtension: { ".js": ".mjs" },
+  chunkNames: "parser-[hash]",
   absWorkingDir: toolDir,
   bundle: true,
+  splitting: true,
   minify: true,
+  metafile: true,
   platform: "node",
   format: "esm",
   target: "node18",
+  // The compiler initializes its filesystem adapter with CommonJS path globals.
   banner: { js: banner },
   plugins: [loadVibeCoreAtRunTime],
 });
-console.log(`built the bundled QA-impact parser to ${outdir}`);
+console.log(`built main-sync and QA-impact with a shared parser to ${outdir}`);
+const compilerOutputs = Object.entries(compilerBuild.metafile.outputs).filter(([, output]) =>
+  Object.keys(output.inputs).some(input => input.endsWith("/typescript/lib/typescript.js")));
+for (const [file, output] of compilerOutputs) console.log(`TypeScript compiler output: ${file} (${output.bytes} bytes)`);
+if (compilerOutputs.length !== 1) console.warn(`expected one TypeScript compiler output, found ${compilerOutputs.length}`);
 // Preserve the bundled Apache notice while removing its upstream whitespace-only comment lines.
 for (const name of readdirSync(outdir).filter((file) => file.endsWith(".mjs"))) {
   const path = resolve(outdir, name);

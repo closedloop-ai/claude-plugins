@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { frozenGlobalInputAffectsRender, frozenInputs } from "./frozen-render.mjs";
+import { frozenAffectedStoryFiles, frozenGlobalInputAffectsRender, frozenInputs } from "./frozen-render.mjs";
 import { lockfileChangesImporterResolution } from "./lockfile-manifest.mjs";
 import { run } from "./diff-rules-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
@@ -150,6 +150,27 @@ const ANALYTICS_DESIGN_SYSTEM_LINK = `
         specifier: workspace:*
         version: link:../design-system`;
 
+test("the fast empty selection leaves unrelated changed blobs unread (ISS-14395)", () => {
+  const story = "apps/storybook/stories/one.stories.tsx";
+  const local = "docs/unrelated.md";
+  const reads = [];
+  const read = (file) => {
+    reads.push(file);
+    return file === story ? 'export default { title: "Composites v1.0/One" };' : null;
+  };
+  const files = new Set([story, local]);
+  assert.deepEqual(frozenAffectedStoryFiles({
+    changed: [{ path: local }],
+    stories: [story],
+    baseFiles: files,
+    headFiles: files,
+    baseText: read,
+    headText: read,
+  }), []);
+  assert.ok(reads.includes(story));
+  assert.ok(!reads.includes(local));
+});
+
 test("a lockfile edit that only rewrites specifiers or adds a workspace link changes no Storybook resolution (ISS-14395)", () => {
   assert.equal(changes({ storybookSpecifier: "^6.3.0" }), false);
   // ISS-13467's lockfile hunk: an importer Storybook reaches gains a link to a workspace package.
@@ -169,6 +190,26 @@ test("a resolved change Storybook can reach counts, directly, through a workspac
   assert.equal(lockfileChangesImporterResolution(lockfile(), aliased, ROOTS), true, "npm alias resolves under its target name");
   const settings = lockfile().replace("autoInstallPeers: true", "autoInstallPeers: false");
   assert.equal(lockfileChangesImporterResolution(lockfile(), settings, ROOTS), true, "lockfile settings");
+});
+
+test("a changed patch contributes to frozen inputs only when its package is reachable (ISS-14395)", (t) => {
+  const patched = (patches) => lockfile().replace("  excludeLinksFromLockfile: false\n",
+    `  excludeLinksFromLockfile: false\n\npatchedDependencies:\n${patches}\n`);
+  const original = patched("  tslib@2.8.1: original-hash\n  zod@4.3.6: original-hash");
+  const unrelated = patched("  tslib@2.8.1: original-hash\n  zod@4.3.6: new-hash");
+  const reachable = patched("  tslib@2.8.1: new-hash\n  zod@4.3.6: original-hash");
+  const story = "apps/storybook/stories/one.stories.tsx";
+  const fixture = run(t, { base: {
+    [story]: 'export default { title: "Composites v1.0/One" };\nexport const Default = {};\n',
+    [LOCKFILE]: original,
+  }, head: { [LOCKFILE]: reachable } });
+  assert.ok(fixture.blocking.some(({ rule }) => rule === "frozen-render"));
+  const digest = frozenInputs(fixture.checkout, fixture.baseSha, [story]);
+  writeFileSync(path.join(fixture.checkout, LOCKFILE), unrelated);
+  const unrelatedDigest = frozenInputs(fixture.checkout, fixture.baseSha, [story]);
+  assert.notEqual(unrelatedDigest, digest);
+  writeFileSync(path.join(fixture.checkout, LOCKFILE), original);
+  assert.equal(frozenInputs(fixture.checkout, fixture.baseSha, [story]), unrelatedDigest);
 });
 
 test("an unreadable, added, removed or reshaped lockfile counts as a change (ISS-14395)", () => {

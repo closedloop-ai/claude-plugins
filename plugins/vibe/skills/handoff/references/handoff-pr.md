@@ -111,6 +111,15 @@ then records a private witness bound to the source. In fleet, pass
 accepted visual findings. Supply only the evidence that has to be collected
 now. If the operator approved publishing with a missing capture, disclose it
 in the PR body as `Vibe gate override: <ticket>: visual QA: "<operator words>"`.
+
+For a follow-up on the session's open PR, the dated operator entry cited by
+`targetedTestsRuling` can explicitly state `Frozen render: not run`. Record
+`frozenRender` in the verifier evidence with `status: "not-run"`, the current
+`commit`, the `ruling` ID, a one-line `reason`, and the inventory's exact
+`frozenRenderFiles` as `storyFiles`. Include
+`Frozen render: not run under <ruling ID> (<reason>).` in the PR body.
+Evidence of unchanged frozen inputs still carries forward through the existing
+render digest.
 This exception covers absent captures. Supply any existing findings for normal
 verification. A later source change
 invalidates it; finish the affected handoff steps and rerun this gate. The

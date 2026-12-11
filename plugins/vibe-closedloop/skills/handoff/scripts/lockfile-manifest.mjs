@@ -818,12 +818,15 @@ export function lockfileChangesImporterResolution(before, after, roots) {
 /** One lockfile document's resolution for `roots`, as one comparable string; throws on a shape it cannot read. */
 export function importerResolution(text, roots) {
   const lock = parseLock(text);
-  const parts = [`settings ${rawBlock(lock.sections.get("settings"))}`];
+  const parts = ["lockfileVersion", "settings"].map(field => `${field} ${rawBlock(lock.sections.get(field))}`);
+  const patchBlock = lock.sections.get("patchedDependencies");
+  if (!supportedMappingHeader(patchBlock)) throw new Error("unsupported pnpm patchedDependencies mapping");
+  const patches = nested(patchBlock, 2);
   const refs = [];
   const seenImporters = new Set();
   const importers = roots.filter((root) => lock.importers.has(root));
-  while (importers.length) {
-    const importer = importers.shift();
+  for (let index = 0; index < importers.length; index++) {
+    const importer = importers[index];
     if (seenImporters.has(importer)) continue;
     seenImporters.add(importer);
     for (const [field, category] of nested(lock.importers.get(importer), 4)) {
@@ -847,8 +850,13 @@ export function importerResolution(text, roots) {
     }
   }
   const seen = new Set();
-  while (refs.length) {
-    const ref = refs.shift();
+  for (let index = 0; index < refs.length; index++) {
+    const ref = refs[index];
+    // pnpm keys a patch by package or package@version, outside the package and
+    // snapshot maps. Only include patches a reachable reference can use.
+    for (const patch of [ref.name, `${ref.name}@${ref.version.split("(")[0]}`]) {
+      if (patches.has(patch)) parts.push(`patch ${patch} ${rawBlock(patches.get(patch))}`);
+    }
     const keys = resolvedKeys(lock, ref);
     if (keys.length === 0) parts.push(`unresolved ${ref.name}@${ref.version}`);
     for (const [section, key] of keys) {

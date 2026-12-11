@@ -47,14 +47,25 @@ const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mj
 const { passedGateHeads, proofGateProblems, proofTicketText, recordGatePass } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
 const { e2eGateProblems } = await vibeCore("lib/handoff/scripts/e2e-gate-check.mjs");
 const { OVERRIDE_CHECKS, overriddenChecks, quotedGateOverride, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const FETCH_TIMEOUT_MS = 120_000;
+const AUDIT_TIMEOUT_MS = 120_000;
+// Inventory can deepen a shallow checkout and run its existing fallback searches.
+const INVENTORY_TIMEOUT_MS = 40 * 60_000;
 
 /** Refresh the checkout's default comparison branch before recording a publication witness. */
 function fetchDefaultBranch(worktree) {
   const branch = handoffDefaultBranch(worktree);
-  const result = spawnSync("git", ["-C", worktree, "fetch", "--quiet", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`], { encoding: "utf8" });
+  const result = spawnSync("git", ["-C", worktree, "fetch", "--quiet", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+    { encoding: "utf8", timeout: FETCH_TIMEOUT_MS });
+  reportStepTimeout(result, `current ${branch} fetch`, FETCH_TIMEOUT_MS);
   if (result.status !== 0) {
     throw new Error(`current ${branch} fetch failed: ${String(result.stderr || result.error?.message || result.stdout).trim().split("\n")[0]}`);
   }
+}
+
+/** Preserve the step's identity when spawnSync returns a timeout with empty output. */
+function reportStepTimeout(result, step, timeout) {
+  if (result.error?.code === "ETIMEDOUT") throw new Error(`${step} timed out after ${timeout / 1000}s`, { cause: result.error });
 }
 
 /** The criteria audit's unit review arguments: the review of the completed work and the PRD and plan bodies it reads. */
@@ -277,14 +288,17 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (ticket) {
     const criteria = runScript(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "criteria-audit.mjs"),
       "--bound-inputs", "--worktree", worktree, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--at", "head",
-      ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans }), ...(rulings ? ["--rulings", rulings] : [])], childOptions);
+      ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans }), ...(rulings ? ["--rulings", rulings] : [])],
+      { ...childOptions, timeout: AUDIT_TIMEOUT_MS });
+    reportStepTimeout(criteria, "acceptance criteria audit", AUDIT_TIMEOUT_MS);
     if (criteria.status !== 0) throw new Error(`acceptance criteria audit failed: ${criteria.stdout || criteria.stderr}`);
   }
   const args = [path.join(path.dirname(fileURLToPath(import.meta.url)), "handoff-inventory.mjs"),
     "--bound-inputs", "--worktree", worktree, "--phase", "pull-request", "--body", body, "--runs", checkedRuns.fingerprint.path, "--runs-sha256", checkedRuns.fingerprint.sha256,
     "--commit", execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     ...(ticket ? ["--ticket", ticket] : []), ...(rulings ? ["--rulings", rulings] : []), ...members.flatMap((member) => ["--ticket", member.slice(member.indexOf("=") + 1)])];
-  const result = runScript(process.execPath, args, { ...childOptions, maxBuffer: 64 * 1024 * 1024 });
+  const result = runScript(process.execPath, args, { ...childOptions, maxBuffer: 64 * 1024 * 1024, timeout: INVENTORY_TIMEOUT_MS });
+  reportStepTimeout(result, "pull-request inventory", INVENTORY_TIMEOUT_MS);
   let inventory;
   try { inventory = capturedJson(result.stdout); }
   catch { throw new Error(`pull-request inventory failed: ${result.stderr || result.stdout}`); }
@@ -299,6 +313,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
       ...(inventory?.runLeftovers?.paths ?? []), inventory?.runLeftovers?.fix,
       inventory?.publicationProblem, ...(inventory?.v1Stories ?? []),
       ...(inventory?.retitledStories ?? []).filter(({ replacement }) => replacement === null),
+      inventory?.diffRules?.frozenRenderDisposition?.problem,
       ...(inventory?.diffRules?.blocking ?? []), ...(inventory?.decisionTableProblems ?? []),
       ...(inventory?.prBodyProblems ?? []), ...(inventory?.prEvidenceProblems ?? []),
     ].filter(Boolean);

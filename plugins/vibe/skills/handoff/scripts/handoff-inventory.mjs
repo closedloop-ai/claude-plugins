@@ -117,6 +117,7 @@ import { classifyHandoffPath, DEFAULT_PATH_POLICY, DEFAULT_POLICY_SOURCE, PathDi
 import { runDiffRules, sessionInternalIds } from "./diff-rules.mjs";
 import { fileRuleCache, hashParts, readInventoryCache, rulesVersion, writeInventoryCache } from "./inventory-cache.mjs";
 import { buildInventoryBundle } from "./inventory-bundle.mjs";
+import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { isPortableSurfaceAllowlistEdit, portableSurfaceChecker } from "./prototype-allowlist.mjs";
 import { loadOpenPrs, proofCorpusBase, pullRequestFacts } from "./pr-facts.mjs";
 import {
@@ -129,6 +130,7 @@ import {
 } from "./storybook-taxonomy.mjs";
 import { localFixPaths } from "./local-fix-paths.mjs";
 import { frozenStoryMoves, storyRenames } from "./frozen-story-moves.mjs";
+import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { boundEvidenceReader, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
@@ -137,8 +139,10 @@ const { assertVibeCreatedWorktree, readSessionRecord, sessionRecordPath } = awai
 const { parseLeadBinding, sessionBinding, useProofBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
+const { codeHost } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+const GIT_READ_TIMEOUT_MS = 30_000;
 const BRANCH_PREFIX = "vibe/";
 
 // The sole implementation writer owns frontend and backend changes;
@@ -309,8 +313,10 @@ const result = withStableSource(worktree, (source) => {
   }
   const { diffRules } = computed;
   const prFacts = values.phase === "build" ? null : readPullRequestFacts(diffRules);
+  const frozenDisposition = frozenRenderDisposition(diffRules.frozenRenderFiles);
   const deferredToHandoff = values.phase === "build" ? diffRules.blocking.filter((finding) => HANDOFF_ONLY_RULES.has(finding.rule)) : [];
-  const diffRulesBlocking = diffRules.blocking.filter((finding) => !deferredToHandoff.includes(finding));
+  const diffRulesBlocking = diffRules.blocking.filter((finding) => !deferredToHandoff.includes(finding) &&
+    !(frozenDisposition?.disclosure && finding.rule === "frozen-render"));
   const decisionTables = decisionTableProblems(worktree);
   // Item 144 (AC-91): an undeclared git-ignored executable a run left in the recipe's run scope; main sync passes it.
   const leftovers = runLeftovers(worktree);
@@ -373,6 +379,8 @@ const result = withStableSource(worktree, (source) => {
     frozenStoryMoves: frozenMoves.moves,
     ...(frozenMoves.problems.length ? { frozenStoryMoveProblems: frozenMoves.problems } : {}),
     diffRules: { blocking: diffRulesBlocking, deferredToHandoff, requiredTests: diffRules.requiredTests, requiredChecks: diffRules.requiredChecks,
+      ...(diffRules.frozenRenderFiles ? { frozenRenderFiles: diffRules.frozenRenderFiles } : {}),
+      ...(frozenDisposition ? { frozenRenderDisposition: frozenDisposition } : {}),
       ...(diffRules.flagRetirements ? { flagRetirements: diffRules.flagRetirements } : {}) },
     decisionTableProblems: decisionTables,
     decisionTableReadyForHandoff: decisionTables.length === 0,
@@ -382,14 +390,68 @@ const result = withStableSource(worktree, (source) => {
     ...prFacts,
   };
   return result;
-  function git(args, timeoutMs) {
-    return execFileSync("git", args, {
-      cwd: worktree,
-      encoding: "utf8",
-      maxBuffer: GIT_MAX_BUFFER,
-      ...(timeoutMs ? { timeout: timeoutMs } : {}),
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+
+  // Read the ruling and live PR outside the inventory cache. Neither a stale
+  // ruling nor an overlap fixture can authorize skipping work on a new head.
+  function frozenRenderDisposition(storyFiles) {
+    const row = inputs.runs?.frozenRender;
+    if (values.phase !== "pull-request" || !storyFiles?.length || !row) return undefined;
+    const problem = (message) => ({ problem: message });
+    const { id, problems } = targetedTestsRuling(inputs.runs, {
+      ticketText: inputs.tickets.join("\n"), rulingsText: inputs.rulings, frozenRender: true,
+    });
+    if (!id) return problem(problems[0] ?? "Frozen render needs an explicit operator ruling");
+    if (values.commit !== source.head || !leftByRuling(row, id, source.head) ||
+      git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])) {
+      return problem("Frozen render needs a not-run row with a reason and ruling at the clean published commit");
+    }
+    const ruledFiles = new Set(Array.isArray(row.storyFiles) ? row.storyFiles : []);
+    if (ruledFiles.size !== storyFiles.length || ruledFiles.size !== row.storyFiles?.length ||
+      !storyFiles.every(file => ruledFiles.has(file))) {
+      return problem("Frozen render ruling row must list the exact affected story files");
+    }
+    if (/\r|\n/.test(row.reason)) return problem("Frozen render needs a one-line reason");
+    const disclosure = `Frozen render: not run under ${id} (${row.reason.trim()}).`;
+    if (inputs.body === undefined || !visibleMarkdownLines(inputs.body).some(line => line.replace(/^- /, "") === disclosure)) {
+      return problem(`PR body must include: ${disclosure}`);
+    }
+    const pr = record?.pullRequest;
+    try {
+      if (pr && record.branch === branch && Number.isSafeInteger(pr.number) && pr.number > 0 &&
+        /^[a-f0-9]{40}$/.test(pr.head) && pr.head !== source.head) {
+        const host = codeHost({ worktree });
+        if (host.repository === pr.repo) {
+          const live = host.pullRequest(pr.number, "number,state,headRefName,headRefOid,baseRefName,isCrossRepository");
+          if (live.number === pr.number && live.state === "OPEN" && live.headRefName === branch &&
+            live.baseRefName === getComparison().branch && live.isCrossRepository !== true &&
+            /^[a-f0-9]{40}$/.test(live.headRefOid)) {
+            git(["merge-base", "--is-ancestor", pr.head, live.headRefOid]);
+            git(["merge-base", "--is-ancestor", live.headRefOid, source.head]);
+            return { status: row.status, commit: row.commit, ruling: id, storyFiles, disclosure };
+          }
+        }
+      }
+    } catch {
+      return problem("Could not verify the session's open PR and its head ancestry");
+    }
+    return problem("Frozen render ruling applies to a follow-up of the session's open PR");
+  }
+
+  function git(args, timeoutMs = GIT_READ_TIMEOUT_MS) {
+    try {
+      return execFileSync("git", args, {
+        cwd: worktree,
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BUFFER,
+        timeout: timeoutMs,
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+    } catch (error) {
+      // Some reads have a fallback for missing Git data. Keep timeouts visible
+      // even on those paths.
+      if (error.code === "ETIMEDOUT") process.stderr.write(`inventory git ${args[0]} timed out after ${timeoutMs / 1000}s\n`);
+      throw error;
+    }
   }
 
   function getComparison() {

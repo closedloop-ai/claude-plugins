@@ -272,6 +272,10 @@ historical evidence; a table made now is not proof it existed before.
 Once the writer has begun a scoped request, every session-scoped worker brief
 includes the same path, current request, affected and interacting prior row IDs,
 and current findings; operational helpers do not author its rows.
+A large plan is easier to resume when the writer gets one executable phase
+at a time. Include the bound plan path, phase heading, row IDs, and the
+evidence that completes that phase. Start the next request from the saved
+checkpoint and the same plan and table.
 Read the actual table before code, advice or review; a returned path, checkbox
 or placeholder is not evidence that it exists or represents the behavior.
 Only the writer authors/extends it. Before session creation, requirements and
@@ -298,7 +302,13 @@ a question for the person.
 Keep implementation evidence, executed existing-test evidence and missing
 tests separate: planned tests are not coverage. `Required Tests` maps stable
 row IDs to the invariant, positive control, wrong-input/mixed-state negative
-case and real production boundary. Vibe and handoff never author tests,
+case and real production boundary. When an acceptance criterion names several
+paths, record a check for each path, such as fresh launch and restore, each
+agent runtime, or the API and CLI views of the same data. Name the executed
+case and result for each in the Checks log. For an absence assertion, link the
+matching `testIntegrityProofs` entry by file, case, and assertion location so a
+reviewer can verify its failing mutation and restored pass.
+Vibe and handoff never author tests,
 fixtures or snapshots without a top-level pull-request or `testsRequired` grant; the writer
 only repairs existing ones its change broke (`guardrails.md`, "Tests"), and
 existing tests run at handoff. A
