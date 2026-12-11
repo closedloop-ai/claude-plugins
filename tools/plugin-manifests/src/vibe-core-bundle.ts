@@ -61,11 +61,10 @@ export const HOOK_COMMAND_STUBS = Object.freeze(["hooks/protected-write-guard.mj
  */
 export const STUB_FILES = Object.freeze([
   ...[
-    "activation-test-support", "activation", "agent-guard", "app-binary-guard", "away-protocol", "command-calls",
-    "command-segments", "context-guard", "delivery-placement-guard", "fleet-resume", "foreground-guard",
-    "hook-dispatch", "hook-session-scope", "kill-guard", "merge-guard", "pause-guard", "plugin-version-guard",
-    "pr-create-guard", "program-change", "protected-write-guard", "question-guard", "shell-safety-guard",
-    "skill-transcript", "unit-status-guard",
+    "activation-test-support", "activation", "app-binary-guard", "away-protocol", "command-calls",
+    "command-segments", "context-guard", "fleet-resume", "foreground-guard", "hook-dispatch", "hook-session-scope",
+    "kill-guard", "merge-guard", "pause-guard", "program-change", "protected-write-guard", "shell-safety-guard",
+    "skill-transcript",
   ].map((name) => `hooks/${name}.mjs`),
   ...[
     "liveness", "work-dir",

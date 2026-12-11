@@ -128,6 +128,30 @@ test('stale running writer accepts ordinary steers and stays stale until reload 
   writeFileSync(f.promptFile, 'continue');
 });
 
+test('reload reaches an active writer that started in the checkout before vibe new', async (t) => {
+  const f = reloadFixture(t);
+  const git = (...args) => execFileSync('git', ['-C', f.dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
+  git('commit', '--allow-empty', '-qm', 'base');
+  const worktree = join(f.dir, '.claude', 'worktrees', 'vibe-next');
+  git('worktree', 'add', '-qb', 'vibe/next', worktree);
+  const privateDir = git('-C', worktree, 'rev-parse', '--absolute-git-dir');
+  writeFileSync(join(privateDir, 'vibe-session.json'), JSON.stringify({ status: 'active', branch: 'vibe/next', slug: 'next',
+    ticket: f.saved.ticket, liveTicketCreatedBySession: false, operator: { id: 'fixture', email: 'test@example.invalid' },
+    baseCommit: git('rev-parse', 'HEAD'), createdAt: '2026-12-10T12:00:00Z' }));
+  saveState(f.dir, 'w1', { ...f.saved, cwd: worktree });
+  const control = { identityOf: () => 'fixture identity' };
+  const response = cwd => stubClient({
+    'thread/read': { thread: { id: 'T1', cwd, status: { type: 'active' } } },
+    'thread/turns/list': { data: [{ id: 'U1', status: 'inProgress' }] },
+    'thread/items/list': { data: [] }, 'turn/steer': () => ({ turnId: 'U1' }),
+  });
+  const options = { ...parseCli(['reload', f.dir, 'w1']), pluginRoot: f.pluginRoot };
+  await assert.rejects(sessions.deliverReload(options, { client: response(tmpdir()), control, ...f.lockDirs }), /working directory is unverified/);
+  const client = response(realpathSync(f.dir));
+  await sessions.deliverReload(options, { client, control, identityOf: control.identityOf, ...f.lockDirs });
+  assert.equal(client.calls.find(call => call.method === 'turn/steer')?.params.expectedTurnId, 'U1');
+});
+
 test('idle migration updates the load record after actor acknowledgements and replays retained work', async (t) => {
   const f = reloadFixture(t); const server = reloadServer(f);
   writeFileSync(join(f.dir, 'board.json'), '{"w1":"unchanged"}');

@@ -173,6 +173,26 @@ test('an active remote writer can receive an ordinary steer with older skill evi
   assert.ok(f.argv(result).includes('steer'));
 });
 
+test('remote session steer and reload use an already-running writer on an older target release', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteRoot = join(f.root, 'remote-vibe');
+  remotePlugin(remoteRoot, '1.0.85', true);
+  const remoteState = join(f.root, 'remote', 'sessions');
+  mkdirSync(remoteState, { recursive: true });
+  writeFileSync(join(remoteState, 'w1.json'), JSON.stringify({ threadId: 'remote-writer', cwd: '/wt',
+    loadedSkill: { ...loadEvidence('remote-writer'), version: '1.0.84' } }));
+  writeFileSync(f.prompt, 'Please stop after the current check.\n');
+  const env = { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot };
+  for (const [command, extra] of [['steer', ['--prompt-file', f.prompt]], ['reload', []]]) {
+    const result = f.run(['remote', 'session', command, 'w1', ...extra], env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.argv(result).slice(1, 4), [command, remoteState, 'w1']);
+    assert.deepEqual(f.argv(result).slice(-2), ['--plugin-root', remoteRoot]);
+  }
+});
+
 test('a remote session ships the scripts and prompt file and runs in the remote state dir', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));

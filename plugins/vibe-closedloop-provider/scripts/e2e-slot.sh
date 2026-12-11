@@ -8,6 +8,7 @@
 # twice, so with --head the run refuses unless HEAD is that commit, at entry and after waiting.
 L=/tmp/cl-e2e.lock
 Q=/tmp/cl-e2e.queue
+last_owner="$L.last-owner"
 
 requested_head=
 if [ "$1" = --head ]; then
@@ -72,6 +73,32 @@ check_tested_head() {
   fi
 }
 
+# Check published host ports, not container-only ports. The tab-separated Docker
+# fields preserve containers without a Compose label and cover IPv4 and IPv6.
+published_port_holders() {
+  local containers db_port=${E2E_POSTGRES_HOST_PORT:-55432}
+  case $db_port in *[!0-9]*|'') echo "e2e-slot: invalid E2E_POSTGRES_HOST_PORT: $db_port" >&2; return 1 ;; esac
+  containers=$(docker ps --format '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Ports}}') || return 1
+  printf '%s\n' "$containers" | awk -F '\t' -v db="$db_port" '
+    BEGIN { ports[3000] = 1; ports[3002] = 1; ports[db + 0] = 1 }
+    {
+      count = split($3, bindings, ", ")
+      for (port in ports) {
+        for (i = 1; i <= count; i++) {
+          if (bindings[i] !~ /:[0-9]+(-[0-9]+)?->/) continue
+          split(bindings[i], mapping, "->")
+          sub(/^.*:/, "", mapping[1])
+          ends = split(mapping[1], range, "-")
+          if (port >= range[1] + 0 && port <= range[ends] + 0) {
+            printf "port %s held by container %s%s\n", port, $1, ($2 == "" ? "" : " (compose project " $2 ")")
+            break
+          }
+        }
+      }
+    }
+  '
+}
+
 # Refuse a dirty worktree before it occupies the queue. Recheck after waiting so
 # a checkout or edit made while queued cannot run under the captured SHA.
 check_tested_head || exit 1
@@ -96,6 +123,15 @@ rm -f "$ticket"
 echo $$ > $L/pid; echo "$owner since $(date '+%H:%M')" > $L/owner
 trap 'rm -rf $L' EXIT; trap 'rm -rf $L; exit 143' INT TERM
 check_tested_head || exit 1
+holders=$(published_port_holders) || { echo 'e2e-slot: could not check Docker published ports' >&2; exit 1; }
+if [ -n "$holders" ]; then
+  if [ -f "$last_owner" ] && [ ! -L "$last_owner" ]; then
+    printf 'e2e-slot: previous owner %s\n' "$(head -1 "$last_owner")" >&2
+  fi
+  printf 'e2e-slot: %s\n' "$holders" >&2
+  exit 1
+fi
+rm -f "$last_owner"
 if $native_desktop; then
   unset CLOSEDLOOP_API_KEY
   api_env="$worktree/apps/api/.env.local"
@@ -111,5 +147,20 @@ if $native_desktop; then
   export LIVEBLOCKS_SECRET="$liveblocks_secret"
   unset liveblocks_secret
 fi
+keep_up=false
+for arg in "$@"; do
+  if [ "$arg" = --keep-up ]; then keep_up=true; break; fi
+done
+if $keep_up; then
+  printf '%s requested --keep-up at %s\n' "$owner" "$(date '+%H:%M')" >> "$L/owner"
+  tail -1 "$L/owner" > "$L/kept-owner" && mv -f "$L/kept-owner" "$last_owner" || exit 1
+fi
 echo "e2e-slot: testing $(git -C "$worktree" rev-parse HEAD)"
 "$@"
+result=$?
+if $keep_up; then
+  if tail -1 "$L/owner" > "$L/kept-owner" && published_port_holders >> "$L/kept-owner"; then
+    mv -f "$L/kept-owner" "$last_owner"
+  fi
+fi
+exit $result
