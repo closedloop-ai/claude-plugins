@@ -10,6 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Changed
 
+- ISS-15850: Keep idle remote shipments and the unit review free of the advisory helper's dependencies, and acquire an unticketed E2E slot with a recorded warning.
 - ISS-15850: Policy refusals in vibe scripts warn with a suggested route, append a countable record to `vibe-policy-advisories.jsonl` and print a `VIBE_POLICY_ADVISORY` alert line, then continue: unadmitted heavy payloads and fleet or native lanes, unticketed E2E slots, and commits with committed local plans. A recorded `--takeover` replaces a held program's chat binding.
 - ISS-15850: An unverified reload actor skips the skill reload with a warning and the brief is still delivered; a thread the App Server reports not loaded is resumed before its reload. After a failed remote turn, fleet.sh names recover-marker only while the prepared marker exists.
 - ISS-15850: Node Tests fail on a new policy refusal that the reviewed baseline does not list; the guardrails reviewer and handoff review ask the same question.

@@ -80,11 +80,20 @@ test("machine E2E recovery preserves foreign, partial and live-child slots", asy
   assert.ok(claimMachineSlot(slot,local,next,() => false)); assert.ok(existsSync(slot));
 });
 
-test("machine E2E CLI requires a real ticket before acquiring a slot", async () => {
+test("machine E2E CLI with no ticket warns, records the advisory and still acquires the slot", async t => {
   const {runE2e} = await import('./e2e-lock.mjs');
   const slot = path.join(root, 'missing-ticket-slot');
-  await assert.rejects(runE2e(['run','--head',SHA,'--lock-dir',path.join(root,'missing-ticket-state'),'true'],slot),/needs --ticket/);
-  assert.equal(existsSync(slot),false);
+  const marker = path.join(root, 'missing-ticket-holder');
+  const errors = []; t.mock.method(process.stderr, 'write', bytes => { errors.push(String(bytes)); return true; });
+  const copyHolder = 'require("fs").writeFileSync(process.argv[2],require("fs").readFileSync(process.argv[1]))';
+  assert.equal(await runE2e(['run','--head',SHA,'--lock-dir',path.join(root,'missing-ticket-state'),process.execPath,'-e',copyHolder,path.join(slot,'owner'),marker],slot),0);
+  const stderr = errors.join('');
+  assert.match(stderr, /Warning \[E2E_SLOT_UNTICKETED\]: E2E slot .* has no ticket label/);
+  assert.match(stderr, /^VIBE_POLICY_ADVISORY .*"code":"E2E_SLOT_UNTICKETED".*"recorded":true/m);
+  const advisories = readFileSync(path.join(worktree, '.git', 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(advisories.some(event => event.code === 'E2E_SLOT_UNTICKETED'), 'the advisory is recorded in the worktree git dir');
+  assert.equal(JSON.parse(readFileSync(marker, 'utf8')).ticket, 'unticketed', 'the command ran while this run held the machine slot');
+  assert.equal(existsSync(slot), false, 'the slot is released after the run');
 });
 
 test("a descriptive branch uses its recorded ticket", async t => {

@@ -85,7 +85,7 @@ export function migrationPlan(from, home, slug, { reusable, skip }) {
  * Runs (or with `dryRun` prints) the migration: `{ lines, refused }`. `programDirs` are created in the
  * program; `chat` is bound to it; `ops.rename` and `ops.bind` replace renameSync and bindChat (tests inject failures there).
  */
-export function migrate(from, home, slug, { dryRun = false, reusable, skip, programDirs, chat = null, takeover = false, env = process.env, ops = {} }) {
+export function migrate(from, home, slug, { dryRun = false, reusable, skip, programDirs, chat = null, takeover = false, onTakeover, env = process.env, ops = {} }) {
   const rename = ops.rename ?? renameSync;
   const bind = ops.bind ?? bindChat;
   const fromDir = path.resolve(from);
@@ -153,7 +153,7 @@ export function migrate(from, home, slug, { dryRun = false, reusable, skip, prog
     if (chat) {
       const before = captureBinding(chat, homeDir, slug, env);
       undo.push(() => restoreBinding(before, env));
-      bind(chat, homeDir, slug, env, { takeover });
+      bind(chat, homeDir, slug, env, { takeover, onTakeover });
     }
   } catch (error) {
     const failed = [];

@@ -96,6 +96,7 @@ import { vibeScriptPath } from "../../../shared/vibe-install.mjs";
 import { COMPACT_WINDOW_RANGE } from "../../../skills/vibe/scripts/session-context.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { regularJson, writeAtomic } from "../../vibe/scripts/owned-state.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 
 export const REUSABLE = ["config.env", "standing-rulings.md", "lessons.md", "handover.md", "context-guard.json", "current", "programs"];
 const PROGRAM_DIRS = ["sessions", "prompts", "requests", "findings", "evidence"];
@@ -342,7 +343,7 @@ function pluginVersionLine(programDir) {
  * program the chat resolves is open (its own, or `current` while no other chat holds it; with no chat,
  * `current`), as before bindings. The program becomes current only when the home has none.
  */
-export function startProgram(home, slug, shape, { env = process.env, chat = commandChat(env), takeover = false } = {}) {
+export function startProgram(home, slug, shape, { env = process.env, chat = commandChat(env), takeover = false, onTakeover } = {}) {
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(slug)) throw new Error(`invalid program slug ${slug}`);
   requireShape(shape);
   slug = canonicalProgram(home, slug);
@@ -358,7 +359,7 @@ export function startProgram(home, slug, shape, { env = process.env, chat = comm
   for (const name of PROGRAM_FILES) if (!existsSync(path.join(dir, name))) writeFileSync(path.join(dir, name), "");
   setShape(dir, shape);
   if (!current || current === slug) writeFileSync(path.join(home, "current"), `${slug}\n`);
-  return { dir, takenFrom: bindChat(chat, home, slug, env, { takeover }) };
+  return { dir, takenFrom: bindChat(chat, home, slug, env, { takeover, onTakeover }) };
 }
 
 /** The program `chat` is bound to in `home` when its dir still exists, else null. */
@@ -409,10 +410,10 @@ function closeSettledProgram(home, chat, env) {
 }
 
 /** Binds `chat` to `slug` in `home` for `resume <slug>`; returns the TAKEOVER and BOUND lines. Another chat's program needs `takeover`. */
-function resumeProgram(home, slug, chat, env, takeover) {
+function resumeProgram(home, slug, chat, env, takeover, onTakeover) {
   if (!existsSync(path.join(home, "programs", slug))) throw new Error(`no program ${slug} in ${home}: start it with fleet-home.mjs start ${slug} --shape no-writer|one-writer|fleet`);
   slug = canonicalProgram(home, slug);
-  const taken = chat ? bindChat(chat, home, slug, env, { takeover }) : [];
+  const taken = chat ? bindChat(chat, home, slug, env, { takeover, onTakeover }) : [];
   if (!currentProgram(home)) writeFileSync(path.join(home, "current"), `${slug}\n`);
   if (!chat) return [`NO-CHAT: this command runs outside Claude Code and Codex, so no chat is bound; ${slug} resolves only as current or through its program dir`];
   return [...taken.map((other) => `TAKEOVER ${other}: that chat ran ${slug}; if it is still open, stop it there so only this chat writes the program`), `BOUND ${slug} ${chat}`];
@@ -533,8 +534,8 @@ function scheduleLines(home, chat, env, spawnLoop) {
   return existsSync(dir) ? [scheduleWorkerCheck(dir, { env, ...(spawnLoop ? { spawnLoop } : {}) })] : [];
 }
 
-/** The command line; `spawnLoop` replaces the worker check's detached start (tests). */
-export function main(argv, env = process.env, { spawnLoop } = {}) {
+/** The command line; `spawnLoop` replaces the worker check's detached start (tests); `onTakeover` records an explicit takeover. */
+export function main(argv, env = process.env, { spawnLoop, onTakeover = recordProgramTakeover } = {}) {
   const [command, ...rest] = argv;
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
     home: { type: "string" }, from: { type: "string" }, program: { type: "string" }, shape: { type: "string" }, "dry-run": { type: "boolean" }, settled: { type: "boolean" },
@@ -551,7 +552,7 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     if (!positionals[0]) throw new Error("Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--home <fleetHome>]");
     const desk = values["questions-desk"];
     if (desk !== undefined && !DESK_ADDRESS.test(desk)) throw new Error("--questions-desk needs a teammate name or address");
-    const { dir, takenFrom } = startProgram(home, positionals[0], values.shape, { env, chat, takeover: values.takeover });
+    const { dir, takenFrom } = startProgram(home, positionals[0], values.shape, { env, chat, takeover: values.takeover, onTakeover });
     if (desk) updateProgram(dir, { questionsDesk: desk });
     print([`started ${dir}`, shapeLine(dir), ...deskLines(dir), ...takenFrom.map((other) => `TAKEOVER ${other}: that chat ran ${positionals[0]}; if it is still open, stop it there`),
       ...(chat ? [`BOUND ${positionals[0]} ${chat}`] : []), ...scheduleLines(home, chat, env, spawnLoop)]);
@@ -582,7 +583,7 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
   }
   if (command === "resume") {
     const seeded = seedLines(home);
-    const bound = positionals[0] ? resumeProgram(home, positionals[0], chat, env, values.takeover) : bindCurrent(home, chat, env);
+    const bound = positionals[0] ? resumeProgram(home, positionals[0], chat, env, values.takeover, onTakeover) : bindCurrent(home, chat, env);
     print([...seeded, ...bound, ...resumeLines(home, { env, chat }), ...scheduleLines(home, chat, env, spawnLoop)]);
     return 0;
   }
@@ -606,7 +607,7 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     const pid = Number(readOr(path.join(fromDir, "watch.lock", "pid"), "").trim());
     if (pid > 1 && alive(pid)) throw new Error(`WATCHER-LIVE ${pid}: stop the watcher for ${fromDir} first`);
     const { lines, refused } = migrate(fromDir, values.home ? home : fromDir, values.program, {
-      dryRun: values["dry-run"], reusable: REUSABLE, skip: ["programs", "current"], programDirs: PROGRAM_DIRS, chat, takeover: values.takeover, env,
+      dryRun: values["dry-run"], reusable: REUSABLE, skip: ["programs", "current"], programDirs: PROGRAM_DIRS, chat, takeover: values.takeover, onTakeover, env,
     });
     print(lines);
     return refused ? 1 : 0;
@@ -655,4 +656,10 @@ if (isEntryPoint(import.meta.url)) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(2);
   }
+}
+
+/** Records an explicit program takeover in the fleet home (orchestrator ruling 2026-12-11: ownership check, recorded takeover). */
+function recordProgramTakeover({ home, program, holders }) {
+  policyAdvisory({ code: "PROGRAM_TAKEOVER", directory: home, found: `${program} was taken over from ${holders}`,
+    suggest: "the earlier chat is told it has no program" });
 }
