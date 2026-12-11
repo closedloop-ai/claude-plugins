@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Manage vibe sessions: one git worktree per piece of work, on a
-// `vibe/<slug>` branch, with a session record kept in the worktree's private
-// git directory so it is never tracked or committed.
+// Manage Vibe's worktrees and the bookkeeping in each worktree's private Git directory.
 //
 // Usage:
 //   vibe-sessions.mjs repo
@@ -257,8 +255,6 @@ async function run(command) {
       return { session: savePrototypePublication(requireOption("worktree"), requireOption("file")) };
     case "touch":
       return { session: await worktreeCommands.touchSession() };
-    case "move-branch":
-      return { session: await worktreeCommands.moveBranch() };
     case "repair-mode":
       return { session: worktreeCommands.repairMode() };
     case "flag-snapshot":
@@ -311,7 +307,7 @@ async function run(command) {
       return worktreeCommands.discardSession();
     default:
       throw new Error(
-        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, move-branch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
+        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
       );
   }
 }

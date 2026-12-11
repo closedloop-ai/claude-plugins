@@ -93,7 +93,7 @@ test('two in-flight units that turn out related are reported as an overlap', () 
   assert.equal(lines[0], 'OVERLAP ISS-1 ISS-2: two in-flight units are related; give one owner or a merge order');
 });
 
-test('a file shared only through past changes is labelled history and only such a pair may be kept apart', () => {
+test('the orchestrator can keep related tickets apart regardless of why they are related', () => {
   const a = ticket('ISS-1', { files: ['a.ts'], historyFiles: ['old.ts'] });
   const b = ticket('ISS-2', { files: ['b.ts'], historyFiles: ['old.ts'] });
   assert.deepEqual(joinReasons(a, b), ['shared file old.ts (history)']);
@@ -102,7 +102,9 @@ test('a file shared only through past changes is labelled history and only such 
   assert.deepEqual(apart.units.map((unit) => unit.tickets), [['ISS-1'], ['ISS-2']]);
   assert.match(groupLines(apart)[0], /alone: .*kept apart: ISS-1~ISS-2 shared file old\.ts \(history\): old\.ts was a rename in 2025/);
   const strong = ticket('ISS-2', { files: ['a.ts'] });
-  assert.throws(() => groupTickets({ tickets: [a, strong], apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'not wanted' }] }), /share shared file a\.ts; only a pair related by history alone/);
+  const separated = groupTickets({ tickets: [a, strong], apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'separate releases' }] });
+  assert.deepEqual(separated.units.map((unit) => unit.tickets), [['ISS-1'], ['ISS-2']]);
+  assert.match(groupLines(separated)[0], /kept apart: ISS-1~ISS-2 shared file a\.ts: separate releases/);
 });
 
 test('pr-check fails until the PR body names every ticket in the unit, by the handoff gate\'s member rule', (t) => {

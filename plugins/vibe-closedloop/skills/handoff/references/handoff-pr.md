@@ -210,11 +210,5 @@ From then on the pull request is shepherded:
 `node ../vibe/scripts/shepherd.mjs --pr <n> --repo <owner/repo>` polls it
 every two minutes and stops on a conflict (merge main at once in final-merge
 mode, push, run it again), failed checks (the SAME writer fixes them), an
-unresolved round-one review thread, even if the writer already replied,
-a later-round thread (pass `--round-one-fixed-at`
-and `--single-review-ruling` once round one is pushed, only while that ruling
-is in force; triage it into the one follow-up ticket with
-`../vibe/scripts/review-followup.mjs`, reply with its link or why it is
-invalid, and resolve it with `review-threads.mjs`, round `later`), a merge or
-a close.
+unresolved review thread, even if the writer already replied, a merge or a close.
 <!-- end: section-10-changes -->

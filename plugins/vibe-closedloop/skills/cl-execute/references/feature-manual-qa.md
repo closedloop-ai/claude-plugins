@@ -120,8 +120,7 @@ When a scenario fails, preserve the evidence and remediate the required
 functionality under the existing execution authorization. Run focused automated
 validation and repeat affected human checkpoints. Do not defer a requirement,
 acceptance failure, broken integrated flow, or relevant regression to cleanup.
-Remediation does not authorize manual CI/review triggers or a third coordinated
-review generation.
+Manual CI or automated review triggers need explicit authorization.
 
 Append one decision-log row (Execution step 12 in
 [implementation-review-pr.md](implementation-review-pr.md)) for each checkpoint
@@ -139,8 +138,8 @@ git diff --binary $(git merge-base origin/main <head>) <head> | git patch-id --s
 
 After every PR head change, mark the overall manual-QA state stale, fetch
 `origin/main`, and compute the same patch-id at the new head. Apply the
-head-change rule in the loaded guided QA skill's `references/plan-methodology.md`
-"Rebind results after a head change", with `origin/main` as the base and the
+head-change rule in the loaded guided QA skill's `references/plan-methodology.md`,
+with `origin/main` as the base and the
 [Discovery Routes](../SKILL.md#discovery-routes) for the reach check, then
 update the owned comment as below.
 

@@ -2,6 +2,7 @@ import { mkdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkoutLocation, readWriterSummary } from "./ledger.js";
+import { readMainSyncProvenance } from "./main-sync.js";
 import { syncFixture, probeNativeGit } from "./main-sync-test-fixtures.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
@@ -66,13 +67,17 @@ describe("native checkout metadata keeps root and authorization semantics", () =
     expect(() => checkoutLocation(value.worktree)).toThrow();
   }, 30000);
 
-  it("keeps session branch ownership in the existing real writer-summary caller", () => {
+  it("shows the checked-out branch in the idle writer summary", () => {
     const value = setup();
     const source = value.sourceTurn(); source.finish();
     const before = readWriterSummary(value.worktree);
     expect(before).toMatchObject({ workerId: "fixture-source" });
-    value.git(["checkout", "-b", "vibe/other"]);
-    expect(() => readWriterSummary(value.worktree)).toThrow("Session worktree or branch changed");
+    value.git(["checkout", "-b", "renamed"]);
+    expect(readWriterSummary(value.worktree)).toMatchObject({ workerId: "fixture-source", branch: "renamed" });
+    expect(readMainSyncProvenance(value.worktree)).toBeUndefined();
+    value.record.branch = "renamed";
+    value.save();
+    expect(readMainSyncProvenance(value.worktree)).toBeUndefined();
   }, 30000);
 });
 

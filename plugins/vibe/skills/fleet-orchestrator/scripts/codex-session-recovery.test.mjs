@@ -966,12 +966,10 @@ test("a page acknowledged on a later turn of the same thread is accepted and the
   assert.equal((await server.pump()).complete, true);
 });
 
-test("a fresh fleet thread preserves the Vibe session and archives the old state", async (t) => {
+test("a fresh fleet thread accepts plain prose, records a new ticket, and archives the old state", async (t) => {
   const f = reloadFixture(t); const server = reloadServer(f);
   const recordPath = join(f.dir, '.git/vibe-session.json');
-  writeFileSync(recordPath, JSON.stringify({ ...JSON.parse(readFileSync(recordPath, 'utf8')), ticket: f.saved.ticket }));
-  const record = readFileSync(recordPath, 'utf8');
-  writeFileSync(f.promptFile, '$vibe fixture-ticket\nResume work in the existing session.');
+  writeFileSync(recordPath, JSON.stringify({ ...JSON.parse(readFileSync(recordPath, 'utf8')), ticket: f.saved.ticket, status: 'handed-off' }));
   let text;
   const client = { request: async (method, params) => {
     if (method === 'thread/start') return { thread: { id: 'T2' } };
@@ -984,21 +982,20 @@ test("a fresh fleet thread preserves the Vibe session and archives the old state
     }
     return server.client.request(method, params);
   } };
-  const options = { ...f.options('turn'), command: 'fresh', fleetContext: { program: 'example', remoteHost: 'fixture-box' } };
-  const original = readFileSync(f.promptFile, 'utf8');
-  writeFileSync(f.promptFile, '$vibe #999\nResume work in the existing session.');
-  await assert.rejects(run(client, options, f.lockDirs), /original session and ticket/);
-  assert.equal(loadState(f.dir, 'w1').threadId, f.saved.threadId);
-  writeFileSync(f.promptFile, original);
+  const options = { ...f.options('turn'), command: 'fresh', ticket: '#999', fleetContext: { program: 'example', remoteHost: 'fixture-box' } };
+  writeFileSync(f.promptFile, 'Resume work in the existing session.');
   await run(client, options, f.lockDirs);
-  assert.match(text, /^\$vibe fixture-ticket/);
+  assert.match(text, /^Resume work in the existing session\./);
   assert.match(text, /same operator's fleet orchestrator \(orchestrator\)/);
   assert.match(text, /Program: example\b/);
   assert.match(text, /Configured remote host: fixture-box\b/);
-  assert.match(text, /Writer: w1\b[\s\S]*Ticket: fixture-ticket\b[\s\S]*Branch: vibe\/original\b/);
+  assert.match(text, /Writer: w1\b[\s\S]*Ticket: #999\b[\s\S]*Branch: vibe\/original\b/);
   assert.equal(loadState(f.dir, 'w1').threadId, 'T2');
   assert.equal(loadState(f.dir, 'w1').cwd, f.saved.cwd);
-  assert.equal(readFileSync(recordPath, 'utf8'), record);
+  const record = JSON.parse(readFileSync(recordPath, 'utf8'));
+  assert.equal(record.ticket, '#999');
+  assert.equal(record.status, 'active');
+  assert.deepEqual(record.ticketHistory.map(({ from, to }) => [from, to]), [[f.saved.ticket, '#999']]);
   const archive = readdirSync(join(f.dir, 'archive'));
   assert.equal(archive.length, 1);
   assert.deepEqual(JSON.parse(readFileSync(join(f.dir, 'archive', archive[0]), 'utf8')), f.saved);

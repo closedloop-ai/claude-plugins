@@ -100,9 +100,8 @@ When the invoking thread differs, `open` performs one fail-closed transfer:
    write a private `CL_SWEEP_ROOT_TRANSFER v1` receipt. Both roots then fail
    `assert-owner`. After a crash, only the exact prepared target may roll the
    receipt phases forward; another target is an ownership conflict.
-5. Stop and independently verify every old monitor. Rebind each idle worker's
-   parent callback through the bundled native App Server helper's `rebind-parent`
-   command or the thin
+5. Stop and independently verify every old monitor. Move each idle worker's
+   parent callback using the bundled native App Server helper or the
    compatibility adapter. Preserve its App Server/Codex session, worktree,
    checkpoint, and ticket lease generation.
 6. Rotate the root lease exactly from generation `N` to `N+1`. A
@@ -114,7 +113,7 @@ When the invoking thread differs, `open` performs one fail-closed transfer:
    then may the new root reconcile callbacks and
    resume normal scheduling. The old root must reject later wakes as stale.
 
-Never adopt an active root, skip a generation, rebind an active worker, reuse a
+Never adopt an active root, skip a generation, transfer an active worker's callback, reuse a
 monitor without verified stop, skip a malformed worker manifest, move an
 ambiguous in-flight callback delivery, or infer ownership from lease expiry. If
 multiple unfinished roots claim the same project/repo/user scope, report all

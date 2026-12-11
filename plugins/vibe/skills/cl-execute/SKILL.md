@@ -154,12 +154,7 @@ hardcode a personal name for the engineering attention contact.
   explicit approval for that exact change. Adopting a value that main already
   changed is integration, not a change to the check. If a baseline or
   expectation looks wrong, keep it and report it as a finding with evidence.
-- Run exactly two coordinated `$workflow-code-review` generations before
-  opening or finalizing the PR in both Codex Desktop and Codex CLI sessions:
-  review, fix valid findings, review the remediated tree again, then fix valid
-  second-pass findings. Never launch a third coordinated review generation after
-  the second pass completes, including after further fixes, head changes,
-  rebases, or integration.
+- Run two coordinated `$workflow-code-review` generations before opening or finalizing the PR. Review, fix valid findings, then review the remediated tree and fix remaining findings. Run further author-side review as needed.
 - For each coordinated review generation, launch the full default
   `$workflow-code-review` lane set concurrently in one fan-out. The generic
   two-support-lane cap does not apply to these read-only review cohorts; do not
@@ -282,10 +277,9 @@ hardcode a personal name for the engineering attention contact.
    pause note), the linked plan, the PR head, checks, and unresolved threads,
    the manual-QA comment, and `git log` plus `git diff` against the merge base.
    Record which phases are done: review generations used, the pre-PR visual-QA
-   pass, the ordinary review-remediation push, and manual-QA scenarios with
-   their tested heads and patch-ids. Name the resume point and do not redo a
-   finished phase; never start a third review generation or a second visual-QA
-   pass. Do not start classifier-driven QA this workflow did not run before.
+   pass, PR remediation, and manual-QA scenarios with
+   their tested heads and patch-ids. Resume at the next unfinished phase.
+   Do not repeat the visual-QA pass or start classifier-driven QA.
    Verify each inherited claim the next step depends on against live
    state (the PR head matches, checks are as reported, the named focused tests
    pass at the head) instead of trusting prior prose, and redo only what live

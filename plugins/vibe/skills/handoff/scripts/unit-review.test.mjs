@@ -153,6 +153,7 @@ test("the CLI prints the gap list, exits 1 until both parts pass on every page a
     writeFileSync(body, "## Summary\nNo override.\n");
     const orch = path.join(dir, "orch");
     mkdirSync(orch);
+    writeFileSync(path.join(wt, ".git", "vibe-session.json"), JSON.stringify({ liveTicket: "ISS-9", memberTickets: ["ISS-3"] }));
     writeFileSync(path.join(orch, "board.json"), JSON.stringify({ units: { "ISS-1": { tickets: ["ISS-1", "ISS-2"], writer: "w" } } }));
     const run = () => spawnSync(process.execPath, [SCRIPT, "--worktree", wt, "--slug", "ISS-1", "--ticket", path.join(dir, "ticket.md"), "--member", `ISS-2=${path.join(dir, "member.md")}`, "--review", path.join(dir, "review.json"), "--body", body, "--at", "head", "--record", orch, "--unit", "ISS-1"], { encoding: "utf8" });
     write(rows);

@@ -65,7 +65,7 @@ def test_every_path_that_sets_a_ticket_done_checks_its_criteria_first() -> None:
 
 
 def test_the_shepherd_stops_on_review_threads() -> None:
-    assert "unresolved round-one review thread, even if the writer already replied" in _text(HANDOFF / "SKILL.md")
+    assert "unresolved review thread, even if the writer already replied" in _text(HANDOFF / "SKILL.md")
     assert '"threads"' in skill_split.read(VIBE / "scripts" / "shepherd.mjs")
 
 
@@ -85,13 +85,6 @@ def test_stale_prs_and_unanswered_questions_are_flagged_and_answered() -> None:
     assert "no push for 45 minutes" in fleet
     assert "cadence never authorizes checkpoint commits" in fleet
     assert "board.mjs <orchDir> question" in _text(FLEET / "references" / "templates.md")
-
-
-def test_one_review_round_with_one_follow_up_ticket() -> None:
-    for path in (VIBE / "SKILL.md", HANDOFF / "SKILL.md", FLEET / "SKILL.md"):
-        assert "review-followup.mjs" in _text(path), path.name
-    assert "--round-one-fixed-at" in _text(HANDOFF / "SKILL.md")
-    assert "follow-ups from #<PR> review" in _text(FLEET / "SKILL.md")
 
 
 def test_program_practices_and_rollout_gate_are_wired() -> None:

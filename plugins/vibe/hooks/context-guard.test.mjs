@@ -127,18 +127,19 @@ test("the limits come from the editable file on every call, with no restart", (t
   assert.equal(contextGuard(event, env), null);
 });
 
-test("PreCompact in a fleet-orchestrator chat prints instructions that leave the state files out of the summary", (t) => {
+test("PreCompact puts the fleet reload first and leaves saved state out of the summary", (t) => {
   const { env, event, fleetHome } = fixture(t);
   const program = path.join(fleetHome, "programs", "prog-a");
   mkdirSync(program, { recursive: true });
   writeFileSync(path.join(fleetHome, "current"), "prog-a\n");
   const preCompact = { ...event, hook_event_name: "PreCompact", trigger: "auto", custom_instructions: null };
   const text = compactionInstructions(preCompact, env);
+  assert.match(text.split("\n")[0], /FIRST next step: reload the fleet-orchestrator skill, run `fleet-home\.mjs resume` and read every READ file in order, then follow the program's handover reload steps\. Only then resume the last task\./);
   for (const name of ["rulings.md", "attention.md", "resume-log.md", "board.md"]) assert.ok(text.includes(path.join(program, name)), name);
   assert.match(text, /Do not restate what those files hold/);
-  assert.match(text, /every question to the operator that is still open/);
+  assert.match(text, /every open operator question, with its number and exact wording/);
   assert.match(text, /every operator ruling not yet written to rulings\.md/);
-  assert.match(text, /the name of every live worker, session, watcher and background job/);
+  assert.match(text, /every live worker, session, watcher and background job.*worker thread IDs and heads/);
   assert.match(text, /every promise made to the operator that is not yet kept/);
   assert.ok(text.length < 10_000, "under Claude Code's per-hook cap");
   const result = runScript(PRE_COMPACT, JSON.stringify(preCompact), env);

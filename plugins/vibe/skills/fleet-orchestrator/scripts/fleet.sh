@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|rebind|recover-marker> <name> [codex-session.mjs options]
+# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [codex-session.mjs options]
 #        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
@@ -157,7 +157,7 @@ has_option() {
   return 1
 }
 
-# Bind a fresh thread's ticket, worktree and host on the program board before dispatch.
+# Record a fresh thread's worktree, host and initial ticket before dispatch.
 admit_writer_turn() {
   local name=$1 prompt=$2 tree=$3 ticket=$4
   local admission=(--launch-brief "$prompt" --where "$where" --runtime codex)
@@ -177,7 +177,7 @@ session() {
   if [ "${1:-}" = --fleet-remote-locked ]; then locked=1; shift; fi
   # Keep one local decision maker for this name from pending admission through
   # remote result handling. The OS releases this lock even after SIGKILL.
-  if [ "$where" = remote ] && { [ "$command" = turn ] || [ "$command" = fresh ] || [ "$command" = rebind ] || [ "$command" = recover-marker ]; } && [ -z "$locked" ]; then
+  if [ "$where" = remote ] && { [ "$command" = turn ] || [ "$command" = fresh ] || [ "$command" = recover-marker ]; } && [ -z "$locked" ]; then
     mkdir -p "$orch/sessions"
     local lock="$orch/sessions/$name.remote.lock" lock_status
     if command -v lockf >/dev/null 2>&1; then

@@ -100,9 +100,9 @@ export function defaultLockDir(home = os.homedir()) {
   return path.join(home, ".codex", "vibe", "locks", "e2e-stack");
 }
 
-/** Takes the lock once; returns the owner record on success, or the current holder when it is held. */
-export function tryAcquire(lockDir, owner) {
-  mkdirSync(path.dirname(lockDir), { recursive: true });
+/** Takes the lock once. A caller whose state directory can be retired can disable parent creation. */
+export function tryAcquire(lockDir, owner, { createParent = true } = {}) {
+  if (createParent) mkdirSync(path.dirname(lockDir), { recursive: true });
   if (createLock(lockDir, owner)) {
     return { acquired: true, holder: owner };
   }
@@ -142,11 +142,11 @@ export function release(lockDir, owner) {
 }
 
 /** Waits for the lock up to `waitSeconds`, polling every `pollMs`. */
-export async function acquire(lockDir, owner, { waitSeconds = DEFAULT_WAIT_SECONDS, pollMs = POLL_MS, signal } = {}) {
+export async function acquire(lockDir, owner, { waitSeconds = DEFAULT_WAIT_SECONDS, pollMs = POLL_MS, signal, createParent = true } = {}) {
   const deadline = Date.now() + waitSeconds * 1000;
   for (;;) {
     signal?.throwIfAborted();
-    const attempt = tryAcquire(lockDir, owner);
+    const attempt = tryAcquire(lockDir, owner, { createParent });
     if (attempt.acquired || Date.now() >= deadline) {
       return attempt;
     }

@@ -4368,7 +4368,7 @@ import { join, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module2 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, isSessionFollowUpBranch, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
+var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -4803,7 +4803,7 @@ function sessionPlace(place) {
   const record = external_exports.object({ worktree: external_exports.string().optional(), branch: external_exports.string() }).passthrough().parse(
     JSON.parse(readFileSync6(file, "utf8"))
   );
-  if (record.worktree && realpathSync6(record.worktree) !== place.root || record.branch !== place.branch) throw new Error("Session worktree or branch changed");
+  if (record.worktree && realpathSync6(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 function readWriterSummary(worktree) {
@@ -5238,7 +5238,8 @@ function git2(cwd, args) {
 }
 function readLedger(place) {
   const ledger = ledgerSchema.parse(JSON.parse(readFileSync6(place.file, "utf8")));
-  if (ledger.worktree !== place.root || ledger.branch !== place.branch) throw new Error("Writer ledger does not belong to this session");
+  if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
+  if (!ledger.active?.lease && existsSync4(join5(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function save(place, ledger) {

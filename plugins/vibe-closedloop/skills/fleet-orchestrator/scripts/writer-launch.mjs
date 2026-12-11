@@ -11,6 +11,7 @@ import { issueKey, requirementsKey, trackerBound } from "../../vibe/scripts/trac
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 export const { briefProviderProblem, briefWithProviderLine, providerLine } = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
+const { isProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const VIBE_PROMPT = /^\s*\$vibe\b/;
 /**
@@ -18,6 +19,15 @@ export const VIBE_PROMPT = /^\s*\$vibe\b/;
  * tracker a local work id (`#123`), as fleet units are named then.
  */
 export const vibeBriefTicket = () => new RegExp(String.raw`^\s*\$vibe[^\r\n]*?(?<![\w#])(${trackerBound() ? `${issueKey()}|${requirementsKey()}` : String.raw`#\d+`})\b`);
+
+/** Read a brief's ticket for bookkeeping, even when its provider is still connecting. */
+export function briefTicket(prompt) {
+  if (!VIBE_PROMPT.test(prompt)) return undefined;
+  let ticket;
+  try { ticket = vibeBriefTicket().exec(prompt)?.[1]; }
+  catch (error) { if (!isProviderBroken(error)) throw error; }
+  return ticket ?? /^\s*\$vibe[^\S\r\n]+(#\d+|[A-Z][A-Z0-9_]*-\d+)\b/.exec(prompt)?.[1];
+}
 
 const WORKTREES = path.join('.claude', 'worktrees');
 
@@ -57,19 +67,10 @@ export function threadCwd(worktree) {
   }
 }
 
-/**
- * Whether a saved thread whose first turn ended before `vibe new` may take this turn: only a
- * `$vibe` brief for the thread's own ticket. The caller verifies any existing worktree. Returns the
- * reason it may not, or null.
- */
+/** A thread without a session record needs a Vibe brief so it can create one. */
 export function recoveryTurnProblem(saved, prompt) {
-  const recovery = `a thread whose first turn created no session takes only a $vibe ${saved.ticket ?? '<ticket>'} recovery turn`;
-  if (!VIBE_PROMPT.test(String(prompt ?? ''))) return `no vibe session record in ${saved.cwd} yet; ${recovery}`;
-  const ticket = vibeBriefTicket().exec(prompt)?.[1];
-  if (!ticket || (saved.ticket && ticket !== saved.ticket)) {
-    return `recovery turn names ticket ${ticket ?? 'none'}, but this thread is for ${saved.ticket ?? 'no recorded ticket'}; ${recovery}`;
-  }
-  return null;
+  return VIBE_PROMPT.test(String(prompt ?? '')) ? null
+    : `no vibe session record in ${saved.cwd} yet; send a $vibe recovery brief`;
 }
 
 /**

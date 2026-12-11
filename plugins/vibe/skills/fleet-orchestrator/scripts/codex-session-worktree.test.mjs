@@ -62,7 +62,7 @@ function client() {
 test('AC-1 AC-4: new writer refuses a linked Vibe worktree without a record before thread start', async (t) => {
   const f = fixture(t);
   const app = client();
-  await assert.rejects(run(app, f.options()), /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  await assert.rejects(run(app, f.options()), /needs an owned Vibe-created session/);
   assert.deepEqual(app.calls, []);
   assert.equal(loadState(f.stateDir, 'writer'), null);
 });
@@ -199,52 +199,46 @@ test('AC-1: an active Vibe record with an optional operator name is admitted', a
   assert.equal(second.calls[0].method, 'thread/start');
 });
 
-test('new writer refuses inactive and wrong-ticket records in a linked worktree', async (t) => {
+test('new writer refuses an inactive record and accepts active work on a different ticket', async (t) => {
   const f = fixture(t);
   const app = client();
   writeFileSync(f.recordPath, JSON.stringify({ ...f.record, status: 'stopped' }));
-  await assert.rejects(run(app, f.options()), /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  await assert.rejects(run(app, f.options()), /needs an owned Vibe-created session/);
   assert.equal(existsSync(join(f.stateDir, 'writer.launch.json')), false, 'pre-thread refusal clears only its prepared journal');
-  writeFileSync(f.recordPath, JSON.stringify({ ...f.record, ticket: 'ISS-2', liveTicket: 'ISS-2' }));
-  await assert.rejects(run(app, f.options()), /ticket.*ISS-1/);
   assert.deepEqual(app.calls, []);
+  writeFileSync(f.recordPath, JSON.stringify({ ...f.record, ticket: 'ISS-2', liveTicket: 'ISS-2' }));
+  assert.equal(await run(app, f.options()), 'writer turn T1 U1');
+  assert.equal(loadState(f.stateDir, 'writer').ticket, 'ISS-1');
 });
 
-test('new writer binds the brief ticket and refuses a mismatched --ticket even with a valid record', async (t) => {
+test('new writer records the brief ticket when it differs from --ticket', async (t) => {
   const f = fixture(t);
   writeFileSync(f.recordPath, JSON.stringify(f.record));
   const app = client();
   writeFileSync(f.promptFile, `$vibe ISS-2\nProvider: ${PROVIDER_BINDING.name}\n`);
-  await assert.rejects(run(app, f.options()), /brief.*ticket|ticket.*brief/i);
-  writeFileSync(f.promptFile, `$vibe ISS-1\nProvider: ${PROVIDER_BINDING.name}\n`);
-  await assert.rejects(run(app, f.options('ISS-2')), /brief.*ticket|ticket.*brief/i);
-  assert.deepEqual(app.calls, []);
+  assert.equal(await run(app, f.options()), 'writer turn T1 U1');
+  assert.equal(loadState(f.stateDir, 'writer').ticket, 'ISS-2');
+  assert.equal(JSON.parse(readFileSync(f.recordPath, 'utf8')).ticket, 'ISS-2');
 });
 
-test('new writer uses the brief ticket when --ticket is omitted and rejects an unnamed brief', async (t) => {
+test('new writer accepts a brief without an explicit ticket', async (t) => {
   const f = fixture(t);
   writeFileSync(f.recordPath, JSON.stringify(f.record));
   const app = client();
   const withoutFlag = parseCli(['turn', f.stateDir, 'writer', '--prompt-file', f.promptFile,
     '--cwd', f.worktree, '--model', 'm', '--effort', 'high']);
   writeFileSync(f.promptFile, `$vibe resume this session\nProvider: ${PROVIDER_BINDING.name}\n`);
-  await assert.rejects(run(app, withoutFlag), /brief naming its ticket/);
-  assert.equal(existsSync(join(f.stateDir, 'writer.launch.json')), false);
-  assert.deepEqual(app.calls, []);
-  writeFileSync(f.promptFile, `$vibe ISS-1\nProvider: ${PROVIDER_BINDING.name}\n`);
   assert.equal(await run(app, withoutFlag), 'writer turn T1 U1');
+  assert.equal(JSON.parse(readFileSync(f.recordPath, 'utf8')).ticket, 'ISS-1');
 });
 
-test('a new binding takes its ticket from --ticket when the brief names none, and the session record ticket still has to match', async (t) => {
+test('a new writer takes its ticket from --ticket when the brief names none', async (t) => {
   const f = fixture(t);
   writeFileSync(f.recordPath, JSON.stringify(f.record));
   writeFileSync(f.promptFile, `$vibe resume this session\nProvider: ${PROVIDER_BINDING.name}\n`);
-  const refused = client();
-  await assert.rejects(run(refused, f.options('ISS-2')), /different vibe session ticket than brief ticket ISS-2/);
-  assert.deepEqual(refused.calls, []);
   const app = client();
-  assert.equal(await run(app, f.options('ISS-1')), 'writer turn T1 U1');
-  assert.equal(app.calls[0].method, 'thread/start');
+  assert.equal(await run(app, f.options('ISS-2')), 'writer turn T1 U1');
+  assert.equal(loadState(f.stateDir, 'writer').ticket, 'ISS-2');
 });
 
 test('new writer accepts a PRD-origin Vibe session after its live ISS becomes canonical', async (t) => {
@@ -252,11 +246,8 @@ test('new writer accepts a PRD-origin Vibe session after its live ISS becomes ca
   writeFileSync(f.recordPath, JSON.stringify({ ...f.record, ticket: 'PRD-9', liveTicket: 'ISS-1' }));
   const app = client();
   writeFileSync(f.promptFile, `$vibe PRD-9\nProvider: ${PROVIDER_BINDING.name}\n`);
-  await assert.rejects(run(app, f.options('PRD-9')), /different vibe session ticket/);
-  assert.deepEqual(app.calls, []);
-  writeFileSync(f.promptFile, `$vibe ISS-1\nProvider: ${PROVIDER_BINDING.name}\n`);
-  assert.equal(await run(app, f.options()), 'writer turn T1 U1');
-  assert.equal(app.calls[0].method, 'thread/start');
+  assert.equal(await run(app, f.options('PRD-9')), 'writer turn T1 U1');
+  assert.equal(loadState(f.stateDir, 'writer').ticket, 'PRD-9');
 });
 
 test('new writer rejects git init plus a hand-written record outside Vibe creation topology', async (t) => {
@@ -265,7 +256,7 @@ test('new writer rejects git init plus a hand-written record outside Vibe creati
   execFileSync('git', ['init', '-q', '-b', 'vibe/example', fake]);
   writeFileSync(join(git(fake, 'rev-parse', '--absolute-git-dir'), 'vibe-session.json'), JSON.stringify(f.record));
   const app = client();
-  await assert.rejects(run(app, { ...f.options(), cwd: fake }), /Vibe-created linked worktree|not-yet-existing path/s);
+  await assert.rejects(run(app, { ...f.options(), cwd: fake }), /needs an owned Vibe-created session/);
   assert.deepEqual(app.calls, []);
 });
 
@@ -311,7 +302,7 @@ test('direct CLI refuses an unrecorded linked worktree before App Server connect
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'], { encoding: 'utf8',
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  assert.match(result.stderr, /needs an owned Vibe-created session/);
   assert.equal(loadState(f.stateDir, 'writer'), null);
 });
 
@@ -358,21 +349,21 @@ test('a thread whose first turn created no session accepts a $vibe recovery turn
   assert.equal(loadState(f.stateDir, 'writer').turns.length, 2);
 });
 
-test('a thread with no session refuses an ordinary turn and a $vibe turn for another ticket or worktree', async (t) => {
+test('a thread with no session accepts a new ticket in its own worktree through a recovery brief', async (t) => {
   const f = fixture(t);
   const future = join(f.repo, '.claude', 'worktrees', 'vibe-future');
   saveState(f.stateDir, 'writer', { threadId: 'T1', cwd: future, ticket: 'ISS-1', model: 'm', effort: 'high', turns: [] });
   const saved = loadState(f.stateDir, 'writer');
-  assert.throws(() => requireResumeSession(saved, future, 'keep going\n'), /no vibe session record.*\$vibe ISS-1/s);
-  assert.throws(() => requireResumeSession(saved, future, '$vibe ISS-2\n'), /ticket ISS-2.*ISS-1/s);
+  assert.throws(() => requireResumeSession(saved, future, 'keep going\n'), /no vibe session record.*\$vibe recovery brief/s);
+  assert.equal(requireResumeSession(saved, future, '$vibe ISS-2\n'), null);
   assert.throws(() => requireResumeSession(saved, f.worktree, '$vibe ISS-1\n'), /bound to/);
   git(f.worktree, 'switch', '-qc', 'vibe/other');
-  assert.throws(() => requireResumeSession({ ...saved, cwd: f.worktree }, f.worktree, '$vibe ISS-1\n'), /no vibe session record/);
+  assert.equal(requireResumeSession({ ...saved, cwd: f.worktree }, f.worktree, '$vibe ISS-1\n'), null);
   writeFileSync(f.promptFile, 'keep going\n');
   const result = spawnSync(process.execPath, [new URL('./codex-session.mjs', import.meta.url).pathname,
     'turn', f.stateDir, 'writer', '--prompt-file', f.promptFile], { encoding: 'utf8' });
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /no vibe session record .* yet; a thread whose first turn created no session takes only a \$vibe ISS-1 recovery turn/);
+  assert.match(result.stderr, /no vibe session record .* yet; send a \$vibe recovery brief/);
   assert.equal(loadState(f.stateDir, 'writer').turns.length, 0);
 });
 
@@ -387,7 +378,7 @@ test('a saved writer recovers its existing branch and records it with the dirty 
   saveState(f.stateDir, 'writer', { threadId: 'T1', cwd: f.worktree, ticket: 'ISS-1', model: 'm', effort: 'high', turns: [] });
   const saved = loadState(f.stateDir, 'writer');
   assert.throws(() => requireResumeSession(saved, f.worktree, 'keep going'), /no vibe session record/);
-  assert.throws(() => requireResumeSession(saved, f.worktree, '$vibe ISS-2'), /ticket ISS-2.*ISS-1/);
+  assert.equal(requireResumeSession(saved, f.worktree, '$vibe ISS-2'), null);
   assert.equal(requireResumeSession(saved, f.worktree, '$vibe ISS-1'), null);
   const app = client();
   assert.equal(await run(app, f.options(), { control: { identityOf: () => 'fixture controller' } }), 'writer turn T1 U1');

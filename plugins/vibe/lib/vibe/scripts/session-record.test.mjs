@@ -86,6 +86,7 @@ test("AC-18 AC-19: a proof location accepts the exact commit and tree without a 
   const head = git(proof, "rev-parse", "HEAD");
   const tree = git(proof, "rev-parse", "HEAD^{tree}");
   writeFileSync(sessionRecordPath(lead), JSON.stringify({ slug: "iss-1", privateField: "local-only" }));
+  git(lead, "branch", "-m", "renamed");
   const identity = exportProofSession(lead);
   assert.deepEqual(identity, { sessionId: "iss-1", head, tree });
   assert.deepEqual(proofSession(proof, identity), { ...identity, branch: "vibe/iss-1" });

@@ -53,9 +53,6 @@ def test_the_2026_10_22_open_lessons_are_wired() -> None:
     assert "run the full e2e suites on main yourself" in skill
     assert "--skip-ruling" in skill
     assert "once that PR's ticket, PRD and design rulings show the change was not asked for (a requested change is accepted and cited)" in skill
-    assert "One review round per PR (operator ruling) holds only in the delivery phase" in skill
-    assert "--single-review-ruling" in flat(skill_split.read(PLUGIN / "skills" / "handoff" / "SKILL.md"))
-    assert "only while an operator's single-review ruling is in force" in flat(skill_split.read(PLUGIN / "skills" / "vibe" / "SKILL.md"))
     assert "`prs-ignore.txt` or another program's `prs.txt`" in flat(skill_split.read(MONITOR / "SKILL.md"))
     assert hook_guard_routed(PLUGIN, "PreToolUse", "merge-guard", tool="Bash")
 

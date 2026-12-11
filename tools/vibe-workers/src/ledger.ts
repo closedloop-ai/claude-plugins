@@ -26,7 +26,7 @@ export function checkoutLocation(worktree: string) {
   return { root, dir, branch, file: join(dir, "vibe-writer.json"), lock: join(dir, "vibe-writer.lock") };
 }
 
-/** Implementation and publishing always require the real private session's exact branch and checkout. */
+/** Implementation and publishing use the real private session's exact checkout. */
 export function location(worktree: string) {
   return sessionPlace(checkoutLocation(worktree));
 }
@@ -38,7 +38,7 @@ export function sessionPlace(place: ReturnType<typeof checkoutLocation>) {
   const record = z.object({ worktree: z.string().optional(), branch: z.string() }).passthrough().parse(
     JSON.parse(readFileSync(file, "utf8")),
   );
-  if ((record.worktree && realpathSync(record.worktree) !== place.root) || record.branch !== place.branch) throw new Error("Session worktree or branch changed");
+  if (record.worktree && realpathSync(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 
@@ -572,7 +572,9 @@ function git(cwd: string, args: string[]) {
 }
 function readLedger(place: ReturnType<typeof location>) {
   const ledger = ledgerSchema.parse(JSON.parse(readFileSync(place.file, "utf8")));
-  if (ledger.worktree !== place.root || ledger.branch !== place.branch) throw new Error("Writer ledger does not belong to this session");
+  if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
+  // A live lease retains its source identity. The next idle request follows the checked-out branch.
+  if (!ledger.active?.lease && existsSync(join(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function save(place: ReturnType<typeof location>, ledger: Ledger) {

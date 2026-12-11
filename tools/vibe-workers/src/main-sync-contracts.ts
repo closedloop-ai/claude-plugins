@@ -116,7 +116,7 @@ export const readinessStateSchema = z.object({ version: z.literal(1), phase: z.l
 export const mainSyncStateSchema = z.union([readinessStateSchema, mainSyncReceiptSchema]);
 export type MainSyncState = z.infer<typeof mainSyncStateSchema>;
 export const sessionSchema = z.object({
-  worktree: z.string().optional(), branch: z.string().regex(/^(?:vibe|prototype)\/[^\s]+$/),
+  worktree: z.string().optional(), branch: z.string().min(1),
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), status: z.literal("active"),
   mode: z.enum(["seeded", "blank"]).nullable(), baseCommit: commitSchema,
   operator: z.object({ id: z.string().min(1), email: z.string().email() }).passthrough(),

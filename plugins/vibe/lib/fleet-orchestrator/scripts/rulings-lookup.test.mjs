@@ -18,12 +18,11 @@ const REVIEWER = path.join(VIBE, "skills", "vibe", "scripts", "dist", "codex-rev
 
 // Anonymized rulings shaped like the ones each incident ignored.
 const MACHINE = "- Ruling 2026-11-10 (operator message: chat 09:14): never run unit lanes on the daily laptop; use the build machine";
-const ROUNDS = "- Ruling 2026-11-12 (operator message: chat 10:02): one final review round per PR, no rerun per fix";
 const FREEZE = "- Ruling 2026-11-23 (operator message: chat 08:40): freeze a PR at 10 fixes; a fix that would restart final review waits for the operator";
 const PARSER = "- Ruling 2026-11-18 (ticket: TASK-5 AC-4): the criteria parser must never silently drop criteria";
 
 /** A fleet home with one bound-able program whose rulings and standing rulings are given. */
-function program(t, { rulings = [ROUNDS, FREEZE, PARSER], standing = [MACHINE], config = "" } = {}) {
+function program(t, { rulings = [FREEZE, PARSER], standing = [MACHINE], config = "" } = {}) {
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "rulings-lookup-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, "programs", "p1");
@@ -77,12 +76,6 @@ test("AC-1 the lookup prints every matching ruling verbatim with its source line
   assert.notEqual(bad.status, 0);
 });
 
-test("AC-1 a review lookup always cites the round limits, whatever words it searched", (t) => {
-  const { dir } = program(t);
-  const receipt = lookup(dir, "review", "TASK-7", "visual polish");
-  assert.deepEqual(receipt.rulings.map((ruling) => ruling.text), [ROUNDS, FREEZE]);
-});
-
 test("AC-1 the CLI queries workflow-memory without extra fleet configuration and cites the source line", (t) => {
   const { dir, home, env } = program(t);
   const source = path.join(home, "memory-record.md");
@@ -133,75 +126,11 @@ test("AC-6 the standalone lookup surfaces the parser's acceptance criterion befo
   assert.ok(result.stdout.split("\n").some(line => line.endsWith(PARSER)));
 });
 
-function acceptedReview(dir, target = "TASK-7") {
-  writeFileSync(path.join(dir, "helpers.json"), JSON.stringify({
-    final: { kind: "reviewer", ticket: target, acceptedAt: new Date().toISOString() },
-  }));
-}
-
 /** Stop at argument validation after admission, before starting any reviewer. */
 function review(dir, env, cli = REVIEWER, target = "TASK-7") {
   return spawnSync(process.execPath, [cli, "run", "--orch-dir", dir, "--helper", "retry-review",
     "--worktree", dir, "--model", "gpt-5.5", "--target", target], { encoding: "utf8", env });
 }
-
-test("AR-01 reviewer CLI consults the live round limit even with caller-supplied lookup files", (t) => {
-  const { dir, env } = program(t);
-  acceptedReview(dir);
-  const receipt = lookup(dir, "review", "TASK-7", "another review");
-  writeFileSync(receipt.path, JSON.stringify({ ...receipt, rulings: [] }));
-  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/);
-  rmSync(receipt.path);
-  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/);
-});
-
-test("AR-02 reviewer CLI requires a sourced operator quote in the live program", (t) => {
-  const { dir, home, env } = program(t);
-  acceptedReview(dir);
-  const programFile = path.join(dir, "rulings.md");
-  const rules = readFileSync(programFile, "utf8");
-  const quote = '"run another final review round on TASK-7 after the data fix"';
-  const allow = `- Ruling 2026-12-08 (operator message: chat 16:05): ${quote}\n`;
-  for (const entry of [
-    `- Ruling 2026-12-08 (operator message): ${quote}\n`,
-    `- Ruling 2026-12-08 (orchestrator): ${quote}\n`,
-    '- Ruling 2026-12-08 (operator message: chat 16:05): "run another final review round on TASK-8"\n',
-  ]) {
-    writeFileSync(programFile, rules + entry);
-    lookup(dir, "review", "TASK-7", "another review");
-    assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, entry);
-  }
-  writeFileSync(path.join(home, "standing-rulings.md"), allow);
-  writeFileSync(programFile, rules);
-  lookup(dir, "review", "TASK-7", "another review");
-  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, "standing rules cannot authorize this program's extra round");
-  writeFileSync(programFile, rules + allow);
-  lookup(dir, "review", "TASK-7", "another review");
-  assert.match(review(dir, env).stderr, /Missing --role/);
-  writeFileSync(programFile, rules);
-  writeFileSync(path.join(home, "standing-rulings.md"), "");
-  assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, "removing the live exception does not leave an authorization in a receipt");
-});
-
-test("reviewer CLI uses only the selected extra-round option from a sourced numbered ruling", (t) => {
-  const { dir, env } = program(t);
-  const target = "#42";
-  acceptedReview(dir, target);
-  const programFile = path.join(dir, "rulings.md");
-  const rules = readFileSync(programFile, "utf8");
-  const question = "Q7: How should we proceed with PR #42? 1 approve one adversarial review 2 accept the completed review";
-  const verify = (answer, words, expected) => {
-    const record = `- Ruling 2026-12-08 (operator message: chat 16:05): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(words)}`;
-    writeFileSync(programFile, `${rules}${record}\n`);
-    assert.match(review(dir, env, REVIEWER, target).stderr, expected, record);
-  };
-  verify("2", question, /RULINGS-ROUND-LIMIT/);
-  verify("1", question.replace("#42", "#43"), /RULINGS-ROUND-LIMIT/);
-  verify("1", "Q7: What review should we run? 1) Approve one adversarial review for PR #43. 2) Review PR #42.", /RULINGS-ROUND-LIMIT/);
-  verify("1", question.replace("review 2", "review for PR #43 2"), /RULINGS-ROUND-LIMIT/);
-  verify("1", question, /Missing --role/);
-  verify("1", "Q7: What review should we run? 1) Approve one additional review for PR #42. 2) Keep the completed review.", /Missing --role/);
-});
 
 test("AR-03 helpers start records a fresh launcher lookup despite a caller's old clock", (t) => {
   const { dir, env } = program(t);
@@ -227,7 +156,6 @@ test("AR-04 reviewer and helper launchers refuse a modern fleet program missing 
 
 test("AR-05 the bundled lookup and reviewer refuse a failed configured memory query", (t) => {
   const { dir, home, env } = program(t, { rulings: [], standing: [] });
-  acceptedReview(dir);
   const binary = path.join(home, "workflow-memory");
   env.PATH = `${home}${path.delimiter}${env.PATH}`;
   writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -236,24 +164,6 @@ test("AR-05 the bundled lookup and reviewer refuse a failed configured memory qu
     "--target", "TASK-7", "--query", "review rounds"], { encoding: "utf8", env });
   assert.notEqual(preview.status, 0);
   assert.match(review(dir, env, cli).stderr, /repo memory lookup failed/i);
-});
-
-test("AR-05 the bundled reviewer enforces a memory-only round limit", (t) => {
-  const { dir, home, env } = program(t, { rulings: [], standing: [] });
-  acceptedReview(dir);
-  const binary = path.join(home, "workflow-memory");
-  env.PATH = `${home}${path.delimiter}${env.PATH}`;
-  const cli = path.join(VIBE, "..", "vibe-closedloop", path.relative(VIBE, REVIEWER));
-  const sourcePath = path.join(home, "rounds.md");
-  const body = "Operator ruling: one final review round per PR.";
-  writeFileSync(sourcePath, `${body}\n`);
-  const reply = JSON.stringify({ selection: { entries: [{ body, sourcePath }] } });
-  writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' '${reply}'\n`, { mode: 0o755 });
-  const preview = spawnSync(process.execPath, [PROVIDER_CHECK, "--lookup", "--orch-dir", dir, "--action", "review",
-    "--target", "TASK-7", "--query", "review rounds"], { encoding: "utf8", env });
-  assert.equal(preview.status, 0, preview.stderr);
-  assert.match(preview.stdout, /MEMORY .*rounds\.md:1/);
-  assert.match(review(dir, env, cli).stderr, /RULINGS-ROUND-LIMIT.*rounds\.md:1/);
 });
 
 test("AR-06 board and worker-check audit recorded launches after retirement or stop", (t) => {

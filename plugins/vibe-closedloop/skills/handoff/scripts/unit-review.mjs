@@ -677,7 +677,9 @@ export function reviewUnit({ worktree, ticket, review, body, slug, members = [],
   const session = anchorSlug(worktree);
   const anchor = slug ?? session.slug;
   if (!anchor || !slugPattern().test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
-  const { criteria, problems: criteriaProblems } = unitCriteria({ slug: anchor, ticket: read(ticket), members, prds, plans, recorded: session.members, read });
+  // A board unit supplies its own membership. Session members only default a standalone session review.
+  const recorded = unitTickets === undefined && anchor === session.slug ? session.members : [];
+  const { criteria, problems: criteriaProblems } = unitCriteria({ slug: anchor, ticket: read(ticket), members, prds, plans, recorded, read });
   const parsed = JSON.parse(read(review));
   for (const key of ["rows", "applies", "deliveredElsewhere", "dispositions"]) {
     if (Array.isArray(parsed?.[key])) parsed[key] = parsed[key].map((row) => (LOCAL_CRITERION_ID.test(row?.criterion ?? "") ? { ...row, criterion: `${anchor}:${row.criterion}` } : row));

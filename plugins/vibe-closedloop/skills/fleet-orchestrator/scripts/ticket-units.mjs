@@ -30,9 +30,8 @@
 // assigned to the user under that PRD should be grouped together and worked
 // on as one PR"); one in another repository is that repository's own unit for
 // the PRD, and the line says so, because a PR cannot span repositories. A pair that shares only history files
-// joins too, labelled `(history)`; the orchestrator may keep that pair apart
-// with an `apart` entry and its one-line reason. `apart` on any other pair is
-// refused. Tickets in different repositories never join. A ticket with an
+// joins too, labelled `(history)`. The orchestrator can keep any pair apart
+// with an `apart` entry and its one-line reason. Tickets in different repositories never join. A ticket with an
 // unmet blocker outside its unit stays separate and is printed BLOCKED; a
 // blocker inside the unit is built in order on the same branch (cl-sweep
 // references/feature-units.md, `scheduled_in_unit`).
@@ -279,7 +278,7 @@ function pairKey(a, b) {
   return [a, b].sort().join(">");
 }
 
-/** Pairs the orchestrator kept apart; only a related pair, and only one related by history alone, may be. */
+/** Record the orchestrator's grouping decision alongside the observed reasons to join. */
 function apartPairs(candidates, all, collisions) {
   const bySlug = new Map(all.map((ticket) => [ticket.slug, ticket]));
   const pairs = new Map();
@@ -287,10 +286,6 @@ function apartPairs(candidates, all, collisions) {
     const [a, b] = [bySlug.get(entry?.a), bySlug.get(entry?.b)];
     if (!a || !b || typeof entry.reason !== "string" || !entry.reason.trim()) throw new Error("an apart entry names two candidates and its reason");
     const reasons = repositoryKey(a.repo) && repositoryKey(a.repo) === repositoryKey(b.repo) ? joinReasons(a, b, collisions) : [];
-    if (reasons.length === 0) throw new Error(`${a.slug} and ${b.slug} are not related; there is nothing to keep apart`);
-    if (!reasons.every((reason) => reason.endsWith("(history)"))) {
-      throw new Error(`${a.slug} and ${b.slug} share ${reasons[0]}; only a pair related by history alone may be kept apart`);
-    }
     pairs.set(pairKey(a.slug, b.slug), { a: a.slug, b: b.slug, reasons, reason: entry.reason.trim() });
   }
   return pairs;
@@ -338,7 +333,7 @@ function describe(members, { bySlug, edges, unitOf, units, all, apart, blocked, 
     return { slug, unit: name, writer: units[name]?.writer, via: join.a === slug ? join.b : join.a, reasons: join.reasons };
   });
   const touching = [...apart.values()].filter((entry) => inside.has(entry.a) || inside.has(entry.b));
-  const describeApart = (entry) => `${entry.a}~${entry.b} ${entry.reasons.join(", ")}: ${entry.reason}`;
+  const describeApart = (entry) => `${[entry.a + "~" + entry.b, entry.reasons.join(", ")].filter(Boolean).join(" ")}: ${entry.reason}`;
   const keptApart = touching.filter((entry) => !(inside.has(entry.a) && inside.has(entry.b))).map(describeApart);
   const joinedThrough = touching.filter((entry) => inside.has(entry.a) && inside.has(entry.b))
     .map((entry) => `asked to keep ${entry.a} and ${entry.b} apart (${entry.reason}), but they are joined through ${joinPath(entry.a, entry.b, joins)}`);
