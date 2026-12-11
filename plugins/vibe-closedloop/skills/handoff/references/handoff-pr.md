@@ -54,6 +54,8 @@ the model its trace shows the CLI ran; a launcher input with `"reviewModel":
 "claude-fable-5-2"` runs a review role on Fable 5.2.
 For a native Codex reviewer or verifier, run `node ../vibe/scripts/dist/codex-reviewer.mjs run --orch-dir <dir> --helper <fresh-name> --worktree <wt> --role <agent> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`. It registers a read-only managed App Server thread and returns its thread ID, deliverable and report. ROOT independently checks the findings, then runs the same entry with `accept --orch-dir <dir> --helper <name> --report <returned-report>` for the native receipt. A raw `codex exec` result cannot provide one.
 
+For a clarification from a finished Codex reviewer, run the same entry with `follow-up --orch-dir <dir> --session-id <thread-id> --brief <file>`. It sends one read-only turn and saves the answer beside the original report.
+
 Use `run --detach` to outlive the launcher. `status --orch-dir <dir> --review-dir <returned directory>` reports the owned process, completed report, or terminal failure reason.
 The receipt gate rechecks
 the owning helper ledger, role definition, source, completion marker,

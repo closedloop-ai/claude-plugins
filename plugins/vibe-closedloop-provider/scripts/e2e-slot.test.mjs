@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -33,6 +33,11 @@ function fixture(t) {
   for (const folder of [home, worktree]) mkdirSync(folder);
   writeFileSync(script, standIn(dir), { mode: 0o755 });
   const env = { ...process.env, HOME: home, ZDOTDIR: home, GIT_CONFIG_GLOBAL: "/dev/null" };
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = ps ]; then cat "' + dir + '/published"; fi\n', { mode: 0o755 });
+  writeFileSync(path.join(dir, "published"), "");
+  env.PATH = bin + path.delimiter + env.PATH;
   const git = (...args) => {
     const result = spawnSync("git", ["-C", worktree, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
@@ -80,6 +85,49 @@ const ran = async (f, head) => {
   const result = await f.run("--head", head, "owner", "echo", "RAN");
   return { ...result, ran: /^RAN$/m.test(result.stdout) };
 };
+
+test("reports the compose project and container that hold the slot's ports", LIMIT, async (t) => {
+  const f = fixture(t);
+  f.env.E2E_POSTGRES_HOST_PORT = "55479";
+  writeFileSync(f.file("published"), "kept-api\tkept-stack\t127.0.0.1:3002->3002/tcp\nother-db\t\t[::]:55479->5432/tcp\nrange\t\t0.0.0.0:2999-3001->9000-9002/tcp\ninternal\t\t3000/tcp\n");
+  const result = await ran(f, f.head);
+  assert.deepEqual([result.status, result.ran], [1, false], result.text);
+  assert.match(result.stderr, /3002.*kept-api.*kept-stack/);
+  assert.match(result.stderr, /55479.*other-db/);
+  assert.match(result.stderr, /3000.*range/);
+  assert.doesNotMatch(result.stderr, /internal/);
+  assert.equal(existsSync(f.lock), false);
+});
+
+test("ignores a linked last-owner file and refuses when Docker cannot report published ports", LIMIT, async (t) => {
+  const f = fixture(t);
+  const unrelated = f.file("unrelated.txt");
+  writeFileSync(unrelated, "unrelated file content\n");
+  symlinkSync(unrelated, f.lock + ".last-owner");
+  writeFileSync(f.file("published"), "kept-api\tkept-stack\t127.0.0.1:3002->3002/tcp\n");
+  const blocked = await ran(f, f.head);
+  assert.equal(blocked.status, 1);
+  assert.doesNotMatch(blocked.stderr, /unrelated file content/);
+  writeFileSync(f.file("bin/docker"), "#!/bin/sh\nexit 1\n");
+  const unavailable = await ran(f, f.head);
+  assert.deepEqual([unavailable.status, unavailable.ran], [1, false]);
+  assert.match(unavailable.stderr, /could not check Docker published ports/);
+});
+
+test("a kept stack survives the slot release in its owner record and warns on the next grant attempt", LIMIT, async (t) => {
+  const f = fixture(t);
+  const keep = f.file("keep.sh");
+  writeFileSync(keep, `#!/bin/sh\nprintf 'kept-web\\tkept-stack\\t127.0.0.1:3000->3000/tcp\\n' > '${f.file("published")}'\n`, { mode: 0o755 });
+  const retained = await f.run("--head", f.head, "first-owner", keep, "--keep-up");
+  assert.equal(retained.status, 0, retained.text);
+  assert.match(readFileSync(f.lock + ".last-owner", "utf8"), /first-owner.*--keep-up/);
+  const blocked = await ran(f, f.head);
+  assert.match(blocked.stderr, /previous owner.*first-owner/);
+  assert.equal(blocked.ran, false);
+  writeFileSync(f.file("published"), "");
+  assert.equal((await ran(f, f.head)).ran, true);
+  assert.equal(existsSync(f.lock + ".last-owner"), false);
+});
 
 test("runs the command when the named commit is checked out and clean, then frees the slot", LIMIT, async (t) => {
   const f = fixture(t);
@@ -216,14 +264,13 @@ test("a call with no --head is refused before the queue, so a wrapper named thro
   assert.match(viaVariable.stderr, /^HEAD-MISMATCH/m, "a variable --head is still compared with the worktree HEAD");
 });
 
-test("the head check needs git alone: it runs with no node and no plugin installed", LIMIT, async (t) => {
+test("the head check runs without Node or an installed plugin and before Docker preflight", LIMIT, async (t) => {
   const f = fixture(t);
   const bin = f.file("bin");
-  mkdirSync(bin);
   for (const tool of ["node", "npm", "npx"]) writeFileSync(path.join(bin, tool), "#!/bin/sh\necho called >> \"$CALLS\"\nexit 1\n", { mode: 0o755 });
-  f.env.PATH = `${bin}:${process.env.PATH}`;
   f.env.CALLS = f.file("calls");
   assert.equal((await ran(f, f.head)).ran, true);
+  writeFileSync(path.join(bin, "docker"), "#!/bin/sh\nexit 1\n");
   assert.match((await ran(f, f.first)).stderr, /^HEAD-MISMATCH/m);
   assert.ok(!existsSync(f.env.CALLS));
 });

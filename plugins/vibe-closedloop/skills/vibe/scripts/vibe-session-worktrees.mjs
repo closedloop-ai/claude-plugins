@@ -359,25 +359,34 @@ function repairMode(worktree, mode) {
 }
 
 /** Advance the owned worktree after its recorded PR merged, retaining the previous branch and exact PR head. */
-export async function moveBranch(worktree, readPr = currentPr) {
+export async function moveBranch(worktree, readPr = currentPr, { nextTicket, mergedPrNumber } = {}) {
   const record = requireRecord(worktree);
   const branch = git(worktree, ["branch", "--show-current"]);
   const privateDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
   const newHead = git(worktree, ["rev-parse", "HEAD"]);
   requireOwnedSession(worktree, { ...record, branch }, "Branch move");
   if (!isSessionFollowUpBranch(branch)) throw new Error("The follow-up does not match canonical Vibe branch history.");
-  const oldPr = record.pullRequest;
-  if (!oldPr || !Number.isSafeInteger(oldPr.number) || !/^[a-f0-9]{40}$/i.test(oldPr.head ?? "") || isOwnedPrototypeSession(record) || branch === record.branch || !branch.startsWith(BRANCH_PREFIX)) {
+  const previousTicket = sessionLiveTicket(record) ?? record.ticket;
+  if (nextTicket !== undefined && (!recordedTicketOk(worktree, nextTicket) || nextTicket === previousTicket)) {
+    throw new Error("Rebind needs a valid next ticket different from the previous ticket.");
+  }
+  const recordedPr = record.pullRequest;
+  const number = recordedPr?.number ?? (nextTicket ? mergedPrNumber : null);
+  if (!Number.isSafeInteger(number) || number < 1 || (recordedPr && !/^[a-f0-9]{40}$/i.test(recordedPr.head ?? "")) || isOwnedPrototypeSession(record) || branch === record.branch || !branch.startsWith(BRANCH_PREFIX)) {
     throw new Error("Branch move requires a different checked-out Vibe branch and the previous session pull request.");
   }
   const host = checkoutBitbucket(worktree);
   const repository = host?.repository ?? originRepository(worktree);
-  if (repository !== oldPr.repo) throw new Error("The previous pull request belongs to a different origin.");
-  const pullRequest = host ? await host.pullRequest(oldPr.number) : await readPr(repository, oldPr.number);
-  if (pullRequest.state !== "MERGED" || (pullRequest.repo ?? repository) !== repository || pullRequest.number !== oldPr.number || (pullRequest.branch ?? pullRequest.headRefName) !== record.branch
-    || (pullRequest.head ?? pullRequest.headRefOid) !== oldPr.head) {
+  if (!repository || (recordedPr && (repository !== recordedPr.repo || (mergedPrNumber && number !== mergedPrNumber)))) {
+    throw new Error("The previous pull request belongs to a different origin or number.");
+  }
+  const pullRequest = host ? await host.pullRequest(number) : await readPr(repository, number);
+  const previousHead = pullRequest.head ?? pullRequest.headRefOid;
+  if (pullRequest.state !== "MERGED" || (pullRequest.repo ?? repository) !== repository || pullRequest.number !== number || (pullRequest.branch ?? pullRequest.headRefName) !== record.branch
+    || !/^[a-f0-9]{40}$/i.test(previousHead ?? "") || (recordedPr && previousHead !== recordedPr.head)) {
     throw new Error("The recorded pull request and branch head must match a merged pull request.");
   }
+  const oldPr = recordedPr ?? { repo: repository, number, head: previousHead };
   const oldHead = git(worktree, ["for-each-ref", "--format=%(objectname)", `refs/heads/${record.branch}`]);
   if (oldHead) {
     try { git(worktree, ["merge-base", "--is-ancestor", oldHead, oldPr.head]); }
@@ -399,26 +408,38 @@ export async function moveBranch(worktree, readPr = currentPr) {
   const now = new Date().toISOString();
   const updated = { ...record, branch, baseCommit: newBase, status: SessionStatus.Active, pullRequest: null,
     lastActiveAt: now, vercel: record.mode ? vercelDefaults(branch, environmentRecipe(worktree)) : null,
-    branchHistory: [...(record.branchHistory ?? []), { from: record.branch, to: branch, pullRequest: oldPr, movedAt: now }] };
+    branchHistory: [...(record.branchHistory ?? []), { from: record.branch, to: branch, pullRequest: oldPr, movedAt: now,
+      ...(nextTicket ? { previousTicket: previousTicket ?? null, nextTicket } : {}) }] };
+  if (nextTicket) {
+    Object.assign(updated, { ticket: nextTicket, liveTicket: trackerPattern(worktree, "tickets", "slugPattern") ? nextTicket : null,
+      liveTicketCreatedBySession: false, livePlan: null, livePlanStatus: null, memberTickets: [] });
+  }
   delete updated.lastRequestId;
   delete updated.prBodyStale;
   delete updated.mainMerge;
   archiveBranchState(privateDir, record.branch, oldPr, () => importedBranchState(worktree, sessionLiveTicket(record), oldPr.head),
-    () => writeVibeSessionRecord(worktree, updated));
+    () => writeVibeSessionRecord(worktree, updated), nextTicket ? branch : null);
   return { worktree, ...updated };
 }
 
 /** Move branch-bound evidence aside while keeping it available for the merged PR. */
-function archiveBranchState(privateDir, branch, pullRequest, cloudState, commit) {
+function archiveBranchState(privateDir, branch, pullRequest, cloudState, commit, nextWriterBranch) {
   const lock = path.join(privateDir, "vibe-writer.lock");
   mkdirSync(lock, { mode: 0o700 });
   const writer = path.join(privateDir, "vibe-writer.json");
   const archived = [];
+  let reboundWriter;
   try {
     if (existsSync(writer)) {
       const ledger = JSON.parse(readFileSync(writer, "utf8"));
       if (ledger.branch !== branch || ledger.active || !Array.isArray(ledger.pending) || ledger.pending.length) {
         throw new Error("Close the existing writer turn and queue before moving the session branch.");
+      }
+      if (nextWriterBranch) {
+        // Preserve the writer and its capability binding. Request records belong to the branch archive.
+        reboundWriter = { ...ledger, branch: nextWriterBranch, completed: [] };
+        delete reboundWriter.active;
+        delete reboundWriter.dropped;
       }
     }
     const state = ["vibe-main-sync", "vibe-writer"].map(name => [path.join(privateDir, `${name}.json`), name]);
@@ -430,6 +451,7 @@ function archiveBranchState(privateDir, branch, pullRequest, cloudState, commit)
       renameSync(current, archive);
       archived.push([current, archive]);
     }
+    if (reboundWriter) writeAtomic(writer, reboundWriter, { exclusive: true });
     commit();
   } catch (error) {
     for (const [current, archive] of archived.reverse()) renameSync(archive, current);

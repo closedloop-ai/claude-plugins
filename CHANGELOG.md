@@ -6,17 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.136
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 391 words shorter than v1.1.135. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 264 words shorter than v1.1.135. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15821: Ask a finished Codex reviewer a follow-up in its existing read-only thread and save the answer beside its original report.
+- ISS-15821: Rebind a finished fleet writer to the next ticket and branch after verifying the previous PR merged.
 
 #### Fixed
 
 - ISS-15821: Remove process hooks for worker launches, PR creation, ticket writes and questions. Report the loaded skill version without blocking ordinary steers after an update.
+- ISS-15821: Deliver steers during staggered updates and reload a writer that began in the checkout before its Vibe worktree existed.
 
 ### vibe-closedloop-provider v1.0.17
 
 #### Changed
 
 - Update ticket-unit handoff guidance after removal of the PR creation hook.
+- ISS-15821: Check published ports before an E2E slot starts and identify containers, Compose projects, and prior owners when a kept stack still holds a port.
+
+### vibe-core v1.0.20
+
+#### Removed
+
+- ISS-15821: Drop the compatibility stubs for the retired process guards. Codex users may need to approve the hooks again.
 
 ### vibe v1.1.135
 
