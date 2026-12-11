@@ -22,7 +22,7 @@ Keep your context for the conversation and session state; NEVER do the work:
   change is push-ready: iterate uncommitted through all selected checks,
   independent review and verification before the first PR commit. Each result
   names HEAD plus the diff/tree hashes (`scripts/tested-head.mjs`). This extends
-  the fleet-orchestrator push-ready ruling, whose human source is cited once there.
+  the fleet-orchestrator push-ready guidance.
 - You may talk to the person; run this skill's scripts
   (`scripts/vibe-preflight.sh`, `scripts/vibe-sessions.mjs`,
   `scripts/commit-worktree.mjs`, `scripts/local-plans.mjs`,

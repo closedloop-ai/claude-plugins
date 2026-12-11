@@ -9,9 +9,6 @@ import { bodyProblems } from "../../handoff/scripts/pr-facts.mjs";
 const root = fileURLToPath(new URL("../../../../../", import.meta.url));
 // Existing deferred call sites, the resolver fallback, and uses unrelated to a branch.
 const existing = {
-  "plugins/vibe/lib/handoff/scripts/proof-scope.mjs": [
-    "export const ProofExemption = Object.freeze({ Ruling: \"ruling\", Main: \"main\", Pushed: \"pushed\", Passed: \"passed\" });",
-  ],
   "plugins/vibe/lib/vibe/scripts/cloud-validation-prerequisites.mjs": [
     "return typeof pkg.scripts?.build === \"string\" && ([\"main\", \"types\", \"module\", \"exports\", \"bin\"].some((field) => hasOutputReference(pkg[field]))",
   ],

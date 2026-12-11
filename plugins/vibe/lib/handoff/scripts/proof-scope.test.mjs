@@ -139,7 +139,7 @@ test("AC-2 a long-lived branch with many inherited cases, a main sync and one ne
   assert.equal(proofGateProblems(uncommitted.worktree, { base: uncommitted.main, ticketText: "", bodyText: "" }).length, shape.newCases, "an uncommitted new case at handoff");
 });
 
-test("proof scope follows the fetched default branch when its name is trunk", (t) => {
+test("proof scope follows the fetched default branch and honors a configured comparison ref", (t) => {
   const r = repo(t);
   r.git(["switch", "-qc", "trunk"]);
   r.write("src/add.test.mjs", testFile([["inherited", "  assert.equal(add(1, 2), 3);"]]));
@@ -149,6 +149,11 @@ test("proof scope follows the fetched default branch when its name is trunk", (t
   r.git(["switch", "-q", "vibe/scope"]);
   r.git(["merge", "-q", "--no-ff", "--no-edit", "origin/trunk"], AFTER);
   assert.deepEqual(gate(r), []);
+  r.git(["update-ref", "refs/remotes/origin/stable", r.main]);
+  r.git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable"]);
+  assert.deepEqual(cases(gate(r)), ["inherited"], "the new remote default lacks the case");
+  r.git(["config", "vibe.baseRef", "refs/remotes/origin/trunk"]);
+  assert.deepEqual(gate(r), [], "the configured comparison ref takes precedence");
   r.write("src/add.test.mjs", testFile([["inherited", "  assert.equal(add(2, 2), 4);"]]));
   assert.deepEqual(cases(gate(r)), ["inherited"]);
 });
