@@ -4,6 +4,26 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.145
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 349 words longer than v1.1.143. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15840: Look up scoped fleet rulings by ticket and provider lineage, refresh issue status before retirement, and retain ruling history.
+
+#### Fixed
+
+- ISS-14165: Keep an owned Claude result ref for lease-protected cleanup and retries. Preserve the single-commit instruction in both cloud briefs and return Codex results through the task diff.
+- ISS-14355: Include hash-pinned Linux Pillow wheels for Claude cloud evals.
+- ISS-14225: Verify that a remote main-sync validation receipt can prepare an environment request after canonical publication.
+
+### vibe-closedloop-provider v1.0.22
+
+#### Changed
+
+- Document ruling scope and retirement lookups through ClosedLoop ticket lineage (ISS-15840).
+
 ### vibe v1.1.143
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 179 words longer than v1.1.142. The count excludes the generated ClosedLoop edition.
