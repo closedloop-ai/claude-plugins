@@ -873,7 +873,8 @@ test("AC-4 absence assertions reject missing or unrun proof and accept an execut
   const wrongAssertion = { ...executed,
     mutationRun: { command: proof.command, exitCode: 1,
       assertionFailure: 'AssertionError: expect(other).toHaveCount(1) failed at unrelated.spec.ts:99:1; Expected count: 1; Received count: 0' } };
-  assert.match(testIntegrityProblems({ testIntegrityProofs: [withReceipt(wrongAssertion, fixture.source)] }, files, read, COMMIT, RECEIPT_DIR).join("\n"), /exact assertion failure/);
+  assert.match(testIntegrityProblems({ testIntegrityProofs: [withReceipt(wrongAssertion, fixture.source)] }, files, read, COMMIT, RECEIPT_DIR).join("\n"),
+    /primary assertion location: frame path "unrelated\.spec\.ts" does not match expected path "apps\/desktop\/test\/e2e\/branches-page\.spec\.ts"/);
   const unrelatedStack = { ...executed,
     mutationRun: { command: proof.command, exitCode: 1,
       assertionFailure: `AssertionError: expect(other).toHaveCount(1) failed at unrelated.spec.ts:9:1; Expected count: 1; Received count: 0\n at ${proof.assertionLocation}` } };

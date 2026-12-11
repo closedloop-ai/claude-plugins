@@ -13,7 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Cloud worker: an optional implementation plan is bound into both cloud briefs, and the imported Claude result ref is lease-deleted after import, with a retry from its receipt (ISS-14438, ISS-14165).
 - Evals: the isolated Codex writer's model is pinned in configuration, not the prompt (ISS-13759). Upgrade evals keep sanitized Claude install diagnostics (ISS-14210).
 - Evals: one pass per arm, then reruns only of cases that disagree, shared across both runners (ISS-14072). Retained verdicts were compared for the 1.1.114 failures (ISS-15025), and per-phase cost was accounted for ISS-15023.
-- Handoff: mutation-proof refusals name both the runner frame path and the expected repo path (ISS-14056). Large Git diffs reach the PR-facts reader whole (ISS-13828).
+- Handoff: mutation-proof refusals name both the runner frame path and the expected repo path, in place of the generic exact-assertion message (ISS-14056). Large Git diffs reach the PR-facts reader whole (ISS-13828).
 - Handoff inventory shares one line index across its scans, for large diffs (ISS-14325).
 - Pre-PR lanes reuse a verified failure while the same main commit holds (ISS-15232, ISS-14387).
 - Guardrails and lockfile recovery use reproducible install evidence instead of an install receipt (ISS-14168).
