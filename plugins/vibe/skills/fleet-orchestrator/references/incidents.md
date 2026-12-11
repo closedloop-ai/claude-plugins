@@ -37,7 +37,7 @@ assigning the writer, run `check-assignment --response stop-gap` or
 
 Before the incident PR, run `hotfix --worktree <path> --cut <production SHA>
 --tip <candidate SHA> --eligibility <advisory and CVSS score, or exception reason>`.
-This reads the live production, green and main refs, checks the cut point
+This reads the live production, green and repository comparison refs, checks the cut point
 and candidate ancestry, and reports schema changes as ineligible. The operator can
 record `Authorize incident hotfix <incident-id> <production SHA> <tip SHA>:
 <reason>` for an incident exception. Use the branch tip reported by the

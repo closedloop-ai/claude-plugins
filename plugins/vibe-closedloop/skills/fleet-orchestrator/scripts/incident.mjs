@@ -185,7 +185,9 @@ function incidentPublicationProblems(program, name, row, { worktree, tip, base }
         `Authorize incident hotfix ${name} ${production} ${tip}: ${eligibility}`, Date.parse(row.openedAt))) });
     const problems = [];
     if (row.containment?.head !== checked.production) problems.push("record containment for the currently deployed head");
-    if (checked.main !== row.hotfix.main || checked.green !== row.hotfix.green) problems.push("renew hotfix preflight after the deployment refs changed");
+    if (checked.branch !== row.hotfix.branch || checked.main !== row.hotfix.main || checked.green !== row.hotfix.green) {
+      problems.push("renew hotfix preflight after the deployment refs changed");
+    }
     return problems;
   } catch (error) {
     return [`the recorded hotfix preflight could not be verified: ${error.message}`];

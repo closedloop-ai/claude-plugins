@@ -15,7 +15,7 @@ function fixture(t) {
   }).trim();
   git("init", "-qb", "main");
   git("config", "user.name", "Test");
-  git("config", "user.email", "test@example.com");
+  git("config", "user.email", "fixture");
   const commit = (name, content) => {
     writeFileSync(path.join(program, name), content);
     git("add", "--", name);
@@ -88,16 +88,19 @@ test("revert scans a reverse application without mutating HEAD, index or the wor
 
 test("hotfix preflight checks live refs, cut point, tip, migrations and eligibility", t => {
   const { program, git, commit } = fixture(t);
+  git("branch", "-m", "release/integration");
+  git("config", "vibe.baseRef", "release/integration");
   const base = commit("query.ts", "before");
   git("update-ref", "refs/heads/production", base);
   git("update-ref", "refs/heads/green", base);
   git("remote", "add", "origin", program);
   git("checkout", "-qb", "production-fix");
   const tip = commit("query.ts", "after");
-  const input = { tip, cut: base, eligibility: "CVE-2026-12345 CVSS 9.0" };
+  const input = { tip, cut: base, eligibility: "GHSA-test-test-test CVSS 9.0" };
   assert.equal(hotfixPreflight(program, input).production, base);
+  assert.equal(hotfixPreflight(program, input).branch, "release/integration");
   assert.throws(() => hotfixPreflight(program, { ...input, eligibility: "operator said yes" }), /eligibility/);
-  assert.throws(() => hotfixPreflight(program, { ...input, eligibility: "CVE-2026-12345 CVSS 6.9" }), /eligibility/);
+  assert.throws(() => hotfixPreflight(program, { ...input, eligibility: "GHSA-test-test-test CVSS 6.9" }), /eligibility/);
   assert.throws(() => hotfixPreflight(program, { ...input, cut: tip }), /cut point/);
   const migrated = commit("migration.sql", "CREATE TABLE t(id INT)");
   assert.throws(() => hotfixPreflight(program, { ...input, tip: migrated }), /migration/);
@@ -136,7 +139,7 @@ test("incident publication needs containment and a current hotfix preflight for 
   const missing = await check();
   assert.equal(missing.status, "blocking-review-findings");
   assert.match(missing.findings[0].evidence, /fresh hotfix preflight/);
-  await command(["hotfix", "outage", "--worktree", program, "--cut", deployed, "--tip", tip, "--eligibility", "CVE-2026-12345 CVSS 9.0"]);
+  await command(["hotfix", "outage", "--worktree", program, "--cut", deployed, "--tip", tip, "--eligibility", "GHSA-test-test-test CVSS 9.0"]);
   assert.match((await check()).findings[0].evidence, /containment/);
   const workload = path.join(program, "database.json");
   const dispositions = path.join(program, "coverage.json");

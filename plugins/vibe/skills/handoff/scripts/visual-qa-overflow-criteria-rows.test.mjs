@@ -14,7 +14,7 @@ const SEVERAL = ["AC-1, AC-2", "AC-3 and AC-1", "AC-0 to AC-2", "AC-0\u2013AC-2"
 /** First cells that name other criteria, or none. */
 const OTHERS = { "AC-1": ["AC-10", "AC-2", "XAC-1", "AC-1a", "DT-1", "Back to the account page"], "ISS-1:AC-1": ["ISS-11:AC-1", "ISS-1:AC-10", "ISS-2:AC-1"] };
 
-test("ISS-14883 AC-7 comparison: a decision-table row naming a criterion in any spelling keeps it from a body at the gate, board, PR-create and brief", async (t) => {
+test("ISS-14883 AC-7 comparison: a decision-table row naming a criterion in any spelling keeps it from a body at the gate, board and brief", async (t) => {
   const session = criteriaSession(t);
   const table = localPlanPaths(session.worktree).decisionTable;
   const write = (cell) => writeFileSync(table, `## Current Code\n\n| Row | Outcome |\n| --- | --- |\n| ${cell} | existing |\n\n## Intended Change\n\n| DT-BOARD-2 | designed |\n`);
@@ -28,13 +28,12 @@ test("ISS-14883 AC-7 comparison: a decision-table row naming a criterion in any 
     for (const cell of OTHERS[id]) {
       write(cell);
       assert.equal(brief(file).status, 0, `${id}: "${cell}" names another criterion`);
-      const { create, board } = await session.local(file);
-      assert.deepEqual({ create, board }, { create: "", board: "" }, `${id}: "${cell}" names another criterion`);
+      assert.equal(session.board(file), "", `${id}: "${cell}" names another criterion`);
     }
     for (const cell of named) {
       write(cell);
       assert.match(brief(file).stderr, refusal, `brief, ${id}: "${cell}"`);
-      for (const [reader, text] of Object.entries(await session.local(file))) assert.match(text, refusal, `${reader}, ${id}: "${cell}"`);
+      assert.match(session.board(file), refusal, `board, ${id}: "${cell}"`);
     }
     for (const cell of named) {
       write(cell);
@@ -123,8 +122,7 @@ test("ISS-14883 AC-7 a decision table that is missing or cannot be read allows n
     rmSync(table);
     if (why === "a directory") mkdirSync(table);
     const refusal = /unintended overflow.*cannot be verified without the session decision table/;
-    const { create, board, merge, remoteBoard } = await session.later(file);
-    assert.match(create, refusal, why);
+    const { board, merge, remoteBoard } = await session.later(file);
     assert.match(board, refusal, why);
     assert.deepEqual({ merge, remoteBoard }, { merge: "", remoteBoard: "" }, why);
     assert.match(session.brief(file, "--worktree", session.worktree, ...session.bodies).stderr, refusal, why);

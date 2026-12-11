@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 
 const OID = /^[0-9a-f]{40}$/;
 const MIGRATION = /(?:^|\/)migrations?(?:\/|\.)|\.prisma$|(?:^|\/)schema\.sql$/i;
@@ -62,20 +63,26 @@ export function revertPreflight(worktree, culpritRef, targetRef, parentRef) {
 
 /** Read the deployment refs from the configured origin and verify their local commit objects. */
 export function liveDeployment(worktree) {
-  const entries = run(worktree, ["ls-remote", "--exit-code", "origin", "refs/heads/production", "refs/heads/green", "refs/heads/main"])
+  const branch = defaultBranchName((...args) => run(worktree, args).toString());
+  const branchRef = `refs/heads/${branch}`;
+  run(worktree, ["check-ref-format", branchRef]);
+  const deploymentRefs = ["refs/heads/production", "refs/heads/green", branchRef];
+  const entries = run(worktree, ["ls-remote", "--exit-code", "origin", ...deploymentRefs])
     .toString().trim().split("\n");
   const refs = Object.fromEntries(entries.map(line => {
     const [oid, ref] = line.split("\t");
-    if (!OID.test(oid ?? "") || !/^refs\/heads\/(?:production|green|main)$/.test(ref ?? "")) throw new Error("invalid deployment refs");
-    return [ref.split("/").at(-1), resolve(worktree, oid)];
+    if (!OID.test(oid ?? "") || !deploymentRefs.includes(ref)) throw new Error("invalid deployment refs");
+    return [ref, resolve(worktree, oid)];
   }));
-  if (!refs.production || !refs.green || !refs.main) throw new Error("cannot establish live production, green and main SHAs");
-  return refs;
+  const [production, green, base] = deploymentRefs.map(ref => refs[ref]);
+  if (!production || !green || !base) throw new Error(`cannot establish live production, green and ${branch} SHAs`);
+  // The incident ledger already stores the comparison SHA under `main`.
+  return { production, green, main: base, branch };
 }
 
 /** Check that the production-cut candidate can use the hotfix workflow before opening the merge-back PR. */
 export function hotfixPreflight(worktree, { cut, tip, eligibility, approvedException = () => false }) {
-  const { production, green, main } = liveDeployment(worktree);
+  const { production, green, main, branch } = liveDeployment(worktree);
   const head = resolve(worktree, tip);
   const cutPoint = resolve(worktree, cut);
   if (production !== green) throw new Error(`hotfix requires green ${green} to equal production ${production}`);
@@ -83,7 +90,7 @@ export function hotfixPreflight(worktree, { cut, tip, eligibility, approvedExcep
     throw new Error(`hotfix cut point must be production ${production}, before the tip is merged back`);
   }
   if (head === cutPoint || !ancestor(worktree, cutPoint, head)) throw new Error("hotfix tip must descend from the production cut point");
-  if (!ancestor(worktree, cutPoint, main)) throw new Error("production cut point must be on main's ancestry");
+  if (!ancestor(worktree, cutPoint, main)) throw new Error(`production cut point must be on ${branch}'s ancestry`);
   if (run(worktree, ["rev-list", "--merges", `${cutPoint}..${head}`]).length) {
     throw new Error("hotfix tip includes a merge commit after the production cut point");
   }
@@ -95,5 +102,5 @@ export function hotfixPreflight(worktree, { cut, tip, eligibility, approvedExcep
       !approvedException({ production, green, main, cutPoint, tip: head, eligibility })) {
     throw new Error("hotfix eligibility requires a qualifying security advisory and CVSS score, or a recorded operator exception for this exact tip");
   }
-  return { production, green, main, cutPoint, tip: head, migrations, eligibility, branch: "main" };
+  return { production, green, main, cutPoint, tip: head, migrations, eligibility, branch };
 }

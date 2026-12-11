@@ -9,9 +9,11 @@ import { contextGuard } from "./context-guard.mjs";
 import { mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
 import { recordNativeOverride } from "./hook-override.mjs";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
+import { observeTrackerRead } from "../skills/handoff/scripts/ruling-evidence.mjs";
 
 /** The guards every tool call runs after it finishes, in order. */
 export const POST_TOOL_USE_GUARDS = Object.freeze([
+  { name: "tracker-read-observation", run: observeTrackerRead },
   { name: "context-guard", run: contextGuard, activated: true },
 ]);
 

@@ -10,9 +10,8 @@
 // replay and move it to REFUSING_CHECKS, never add one.
 
 import { e2eGateProblems } from "./e2e-gate-check.mjs";
-import { prCiLaneStatus } from "./full-ci-check.mjs";
+import { fullCiProblem } from "./full-ci-check.mjs";
 import { proofGateProblems, pushReadyProofProblems } from "./proof-receipts.mjs";
-import { refusalReplayProblem } from "./refusing-check-replay.mjs";
 
 const HANDOFF = "plugins/vibe/lib/handoff/scripts";
 const LANE_SCRIPTS = "plugins/vibe/skills/vibe/scripts";
@@ -24,7 +23,7 @@ const LANE_RECORDERS = [`${LANE_SCRIPTS}/pre-pr-lanes.mjs`, `${LANE_SCRIPTS}/lan
 const NATIVE_LANES = `${HANDOFF}/native-lane-evidence.mjs`;
 const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-requirement.mjs`, NATIVE_LANES, ...LANE_RECORDERS];
 
-// These receipts gate a new PR. Replay accepted work as an in-flight update, for which findings are advisory.
+// Replay accepted work as an in-flight update, for which missing run evidence is advisory.
 const alreadyAccepted = (head, pushed = [], passed = []) => pushed.includes(head) || passed.includes(head);
 
 /**
@@ -33,34 +32,27 @@ const alreadyAccepted = (head, pushed = [], passed = []) => pushed.includes(head
  * accepted). `via` names the entry a push-check prefix or a wrapper reports through.
  */
 export const REFUSING_CHECKS = Object.freeze({
-  proofGateProblems: { files: PROOF_FILES, gates: ["PR create"],
+  proofGateProblems: { files: PROOF_FILES, gates: ["handoff"],
     replay: ({ worktree, base, head, passed, bodyText }) => proofGateProblems(worktree, { base, head, bodyText, ticketText: "", accepted: { passed } }) },
   pushReadyProofProblems: { files: [...PROOF_FILES, "plugins/vibe/skills/fleet-orchestrator/scripts/push-proof.mjs"], gates: ["push-check"],
     replay: ({ worktree, base, head, pushed }) => pushReadyProofProblems(worktree, { base, head, pushed }) },
-  e2eGateProblems: { files: E2E_FILES, gates: ["PR create"],
+  e2eGateProblems: { files: E2E_FILES, gates: ["handoff", "push-check"],
     replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
       ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
-  prReadinessProblem: { files: [`${HANDOFF}/full-ci-check.mjs`, FETCHED_DEFAULT, `${HOST_SCRIPTS}/bitbucket-ci.mjs`, `${HOST_SCRIPTS}/bitbucket-host.mjs`,
+  "CI-NOT-RUN": { files: [`${HANDOFF}/full-ci-check.mjs`, FETCHED_DEFAULT, `${HOST_SCRIPTS}/bitbucket-ci.mjs`, `${HOST_SCRIPTS}/bitbucket-host.mjs`,
     `${HOST_SCRIPTS}/code-host.mjs`, `${HOST_SCRIPTS}/code-host-remote.mjs`, NATIVE_LANES, ...LANE_RECORDERS,
-    `${LANE_SCRIPTS}/session-questions.mjs`, "plugins/vibe/hooks/skill-transcript.mjs"], gates: ["PR create"],
-    replay: ({ worktree, head, pushed, passed, bodyText, binding }) => {
-      if (alreadyAccepted(head, pushed, passed)) return [];
-      const { problem, missing } = prCiLaneStatus(worktree, head, { bodyText, binding });
-      if (problem) return [problem];
-      return missing.length ? [`CI decision required. Missing witnessed checks: ${missing.map(({ name }) => name).join(", ")}`] : [];
-    } },
-  refusalReplayProblem: { files: [`${HANDOFF}/refusing-check-replay.mjs`, `${HANDOFF}/refusing-checks.mjs`], gates: ["PR create"],
-    replay: ({ worktree, base, head, bodyText, binding }) => [refusalReplayProblem(worktree, { base, head, bodyText, binding })].filter(Boolean) },
+    `${LANE_SCRIPTS}/session-questions.mjs`, "plugins/vibe/hooks/skill-transcript.mjs"], gates: ["push-check"],
+    replay: ({ worktree, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
+      ? [] : [fullCiProblem(worktree, head, { bodyText, binding })].filter(Boolean) },
   "PROOF-MISSING": { via: "pushReadyProofProblems" },
   "E2E-NOT-RUN": { via: "e2eGateProblems" },
-  "CI-NOT-RUN": { via: "prReadinessProblem" },
 });
 
 /** Refusing checks that predate the registry and have no replay (shrink-only). */
 export const UNREPLAYED = Object.freeze([
-  "bodyCommandProblems", "checkedMergeProblem", "cloudPrProblem", "decisionTableProblems", "deliveryPlacementProblem",
+  "bodyCommandProblems", "checkedMergeProblem", "decisionTableProblems",
   "handoffGateProblem", "inventoryGateProblem", "memberNameProblems", "mergeabilityProblem", "pathCitationProblem",
-  "placementLineProblem", "prVisualQaProblem", "reviewFindingProblems", "reviewReceiptProblems", "visualQaFindingsProblems",
+  "placementLineProblem", "reviewFindingProblems", "reviewReceiptProblems",
   "HANDOFF-MISSING", "HANDOFF-UNVERIFIED", "NO-HEAD", "NOT-READY", "PR-HELD-NOT-DRAFT", "PR-HOLD-UNKNOWN", "PROOF-UNCHECKED",
   "PUSH-READY-UNKNOWN", "UNIT-UNREVIEWED", "UNREADY-COMMIT", "VISUAL-QA-MISSING",
 ]);

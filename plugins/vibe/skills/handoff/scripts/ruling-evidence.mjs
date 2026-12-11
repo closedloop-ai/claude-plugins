@@ -6,6 +6,9 @@ import { createHash } from "node:crypto";
 import { writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { nativeSessionTranscript } from "../../../lib/vibe/scripts/native-session-transcript.mjs";
+import { providerDataOr, recordedBinding } from "../../../lib/vibe/scripts/provider.mjs";
+import { readWorkerScope } from "../../../lib/vibe/scripts/worker-scope.mjs";
+import { eventCwd } from "../../../hooks/hook-dispatch.mjs";
 import { transcriptLines } from "../../../hooks/skill-transcript.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -40,8 +43,28 @@ export function currentTrackerBody(snapshot, ticket) {
 const liveReadPath = (worktree, home) => path.join(sessionPlanEvidencePaths(worktree, home).root, "observed-tracker-read.json");
 const bodyDigest = body => createHash("sha256").update(body).digest("hex");
 
+/** Record evidence from a scoped ticket worker's bound tracker read for later transcript verification. */
+export function observeTrackerRead(event, home = os.homedir()) {
+  const tool = event?.tool_name;
+  if (typeof tool !== "string" || !tool.startsWith("mcp__") || !event.session_id) return null;
+  const worker = readWorkerScope(event.session_id, home);
+  if (worker?.agent !== "vibe-ticket-worker") return null;
+  const worktree = eventCwd(event);
+  if (realpathSync(worker.worktree) !== realpathSync(worktree)) return null;
+  const binding = recordedBinding({ worktree, conversation: event.session_id, home });
+  if (!binding) return null;
+  const createTool = providerDataOr(binding, "tickets", "issueCreateTool", null);
+  const readOperation = providerDataOr(binding, "tickets", "projectTracker", null)?.operations?.ticket;
+  const prefix = typeof createTool === "string" ? createTool.slice(0, createTool.lastIndexOf("__") + 2) : null;
+  if (!readOperation || !prefix || !tool.startsWith(prefix) || tool.slice(prefix.length).replaceAll("_", "-") !== readOperation) return null;
+  const data = trackerToolPayload(event.tool_response);
+  if (data) observeBoundTrackerRead(worktree, data.document ?? data, event.tool_input ?? {},
+    { worker: worker.sessionId, file: event.transcript_path, tool, call: event.tool_use_id }, home);
+  return null;
+}
+
 /** Persist the current ticket worker's tracker response as observed by the harness hook. */
-export function observeBoundTrackerRead(worktree, document, input, { worker, file, tool, call }, home) {
+function observeBoundTrackerRead(worktree, document, input, { worker, file, tool, call }, home) {
   const ticket = sessionLiveTicket(readSessionRecord(worktree) ?? {});
   if (!ticket || ![ticket, document?.id].includes(input.documentId) || !input.includeContent) return;
   const body = currentTrackerBody(document, ticket);

@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.136
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 264 words shorter than v1.1.135. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 2462 words longer than v1.1.135. The count excludes the generated ClosedLoop edition.
 
 #### Added
 
@@ -22,6 +22,8 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-15821: Remove process hooks for worker launches, PR creation, ticket writes and questions. Report the loaded skill version without blocking ordinary steers after an update.
 - ISS-15821: Deliver steers during staggered updates and reload a writer that began in the checkout before its Vibe worktree existed.
+- ISS-15821: Record the ticket worker's tracker read so handoff can verify the live criterion behind an authorized path.
+- ISS-15819: Register the database reviewer with the worker model policy and use the repository comparison branch for incident hotfix checks.
 
 ### vibe-closedloop-provider v1.0.17
 

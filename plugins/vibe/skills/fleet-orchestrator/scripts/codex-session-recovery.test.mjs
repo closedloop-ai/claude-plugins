@@ -130,13 +130,13 @@ test('stale running writer accepts ordinary steers and stays stale until reload 
 
 test('reload reaches an active writer that started in the checkout before vibe new', async (t) => {
   const f = reloadFixture(t);
-  const git = (...args) => execFileSync('git', ['-C', f.dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', ['-C', f.dir, '-c', 'user.name=Test', '-c', 'user.email=fixture', ...args], { encoding: 'utf8' }).trim();
   git('commit', '--allow-empty', '-qm', 'base');
   const worktree = join(f.dir, '.claude', 'worktrees', 'vibe-next');
   git('worktree', 'add', '-qb', 'vibe/next', worktree);
   const privateDir = git('-C', worktree, 'rev-parse', '--absolute-git-dir');
   writeFileSync(join(privateDir, 'vibe-session.json'), JSON.stringify({ status: 'active', branch: 'vibe/next', slug: 'next',
-    ticket: f.saved.ticket, liveTicketCreatedBySession: false, operator: { id: 'fixture', email: 'test@example.invalid' },
+    ticket: f.saved.ticket, liveTicketCreatedBySession: false, operator: { id: 'fixture', email: 'fixture' },
     baseCommit: git('rev-parse', 'HEAD'), createdAt: '2026-12-10T12:00:00Z' }));
   saveState(f.dir, 'w1', { ...f.saved, cwd: worktree });
   const control = { identityOf: () => 'fixture identity' };
@@ -404,16 +404,23 @@ test('a changed installation refuses the old cursor then a new reload retains th
   assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.48');
 });
 
-test('reload dispatch failure keeps queued recovery and refuses ordinary work on retry', async (t) => {
+test('reload dispatch failure keeps recovery queued while ordinary steers still reach the running writer', async (t) => {
   const f = reloadFixture(t);
+  const dependencies = { ...f.lockDirs, control: { identityOf: () => 'fixture identity' } };
   writeFileSync(f.promptFile, 'VIBE_SKILL_RELOAD v1');
   const client = stubClient({ 'thread/read': { thread: { turns: [{ id: 'U1', status: 'inProgress' }] } },
-    'turn/steer': () => { throw new Error('delivery rejected'); } });
-  await assert.rejects(run(client, f.options('steer')), /delivery rejected/);
-  assert.equal(loadState(f.dir, 'w1').reload.cursor, 0);
+    'turn/steer': ({ input }) => {
+      if (input[0].text === 'VIBE_SKILL_RELOAD v1') throw new Error('delivery rejected');
+      return { turnId: 'U1' };
+    } });
+  await assert.rejects(run(client, f.options('steer'), dependencies), /delivery rejected/);
+  const queued = loadState(f.dir, 'w1').reload;
+  assert.equal(queued.cursor, 0);
   assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.38');
   writeFileSync(f.promptFile, 'continue');
-  await assert.rejects(run(client, f.options('steer')), /loaded 1\.1\.38/);
+  assert.equal(await run(client, f.options('steer'), dependencies), 'w1 steer T1 U1');
+  assert.match(client.calls.at(-1).params.input[0].text, /^continue\n/);
+  assert.deepEqual(loadState(f.dir, 'w1').reload, queued);
 });
 
 test('unconfirmed interrupt is bounded and never claims a completed stop', async () => {
