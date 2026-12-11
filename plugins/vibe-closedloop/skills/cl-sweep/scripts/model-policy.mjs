@@ -2,8 +2,8 @@
 // plugin starts on Codex: cl-sweep ticket owners, cl-execute and cl-sweep
 // support lanes, and the vibe skill's own native workers
 // (`../../vibe/scripts/worker-model.mjs`). Claude Code workers take their
-// default model from each agent file's `model:` frontmatter instead. These
-// are defaults a person can override (`../../vibe/scripts/agent-models.mjs`).
+// defaults from `../../vibe/scripts/agent-models.mjs`. A person can override
+// the defaults on either harness there.
 //
 // The default for ticket owners and for writer, operational, reviewer and
 // verifier workers is not written here: it is `codexModel` in

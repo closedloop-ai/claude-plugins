@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [codex-session.mjs options]
+# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [--experiment <search phrase>] [codex-session.mjs options]
 #        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
 #        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status <run-id>
@@ -170,7 +170,7 @@ admit_writer_turn() {
 
 session() {
   [ $# -ge 2 ] || usage
-  local command=$1 name=$2 i prompt= target_cwd= ticket= plugin_root expected_version locked=
+  local command=$1 name=$2 i prompt= target_cwd= ticket= plugin_root expected_version locked= experiment_args=()
   shift 2
   if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     echo "fleet: session name must be letters, digits, dot, dash or underscore" >&2
@@ -208,6 +208,8 @@ session() {
       --cwd=*) target_cwd=${args[$i]#--cwd=} ;;
       --ticket) ticket=${args[$((i + 1))]:-} ;;
       --ticket=*) ticket=${args[$i]#--ticket=} ;;
+      --experiment) experiment_args=(--experiment "${args[$((i + 1))]:-}") ;;
+      --experiment=*) experiment_args=("${args[$i]}") ;;
     esac
   done
   # Look up current rulings for new writers and retried turns.
@@ -268,8 +270,9 @@ session() {
       [ -f "$prompt" ] || { echo "fleet: no prompt file $prompt" >&2; exit 2; }
       local bootstrap=()
       if [ "$command" = turn ]; then bootstrap=(--bootstrap); fi
-      node "$here/skill-freshness.mjs" "$orch" "$prompt" --runtime codex --command "$command" --actor-state "$state/$name.json" --plugin-root "$plugin_root" --worktree "${target_cwd:-$orch}" ${bootstrap[@]+"${bootstrap[@]}"} >/dev/null
+      node "$here/skill-freshness.mjs" "$orch" "$prompt" --runtime codex --command "$command" --actor-state "$state/$name.json" --plugin-root "$plugin_root" --worktree "${target_cwd:-$orch}" ${bootstrap[@]+"${bootstrap[@]}"} ${experiment_args[@]+"${experiment_args[@]}"} >/dev/null
     fi
+    if [ "${#experiment_args[@]}" -gt 0 ]; then args+=(--fleet-program "$orch"); fi
     case "$command" in turn|steer|reload|fresh) args+=(--plugin-root "$plugin_root") ;; esac
     exec node "$here/codex-session.mjs" "$command" "$state" "$name" ${args[@]+"${args[@]}"}
   fi
@@ -288,6 +291,11 @@ session() {
   # both whenever work is sent to another host.
   if [ -f "$orch/rulings.md" ]; then extra+=("-C" "$orch" "rulings.md"); fi
   if [ -n "$FLEET_HOME" ] && [ -f "$FLEET_HOME/standing-rulings.md" ]; then extra+=("-C" "$FLEET_HOME" "standing-rulings.md"); fi
+  if [ "${#experiment_args[@]}" -gt 0 ]; then
+    # Both searches read the immutable shipment, so retries cannot read another program's ledger.
+    [ ! -f "$orch/experiments.md" ] || extra+=("-C" "$orch" "experiments.md")
+    args+=(--fleet-program "$remote_dir")
+  fi
   local remote_root
   remote_root='$('$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs" verified-plugin-root)')'
   # Check the target shell before its plugin lookup, so a missing CLI cannot be
@@ -310,9 +318,11 @@ session() {
   fi
   local preflight=
   if [ -n "$prompt" ] && [ "$command" != fresh ]; then
-    local remote_bootstrap=
+    local remote_bootstrap= preflight_dir=remote
     if [ "$command" = turn ]; then remote_bootstrap=--bootstrap; fi
-    preflight="node $(printf %q "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/skill-freshness.mjs") remote $(printf %q "$remote_dir/$(basename "$prompt")") --runtime codex --command $(printf %q "$command") --actor-state $(printf %q "$REMOTE_STATE_DIR/$name.json") --plugin-root \"\$remote_root\" --expected-version $(printf %q "$expected_version") --worktree $(printf %q "${target_cwd:-$orch}") $remote_bootstrap"
+    if [ "${#experiment_args[@]}" -gt 0 ]; then preflight_dir=$remote_dir; fi
+    preflight="node $(printf %q "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/skill-freshness.mjs") $(printf %q "$preflight_dir") $(printf %q "$remote_dir/$(basename "$prompt")") --runtime codex --command $(printf %q "$command") --actor-state $(printf %q "$REMOTE_STATE_DIR/$name.json") --plugin-root \"\$remote_root\" --expected-version $(printf %q "$expected_version") --worktree $(printf %q "${target_cwd:-$orch}") $remote_bootstrap"
+    if [ "${#experiment_args[@]}" -gt 0 ]; then preflight+=" $(printf '%q ' "${experiment_args[@]}")"; fi
   fi
   local plugin_arg=
   case "$command" in turn|steer|reload|fresh) plugin_arg=' --plugin-root "$remote_root"' ;; esac

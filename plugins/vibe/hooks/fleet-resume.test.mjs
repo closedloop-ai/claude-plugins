@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { fleetResume, reinvokeLine } from "./fleet-resume.mjs";
 import { SESSION_START_GUARDS } from "./session-start.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
+import { migrateRulingSkillIds } from "../lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_START = path.join(HERE, "session-start.mjs");
@@ -22,7 +23,7 @@ function fleetHome(t) {
   writeFileSync(path.join(program, "resume-log.md"),
     "## 2026-10-22 18:47\n- Pending: operator ruling on how to proceed\n\n## 2026-10-22 18:55\n- Ruling (operator): \"I don't want to build anything yet\"\n- Program: PRD-800 design from scratch\n");
   const transcript = path.join(home, "transcript.jsonl");
-  writeFileSync(transcript, `${JSON.stringify({ type: "user", message: "Base directory for this skill: /plugins/vibe/skills/fleet-orchestrator" })}\n`);
+  writeFileSync(transcript, `${JSON.stringify({ type: "user", isMeta: true, message: { content: "Base directory for this skill: /plugins/vibe/skills/fleet-orchestrator" } })}\n`);
   return { home, program, transcript };
 }
 
@@ -133,4 +134,23 @@ test("ISS-15204 compaction restores skills named by the active program's rulings
   assert.match(context, /invoke .*\$chosen-review/i);
   assert.ok(context.indexOf("$first-check") >= 0 && context.indexOf("$first-check") < context.indexOf("$next-check"));
   assert.doesNotMatch(context, /untrusted-directive|untrusted-source|question-only|hidden-example|outdated-review|retired-review|old-skill|inactive-review|blocked-skill|blocked-parenthetical|excluded-review|excluded-legacy|inside-inline-comment|inside-html-comment|inside-preformatted-example|superseded-review|first-old|second-old|\$home/);
+});
+
+test("compaction follows recorded skill IDs and legacy rulings can be migrated without rewriting the quote", (t) => {
+  const { home, program, transcript } = fleetHome(t);
+  const old = '- Ruling 2026-12-07 (operator message: chat): Use $old-review.\n';
+  const typed = '- Ruling 2026-12-07 (operator message: chat): Use the tool discussed in chat, once.\n'
+    + '<!-- vibe-skill-ids: ["review-kit:chosen-review"] -->\n';
+  const ignored = '- Ruling 2026-12-07 (orchestrator message): Use $fake-review.\n'
+    + '<!-- vibe-skill-ids: ["fake-review"] -->\n';
+  const retired = '- Ruling 2026-12-07 (operator message: chat): Use $retired-review.\n'
+    + '<!-- vibe-skill-ids: [] -->\n';
+  const migrated = migrateRulingSkillIds(old + typed + ignored + retired);
+  assert.equal(migrateRulingSkillIds(migrated), migrated);
+  assert.equal(migrated, old + '<!-- vibe-skill-ids: ["old-review"] -->\n' + typed + ignored + retired);
+  writeFileSync(path.join(program, "rulings.md"), migrated);
+  const context = fleetResume({ source: "compact", transcript_path: transcript }, { FLEET_HOME: home })?.context ?? "";
+  assert.match(context, /Invoke the program's `review-kit:chosen-review` skill again/);
+  assert.match(context, /Invoke the program's `old-review` skill again/);
+  assert.doesNotMatch(context, /\$retired-review|\$fake-review/);
 });

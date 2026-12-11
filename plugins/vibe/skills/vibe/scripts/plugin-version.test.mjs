@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { blockingProblem, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, updateCommands, updatePlugins, versionsText } from "./plugin-version.mjs";
+import { blockingProblem, checkVersions, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, updateCommands, updatePlugins, versionsText } from "./plugin-version.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { shippedFiles } from "../../../shared/ship-plugins.mjs";
 
@@ -39,6 +39,8 @@ test("every closedloop-ai plugin in both harnesses is compared with main, and th
     { harness: "codex", plugin: "vibe", installed: "1.0.52", latest: "1.0.53" },
   ]);
   assert.equal(result.versions, "vibe: you have 1.0.52, the latest is 1.0.53");
+  assert.deepEqual(result.missingChanges, []);
+  assert.match(result.updateQuestion, /Proceeding on an outdated plugin could give worse results/);
   assert.deepEqual(result.harnesses.map((entry) => [entry.harness, entry.installed, entry.plugins.map((plugin) => `${plugin.name}=${plugin.status}`)]), [
     ["claude", true, ["vibe=outdated", "closedloop-core=current"]],
     ["codex", true, ["vibe=outdated"]],
@@ -47,6 +49,50 @@ test("every closedloop-ai plugin in both harnesses is compared with main, and th
   assert.ok(main.requests.includes("/plugins/vibe/.claude-plugin/plugin.json"));
   assert.ok(main.requests.includes("/plugins/vibe/.codex-plugin/plugin.json"));
   assert.ok(!claude.state().calls.some((call) => call.includes("update")), "a check never updates");
+});
+
+test("the update decision shows missed changelog capabilities before fixes, including a one-release gap", async (t) => {
+  const { home, bin } = sandbox(t);
+  const files = { ...mainFiles({ vibe: "1.1.62" }), "/CHANGELOG.md": `# Changelog
+### vibe v1.1.63
+#### Added
+- An unreleased capability.
+### vibe v1.1.62
+#### Fixed
+- Fix a reload race.
+### another-plugin v1.1.62
+#### Added
+- An unrelated capability.
+### vibe v1.1.61
+#### Added
+- OPS-17: Fleet cloud dispatch starts Claude workers. Further details stay in the release notes.
+### vibe v1.1.60
+#### Added
+- An installed capability.
+` };
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.1.60" }] });
+  const codex = fakeCli(bin, "codex", { installed: [] });
+  const check = () => checkVersions({ clis: { claude: claude.file, codex: codex.file }, home, latestBase: "https://fixture.invalid",
+    fetchImpl: async (url) => {
+      const body = files[new URL(url).pathname];
+      return new Response(body, { status: body === undefined ? 404 : 200 });
+    },
+  });
+  const result = await check();
+  assert.deepEqual(result.missingChanges.map(({ version, summary }) => [version, summary]), [
+    ["1.1.61", "OPS-17: Fleet cloud dispatch starts Claude workers."],
+    ["1.1.62", "Fix a reload race."],
+  ]);
+  assert.match(result.updateQuestion, /Fleet cloud dispatch starts Claude workers\.\n- vibe 1\.1\.62 — Fix a reload race\.\nI recommend updating.*\nUpdate now/);
+  fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.1.61" }] });
+  const gap = await check();
+  assert.deepEqual(gap.missingChanges.map(({ version }) => version), ["1.1.62"]);
+  assert.doesNotMatch(gap.updateQuestion, /recommend|fleet cloud dispatch/i);
+  delete files["/CHANGELOG.md"];
+  const missing = await check();
+  assert.equal(missing.status, "outdated");
+  assert.deepEqual(missing.missingChanges, []);
+  assert.match(missing.updateQuestion, /Proceeding on an outdated plugin could give worse results/);
 });
 
 test("a harness whose CLI is missing, or lists no closedloop-ai plugin, is reported as not installed and never touched", async (t) => {

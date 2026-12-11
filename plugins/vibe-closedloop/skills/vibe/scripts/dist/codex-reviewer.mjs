@@ -121,6 +121,13 @@ var VIBE_AGENT_ROLES = Object.freeze({
   "vibe-ticket-worker": CodexWorkerRole.Operational,
   "vibe-verify-worker": CodexWorkerRole.Verifier
 });
+var CLAUDE_ROLE_MODELS = Object.freeze({
+  [CodexWorkerRole.Writer]: "opus",
+  [CodexWorkerRole.Operational]: "sonnet",
+  [CodexWorkerRole.Reviewer]: "opus",
+  [CodexWorkerRole.Verifier]: "sonnet",
+  [CodexWorkerRole.Explorer]: "sonnet"
+});
 var READ_ONLY_RECORD_ROLES = /* @__PURE__ */ new Set([CodexWorkerRole.Reviewer, CodexWorkerRole.Verifier]);
 var ModelRuntime = Object.freeze({ Claude: "claude", Codex: "codex" });
 var ModelSource = Object.freeze({ Launch: "launch", Agent: "agent", Role: "role", Default: "default" });

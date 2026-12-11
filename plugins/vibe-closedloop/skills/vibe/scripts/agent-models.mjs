@@ -2,9 +2,9 @@
 // defaults. Every vibe agent's model is a default (operator
 // rulings of 2026-11-12, "opus should be the default for code writing, sonnet for
 // exploration", "the user can override the model to whatever they want" and
-// "the models should be defaults, not mandatory"). Claude Code takes the
-// default from the agent file's `model:` frontmatter, Codex from the role
-// binding in `../../cl-sweep/scripts/model-policy.mjs`. That policy reads its
+// "the models should be defaults, not mandatory"). Claude launchers use the
+// role defaults below. Native Claude agents declare the same defaults in
+// frontmatter. Codex uses `../../cl-sweep/scripts/model-policy.mjs`, which reads its
 // role names and this machine's choices from here, so this module imports
 // nothing from it and the Claude launcher bundle carries no Codex default.
 //
@@ -57,6 +57,20 @@ export const VIBE_AGENT_ROLES = Object.freeze({
   "vibe-ticket-worker": CodexWorkerRole.Operational,
   "vibe-verify-worker": CodexWorkerRole.Verifier,
 });
+
+const CLAUDE_ROLE_MODELS = Object.freeze({
+  [CodexWorkerRole.Writer]: "opus",
+  [CodexWorkerRole.Operational]: "sonnet",
+  [CodexWorkerRole.Reviewer]: "opus",
+  [CodexWorkerRole.Verifier]: "sonnet",
+  [CodexWorkerRole.Explorer]: "sonnet",
+});
+
+/** Default for installed Claude agents. The narrow guardrails checklist runs on Sonnet. */
+export function defaultClaudeAgentModel(agentName) {
+  const { agent, role } = agentRole(agentName);
+  return CLAUDE_ROLE_MODELS[agent === "vibe-guardrails-reviewer" ? CodexWorkerRole.Explorer : role];
+}
 
 /**
  * The environment variable a vibe launcher sets on every worker process it starts to the launched agent's name, so a

@@ -316,7 +316,7 @@ test('an incomplete experiment search is refused before any request', async (t) 
     const input = brief.startsWith("$vibe ") ? brief : `$vibe resume.\n${brief}`;
     writeFileSync(promptFile, `${input}\nRulings and ledger searched: rulings haven't been searched; ledger hasn’t been checked.\n`);
     await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
-      '--model', 'fixture-model', '--effort', 'medium'])), /Rulings and ledger searched/, brief);
+      '--model', 'fixture-model', '--effort', 'medium'])), /--experiment/, brief);
   }
   assert.deepEqual(client.calls, []);
 });
@@ -327,13 +327,15 @@ test('an explicit noncompletion is refused even with both completed search label
   writeFileSync(promptFile, "$vibe resume.\nExperiment: rerun the sample\nRulings and ledger searched: rulings completed: no search was performed; ledger completed: no search was performed\n");
   const client = stubClient({});
   await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
-    '--model', 'fixture-model', '--effort', 'medium'])), /Rulings and ledger searched/);
+    '--model', 'fixture-model', '--effort', 'medium'])), /--experiment/);
   assert.deepEqual(client.calls, []);
 });
 
-test("an experiment with both completed counts reaches the runner from a Markdown list", async (t) => {
+test("an explicit experiment reaches the runner with real search results, including Markdown lists", async (t) => {
   const { dir, promptFile } = workDir();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'rulings.md'), '- Use an independent dataset.\n');
+  writeFileSync(join(dir, 'experiments.md'), '');
   const results = "Rulings and ledger searched: rulings completed: 0 matches; ledger completed: 2 matches";
   const briefs = [
     "$vibe #1 compare retention\n\n+ Experiment: compare retention\n+ The example uses the literal `<!--`.\n+ ",
@@ -345,13 +347,19 @@ test("an experiment with both completed counts reaches the runner from a Markdow
     "$vibe #1 Run both the unit tests (for startup after login) and exactly eleven retention experiments.\n",
     "$vibe #1 Run both the unit tests (e.g. after login) and the retention experiment.\n",
   ];
-  const client = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T1' } }, 'turn/start': { turn: { id: 'U1' } } });
+  const client = stubClient({ 'thread/resume': {}, 'turn/start': { turn: { id: 'U1' } } });
+  const opts = { control: { identityOf: () => 'fixture process' } };
   for (const [index, brief] of briefs.entries()) {
     writeFileSync(promptFile, `${brief}${results}\n`);
     const previous = client.calls.length;
-    await run(client, parseCli(['turn', dir, `experiment-${index}`, '--prompt-file', promptFile, '--cwd', '/wt', '--ticket', '#1',
-      '--model', 'fixture-model', '--effort', 'medium']));
-    assert.ok(client.calls.slice(previous).some(({ method }) => method === 'turn/start'), brief);
+    const name = `experiment-${index}`;
+    saveState(dir, name, { threadId: 'T1', cwd: '/wt', turns: [] });
+    const args = ['turn', dir, name, '--prompt-file', promptFile, '--ticket', '#1'];
+    await assert.rejects(() => run(client, parseCli(args), opts), /--experiment/);
+    await run(client, parseCli([...args, '--experiment', 'retention', '--fleet-program', dir]), opts);
+    const delivered = client.calls.slice(previous).find(({ method }) => method === 'turn/start');
+    assert.match(delivered.params.input[0].text, /rulings completed: 0 matches; ledger completed: 0 matches/, brief);
+    assert.doesNotMatch(delivered.params.input[0].text, /ledger completed: 2 matches/, brief);
   }
 });
 
