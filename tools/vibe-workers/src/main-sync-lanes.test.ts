@@ -52,4 +52,20 @@ describe("owning test-lane discovery", () => {
     const discovery = spawned.calls.find((call) => call.command === "pnpm" && call.args.includes("--eval"));
     expect(discovery?.args.at(-1)).toBe(mainSha);
   }, 60000);
+
+  it("discovers the current lane API and reports a missing laneCiCommand by name", () => {
+    const value = syncFixture(); fixtures.push(value);
+    value.write("scripts/lint/desktop-e2e-lane.ts",
+      "export function desktopE2eLane() {return {ci:{script:'test:e2e',dir:'apps/desktop',e2e:true}};}\n");
+    value.git(["add", "."]); value.git(["commit", "-m", "Current desktop lane shape"]);
+    process.env.PATH = `${value.bin}:${originalPath}`;
+    const receipt = { mainSha: value.baseCommit } as MainSyncReceipt;
+    expect(discoverRequiredE2eLanes(value.worktree, receipt)).toEqual([expect.objectContaining({
+      argv: ["pnpm", "--dir", "apps/desktop", "test:e2e"],
+    })]);
+    value.write("scripts/lint/report-test-lanes.ts", "export function renamed() {}\n");
+    value.git(["add", "."]); value.git(["commit", "-m", "Rename the lane producer"]);
+    expect(() => discoverRequiredE2eLanes(value.worktree, receipt))
+      .toThrow("requires the laneCiCommand export from scripts/lint/report-test-lanes.ts");
+  }, 60000);
 });

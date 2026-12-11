@@ -581,22 +581,33 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
       result.reason = `${result.reason} (found by ${CONFIRM_RENDERS} more base renders after a blocking first comparison)`;
     }
   }
-  const playBases = () => new Set(baseRenders().map(playOutcome));
-  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && !playBases().has(playOutcome(renders[Side.Head]))) {
-    // A branch play outcome no base render had blocks only when more branch renders reproduce it.
+  const first = renders[Side.Head];
+  const confirmedBases = baseRenders();
+  const basePlays = new Set(confirmedBases.map(playOutcome));
+  const firstPlay = playOutcome(first);
+  const changedPlay = !basePlays.has(firstPlay);
+  const pixelOnly = first.verdict === "PASS" && basePlays.size === 1 && !changedPlay;
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && (pixelOnly || changedPlay)) {
     for (let n = 1; n <= CONFIRM_RENDERS; n++) await render(`${Side.HeadConfirm}-${n}`, headUrl);
     await resolvePixelHashes(Object.values(renders));
     const confirms = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm)).map(([, rendered]) => rendered);
-    const first = renders[Side.Head];
-    const reproduced = confirms.some((confirm) => playOutcome(confirm) === playOutcome(first));
-    const settled = confirms.find((confirm) => playBases().has(playOutcome(confirm)));
-    const proof = repeatedFailureState(baseRenders(), [first, ...confirms]);
     result.headConfirmRenders = CONFIRM_RENDERS;
-    if (!reproduced && settled && !proof.basePassed && !proof.novelHead) {
-      const { headConfirmRenders, confirmRenders } = result;
-      ({ diff, ...result } = classifyStory(baseRenders(), settled));
-      Object.assign(result, { headConfirmRenders, ...(confirmRenders ? { confirmRenders } : {}) });
-      result.reason = `${result.reason ? `${result.reason}; ` : ""}the branch's first play (${first.verdict}: ${describePlay(first)}) did not reproduce in ${CONFIRM_RENDERS} more branch renders`;
+    if (pixelOnly) {
+      // Clear a single transient head frame only when both follow-up renders match the stable base.
+      if (confirms.every((confirm) => sameRender(confirm, renders[Side.Base]))) {
+        diff = undefined;
+        result = { ...result, outcome: FrozenOutcome.Identical, reason: "both branch confirmation renders match the stable base" };
+      }
+    } else {
+      const reproduced = confirms.some((confirm) => playOutcome(confirm) === firstPlay);
+      const settled = confirms.find((confirm) => basePlays.has(playOutcome(confirm)));
+      const proof = repeatedFailureState(confirmedBases, [first, ...confirms]);
+      if (!reproduced && settled && !proof.basePassed && !proof.novelHead) {
+        const { headConfirmRenders, confirmRenders } = result;
+        ({ diff, ...result } = classifyStory(confirmedBases, settled));
+        Object.assign(result, { headConfirmRenders, ...(confirmRenders ? { confirmRenders } : {}) });
+        result.reason = `${result.reason ? `${result.reason}; ` : ""}the branch's first play (${first.verdict}: ${describePlay(first)}) did not reproduce in ${CONFIRM_RENDERS} more branch renders`;
+      }
     }
   }
   let baseRetry;

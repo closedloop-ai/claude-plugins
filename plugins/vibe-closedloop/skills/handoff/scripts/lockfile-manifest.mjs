@@ -519,6 +519,7 @@ function resolvedBodyParts(block, section) {
     if (hasUnsupportedYamlReference(block)) return null;
     const edges = [];
     const metadata = [];
+    let optionalMarker = false;
     for (const [field, category] of nested(block, 4)) {
       const text = category.lines.join("\n").trimEnd();
       if (RESOLVED_DEPENDENCY_FIELDS.has(field)) {
@@ -527,10 +528,14 @@ function resolvedBodyParts(block, section) {
         edges.push(text);
       } else {
         if (!validMetadata(section, field, category)) return null;
-        metadata.push(text);
+        if (section === "snapshots" && field === "optional" && text.trimStart() === "optional: true") {
+          optionalMarker = true;
+        } else {
+          metadata.push(text);
+        }
       }
     }
-    return { edges: JSON.stringify(edges.sort()), metadata: JSON.stringify(metadata.sort()) };
+    return { edges: JSON.stringify(edges.sort()), metadata: JSON.stringify(metadata.sort()), optionalMarker };
   } catch {
     return null;
   }
@@ -761,8 +766,11 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
       if (!same(oldEntry, newEntry)) {
         const oldParts = oldEntry ? resolvedBodyParts(oldEntry, section) : null;
         const newParts = newEntry ? resolvedBodyParts(newEntry, section) : null;
-        const sameKeyUnexplained = oldEntry && newEntry &&
-          (oldParts?.metadata !== newParts?.metadata || oldParts?.edges === newParts?.edges);
+        // A reachable snapshot can gain or lose pnpm's optional marker independently of its dependency edges.
+        const sameEdges = oldParts?.edges === newParts?.edges;
+        const markerChanged = oldParts?.optionalMarker !== newParts?.optionalMarker;
+        const sameKeyUnexplained = oldParts && newParts &&
+          (oldParts.metadata !== newParts.metadata || (sameEdges && !markerChanged));
         if (!supportedMappingHeader(oldEntry) || !supportedMappingHeader(newEntry) ||
             oldEntry && !oldParts || newEntry && !newParts ||
             !explainedResolved.has(`${section}/${key}`) || sameKeyUnexplained) {

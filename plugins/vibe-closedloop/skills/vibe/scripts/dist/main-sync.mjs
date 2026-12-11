@@ -227176,7 +227176,8 @@ var laneSchema = external_exports.object({
   dir: external_exports.string().optional(),
   suites: external_exports.string().optional(),
   widenReason: external_exports.string().optional(),
-  env: external_exports.record(external_exports.string()).optional()
+  env: external_exports.record(external_exports.string()).optional(),
+  e2e: external_exports.literal(true).optional()
 }).strict();
 var discoverySchema = external_exports.object({
   commands: external_exports.array(laneSchema).max(128),
@@ -227191,11 +227192,16 @@ var DISCOVERY_MODULES = [
 var DISCOVERY_SOURCE = String.raw`
 import {execFileSync} from 'node:child_process';
 import {loadOutOfGraphLanes, lanesCoveringPaths, referencedLanes} from './${DISCOVERY_MODULES[0]}';
-import {laneCiCommand, execPlan} from './${DISCOVERY_MODULES[1]}';
+import * as laneReport from './${DISCOVERY_MODULES[1]}';
 import {desktopE2eLane} from './${DISCOVERY_MODULES[2]}';
 import {loadWorkflowOrThrow} from './${DISCOVERY_MODULES[3]}';
 const since = process.argv[1];
 if (!/^[a-f0-9]{40}$/.test(since ?? '')) throw new Error('Lane discovery requires the captured main commit');
+const {laneCiCommand} = laneReport;
+if (typeof laneCiCommand !== 'function') {
+  console.log(JSON.stringify({missingLaneCiCommand: true}));
+  process.exit(0);
+}
 const paths = execFileSync('git', ['diff', '--name-only', since, 'HEAD'], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   stdio: ['ignore', 'pipe', 'pipe']}).trim().split('\n').filter(Boolean);
 const lanes = await loadOutOfGraphLanes();
@@ -227212,7 +227218,8 @@ if (desktop) {
   if (!step?.run || step['working-directory'] !== 'apps/desktop') throw new Error('Canonical displayless harness is unavailable');
   desktopHarness = {run: step.run, dir: step['working-directory']};
 }
-console.log(JSON.stringify({commands: execPlan([], [...commands.values()]), ...(desktopHarness ? {desktopHarness} : {})}));
+// Discovery only needs the repository's CI commands for these lanes. Laneless entries have no command to run.
+console.log(JSON.stringify({commands: [...commands.values()].filter(ci => !ci.laneless), ...(desktopHarness ? {desktopHarness} : {})}));
 `;
 var BROWSER_SCRIPT = /^(?:test:e2e(?::.*)?|test:web-smoke)$/;
 function discoverRequiredE2eLanes(root, receipt) {
@@ -227229,7 +227236,11 @@ function discoverRequiredE2eLanes(root, receipt) {
     maxBuffer: 16 * 1024 * 1024
   });
   if (run.error || run.status !== 0) throw new MainSyncError("Structured owning test-lane discovery failed; no test lane was spawned");
-  const selected = discoverySchema.parse(capturedJson(run.stdout));
+  const output = capturedJson(run.stdout);
+  if (external_exports.object({ missingLaneCiCommand: external_exports.literal(true) }).safeParse(output).success) {
+    throw new MainSyncError(`Structured owning test-lane discovery requires the laneCiCommand export from ${DISCOVERY_MODULES[1]}`);
+  }
+  const selected = discoverySchema.parse(output);
   const limitations = [];
   for (const lane of selected.commands) {
     const bindings = { ...lane.env, ...lane.suites === void 0 ? {} : { AFFECTED_SCRIPT_SUITES: lane.suites } };

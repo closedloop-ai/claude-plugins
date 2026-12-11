@@ -20,8 +20,8 @@ function storybookRun(plays) {
   for (const [storyId, play] of Object.entries(plays)) {
     try {
       play();
-    } catch {
-      emit("playFunctionThrewException", { storyId });
+    } catch (error) {
+      emit("playFunctionThrewException", { storyId, message: error.message });
     }
     emit("storyFinished", { storyId, status: "success" });
   }
@@ -40,6 +40,18 @@ test("a play that throws is FAIL even though storyFinished reports success", () 
     ["board--drag", "FAIL"],
     ["board--default", "PASS"],
   ]);
+});
+
+test("ISS-15825 records the same first 500 characters of a plain or colored assertion", () => {
+  const storyId = "related-sessions-cell--activation-disclosure";
+  const expected = "Expected: disclosure is expanded\n";
+  const received = "Received: disclosure is collapsed\n".repeat(18);
+  const message = expected + received;
+  const colored = `\x1b[32m${expected}\x1b[39m${received.replaceAll("Received:", "\x1b[31mReceived:\x1b[39m")}`;
+  const record = (text) => storybookRun({ [storyId]: () => { throw new Error(text); } })
+    .find(({ type }) => type === "playFunctionThrewException").message;
+  assert.equal(record(message), message.slice(0, 500));
+  assert.equal(record(colored), record(message));
 });
 
 test("a story with no observed completion is FAIL, and an unjudged or failing storybook-plays run blocks the evidence", () => {

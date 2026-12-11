@@ -110,39 +110,52 @@ for (const [name, headMessage, exit, reason] of [
   });
 }
 
-test("without --base-dir the gate prepares, bootstraps and always removes its own base worktree (ISS-14395)", async (t) => {
-  const { out } = sandbox(t);
+test("without --base-dir the gate prepares both base worktrees outside Git metadata (ISS-15825)", async (t) => {
+  const { out: root } = sandbox(t);
+  const repo = path.join(root, "repo");
+  const out = path.join(repo, ".git", "vibe-frozen-render");
   mkdirSync(out, { recursive: true });
   const changeLog = path.join(out, "changes.md");
   const summary = await summaryFor(t, { [BASE]: { "first--default": passes(shot(GREY)) }, [HEAD]: { "first--default": passes(shot(GREY)) } });
   const events = [];
-  const own = path.join(out, "base-worktree");
   const dependencies = {
     record: () => null, select: () => [FIRST, SECOND], launch: () => "launcher",
     prepare: (args) => events.push(["prepare", args]),
     bootstrap: (dir) => { events.push(["bootstrap", dir]); return { status: "OK" }; },
     removeWorktree: (repo, dir) => events.push(["remove", repo, dir]),
-    compare: async (args) => { events.push(["compare", args.baseDir]); return summary; },
+    compare: async (args) => {
+      events.push(["compare", args.baseDir]);
+      await args.withCleanBase(async (dir) => events.push(["clean-main", dir]));
+      return summary;
+    },
   };
-  const result = await frozenGate({ repo: "/repo", base: "abc", out, changeLog }, dependencies);
+  const result = await frozenGate({ repo, base: "abc", out, changeLog }, dependencies);
   assert.equal(result.exitCode, GateExit.Pass, result.line);
+  const own = events[0][1].dir;
+  const main = events[3][1].dir;
+  assert.notEqual(own, main);
+  for (const dir of [own, main]) assert.ok(!dir.split(path.sep).includes(".git"), dir);
   assert.deepEqual(events, [
-    ["prepare", { repo: "/repo", base: "abc", storyFiles: [FIRST, SECOND], dir: own }],
-    ["bootstrap", own], ["compare", own], ["remove", "/repo", own],
+    ["prepare", { repo, base: "abc", storyFiles: [FIRST, SECOND], dir: own }],
+    ["bootstrap", own], ["compare", own],
+    ["prepare", { repo, base: "abc", storyFiles: [], dir: main }],
+    ["bootstrap", main], ["clean-main", main], ["remove", repo, main], ["remove", repo, own],
   ]);
 
   events.length = 0;
-  await assert.rejects(frozenGate({ repo: "/repo", base: "abc", out, changeLog }, { ...dependencies, compare: async () => { throw new Error("render crashed"); } }), /render crashed/);
-  assert.deepEqual(events.at(-1), ["remove", "/repo", own], "a failed render still removes the base worktree");
+  await assert.rejects(frozenGate({ repo, base: "abc", out, changeLog }, { ...dependencies, compare: async () => { throw new Error("render crashed"); } }), /render crashed/);
+  assert.deepEqual(events.at(-1), ["remove", repo, events[0][1].dir], "a failed render still removes the base worktree");
 
   events.length = 0;
-  const failedBootstrap = await frozenGate({ repo: "/repo", base: "abc", out, changeLog }, { ...dependencies,
+  const failedBootstrap = await frozenGate({ repo, base: "abc", out, changeLog }, { ...dependencies,
     bootstrap: () => ({ status: "NEEDS_AGENT", reason: "pnpm install failed" }) });
   assert.deepEqual(failedBootstrap, { exitCode: GateExit.Error, line: "FROZEN ERROR the base worktree's bootstrap did not finish (NEEDS_AGENT): pnpm install failed" });
   assert.deepEqual(events.map(([name]) => name), ["prepare", "remove"]);
 
   events.length = 0;
-  await frozenGate({ repo: "/repo", base: "abc", baseDir: "/prepared", out, changeLog }, dependencies);
+  await frozenGate({ repo, base: "abc", baseDir: "/prepared", out, changeLog }, {
+    ...dependencies, compare: async (args) => { events.push(["compare", args.baseDir]); return summary; },
+  });
   assert.deepEqual(events, [["compare", "/prepared"]], "--base-dir overrides: nothing is prepared or removed");
 });
 

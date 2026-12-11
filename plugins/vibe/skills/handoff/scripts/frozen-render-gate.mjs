@@ -20,7 +20,8 @@
 // Without --base-dir, when a story file is selected, the gate makes the base worktree itself with prepare-base
 // (frozen-render.mjs), bootstraps it with the repository's bootstrap (setup-ctl.mjs bootstrap) and, once its line is
 // printed, unregisters it from git and leaves deleting its files to a detached background process; --base-dir
-// names an already prepared one instead. --out defaults to a new directory under the worktree's git directory;
+// names an already prepared one instead. Generated worktrees go in the system temp directory so Storybook source
+// scanning sees a normal checkout. --out defaults to a new directory under the worktree's git directory;
 // --change-log to the change log handoff's diff rules read (`vibe-changes.md` in the worktree's git directory). Run it as its own shell step, not inside a fleet heavy slot: its static builds take that slot themselves.
 // On a LOCAL_HEAVY_BARRED host the render runs on the heavy host in a proof worktree at the exact commit, through a
 // non-heavy fleet slot (the gate takes the heavy slot itself):
@@ -35,7 +36,7 @@
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -145,7 +146,7 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
     return { exitCode: GateExit.Pass, line: `FROZEN PASS 0 files 0 stories inputs ${inputsOf(repo, base, [])}` };
   }
   render.withCleanBase = async (action) => {
-    const main = path.join(out, "clean-main-worktree");
+    const main = disposableBasePath();
     prepare({ repo, base, storyFiles: [], dir: main });
     try {
       const bootstrapped = bootstrap(main);
@@ -156,7 +157,7 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
     }
   };
   if (baseDir) return compareAndRecord({ repo, base, baseDir, out, changeLog, storyFiles, render, compare, launch, keepLine });
-  const ownBase = path.join(out, "base-worktree");
+  const ownBase = disposableBasePath();
   prepare({ repo, base, storyFiles, dir: ownBase });
   try {
     const bootstrapped = bootstrap(ownBase);
@@ -169,6 +170,11 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
   } finally {
     removeWorktree(repo, ownBase);
   }
+}
+
+/** Give prepareBase a new path independent of the Git metadata used for render results. */
+function disposableBasePath() {
+  return path.join(os.tmpdir(), `vibe-frozen-base-${randomUUID()}`);
 }
 
 async function compareAndRecord({ repo, base, baseDir, out, changeLog, storyFiles, render, compare, launch, keepLine }) {
@@ -222,7 +228,7 @@ function bootstrapWorktree(worktree, lead = null) {
 /**
  * Takes the worktree `dir` out of `repo`'s worktree list at once and deletes its files in a detached process nobody
  * waits on (`deleteLater`): it is renamed aside, then `git worktree prune` drops the registration whose directory is
- * gone. However the delete ends, no git worktree stays registered; only an unregistered directory beside --out can.
+ * gone. The renamed directory can remain if the detached cleanup stops.
  */
 export function detachWorktree(repo, dir, { deleteLater = deleteDetached } = {}) {
   const aside = `${dir}.removing-${process.pid}-${Date.now()}`;
