@@ -10,6 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
+- ISS-15839: Report a review receipt recorded against a different source head as a handoff warning instead of refusing, in line with the single advisory review pass.
 - ISS-14351: Ship one readable TypeScript compiler chunk shared by main-sync and QA-impact, including in remote fleet shipments.
 - ISS-14325: Reduce repeated handoff inventory scans and name the step when a Git or handoff child command times out.
 - ISS-14395: Avoid reading unrelated changed files during frozen-render selection and include reachable pnpm patches in cache identity.
