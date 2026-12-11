@@ -155,7 +155,7 @@ def test_the_flags_the_skill_uses_exist_in_verify_run_and_the_worker_can_join() 
 
 
 def test_current_version_and_prior_release_notes() -> None:
-    version = "1.1.147"
+    version = "1.1.148"
     for manifest in (".claude-plugin", ".codex-plugin"):
         assert json.loads(skill_split.read(PLUGIN_ROOT / manifest / "plugin.json"))["version"] == version, manifest
     assert f"Version `{version}`" in skill_split.read(PLUGIN_ROOT / "README.md")

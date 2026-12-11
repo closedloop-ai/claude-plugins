@@ -16,6 +16,7 @@ import { laneWriteRefusal } from "./lane-record-store.mjs";
 import { displaylessElectronLaunch } from "./displayless-electron.mjs";
 import { runBoundedDetailed } from "./run-bounded.mjs";
 import { witnessWorkflowRun } from "./lane-run-witness.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const RECIPE = "native:test-lanes";
 const NO_DIFF = createHash("sha256").digest("hex");
@@ -131,7 +132,9 @@ export async function nativeFleetRun(values, source, recipe, fleetScript) {
 async function nativeFleetSlot(encoded) {
   const request = readRequest(encoded);
   const cwd = process.cwd();
-  if (!hasAdmittedHeavySlot(cwd)) throw new Error("native worker requires verified heavy-slot admission");
+  // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
+  if (!hasAdmittedHeavySlot(cwd)) policyAdvisory({ code: "NATIVE_LANE_UNADMITTED", worktree: cwd,
+    found: "the native worker runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
   const worktree = git(cwd, ["rev-parse", "--show-toplevel"]);
   const recipe = nativeCiRecipe(worktree);
   if (!recipe || originRepo(worktree) !== request.repository || baseAt(worktree) !== request.base) {

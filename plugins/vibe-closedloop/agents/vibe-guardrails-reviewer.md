@@ -413,6 +413,16 @@ path merely because another rule describes how its content should look.
     lacks, a key the rule does not support, split keys, a gate on a change
     the rule ships directly, or a new key where one already gates the surface
     is blocking. A cited source is not approval.
+17. Policy refusals in vibe tooling: for a change to vibe's own scripts,
+    could a new or changed throw, exit, or refusal return stop a task or its
+    enclosing batch because of a process rule? Trace the callers. The script
+    names the finding and the suggested route, records a countable advisory,
+    alerts the orchestrator, and continues. Allowed to stop: the retained
+    safety guards (kill, merge, shell-safety, protected-write, app-binary),
+    the approval check for an additional review pass, real failure reporting
+    (a rethrow, a failed child's status, unparseable input, naming the step
+    that failed), and CLI usage errors before any work starts. Any other
+    refusal is blocking.
 
 For publication, verify the SAME source actor's `main-sync-inputs` evidence
 after the committed merge. Canonical private diagnostics

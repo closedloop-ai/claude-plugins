@@ -6,6 +6,7 @@ import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
 import { codexHasPositionalPrompt } from "../../../lib/fleet-orchestrator/scripts/codex-argv.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, nativeElectronRefusal } from "../../vibe/scripts/displayless-electron.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 // The display wrapper can be terminated while the payload handles the same
 // signal and finishes. Save the payload's exit from inside the harness.
@@ -27,11 +28,15 @@ function payloadArgv(argv, cwd) {
 function preflight([flag, directory, ...argv]) {
   if (flag !== "--cwd" || !directory || !argv.length) throw new Error("heavy payload preflight needs --cwd <dir> <command...>");
   const risk = hasDisplaylessElectronHarness() ? null : electronLaunchRisk(payloadArgv(argv, directory), directory);
+  // Machine-usability safety: native Electron windows would take over the operator's screen.
   if (risk) throw new Error(nativeElectronRefusal(risk));
 }
 
 async function run(argv) {
-  if (!argv.length || !hasAdmittedHeavySlot(process.cwd())) throw new Error("opaque heavy payload requires verified heavy-slot admission");
+  if (!argv.length) throw new Error("heavy payload needs a command to run");
+  // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
+  if (!hasAdmittedHeavySlot(process.cwd())) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
+    found: "this heavy payload runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
   try {
     const statusFile = path.join(directory, "status");

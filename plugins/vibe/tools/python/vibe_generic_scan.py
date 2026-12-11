@@ -49,11 +49,16 @@ JS_ADDITION = re.compile(r"(?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)*\+(?![+=])")
 JS_ESCAPE = re.compile(r"\\(?:\\|[fnrtv]|x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da-fA-F]{1,6}\}))", re.ASCII)
 # ECMAScript whitespace and line terminators, including the U+2000–U+200A space separators.
 JS_WHITESPACE = {ord(char) for char in "\t\n\v\f\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"} | set(range(0x2000, 0x200B))
+MACHINE_SHORT_NAME = re.compile(
+    r"(?-i:\bL[12]\b)|\b(?:laptop[ \t]+[12]|second[ \t]+laptop)\b"
+    r"|\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
+    r"|(?<![\w./$-])[a-z0-9][a-z0-9-]*\.local(?![\w.-])", re.I,
+)
 
 # Ordered: the first family that matches a line is its primary family.
 GATING: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("skill-namespace", WRONG_NAMESPACE),
-    ("machine", re.compile(r"/Users/[A-Za-z]|/home/[a-z][a-z0-9._-]*/|~/Source/|\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")),
+    ("machine", re.compile(r"/Users/[A-Za-z]|/home/[a-z][a-z0-9._-]*/|~/Source/")),
     ("graph", re.compile(
         r"closedloop-graph|clgraph|closedloop-intel|blast_radius_tickets|query_collisions|search_memory_facts"
         r"|\bsearch_nodes\b|\bticket_detail\b|\bquery_wip\b|\bquery_shipped\b|\breadonly_sql\b|\bgraph_query\b"
@@ -230,11 +235,39 @@ def js_namespace_lines(relative: str, lines: list[str]) -> set[int] | None:
     return hits
 
 
-def families(line: str, semantic: bool = True, *, namespace_hit: bool | None = None) -> tuple[str, ...]:
+def machine_short_name(line: str) -> bool:
+    """Match operator-specific machine routing and exclude densely bundled script lines."""
+    return MACHINE_SHORT_NAME.search(line) is not None and (
+        len(line) <= 1000 or sum(char.isspace() for char in line) * 8 >= len(line)
+    )
+
+
+def js_machine_lines(relative: str, lines: list[str]) -> set[int] | None:
+    """Find machine literals without confusing property lookups such as options.local with hosts."""
+    if Path(relative).suffix not in JS_SUFFIXES:
+        return None
+    candidates = {number for number, line in enumerate(lines, 1) if machine_short_name(line)}
+    if not candidates:
+        return set()
+    source = "\n".join(lines)
+    previous, number = 0, 1
+    hits: set[int] = set()
+    for start, end in js_text_spans(source):
+        number += source.count("\n", previous, start)
+        previous = start
+        for index, text in enumerate(source[start:end].split("\n"), number):
+            if index in candidates and machine_short_name(text):
+                hits.add(index)
+    return hits
+
+
+def families(
+    line: str, semantic: bool = True, *, namespace_hit: bool | None = None, machine_hit: bool | None = None,
+) -> tuple[str, ...]:
     found = []
     for name, pattern in GATING:
         match = namespace_hit if name == "skill-namespace" and namespace_hit is not None else pattern.search(line)
-        if match:
+        if match or name == "machine" and (machine_short_name(line) if machine_hit is None else machine_hit):
             found.append(name)
     if names_in(line):
         found.append("people")
@@ -312,8 +345,10 @@ def scan(root: Path, tops: Iterable[str]) -> list[Row]:
         if text is None:
             continue
         js_hits = js_namespace_lines(relative, text)
+        js_machines = js_machine_lines(relative, text)
         for number, line in enumerate(text, 1):
-            found = families(line, namespace_hit=number in js_hits if js_hits is not None else None)
+            found = families(line, namespace_hit=number in js_hits if js_hits is not None else None,
+                             machine_hit=number in js_machines if js_machines is not None else None)
             if found:
                 rows.append(Row(relative, number, found, line.strip()))
     return rows
@@ -335,17 +370,20 @@ def findings(root: Path = REPO) -> list[str]:
         manifest = relative.endswith("plugin.json") or relative in MANIFESTS
         manifest_hits = manifest_namespace_hits(text, marketplace=relative in MANIFESTS) if manifest else None
         js_hits = js_namespace_lines(relative, text)
+        js_machines = js_machine_lines(relative, text)
         for number, line in enumerate(text, 1):
             if manifest_hits is not None:
                 for detail in manifest_hits.get(number, ()):
                     found.append(f"{relative}:{number} skill-namespace: {detail[:160]}")
             if line.strip() in allowed.get(relative, ()) or (manifest and PUBLISHER_FIELD.search(line)):
                 continue
-            hit = families(line, semantic=False, namespace_hit=number in js_hits if js_hits is not None else None)
+            hit = families(line, semantic=False, namespace_hit=number in js_hits if js_hits is not None else None,
+                           machine_hit=number in js_machines if js_machines is not None else None)
             if manifest_hits is not None:
                 hit = tuple(family for family in hit if family != "skill-namespace")
+            short_name = number in js_machines if js_machines is not None else machine_short_name(line)
             if namespace_only:
-                hit = tuple(family for family in hit if family == "skill-namespace")
+                hit = tuple(family for family in hit if family == "skill-namespace" or family == "machine" and short_name)
             if hit:
                 found.append(f"{relative}:{number} {','.join(hit)}: {line.strip()[:160]}")
     return found

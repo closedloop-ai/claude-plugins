@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.148
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 170 words longer than v1.1.147. The count excludes the generated ClosedLoop edition.
+
+#### Changed
+
+- ISS-15850: Keep idle remote shipments and the unit review free of the advisory helper's dependencies, and acquire an unticketed E2E slot with a recorded warning.
+- ISS-15850: Policy refusals in vibe scripts warn with a suggested route, append a countable record to `vibe-policy-advisories.jsonl` and print a `VIBE_POLICY_ADVISORY` alert line, then continue: unadmitted heavy payloads and fleet or native lanes, unticketed E2E slots, and commits with committed local plans. A recorded `--takeover` replaces a held program's chat binding.
+- ISS-15850: An unverified reload actor skips the skill reload with a warning and the brief is still delivered; a thread the App Server reports not loaded is resumed before its reload. After a failed remote turn, fleet.sh names recover-marker only while the prepared marker exists.
+- ISS-15850: Node Tests fail on a new policy refusal that the reviewed baseline does not list; the guardrails reviewer and handoff review ask the same question.
+- ISS-15850: The generic scan flags operator machine short names in plugin code, and cloud routing messages name the remote heavy slot instead of a machine.
+
 ### vibe v1.1.147
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 106 words longer than v1.1.146. The count excludes the generated ClosedLoop edition.

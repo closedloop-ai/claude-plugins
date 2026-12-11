@@ -393,7 +393,7 @@ function releaseClaim(file, chat) {
  * Throws `HELD ...` when another chat holds the program, unless `takeover`. The check and every write run under
  * the program's lock, so two chats binding one program at once cannot both pass the check.
  */
-export function bindChat(chat, home, program, env = process.env, { now = new Date(), takeover = false } = {}) {
+export function bindChat(chat, home, program, env = process.env, { now = new Date(), takeover = false, onTakeover } = {}) {
   const file = bindingFile(chat, env);
   if (!file) return [];
   const resolved = path.resolve(home);
@@ -402,7 +402,7 @@ export function bindChat(chat, home, program, env = process.env, { now = new Dat
   const homeId = ensureHomeKey(realHome, env);
   const location = { home: resolved, realHome, program, homeId };
   const bound = withProgramLock(location, env, () => {
-    const others = heldAgainst(chat, location, env, { now, takeover });
+    const others = heldAgainst(chat, location, env, { now, takeover, onTakeover });
     // Order matters if this process dies between writes: each chat taken over loses its binding (and gets its note)
     // before the claim changes hands, and the claim is written before this chat's binding, so a crash leaves at
     // worst a program nobody holds, never a binding beside another chat's claim.
@@ -723,15 +723,19 @@ export function currentProgram(home) {
 }
 
 /** The other chats holding `program` in `home`; throws `HELD ...` when there are any and `takeover` is not set. */
-export function refuseHeld(chat, home, program, env = process.env, { now = new Date(), takeover = false } = {}) {
-  return heldAgainst(chat, { home, program }, env, { now, takeover });
+export function refuseHeld(chat, home, program, env = process.env, { now = new Date(), takeover = false, onTakeover } = {}) {
+  return heldAgainst(chat, { home, program }, env, { now, takeover, onTakeover });
 }
 
-function heldAgainst(chat, location, env, { now, takeover }) {
+function heldAgainst(chat, location, env, { now, takeover, onTakeover }) {
   const holder = claimForRecord(location, env);
   const others = holder && holder.chat !== chat ? [holder.chat] : [];
   const { program } = location;
-  if (others.length > 0 && !takeover) throw new Error(`HELD ${program} is bound to ${describeHolders(others, env, now)}. Pass --takeover only if that chat has finished; it is then told it has no program, and its scripts given the home path are refused`);
+  if (others.length === 0) return others;
+  const holders = describeHolders(others, env, now);
+  // Ownership check (orchestrator ruling 2026-12-11): name the holder and offer one explicit takeover, which is recorded.
+  if (takeover) onTakeover?.({ home: location.home, program, holders });
+  else throw new Error(`HELD ${program} is bound to ${holders}. Pass --takeover only if that chat has finished; it is then told it has no program, and its scripts given the home path are refused`);
   return others;
 }
 

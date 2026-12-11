@@ -30,10 +30,11 @@ const CHECKS = [...REQUIRED_CHECKS, "controlPortPairs"];
 export const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
 const UNSTARTED_LANE = "the managed runner stopped before this lane started";
 const incompleteManagedLane = (diagnosis) => diagnosis === INTERRUPTED_LANE || diagnosis === UNSTARTED_LANE;
+const PORT_RANGE_DIAGNOSIS = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable";
 const DIAGNOSES = [
   "",
   "Chromium preflight failed",
-  "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2",
+  PORT_RANGE_DIAGNOSIS + "; use the remote heavy slot",
   "a prerequisite failed",
   "lane was not run",
   "process failed; see private stream evidence",
@@ -485,7 +486,9 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     );
     bytes[at++] = observed;
     bytes[at++] = positive;
-    const diagnosis = DIAGNOSES.indexOf(lane.diagnosis);
+    // Preserve the V1 diagnosis index for hosts still emitting the original routing suffix.
+    const portRange = typeof lane.diagnosis === "string" && lane.diagnosis.startsWith(PORT_RANGE_DIAGNOSIS);
+    const diagnosis = portRange ? 2 : DIAGNOSES.indexOf(lane.diagnosis);
     bytes[at++] = diagnosis > 0 ? diagnosis : lane.exitCode === 0 ? 0 : lane.exitCode === null ? 4 : 5;
     const frozen = lane.frozen;
     bytes[at++] = frozen?.verdict ?? 0;

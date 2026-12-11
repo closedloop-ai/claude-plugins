@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -189,7 +189,7 @@ test("local plans stay in the worktree even when staged, without excluding other
   assert.equal(git(checkout, ["status", "--porcelain", "--", plan], home), `?? ${plan}`);
 });
 
-test("a plan already in HEAD blocks another commit and the publication guard", (t) => {
+test("a plan already in HEAD warns on another commit and still blocks the publication guard", (t) => {
   const { home, checkout } = setup(t);
   const plan = ".closedloop-ai/vibe-plans/request-1.md";
   write(checkout, plan, "private plan\n");
@@ -198,9 +198,13 @@ test("a plan already in HEAD blocks another commit and the publication guard", (
   write(checkout, "apps/app/page.tsx", "changed\n");
   const before = commitCount(checkout, home);
   const result = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-7: Finish the feature"], home);
-  assert.equal(result.status, 1);
-  assert.match(result.json.error, /publication is blocked/);
-  assert.equal(commitCount(checkout, home), before);
+  // Deliberate expectation change (operator ruling 2026-12-11, vibe never blocks work): the commit warns, records and proceeds.
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Warning \[LOCAL_PLANS_COMMITTED\]: local technical plans are already committed: \.closedloop-ai\/vibe-plans\/request-1\.md/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"LOCAL_PLANS_COMMITTED"/m);
+  const gitDir = git(checkout, ["rev-parse", "--absolute-git-dir"], home);
+  assert.equal(JSON.parse(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8")).code, "LOCAL_PLANS_COMMITTED");
+  assert.equal(commitCount(checkout, home), before + 1);
   assert.equal(git(checkout, ["diff", "--cached", "--name-only"], home), "");
   const guard = runNode(PLAN_GUARD, ["--worktree", checkout], home);
   assert.equal(guard.status, 1);

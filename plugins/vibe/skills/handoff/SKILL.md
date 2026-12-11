@@ -514,6 +514,13 @@ and the existing test-integrity checks. Any other output, a missing script or
 file, a skipped check or an error keeps the full review scope. The escalation
 numbers are `REVIEW_SCOPE_DEFAULTS` in that script, unruled.
 
+When the diff changes vibe tooling, ask the review team whether a process rule
+can stop the requested work or an enclosing batch. Trace the callers and check
+that the script warns with the suggested route, records a countable advisory,
+alerts the orchestrator, and continues. Allow the retained safety guards, the
+approval check for an additional review pass, real failure reporting, and CLI
+usage errors.
+
 Triage manifest (ITEM 2 = A, the owner's ruling): when the session has a
 triage manifest file (`../vibe/references/triage.md`), add
 `--manifest <file>` to that command, and run it for the manifest even when no
