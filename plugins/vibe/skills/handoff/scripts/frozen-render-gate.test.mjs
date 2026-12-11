@@ -110,7 +110,7 @@ for (const [name, headMessage, exit, reason] of [
   });
 }
 
-test("without --base-dir the gate prepares both base worktrees outside Git metadata (ISS-15825)", async (t) => {
+test("without --base-dir the gate prepares both base worktrees in private state outside Git metadata (ISS-15825)", async (t) => {
   const { out: root } = sandbox(t);
   const repo = path.join(root, "repo");
   const out = path.join(repo, ".git", "vibe-frozen-render");
@@ -134,7 +134,11 @@ test("without --base-dir the gate prepares both base worktrees outside Git metad
   const own = events[0][1].dir;
   const main = events[3][1].dir;
   assert.notEqual(own, main);
-  for (const dir of [own, main]) assert.ok(!dir.split(path.sep).includes(".git"), dir);
+  const privateRoot = path.join(fixture.home, ".codex", "vibe", "frozen-base");
+  for (const dir of [own, main]) {
+    assert.equal(path.dirname(dir), privateRoot);
+    assert.ok(!dir.split(path.sep).includes(".git"), dir);
+  }
   assert.deepEqual(events, [
     ["prepare", { repo, base: "abc", storyFiles: [FIRST, SECOND], dir: own }],
     ["bootstrap", own], ["compare", own],

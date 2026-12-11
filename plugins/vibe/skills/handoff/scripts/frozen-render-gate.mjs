@@ -20,8 +20,8 @@
 // Without --base-dir, when a story file is selected, the gate makes the base worktree itself with prepare-base
 // (frozen-render.mjs), bootstraps it with the repository's bootstrap (setup-ctl.mjs bootstrap) and, once its line is
 // printed, unregisters it from git and leaves deleting its files to a detached background process; --base-dir
-// names an already prepared one instead. Generated worktrees go in the system temp directory so Storybook source
-// scanning sees a normal checkout. --out defaults to a new directory under the worktree's git directory;
+// names an already prepared one instead. Generated worktrees go under vibe's private state directory so Storybook
+// scans a checkout outside Git metadata. --out defaults to a new directory under the worktree's git directory;
 // --change-log to the change log handoff's diff rules read (`vibe-changes.md` in the worktree's git directory). Run it as its own shell step, not inside a fleet heavy slot: its static builds take that slot themselves.
 // On a LOCAL_HEAVY_BARRED host the render runs on the heavy host in a proof worktree at the exact commit, through a
 // non-heavy fleet slot (the gate takes the heavy slot itself):
@@ -172,9 +172,11 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
   }
 }
 
-/** Give prepareBase a new path independent of the Git metadata used for render results. */
+/** Allocate a fresh checkout path in vibe's private state, outside Git metadata. */
 function disposableBasePath() {
-  return path.join(os.tmpdir(), `vibe-frozen-base-${randomUUID()}`);
+  const root = path.join(os.homedir(), ".codex", "vibe", "frozen-base");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  return path.join(root, randomUUID());
 }
 
 async function compareAndRecord({ repo, base, baseDir, out, changeLog, storyFiles, render, compare, launch, keepLine }) {

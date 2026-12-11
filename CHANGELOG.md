@@ -12,7 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-15825: Attribute a reachable pnpm snapshot's `optional: true` change to the dependency upgrade, including when its dependency edges also change.
 - ISS-15825: Discover main-sync lanes through the repository's current `laneCiCommand` export and identify it by name if it is missing.
-- ISS-15825: Prepare frozen-render base worktrees outside Git metadata so Storybook source scanning honors ignore rules.
+- ISS-15825: Prepare frozen-render base worktrees in vibe's private state directory, outside Git metadata, so Storybook source scanning honors ignore rules.
 - ISS-15825: Strip ANSI color codes from play failure messages before applying the recording length limit.
 - ISS-15825: Confirm pixel-only head differences with two additional renders and clear a transient frame when both match the base.
 
