@@ -67,5 +67,5 @@ describe("owning test-lane discovery", () => {
     value.git(["add", "."]); value.git(["commit", "-m", "Rename the lane producer"]);
     expect(() => discoverRequiredE2eLanes(value.worktree, receipt))
       .toThrow("requires the laneCiCommand export from scripts/lint/report-test-lanes.ts");
-  }, 60000);
+  });
 });
