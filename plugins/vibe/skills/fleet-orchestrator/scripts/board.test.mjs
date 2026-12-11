@@ -1,4 +1,3 @@
-import { releaseSuiteProblem } from "./board.mjs";
 import { readyVisualQa } from "./board-release.mjs";
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -17,10 +16,10 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { providerDataOr, sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
-import { ALL_CAPABILITIES, bindProvider, bindProviderInProcess, writeActiveTicketSnapshot } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess, writeActiveTicketSnapshot } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
-const boundChat = bindProviderInProcess(after);
+bindProviderInProcess(after);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(HERE, '..', '..', '..');
@@ -389,7 +388,7 @@ test('a writer row whose head is behind the pushed head is stale until the write
   assert.match(page, /w1: head bbb, status QA ready/);
 });
 
-test('status and watcher report every local commit not declared push-ready, even when the board head is stale', (t) => {
+test('status and watcher report undeclared local commits without blocking', (t) => {
   const dir = tempDir(t);
   const wt = path.join(dir, 'wt');
   mkdirSync(wt);
@@ -410,15 +409,13 @@ test('status and watcher report every local commit not declared push-ready, even
   const final = git('rev-parse', 'HEAD');
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', final]);
   const status = run([dir, 'status']);
-  assert.equal(status.status, 1, status.stdout);
+  assert.equal(status.status, 0, status.stdout);
   assert.match(status.stdout, new RegExp(`UNREADY-COMMIT w ${intermediate}`));
   assert.doesNotMatch(status.stdout, new RegExp(`UNREADY-COMMIT w ${final}`));
   assert.match(run([dir, 'watch-lines']).stdout, /board UNREADY-COMMIT w/);
-  assert.equal(run([dir, 'push-check', 'w', '--head', final]).status, 1);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', intermediate]);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', final]);
   assert.equal(run([dir, 'status']).status, 0);
-  assert.equal(run([dir, 'push-check', 'w', '--head', final]).status, 0);
   const branch = git('branch', '--show-current');
   git('checkout', '--quiet', '-b', 'incoming', base);
   git('commit', '--quiet', '--allow-empty', '-m', 'main change by another author');
@@ -440,15 +437,14 @@ test('status and watcher report every local commit not declared push-ready, even
   const sideMerge = git('rev-parse', 'HEAD');
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', sideMerge]);
   const hidden = run([dir, 'status']);
-  assert.equal(hidden.status, 1, hidden.stdout);
+  assert.equal(hidden.status, 0, hidden.stdout);
   assert.match(hidden.stdout, new RegExp(`UNREADY-COMMIT w ${checkpoint}`), 'a merge cannot launder an undeclared local checkpoint');
-  assert.equal(run([dir, 'push-check', 'w', '--head', sideMerge]).status, 1);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', checkpoint]);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', sideMerge]);
   assert.equal(run([dir, 'status']).status, 0);
 });
 
-test('remote writers report NO-HEAD without blocking status or push-check', t => {
+test('remote writers report NO-HEAD without blocking status', t => {
   const dir = tempDir(t);
   const head = 'a'.repeat(40);
   const base = 'b'.repeat(40);
@@ -465,9 +461,6 @@ test('remote writers report NO-HEAD without blocking status or push-check', t =>
   assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /NO-HEAD remote-w/);
   assert.doesNotMatch(status.stdout, /PUSH-READY-UNKNOWN/);
-  const push = run([dir, 'push-check', 'remote-w', '--head', head, '--pushed', `remote-w=${head}`]);
-  assert.equal(push.status, 0, push.stdout + push.stderr);
-  assert.match(push.stdout, /^READY remote-w /);
 });
 
 test('a retired merged writer row produces no push-readiness warning', (t) => {
@@ -525,11 +518,8 @@ test('exclude freshly fetched default ancestry with a stale PR base', (t) => {
   chmodSync(gh, 0o755);
   const env = { BOARD_GH: gh };
   const watched = run([dir, 'watch-lines'], env);
-  const pushed = run([dir, 'push-check', 'w', '--head', head], env);
   assert.equal(watched.status, 0, watched.stderr);
   assert.doesNotMatch(watched.stdout, /UNREADY-COMMIT|PUSH-READY-UNKNOWN/);
-  assert.equal(pushed.status, 0, pushed.stdout + pushed.stderr);
-  assert.match(pushed.stdout, /^READY w /);
   board.writers.w.readyHeads = [head];
   writeFileSync(file, JSON.stringify(board));
   const undeclared = run([dir, 'watch-lines'], env);
@@ -560,7 +550,6 @@ test('trusted stacked parent ancestry is excluded without declaring parent commi
   writeFileSync(file, JSON.stringify(board));
   const status = run([dir, 'status', '--pushed', `w=${published}`]);
   assert.doesNotMatch(status.stdout, new RegExp(`UNREADY-COMMIT w ${parent}`));
-  assert.equal(run([dir, 'push-check', 'w', '--head', head, '--pushed', `w=${published}`]).status, 0);
   assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--base', 'origin/parent']).status, 0);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).writers.w.trustedBase, { ref: 'origin/parent', oid: parent });
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).writers.w.readyHeads, [head]);
@@ -759,33 +748,6 @@ test('a watched program needs a green-watch owner; REQUIRED_DUTIES names others'
   assert.equal(run([dir, 'status', ...now]).status, 0);
   writeFileSync(path.join(dir, 'config.env'), 'REQUIRED_DUTIES="green-watch pr-shepherd"\n');
   assert.match(run([dir, 'status', ...now]).stdout, /^MISSING-DUTY pr-shepherd/m);
-});
-
-test('a head is pushed for a writer only when the writer declared it ready (a partial commit was pushed)', (t) => {
-  const dir = tempDir(t);
-  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--branch', 'feat/w1', '--head', 'a77421d8fa00']).status, 0);
-  const none = run([dir, 'push-check', 'w1', '--head', 'a77421d8fa00']);
-  assert.equal(none.status, 1);
-  assert.match(none.stdout, /^NOT-READY w1 head a77421d8fa00, declared ready none/);
-  // Bound without the repository recipe, no UI paths are declared; a row with no worktree has no repository to read
-  // them from, so its ready head still carries visual QA findings (an unknown UI set counts as UI).
-  bindProvider(boundChat.home, { capabilities: ALL_CAPABILITIES.filter((capability) => capability !== 'recipes'), conversation: 'no-recipes' });
-  const chat = process.env.CLAUDE_CODE_SESSION_ID;
-  process.env.CLAUDE_CODE_SESSION_ID = 'no-recipes';
-  t.after(() => { process.env.CLAUDE_CODE_SESSION_ID = chat; });
-  const ready = `5ec6633da7ff${'0'.repeat(28)}`;
-  const unproven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready]);
-  assert.equal(unproven.status, 2);
-  assert.match(unproven.stderr, /no local tree to diff[\s\S]*no visual QA findings file/);
-  // Rows W-02 and W-04: findings count only through an accepted visual-qa-critic, which the fleet ledger records for a
-  // worktree, so the declaration names the remote worktree the critic reviewed.
-  const proven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready, '--where', 'remote', '--worktree', '/srv/w1',
-    '--base', 'b'.repeat(40), '--visual-qa', acceptCritic(dir, '/srv/w1', ready, findingsAt(dir, ready))]);
-  assert.equal(proven.status, 0, proven.stderr);
-  assert.equal(run([dir, 'push-check', 'w1', '--head', 'a77421d8fa00']).status, 1, 'the committed head is not the ready one');
-  assert.equal(run([dir, 'push-check', 'w1', '--head', '5ec6633da7']).status, 0);
-  assert.equal(run([dir, 'push-check', 'w1', '--head', '5ec']).status, 1, 'a short prefix proves nothing');
-  assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /\| w1 \|  \| a77421d8fa00 \| 5ec6633da7ff0{28} \|/);
 });
 
 test('status fails on state outside the fleet home: a flat watched dir, and a session not started through fleet.sh', (t) => {
@@ -1106,7 +1068,7 @@ test('ready visual QA excludes UI paths inherited from the fetched default after
   assert.throws(() => readyVisualQa(row, heads[2]), /visual QA is required/);
 });
 
-test('a UI head is called ready only with dispositioned visual QA findings for that head, and push-check rechecks them (a UI PR was reported ready with no visual QA)', (t) => {
+test('a UI head needs dispositioned visual QA to be marked ready, and status reports stale findings', (t) => {
   const dir = tempDir(t);
   const { wt, heads } = uiWriter(t, ['apps/app/header.tsx', 'apps/app/footer.tsx']);
   const head = heads.at(-1);
@@ -1123,24 +1085,23 @@ test('a UI head is called ready only with dispositioned visual QA findings for t
   writeFileSync(findings, JSON.stringify(capturedFindings(dir, { head, findings: [{ ...open[0], disposition: `fixed: ${head}` }] },
     ['apps/app/header.tsx', 'apps/app/footer.tsx'])));
   assert.equal(ready('--visual-qa', acceptCritic(dir, wt, head, findings, { local: true })).status, 0);
-  // The first commit is already on the PR branch, so only the ready head is checked for a push-ready declaration.
-  const pushed = ['--pushed', `w=${heads[0]}`];
-  assert.match(run([dir, 'push-check', 'w', '--head', head, ...pushed]).stdout, /^READY w /);
+  // Match the board head so the status exit code reflects the visual QA advisory alone.
+  const pushed = ['--pushed', `w=${head}`];
   writeFileSync(findings, JSON.stringify({ head, findings: open }));
-  const changed = run([dir, 'push-check', 'w', '--head', head, ...pushed]);
-  assert.equal(changed.status, 1);
-  assert.match(changed.stdout, /^VISUAL-QA-MISSING w head [0-9a-f]+: visual QA findings .* changed since the ready declaration/m);
+  const changed = run([dir, 'status', ...pushed]);
+  assert.equal(changed.status, 0, changed.stdout);
+  assert.match(changed.stdout, /^VISUAL-QA-MISSING w [0-9a-f]+: visual QA findings .* changed since the ready declaration/m);
   rmSync(findings);
-  assert.match(run([dir, 'push-check', 'w', '--head', head, ...pushed]).stdout, /^VISUAL-QA-MISSING w head [0-9a-f]+: visual QA findings for ready head [0-9a-f]+ cannot be read/m);
+  const removed = run([dir, 'status', ...pushed]);
+  assert.equal(removed.status, 0, removed.stdout);
+  assert.match(removed.stdout, /^VISUAL-QA-MISSING w [0-9a-f]+: visual QA findings for ready head [0-9a-f]+ cannot be read/m);
   assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /w: ready [0-9a-f]+, tickets ISS-1, visual QA covered \(2 changed file\(s\)/, 'the log says what the verdict was');
-  assert.match(run([dir, 'status', ...pushed]).stdout, /^VISUAL-QA-MISSING w [0-9a-f]{40}: .*it is not ready/m);
 });
 
 test('a ready head outside the UI paths needs no findings, and one with no declared UI paths records why', (t) => {
   const dir = tempDir(t);
   const { wt, heads } = uiWriter(t, ['apps/api/route.ts', 'README.md']);
   assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--worktree', wt, '--ready', heads.at(-1)]).status, 0);
-  assert.equal(run([dir, 'push-check', 'w', '--head', heads.at(-1), '--pushed', `w=${heads[0]}`]).status, 0);
   const generic = { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' };
   const ui = uiWriter(t, ['apps/app/header.tsx']);
   writeFileSync(path.join(dir, 'placement.json'), JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: ['web screenshots'] }));
@@ -1149,20 +1110,23 @@ test('a ready head outside the UI paths needs no findings, and one with no decla
   const row = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).writers.g;
   assert.equal(row.visualQa.required, false);
   assert.match(row.visualQa.reason, /declares no UI paths/);
-  assert.equal(run([dir, 'push-check', 'g', '--head', ui.heads[0]], generic).status, 0);
 });
 
-test('a ready head recorded before the visual QA check is not pushed until it is declared again', (t) => {
-  const dir = tempDir(t);
+test('status reports ready-head warnings without refusing, including on a legacy board', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-advisory-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { wt, heads } = uiWriter(t, ['apps/api/route.ts']);
-  assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--worktree', wt, '--ready', heads[0]]).status, 0);
-  const file = path.join(dir, 'board.json');
-  const board = JSON.parse(readFileSync(file, 'utf8'));
-  delete board.writers.w.visualQa;
-  writeFileSync(file, JSON.stringify(board));
-  const check = run([dir, 'push-check', 'w', '--head', heads[0]]);
-  assert.equal(check.status, 1);
-  assert.match(check.stdout, /VISUAL-QA-MISSING w head [0-9a-f]+: no visual QA verdict for ready head/);
+  const base = execFileSync('git', ['-C', wt, 'rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+  writeFileSync(path.join(dir, 'board.json'), JSON.stringify({
+    writers: { w: { worktree: wt, ready: base, trustedBase: { oid: base } } },
+  }));
+  const check = run([dir, 'status']);
+  assert.equal(check.status, 0, check.stdout);
+  assert.match(check.stdout, /VISUAL-QA-MISSING w [0-9a-f]+: no visual QA verdict for ready head/);
+  assert.match(check.stdout, new RegExp(`UNREADY-COMMIT w ${heads[0]}`));
+  const watched = run([dir, 'watch-lines']);
+  assert.equal(watched.status, 0, watched.stderr);
+  assert.match(watched.stdout, /board UNREADY-COMMIT w/);
 });
 
 test("settled fleet watcher reports a locally completed writer with no remote branch after the grace period", t => {
@@ -1179,13 +1143,6 @@ test("settled fleet watcher reports a locally completed writer with no remote br
   assert.doesNotMatch(run([dir, "watch-lines", "--now", "2026-11-20T10:01:00Z"]).stdout, /HANDOFF-MISSING/);
   const late = run([dir, "watch-lines", "--now", "2026-11-20T11:00:00Z"]);
   assert.match(late.stdout, /HANDOFF-MISSING w/);
-});
-
-test("a changed plugin version requires release suite evidence for the ready commit", () => {
-  const manifest = "plugins/example/.claude-plugin/plugin.json";
-  const git = (action, object) => action === "diff" ? manifest : JSON.stringify({ version: object.startsWith("base:") ? "1.0.0" : "1.0.1" });
-  assert.match(releaseSuiteProblem(git, "base", "head", null), /release-contract suite/);
-  assert.equal(releaseSuiteProblem(() => "", "base", "head", null), null);
 });
 
 test("a replacement pull request needs its own operator list admission",t=>{

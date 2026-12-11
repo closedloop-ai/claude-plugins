@@ -1,5 +1,5 @@
 // A repository that declares its CI workflow as its lane source, for the full-ci-check.mjs tests and the PR-create and
-// push-check wiring tests.
+// workflow lane tests.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

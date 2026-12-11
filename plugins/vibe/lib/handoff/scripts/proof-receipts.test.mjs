@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  acceptCannotReproduce, acceptFeature, classifyWork, proofGateProblems, pushReadyProofProblems, readProofReceipt, recordCannotReproduce, recordCommandRun,
+  acceptCannotReproduce, acceptFeature, classifyWork, proofGateProblems, proofTicketText, readProofReceipt, recordCannotReproduce, recordCommandRun,
   recordMutationProof, recordQuotedCommand, recordReproduction, refreshProofs, TEST_RUNNERS, writeMutantInventory,
 } from "./proof-receipts.mjs";
 import { boundReviewContext } from "./review-context.mjs";
@@ -95,7 +95,7 @@ test("AC-10 AC-2 a reproduction receipt for a different head is refused, and com
   proveAddTest(f);
   const head = f.commit();
   assert.deepEqual(gate(f), [], "ROOT committing the recorded tree keeps the receipt");
-  assert.deepEqual(gate(f, { head }), [], "push-check reads the committed tree");
+  assert.deepEqual(gate(f, { head }), [], "the committed tree has passing evidence");
   writeFileSync(path.join(f.worktree, "src", "add.mjs"), "export const add = (a, b) => b + a;\n");
   assert.ok(gate(f).includes("bug fix: the reproduction receipt covers a different head; reproduce again on this one"));
 });
@@ -762,7 +762,7 @@ test("AC-1 recording a reproduction or a cannot-reproduce reason marks the work 
   assert.deepEqual(gate(f, { ticketText: "" }), ["bug fix: the cannot-reproduce reason (service) has no acceptance from the operator or the fleet orchestrator (proof-receipts.mjs accept)"]);
 });
 
-test("AC-5 commands in a changed runbook need a recorded run; the push-check form reads the gate witness body", (t) => {
+test("AC-5 commands in a changed runbook and the PR body need recorded runs", (t) => {
   const f = fixture(t, { summary: "Add a Sessions filter" });
   proveAddTest(f);
   mkdirSync(path.join(f.worktree, "docs"));
@@ -772,9 +772,8 @@ test("AC-5 commands in a changed runbook need a recorded run; the push-check for
   assert.deepEqual(gate(f, { ticketText: "" }), ["operator command `node -e 'console.log(1)'` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)"]);
   recordCommandRun(f.worktree, { command: "node -e 'console.log(1)'" });
   assert.deepEqual(gate(f, { ticketText: "" }), []);
-  const body = f.evidence("body.md", "After deploy, run `node scripts/backfill.mjs --all` once.\n");
-  const witness = f.evidence("witness.json", JSON.stringify({ evidence: { body: { path: body }, ticket: { path: f.evidence("ticket.md", "## Summary\nAdd a filter.\n") } } }));
-  assert.deepEqual(pushReadyProofProblems(f.worktree, { base: f.parent, witness }),
+  const bodyText = "After deploy, run `node scripts/backfill.mjs --all` once.\n";
+  assert.deepEqual(gate(f, { ticketText: "", bodyText }),
     ["operator command `node scripts/backfill.mjs --all` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)"]);
 });
 
@@ -782,14 +781,12 @@ test("AC-1 AC-5 the gate refuses when the live ticket's body is not supplied, an
   const f = fixture(t, { summary: "Add a Sessions filter" });
   proveAddTest(f);
   assert.deepEqual(gate(f, { ticketText: undefined }), ["the live ticket ISS-1's body was not supplied (--ticket <file>); its commands and bug-report signal cannot be checked"]);
-  const body = f.evidence("body.md", "Adds the filter.\n");
   const ticket = f.evidence("ticket.md", "## Summary\nAdd an owner filter.\n");
-  const witness = (...members) => f.evidence("witness.json", JSON.stringify({ evidence: { body: { path: body }, ticket: { path: ticket }, members: members.map((file) => ({ path: file })) } }));
-  const pushCheck = (...members) => pushReadyProofProblems(f.worktree, { base: f.parent, witness: witness(...members) });
-  assert.deepEqual(pushCheck(), []);
-  assert.deepEqual(pushCheck(f.evidence("member.md", "## Rollout\n```bash\nnode -e 0\n```\n")),
+  const check = (...members) => gate(f, { bodyText: "Adds the filter.", ticketText: proofTicketText(ticket, members) });
+  assert.deepEqual(check(), []);
+  assert.deepEqual(check(f.evidence("member.md", "## Rollout\n```bash\nnode -e 0\n```\n")),
     ["operator command `node -e 0` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)"]);
-  assert.deepEqual(pushCheck(f.evidence("member-bug.md", ISS_14626)), [CLASSIFY]);
+  assert.deepEqual(check(f.evidence("member-bug.md", ISS_14626)), [CLASSIFY]);
 });
 
 test("AC-10 the CLI check exits 1 with the problems and 0 once they are met", (t) => {

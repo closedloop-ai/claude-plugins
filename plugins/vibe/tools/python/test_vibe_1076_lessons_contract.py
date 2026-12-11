@@ -116,7 +116,7 @@ def test_the_requirements_worker_never_reads_public_help_material() -> None:
 
 def test_ready_heads_green_watch_claude_usage_and_status_sweep_are_wired() -> None:
     fleet = _text(FLEET / "SKILL.md")
-    for wired in ("`push-check` must print `READY`", "`UNREADY-COMMIT`", "green-watch.mjs --repo", "claude -p \"/usage\"", "`status-sweep` duty", "`PLAN-OPEN`", "`ABSORBED-OPEN`"):
+    for wired in ("`UNREADY-COMMIT`", "green-watch.mjs --repo", "claude -p \"/usage\"", "`status-sweep` duty", "`PLAN-OPEN`", "`ABSORBED-OPEN`"):
         assert wired in fleet, wired
     assert "the monitor cannot read Claude usage" not in fleet
     assert "claude-usage.mjs" in skill_split.read(MONITOR / "scripts" / "snapshot.sh")

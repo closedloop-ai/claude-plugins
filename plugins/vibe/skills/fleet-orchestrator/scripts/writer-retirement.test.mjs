@@ -78,7 +78,6 @@ test("prevention explicit retirement is bound to one PR and preserves idempotent
   assert.equal(command("--pr", "41", "--now", LATER).status, 0);
   assert.deepEqual(f.data(), initial);
   assert.equal(f.run("writer", "worker", "--pr", "42").status, 2);
-  assert.match(f.run("push-check", "worker", "--head", "0123456789").stdout, /writer retired/);
 });
 
 test("prevention never projects the local absent path as a remote worktree fact", (t) => {

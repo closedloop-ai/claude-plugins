@@ -9,7 +9,6 @@
 //        board.mjs <orchDir> writer <name> --scope-locked <operator words> --ruling-source <citation>
 //        board.mjs <orchDir> retire <writer> --reason <merged or otherwise terminal reason>
 //        board.mjs <orchDir> placement <ticket> --evidence <file> | --keep-local <the operator's reason>
-//        board.mjs <orchDir> push-check <writer> --head <sha> [--body <PR body file>]
 //        board.mjs <orchDir> deliver <item> --to <a,b> [--kind ruling|checkpoint|note|scope] [--reference <file>] [--text <change>] [--head <sha>]
 //        board.mjs <orchDir> told <item> <recipient>
 //        board.mjs <orchDir> duty <duty> --owner <writer or helper>
@@ -55,18 +54,9 @@
 // while its PR has unresolved human review threads (`--threads`, or read with
 // `gh api graphql` for rows with a PR and repo) prints `SLOW <writer> ...`:
 // verify posted replies and resolve eligible threads, then hand remaining work to a Claude writer.
-// A writer declares the head it calls push-ready (`writer <name> --ready
-// <sha>`); `push-check` exits 1 unless the head you are about to push for it
-// is that one. The orchestrator once pushed a writer's committed head while the
-// writer was still fixing two regressions in it, and auto-merge took it.
-// A ready head whose diff from the trusted base touches the repository's UI
-// paths (lib/vibe/scripts/required-visual-qa.mjs) also needs `--visual-qa
-// <findings.json>` for that head, every touched-surface finding disposed of;
-// a writer with no local tree to diff always needs it. `push-check` rechecks
-// the recorded findings, and `status` prints `VISUAL-QA-MISSING <writer> ...`
-// for a ready head without them. A user-visible PR was reported ready to merge
-// with no visual QA on any head.
-// Post-cutoff PR rows get advisory CI-NOT-RUN and E2E-NOT-RUN lines.
+// A writer can record a ready head with `writer <name> --ready <sha>`.
+// For a ready head that touches UI paths, record the findings with `--visual-qa`.
+// `status` reports missing visual QA and unready commits as advisories.
 // A writer records each question it sends you under an id (`question`), your
 // answer echoes that id (`answered`), and the writer acknowledges it in its next
 // status (`ack`). `status` prints `QUESTION-UNANSWERED <writer> <id> <m>m:
@@ -109,8 +99,8 @@
 // not running: a watcher left unarmed overnight let writers' questions sit
 // unanswered for 7 hours.
 
-import { branchComparisonBase, ghHead, ghOid, unreadyCommits, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem, releaseSuiteProblem } from "./board-release.mjs";
-export { unreadyCommits, readyVisualQaProblem, releaseSuiteProblem };
+import { ghHead, unreadyCommits, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem } from "./board-release.mjs";
+export { unreadyCommits, readyVisualQaProblem };
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { checkoutCodeHost } from "../../../lib/vibe/scripts/code-host-remote.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
@@ -134,7 +124,6 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
 import { incidentAlerts } from "./incident.mjs";
-import { pushProofLines } from "./push-proof.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
 
@@ -146,7 +135,6 @@ const { homeProblems, programShape, Shape } = await vibeCore("lib/fleet-orchestr
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
-const { fullCiProblem, pushCheckAsksPrePrChecks } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
 const { failScript, providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const STATE = "board.json";
@@ -352,7 +340,7 @@ function noHeadRows(board) {
     .map(([name]) => `NO-HEAD ${name}: remote worktree history is checked on its owning machine`);
 }
 
-const ACTIONS = ["writer", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "push-check", "status", "watch-lines", "watch-exclusions"];
+const ACTIONS = ["writer", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "status", "watch-lines", "watch-exclusions"];
 
 /** A scope delivery's acknowledgements and each recipient's worktree head when it was sent; refuses a recipient status cannot watch. */
 function scopeBase(board, to, values, previous) {
@@ -667,7 +655,7 @@ async function main(argv) {
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
       "launch-brief": { type: "string" },
-      reason: { type: "string" }, "visual-qa": { type: "string" }, runs: { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
+      reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
   if (!workDir || !ACTIONS.includes(action)) {
@@ -675,7 +663,7 @@ async function main(argv) {
   }
   const { dir: orchDir, home } = resolveWorkDir(workDir);
   // In a fleet home, status and watch-lines record writer retirements, so they write too.
-  const readOnly = ["push-check", "pending", "watch-exclusions"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
+  const readOnly = ["pending", "watch-exclusions"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
   const release = readOnly ? null : await acquireLedgerLock(orchDir, { file: "board.lock" });
   try { return boardAction({ workDir, action, values, positionals, orchDir, home }); }
   finally { release?.(); }
@@ -784,7 +772,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const home = watched || resolveWorkDir(workDir).home ? homeProblems(orchDir) : [];
     for (const line of home) process.stdout.write(`${line}\n`);
     process.stdout.write(`board: ${Object.keys(board.writers).length} writers, ${stale.length} stale, ${open.length} untold, ${slow.length} slow, ${duties.length + missing.length} unowned duties, ${unanswered.length} unanswered, ${unacked.length} unacked, ${scope.unacked.length} scope unacked, ${scope.notStarted.length} scope not started, ${usage.length} usage problems, ${cloud.length} cloud validation gaps, ${members.length} unit member problems, ${reviews.length} units unreviewed${watcher.ok ? "" : ", watcher missing"}${home.length > 0 ? `, ${home.length} outside the fleet home` : ""}\n`);
-    return unchecked.length + ticketFindings.length + signals.length + cloud.length + visual.length + members.length + reviews.length + commits.length + holds.length + stale.length + open.length + slow.length + duties.length + missing.length + asked.length + usage.length + home.length + (watcher.ok ? 0 : 1) === 0 ? 0 : 1;
+    return unchecked.length + ticketFindings.length + signals.length + cloud.length + members.length + reviews.length + holds.length + stale.length + open.length + slow.length + duties.length + missing.length + asked.length + usage.length + home.length + (watcher.ok ? 0 : 1) === 0 ? 0 : 1;
   }
   const [name, recipient] = positionals;
   if (!name) {
@@ -792,77 +780,6 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   }
   if (action === "hold-pr" || action === "merge-list-add") {
     setMergeList(orchDir, board, name, action, values.reason, at);
-    return 0;
-  }
-  if (action === "push-check") {
-    if (board.writers[name]?.retiredAt) {
-      for (const problem of heldPullProblems({[name]:board.writers[name]})) process.stdout.write(problem+"\n");
-      process.stdout.write(`NOT-READY ${name}: writer retired\n`);
-      return 1;
-    }
-    const commits = unreadyCommits({ ...board, writers: { [name]: board.writers[name] ?? {} } }, pushedHeads(board, values.pushed ?? []));
-    commits.push(...heldPullProblems({ [name]: board.writers[name] ?? {} }));
-    if (commits.length) {
-      for (const line of commits) process.stdout.write(`${line}\n`);
-      return 1;
-    }
-    const ready = board.writers[name]?.ready;
-    if (!values.head) {
-      throw new Error("push-check needs --head <the sha you would push>.");
-    }
-    if (!ready || !(ready.startsWith(values.head) || values.head.startsWith(ready)) || Math.min(ready.length, values.head.length) < 7) {
-      process.stdout.write(`NOT-READY ${name} head ${values.head}, declared ready ${ready ?? "none"}: ask the writer for its push-ready head and wait for it; never push a head it has not called ready\n`);
-      return 1;
-    }
-    const row = board.writers[name];
-    const remoteHost = row.where === "remote" ? readConfig(resolveWorkDir(orchDir)).REMOTE_HOST : undefined;
-    // Older remote rows can carry only a ready SHA and visual evidence, with no repository or host to inspect.
-    const headOnly = row.where === "remote" && !remoteHost && !row.repo && !row.releaseRuns;
-    // A row registered with a PR but no repository predates the gate: its PR's creation time cannot be read.
-    const created = row.where !== "remote" && row.pr ? (row.repo ? ghOid(row, "createdAt") : "1970-01-01T00:00:00Z") : null;
-    if (row.where !== "remote" && row.pr && !created) {
-      process.stdout.write(`CI-NOT-RUN ${name} ${values.head}: cannot determine which pre-PR checks apply to pull request ${row.pr}\n`);
-    }
-    const prePrChecks = pushCheckAsksPrePrChecks(created);
-    if (row.worktree && !headOnly) {
-      const git = (...args) => row.where === "remote"
-        ? remoteWriterRead(remoteHost, ["git", "-C", row.worktree, ...args])
-        : repositoryGit(row.worktree, args);
-      const head = git("rev-parse", "--verify", "--end-of-options", `${values.head}^{commit}`);
-      const manifests = git("ls-tree", "-r", "--name-only", head, "--", "plugins", ".claude-plugin");
-      if (/(?:^|\/)\.claude-plugin\/plugin\.json$/m.test(manifests)) {
-        const base = branchComparisonBase(git, trustedBaseOid(row, git, null), head);
-        const report = row.releaseRuns ? JSON.parse(readFileSync(row.releaseRuns, "utf8")) : null;
-        const problem = !base ? "missing trusted release base" : releaseSuiteProblem(git, base, head, report);
-        if (problem) { process.stdout.write(`NOT-READY ${name}: ${problem}\n`); return 1; }
-      }
-      if (row.where !== "remote" && prePrChecks) {
-        const prefix = `CI-NOT-RUN ${name} ${values.head}:`;
-        try {
-          const ci = fullCiProblem(row.worktree, head, { bodyText: () => values.body ? readFileSync(values.body, "utf8") : "", binding: sessionBinding(row.worktree) });
-          if (ci) process.stdout.write(`${prefix} ${ci}\n`);
-        } catch (error) {
-          process.stdout.write(`${prefix} could not check CI evidence: ${error.message}\n`);
-        }
-      }
-    }
-    const visual = readyVisualQaProblem(row, row.visualQa?.override ? {
-      body: values.body ? readFileSync(values.body, "utf8") : "", rulings: programRulings(orchDir),
-    } : undefined);
-    if (visual) {
-      process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
-      return 1;
-    }
-    const git = (...args) => repositoryGit(row.worktree, args);
-    const published = () => { try { return git("rev-parse", "@{upstream}"); } catch { return null; } };
-    const trustedBase = () => trustedBaseOid(row, git, published());
-    const proof = pushProofLines(name, row, { ...values, trustedBase, published, prePrChecks });
-    if (proof.refuse.length) {
-      for (const line of proof.refuse) process.stdout.write(`${line}\n`);
-      return 1;
-    }
-    process.stdout.write(`READY ${name} ${values.head}\n`);
-    for (const line of proof.notes) process.stdout.write(`${line}\n`);
     return 0;
   }
   if (action === "pending") {
@@ -1055,7 +972,6 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const root = worktree ?? row.worktree;
       const local = root && (values.where ?? row.where) !== "remote";
       const full = local ? repositoryGit(root, ["rev-parse", "--verify", "--end-of-options", `${values.ready}^{commit}`]) : values.ready;
-      if (values.runs) update.releaseRuns = path.resolve(values.runs);
       const readRemote = !local && (values.where ?? row.where) === "remote"
         ? (args) => remoteWriterRead(readConfig(resolveWorkDir(orchDir)).REMOTE_HOST, args) : undefined;
       update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), {

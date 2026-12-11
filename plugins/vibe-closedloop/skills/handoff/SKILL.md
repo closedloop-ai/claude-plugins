@@ -454,8 +454,8 @@ this preparation before independent review.
 
 ## 6. Independent integrated review
 
-Reviewer launches refuse a session with no flag-keys record; the handoff gate and push-check
-refuse missing proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
+Reviewer launches refuse a session with no flag-keys record; the handoff gate
+checks the proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
 
 Exclude exactly `.closedloop-ai/vibe-plans/` and historical `localFixes` from
 deliverable review, not other artifacts. Reviewers may read the local plans

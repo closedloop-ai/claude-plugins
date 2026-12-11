@@ -57,18 +57,22 @@ for(const variant of ["nonzero CLI","trailing frame"]) test("uncertain provider 
   assert.equal(last?.fresh && last.checks.node24,true);
 });
 
-test("expired completed capability request runs afresh while an in-flight receipt resumes",async t=>{
+test("a completed capability request replays within its validity window and refreshes after expiry",async t=>{
   const f=runtime(t);
   await recordEnvironmentPin({home:f.home,...pin});
   const old={accountUuid,requestDigest:"fixture-digest",commit,environment:env,status:"completed",runId:"old",taskId:"old",
-    startedAt:new Date(Date.now()-31*60_000).toISOString(),validationReport:f.result};
+    startedAt:new Date(Date.now()-32*60_000).toISOString(),validationReport:f.result};
   writeAtomic(f.file,old);
   let starts=0;
   const start=async()=>({status:"running",startedAt:new Date().toISOString(),taskId:"fresh",runId:"fresh",environment:env});
   const go=()=>f.run({start:async()=>{starts++;return start();},remote:()=>assert.fail("unexpected lookup"),onReport:()=>{}});
+  assert.equal((await go()).taskId,"old");
+  assert.equal(starts,0);
+  const expired={...old,startedAt:new Date(Date.now()-9*60*60_000).toISOString()};
+  writeAtomic(f.file,expired);
   await go();
   assert.equal(starts,1);assert.equal(regularJson(f.file).runId,"fresh");
-  writeAtomic(f.file,{...old,status:"running",validationReport:undefined});
+  writeAtomic(f.file,{...expired,status:"running",validationReport:undefined});
   await go(); assert.equal(starts,1);
 });
 

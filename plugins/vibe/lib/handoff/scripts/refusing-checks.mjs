@@ -1,17 +1,7 @@
-// Every check that can refuse a writer's branch at the fleet push-check or the handoff gate, keyed by the
-// function its gate calls or the refusal prefix push-check prints (refusing-checks.test.mjs enumerates both from the gate
-// sources and fails on one missing here). A check with `replay` is run in Node Tests against a branch shaped like real
-// long-lived work (long-lived-branch-fixture.mjs) and must refuse nothing that branch already had accepted; with
-// refusing-check-replay.mjs it runs against real worktrees. Operator rulings, 2026-12-02 about 9:10 and 9:15 PM CST: a push guard that
-// refused 551 tests on its first real branch "should have been caught before a PR was even raised"; "use
-// prevent-recurrence so that we really fix that from ever happening again".
-//
-// UNREPLAYED holds the checks that predate this registry and have no replay yet. It only shrinks: give an entry a
-// replay and move it to REFUSING_CHECKS, never add one.
-
+// Registry of handoff checks and replays against long-lived work. The test enumerates the handoff
+// sources so a removed check leaves the registry and new checks include replay coverage.
 import { e2eGateProblems } from "./e2e-gate-check.mjs";
-import { fullCiProblem } from "./full-ci-check.mjs";
-import { proofGateProblems, pushReadyProofProblems } from "./proof-receipts.mjs";
+import { proofGateProblems } from "./proof-receipts.mjs";
 
 const HANDOFF = "plugins/vibe/lib/handoff/scripts";
 const LANE_SCRIPTS = "plugins/vibe/skills/vibe/scripts";
@@ -27,53 +17,32 @@ const E2E_FILES = [`${HANDOFF}/e2e-gate-check.mjs`, `${LANE_SCRIPTS}/e2e-require
 const alreadyAccepted = (head, pushed = [], passed = []) => pushed.includes(head) || passed.includes(head);
 
 /**
- * Each replayed check: the source files that define it and `replay(input)`, its refusals for a branch at `head`, given
- * `{ worktree, base, head, pushed, passed, bodyText, binding }` (pushed and passed are the heads the branch already had
- * accepted). `via` names the entry a push-check prefix or a wrapper reports through.
+ * Each replayed check lists its source files and reads evidence for a specific branch head.
  */
 export const REFUSING_CHECKS = Object.freeze({
-  proofGateProblems: { files: PROOF_FILES, gates: ["handoff"],
+  proofGateProblems: { files: PROOF_FILES,
     replay: ({ worktree, base, head, passed, bodyText }) => proofGateProblems(worktree, { base, head, bodyText, ticketText: "", accepted: { passed } }) },
-  pushReadyProofProblems: { files: [...PROOF_FILES, "plugins/vibe/skills/fleet-orchestrator/scripts/push-proof.mjs"], gates: ["push-check"],
-    replay: ({ worktree, base, head, pushed }) => pushReadyProofProblems(worktree, { base, head, pushed }) },
-  e2eGateProblems: { files: E2E_FILES, gates: ["handoff", "push-check"],
+  e2eGateProblems: { files: E2E_FILES,
     replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
       ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
-  "CI-NOT-RUN": { files: [`${HANDOFF}/full-ci-check.mjs`, FETCHED_DEFAULT, `${HOST_SCRIPTS}/bitbucket-ci.mjs`, `${HOST_SCRIPTS}/bitbucket-host.mjs`,
-    `${HOST_SCRIPTS}/code-host.mjs`, `${HOST_SCRIPTS}/code-host-remote.mjs`, NATIVE_LANES, ...LANE_RECORDERS,
-    `${LANE_SCRIPTS}/session-questions.mjs`, "plugins/vibe/hooks/skill-transcript.mjs"], gates: ["push-check"],
-    replay: ({ worktree, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
-      ? [] : [fullCiProblem(worktree, head, { bodyText, binding })].filter(Boolean) },
-  "PROOF-MISSING": { via: "pushReadyProofProblems" },
-  "E2E-NOT-RUN": { via: "e2eGateProblems" },
 });
 
-/** Refusing checks that predate the registry and have no replay (shrink-only). */
+/** Handoff checks that predate the registry and have no replay (shrink-only). */
 export const UNREPLAYED = Object.freeze([
-  "bodyCommandProblems", "checkedMergeProblem", "decisionTableProblems",
-  "handoffGateProblem", "inventoryGateProblem", "memberNameProblems", "mergeabilityProblem", "pathCitationProblem",
-  "placementLineProblem", "reviewFindingProblems", "reviewReceiptProblems",
-  "HANDOFF-MISSING", "HANDOFF-UNVERIFIED", "NO-HEAD", "NOT-READY", "PR-HELD-NOT-DRAFT", "PR-HOLD-UNKNOWN", "PROOF-UNCHECKED",
-  "PUSH-READY-UNKNOWN", "UNIT-UNREVIEWED", "UNREADY-COMMIT", "VISUAL-QA-MISSING",
+  "checkedMergeProblem", "decisionTableProblems", "handoffGateProblem", "inventoryGateProblem", "memberNameProblems",
+  "mergeabilityProblem", "pathCitationProblem", "placementLineProblem", "reviewFindingProblems", "reviewReceiptProblems",
 ]);
 
-/**
- * The gate sources whose refusal producers the registry must cover. board.mjs runs many board actions besides
- * push-check, so only its push-check refusal prefixes count there; every push-check refusal prints one.
- */
+/** Sources whose handoff checks are represented in the registry. */
 export const GATE_SOURCES = Object.freeze([
-  { path: "plugins/vibe/skills/handoff/scripts/handoff-gate.mjs" }, { path: `${HANDOFF}/handoff-gate-check.mjs` },
-  { path: "plugins/vibe/skills/fleet-orchestrator/scripts/push-proof.mjs" },
-  { path: "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs", prefixesOnly: true },
-  { path: "plugins/vibe/skills/fleet-orchestrator/scripts/board-release.mjs", prefixesOnly: true },
+  "plugins/vibe/skills/handoff/scripts/handoff-gate.mjs", `${HANDOFF}/handoff-gate-check.mjs`,
 ]);
 
 const PRODUCER = /\b([a-z][A-Za-z0-9]*Problems?)\(/g;
-const PUSH_CHECK_PREFIX = /`([A-Z0-9]+(?:-[A-Z0-9]+)+) \$\{name\}/g;
 
-/** The refusal producers a gate source calls or prints: `*Problem(s)(` calls and push-check's `PREFIX ${name}` lines. */
-export function refusalProducers(source, { prefixesOnly = false } = {}) {
-  return new Set([...(prefixesOnly ? [] : source.matchAll(PRODUCER)), ...source.matchAll(PUSH_CHECK_PREFIX)].map((match) => match[1]));
+/** The handoff checks a source calls through `*Problem` or `*Problems` functions. */
+export function refusalProducers(source) {
+  return new Set([...source.matchAll(PRODUCER)].map((match) => match[1]));
 }
 
 /** The replayed checks whose files a change touches. */

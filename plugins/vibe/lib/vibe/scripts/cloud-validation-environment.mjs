@@ -17,7 +17,8 @@ import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
-const PROOF_MAX_MS = 30 * 60_000;
+// Reuse a probe across a workday's validations while allowing for changes within the same environment ID.
+const PROOF_MAX_MS = 8 * 60 * 60_000;
 const SHA = /^[a-f0-9]{40}$/;
 const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
 const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];

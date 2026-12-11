@@ -34,6 +34,9 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.equal(record(CHECKS), true);
   const ready = check();
   assert.deepEqual(ready.affected.map(({ name }) => name), ["desktop-tests", "gardener"]);
+  for (const age of [32 * 60_000, 6 * 60 * 60_000]) {
+    assert.deepEqual(check({ now: NOW + age }), ready, "the same probe supports later validations without another measurement");
+  }
   const instructions = cloudHostInstruction(ready, { lanes: LANES, commit: "c".repeat(40) });
   assert.match(instructions, /git merge-base --is-ancestor a{40} FETCH_HEAD/);
   // The runner outlasts the Bash tool's 10-minute wait, so it leaves files to poll and the agent may not give up early.
@@ -51,7 +54,7 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(instructions, /poll that call's exit file with a foreground `until` loop.*Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing/);
   assert.match(instructions, /"browser":true/);
   assert.match(instructions, /\"commit\":\"c{40}\"/);
-  const expiresAt = NOW + 30 * 60_000;
+  const expiresAt = NOW + 8 * 60 * 60_000;
   const localTime = new Date(expiresAt).toLocaleString("en-US", {
     year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
   });
@@ -129,7 +132,7 @@ test("ISS-15068 refuses only dependent lanes and carries the measured namespace 
     assert.doesNotMatch(error.message, /ghp_|docker|unit/);
     return true;
   });
-  assert.throws(() => check({ now: NOW + 31 * 60_000 }), refusal);
+  assert.throws(() => check({ now: NOW + 9 * 60 * 60_000 }), refusal);
   assert.equal(admitCloudEnvironment([docker], inputs), null);
   assert.equal(admitCloudEnvironment([unit], inputs), null);
   assert.equal(record(runtime(true)), true);

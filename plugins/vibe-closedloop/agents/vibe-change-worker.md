@@ -480,7 +480,7 @@ Throughout:
   not safe preview publication with its explicit preparation evidence. The
   Desktop Electron lane never runs on a vibe machine: the executor returns it
   under `e2eLeftForCi`, and it does not hold `requiredE2eComplete`. That
-  not-run record satisfies nothing at handoff, push-check or PR create: the
+  not-run record satisfies nothing at handoff or PR create: the
   lane runs in cloud validation or on the heavy host first.
 
 Compare actual source and behavior against the same session decision table's

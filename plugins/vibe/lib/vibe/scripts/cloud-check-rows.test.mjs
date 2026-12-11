@@ -9,7 +9,7 @@ import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs
 
 const PIN = { accountUuid: "a0a01111-1111-4111-a111-111111111111", organizationUuid: "b0b01111-1111-4111-a111-111111111111", environmentId: "env_Fixture" };
 const TOOL = { commit: "a".repeat(40), ref: "refs/heads/proof" };
-const STALE = 31 * 60_000;
+const STALE = 9 * 60 * 60_000;
 const FRESH_RUN = /needs a fresh capability run before capability lanes/;
 const owning = () => ({ data: [{ id: "standing", job_config: { ccr: { environment_id: PIN.environmentId } } }] });
 const row = (result, name) => result.checks.find((entry) => entry.check === name);
@@ -39,6 +39,9 @@ for (const [edition, check, setupOf] of [["generic", checkCloudSetup, cloudSetup
     const fresh = run();
     assert.equal(row(fresh, "lane-tools").ok, true, "a fresh all-true proof passes");
     assert.equal(row(fresh, "lane-tools").setupScript, undefined);
+
+    record(allTrue, Date.now() - 32 * 60_000);
+    assert.equal(row(run(), "lane-tools").ok, true, "a proof older than 30 minutes still passes");
 
     record(allTrue, Date.now() - STALE);
     const stale = run();

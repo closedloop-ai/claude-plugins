@@ -1,5 +1,5 @@
 // PR create requires passing receipts for the repository's required E2E specs and checks not-run claims in the PR
-// body. The handoff gate and push-check report the same findings as warnings. A ticketed e2e lane override can quote a
+// body. The handoff gate reports these findings as warnings. A ticketed e2e lane override can quote a
 // skip ruling. e2e-requirement.mjs determines when the full lane is owed (operator rulings, 2026-12-02).
 
 import { execFileSync } from "node:child_process";

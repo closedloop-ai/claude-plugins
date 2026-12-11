@@ -4,8 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pushProofLines } from "../../../skills/fleet-orchestrator/scripts/push-proof.mjs";
-import { passedGateHeads, proofGateProblems, pushReadyProofProblems, readProofReceipt, recordGatePass, recordMutationProof } from "./proof-receipts.mjs";
+import { passedGateHeads, proofGateProblems, readProofReceipt, recordGatePass, recordMutationProof } from "./proof-receipts.mjs";
 import { dayFromRuling, LONG_LIVED_SHAPE, longLivedBranch } from "./long-lived-branch-fixture.mjs";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
@@ -42,7 +41,7 @@ test("AC-1 a case last committed before the 2026-12-01 ruling needs no proof; on
   r.commit("old cases", BEFORE);
   r.write("src/add.test.mjs", testFile([["old one", "  assert.equal(add(1, 2), 3);"], ["old two", "  assert.equal(add(2, 3), 5);"], ["new one", "  assert.equal(add(0, 0), 0);"]]));
   const head = r.commit("new case and a changed old one", AFTER);
-  for (const [where, options] of [["push-check", { head }], ["handoff and PR create", {}]]) {
+  for (const [where, options] of [["committed tree", { head }], ["handoff and PR create", {}]]) {
     const problems = gate(r, options);
     assert.deepEqual(cases(problems), ["new one", "old two"], where);
     assert.ok(problems.every((line) => NO_PROOF.test(line)), where);
@@ -75,8 +74,7 @@ test("missing inventory runs are required only for cases added or edited after t
   writeFileSync(table, "## Mutant Inventory\n\n| Test file | Case | Mutation | Outcome |\n| --- | --- | --- | --- |\n"
     + names.map((name) => `| src/add.test.mjs | ${name} | change add | killed |\n`).join(""));
   const fromInventory = (problems) => cases(problems.filter((problem) => problem.includes("mutant inventory lists")));
-  assert.deepEqual(fromInventory(pushReadyProofProblems(r.worktree, { base: r.main, head, pushed: [head] })),
-    ["added later", "invalid case name", "old edited"]);
+  assert.deepEqual(fromInventory(gate(r, { head })), ["added later", "invalid case name", "old edited"]);
   assert.deepEqual(fromInventory(gate(r)), ["added later", "invalid case name", "old edited"], "handoff and PR create");
 });
 
@@ -107,15 +105,12 @@ test("a main merge alone does not reopen a pre-cutoff case, but a branch edit do
   writeFileSync(table, `## Mutant Inventory\n\n| Test file | Case | Mutation | Outcome |\n| --- | --- | --- | --- |\n| ${file} | ${name} | change add | killed |\n`);
 
   const check = (head) => [
-    pushReadyProofProblems(r.worktree, { base: pinned, head }),
+    gate(r, { base: pinned, head }),
     gate(r, { base: pinned }),
     gate(r, { base: mergedMain }),
   ];
-  const board = (head) => pushProofLines("w", { worktree: r.worktree, branch: "vibe/scope" },
-    { head, trustedBase: () => pinned, published: () => null }).refuse;
   const merged = r.git(["rev-parse", "HEAD"]);
   assert.deepEqual(check(merged), [[], [], []]);
-  assert.deepEqual(board(merged), []);
 
   writeCase("  assert.equal(add(3, 4), 7);");
   const edited = r.commit("branch edits the same case", dayFromRuling(4));
@@ -125,7 +120,6 @@ test("a main merge alone does not reopen a pre-cutoff case, but a branch edit do
     assert.match(problems[1], /mutant inventory lists/);
     assert.deepEqual(cases(problems).filter((caseName) => caseName === name), [name, name]);
   }
-  assert.equal(board(edited).filter((line) => line.startsWith("PROOF-MISSING")).length, 2);
 
   r.git(["checkout", "-q", "-b", "vibe/resolve", fork]);
   writeCase("  assert.equal(add(6, 7), 13);");
@@ -140,8 +134,6 @@ test("AC-2 a long-lived branch with many inherited cases, a main sync and one ne
   const shape = LONG_LIVED_SHAPE;
   const f = longLivedBranch(t);
   const check = (options) => proofGateProblems(f.worktree, { base: f.main, ticketText: "", bodyText: "", ...options });
-  assert.deepEqual(check({ head: f.head, accepted: { pushed: [f.pushed] } }).map((line) => line.replace(/"[^"]+"/, "<case>")),
-    ["test src/new.test.mjs case <case> has no mutation proof (proof-receipts.mjs mutation)"], "push-check");
   assert.equal(check({ head: f.head }).length, shape.newCases, "the handoff gate and PR create read the same pre-ruling scope");
   const uncommitted = longLivedBranch(t, { commitNew: false });
   assert.equal(proofGateProblems(uncommitted.worktree, { base: uncommitted.main, ticketText: "", bodyText: "" }).length, shape.newCases, "an uncommitted new case at handoff");
@@ -167,7 +159,7 @@ function afterRuling(t) {
   r.write("src/add.test.mjs", testFile([["gated", "  assert.equal(add(1, 2), 3);"]]));
   const passed = r.commit("gated case", dayFromRuling(1));
   r.write("src/add.test.mjs", testFile([["gated", "  assert.equal(add(1, 2), 3);"], ["redeployed", "  assert.equal(add(2, 2), 4);"]]));
-  const pushed = r.commit("redeployed case", dayFromRuling(1.1));
+  r.commit("redeployed case", dayFromRuling(1.1));
   r.git(["checkout", "-q", "main"]);
   r.write("src/main.test.mjs", `import test from "node:test";\n\ntest("main case", () => {});\n`);
   r.main = r.commit("main moves on", dayFromRuling(1.2));
@@ -175,18 +167,17 @@ function afterRuling(t) {
   r.git(["merge", "-q", "--no-edit", "main"], dayFromRuling(1.3));
   r.write("src/add.test.mjs", testFile([["gated", "  assert.equal(add(1, 2), 3);"], ["redeployed", "  assert.equal(add(2, 2), 4);"], ["latest", "  assert.equal(add(0, 0), 0);"]]));
   const head = r.commit("latest case", dayFromRuling(1.4));
-  return { ...r, passed, pushed, head };
+  return { ...r, passed, head };
 }
 
-test("AC-2 after a redeploy push past the last gate pass, push-check asks only what changed since the push; handoff and PR create ask what changed since the pass", (t) => {
+test("AC-2 after a redeploy past the last gate pass, handoff and PR create ask what changed since the pass", (t) => {
   const r = afterRuling(t);
-  assert.deepEqual(cases(gate(r, { head: r.head, accepted: { pushed: [r.pushed], passed: [r.passed] } })), ["latest"], "push-check");
   assert.deepEqual(cases(gate(r, { head: r.head, accepted: { passed: [r.passed] } })), ["latest", "redeployed"], "handoff gate");
   assert.deepEqual(cases(gate(r, { accepted: { passed: [r.passed] } })), ["latest", "redeployed"], "PR create reads the worktree with the gate's passed heads");
   assert.deepEqual(cases(gate(r, { head: r.head })), ["gated", "latest", "redeployed"], "no accepted head: every case changed after the ruling");
 });
 
-test("AC-2 the push-check form reads the last passed gate head from the receipt and the pushed head from its caller", (t) => {
+test("AC-2 only a committed gate pass provides an accepted head", (t) => {
   const r = afterRuling(t);
   assert.deepEqual(passedGateHeads(r.worktree), []);
   r.git(["checkout", "-q", r.passed]);
@@ -195,9 +186,7 @@ test("AC-2 the push-check form reads the last passed gate head from the receipt 
   r.write("src/scratch.txt", "uncommitted\n");
   assert.equal(recordGatePass(r.worktree, sourceIdentity(r.worktree)), null, "a gate pass on uncommitted source is no commit to compare with");
   assert.deepEqual(passedGateHeads(r.worktree), [r.passed]);
-  const push = (pushed) => cases(pushReadyProofProblems(r.worktree, { base: r.main, head: r.head, pushed }));
-  assert.deepEqual(push([r.pushed]), ["latest"]);
-  assert.deepEqual(push([]), ["latest", "redeployed"]);
+  assert.deepEqual(cases(gate(r, { head: r.head, accepted: { passed: passedGateHeads(r.worktree) } })), ["latest", "redeployed"]);
 });
 
 test("ruling split: a case committed before the ruling is never asked, even when its old proof expired", (t) => {
@@ -229,11 +218,10 @@ test("ruling split: a case exempt only by the last gate pass is still asked when
   assert.equal(readProofReceipt(r.worktree).mutations.length, 1);
 });
 
-test("ruling split: a case exempt at push-check only by the pushed head, never proven, is asked at the handoff gate and PR create", (t) => {
+test("ruling split: a pushed case without proof is asked at handoff and PR create", (t) => {
   const r = repo(t);
   r.write("src/add.test.mjs", testFile([["pushed only", "  assert.equal(add(1, 2), 3);"]]));
   const pushed = r.commit("pushed case", AFTER);
-  assert.deepEqual(gate(r, { head: pushed, accepted: { pushed: [pushed] } }), [], "push-check");
   assert.deepEqual(cases(gate(r, { head: pushed })), ["pushed only"], "handoff gate");
   assert.deepEqual(cases(gate(r)), ["pushed only"], "PR create");
   assert.match(readFileSync(path.join(r.worktree, "src/add.test.mjs"), "utf8"), /pushed only/);
