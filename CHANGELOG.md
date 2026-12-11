@@ -4,6 +4,19 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.140
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15825: Attribute a reachable pnpm snapshot's `optional: true` change to the dependency upgrade, including when its dependency edges also change.
+- ISS-15825: Discover main-sync lanes through the repository's current `laneCiCommand` export and identify it by name if it is missing.
+- ISS-15825: Prepare frozen-render base worktrees in vibe's private state directory, outside Git metadata, so Storybook source scanning honors ignore rules.
+- ISS-15825: Strip ANSI color codes from play failure messages before applying the recording length limit.
+- ISS-15825: Confirm pixel-only head differences with two additional renders and clear a transient frame when both match the base.
+- ISS-15825: Single-worker pixel mismatches get two head confirmation renders; parallel runs keep their provisional block and isolation receipt (ISS-14476), and matching stories still take one base and one head render (ISS-14395).
+
 ### vibe v1.1.139
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.138. The count excludes the generated ClosedLoop edition.
