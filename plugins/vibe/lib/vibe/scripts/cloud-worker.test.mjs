@@ -233,6 +233,23 @@ test('a validate request starts a Claude session bound to the branch and the exa
   assert.equal(JSON.parse(readFileSync(result.receipt, 'utf8')).commit, COMMIT);
 });
 
+test('a final provider success without publication fails validation and saves its partial checkpoints', async (t) => {
+  const worktree = checkout(t);
+  const request = validationRequest(worktree);
+  const key = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+  const log = [
+    `[2026-12-10T02:32:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 0 0 716`,
+    '[2026-12-10T03:02:35Z] result: success is_error=false turns=12 duration=3289s: The lane runner was stopped at the 30-minute background limit before it finished, so there is no result record.',
+  ].join('\n');
+  const { remote } = fakeRemote(log);
+  await assert.rejects(validateCommit(request, { home: homeOf(worktree), remote, executor: NO_EXECUTOR,
+    sleep: async () => assert.fail('the final provider event should settle the poll') }),
+  /provider ended without a verified final publication\. 1 lane checkpoint/);
+  const receipt = JSON.parse(readFileSync(path.join(worktree, '.git', validationReceiptName(request.commit, key)), 'utf8'));
+  assert.equal(receipt.validationReport, undefined);
+  assert.deepEqual(receipt.laneProgress.map(({ name, exitCode, seconds }) => [name, exitCode, seconds]), [['node', 0, 716]]);
+});
+
 test('ISS-14355 validation returns the complete JSON result from a result-only branch', async (t) => {
   const worktree = checkout(t);
   const request = { ...validationRequest(worktree), resultArtifact: { path: 'eval-results/claude-result.json', branch: 'vibe-eval-results/iss-14355' } };

@@ -55,7 +55,7 @@ export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -68,7 +68,7 @@ import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
-import { dispatchReceiptName, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
+import { dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, validationRuntimeAdmission } from "./cloud-validation-environment.mjs";
@@ -88,6 +88,7 @@ import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyF
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
 import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
+import { readHostLaneProgress } from "./cloud-host-lifecycle.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
 export const MAX_WALL_MS = 100 * 60 * 1000;
@@ -478,12 +479,12 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
 /** Poll one active task until it ends; after the budget, return an overdue receipt that a later poll can reconcile. */
 export async function pollTask(receipt, request, { codex = codexStatus, remote = remoteTrigger, sleep = delay, now = Date.now,
   resume = "run the same cloud-worker.mjs command with the same request again; its saved receipt resumes this poll", waitForVisibility = false,
-  read = (operation) => operation(remote), confirmCompletion } = {}) {
-  try { return await pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion }); }
+  read = (operation) => operation(remote), confirmCompletion, observeLog } = {}) {
+  try { return await pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog }); }
   catch (error) { throw pollTimeout(error, receipt, resume); }
 }
 
-async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion }) {
+async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog }) {
   const started = Date.parse(receipt.startedAt);
   if (!Number.isFinite(started)) throw new Error("task receipt has no valid start time");
   const deadline = started + (request.maxWallMs ?? DEFAULT_WALL_MS);
@@ -504,6 +505,7 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
       if (receipt.provider === "claude" && state.status !== "archived") {
         if (!finished.sessionId) throw new Error("Claude run has no resolved cloud session id for its log");
         const log = await read(transport => transport("get_run_log", { session_id: finished.sessionId }));
+        observeLog?.(log);
         finished.logFetched = true;
         if (state.status === "completed" && confirmCompletion) {
           if (confirmCompletion(log, state.remoteStatus)) return { ...finished, completionConfirmed: true };
@@ -927,7 +929,7 @@ export function validateValidationRequest(request) {
 }
 
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
-export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw))) {
+export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds) {
   validateValidationRequest(raw);
   const request = withRepository(raw);
   const resolved = validationLanes(request);
@@ -945,7 +947,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinary.includes(lane))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
   }
-  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, validationInstallOverride(request) ?? installScript(), legacyArtifact ? artifact.path : undefined) : null;
+  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, validationInstallOverride(request) ?? installScript(),
+    legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds }) : null;
   const finish = legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
@@ -958,7 +961,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
-    (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey) })
+    (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
@@ -1120,9 +1123,15 @@ function finalHostLanes(log, laneCount) {
   });
 }
 
+/** Only the provider's final result event can settle a session that never published a final lane record. */
+function settledValidationTranscript(text) {
+  const events = text.match(/^\[\d{4}-\d{2}-\d{2}T[^\]\r\n]+Z\] [a-z_]+:.*$/gm);
+  return /\] result: (?:success|error_\w+) is_error=(?:true|false) turns=\d+\b/.test(events?.at(-1) ?? "");
+}
+
 function validationCompletion(log, status, laneCount) {
   const text = logText(log);
-  return hasValidationPublication(text, laneCount) ||
+  return hasValidationPublication(text, laneCount) || settledValidationTranscript(text) ||
     (status === "completed" && (finalHostLanes(text, laneCount) || PERMISSION_DENIAL.test(text)));
 }
 
@@ -1145,6 +1154,23 @@ function withOverflowArtifact(request, count, digest) {
 }
 
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
+
+/** Use timings for matching commands from acknowledged runs on this worktree and account environment. */
+function recordedLaneSeconds(file, env, accountUuid, lanes, laneKeys) {
+  const directory = path.dirname(file);
+  const timings = new Map();
+  for (const name of readdirSync(directory).filter((name) => name.startsWith("cloud-validate-") && RECEIPT_NAME.test(name))) {
+    let receipt;
+    try { receipt = regularJson(path.join(directory, name)); } catch { continue; }
+    if (receipt?.accountUuid !== accountUuid || receipt?.environment?.id !== env.id || !Array.isArray(receipt.laneProgress)) continue;
+    for (const { commandKey, exitCode, seconds } of receipt.laneProgress.filter(Boolean)) {
+      if (exitCode === 0 && laneKeys.includes(commandKey) && Number.isFinite(seconds) && seconds >= 0) {
+        timings.set(commandKey, Math.max(timings.get(commandKey) ?? 0, seconds));
+      }
+    }
+  }
+  return Object.fromEntries(lanes.map(({ name }, index) => [name, timings.get(laneKeys[index])]));
+}
 
 /** Re-read a completed provider outcome using its original request key. This path never launches a validation. */
 function readCompletedWorkflow(request, remote) {
@@ -1330,6 +1356,14 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const env = resolveClaudeEnvironment(routed);
   const pool = accountIdentity && { ...accountIdentity({ home }), size: resolveClaudeRoutinePoolSize() };
   const ledger = () => readLedger(home);
+  const progress = new Map();
+  const keysByLane = new Map(lanes.map(({ name }, index) => [name, laneKeys[index]]));
+  const observeProgress = (text) => {
+    for (const checkpoint of readHostLaneProgress(text, digest, lanes)) {
+      progress.set(checkpoint.name, { ...checkpoint, commandKey: keysByLane.get(checkpoint.name) });
+    }
+    return [...progress.values()];
+  };
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
@@ -1349,7 +1383,8 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       const outcomeTransport=routed.resultArtifact && !outcomeArtifact(routed) ? "eval-artifact" : MACHINE_OUTCOMES;
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;
       const subject = proof ? { ...routed, branch: proof.branch } : routed;
-      const brief = validationBrief(routed, managedHost, proof?.branch, digest);
+      const seconds = recordedLaneSeconds(file, env, ledger().environmentPin?.accountUuid ?? pool?.accountUuid, lanes, laneKeys);
+      const brief = validationBrief(routed, managedHost, proof?.branch, digest, seconds);
       const started = await retryValidationLaunch(async () => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, ...(stderr ? { stderr } : {}) });
@@ -1359,13 +1394,21 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
       return { ...started, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
     },
-    poll: (started) => pollTask(started, routed, { remote, resume, waitForVisibility: true, sleep, now, read: readPoll(started),
-      confirmCompletion: (log, status) => validationCompletion(log, status, lanes.length) }),
+    async poll(started) {
+      for (const checkpoint of started.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
+      const finished = await pollTask(started, routed, { remote, resume, waitForVisibility: true, sleep, now, read: readPoll(started),
+        observeLog: (log) => observeProgress(logText(log)),
+        confirmCompletion: (log, status) => validationCompletion(log, status, lanes.length) });
+      return progress.size ? { ...finished, laneProgress: [...progress.values()] } : finished;
+    },
     archiveProblem: (sessionId) => archivedInitError(remote, sessionId),
     mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
     async parse(finished) {
       const log = await readPoll(finished)(transport => transport("get_run_log", { session_id: finished.sessionId }));
       const text = logText(log);
+      for (const checkpoint of finished.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
+      const checkpoints = observeProgress(text);
+      if (checkpoints.length) finished.laneProgress = checkpoints;
       try {
         return parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader});
       } catch (error) {
@@ -1373,6 +1416,9 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
         if (problem.missingPublication && finalHostLanes(text, lanes.length) && !hasValidationPublication(text, lanes.length)) {
           if (!rerun) problem.message += " Retry with cloud-worker.mjs validate --rerun --request <same request file>.";
         } else delete problem.missingPublication;
+        if (settledValidationTranscript(text) && (problem.code === MISSING_RESULT_BRANCH || /requires machine outcome evidence/.test(problem.message))) {
+          problem.message += ` The provider ended without a verified final publication. ${finished.laneProgress?.length ?? 0} lane checkpoint(s) are recorded in the validation receipt.`;
+        }
         throw problem;
       }
     },

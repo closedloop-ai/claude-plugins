@@ -15,6 +15,7 @@ import { checkEnvironmentPin, checkOrganizationPin, claudeIdentity } from "./clo
 import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
+import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 // Reuse a probe across a workday's validations while allowing for changes within the same environment ID.
@@ -317,19 +318,23 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 }
 
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
-export function cloudHostInstruction({ tool, affected }, { lanes, commit, reporter = null }) {
+export function cloudHostInstruction({ tool, affected }, { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
   const managedWeb = lanes.some(isManagedWebLane);
+  const batches = hostLaneBatches(lanes, laneSeconds);
   const plan = {
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
+    ...(batches.length > 1 || batches[0]?.length > 1 ? { batches, batchKey: key } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
   const fetch = `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
-  const modules = managedWeb ? ` && for f in cloud-validation-container.mjs cloud-docker-daemon.mjs cloud-host-lifecycle.mjs; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
+  const files = managedWeb ? ["cloud-validation-container.mjs", "cloud-docker-daemon.mjs", "cloud-host-lifecycle.mjs"]
+    : plan.batches ? ["cloud-host-lifecycle.mjs"] : [];
+  const modules = files.length ? ` && for f in ${files.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
   const prepare = [
     `${fetch}${modules} && git show ${tool.commit}:${RUNNER} > ${target}`,
     // An older pinned host runner is self-contained. Newer runners load the shared secret redactor beside this file.
@@ -339,24 +344,31 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
   return cloudHostCommands(target, plan, prepare, { managedWeb });
 }
 
-/** Run both phases of the same non-root host plan regardless of how the runner was installed. */
+/** Run the phases of the same non-root host plan regardless of how the runner was installed. */
 export function cloudHostCommands(target, plan, prepare, { managedWeb = false } = {}) {
+  const batches = plan.batches?.map((_, index) => `lanes-${index}`);
+  const phases = batches ? [...batches, "report"] : ["lanes"];
   return [
     managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
       : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
     ...prepare,
+    ...(batches ? [`grep -q '^export const HOST_BATCH_PROTOCOL = 1;' ${target} || { printf '%s\\n' 'CLOUD_HOST_BATCH_UNAVAILABLE: the pinned tool lacks bounded lane batches. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
-    // Setup and the requested lanes are two calls, so neither reaches the cloud's 30-minute limit on one background task.
     `node ${target} ${quoted(JSON.stringify(plan))}`,
-    `node ${target} lanes`,
-    `Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
-    ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. Do not cancel the Bash task or start a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
+    ...phases.map(phase => `node ${target} ${phase}`),
+    ...(batches ? [
+      `Run each command above as its own Bash call, in order. Stop if the tooling check fails. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
+      `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, run \`node ${target} report-interrupted\` once instead of the remaining phases. It publishes recorded outcomes and marks interrupted lanes not-run. Do not kill, restart or replace any runner call.`,
+    ] : [`Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
+      ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. Do not cancel the Bash task or start a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
+    ]),
     // The runner prints its record first, but its timing lines come before it in the output file, and the
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
     ...(plan.reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
-      `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`] : []),
+      `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`,
+      "Claim validation success only when the reporter produces a verified final result record and every requested lane passed. If publication fails or the record is missing, give the exact failure and keep the checkpoints in the run log."] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
 }
@@ -464,7 +476,9 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       catch (error) {
         // An unreadable log can be fetched again for the completed run. A refused probe report requires a new measurement.
         if (canonicalProbe(lanes) && !error?.pollReadFailed) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
-        else if (error?.missingPublication) writeAtomic(file, { ...finished, laneKeys, missingPublication: true });
+        else if (error?.missingPublication || finished.laneProgress?.length) writeAtomic(file, {
+          ...finished, laneKeys, ...(error?.missingPublication ? { missingPublication: true } : {}),
+        });
         throw error;
       }
       await onReport(result, finished);

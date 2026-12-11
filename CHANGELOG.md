@@ -19,6 +19,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Accept the Desktop lane selector's environment assignments and fall back to the committed displayless job in the main E2E workflow (ISS-15823).
 - Keep polling through quiet cloud validation lanes and allow an explicit retry after a completed run publishes no result (ISS-15823).
 - Bound cloud validation routine updates to one attempt and save a retryable failure receipt when the local Claude CLI times out before dispatch (ISS-15823).
+- Split multi-lane cloud validation into bounded batches, checkpoint completed lanes, and require a final publication for success (ISS-15823).
 
 #### Removed
 

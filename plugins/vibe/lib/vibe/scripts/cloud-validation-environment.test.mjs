@@ -45,13 +45,12 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(runnerLine, /^node \.git\/vibe-validation-host-a{40}\.mjs '[^\n]+'$/);
   assert.doesNotMatch(runnerLine.slice(runnerLine.lastIndexOf("'") + 1), /[>|&;]/, "nothing follows the plan: no redirect, pipe or chained command");
   assert.doesNotMatch(instructions, />\s*\.git\/vibe-validation-host-[^\s]*\.(?:out|exit)/, "the agent never redirects the runner into its own files");
-  // Setup and the requested lanes are two runner calls, each under the cloud's 30-minute limit for one background task.
-  assert.ok(instructions.split("\n").includes("node .git/vibe-validation-host-" + "a".repeat(40) + ".mjs lanes"), "the second call runs the saved plan's lanes");
-  assert.ok(instructions.indexOf(runnerLine) < instructions.indexOf(".mjs lanes"), "setup comes first");
-  assert.match(instructions, /writes \.git\/vibe-validation-host-a{40}\.mjs\.setup\.out, then its exit code to \.git\/vibe-validation-host-a{40}\.mjs\.setup\.exit; the second runs the requested lanes from the saved plan and writes \.git\/vibe-validation-host-a{40}\.mjs\.out, then \.git\/vibe-validation-host-a{40}\.mjs\.exit/);
-  assert.match(instructions, /Start the second call only after \.git\/vibe-validation-host-a{40}\.mjs\.setup\.exit exists/);
-  assert.match(instructions, /read \.git\/vibe-validation-host-a{40}\.mjs\.progress, which holds each finished step's wall time/);
-  assert.match(instructions, /poll that call's exit file with a foreground `until` loop.*Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing/);
+  const host = `node .git/vibe-validation-host-${"a".repeat(40)}.mjs`;
+  assert.deepEqual(instructions.split("\n").filter(line => line.startsWith(host)), [runnerLine, host + " lanes-0", host + " lanes-1", host + " report"]);
+  assert.match(instructions, /each lanes-N call writes .*\.lanes-N\.exit/);
+  assert.match(instructions, /wait for its exit file with a foreground `until` loop before starting the next call/);
+  assert.match(instructions, /CLOUD_HOST_LANE_FINISHED lines from its .out file/);
+  assert.match(instructions, /report-interrupted` once instead of the remaining phases/);
   assert.match(instructions, /"browser":true/);
   assert.match(instructions, /\"commit\":\"c{40}\"/);
   const expiresAt = NOW + 8 * 60 * 60_000;

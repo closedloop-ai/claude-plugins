@@ -8,6 +8,7 @@ import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.m
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 import { cloudHostCommands, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
+import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 
 const SHA = /^[a-f0-9]{40}$/;
 
@@ -109,16 +110,21 @@ function packedTools(files, prefix) {
 }
 
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */
-export function portableHostInstruction(request, lanes, install, legacyPath) {
-  const files = ["cloud-validation-host.mjs", "cloud-redaction.mjs"];
+export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds } = {}) {
+  const batches = hostLaneBatches(lanes, laneSeconds);
+  const batched = batches.length > 1 || batches[0]?.length > 1;
+  const files = ["cloud-validation-host.mjs", "cloud-redaction.mjs", ...(batched ? ["cloud-host-lifecycle.mjs"] : [])];
   const commit = commitUnderTest(request, files) ?? recordedCommit();
   const root = toolingRoot + "/lib/vibe/scripts";
   const sha = createHash("sha256").update(Buffer.concat(files.map(name => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const target = ".git/vibe-validation-host-" + sha.slice(0, 16) + ".mjs";
+  const modules = files.slice(1);
+  const reads = modules.map(name => `git show ${commit}:${root}/${name} > .git/${name}`).join(" && ");
   const prepare = commit
-    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${commit} && git show ${commit}:${root}/${files[0]} > ${target} && git show ${commit}:${root}/${files[1]} > .git/${files[1]} && test "$(cat ${target} .git/${files[1]} | sha256sum | cut -c1-64)" = ${sha})`
+    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${commit} && git show ${commit}:${root}/${files[0]} > ${target} && ${reads} && test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${sha})`
     : null;
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath };
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath,
+    ...(batched ? { batches, batchKey: key } : {}) };
   const inventory = "The runner executes these commands. Do not run them separately:\n" +
     lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
   if (prepare) return inventory + "\n\n" + cloudHostCommands(target, plan, [prepare]);
