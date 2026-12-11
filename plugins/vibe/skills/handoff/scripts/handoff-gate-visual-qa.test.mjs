@@ -158,6 +158,8 @@ test("handoff reuses accepted capture and exact-source review receipt paths from
   const first = Object.keys(helpers)[0];
   helpers[first].source = { ...helpers[first].source, head: git("rev-parse", "origin/main") };
   writeFileSync(path.join(fleet, "helpers.json"), JSON.stringify(helpers));
-  assert.throws(() => recordHandoffGate(options, { runScript }), /need exactly one/);
+  recordHandoffGate(options, { runScript });
+  const staleWitness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
+  assert.match(staleWitness.reviewWarnings.join("\n"), /vibe-guardrails-reviewer: need exactly one/);
   recordHandoffGate({ ...options, receipts: [receipts.find(file => file.endsWith("vibe-guardrails-reviewer-receipt.json"))] }, { runScript });
 });

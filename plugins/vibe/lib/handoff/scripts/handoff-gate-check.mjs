@@ -110,7 +110,7 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
     if (!existsSync(file)) return "handoff gate has not passed";
     record = JSON.parse(readFileSync(file, "utf8"));
     const branch = execFileSync("git", ["-C", worktree, "branch", "--show-current"], { encoding: "utf8" }).trim();
-    if (record.branch !== branch || !record.inventoryPassed || !record.prBodyPassed || !record.prEvidencePassed || !record.reviewPassed) {
+    if (record.branch !== branch || !record.inventoryPassed || !record.prBodyPassed || !record.prEvidencePassed) {
       return "handoff gate has no passing pull-request inventory for this branch";
     }
     if (!sameSource(record.source, sourceIdentity(worktree))) return "handoff gate is stale for the current source";
@@ -142,9 +142,15 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
         accepted: { passed: Array.isArray(record.proofAccepted?.passed) ? record.proofAccepted.passed : [] } });
       if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
     }
-    if (!Array.isArray(record.receipts)) return "handoff review receipt changed";
-    if (reviewReceiptProblems(readReviewReceipts(record.receipts), sourceIdentity(worktree),
-      { worktree, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []) }).problems.length) return "handoff review evidence is stale or incomplete";
+    // Recheck individually authenticated evidence. Older witnesses only recorded team completion.
+    const verifiedReceipts = record.verifiedReviewReceipts ?? (record.reviewPassed ? record.receipts : []);
+    try {
+      for (const receipt of readReviewReceipts(verifiedReceipts)) {
+        if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) {
+          return "handoff review evidence changed";
+        }
+      }
+    } catch { return "handoff review evidence changed"; }
     return null;
   } catch {
     return "handoff gate could not verify the current source";
@@ -175,7 +181,8 @@ export function mergeabilityProblem(worktree, base) {
   catch (error) { return `current base or default branch cannot be verified: ${error.message}`; }
 }
 
-/** A current blocking review finding must be fixed and independently rechecked. */
+
+/** Surface a review report's current findings for the orchestrator. */
 export function reviewFindingProblems(report, source) {
   if (!Array.isArray(report?.findings) || !sameSource(report.source ?? {}, source)) {
     return ["review findings report must cover the current source and list findings"];

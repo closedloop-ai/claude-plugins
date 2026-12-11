@@ -239,6 +239,32 @@ function emptyDockerProject(dir) {
   return docker;
 }
 
+test('ISS-15839 helper registration records a pass and never refuses a second registration', (t) => {
+  const dir = tempDir(t);
+  const worktree = path.join(dir, 'source');
+  execFileSync('git', ['init', '-q', '-b', 'review', worktree]);
+  execFileSync('git', ['-C', worktree, '-c', 'user.email=fixture.invalid', '-c', 'user.name=Test', 'commit', '--allow-empty', '-qm', 'base']);
+  const role = 'vibe-guardrails-reviewer';
+  const definition = path.join(dir, 'reviewer.md');
+  const brief = path.join(dir, 'review.md');
+  const capabilities = path.join(dir, 'capabilities.json');
+  writeFileSync(brief, reviewBrief(dir, 'Review the current diff.'));
+  writeFileSync(definition, `---\nname: ${role}\n---\n`);
+  writeFileSync(capabilities, '[]\n');
+  const start = (name, ...options) => run([dir, 'start', name, '--kind', 'reviewer', '--runtime', 'codex',
+    '--brief', brief, '--worktree', worktree, '--worker-id', name, '--role', role,
+    '--agent-definition', definition, '--capabilities', capabilities, ...options]);
+  const first = start('first-reviewer');
+  assert.equal(first.status, 0, first.stderr);
+  const second = start('second-reviewer', '--review-pass', 'different-pass-file');
+  assert.equal(second.status, 0, second.stderr);
+  const ledger = JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8'));
+  assert.ok(ledger['first-reviewer'].reviewPass);
+  assert.equal(ledger['second-reviewer'].reviewPass, ledger['first-reviewer'].reviewPass);
+  const pass = JSON.parse(readFileSync(ledger['first-reviewer'].reviewPass, 'utf8'));
+  assert.equal(pass.number, 1);
+});
+
 test('DT-03: project-backed reviewer registers and finalizes the source captured after Docker discovery', (t) => {
   const dir = tempDir(t);
   const worktree = path.join(dir, 'source');

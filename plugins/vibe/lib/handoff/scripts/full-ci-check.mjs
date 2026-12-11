@@ -25,6 +25,7 @@ import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mj
 import { nativeReceiptCoversPackage, verifiedNativeReceipts, workflowReceiptPasses } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { changedTestLanes } from "./changed-test-lanes.mjs";
 
 /** The override check name: `Vibe gate override: <ticket>: ci lanes: <reason quoting the ruling>`. */
 export const CI_LANES_OVERRIDE = "ci lanes";
@@ -61,9 +62,12 @@ export function declaresPackageLanes(worktree, head) {
 
 /** Derive whole tasks from committed workspace manifests and the diff against the fetched default. */
 export function packageLaneRequirements(worktree, head) {
-  if (!declaresPackageLanes(worktree, head)) return null;
+  const declaresPackages = declaresPackageLanes(worktree, head);
   const fetched = fetchedDefaultBranch((...args) => git(worktree, args));
   const problem = fetched ? defaultAncestryNotice(worktree, head, fetched) : "fetch the default branch before checking package test lanes";
+  const targeted = !problem && changedTestLanes(worktree, fetched.oid, head);
+  if (targeted) return { lanes: targeted, targeted: true };
+  if (!declaresPackages) return null;
   if (problem) return { problem, lanes: [] };
 
   const patterns = (workspacePackages(git(worktree, ["show", `${head}:${PNPM_WORKSPACE}`])) ?? ["**"])
@@ -111,12 +115,13 @@ function nativeLanePasses(worktree, head, required) {
   }).map(({ command }) => command));
 }
 
-function missingPackageLanes(worktree, head, lanes, ledger) {
+function missingPackageLanes(worktree, head, lanes, ledger, targeted) {
   if (!lanes.length) return lanes;
-  const executed = nativeLanePasses(worktree, head, lanes);
+  const executed = targeted ? new Set() : nativeLanePasses(worktree, head, lanes);
   const records = ledger.records.filter((record) => record?.head === head && laneRunCommit(record) === head
     && record.result === "pass" && record.targeted === undefined
-    && PACKAGE_SELECTION_KEYS.every(key => record.environment?.[key] === null || record.environment?.[key] === ""));
+    // The exact changed-test command clears the CI shard selectors itself.
+    && (targeted || PACKAGE_SELECTION_KEYS.every(key => record.environment?.[key] === null || record.environment?.[key] === "")));
   const source = committedSourceIdentity(worktree, head);
   return lanes.filter(({ command }) => !executed.has(command) && !records.some((record) => record.command === command
     && record.source?.head === head && record.source.treeSha256 === source.treeSha256
@@ -129,7 +134,7 @@ export function packageLaneStatus(worktree, head) {
   if (!requirements) return null;
   const ledger = requirements.lanes.length ? laneRecords(worktree) : { records: [] };
   return { ...requirements, problem: [requirements.problem, ledger.problem].filter(Boolean).join("\n") || null,
-    missing: missingPackageLanes(worktree, head, requirements.lanes, ledger) };
+    missing: missingPackageLanes(worktree, head, requirements.lanes, ledger, requirements.targeted) };
 }
 
 /** Readiness text for the same package lanes at PR create and in advisory checks. */
@@ -137,7 +142,7 @@ export function packageLaneNotice(worktree, head) {
   const status = packageLaneStatus(worktree, head);
   if (status?.problem) return status.problem;
   if (!status?.missing.length) return null;
-  return `PR head ${head.slice(0, 12)} needs witnessed whole package lanes: ${status.missing.map(({ command }) => command).join(", ")}. `
+  return `PR head ${head.slice(0, 12)} needs witnessed ${status.targeted ? "changed tests" : "whole package lanes"}: ${status.missing.map(({ command }) => command).join(", ")}. `
     + `Run full-ci-check.mjs report --worktree ${worktree} for the required commands`;
 }
 
@@ -204,7 +209,8 @@ function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, bra
   }
   const ledger = declared ? laneRecords(worktree) : { records: [] };
   return { declared, problem: ledger.problem ?? null,
-    missing: unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared, records: ledger.records }) };
+    missing: fetched && changedTestLanes(worktree, fetched.oid, head) ? []
+      : unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared, records: ledger.records }) };
 }
 
 /** Get the chat decision lanes, or the existing evidence requirement for direct Bitbucket publication. */
@@ -263,7 +269,7 @@ function main(argv) {
     process.stdout.write(`REPORT ${file}\n`);
     for (const { name, command } of packages.missing) process.stdout.write(`UNRUN ${name}: ${command}\n`);
   }
-  if (!declared && packages) return packages.missing.length ? 1 : 0;
+  if ((!declared || packages?.targeted) && packages) return packages.missing.length ? 1 : 0;
   process.stdout.write(`REPORT ${writeWorkflowLaneReport(values.worktree, head)}\n`);
   for (const { name } of unrun) process.stdout.write(`UNRUN ${name}\n`);
   return unrun.length || packages?.missing.length ? 1 : 0;

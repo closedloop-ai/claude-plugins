@@ -35,7 +35,8 @@ export function shippedFiles(entries, root = ownPluginRoot(import.meta.url).root
     files.add(file);
     if (!file.endsWith(".mjs")) continue;
     const source = readFileSync(file, "utf8");
-    // Bundles can hold generated source as strings. Follow executable imports only.
+    // Follow executable imports transitively, including sibling dist chunks.
+    // Bundled compiler source can contain import examples inside strings.
     for (const spec of importSpecifiers(file, source)) {
       if (!/^\.{1,2}\//.test(spec)) continue;
       const target = path.resolve(path.dirname(file), spec);

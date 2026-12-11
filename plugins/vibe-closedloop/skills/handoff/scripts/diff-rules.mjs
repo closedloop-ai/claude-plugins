@@ -220,7 +220,7 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   checkTicketedComments(files, repo, logged, add, rules);
   checkCommentRules(live, repo, add);
   checkStories(live, files, repo, logged, add);
-  checkFrozenRenders(classified, repo, logLines, add);
+  const frozenRenderFiles = checkFrozenRenders(classified, repo, logLines, add);
   checkLostStoryIds(files, repo, logged, add);
   checkCopyProvenance(live, files, repo, logged, add);
   const storyConfig = readStorybookRules(repo.head)?.config;
@@ -251,7 +251,8 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   checkDuplicateHelpers(classified.filter((file) => file.status !== "D" && !isGeneratedFile(repo, file.path, { header: false })), repo, add);
   checkStorybookRules(files, repo, logged, add);
   requiredTests.push(...routeSpecs(live, repo), ...gridParityTests(files, repo, add), ...sidebarOrderTests(files, repo), ...pathGateTests(live, (file) => repo.head(file)), ...storybookRuleTests(files, (file) => repo.head(file)), ...sharedComponentTests(live, repo, logged, add));
-  return { ok: blocking.length === 0, blocking, requiredTests, requiredChecks, ...(flagRetirements.length ? { flagRetirements } : {}) };
+  return { ok: blocking.length === 0, blocking, requiredTests, requiredChecks,
+    ...(frozenRenderFiles ? { frozenRenderFiles } : {}), ...(flagRetirements.length ? { flagRetirements } : {}) };
 }
 
 /** Consolidated transactions and user-id set transforms need measured, mutation-backed evidence before review. */
@@ -579,6 +580,7 @@ function checkFrozenRenders(files, repo, logLines, add) {
   const recorded = logLines.some((line) => line.includes(prefix) && line.includes(": frozen-render.mjs ") && current(line));
   if (affected.length && !recorded) {
     add("frozen-render", affected[0], 1, `${affected.length} frozen v1.0 story files render files this diff changed: ${affected.join(", ")}`, `run handoff's scripts/frozen-render-gate.mjs as its own shell step, never a capture of your own; on FROZEN PASS it records the \`Frozen render unchanged\` line itself, on FROZEN BLOCK keep the frozen renders unchanged; rerun it only when qa-impact.mjs names one of these story states or its dependency inputs changed`);
+    return affected;
   }
 }
 

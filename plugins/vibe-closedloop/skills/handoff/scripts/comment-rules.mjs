@@ -28,7 +28,7 @@ import { parseArgs } from "node:util";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { localPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
 import { parseUnifiedDiff } from "./diff-rules.mjs";
-import { lineIndex } from "./line-index.mjs";
+import { changedLineRange, lineIndex } from "./line-index.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -104,13 +104,16 @@ export function checkStaleCitations(files, repo, add) {
     const removed = new Set(file.removed.filter((entry) => COMMENT_LINE.test(entry.text)).flatMap((entry) => entry.text.match(citations(repo)) ?? []));
     if (!removed.size) continue;
     const kept = new Set(file.added.filter((entry) => COMMENT_LINE.test(entry.text)).flatMap((entry) => entry.text.match(citations(repo)) ?? []));
-    const comments = headComments(repo.head(file.path) ?? "").map(entry => ({
-      line: entry.line, tokens: new Set(entry.text.match(citations(repo)) ?? []),
-    }));
-    for (const token of [...removed].filter((item) => !kept.has(item))) {
-      const still = comments.filter((entry) => entry.tokens.has(token));
+    const linesByCitation = new Map([...removed].filter(token => !kept.has(token)).map(token => [token, []]));
+    if (!linesByCitation.size) continue;
+    for (const entry of headComments(repo.head(file.path) ?? "")) {
+      for (const token of new Set(entry.text.match(citations(repo)) ?? [])) {
+        linesByCitation.get(token)?.push(entry.line);
+      }
+    }
+    for (const [token, still] of linesByCitation) {
       if (still.length) {
-        add("stale-citation", file.path, still[0].line, `the diff replaced the citation ${token} in one comment, but line${still.length === 1 ? "" : "s"} ${still.map((entry) => entry.line).join(", ")} still cite${still.length === 1 ? "s" : ""} it`, "check each still names the right source; correct the ones the change made wrong");
+        add("stale-citation", file.path, still[0], `the diff replaced the citation ${token} in one comment, but line${still.length === 1 ? "" : "s"} ${still.join(", ")} still cite${still.length === 1 ? "s" : ""} it`, "check each still names the right source; correct the ones the change made wrong");
       }
     }
   }
@@ -119,17 +122,26 @@ export function checkStaleCitations(files, repo, add) {
 /** A comment must not name an identifier the diff removed from the file's code. */
 export function checkRemovedNameComments(files, repo, add) {
   for (const file of codeFiles(files)) {
-    const head = repo.head(file.path) ?? "";
-    const lines = head.split("\n");
-    const code = lines.filter((line) => !COMMENT_LINE.test(line)).join("\n");
     const removed = new Set(file.removed.filter((entry) => !COMMENT_LINE.test(entry.text)).flatMap((entry) => entry.text.match(COMPOUND_NAME) ?? []));
-    const comments = headComments(head);
+    if (!removed.size) continue;
+    const comments = new Map();
+    // A word token has the same boundaries as the previous per-name \b search.
+    const lines = (repo.head(file.path) ?? "").split("\n");
+    for (const [index, text] of lines.entries()) {
+      const comment = COMMENT_LINE.test(text);
+      for (const match of text.matchAll(/\w+/g)) {
+        const name = match[0];
+        if (comment) {
+          if (removed.has(name) && !comments.has(name)) comments.set(name, index + 1);
+        } else {
+          removed.delete(name);
+        }
+      }
+    }
     for (const name of removed) {
-      const identifier = new RegExp(`\\b${name}\\b`);
-      if (identifier.test(code)) continue;
-      const comment = comments.find((entry) => identifier.test(entry.text));
-      if (comment) {
-        add("removed-name-comment", file.path, comment.line, `the comment still names \`${name}\`, which the diff removed from this file's code`, "rewrite the comment for the code that replaced it, or delete it");
+      const line = comments.get(name);
+      if (line !== undefined) {
+        add("removed-name-comment", file.path, line, `the comment still names \`${name}\`, which the diff removed from this file's code`, "rewrite the comment for the code that replaced it, or delete it");
       }
     }
   }
@@ -143,6 +155,7 @@ export function checkGuardedConstants(files, repo, add) {
   for (const file of codeFiles(files)) {
     const head = repo.head(file.path) ?? "";
     const touched = new Set(file.added.map((entry) => entry.line));
+    const rangeTouched = changedLineRange(touched);
     const lineOf = lineIndex(head);
     const readsOf = identifierReads(head);
     for (const definition of head.matchAll(DEFINITION)) {
@@ -153,8 +166,7 @@ export function checkGuardedConstants(files, repo, add) {
       const uses = readsOf(name)
         .filter((use) => (use.index < definition.index || use.index >= end) && !isObjectKey(head, use.index, name));
       if (!uses.length) continue;
-      const span = [lineOf(definition.index), lineOf(end)];
-      const reached = uses.some((use) => touched.has(lineOf(use.index))) || [...touched].some((line) => line >= span[0] && line <= span[1]);
+      const reached = rangeTouched(lineOf(definition.index), lineOf(end)) || uses.some((use) => touched.has(lineOf(use.index)));
       if (!reached) continue;
       for (const negated of initializer.matchAll(NEGATED_CONDITION)) {
         const condition = negated[1];

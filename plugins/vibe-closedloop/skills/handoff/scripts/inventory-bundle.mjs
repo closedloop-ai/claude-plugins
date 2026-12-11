@@ -20,7 +20,7 @@ import { fixedTestWaits } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { parseUnifiedDiff, storyId } from "./diff-rules.mjs";
 import { renameLines } from "./guardrails-gate.mjs";
 import { storyExportNames, storyMetaTitle } from "./storybook-taxonomy.mjs";
-import { lineIndex } from "./line-index.mjs";
+import { changedLineRange, lineIndex } from "./line-index.mjs";
 
 const SOURCE = /\.(?:tsx?|jsx?|mjs|cjs)$/;
 const STORY = /\.stories\.[jt]sx?$/;
@@ -151,10 +151,11 @@ export function testTimingAdvice(files, readHead) {
     const text = readHead(file.path);
     if (typeof text !== "string" || !text.includes("waitForTimeout")) continue;
     const lineOf = lineIndex(text);
+    const rangeTouched = changedLineRange(file.added.map(entry => entry.line));
     for (const wait of fixedTestWaits(file.path, text)) {
       const line = lineOf(wait.start);
       const end = lineOf(wait.end);
-      if (!file.added.some(entry => entry.line >= line && entry.line <= end)) continue;
+      if (!rangeTouched(line, end)) continue;
       findings.push({ file: file.path, line, kind: wait.kind, advice: wait.kind === "fixed-hold"
         ? "Use the repository's gesture helper and wait for the expected state before releasing."
         : "Wait for the visible element, settled request or stable value the next step needs." });

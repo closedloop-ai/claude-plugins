@@ -43,6 +43,8 @@ import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted
 import { readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
 import { assertionChanges, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { validationChange, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -187,11 +189,12 @@ function signature(text) {
 }
 
 /** The evidence lanes a diff needs in the repository's `areas` (area-paths.mjs); none for a server-only diff. */
-export function requiredLanes(changed, touchFlows = [], areas = GENERIC_AREAS) {
+export function requiredLanes(changed, touchFlows = [], areas = GENERIC_AREAS, kinds) {
   const lanes = [];
-  if (changed.some((file) => isUiFile(file, areas))) {
+  const visual = changed.filter(file => (kinds?.get(file) ?? validationChange(file)) === ValidationChange.Other);
+  if (visual.some((file) => isUiFile(file, areas))) {
     lanes.push("web-host");
-    if (changed.some((file) => areas.desktopHost.some((prefix) => file.startsWith(prefix)))) lanes.push("desktop-host");
+    if (visual.some((file) => areas.desktopHost.some((prefix) => file.startsWith(prefix)))) lanes.push("desktop-host");
     if (touchFlows.length > 0) lanes.push("webkit-iphone", "chromium-pixel");
     if (changed.some((file) => /\.stories\.tsx?$/.test(file))) lanes.push("storybook-plays");
   }
@@ -341,7 +344,7 @@ function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
 }
 
 /** Require each selected lane or its explicitly verified follow-up disposition. */
-export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null) {
+export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds) {
   if (!Array.isArray(runsFile?.touchFlows) || (runsFile.touchFlows.length === 0 && !runsFile.touchFlowsReason)) {
     return ["list every touched card, narrow or touch flow in touchFlows, or [] with a touchFlowsReason"];
   }
@@ -352,7 +355,7 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) return [recomputed.problem];
   const impactKey = recomputed?.impact?.laneKey;
-  return requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree)).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
+  return requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
     const runs = allRuns.filter((run) => run?.lane === lane && !carriedProof(run));
     if (runs.length === 0) return [`${lane}: no run recorded`];
     return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId, commit)
@@ -450,11 +453,13 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       row => carriedBundleRuns.some(carried => isDeepStrictEqual(carried, row)));
     const { contracts, refusals } = contractChanges(files, prRules(worktree).refusalPaths);
     const areas = sessionAreas(worktree);
+    const kinds = validationKinds(worktree, base);
+    const changedTests = runs === undefined ? null : changedTestLanes(worktree, base);
     const facts = {
       pathCitations,
       frozenStoryMoves,
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
-      requiredLanes: requiredLanes(changed, [], areas),
+      requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
       assertionChanges: assertionChanges(files, {
         readBase: (file) => committedFile(worktree, base, file).toString("utf8"),
@@ -486,8 +491,10 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
           scopeAuthority: SCOPED_CORPUS_AUTHORITY,
           readSource: file => proofSourceAt(worktree, file), probeCapability, currentCommit: commit,
           requiredTests, ticketText, rulingsText }),
-        ...ciCheckProblems(runs, changed, testedCommit),
-        ...pathWorkflowProblems(runs, changed, workflowsAt(worktree, current.head), testedCommit),
+        ...(changedTests ? [] : [
+          ...ciCheckProblems(runs, changed, testedCommit),
+          ...pathWorkflowProblems(runs, changed, workflowsAt(worktree, current.head), testedCommit),
+        ]),
       ] }),
     };
   });
@@ -615,16 +622,22 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
   const inventoryTests = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
     .filter((entry) => testRuns.some((run) => run?.path === entry?.path && run.status === "passed" && run.commit === (entry.resultCommit ?? commit))).length;
   const rules = prRules(worktree ?? null);
+  let base = options.scopeBase;
+  if (worktree && !base) {
+    try { base = proofCorpusBase(worktree); } catch { /* Scope problems above cover an unavailable base. */ }
+  }
+  const kinds = validationKinds(worktree, base);
+  const changedTests = base ? changedTestLanes(worktree, base) : null;
   const retired = retiredDeletionPaths(files, worktree);
   const specs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
     .filter(entry => entry?.kind === "e2e" && !retired.has(entry.path)).map(entry => entry.path);
   return [
     ...ruling.problems,
     ...(ruling.id && inventoryTests === 0 ? [`targeted-tests ruling ${ruling.id} needs at least one targeted inventory test that passed on the published commit`] : []),
-    ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id),
-    ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree, retired),
+    ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id, kinds),
+    ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree, retired, kinds, changedTests),
     ...targetedEvidenceProblems(evidence, commit, worktree, receiptDir, ruling.id,
-      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean), retired),
+      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean), retired, changedTests),
     ...tierEvidenceProblems(evidence?.e2eCapability, specs),
     ...sourceProblems,
     ...scopeProblems,
@@ -632,6 +645,12 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
     ...testIntegrityProblems(evidence, files, readSource, commit, receiptDir, readCandidates),
     ...capabilityProbeProblems(evidence, worktree, commit, probeCapability, currentCommit),
   ];
+}
+
+/** Read source-aware facts when the caller owns the checkout and comparison base. */
+function validationKinds(worktree, base) {
+  if (!worktree || !base) return null;
+  try { return validationDiff(worktree, base).byPath; } catch { return null; }
 }
 
 /**
@@ -673,7 +692,7 @@ function gh(args) {
  * lets a spec left to CI bind by the head's Git tree to a probe from the host that ran it.
  */
 export function selectionProblems(runsFile, files, requiredTests, commit, rules = GENERIC_PR_RULES, rulingId = null, worktree = null,
-  retiredDeletions = retiredDeletionPaths(files, worktree)) {
+  retiredDeletions = retiredDeletionPaths(files, worktree), kinds, changedTests) {
   const graphSelector = rules.graphSelector ?? GRAPH_SELECTOR;
   const graphSelectors = [...new Set([graphSelector, GRAPH_CHANGE_SELECTOR])];
   const { entries: selection, problems: shapeProblems } = readTestSelection(runsFile, [graphSelector]);
@@ -685,7 +704,8 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
   const coveredByWholeLane = (file) => Array.isArray(laneSelections?.[file]) && laneSelections[file].some((selected) =>
     runs.some((run) => passedOrMainPreexisting(run) && run.commit === commit && (run.lane === selected || run.command === selected)));
   const live = files.filter((file) => file.status !== "D");
-  for (const file of live.filter((entry) => SOURCE.test(entry.path) && !isTestFile(entry.path)).map((entry) => entry.path)) {
+  for (const file of live.filter((entry) => SOURCE.test(entry.path) && !isTestFile(entry.path) &&
+    kinds?.get(entry.path) !== ValidationChange.Play).map((entry) => entry.path)) {
     if (!coveredByWholeLane(file)
       && !graphSelectors.some((selector) => of(file, selector).some((entry) => entry.tests.length > 0)) && of(file, "related").length === 0) {
       problems.push(`${file}: no import selection; no graph test lookup (${graphSelector}) returned tests for it, so record the repo's related-test selection`);
@@ -696,7 +716,8 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
   }
   const mustRun = mustRunTests(requiredTests, files);
   const selected = new Set([
-    ...selection.filter((entry) => [...TEST_SELECTORS, graphSelector].includes(entry?.selector) && listed(entry)).flatMap((entry) => entry.tests),
+    ...(changedTests ? changedTests.map(item => item.name)
+      : selection.filter((entry) => [...TEST_SELECTORS, graphSelector].includes(entry?.selector) && listed(entry)).flatMap((entry) => entry.tests)),
     ...mustRun,
   ]);
   const inventoryEntries = Array.isArray(runsFile?.targetedInventory?.entries) ? runsFile.targetedInventory.entries : [];
@@ -772,7 +793,7 @@ function e2eCarriedForCi(evidence, selection, spec, commit, rules, worktree = nu
  * a diff-rule required test or a spec the branch edits (`mustRun`) is never
  * left this way.
  */
-export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = [], retiredDeletions = new Set()) {
+export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = [], retiredDeletions = new Set(), changedTests = null) {
   const inventory = runsFile?.targetedInventory;
   if (!inventory || typeof inventory !== "object") return ["targeted inventory of the final committed diff is missing"];
   const { entries: selection } = readTestSelection(runsFile, extraSelectors);
@@ -793,7 +814,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   }
   problems.push(...repositoryLaneReportProblems(inventory.laneReport, worktree, commit));
   const laneMatches = Array.isArray(inventory.laneReport?.matches) ? inventory.laneReport.matches : [];
-  for (const lane of laneMatches) {
+  for (const lane of changedTests ? [] : laneMatches) {
     if (!lane?.name || !lane?.command) problems.push("each matching post-merge lane needs its repository name and exact command");
     else if (!(lane.mentionOnly === true && hasEvidenceText(lane.notRunReason))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId, commit))
@@ -807,7 +828,14 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   if (!Array.isArray(inventory.entries) || (inventory.entries.length === 0 && !inventory.noTestsReason)) {
     problems.push("targeted inventory needs exact entries or a no-tests reason");
   }
-  const entries = Array.isArray(inventory.entries) ? inventory.entries : [];
+  const changedNames = changedTests && new Set(changedTests.map(test => test.name));
+  const entries = (Array.isArray(inventory.entries) ? inventory.entries : []).filter(entry =>
+    !changedNames || changedNames.has(entry?.path) || mustRun.has(entry?.path));
+  for (const test of changedTests ?? []) {
+    if (!entries.some(entry => entry?.path === test.name && entry.command === test.command)) {
+      problems.push(`${test.name}: targeted inventory needs the changed test's CI command: ${test.command}`);
+    }
+  }
   if (runsFile?.e2eCapability?.unavailableSpecs !== undefined && !Array.isArray(runsFile.e2eCapability.unavailableSpecs)) {
     problems.push("e2eCapability.unavailableSpecs must be an array");
   }
@@ -840,7 +868,8 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
       && run.command === entry.command && Array.isArray(run.cases) && entry.cases.every((name) => run.cases.includes(name)));
     if (!passed) problems.push(`${entry.path}: no passing targeted run with its exact cases and command on ${resultCommit}`);
   }
-  const selected = new Set(selection.flatMap((entry) => Array.isArray(entry.tests) ? entry.tests : []));
+  const selected = new Set(changedTests ? changedTests.map(item => item.name)
+    : selection.flatMap((entry) => Array.isArray(entry.tests) ? entry.tests : []));
   const inventoried = new Set(entries.map((entry) => entry?.path));
   const ruled = (test) => ruledByRuling(runs, test, rulingId, commit, mustRun);
   for (const test of [...selected].filter(Boolean).filter((test) => !retiredDeletions.has(test) && !inventoried.has(test) && !ruled(test))) {
@@ -870,7 +899,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
  * and a run in that shape, or is [] with `noCiCheckReason`.
  */
 export function ciCheckProblems(runsFile, changed, commit) {
-  if (!changed.some((file) => CI_CHECK_PATH.test(file))) return [];
+  if (!changed.some(file => CI_CHECK_PATH.test(file) && validationChange(file) !== ValidationChange.Test)) return [];
   const repros = runsFile?.ciCheckRepros;
   if (!Array.isArray(repros)) return ["the diff changes a check or CI script: record ciCheckRepros from ci-job-shape.mjs (each job's tier, checkout and a passing run in that shape), or [] with noCiCheckReason"];
   if (repros.length === 0) return hasEvidenceText(runsFile.noCiCheckReason) ? [] : ["ciCheckRepros is empty without a noCiCheckReason"];

@@ -793,8 +793,16 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
   const baseClosure = createImportClosure(baseFiles, baseBlobs ?? readAll(baseText), undefined, valueOnly);
   const headClosure = createImportClosure(headFiles, readAll(headText), undefined, valueOnly);
   const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
-  const globalChanged = changed.some((entry) => paths(entry).some((candidate) =>
-    frozenGlobalInputAffectsRender(candidate, previewClosure, baseText(entry.oldPath ?? entry.path), headText(entry.path))));
+  const globalInput = frozenGlobalInputPredicate(previewClosure);
+  const globalChanged = changed.some((entry) => {
+    // An unrelated path can be a large generated file. Only read changed blobs
+    // for the global-input check when a path belongs to that scope.
+    const candidates = paths(entry).filter(globalInput);
+    if (!candidates.length) return false;
+    const before = baseText(entry.oldPath ?? entry.path);
+    const after = headText(entry.path);
+    return candidates.some(candidate => frozenGlobalInputAffectsRender(candidate, previewClosure, before, after));
+  });
   if (globalChanged) return [...stories];
   return stories.filter((story) => [...baseClosure([story]), ...headClosure([story])].some((file) => file !== story && changedFiles.has(file)));
 }

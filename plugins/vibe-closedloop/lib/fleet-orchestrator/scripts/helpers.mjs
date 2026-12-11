@@ -73,6 +73,8 @@ import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, expectEvidence, readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
+import { recordReviewRegistration } from "../../handoff/scripts/code-review-pass.mjs";
+import { isCodeReviewRole } from "../../handoff/scripts/code-review-roles.mjs";
 import { graphAliases } from "../../handoff/scripts/mcp-tool-names.mjs";
 import { promptProblems } from "./skill-freshness.mjs";
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
@@ -664,7 +666,7 @@ async function main(argv) {
       worktree: { type: "string" }, report: { type: "string" },
       kind: { type: "string" },
       "worker-id": { type: "string" }, capabilities: { type: "string" },
-      role: { type: "string" }, "agent-definition": { type: "string" },
+      role: { type: "string" }, "agent-definition": { type: "string" }, "review-pass": { type: "string" },
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
       "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
@@ -786,9 +788,13 @@ async function main(argv) {
     const lookup = requireLaunchRulings({ orchDir, action: FINAL_KINDS.has(kind) ? "review" : "worker", launch: "helper", cwd: values.worktree,
       names: [name, values.owner, values.ticket, values.worktree && path.basename(values.worktree)] });
     if (kind === 'scratch') registerScratchProgram(orchDir);
+    const reviewPass = (kind === "reviewer" || kind === "verifier") && isCodeReviewRole(prepared.role)
+      ? recordReviewRegistration({ worktree: prepared.worktree, source: prepared.source,
+        file: values["review-pass"], role: prepared.role, owner: name })?.file : undefined;
     ledger[name] = { name, kind, requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
       ...(kind === "scratch" ? { ownerToken: randomUUID(), expiresAt: new Date(now + ttlSeconds * 1000).toISOString() } : {}),
       ...prepared,
+      ...(reviewPass ? { reviewPass } : {}),
       ...(values.brief ? { brief: values.brief } : {}), ...(values.stack ? { stack: values.stack } : {}),
       ...(values.owner ? { owner: values.owner } : {}), ...(values.ticket ? { ticket: values.ticket } : {}),
       ...(values.repo ? { repo: values.repo } : {}), ...(values.pr ? { pr: values.pr } : {}),

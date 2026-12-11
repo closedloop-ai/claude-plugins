@@ -30,6 +30,8 @@ import { readReferenceImages } from "./reference-images.js";
 import { asksForUsage, claudeWorkerUsage } from "./usage.js";
 import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./claude-usage.js";
 import { WorkerRefusal } from "./worker-refusal.js";
+import { claimReviewMember } from "../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs";
+import { isCodeReviewRole } from "../../../plugins/vibe/lib/handoff/scripts/code-review-roles.mjs";
 import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
 import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
@@ -41,6 +43,7 @@ export const MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_WORKER_TIMEOUT_MS = MAX_WORKER_TIMEOUT_MS;
 
 const launchSchema = recordContextSchema.extend({
+  reviewPass: z.string().optional(),
   /** Optional: the launcher binds its own installed plugin root (or a resumed writer's recorded root) when omitted. */
   agentRoot: z.string().min(1).optional(),
   requestId: identifierSchema, input: z.string().min(1).max(64 * 1024).optional(),
@@ -104,7 +107,7 @@ const STDERR_TAIL_LINES = 5;
 const STDERR_TAIL_BYTES = 800;
 const CAUSE_MESSAGE_LIMIT = 300;
 
-/** Mandatory reviewers are held to the receipt's finding and premise shape by Claude's structured-output tool. */
+/** Offer a structured field for advisory output without making findings a completion condition. */
 export function workerResultJsonSchemaFor(agentName: string) {
   const schema: Record<string, any> = structuredClone(workerResultJsonSchema);
   if (!receiptRoles.has(agentName)) return schema;
@@ -119,10 +122,7 @@ export function workerResultJsonSchemaFor(agentName: string) {
         premises: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false,
           properties: { claim: { type: "string", minLength: 1 }, evidence: { type: "object", additionalProperties: true,
             properties: { kind: { type: "string", enum: ["code", "command", "official-doc", "UNVERIFIED"] } }, required: ["kind"] } },
-          required: ["claim", "evidence"] } } }, required: ["id", "blocking", "evidence"],
-      allOf: [{ if: { properties: { blocking: { const: true } }, required: ["blocking"] }, then: { required: ["premises"] } }] } } },
-    required: ["findings"] };
-  schema.required = ["status", "summary", "data"];
+          required: ["claim", "evidence"] } } } } } } };
   return schema;
 }
 
@@ -539,6 +539,11 @@ export async function runWorker(rawInput: unknown) {
       ? await deriveValidationEnvelope(operationContext!, place.dir, place.branch, () => prelaunchCanceled)
       : input.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
     if (prelaunchCanceled) throw new Error("Owned worker turn canceled before Claude spawn");
+    // Verifier checks and Storybook placement advice also use these agents
+    // during the build. They join code review only with a team pass.
+    if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
+      claimReviewMember(place.root, input.reviewPass, input.agentName, input.requestId);
+    }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
     const args = ["--print", "--verbose", "--output-format", "stream-json", "--agent", definition.name,
       "--json-schema", JSON.stringify(workerResultJsonSchemaFor(input.agentName)),
@@ -570,7 +575,7 @@ export async function runWorker(rawInput: unknown) {
     const endingReviewSource = reviewSource ? reviewSourceIdentity(definition.root, place.root) : undefined;
     if (reviewSource && JSON.stringify(endingReviewSource) !== JSON.stringify(reviewSource)) {
       throw new WorkerRefusal("REVIEWER_SOURCE_CHANGED",
-        `Reviewer source changed during its read-only turn from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}. Rerun the review on the final settled source.`);
+        `Reviewer source changed during its read-only turn from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}. Finish preparing the source before the code review team starts.`);
     }
     const graphCapabilities = input.capabilities.filter((capability) => capability.service === "graph" && capability.access === "read");
     const graphToolAliases = [...new Set(graphCapabilities.flatMap((capability) => mcpToolAliases(capability.name)))];
@@ -582,7 +587,7 @@ export async function runWorker(rawInput: unknown) {
     checkPreviewResult(input, output, definition.root, place.root);
     if (persistent && lease) changeWriter("finish", { worktree: input.worktree, workerId, requestId: input.requestId,
       lease, status: output.status, resultSummary: output.summary });
-    const result = { ...output, runtime: "claude", agentName: input.agentName, ...(reviewSource ? { source: reviewSource, worktree: realpathSync(place.root) } : {}),
+    const result = { ...output, runtime: "claude", agentName: input.agentName, ...(reviewSource ? { source: reviewSource, worktree: realpathSync(place.root), reviewPass: input.reviewPass } : {}),
       ...(reviewCriteria ? { reviewCriteria } : {}),
       ...(takeover ? { takeover } : {}),
       graphToolIdentities: graphCapabilities.map((capability) => mcpToolIdentity(capability.name)),

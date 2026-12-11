@@ -8,14 +8,25 @@
 export function lineIndex(text) {
   const newlines = [];
   for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) newlines.push(index);
-  return (offset) => {
-    let low = 0;
-    let high = newlines.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (newlines[middle] < offset) low = middle + 1;
-      else high = middle;
-    }
-    return low + 1;
+  return (offset) => firstAtLeast(newlines, offset) + 1;
+}
+
+/** Whether an inclusive range meets any of the supplied changed lines. */
+export function changedLineRange(lines) {
+  const sorted = [...lines].sort((a, b) => a - b);
+  return (first, last) => {
+    const index = firstAtLeast(sorted, first);
+    return index < sorted.length && sorted[index] <= last;
   };
+}
+
+function firstAtLeast(values, target) {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (values[middle] < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }

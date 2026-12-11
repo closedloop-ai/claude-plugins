@@ -21,6 +21,8 @@ const LIST_ITEM = /^(\s*)[-*]\s+(.*)$/;
 const LABEL = /^(?:\*\*)?(?:Ruling\s+)?(R-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\w.-])/;
 const DATE = /\b\d{4}-\d{2}-\d{2}\b/;
 const TARGETED = /\btargeted\s+(?:tests?|inventory|runs?|suites?|set|selection)\b/i;
+const FROZEN_RENDER_DISPOSITION = /(?:^|[\n.;"])[ \t]*(?:[-*][ \t]+)?Frozen render: not run(?=[.;"\n]|$)/i;
+const DATED_AUTHOR = /\([^(),\n]+,\s*\d{4}-\d{2}-\d{2}\)|\d{4}-\d{2}-\d{2}\s+\([^()\n]+\):/;
 const ORCHESTRATOR = /\(\s*orchestrator\b/i;
 const WITHDRAWN = /\b(?:withdrawn|withdrew|superseded|revoked|rescinded|overruled|cancell?ed|no longer (?:in effect|applies|applicable))\b/i;
 const WITHDRAWN_HEADING = /\b(?:withdraw\w*|supersed\w*|revok\w*|rescind\w*|overrul\w*|cancell?ed|retired|obsolete|no longer)\b/i;
@@ -33,7 +35,7 @@ const RECORD_SHAPE = Object.freeze({
 export const RULING_HOST_LANES = Object.freeze(["web-host", "desktop-host"]);
 
 /** The verified ruling id, or null, with the problems that keep it from counting. */
-export function targetedTestsRuling(evidence, { ticketText, rulingsText } = {}) {
+export function targetedTestsRuling(evidence, { ticketText, rulingsText, frozenRender = false } = {}) {
   const cited = evidence?.targetedTestsRuling;
   if (cited === undefined) return { id: null, problems: [] };
   if (!cited || typeof cited !== "object" || !RULING_ID.test(cited.id ?? "") || !SOURCES.includes(cited.source)) {
@@ -59,6 +61,8 @@ export function targetedTestsRuling(evidence, { ticketText, rulingsText } = {}) 
     return refuse(`is also named outside its own entry in the ${cited.source}; only a ruling named nowhere else can be cited, since a later line naming it may withdraw or supersede it`);
   }
   if (!TARGETED.test(entry.replaceAll(cited.id, ""))) return refuse(`in the ${cited.source} is not about targeted tests`);
+  if (frozenRender && !DATED_AUTHOR.test(lines[start])) return refuse("needs a named, dated operator for the frozen render disposition");
+  if (frozenRender && !FROZEN_RENDER_DISPOSITION.test(entry)) return refuse("does not explicitly state \"Frozen render: not run\"");
   return { id: cited.id, problems: [] };
 }
 

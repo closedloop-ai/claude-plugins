@@ -82,6 +82,9 @@ Handoff authors no tests without an explicit top-level test-authoring grant (`..
 The build loop is lean (`../vibe/references/quality-loop.md`, "Lean build
 loop"), so the guardrails and adversarial reviews, browser E2E, visual QA, logical QA and product-contract QA run here. Handoff opens a pull request only when the person asks for one ("A
 requested pull request" below), the one exception to the no-tests rule.
+The code reviewers work in one advisory team pass before the PR opens in step 9.
+Use the review and triage guidance below to prepare that team and its evidence.
+An additional code review pass requires the operator's explicit approval for that run.
 
 Harness notes match the `vibe` skill: in Codex invoke as `$handoff` and spawn
 plugin agents from `../../agents/<name>.md` with the file's body as the
@@ -132,8 +135,8 @@ or builds it under its usual rules. If
 it changed any file, re-run before the ticket is finished: step 3 (inventory
 and guardrails), step 4 when a component or story changed, step 5 (checks),
 step 5's final main-sync/pre-push candidate, then step 6's reviews and
-running-app verification (lighter: both reviewers; backend: one
-`workflow-code-review` pass). Only then may step 7 commit and publish. Only then does the answer go to `vibe-ticket-worker`.
+running-app verification. Carry the relevant source and test evidence into
+step 9's single code review team pass for a requested pull request. Only then may step 7 commit and publish. Only then does the answer go to `vibe-ticket-worker`.
 Before code, extend the same session decision table with the answer's source,
 row IDs, cross-request interactions and explicit Superseded decisions, and add
 the answer to its `## Acceptance Criteria` list
@@ -432,7 +435,7 @@ backend changed (`../../agents/vibe-verify-worker.md`, "Existing checks"):
 Biome without write flags on the changed files, gates, the affected typecheck
 and only the tests selected for each file of the whole branch diff
 <!-- generic: selected-tests -->
-(the repo's related-test command, and e2e specs by reference), never a broad or full local suite. Backend changes add the two review passes, not a
+(the repo's related-test command, and e2e specs by reference), never a broad or full local suite. Backend changes keep the same scope rather than a
 <!-- end generic: selected-tests -->
 > Provider `graph` (block `selected-tests` of `handoff-skill.md`)
 wider test run. It reports defects back to this same writer.
@@ -505,12 +508,11 @@ receive the work. A requested pull request still needs every criterion met.
 Consolidated review, off unless `VIBE_CONSOLIDATED_REVIEW=1`: when a
 precomputed findings file exists (`vibe.guardrails-findings/1`), run
 `node scripts/review-scope.mjs --worktree "<wt>" --findings <file> --inventory <inventory json>`.
-Only when it prints `"mode": "consolidated"` does one `vibe-consolidated-reviewer`
-take the place of step 3's guardrails reviewer and the adversarial reviewer
-below, on the final diff; `review-soul` on a requested pull request's tests and
-the backend passes still run. Any other output, a missing script or file, a
-skipped check or an error means the existing reviewers run unchanged. The
-escalation numbers are `REVIEW_SCOPE_DEFAULTS` in that script, unruled.
+When it prints `"mode": "consolidated"`, brief the single team with the
+combined guardrails and adversarial checklist. Keep the required team roles
+and the existing test-integrity checks. Any other output, a missing script or
+file, a skipped check or an error keeps the full review scope. The escalation
+numbers are `REVIEW_SCOPE_DEFAULTS` in that script, unruled.
 
 Triage manifest (ITEM 2 = A, the owner's ruling): when the session has a
 triage manifest file (`../vibe/references/triage.md`), add
@@ -518,35 +520,35 @@ triage manifest file (`../vibe/references/triage.md`), add
 findings file exists (the decision is then the existing full review). The script reads the manifest only when
 it passes `vibe-triage.mjs check`; a missing or invalid one changes nothing.
 When its `triage.applied` is `true` (the triage switch was on at classify
-time), also run each `triage.addedReviews` entry (`vibe-adversarial-reviewer`
-beside the consolidated reviewer, when the manifest scope asks for it) and each
+time), include each `triage.addedReviews` entry in the team brief
+and process each
 <!-- generic: extra-gates -->
 `triage.extraGates` entry (`workflow-code-review`, or a gate the provider's recipes name) as an
 <!-- end generic: extra-gates -->
 > Provider `recipes` (block `extra-gates` of `handoff-skill.md`)
 additional gate on the final diff, skipping one this handoff already ran for
-this head; their confirmed findings are handled like any handoff reviewer's.
+this head. Use the code-review entries to brief the single team pass. Run
+applicable repository QA gates on their existing path. Code review findings
+remain advisory.
 The manifest only adds review work: `mode` and its reasons stay as the diff
 decided them, so it never removes a review. With `applied` `false`, run
 nothing extra.
 
 Lighter: repo `review-soul` and `vibe-adversarial-reviewer`
-may review independently in parallel, read-only. Backend: named core
-`workflow-code-review` runs its two existing review passes
-(`$workflow-code-review` in Codex or `/closedloop-core:workflow-code-review` in
-Claude Code). ALL confirmed code/story findings resume the SAME writer,
-which verifies and corrects them; recheck its current result and repeat
-validation. A coverage gap goes on the missing tests list; nobody writes a
-test here.
+cover the applicable test and code evidence within the single team pass.
+Backend teams use the named core `workflow-code-review` checks as review
+guidance within that same pass. The orchestrator decides which advisory
+code findings to address through the SAME writer. A coverage gap goes on
+the missing tests list; nobody writes a test here.
 Save the exact JSON stdout from each mandatory vibe reviewer launcher turn in
 the private git directory. Keep its trace path and completion identity; do not
-retype a summary into a receipt. Guardrails, adversarial and Storybook
-decomposer each need a clean final-source turn before the PR gate.
+retype a summary into a receipt. Step 9 checks team completion.
 
 A finding from any handoff reviewer, step 3's guardrails check included,
 that a mechanism, a one-way door, or an unratified or conflicting decision
 needs a human decision is never the writer's to resolve, downgrade or
-absorb, including after verification. The SAME writer logs it in the change
+absorb, including after verification. When the orchestrator routes that
+decision to engineering, the SAME writer logs it in the change
 log as `Engineering decision: <question>; built: <what the session built>;
 evidence: <files, records or finding>`, and the ticket worker puts it on the
 live ticket's Engineering checklist (the provider's `provider:ticket-template.md`,
@@ -558,9 +560,10 @@ On a requested pull request, lighter and backend alike, the repo's
 those test files and the code they cover. It checks above all that each
 test can fail when the behavior it names breaks and that no test name claims
 more than its assertions pin; the handoff inventory gates their
-`testIntegrityProofs` mutation evidence. Its confirmed findings resume the SAME writer
-in its `pull-request` turn, and the pull request does not open, or take a new
-push, until its rerun on the corrected tests is clean.
+`testIntegrityProofs` mutation evidence. Apply the critic's checks within the single team pass. Its findings are
+advisory, and the required test runs and mutation evidence still apply. This
+replaces the previous review refusal, “the pull request does not open, or take a new
+push, until its rerun on the corrected tests is clean.”
 
 <!-- generic: e2e-mutation-proof -->
 A browser E2E mutation proof mutates only an isolated exact-head checkout,
@@ -568,20 +571,6 @@ runs headless with retries off, then restores its bytes and records the passing
 run. Never handle or bypass a credential.
 <!-- end generic: e2e-mutation-proof -->
 > Provider `recipes` (block `e2e-mutation-proof` of `handoff-skill.md`)
-
-### Join the background lane run
-
-<!-- generic: join-lanes -->
-Before `Final Alignment Status: Aligned` and
-<!-- end generic: join-lanes -->
-> Provider `plans` (block `join-lanes` of `handoff-skill.md`)
-before anything is called ready, join the run from step 1:
-`node ../vibe/scripts/verify-run.mjs --wait <run id> --worktree "<wt>" --head "<the head under review>"`.
-Only `state: passed` (exit 0) joins. `running` (4) means keep waiting;
-`failed` (1) goes to the SAME writer; `orphaned` (3) and `head-moved` (5) mean
-start a new run at the current head. None of these is a pass, and the result's
-head must be the head under review. A required check that was a no-op with its reason (no file Biome checks, nothing for the lane report to cover) counts toward `passed`. Nothing here is counted as aligned, approved or ready
-while the lanes are pending, running or failed.
 
 ### Browser E2E and the repository's QA passes
 
@@ -721,6 +710,29 @@ worker binds accepted evidence and deployment metadata. A metadata-only mismatch
 is corrected there; any required source correction follows the new-commit recovery
 below, never a readiness-only refusal or rewrite of a published commit.
 
+## 6. Candidate audit and running-app verification
+
+Finish the candidate checks before the code review team runs in step 9.
+Use the existing test integrity and mutation proof checks for tests the SAME writer authored in the pull-request turn.
+Give the test files and their code to the team, with the repo's `review-soul` critic required on those tests.
+
+Use the whole session decision table to record `Final Alignment Status: Aligned`.
+Missing source or required test evidence blocks final handoff.
+
+### Join the background lane run
+
+<!-- generic: join-lanes -->
+Before `Final Alignment Status: Aligned` and
+<!-- end generic: join-lanes -->
+> Provider `plans` (block `join-lanes` of `handoff-skill.md`)
+before anything is called ready, join the run from step 1:
+`node ../vibe/scripts/verify-run.mjs --wait <run id> --worktree "<wt>" --head "<the head under review>"`.
+Only `state: passed` (exit 0) joins. `running` (4) means keep waiting;
+`failed` (1) goes to the SAME writer; `orphaned` (3) and `head-moved` (5) mean
+start a new run at the current head. None of these is a pass, and the result's
+head must be the head under review. A required check that was a no-op with its reason (no file Biome checks, nothing for the lane report to cover) counts toward `passed`. Nothing here is counted as aligned, approved or ready
+while the lanes are pending, running or failed.
+
 ## 7. Upload the last changes
 
 ROOT commits the reviewed deliverable LOCALLY once through normal hooks, still
@@ -732,18 +744,16 @@ Its tree must match the accepted candidate.
 Then bring in the repository's latest default branch: dispatch the SAME
 writer to fetch `origin` and merge `origin/<default branch>` into the worktree
 without committing (`git merge --no-commit --no-ff`), resolve any conflict and
-rerun the affected review, verification and checks. ROOT records that staged
+rerun the affected verification and checks. ROOT records that staged
 merge as an ordinary merge commit through `commit-worktree.mjs`; it is the one
 extra commit allowed after the reviewed feature commit. Every main merge is
-checked for capability removal: dispatch `vibe-guardrails-reviewer` for its
-check 13 on that merge, and rerun the inventory's `requiredChecks` on the
-merged tree before accepting it; a source change returns to the uncommitted
-review loop. A failure that also fails on the default branch is carried to the
+checked for capability removal using check 13 of `vibe-guardrails-reviewer`.
+Also rerun the inventory's `requiredChecks` on the merged tree before accepting it. A failure that also fails on the default branch is carried to the
 handoff summary as a Known main failure; never sent to the writer as a fix.
 
 Nothing is pushed here: step 9 pushes through `vibe-environment-worker`'s
 handover mode, under the normal pre-push hook. If that hook refuses, the SAME
-writer fixes uncommitted source and reruns the affected review and
+writer fixes uncommitted source and reruns the affected
 verification, and ROOT runs `commit-worktree.mjs --worktree "<wt>" --amend`
 on that still-unpushed commit. An amend discards lane records except those
 `pre-pr-lanes.mjs check --reuse-unaffected` carries; the rest run on the

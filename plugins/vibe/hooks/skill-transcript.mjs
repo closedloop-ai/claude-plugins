@@ -114,7 +114,8 @@ export function* userReplies(file, position, chat, runtime) {
 }
 
 /** Verified user replies with their harness timestamps and stable references in the supplied transcript. */
-export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false } = {}) {
+export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false, question } = {}) {
+  let asked = false;
   for (const { line, byteOffset } of transcriptRows(file, position)) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
@@ -123,8 +124,30 @@ export function* userReplyRecords(file, position, chat, runtime, { interactiveOn
     const recordRef = { transcriptPath: file, byteOffset };
     if (typeof recordId === "string" && recordId) recordRef.recordId = recordId;
     const timestamp = typeof row?.timestamp === "string" ? row.timestamp : null;
-    for (const text of verifiedReplyText(row, chat, runtime)) yield { text, timestamp, recordRef };
+    if (question) {
+      const answer = assistantReplyText(row, chat, runtime);
+      if (answer) {
+        asked = answer.includes(question);
+      }
+    }
+    for (const text of verifiedReplyText(row, chat, runtime)) {
+      if (question && !asked) continue;
+      if (question) asked = false;
+      yield { text, timestamp, recordRef };
+    }
   }
+}
+
+/** Read an assistant's actual visible question, excluding tools, reasoning and injected context. */
+function assistantReplyText(row, chat, runtime) {
+  const payload = row?.payload;
+  if (runtime === "codex" && row.type === "response_item" && payload?.type === "message" && payload.role === "assistant") {
+    return payload.content?.filter(part => part.type === "output_text").map(part => part.text).join("\n");
+  }
+  if (runtime === "claude" && row?.sessionId === chat && row.type === "assistant" && !row.isSidechain) {
+    return row.message?.content?.filter(part => part.type === "text").map(part => part.text).join("\n");
+  }
+  return null;
 }
 
 function* verifiedReplyText(row, chat, runtime) {

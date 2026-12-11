@@ -119,8 +119,8 @@ and the check results.
 4. Title: a plain imperative summary of at most 72 characters, with no
    mention of AI tools; `node ../skills/vibe/scripts/pr-preflight.mjs --title "<title>" --body-file <file> --worktree "<wt>" --base <inventory.baseCommit>`
    must pass. Fetch the current PR base and run
-   `node ../skills/handoff/scripts/handoff-gate.mjs --worktree "<wt>" --base "<fetched base ref>" --body <file> --runs <verifier evidence file> --receipt <guardrails receipt> --receipt <adversarial receipt> --receipt <Storybook receipt> --receipt <verifier receipt> --visual-qa <findings.json>`
-   immediately before creation, with the paths step 9 of handoff passed, the
+   `node ../skills/handoff/scripts/handoff-gate.mjs --worktree "<wt>" --base "<fetched base ref>" --body <file> --runs <verifier evidence file> --receipt <team-member-receipt> --visual-qa <findings.json>`
+   immediately before creation. Pass `--receipt` once per team member. Use the paths step 9 of handoff passed, the
    findings file being handoff's visual QA findings for this head. When the
    diff needs visual QA (the gate's `--visual-qa` check) and there is no such file, create
    nothing and return `BLOCKED`: run the repository's visual QA skill first. A
@@ -187,19 +187,20 @@ update and add `--worktree <worktree> --pr <number>` to the verified resolver.
      it exactly as step 3 does, gated as in step 4, and apply it with
      `gh pr edit <number> --body-file <file>`, the file named and re-read as
      step 4 says. Keep the title unless the summary it names changed.
-  3. For each thread, reply through the REST review-comment reply endpoint,
+  3. When the operator requests replies, for each selected thread reply through the REST review-comment reply endpoint,
      `gh api -X POST repos/<owner>/<repo>/pulls/<number>/comments/<comment databaseId>/replies --input <payload.json>`,
 <!-- end generic: update-pr-2 -->
 > Provider `recipes` (block `update-pr-2` of `agents/vibe-environment-worker.md`)
      never the GraphQL `addPullRequestReviewThreadReply`. Give the fixing
      commit SHA for `fixed`, what remains for `partial`, or the concrete
      rationale for `reason`. Reuse a posted reply when it answers the latest
-     feedback and matches the verified result. Resolve every thread through
+     feedback and matches the verified result. If thread resolution was requested, pass only the selected threads to
      `node ../skills/handoff/scripts/review-threads.mjs resolve --results <file> --threads <file>`
      (the writer's results with the reviewer's per-thread `verification`, and
      the threads you read). Never call `resolveReviewThread` yourself. Return
      `BLOCKED` on exit 1 with the reported `problems`. Re-read the live threads
-     and return `BLOCKED` with the thread IDs if any remain unresolved.
+     and return `BLOCKED` with the thread IDs if any selected threads remain unresolved.
+     This status is for the requested resolution action on the open PR.
   4. Step 5's limits hold.
 
 Return `DONE` with the pull request URL, the threads replied to and resolved,

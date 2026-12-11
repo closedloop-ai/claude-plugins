@@ -45,6 +45,14 @@ function fixture(t) {
 
 const unproved = (name) => `import test from "node:test";\n\ntest("${name}", () => {});\n`;
 
+test("ISS-14325 the handoff gate names a timed-out pull-request inventory", (t) => {
+  const f = fixture(t);
+  f.commit("source.txt", "changed\n");
+  const error = Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
+  assert.throws(() => f.mark(() => {}, { status: null, stdout: "", stderr: "", error }),
+    /pull-request inventory timed out after \d+s/);
+});
+
 test("the handoff gate asks about a case pushed by a redeploy after its last pass; PR create reads the passed heads the gate counted", (t) => {
   const f = fixture(t);
   const passed = f.commit("passed.test.mjs", unproved("passed case"));

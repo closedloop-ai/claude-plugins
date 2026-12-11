@@ -18,6 +18,7 @@ import { commentlessAst, sourceComments } from "../../vibe/scripts/dist/qa-impac
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { validationChange, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -337,7 +338,8 @@ export function classifyQaImpact({ files, before, after, changes = new Map(), im
     const readablePair = oldText !== null && newText !== null && !change?.modeChanged && !["A", "D"].includes(change?.status);
     const commentImpact = readablePair ? commentOnlyImpact(file, oldText, newText, inConfiguredPath(file, tailwind)) : null;
     if (commentImpact === "tailwind") tailwindComments.add(file);
-    if (isTestFile(file) && !BARE_FIXTURE.test(file)) {
+    const kind = validationChange(file, () => ({ before: oldText, after: newText }), change);
+    if (kind !== ValidationChange.Other || (isTestFile(file) && !BARE_FIXTURE.test(file))) {
       tests.push(file);
       unsafe.push(file);
     } else if (readablePair && ((!file.includes("/") && SAFE_ROOT_FILES.has(file))
