@@ -64,7 +64,9 @@ async function main(argv) {
   const [workDir, promptFile, ...extra] = positionals;
   if (!workDir || !promptFile || extra.length) throw new Error("Usage: skill-freshness.mjs <orchDir> <prompt-file> [--runtime codex|claude]");
   const program = values["actor-state"] ? null : resolveWorkDir(workDir).dir;
-  const actorState = values["actor-state"] ? readJson(path.resolve(values["actor-state"])) : null;
+  // Each turn of a headless Claude writer (claude-session.mjs) is a new process that loads the installed skill, and a
+  // Claude takeover's record is still the Codex writer's: its brief is checked like a new writer's.
+  const actorState = values["actor-state"] && values.runtime !== "claude" ? readJson(path.resolve(values["actor-state"])) : null;
   const record = values["actor-state"] ? (actorState?.loadedSkill ? { loadedSkill: actorState.loadedSkill } : null)
     : readJson(path.join(program, "plugin-version.json"));
   const { prompt, evidence } = prepareExperimentBrief(readFileSync(path.resolve(promptFile), "utf8"), values.experiment, program ?? workDir);

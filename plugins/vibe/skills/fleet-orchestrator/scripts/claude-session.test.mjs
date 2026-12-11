@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { fixture, PLUGIN_ROOT, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
+import { MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
+import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
+
+const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
+const LIVENESS = join(PLUGIN_ROOT, 'lib', 'codex-fleet-monitor', 'scripts', 'liveness.mjs');
+const LONG = { timeout: 60_000 };
+
+// A fake Claude Code: `plugin list --json` names this vibe; a `-p` run logs its argv, stdin and cwd, prints a
+// stream-json init, then holds until <gate> exists and prints an assistant message and a successful result.
+const FAKE_CLAUDE = `#!${process.execPath}
+const fs = require('fs');
+const args = process.argv.slice(2);
+if (args.join(' ') === 'plugin list --json') {
+  console.log(JSON.stringify([{ id: ${JSON.stringify(`${OWN_PLUGIN}@${MARKETPLACE}`)}, enabled: true, installPath: ${JSON.stringify(PLUGIN_ROOT)} }]));
+  process.exit(0);
+}
+let input = '';
+process.stdin.on('data', (chunk) => { input += chunk; });
+process.stdin.on('end', () => {
+  const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
+  fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, input, cwd: process.cwd() }) + '\\n');
+  const out = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
+  out({ type: 'system', subtype: 'init', session_id: session });
+  const finish = () => {
+    out({ type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'Pushed the fix. Should I open the PR?' }] } });
+    out({ type: 'result', subtype: 'success', is_error: false, session_id: session, result: 'Pushed the fix. Should I open the PR?' });
+    process.exit(0);
+  };
+  const wait = setInterval(() => { if (fs.existsSync(process.env.FAKE_CLAUDE_GATE)) { clearInterval(wait); finish(); } }, 50);
+});
+`;
+
+/** fleet.sh's fixture with real Node for the Claude path and a gated fake Claude Code on PATH. */
+function claudeFixture(t, config) {
+  const f = fixture(config);
+  t.after(() => {
+    writeFileSync(f.gate, '');
+    rmSync(f.root, { recursive: true, force: true });
+  });
+  const bin = join(f.root, 'bin');
+  writeFileSync(join(bin, 'claude'), FAKE_CLAUDE);
+  chmodSync(join(bin, 'claude'), 0o755);
+  // Only the board and provider admission stay recorded; everything the Claude path runs is real.
+  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\ncase "$1" in *board.mjs) printf "arg:%s\\n" "$@" >&2; exit 0;; esac\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+  chmodSync(join(bin, 'node'), 0o755);
+  const worktree = join(f.root, 'checkout', '.claude', 'worktrees', 'vibe-iss-1');
+  mkdirSync(worktree, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', '-b', 'vibe/iss-1', worktree]).status, 0);
+  const calls = join(f.root, 'claude-calls.jsonl');
+  const gate = join(f.root, 'claude-gate');
+  const env = { CLAUDE_BIN: join(bin, 'claude'), FAKE_CLAUDE_LOG: calls, FAKE_CLAUDE_GATE: gate };
+  const fleet = f.run;
+  const run = (args) => fleet(args, env);
+  const brief = (name, text) => {
+    const file = join(f.root, 'prompts', name);
+    writeFileSync(file, text);
+    return file;
+  };
+  const claudeCalls = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+  Object.assign(f, { worktree, gate, run, brief, claudeCalls, env });
+  return f;
+}
+
+const exitRecords = (stateDir, name) => {
+  const dir = join(stateDir, `${name}.claude`, 'turns');
+  return existsSync(dir) ? readdirSync(dir).filter((entry) => entry.endsWith('.exit.json')).length : 0;
+};
+
+const liveness = (f, stateDir, name) => spawnSync(process.execPath, [LIVENESS, stateDir, name], {
+  encoding: 'utf8', env: { ...process.env, PATH: '/usr/bin:/bin' }, timeout: 20_000,
+}).stdout.trim();
+
+test('a local Claude turn starts a headless writer in the worktree, returns while it runs, and records a Codex-shaped session', LONG, async (t) => {
+  const f = claudeFixture(t);
+  const state = join(f.orch, 'sessions');
+  const ran = f.run(['local', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-start.md', 'Invoke vibe first for ISS-1.\n'),
+    '--cwd', f.worktree, '--ticket', 'ISS-1']);
+  assert.equal(ran.status, 0, ran.stderr);
+  const [, sessionId, turnId] = /^w1 turn (\S+) (\S+)$/m.exec(ran.stdout) ?? [];
+  assert.ok(sessionId, ran.stdout);
+  // The board row is admitted with the Claude runtime, like a Codex writer's.
+  assert.match(ran.stderr, /arg:--runtime\narg:claude/);
+  // No usage was ever read here: the route warns and names a re-read, and the turn still went ahead.
+  assert.match(ran.stderr, /usage-route WARN claude local UNREAD .*the move goes ahead/);
+  const record = JSON.parse(readFileSync(join(state, 'w1.json'), 'utf8'));
+  assert.deepEqual({ runtime: record.runtime, threadId: record.threadId, cwd: record.cwd, ticket: record.ticket, turn: record.turns[0].turnId },
+    { runtime: 'claude', threadId: sessionId, cwd: f.worktree, ticket: 'ISS-1', turn: turnId });
+  await waitFor(() => f.claudeCalls().length === 1);
+  const [call] = f.claudeCalls();
+  assert.equal(call.cwd, f.worktree);
+  assert.deepEqual(call.args.slice(0, 6), ['-p', '--verbose', '--output-format', 'stream-json', '--session-id', sessionId]);
+  assert.match(call.input, /^Invoke vibe first for ISS-1\./);
+  assert.match(call.input, /From the fleet orchestrator, not the operator/);
+  // A writer recorded as Claude keeps its runtime when the flag is left out.
+  const reading = f.run(['local', 'session', 'last', 'w1']);
+  assert.equal(reading.status, 0, reading.stderr);
+  assert.match(reading.stdout, /^w1 inProgress \d+ -$/m);
+  assert.match(liveness(f, state, 'w1'), /^w1 inProgress \d+ -$/, 'the watcher reads it with no Codex on PATH');
+  writeFileSync(f.gate, '');
+  await waitFor(() => exitRecords(state, 'w1') === 1);
+  assert.equal(liveness(f, state, 'w1'), 'w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"');
+  const final = f.run(['local', 'session', 'last', 'w1', '--runtime', 'claude']);
+  assert.equal(final.stdout.trim(), `w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"\n--- turn ${turnId} completed\nPushed the fix. Should I open the PR?`);
+});
+
+test('a remote Claude turn runs on the remote host, is steered there and read back, and ends with the turn-end check', LONG, async (t) => {
+  const f = claudeFixture(t, '');
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  const started = f.run(['remote', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-start.md', 'Invoke vibe first for ISS-1.\n'),
+    '--cwd', f.worktree, '--ticket', 'ISS-1']);
+  assert.equal(started.status, 0, started.stderr);
+  const [, sessionId] = /^w1 turn (\S+) \S+$/m.exec(started.stdout) ?? [];
+  assert.ok(sessionId, started.stdout);
+  // The same marker and record a Codex writer leaves, with the Claude session as its thread.
+  assert.deepEqual(JSON.parse(readFileSync(join(f.orch, 'sessions', 'w1.remote.json'), 'utf8')), { host: 'box', stateDir: remoteState });
+  assert.ok(!existsSync(join(f.orch, 'sessions', 'w1.remote.pending.json')));
+  assert.equal(JSON.parse(readFileSync(join(remoteState, 'w1.json'), 'utf8')).threadId, sessionId);
+  assert.ok(!readdirSync(remoteState).some((entry) => entry.includes('.preflight.')), 'the fleet claim was settled');
+  // fleet.sh returned while the writer still runs.
+  await waitFor(() => f.claudeCalls().length === 1);
+  assert.equal(exitRecords(remoteState, 'w1'), 0);
+  const steered = f.run(['remote', 'session', 'steer', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-steer.md', 'Also cover the empty state.\n')]);
+  assert.equal(steered.status, 0, steered.stderr);
+  assert.match(steered.stdout, new RegExp(`^w1 steer ${sessionId} \\S+$`, 'm'));
+  assert.match(f.run(['remote', 'session', 'last', 'w1', '--runtime', 'claude']).stdout, /^w1 inProgress /m);
+  writeFileSync(f.gate, '');
+  await waitFor(() => exitRecords(remoteState, 'w1') === 2);
+  const [first, second] = f.claudeCalls();
+  assert.equal(first.cwd, f.worktree);
+  // The steer reached the same session, resumed, once the running turn ended.
+  assert.deepEqual(second.args.slice(4, 6), ['--resume', sessionId]);
+  assert.match(second.input, /^Also cover the empty state\./);
+  const read = f.run(['remote', 'session', 'last', 'w1', '--runtime', 'claude', '--count', '2']);
+  assert.equal(read.status, 0, read.stderr);
+  assert.match(read.stdout, /^w1 completed 3 - NEEDS-REPLY "Pushed the fix\. Should I open the PR\?"$/m);
+  assert.equal(read.stdout.match(/^--- turn \S+ completed$/gm).length, 2);
+  const ended = f.run(['remote', 'session', 'end', 'w1', '--runtime', 'claude', '--reason', 'stopped']);
+  assert.equal(ended.status, 0, ended.stderr);
+  assert.match(ended.stdout, new RegExp(`^w1 ended ${sessionId} stopped$`, 'm'));
+  const record = JSON.parse(readFileSync(join(remoteState, 'w1.json'), 'utf8'));
+  assert.equal(record.ended.reason, 'stopped');
+  assert.ok(record.turnEnd, 'the turn-end check ran and its result is on the record');
+});
+
+test('a remote Codex-to-Claude takeover keeps the worktree in place and sends the preamble plus the saved brief', LONG, async (t) => {
+  const f = claudeFixture(t, '');
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  mkdirSync(join(remoteState, '.fleet-orchestrator'), { recursive: true });
+  // The Codex writer's brief went out through an older shipment; only the stable store still holds it.
+  writeFileSync(join(remoteState, '.fleet-orchestrator', 'w1-01-start.md'), '$vibe ISS-7 original brief: build the empty state.\n');
+  const codex = { threadId: 'codex-thread-1', cwd: f.worktree, ticket: 'ISS-7',
+    turns: [{ turnId: 'codex-turn-1', kind: 'turn', promptFile: join(remoteState, '.fleet-orchestrator.current', 'w1-01-start.md') }] };
+  writeFileSync(join(remoteState, 'w1.json'), JSON.stringify(codex));
+  mkdirSync(join(f.orch, 'sessions'), { recursive: true });
+  writeFileSync(join(f.orch, 'sessions', 'w1.remote.json'), JSON.stringify({ host: 'box', stateDir: remoteState }));
+  writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: { w1: { runtime: 'codex', where: 'remote', worktree: f.worktree, tickets: ['ISS-7'] } } }));
+  const refsBefore = spawnSync('git', ['-C', f.worktree, 'for-each-ref'], { encoding: 'utf8' }).stdout;
+  const taken = f.run(['remote', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-takeover.md', 'Codex usage is at its limit; continue here.\n')]);
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.match(taken.stderr, /takes over Codex thread codex-thread-1/);
+  // The board row stays and becomes a Claude writer's.
+  assert.match(taken.stderr, /arg:writer\narg:w1\narg:--runtime\narg:claude/);
+  const record = JSON.parse(readFileSync(join(remoteState, 'w1.json'), 'utf8'));
+  assert.equal(record.runtime, 'claude');
+  assert.equal(record.cwd, f.worktree);
+  assert.equal(record.ticket, 'ISS-7');
+  assert.notEqual(record.threadId, 'codex-thread-1');
+  assert.equal(record.takeover.fromThreadId, 'codex-thread-1');
+  assert.deepEqual(JSON.parse(readFileSync(record.takeover.archived, 'utf8')), codex);
+  await waitFor(() => f.claudeCalls().length === 1);
+  const [call] = f.claudeCalls();
+  assert.equal(call.cwd, f.worktree, 'the Claude writer runs in the Codex writer\'s worktree');
+  assert.match(call.input, new RegExp(`^Invoke ${OWN_PLUGIN}:vibe first: resume the vibe session for ISS-7`));
+  assert.match(call.input, /^Takeover: a Codex vibe session wrote this branch and stopped/m);
+  assert.match(call.input, /Codex usage is at its limit; continue here\./);
+  assert.match(call.input, /Saved brief of the Codex writer \(.*w1-01-start\.md\):\n\n\$vibe ISS-7 original brief: build the empty state\./);
+  assert.equal(spawnSync('git', ['-C', f.worktree, 'for-each-ref'], { encoding: 'utf8' }).stdout, refsBefore, 'no scratch ref');
+  assert.match(liveness(f, remoteState, 'w1'), /^w1 inProgress /);
+});
+
+test('a failed Claude usage reading on the target machine warns and recommends a route, and the turn goes ahead', LONG, async (t) => {
+  const f = claudeFixture(t);
+  const now = Date.now();
+  recordUsageReading(f.orch, { runtime: 'claude', machine: 'local', source: 'snapshot', status: 'readfail',
+    readAt: new Date(now - 60_000).toISOString(), line: 'claude-usage local unreadable READFAIL' });
+  recordUsageReading(f.orch, { runtime: 'claude', machine: 'remote', source: 'snapshot', status: 'ok',
+    readAt: new Date(now - 30_000).toISOString(), line: 'claude-usage remote session=under80% week=under80%' });
+  const ran = f.run(['local', 'session', 'turn', 'w2', '--runtime', 'claude', '--prompt-file', f.brief('w2.md', 'Invoke vibe first for ISS-2.\n'),
+    '--cwd', f.worktree]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /^usage-route WARN claude local READFAIL,STALE read=\S+ source=snapshot last-good=none; the move goes ahead$/m);
+  assert.match(ran.stderr, /^usage-route recommend claude on remote: claude-usage remote session=under80% week=under80% read=\S+ source=snapshot$/m);
+  await waitFor(() => f.claudeCalls().length === 1);
+});
+
+test('the Claude launcher takes codex-session options and refuses only App Server commands', () => {
+  const result = spawnSync(process.execPath, [join(SCRIPTS, 'claude-session.mjs'), 'interrupt', '/tmp/none', 'w1', '--incident', 'i', '--reason', 'r'], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /interrupt drives the Codex App Server; a Claude writer takes end/);
+});

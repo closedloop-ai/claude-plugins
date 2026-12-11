@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.149
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 305 words longer than v1.1.148. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15852: Start, steer, read and end a Claude writer on any configured machine with fleet.sh session --runtime claude, take over a remote Codex writer in place, and warn instead of blocking on a failed Claude usage reading.
+
 ### vibe v1.1.148
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 170 words longer than v1.1.147. The count excludes the generated ClosedLoop edition.

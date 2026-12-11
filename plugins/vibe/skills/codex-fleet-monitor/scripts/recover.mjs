@@ -185,6 +185,16 @@ export function endedSession(spec, stateDir) {
   }
 }
 
+/** A writer fleet-orchestrator runs with Claude Code (`claude-session.mjs`): the watcher reads it, recovery skips it. */
+export function claudeSession(spec, stateDir) {
+  if (spec.includes('=')) return false;
+  try {
+    return JSON.parse(readFileSync(`${stateDir}/${spec}.json`, 'utf8')).runtime === 'claude';
+  } catch {
+    return false;
+  }
+}
+
 export function savedOptions(spec, stateDir) {
   if (spec.includes('=')) return {};
   try {
@@ -247,7 +257,8 @@ export async function recoverPass({ stateDir, specs, config, connect, restart, n
     for (const spec of specs) {
       let session;
       try {
-        if (endedSession(spec, stateDir)) continue;
+        // A Claude writer's record names a Claude session, not an App Server thread; nothing here can resume it.
+        if (endedSession(spec, stateDir) || claudeSession(spec, stateDir)) continue;
         session = parseSession(spec, stateDir);
         const { thread, turn } = await readThreadState(client, session.threadId);
         sessions.push({ ...session, options: savedOptions(spec, stateDir), thread, turn });

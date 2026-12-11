@@ -156,7 +156,7 @@ Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-
 
 ## Codex sessions
 
-> Read `references/fleet-codex-sessions.md` (block `codex-sessions-rules`) when a Codex writer session is started, steered, read or ended.
+> Read `references/fleet-codex-sessions.md` (block `codex-sessions-rules`) when a Codex writer session, or a headless Claude writer (`--runtime claude`), is started, steered, read or ended.
 
 ## Claude workers
 

@@ -7,7 +7,9 @@
 // not a watcher event. The command runs at most once per CLAUDE_USAGE_SECONDS (default 600); between runs
 // the last line is reused from <workDir>/claude-usage.txt.
 //
-// Usage: claude-usage.mjs <workDir> [label] [--source <name>]   (CLAUDE_BIN overrides the claude binary)
+// Usage: claude-usage.mjs <workDir> [label] [--source <name>] [--json]   (CLAUDE_BIN overrides the claude binary)
+// --json prints `{ line, reading }`, the reading only when this run probed, so snapshot.sh can record another
+// machine's reading in its own program (as it does with ratelimit.mjs --json).
 // The probe runs with --no-session-persistence: nobody resumes or analyzes it, and a saved transcript is
 // imported into the Codex app's sidebar as an "Imported session" chat.
 
@@ -71,7 +73,7 @@ function cachedLine(file, label, maxAgeSeconds, now = Date.now()) {
 function main() {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2), allowPositionals: true,
-    options: { source: { type: 'string' } },
+    options: { source: { type: 'string' }, json: { type: 'boolean', default: false } },
   });
   const [workDir, label = 'local'] = positionals;
   if (!workDir) {
@@ -83,6 +85,7 @@ function main() {
   const configuredInterval = Number(process.env.CLAUDE_USAGE_SECONDS);
   const interval = Number.isFinite(configuredInterval) && configuredInterval > 0 ? configuredInterval : DEFAULT_INTERVAL_SECONDS;
   let line = cachedLine(file, label, interval);
+  let reading = null;
   if (!line) {
     let output = '';
     try {
@@ -95,7 +98,8 @@ function main() {
     const readAt = new Date().toISOString();
     const source = values.source ?? 'claude-usage';
     const raw = claudeUsageLine(label, usage, highUsagePercent(), { readAt, source });
-    line = recordUsageReading(resolved, { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw },
+    reading = { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw };
+    line = recordUsageReading(resolved, reading,
       (entry) => {
         const fallback = claudeFallback(entry, interval);
         const display = fallback ? `${fallback.line} failed=${entry.latest.readAt}` : entry.latest.line;
@@ -103,7 +107,7 @@ function main() {
         return display;
       });
   }
-  console.log(line);
+  console.log(values.json ? JSON.stringify({ line, ...(reading ? { reading } : {}) }) : line);
 }
 
 if (isEntryPoint(import.meta.url)) main();
