@@ -152,7 +152,7 @@ export function createRefusal(error, environment, remote, { home, identity } = {
 
 function readRoutineAlternatives(remote) {
   try {
-    return { answered: true, routines: remote("list", {})?.data ?? [] };
+    return { answered: true, routines: remote("list", {}, { singleTurn: true, retryTimeouts: false })?.data ?? [] };
   } catch (error) {
     // A reply too large to read here is still the account answering.
     return { answered: error?.code === CloudSetupError.ResultTooLarge, routines: null };

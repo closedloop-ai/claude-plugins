@@ -315,11 +315,11 @@ export function remoteTrigger(action, payload, { pause = pauseSync, timeout, ret
   }
 }
 
-function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout }) {
+function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout, singleTurn = false }) {
   if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
-  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
-  if (action !== "create") return triggerAnswer(action, sent, result, timeout);
+  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
+  if (action !== "create") return triggerAnswer(action, sent, result, timeout, singleTurn);
   try { return triggerAnswer(action, sent, result, timeout); }
   catch (error) {
     // The full stream of a failed create stays in vibe's private state; the error names where.
@@ -330,7 +330,7 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
 }
 
 /** Read one RemoteTrigger call's answer from its Claude stream, refusing anything not proved to be that exact call. */
-function triggerAnswer(action, sent, result, timeout) {
+function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   const unexpected = `RemoteTrigger ${action} called an unexpected action`;
   let frames;
   try { frames = remoteTriggerStream(result.stdout ?? ""); }
@@ -385,7 +385,10 @@ function triggerAnswer(action, sent, result, timeout) {
   const parsed = parseJsonOutput(jsonLine, `RemoteTrigger ${action}`);
   const verifiedCreate = action === "create" && !echoProblem && /^[\w-]+$/.test(parsed?.trigger?.id ?? "");
   const verifiedRun = action === "run" && !echoProblem && /^[\w-]+$/.test(parsed?.run_id ?? parsed?.run?.id ?? parsed?.session_id ?? "");
-  if (processFailed && !verifiedRun && !(verifiedCreate && terminal?.subtype === "error_max_turns")) {
+  // A one-turn lookup can exhaust the turn budget after returning its complete inventory.
+  const verifiedList = action === "list" && singleTurn && Array.isArray(parsed?.data);
+  const completedAtTurnLimit = (verifiedCreate || verifiedList) && terminal?.subtype === "error_max_turns";
+  if (processFailed && !verifiedRun && !completedAtTurnLimit) {
     throw new Error(`Claude RemoteTrigger ${action} failed: ${diagnostic || `exit ${result.status}`}`);
   }
   if (echoProblem) {

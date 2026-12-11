@@ -132,8 +132,9 @@ test('ISS-15234 check and create refusal share account-scoped candidate guidance
   const request = { claudeEnvironment: REQUEST_ENV };
   const environmentPin = { ...identity, environmentId: REQUEST_ENV };
   const candidates = ['env_Ready', 'env_Expired', 'env_Unknown', 'env_MissingTools'];
-  const { remote, calls } = fakeRemote({ list: () => ({ data: [...candidates, 'env_Ready', 'not an id']
-    .map((environment_id) => ({ job_config: { ccr: { environment_id } } })) }) });
+  const inventory = { data: [...candidates, 'env_Ready', 'not an id']
+    .map((environment_id) => ({ job_config: { ccr: { environment_id } } })) };
+  const { remote, calls } = fakeRemote({ list: () => inventory });
   const tool = { commit: 'a'.repeat(40), ref: 'refs/heads/main' };
   const now = Date.now();
   const record = (environmentId, at, scope = identity, display = true) => {
@@ -162,10 +163,23 @@ test('ISS-15234 check and create refusal share account-scoped candidate guidance
     assert.ok(use.detail.includes(`VIBE_CLOUD_CLAUDE_ENV=${id} node '`), id);
   }
   assert.doesNotMatch(use.detail, /not an id/);
+  const refusalCalls = [];
   const refusal = createRefusal(Object.assign(httpError(404), { apiCode: 'environment_not_found' }),
-    resolveClaudeEnvironment(request, { env }), remote, { home, identity });
+    resolveClaudeEnvironment(request, { env }), (action, payload, options) => remoteTrigger(action, payload, {
+      ...options,
+      run: (_command, args) => {
+        refusalCalls.push([action, args[args.indexOf('--max-turns') + 1], options.retryTimeouts]);
+        const stdout = [
+          { message: { content: [{ type: 'tool_use', name: 'RemoteTrigger', id: 'one', input: { action: 'list' } }] } },
+          { message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: `HTTP 200\n${JSON.stringify(inventory)}` }] } },
+          { type: 'result', subtype: 'error_max_turns', is_error: true },
+        ].map((event) => JSON.stringify(event)).join('\n');
+        return { status: 1, stdout, stderr: '' };
+      },
+    }), { home, identity });
   assert.equal(refusal.code, use.code);
   assert.ok(refusal.message.endsWith(use.detail.split('Environments in use')[1]));
+  assert.deepEqual(refusalCalls, [['list', '1', false]]);
   const mismatched = checkCloudSetup(request, { remote, env, home, account,
     environmentPin: { ...environmentPin, environmentId: 'env_Ready' } });
   assert.equal(mismatched.checks.find((row) => row.check === 'account-pin').ok, false);
@@ -173,7 +187,7 @@ test('ISS-15234 check and create refusal share account-scoped candidate guidance
   record('env_Expired', now);
   assert.doesNotMatch(checkCloudSetup(request, { remote, env, home, account, environmentPin })
     .checks.find((row) => row.check === 'environment-use').detail, /Recommended pin/);
-  assert.deepEqual(calls.map(({ action }) => action), ['list', 'list', 'list', 'list']);
+  assert.deepEqual(calls.map(({ action }) => action), ['list', 'list', 'list']);
 });
 
 test('the setup check reports each environment and API result with its fix, and what it cannot check', (t) => {
