@@ -17,7 +17,7 @@ export const LOOKUP_ACTIONS = Object.freeze(["review", "worker", "retry", "claim
 export const DEFAULT_RECEIPT_MINUTES = 60;
 export const RECEIPTS_DIR = "rulings-lookups";
 const LAUNCHES = "launches.jsonl";
-const RULING_LINE = /^\s*[-*]?\s*Ruling\b(?![^()]*\(\s*orchestrator\b)/i;
+export const RULING_LINE = /^\s*[-*]?\s*Ruling\b(?![^()]*\(\s*orchestrator\b)/i;
 const MEMORY_TIMEOUT_MS = 20_000;
 /** The program directory bound to this harness chat, even if its files are missing. */
 export function boundProgramDir(env = process.env, chat = commandChat(env)) {
@@ -40,7 +40,7 @@ export function receiptMinutes(config = {}) {
 }
 
 /** A program must have its rulings index. Standing rulings are optional. */
-function rulingSources(dir, home) {
+export function rulingSources(dir, home) {
   const program = path.join(dir, "rulings.md");
   const standing = path.join(home ?? dir, "standing-rulings.md");
   return [program, standing].map((file) => {
@@ -123,7 +123,8 @@ function collectRulings({ dir, home }, { action, target, query, cwd, targets = [
   return { version: 1, action, target, query, createdAt: new Date().toISOString(), sources, rulings, memory };
 }
 
-function saveReceipt(dir, receipt) {
+/** Store both launch and standalone lookups in the program's private receipt directory. */
+export function saveReceipt(dir, receipt) {
   const stamp = receipt.createdAt.replace(/[-:]/g, "");
   const target = receipt.target.replace(/[^A-Za-z0-9._-]/g, "_");
   const file = path.join(dir, RECEIPTS_DIR, `${stamp}-${receipt.action}-${target}-${randomUUID().slice(0, 8)}.json`);

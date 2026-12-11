@@ -5,13 +5,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { abandonValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
-import { cleanImportedResultBranch } from './cloud-import.mjs';
+import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
 import { pluginInstall, pluginMarketplace } from '../../../shared/plugin-roots.mjs';
@@ -93,10 +93,11 @@ for (const replacesRun of [null, 'old_widget']) test(`ISS-14165 leased deletion 
   git(worktree, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'fixture'], homeOf(worktree));
   const request = { worktree, ticket: 'ISS-12345', branch: 'cloud/widget' };
   const digest = 'a'.repeat(64);
-  const branch = dispatchResultBranch(request.branch, digest, replacesRun);
+  const nonce = replacesRun ? 'f'.repeat(32) : undefined;
+  const branch = dispatchResultBranch(request.branch, digest, replacesRun, nonce);
   const receipt = { provider: 'claude', taskId: 'run_widget', status: 'completed',
     resultBranch: branch, resultRepository: 'closedloop-ai/claude-plugins', requestDigest: digest,
-    ...(replacesRun ? { replacesRun } : {}) };
+    ...(replacesRun ? { replacesRun, resultNonce: nonce } : {}) };
   const bytes = JSON.stringify(receipt);
   const witness = { schema: 'vibe.cloud-import/1', ticket: request.ticket,
     provider: receipt.provider, taskId: receipt.taskId, requestDigest: receipt.requestDigest,
@@ -127,6 +128,42 @@ for (const replacesRun of [null, 'old_widget']) test(`ISS-14165 leased deletion 
   assert.deepEqual(pushes, [deletion, deletion]);
   assert.equal(cleanImportedResultBranch(request, { ...receipt, taskId: 'other' }, { run }), null);
   assert.equal(cleanImportedResultBranch(request, { ...receipt, resultBranch: branch + '-other' }, { run }), null);
+});
+
+test('a discarded result ref keeps its cleanup target until the provider stops and the leased delete succeeds', () => {
+  const request = { worktree: '/unused', branch: 'cloud/result', provider: 'claude' };
+  const digest = requestDigest(request), nonce = 'a'.repeat(32);
+  const branch = dispatchResultBranch(request.branch, digest, null, nonce);
+  const receipt = { provider: 'claude', requestDigest: digest, resultBranch: branch, resultNonce: nonce,
+    resultRepository: 'owner/repo', routineId: 'routine', runId: 'run', sessionId: 'session' };
+  const ref = `refs/heads/${branch}`;
+  let workerStatus = 'running', tip = COMMIT;
+  const pushes = [];
+  const options = {
+    remote: () => ({ data: [{ id: 'run', session_id: 'session', status: 'completed', worker_status: workerStatus }] }),
+    repository: () => 'owner/repo',
+    run: (_command, args) => {
+      if (args[2] === 'ls-remote') return tip ? { status: 0, stdout: `${tip}\t${ref}\n` } : { status: 2 };
+      pushes.push(args.slice(2));
+      return { status: pushes.length === 1 ? 1 : 0 };
+    },
+  };
+  assert.match(cleanUnimportedResultBranch(request, receipt, options).reason, /no confirmed terminal state/);
+  assert.match(cleanUnimportedResultBranch(request, { ...receipt, resultNonce: undefined }, options).reason, /no owned result ref/);
+  assert.equal(pushes.length, 0);
+  workerStatus = 'idle';
+  const cleanup = cleanUnimportedResultBranch(request, receipt, options);
+  assert.deepEqual(cleanup, { branch, commit: COMMIT, status: 'pending', reason: 'the leased result ref deletion failed' });
+  const saved = { ...receipt, branchCleanup: cleanup };
+  tip = OTHER_COMMIT;
+  assert.match(cleanUnimportedResultBranch(request, saved, options).reason, /prior cleanup attempt/);
+  assert.equal(pushes.length, 1);
+  tip = COMMIT;
+  assert.equal(cleanUnimportedResultBranch(request, saved, options).status, 'removed');
+  tip = null;
+  assert.equal(cleanUnimportedResultBranch(request, saved, options).status, 'removed');
+  const deletion = ['push', `--force-with-lease=${ref}:${COMMIT}`, 'https://github.com/owner/repo.git', `:${ref}`];
+  assert.deepEqual(pushes, [deletion, deletion]);
 });
 
 const validationRequest = (worktree = '/tmp/validate-example') => ({
@@ -549,7 +586,28 @@ test('dispatch and poll replace terminal or empty attempts, while follow-up repl
   assert.equal(calls.length, 4);
   assert.equal(calls[3][1], followup.message);
   assert.equal(new Set(calls.map(([branch]) => branch)).size, 4);
+  assert.match(calls[0][0], /^cloud\/fixture-[0-9a-f]{32}$/);
   assert.ok(existsSync(receiptPath(worktree, request.ticket).replace(/\.json$/, '.archived-run-1.json')));
+});
+
+test('dispatch records the acknowledged result ref before local routine bookkeeping finishes', async (t) => {
+  const worktree = checkout(t);
+  const request = { worktree, provider: 'claude', ticket: 'ISS-15827', branch: 'cloud/fixture', reservedVersion: '1.0.0' };
+  let branch;
+  const options = {
+    async start(attempt, _, recordDispatch) {
+      branch = attempt.branch;
+      recordDispatch({ provider: 'claude', runId: 'run-acknowledged' });
+      throw new Error('local bookkeeping interrupted');
+    },
+    poll: async (saved) => ({ ...saved, status: 'completed' }),
+    hasResult: () => true,
+  };
+  await assert.rejects(runCloudDispatch('dispatch', request, options), /local bookkeeping interrupted/);
+  const resumed = await runCloudDispatch('poll', request, options);
+  assert.equal(resumed.resultBranch, branch);
+  assert.match(resumed.resultNonce, /^[0-9a-f]{32}$/);
+  assert.equal(resumed.runId, 'run-acknowledged');
 });
 
 test('poll replaces a Claude result branch that was published without a commit', async (t) => {
@@ -560,7 +618,7 @@ test('poll replaces a Claude result branch that was published without a commit',
   const request = { worktree, provider: 'claude', ticket: 'ISS-15827', branch: 'cloud/fixture', reservedVersion: '1.0.0' };
   const options = {
     async start(attempt) {
-      if (attempt.branch === request.branch) {
+      if (!attempt.branch.includes('-retry-')) {
         git(worktree, ['push', 'origin', `HEAD:refs/heads/${attempt.branch}`], fixture.home);
         return { provider: request.provider, runId: 'empty-run', sessionId: 'empty-session' };
       }
@@ -791,9 +849,10 @@ test('implementation dispatch shares the resolved default branch between the bri
   const record = { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } };
   assert.match(generateBrief(request, record), /Base: master\./);
   const calls = [];
+  let recorded;
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-dispatch-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  await startClaude(request, 'brief', { home, remote: (action, payload) => {
+  await startClaude(request, 'brief', { home, recordDispatch: (receipt) => { recorded = receipt; }, remote: (action, payload) => {
     calls.push({ action, payload });
     if (action === 'create') return { trigger: { id: 'routine_1', mcp_connections: [] } };
     if (action === 'update') return { trigger: { mcp_connections: [] } };
@@ -801,6 +860,8 @@ test('implementation dispatch shares the resolved default branch between the bri
   } });
   // Operator ruling 2026-11-13 (q3): the routine is named "vibe cloud worker", not after the ticket.
   assert.equal(calls[0].payload.body.name, ROUTINE_NAME);
+  assert.equal(recorded.routineId, 'routine_1');
+  assert.equal(recorded.taskId, 'run_1');
   assert.deepEqual(calls[0].payload.body.job_config.ccr.session_context.sources, [{ git_repository: { url: 'https://github.com/closedloop-ai/claude-plugins' } }]);
   const codexCalls = [];
   const run = (command, args) => { codexCalls.push([command, ...args]); return { status: 0, stdout: 'Task ID: task_abc', stderr: '' }; };
@@ -811,6 +872,8 @@ test('implementation dispatch shares the resolved default branch between the bri
   startCodex(codex, generateBrief(codex, record), { cwd: worktree, run });
   assert.equal(codexCalls[1][6], 'trunk');
   assert.match(codexCalls[1].at(-1), /Base: trunk\./);
+  assert.match(codexCalls[1].at(-1), /Return the changes in the Codex task diff\. Do not push a Git branch/);
+  assert.doesNotMatch(codexCalls[1].at(-1), /Cloud result branch:/);
 });
 
 test('a real condensed run log reaches the parser: the header line, then the log, with the result folded into the final message', async (t) => {

@@ -4,6 +4,37 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.145
+
+#### Added
+
+- ISS-15840: Look up scoped fleet rulings by ticket and provider lineage, refresh issue status before retirement, and retain ruling history.
+
+#### Fixed
+
+- ISS-14165: Keep an owned Claude result ref for lease-protected cleanup and retries. Preserve the single-commit instruction in both cloud briefs and return Codex results through the task diff.
+- ISS-14355: Include hash-pinned Linux Pillow wheels for Claude cloud evals.
+- ISS-14225: Verify that a remote main-sync validation receipt can prepare an environment request after canonical publication.
+
+### vibe v1.1.143
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 179 words longer than v1.1.142. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-13900: Complete the Codex skill reload before starting the retained writer brief, and recognize skill loads from harness records.
+- ISS-13887: Show missed release capabilities and fixes before the plugin update decision, regardless of the tracker that supplied each changelog reference.
+- ISS-14064: Preserve fleet program claims when a bound home moves or its original alias is retargeted.
+- ISS-13887: Keep the approved update-or-proceed question in the fleet orchestrator setup alongside the shown release changes.
+- ISS-13900: Deliver the watcher's sleep notice again after the reload fix changed skill transcript detection.
+- ISS-14154: Share Claude agent model defaults between the worker launcher and model command, with a contract for native agent definitions.
+- ISS-14227: Have verify workers report a failed Git hook as unready and explicitly forbid bypassing the hook.
+- ISS-15236: Run both experiment searches at dispatch and restore recorded skill IDs on compaction.
+- ISS-15808: Name the missing repository in an overlapping writer's existing admission refusal.
+- ISS-14116: Identify the continuation and the `timeoutMs` field to omit when canonical validation supplies its own budget.
+- ISS-14106: Tell writers to detach load-sensitive heavy checks and keep the run ID for continuation.
+- ISS-14036: Preserve confirmed-ended pruning and home resolution across stable fleet home identities.
+
 ### vibe v1.1.142
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 870 words shorter than v1.1.141. The count excludes the generated ClosedLoop edition.
