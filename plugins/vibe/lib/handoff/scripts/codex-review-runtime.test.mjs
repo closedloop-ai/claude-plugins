@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
-import { codexGraphSetupProblem, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient } from "./codex-review-runtime.mjs";
+import { codexGraphSetupProblem, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
+import { branchReviewPasses } from "./code-review-pass.mjs";
+import { reviewFixture } from "./codex-reviewer-test-support.mjs";
 
 test("launch and receipt clients use the bundled Codex executable for both daemon discovery and proxy", async t => {
   const codex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
@@ -104,4 +109,40 @@ test("native MCP server separators match recorded aliases without trusting comma
   assert.ok(observed.toolCalls.includes("mcp__closedloop_other__code_symbols"), "a different server remains distinct");
   assert.ok(observed.toolCalls.includes("mcp__closedloop_graph__code_symbols_extra"), "a different operation remains distinct");
   assert.deepEqual(observed.failedToolCalls, [{ name: "mcp__closedloop_graph__code_callers", error: "tool call failed" }]);
+});
+
+test("the first database reviewer reaches the launcher without recorded publication evidence", async t => {
+  const { input } = reviewFixture(t, { role: "vibe-database-reviewer" });
+  const warning = t.mock.method(console, "warn", () => {});
+  const reachedLauncher = new Error("reached the reviewer client");
+  await assert.rejects(runManagedReviewer(input, async () => { throw reachedLauncher; }), reachedLauncher);
+  assert.match(warning.mock.calls.map(call => call.arguments[0]).join("\n"), /database publication evidence is missing or unclear/i);
+  assert.equal(branchReviewPasses(input.worktree).length, 1);
+});
+
+test("a database change includes the specialist in the first team pass when publication evidence is missing", async t => {
+  const { input } = reviewFixture(t);
+  const { worktree } = input;
+  const git = (...args) => execFileSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+    ...args], { encoding: "utf8" }).trim();
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(path.join(worktree, "query.sql"), "SELECT 1;\n");
+  git("add", "query.sql");
+  git("commit", "-qm", "Database change");
+  writeFileSync(path.join(worktree, "query.sql"), "SELECT 2;\n");
+  const warning = t.mock.method(console, "warn", () => {});
+  const dispatched = [];
+  const team = await runManagedReviewTeam({ ...input, base }, {
+    async run(member) { dispatched.push(member); return { report: "report" }; },
+    async accept(member) { return { receipt: member.role + ".json" }; },
+  });
+  assert.ok(team.pass);
+  assert.equal(dispatched.filter(member => member.role === "vibe-database-reviewer" && member.pass === team.pass).length, 1);
+  assert.equal(branchReviewPasses(worktree)[0].databaseEvidence, null);
+  const messages = warning.mock.calls.map(call => call.arguments[0]);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /^Database publication evidence is missing or unclear: /);
+  assert.match(messages[0], /workload manifest and cost evidence.*vibe-database-evidence/);
+  assert.match(messages[0], /review candidate includes uncommitted changes/i);
+  assert.doesNotMatch(messages[0], /[\r\n]/);
 });

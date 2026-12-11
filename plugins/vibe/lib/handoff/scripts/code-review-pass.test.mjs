@@ -79,9 +79,10 @@ test("ISS-15839 source drift, unavailable database evidence and stale member own
   writeFileSync(path.join(worktree, "file.txt"), "dirty\n");
   const warnings = [];
   const dependencies = { warn: message => warnings.push(message),
-    check: () => ({ changes: [{ file: "src/schema.ts" }], problems: ["cost evidence missing"] }) };
+    check: () => ({ changes: [{ file: "src/schema.ts" }], problems: ["cost evidence missing"], reviewFinding: "unclear-evidence" }) };
   const pass = beginReviewPass(input, dependencies);
   assert.equal(pass.number, 1);
+  assert.equal(pass.databaseEvidence, null);
   writeFileSync(path.join(worktree, "file.txt"), "later source\n");
   claimReviewMember(worktree, pass.file, "custom-review", "new-owner", "register", {}, dependencies);
   assert.match(warnings.join("\n"), /uncommitted changes[\s\S]*cost evidence missing[\s\S]*outside the recorded review team[\s\S]*source differs[\s\S]*No matching launcher owner/);

@@ -53,12 +53,13 @@ Use the stable lane name in the PR body. A follow-up host or touch run can
 record `not-run` with the last proven published head and recomputed unaffected scope.
 
 <!-- block: step-9-pull-request -->
-Complete one code review team pass before opening the PR, with the database reviewer as a sub-agent when the committed branch diff touches database code and after its publication evidence is clear.
+Complete one code review team pass before opening the PR, with the database reviewer as a sub-agent when the committed branch diff touches database code.
 Findings are advisory, and the orchestrator decides which fixes to make on the same branch.
 Only the operator's explicit approval for a specific additional review authorizes that run.
 
 After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --body <pr-body> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
-The command checks the exact head, launches the read-only team, and returns each member's native completion receipt.
+The command checks the exact head and warns if database publication evidence is missing or unclear.
+It launches the read-only team and returns each member's native completion receipt.
 For database changes include the [Database change PR body section](database-pr-section.md) and use the [database evidence format](../../../lib/handoff/scripts/database-evidence.md).
 
 In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.

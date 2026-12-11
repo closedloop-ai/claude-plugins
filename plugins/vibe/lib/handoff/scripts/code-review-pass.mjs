@@ -126,7 +126,7 @@ export function beginReviewPass({ worktree, base, body, program, approval, follo
 function reviewPass({ branch, number, source, target, startedAt, database, decision = null, team = false, followUp = false, warnings = [] }) {
   return { branch, number, source, base: target, startedAt, roles: followUp ? [] : [
     ...REVIEW_ROLES, ...(database?.changes.length ? [DATABASE_REVIEW_ROLE] : []),
-  ], databaseEvidence: database?.reviewFinding ?? null, decision, team, followUp, warnings };
+  ], databaseEvidence: database?.problems.length === 0 ? database.reviewFinding ?? null : null, decision, team, followUp, warnings };
 }
 
 function writeReviewMember(pass, role, owner, stage, source, warn) {

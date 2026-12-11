@@ -170,11 +170,16 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
   if (capability.some(item => item.access !== "read")) throw new Error("Reviewers require read-only capabilities");
   const legacyPrior = previousManagedReview(orchDir, realpathSync(input.worktree));
   const candidate = reviewCandidate(input);
-  if (!candidate.database || candidate.database.problems.length || (candidate.database.changes.length && candidate.warnings.length)) {
-    return { head: candidate.source?.head, members: [{ error: "Complete database publication evidence before review: " +
-      (candidate.warnings.join("; ") || "the comparison could not be checked") }] };
+  const diagnostics = [...new Set(candidate.warnings)];
+  if (!candidate.database || diagnostics.length) {
+    const detail = diagnostics.join("; ").replace(/\s*[\r\n]+\s*/g, " ") || "the comparison could not be checked";
+    console.warn(`Database publication evidence is missing or unclear: ${detail}`);
   }
-  const pass = beginReviewPass({ ...input, program: location.program ? orchDir : undefined, legacyPrior, candidate, team: true });
+  const pass = beginReviewPass({ ...input, program: location.program ? orchDir : undefined, legacyPrior, candidate, team: true }, {
+    warn(message) {
+      if (!diagnostics.includes(message)) console.warn(message);
+    },
+  });
   const results = await Promise.allSettled(pass.roles.map(async role => {
     const member = { ...input, orchDir, role, helper: `${input.helper}-${pass.number}-${role.slice(5)}`, pass: pass.file };
     const review = await run(member);
@@ -214,13 +219,12 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   if (realpathSync(definitionPath) !== definitionPath) throw new Error("Canonical reviewer definition must be inside its owning plugin");
   const definition = readHelperInput(definitionPath);
   if (critic && agentFrontmatterName(definition.text) !== input.role) throw new Error("Canonical repository agent definition does not name visual-qa-critic");
-  if (input.role === DATABASE_REVIEW_ROLE &&
-      !reviewPassFor(worktree, input.pass)?.databaseEvidence) {
-    throw new Error("Launch the database reviewer as part of codex-reviewer.mjs team after database publication evidence is clear");
-  }
   const pass = critic ? null : claimReviewMember(worktree, input.pass, input.role, input.helper, "launch",
     { approval: input.approval, program: resolveWorkDir(input.orchDir).program ? orchDir : undefined,
       legacyPrior: previousManagedReview(orchDir, worktree) });
+  if (input.role === DATABASE_REVIEW_ROLE && !pass.databaseEvidence) {
+    console.warn("Database publication evidence is missing or unclear; continuing with the database reviewer.");
+  }
   const directory = ownedDirectory ?? mkdtempSync(path.join(orchDir, "codex-review-"));
   const stateFile = path.join(directory, "session.json");
   const report = path.join(directory, "report.json");

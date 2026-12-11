@@ -221,9 +221,6 @@ test("ISS-15839 a same-session database follow-up proves only the original role,
   const data = evidence({ base, head });
   const dispatched = [];
   const testTeam = { ...input, base };
-  const pending = await runManagedReviewTeam(testTeam, { run: async () => assert.fail("missing evidence must not start a reviewer") });
-  assert.equal(pending.pass, undefined);
-  assert.match(pending.members[0].error, /vibe-database-evidence/);
   writeFileSync(file, JSON.stringify(data));
   const team = await runManagedReviewTeam(testTeam, {
     run: async member => { dispatched.push(member); return { report: "report" }; },
