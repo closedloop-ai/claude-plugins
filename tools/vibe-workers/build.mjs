@@ -8,6 +8,7 @@ const toolDir = dirname(fileURLToPath(import.meta.url));
 const entries = JSON.parse(readFileSync(resolve(toolDir, "bundle-entries.json"), "utf8"));
 const outdir = resolve(toolDir, "../../plugins/vibe/skills/vibe/scripts/dist");
 const vibeDir = resolve(toolDir, "../../plugins/vibe");
+const compilerEntries = ["main-sync", entries.parser];
 // The vibe modules the hooks run (lib/**, hooks/**) and the process-identity helper: loaded from vibe's own root at run time.
 const RUN_TIME_MODULES = /^(?:lib|hooks)\/|^shared\/process-identity\.mjs$/;
 const vibeCoreLoader = resolve(toolDir, "../../plugins/vibe/shared/vibe-core.mjs");
@@ -67,28 +68,20 @@ const licenses = [...packages.keys()].sort().map(name => {
   return name + "\n" + readFileSync(resolve(root,license),"utf8").trim();
 });
 writeFileSync(markdown.outputFiles[0].path,markdown.outputFiles[0].text+"\n/*!\n"+licenses.join("\n\n")+"\n*/\n");
-const buildParser = () => build({
-  entryPoints: [resolve(toolDir, `src/${entries.parser}.ts`)],
-  outfile: resolve(outdir, "qa-impact-parser.mjs"),
-  absWorkingDir: toolDir,
-  bundle: true,
-  minify: true,
-  platform: "node",
-  format: "esm",
-  target: "node18",
-  banner: { js: banner },
-  plugins: [loadVibeCoreAtRunTime],
-});
 await buildBundles({
   async build(options) {
-    // The driver cleans dist first. Runtime modules inspected by worker
-    // stubs import the standalone parser, so build it before the workers.
-    await buildParser();
+    // Worker stub introspection can load the parser, so emit both parser consumers first.
+    await build({
+      ...options,
+      entryPoints: compilerEntries.map(name => resolve(toolDir, `src/${name}.ts`)),
+      splitting: true,
+      chunkNames: "parser-[hash]",
+    });
     await build(options);
   },
   toolDir,
   outdir,
-  isEntry: (file) => entries.workers.some(name => file === `${name}.ts`),
+  isEntry: (file) => entries.workers.some(name => !compilerEntries.includes(name) && file === `${name}.ts`),
   banner,
   extra: { plugins: [loadVibeCoreAtRunTime] },
 });

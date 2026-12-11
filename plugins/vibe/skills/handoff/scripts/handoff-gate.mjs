@@ -39,7 +39,7 @@ import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange }
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { publicationReviewWarnings, reviewReceiptWarnings } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+const { publicationReviewWarnings, reviewReceiptProblems, reviewReceiptWarnings } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
@@ -251,6 +251,12 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   catch (error) { reviewWarnings.push(`Could not check review receipt reuse: ${error.message}`); }
   reviewWarnings.push(...publicationReviewWarnings(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid }));
   const reviewPassed = reviewWarnings.length === 0;
+  // Bind independently valid receipts even when the complete review team could not be verified.
+  const verifiedReviewReceipts = receiptEvidence.filter(({ receipt }) => {
+    try {
+      return !reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length;
+    } catch { return false; }
+  }).map(({ fingerprint }) => fingerprint);
   const findings = [];
   for (const receipt of parsedReceipts) {
     try { reviewWarnings.push(...reviewReceiptWarnings(receipt, worktree).map(problem => `${receipt.role}: ${problem}`)); }
@@ -361,7 +367,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   }
   const citationProblem = pathCitationProblem(worktree, inventory.pathCitations, inventory.pathCitationEvidence);
   if (citationProblem) throw new Error(citationProblem);
-  writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts,
+  writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts, verifiedReviewReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
     visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,

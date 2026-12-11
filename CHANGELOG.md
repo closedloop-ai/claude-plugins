@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-14351: Keep the standalone main-sync and QA-impact bundles. The shared compiler experiment is deferred.
+- ISS-14351: Ship one readable TypeScript compiler chunk shared by main-sync and QA-impact, including in remote fleet shipments.
 - ISS-14325: Reduce repeated handoff inventory scans and name the step when a Git or handoff child command times out.
 - ISS-14395: Avoid reading unrelated changed files during frozen-render selection and include reachable pnpm patches in cache identity.
 - ISS-14387: Carry a recorded frozen-render exception on an existing PR when it matches the current head and selected stories.

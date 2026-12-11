@@ -142,17 +142,15 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
         accepted: { passed: Array.isArray(record.proofAccepted?.passed) ? record.proofAccepted.passed : [] } });
       if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
     }
-    // Preserve the integrity check for evidence a witness already authenticated.
-    // Review coverage and findings are advisory when recording the witness.
-    if (record.reviewPassed) {
-      try {
-        for (const receipt of readReviewReceipts(record.receipts)) {
-          if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) {
-            return "handoff review evidence changed";
-          }
+    // Recheck individually authenticated evidence. Older witnesses only recorded team completion.
+    const verifiedReceipts = record.verifiedReviewReceipts ?? (record.reviewPassed ? record.receipts : []);
+    try {
+      for (const receipt of readReviewReceipts(verifiedReceipts)) {
+        if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) {
+          return "handoff review evidence changed";
         }
-      } catch { return "handoff review evidence changed"; }
-    }
+      }
+    } catch { return "handoff review evidence changed"; }
     return null;
   } catch {
     return "handoff gate could not verify the current source";
