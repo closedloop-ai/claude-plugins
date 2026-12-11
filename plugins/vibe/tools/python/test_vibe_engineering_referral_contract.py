@@ -134,7 +134,8 @@ def test_own_install_artifact_is_restored_only_after_ownership_proof() -> None:
     assert "preserve that manifest and lockfile together" in guardrail
     assert "Restore a committed install-managed file only when an install ran as part of a check" in guardrail
     assert "no intended dependency manifest change requires the result" in guardrail
-    assert "the receipt or a bounded reproduction establishes that the session's own check-run install changed it" in guardrail
+    assert "rerunning the same check-run install against the clean before-state reproduces the same change" in guardrail
+    assert "owned command receipt" not in guardrail
     assert "save the exact changed file in the session's private Git metadata before restoring" in guardrail
     assert "A later person edit, an earlier change, or uncertain attribution is never session owned" in guardrail
     assert "preserve it and ask one plain question with a recommendation before any overwrite" in guardrail

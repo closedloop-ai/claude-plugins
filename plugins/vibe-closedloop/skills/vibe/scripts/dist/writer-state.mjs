@@ -5535,7 +5535,7 @@ var readinessStateSchema = external_exports.object({
 var mainSyncStateSchema = external_exports.union([readinessStateSchema, mainSyncReceiptSchema]);
 var sessionSchema = external_exports.object({
   worktree: external_exports.string().optional(),
-  branch: external_exports.string().regex(/^(?:vibe|prototype)\/[^\s]+$/),
+  branch: external_exports.string().min(1),
   slug: external_exports.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   status: external_exports.literal("active"),
   mode: external_exports.enum(["seeded", "blank"]).nullable(),

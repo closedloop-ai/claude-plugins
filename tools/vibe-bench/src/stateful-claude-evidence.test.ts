@@ -47,13 +47,16 @@ test("ISS-13760 Claude terminal evidence keeps typed diagnostics and redacts pri
       ["sandbox approval required", "SANDBOX_REFUSAL"],
       ["timed out", "TIMEOUT"],
       ["MCP_TOOLS_MISSING", "INSTALL_INVALID"],
+      ["eval-stateful-version-status-invalid:file:///private/tmp/plugin.json",
+        "INSTALL_INVALID eval-stateful-version-status-invalid"],
+      ["eval-stateful-load-contract-invalid", "INSTALL_INVALID eval-stateful-load-contract-invalid"],
       ["wrong session", "WRONG_SESSION"],
       ["unclassified terminal failure", "ORACLE_MISMATCH"],
     ]) {
       const stream = statefulClaudeTerminalEvidence(
         JSON.stringify({ type: "result", subtype: "error", result: diagnostic }), 1);
       assert.equal(JSON.parse(stream).result, expected, diagnostic);
-      assert.doesNotMatch(stream, /private-final-reply/);
+      assert.doesNotMatch(stream, /private-final-reply|\/private\/tmp/);
     }
     assert.equal(failureDiagnostic(new Error("Bearer private-final-reply"),
       classifyUpgradeFailure), "[private text redacted]");

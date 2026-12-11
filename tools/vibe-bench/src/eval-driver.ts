@@ -5,6 +5,8 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import type { Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { comparisonVerdicts, nextComparisonIds } from "../../../plugins/vibe/evals/codex/arm-comparison.mjs";
+import type { ComparisonWave } from "../../../plugins/vibe/evals/codex/arm-comparison.mjs";
 import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
   finalizeLocalEval, stableEvalFailureReason } from "./eval-collector.ts";
 import { isClaudeNativeFailure, retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
@@ -807,6 +809,50 @@ export async function runLocalEvals(options: LocalEvalOptions,
   writeFileSync(jsonFile, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
   writeFileSync(reportFile, buildLocalEvalReport(result), { flag: "wx" });
   return { result, jsonFile, reportFile, claudeKeptFolders };
+}
+
+/** Run both clean checkouts with the same per-runtime selection and retain every paired observation. */
+export async function runLocalEvalComparison(options: LocalEvalOptions,
+  baselineRepo: string, repeats?: number, run: typeof runLocalEvals = runLocalEvals): Promise<string> {
+  if (existsSync(options.runRoot)) throw new Error("eval-run-root-exists");
+  const baselineSha = spawnSync("git", ["-C", baselineRepo, "rev-parse", "HEAD^{commit}"],
+    { encoding: "utf8" }).stdout?.trim();
+  if (!baselineSha || !/^[a-f0-9]{40}$/.test(baselineSha)) throw new Error("eval-comparison-baseline-invalid");
+  const catalog = (repo: string) => evalCaseCatalog(join(repo, "plugins/vibe")).map(({ id }) => id);
+  const baselineCases = new Set(catalog(baselineRepo));
+  const candidateCases = catalog(options.repo);
+  const paired = candidateCases.filter((id) => baselineCases.has(id));
+  const selected = options.selectedCases?.length ? options.selectedCases : paired;
+  if (!selected.length || selected.some((id) => !paired.includes(id))) throw new Error("eval-comparison-selection-invalid");
+  const deadline = options.deadline ?? Date.now() + 3 * 60 * 60_000;
+  const evidence = [];
+  for (const runtime of options.runtimes ?? ["claude", "codex"]) {
+    const waves: ComparisonWave[] = [];
+    const artifacts: Array<{ baseline: string; candidate: string }> = [];
+    for (let ids = nextComparisonIds(waves, selected, repeats); ids.length;
+      ids = nextComparisonIds(waves, selected, repeats)) {
+      const runArm = (label: string, repo: string, pluginSha: string) => {
+        const suffix = [runtime, `wave-${waves.length + 1}`, label];
+        return run({ ...options, repo, pluginSha, deadline, runtimes: [runtime], selectedCases: ids,
+          runRoot: join(options.runRoot, ...suffix), outputDir: join(options.outputDir, ...suffix) });
+      };
+      const baseline = await runArm("baseline", baselineRepo, baselineSha);
+      const candidate = await runArm("candidate", options.repo, options.pluginSha);
+      const outcomes = (result: LocalEvalResult): Record<string, boolean> => {
+        const row = result.runtimes.find((item) => item.runtime === runtime);
+        return Object.fromEntries(row?.invalidReason ? [] : row?.result?.cases
+          .filter((item) => item.unavailableReason === undefined)
+          .map((item) => [item.id, item.passed]) ?? []);
+      };
+      waves.push({ baseline: outcomes(baseline.result), candidate: outcomes(candidate.result) });
+      artifacts.push({ baseline: baseline.jsonFile, candidate: candidate.jsonFile });
+    }
+    evidence.push({ runtime, waves, artifacts, verdicts: comparisonVerdicts(waves) });
+  }
+  const file = join(options.runRoot, "comparison.json");
+  writeFileSync(file, `${JSON.stringify({ baselineSha, candidateSha: options.pluginSha, evidence }, null, 2)}\n`,
+    { flag: "wx", mode: 0o600 });
+  return file;
 }
 
 /** Select retryable case failures while excluding invalid infrastructure runtimes. */

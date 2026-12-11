@@ -21,4 +21,10 @@ from the session's stopped profile. Relocate captures with
 `../vibe/scripts/control-evidence.mjs` into private Git storage. Return captures,
 console/page errors, network/API/IPC evidence and baseline comparisons with
 what each proves.
+
+For worktree Desktop inspection, launch through `pnpm control up desktop
+--mode e2e`, which supplies a throwaway profile and isolates collector data.
+Automated Desktop E2E uses the repository's displayless harness and fixture
+profile. Direct Electron, dev scripts and opening an app bundle can use the
+developer's profile.
 <!-- end: control-verification -->

@@ -930,7 +930,11 @@ def run_case(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="With a baseline, run both arms once, then repeat only disagreements twice. "
+        "The comparison.json report records whether each difference persists.",
+    )
     parser.add_argument("--plugin", type=Path, default=PLUGIN)
     parser.add_argument("--codex-bin", default="codex")
     parser.add_argument(
@@ -952,6 +956,10 @@ def main() -> int:
                              "and bind the provider through the real version check before each case")
     parser.add_argument("--concurrency", type=int, choices=[1, 2], default=2)
     parser.add_argument("--max-seconds", type=int, default=1800)
+    parser.add_argument("--baseline-plugin", type=Path, help="Plugin checkout to compare against")
+    parser.add_argument("--baseline-arm", choices=ARMS, help="Baseline installation mode (defaults to --arm)")
+    parser.add_argument("--baseline-source-sha", help="Exact baseline commit for a snapshot without .git")
+    parser.add_argument("--repeats", type=int, help="Run the full selection this many times per comparison arm")
     args = parser.parse_args()
     subject_plugin = args.plugin.resolve()
     selected = [
@@ -964,6 +972,20 @@ def main() -> int:
         parser.error("max-seconds must be positive")
     if args.source_sha is not None and not re.fullmatch(r"[a-f0-9]{40}", args.source_sha):
         parser.error("source-sha must be a full lowercase Git commit SHA")
+    if args.baseline_source_sha is not None and (
+        not args.baseline_plugin or not re.fullmatch(r"[a-f0-9]{40}", args.baseline_source_sha)
+    ):
+        parser.error("--baseline-source-sha requires --baseline-plugin and a full lowercase Git commit SHA")
+    comparing = bool(args.baseline_plugin or args.baseline_arm)
+    if args.repeats is not None and (not comparing or args.repeats < 1):
+        parser.error("--repeats requires a baseline and must be positive")
+    if comparing:
+        baseline = {case["name"] for case in cases((args.baseline_plugin or args.plugin) / "evals")}
+        if args.case and any(case["name"] not in baseline for case in selected):
+            parser.error("a selected case is absent from the baseline")
+        selected = [case for case in selected if case["name"] in baseline]
+        if not selected:
+            parser.error("no paired cases to compare")
     if args.list:
         print("\n".join(c["name"] for c in selected))
         return 0
@@ -985,6 +1007,62 @@ def main() -> int:
     output.chmod(0o700)
     print("Artifacts: " + str(output), flush=True)
     budget = Budget(args.max_seconds)
+    if comparing:
+        return run_comparison(args, output, budget, [case["name"] for case in selected])
+    metadata, results = run_selection(args, output, budget, selected)
+    return 0 if metadata["snapshot_unchanged"] and all(r["passed"] for r in results) else 1
+
+
+def comparison_policy(
+    waves: list[dict[str, dict[str, bool]]], selected: list[str], repeats: int | None,
+) -> dict[str, Any]:
+    """Ask the shared Node policy which cases to repeat and how to report paired results."""
+    return json.loads(subprocess.check_output(
+        ["node", str(Path(__file__).with_name("arm-comparison.mjs"))],
+        input=json.dumps(dict(waves=waves, selected=selected, **({"repeats": repeats} if repeats is not None else {}))),
+        text=True,
+    ))
+
+
+def run_comparison(args: argparse.Namespace, output: Path, budget: Budget, selected: list[str]) -> int:
+    """Run each paired arm in its own evidence directory within the invocation's budget."""
+    waves: list[dict[str, dict[str, bool]]] = []
+    runs_valid = True
+    wave_number = 1
+    retry = selected
+    while True:
+        wave: dict[str, dict[str, bool]] = {}
+        for name in ("baseline", "candidate"):
+            arm = argparse.Namespace(**vars(args))
+            if name == "baseline":
+                arm.arm = args.baseline_arm or args.arm
+                if args.baseline_plugin:
+                    arm.plugin = args.baseline_plugin
+                    arm.source_sha = args.baseline_source_sha
+            directory = output / f"wave-{wave_number}" / name
+            directory.mkdir(parents=True, mode=0o700)
+            case_set = [case for case in cases(arm.plugin / "evals") if case["name"] in retry]
+            metadata, results = run_selection(arm, directory, budget, case_set)
+            wave[name] = {
+                result["case"]: result["passed"] for result in results
+                if metadata["snapshot_unchanged"] and not result.get("infrastructure_invalid")
+            }
+            runs_valid &= len(wave[name]) == len(retry)
+        waves.append(wave)
+        policy = comparison_policy(waves, selected, args.repeats)
+        retry = policy["next"]
+        if not retry:
+            break
+        wave_number += 1
+    (output / "comparison.json").write_text(json.dumps(dict(waves=waves, verdicts=policy["verdicts"]), indent=2))
+    return 0 if runs_valid and all(waves[0]["candidate"].values()) else 1
+
+
+def run_selection(
+    args: argparse.Namespace, output: Path, budget: Budget, selected: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run and retain one snapshot and selection with the caller's remaining budget."""
+    started = time.monotonic()
     private_home: Path | None = None
     prior_handlers: dict[int, Any] = {}
     def interrupt(signum: int, _frame: Any) -> None:
@@ -1035,7 +1113,7 @@ def main() -> int:
                     selected,
                 )
             )
-        metadata["elapsed_seconds"] = round(args.max_seconds - budget.remaining(), 1)
+        metadata["elapsed_seconds"] = round(time.monotonic() - started, 1)
         metadata["snapshot_unchanged"] = snapshot_metadata(output) == snapshot
         metadata["usage"] = {
             key: sum(r["usage"].get(key, 0) for r in results)
@@ -1045,7 +1123,7 @@ def main() -> int:
         (output / "results.json").write_text(
             json.dumps(dict(run=metadata, cases=results), indent=2)
         )
-        return 0 if metadata["snapshot_unchanged"] and all(r["passed"] for r in results) else 1
+        return metadata, results
     finally:
         stop_active_processes()
         if private_home is not None:

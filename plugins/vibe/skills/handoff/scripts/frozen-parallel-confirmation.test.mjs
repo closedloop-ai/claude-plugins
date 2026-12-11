@@ -87,11 +87,12 @@ test("ISS-14476 keeps BLOCK on a missing render, reproduced difference, or mixed
   }
 });
 
-test("ISS-14476 preserves the historical single-worker block without creating an isolation receipt", async (t) => {
+test("ISS-15825 clears a single-worker transient frame without creating a parallel isolation receipt", async (t) => {
   const { result, story, primary } = await compare(t, { head: [changed, base, base], parallel: false });
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
+  assert.equal(story.outcome, FrozenOutcome.Identical);
   assert.equal(story.parallelConfirmation, undefined);
-  assert.equal(primary.visits.length, 5);
+  assert.deepEqual(primary.visits.map(({ origin }) => origin), [BASE, HEAD, BASE, BASE, BASE, HEAD, HEAD]);
 });
 
 test("ISS-14476 keeps a provisional block on its assigned non-primary worker", async (t) => {

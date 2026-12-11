@@ -88,7 +88,7 @@ function rejectedCreateStream(sent) {
   ].map((event) => JSON.stringify(event)).join("\n");
 }
 
-function cloudFixture(t, { refused = false, duplicate = false, rejected = 0 } = {}) {
+function cloudFixture(t, { refused = false, duplicate = false, rejected = 0, listTimesOut = false } = {}) {
   const fixture = makeHome("vibe-confirm-create-");
   t.after(fixture.cleanup);
   const worktree = path.join(fixture.root, "repo");
@@ -102,7 +102,8 @@ function cloudFixture(t, { refused = false, duplicate = false, rejected = 0 } = 
   const remote = (action, body, options = {}) => remoteTrigger(action, body, {
     ...options, home: fixture.home, run: (_command, args) => {
       const sent = JSON.parse(args[1].split("complete tool input:")[1].split("Do not call")[0]);
-      calls.push({ action, maxTurns: Number(args[args.indexOf("--max-turns") + 1]), sent, intents: readLedger(fixture.home).intents.map(({ token }) => token) });
+      const maxTurns = Number(args[args.indexOf("--max-turns") + 1]);
+      calls.push({ action, maxTurns, sent, intents: readLedger(fixture.home).intents.map(({ token }) => token) });
       if (action === "create" && (creates += 1) <= rejected) return { status: 1, stdout: rejectedCreateStream(sent), stderr: "" };
       let value;
       let head = "HTTP 200";
@@ -110,6 +111,9 @@ function cloudFixture(t, { refused = false, duplicate = false, rejected = 0 } = 
       if (action === "create") {
         head = refused ? "HTTP 400" : "HTTP 200 CREATE_TRIGGER_OUTCOME_CREATED";
         value = refused ? { error: { code: "environment_not_found" } } : { trigger: { id: "standing-fixture", mcp_connections: [] } };
+      } else if (action === "list" && refused) {
+        if (listTimesOut) return { status: null, error: Object.assign(new Error("list timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" };
+        value = { data: [routine("other-fixture", OTHER)] };
       } else if (action === "update") {
         // At the precise update boundary, create already exists durably without its intent.
         assert.equal(readLedger(fixture.home).standing?.id, "standing-fixture");
@@ -126,7 +130,8 @@ function cloudFixture(t, { refused = false, duplicate = false, rejected = 0 } = 
       } else {
         assert.fail("unexpected fixture operation " + action);
       }
-      const terminal = action === "create" ? { type: "result", subtype: "error_max_turns", is_error: true, num_turns: 3 }
+      const turnLimitReached = action === "create" || (action === "list" && maxTurns === 1);
+      const terminal = turnLimitReached ? { type: "result", subtype: "error_max_turns", is_error: true, num_turns: 3 }
         : { type: "result", subtype: "success", is_error: false };
       const events = [
         { type: "assistant", message: { content: [{ type: "tool_use", name: "RemoteTrigger", id: "verified", input: sent }] } },
@@ -134,7 +139,7 @@ function cloudFixture(t, { refused = false, duplicate = false, rejected = 0 } = 
         terminal,
       ];
       if (duplicate && action === "create") events.splice(2, 0, events[1]);
-      return { status: action === "create" ? 1 : 0, stdout: events.map(JSON.stringify).join("\n"), stderr: "" };
+      return { status: turnLimitReached ? 1 : 0, stdout: events.map(JSON.stringify).join("\n"), stderr: "" };
     },
   });
   const validate = (name = "unit") => {
@@ -158,8 +163,9 @@ test("ISS-14476 adopts a verified create after agent max-turn and reuses it for 
 
 test("ISS-14476 clears a confirmed environment refusal and never retries the create agent", async (t) => {
   const f = cloudFixture(t, { refused: true });
-  await assert.rejects(f.validate(), /environment_not_found.*Re-pin the environment for this account/);
-  assert.deepEqual(f.calls.map(({ action, maxTurns }) => [action, maxTurns]), [["create", 1]]);
+  await assert.rejects(f.validate(), new RegExp(`environment_not_found.*Re-pin the environment for this account.*${OTHER}`, "s"));
+  assert.deepEqual(f.calls.map(({ action, maxTurns }) => [action, maxTurns]), [["create", 1], ["list", 1]],
+    "the refusal allows one read-only lookup and never resends create");
   assert.deepEqual(readLedger(f.home).intents, []);
   assert.equal(readLedger(f.home).standing, null);
 });
@@ -208,9 +214,10 @@ test("ISS-14874 ROUTINE-3 a second refusal before running is thrown after exactl
 });
 
 test("ISS-14874 ROUTINE-3 ROUTINE-4 a real refusal still sends one create and keeps its stream, and a created routine keeps none", async (t) => {
-  const refused = cloudFixture(t, { refused: true });
+  const refused = cloudFixture(t, { refused: true, listTimesOut: true });
   await assert.rejects(refused.validate(), /environment_not_found/);
-  assert.deepEqual(refused.calls.map(({ action }) => action), ["create"], "a 4xx answer is never sent again");
+  assert.deepEqual(refused.calls.map(({ action, maxTurns }) => [action, maxTurns]), [["create", 1], ["list", 1]],
+    "even a timed-out lookup leaves the 4xx create at one attempt");
   assert.deepEqual(readLedger(refused.home).intents, []);
   const [kept, ...more] = keptStreams(refused.home);
   assert.deepEqual(more, []);

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, resolveClaudeEnvironment } from './cloud-environment.mjs';
+import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, createRefusal, resolveClaudeEnvironment } from './cloud-environment.mjs';
+import { confirmCloudEnvironment } from './cloud-validation-environment.mjs';
 import { pollTask, remoteTrigger, startClaude } from './cloud-worker.mjs';
 import { readLedger } from './cloud-routines.mjs';
 
@@ -120,6 +121,73 @@ test('a fired run that never appears is CLOUD_RUN_NOT_CREATED, naming GitHub, th
     assert.match(error.message, /Fix: give the Claude account access to acme\/local-fork by installing the Claude GitHub App on it, or by running \/web-setup in Claude Code; confirm env_01FromRequest \(request claudeEnvironment\)/);
     return true;
   });
+});
+
+test('ISS-15234 check and create refusal share account-scoped candidate guidance', (t) => {
+  const home = ledgerHome(t);
+  const env = { FLEET_HOME: fleetHome(t) };
+  const identity = { accountUuid: '11111111-1111-4111-8111-111111111111',
+    organizationUuid: '22222222-2222-4222-8222-222222222222' };
+  const account = { uuid: identity.accountUuid, organizationUuid: identity.organizationUuid };
+  const request = { claudeEnvironment: REQUEST_ENV };
+  const environmentPin = { ...identity, environmentId: REQUEST_ENV };
+  const candidates = ['env_Ready', 'env_Expired', 'env_Unknown', 'env_MissingTools'];
+  const inventory = { data: [...candidates, 'env_Ready', 'not an id']
+    .map((environment_id) => ({ job_config: { ccr: { environment_id } } })) };
+  const { remote, calls } = fakeRemote({ list: () => inventory });
+  const tool = { commit: 'a'.repeat(40), ref: 'refs/heads/main' };
+  const now = Date.now();
+  const record = (environmentId, at, scope = identity, display = true) => {
+    const checks = { workspace: true, nonRoot: true, ports: true, chromium: true, gitUtc: true,
+      pnpm: true, display };
+    assert.ok(confirmCloudEnvironment({ home, pin: { ...scope, environmentId }, environmentId,
+      tool, sessionId: 'cse_example', completed: true, now: at, outcome: {
+        name: 'cloud-capabilities', exitCode: 0,
+        stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: tool.commit, checks })}`,
+      } }));
+  };
+  record('env_Ready', now);
+  record('env_Expired', now - 9 * 60 * 60_000);
+  record('env_Unknown', now, { ...identity, organizationUuid: '33333333-3333-4333-8333-333333333333' });
+  record('env_MissingTools', now, identity, false);
+  const result = checkCloudSetup(request, { remote, env, home, account, environmentPin });
+  const use = result.checks.find((row) => row.check === 'environment-use');
+  assert.equal(result.ok, false);
+  assert.equal(use.code, CloudSetupError.EnvUnknown);
+  assert.match(use.detail, /env_Ready \(current lane-tool measurements verified\)/);
+  assert.match(use.detail, /env_Expired \(lane-tool measurements expired\)/);
+  assert.match(use.detail, /env_Unknown \(no lane-tool measurements/);
+  assert.match(use.detail, /env_MissingTools \(current lane-tool measurements incomplete or failed\)/);
+  assert.match(use.detail, /Recommended pin: env_Ready/);
+  for (const id of candidates) {
+    assert.ok(use.detail.includes(`VIBE_CLOUD_CLAUDE_ENV=${id} node '`), id);
+  }
+  assert.doesNotMatch(use.detail, /not an id/);
+  const refusalCalls = [];
+  const refusal = createRefusal(Object.assign(httpError(404), { apiCode: 'environment_not_found' }),
+    resolveClaudeEnvironment(request, { env }), (action, payload, options) => remoteTrigger(action, payload, {
+      ...options,
+      run: (_command, args) => {
+        refusalCalls.push([action, args[args.indexOf('--max-turns') + 1], options.retryTimeouts]);
+        const stdout = [
+          { message: { content: [{ type: 'tool_use', name: 'RemoteTrigger', id: 'one', input: { action: 'list' } }] } },
+          { message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: `HTTP 200\n${JSON.stringify(inventory)}` }] } },
+          { type: 'result', subtype: 'error_max_turns', is_error: true },
+        ].map((event) => JSON.stringify(event)).join('\n');
+        return { status: 1, stdout, stderr: '' };
+      },
+    }), { home, identity });
+  assert.equal(refusal.code, use.code);
+  assert.ok(refusal.message.endsWith(use.detail.split('Environments in use')[1]));
+  assert.deepEqual(refusalCalls, [['list', '1', false]]);
+  const mismatched = checkCloudSetup(request, { remote, env, home, account,
+    environmentPin: { ...environmentPin, environmentId: 'env_Ready' } });
+  assert.equal(mismatched.checks.find((row) => row.check === 'account-pin').ok, false);
+  assert.equal(mismatched.checks.find((row) => row.check === 'environment-use').detail, use.detail);
+  record('env_Expired', now);
+  assert.doesNotMatch(checkCloudSetup(request, { remote, env, home, account, environmentPin })
+    .checks.find((row) => row.check === 'environment-use').detail, /Recommended pin/);
+  assert.deepEqual(calls.map(({ action }) => action), ['list', 'list', 'list']);
 });
 
 test('the setup check reports each environment and API result with its fix, and what it cannot check', (t) => {

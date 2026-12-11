@@ -25,7 +25,7 @@ import { codexEvalBudgetSeconds, codexEvalRunnerPath, confirmedNightlyRegression
   deterministicNightlyFailures, evalCaseIds,
   deliverPendingRegressionReports, evalModelProcessEnv, failedCases,
   preserveClaudeReplies, recoverPendingNightlyPublications,
-  runLocalEvals, runT2Evals,
+  runLocalEvalComparison, runLocalEvals, runT2Evals,
   stageFocusedClaudeEvalCases, unavailableNightlyCases } from "./eval-driver.ts";
 import { finishNightly, main as runEvalNightly, reportNightlyInfrastructureFailure,
   SystemNightlyCommands } from "./eval-nightly.ts";
@@ -65,6 +65,39 @@ test("model evals are local-only and use two failure retries", () => {
   assert.equal(EVAL_POLICY.failureReruns, 2);
   assert.throws(() => requireDeveloperMachine({ GITHUB_ACTIONS: "true" }), /forbidden-in-ci/);
   assert.doesNotThrow(() => requireDeveloperMachine({ CI: "false" }));
+});
+
+test("ISS-14072 vibe-bench reruns only disagreements and supports explicit full repeats", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-compare-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const selected = evalCaseCatalog(join(REPO_ROOT, "plugins/vibe")).slice(0, 3).map(({ id }) => id);
+  const [stable, noisy, consistent] = selected;
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" }).trim();
+  const calls: string[][] = [];
+  const run: typeof runLocalEvals = async (options) => {
+    const ids = options.selectedCases!;
+    const candidate = options.runRoot.endsWith("/candidate");
+    const retry = !options.runRoot.includes("/wave-1/");
+    calls.push(ids);
+    const cases = ids.map((id) => ({ id, failedGraders: [], skippedGraders: [],
+      passed: !candidate || id === stable || (id === noisy && retry) }));
+    mkdirSync(options.runRoot, { recursive: true });
+    const fake = { runtimes: [{ runtime: "codex", invalidReason: null, result: { cases } }] };
+    return { result: fake as unknown as LocalEvalResult, jsonFile: join(options.outputDir, "result.json"),
+      reportFile: "", claudeKeptFolders: { reported: 0, removed: 0, remaining: [] } };
+  };
+  const options = { repo: REPO_ROOT, pluginSha: sha, runRoot: join(root, "run"), outputDir: root,
+    claudeExecutable: "claude", codexExecutable: "codex", uvExecutable: "uv",
+    selectedCases: selected, runtimes: ["codex" as const] };
+  const file = await runLocalEvalComparison(options, REPO_ROOT, undefined, run);
+  assert.deepEqual(calls, [selected, selected, ...Array(4).fill([noisy, consistent].sort())]);
+  const report = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.fromEntries(report.evidence[0].verdicts.map(
+    ({ id, verdict }: { id: string; verdict: string }) => [id, verdict])),
+  { [noisy]: "noise", [consistent]: "consistent-difference" });
+  calls.length = 0;
+  await runLocalEvalComparison({ ...options, runRoot: join(root, "full") }, REPO_ROOT, 2, run);
+  assert.deepEqual(calls, Array(4).fill(selected));
 });
 
 test("model processes inherit only the explicit environment allow-list", () => {
@@ -215,10 +248,10 @@ function withCodexModel(artifact: EvalBaselineArtifact, model: string): EvalBase
 test("case skills come from actual invocations", () => {
   const vibeDir = join(import.meta.dirname, "../../../plugins/vibe");
   const catalog = evalCaseCatalog(vibeDir);
-  assert.equal(catalog.length, 127);
+  assert.equal(catalog.length, 128);
   assert.deepEqual(Object.fromEntries(["vibe", "handoff", "fleet-orchestrator", "pr-takeover"].map((skill) =>
     [skill, catalog.filter((item) => item.skill === skill).length])),
-  { vibe: 78, handoff: 31, "fleet-orchestrator": 12, "pr-takeover": 6 });
+  { vibe: 78, handoff: 32, "fleet-orchestrator": 12, "pr-takeover": 6 });
   assert.throws(() => skillFromPrompt("no invocation"), /skill-invocation-invalid/);
 });
 

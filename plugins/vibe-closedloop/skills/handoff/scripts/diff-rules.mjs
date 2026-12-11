@@ -163,7 +163,8 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   const blocking = [];
   const requiredTests = [];
   const requiredChecks = [];
-  const logged = (prefix, file) => changeLog.split("\n").some((line) => line.includes(prefix) && (file === undefined || line.includes(file)));
+  const logLines = changeLog.split("\n");
+  const logged = (prefix, file) => logLines.some((line) => line.includes(prefix) && (file === undefined || line.includes(file)));
   const add = (rule, file, line, problem, fix) => blocking.push({ rule, file, line, problem, fix });
   const live = files.filter((file) => file.status !== "D");
   checkSourceLineCeiling(files, repo, add);
@@ -214,17 +215,17 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
     });
   }
   checkHighRiskBatchChanges(live, changeLog, repo, add, requiredTests);
-  checkOwnerTestRules(live, changeLog, repo, add, requiredTests);
+  checkOwnerTestRules(live, changeLog, logLines, repo, add, requiredTests);
   if (rules.desktopLane) checkDesktopLane(live, repo, logged, add, rules);
   checkTicketedComments(files, repo, logged, add, rules);
   checkCommentRules(live, repo, add);
   checkStories(live, files, repo, logged, add);
-  checkFrozenRenders(classified, repo, changeLog, add);
+  checkFrozenRenders(classified, repo, logLines, add);
   checkLostStoryIds(files, repo, logged, add);
   checkCopyProvenance(live, files, repo, logged, add);
   const storyConfig = readStorybookRules(repo.head)?.config;
   const productFiles = live.filter((file) => !STORY_FILE.test(file.path) && !isStorySupportFile(file.path, storyConfig));
-  checkNewControls(productFiles, files, changeLog, add, rules);
+  checkNewControls(productFiles, files, logLines, add, rules);
   checkSharedCapabilityOwners(productFiles, changeLog, repo, add, rules);
   for (const problem of visualBaselineLedgerProblems(changeLog, live.filter((file) => isVisualBaseline(file.path)).map((file) => file.path))) {
     const file = problem.slice(0, problem.indexOf(":"));
@@ -305,7 +306,7 @@ function commentOnlyChange(file, repo) {
 }
 
 /** Repository-owned UI bug rules must stay source-bound and cover every mounted shell a behavior change reaches. */
-function checkOwnerTestRules(files, changeLog, repo, add, requiredTests) {
+function checkOwnerTestRules(files, changeLog, logLines, repo, add, requiredTests) {
   const rules = repo.rules?.ownerTestRules;
   if (!rules || !rules.bugSignal.test(changeLog)) return;
   const uiChanges = files.filter((file) => rules.paths.test(file.path) && !commentOnlyChange(file, repo));
@@ -319,7 +320,7 @@ function checkOwnerTestRules(files, changeLog, repo, add, requiredTests) {
       continue;
     }
     const added = files.find((file) => file.status === "A" && requirement.tests.test(file.path));
-    const record = changeLog.split("\n").find((line) => line.includes(`Owner test: ${requirement.owner}:`));
+    const record = logLines.find((line) => line.includes(`Owner test: ${requirement.owner}:`));
     const recordedTest = record ? /:\s*test\s+(\S+)\s*$/.exec(record)?.[1] : null;
     if (added) requiredTests.push({ path: added.path, reason: requirement.sentence });
     else if (recordedTest && requirement.tests.test(recordedTest) && repo.head(recordedTest) !== null) {
@@ -361,12 +362,12 @@ function controlSignals(file, removedMounts) {
 }
 
 /** A newly wired control needs a cited criterion or ruling that names it on this surface. */
-function checkNewControls(files, allFiles, changeLog, add, { criterionSource }) {
+function checkNewControls(files, allFiles, logLines, add, { criterionSource }) {
   const moved = movedMounts(allFiles);
   for (const file of files.filter((entry) => COPY_FILE.test(entry.path) && !isTestFile(entry.path) && !STORY_FILE.test(entry.path))) {
     for (const [signal, line] of controlSignals(file, moved)) {
       const prefix = `Control: ${file.path}: ${signal}:`;
-      const record = changeLog.split("\n").find((entry) => entry.trimStart().startsWith(prefix));
+      const record = logLines.find((entry) => entry.trimStart().startsWith(prefix));
       const cited = new RegExp(String.raw`^\s*[^:\n]+:\s*(?:${criterionSource}\s+(?:AC(?:-?\d+)?|acceptance criterion|ruling)\b|operator ruling\b)`, "i");
       if (!record || !cited.test(record.slice(record.indexOf(prefix) + prefix.length))) {
         add("control-provenance", file.path, line, `newly enables ${signal} with no surface-specific ticket acceptance criterion or ruling`, `remove it, or record \`Control: ${file.path}: ${signal}: <surface>: <ticket AC or ruling that names this control on that surface>\`; "preserve" in another mode is not authorization`);
@@ -394,7 +395,7 @@ function componentImports(source) {
     const defaultName = clause.split(/[,{]/)[0].trim();
     if (defaultName && !defaultName.startsWith("*")) names.push(defaultName);
     const start = lineOf(match.index);
-    const end = start + match[0].split("\n").length - 1;
+    const end = lineOf(match.index + match[0].length);
     imports.push({ source: match[2], names, start, end });
   }
   return imports;
@@ -549,7 +550,7 @@ function checkStories(files, allFiles, repo, logged, add) {
  * evidence; a byte-identical story file is not enough. Edits to the story file
  * itself are the inventory's `v1Stories` and `compileOnlyV1Repairs`.
  */
-function checkFrozenRenders(files, repo, changeLog, add) {
+function checkFrozenRenders(files, repo, logLines, add) {
   // A ticket-authorized move or retirement is no longer frozen, so its render is not held to main's.
   const stories = repo.frozenStories().filter((story) => !repo.frozenStoryMoves?.has(story));
   if (stories.length === 0) {
@@ -575,7 +576,7 @@ function checkFrozenRenders(files, repo, changeLog, add) {
       && expectedStates.every((state, index) => state === recordedStates[index]);
     return Boolean(base && inputs && exactFiles && exactStates) && repo.frozenInputs(base, affected) === inputs;
   };
-  const recorded = changeLog.split("\n").some((line) => line.includes(prefix) && line.includes(": frozen-render.mjs ") && current(line));
+  const recorded = logLines.some((line) => line.includes(prefix) && line.includes(": frozen-render.mjs ") && current(line));
   if (affected.length && !recorded) {
     add("frozen-render", affected[0], 1, `${affected.length} frozen v1.0 story files render files this diff changed: ${affected.join(", ")}`, `run handoff's scripts/frozen-render-gate.mjs as its own shell step, never a capture of your own; on FROZEN PASS it records the \`Frozen render unchanged\` line itself, on FROZEN BLOCK keep the frozen renders unchanged; rerun it only when qa-impact.mjs names one of these story states or its dependency inputs changed`);
   }

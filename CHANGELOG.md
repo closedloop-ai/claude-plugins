@@ -4,9 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.140
+### vibe v1.1.142
 
-Plugin Markdown is about 1,340 words shorter than v1.1.139, excluding the generated ClosedLoop edition.
+Plugin Markdown is about 1,340 words shorter than v1.1.141, excluding the generated ClosedLoop edition.
 
 #### Fixed
 
@@ -14,6 +14,47 @@ Plugin Markdown is about 1,340 words shorter than v1.1.139, excluding the genera
 - ISS-15827: Let fleet writers follow the checked-out branch and brief ticket while keeping session history. Remove the manual branch and ticket reassignment commands.
 - ISS-15827: Put the fleet reload first in Claude Code's compaction summary and preserve open numbered questions, worker threads and heads, and outstanding promises.
 - ISS-15827: Show local board status while provider probes are pending, and refresh stale worker-check findings when an ETA changes.
+- Fleet: fleet.sh keeps a 120-second plugin inventory budget instead of failing every turn on a slow `codex plugin list` (ISS-13844).
+- Fleet: `fleet.sh remote slot heavy` runs detached, so a dropped ssh session no longer kills the heavy run (ISS-14027).
+- Fleet: the watcher's Claude usage read survives a slow /usage (ISS-13821). A same-owner run holding a heavy slot no longer deadlocks on frozen-render's own slot request (ISS-13773).
+- Fleet: a Claude worker's whole report is kept when its structured result fails (ISS-14035). A restored Claude writer keeps its granted graph tools (ISS-13802).
+- Fleet: partial fixes for WRITER_BUSY and launcher setup (ISS-14116), the turn cap while checks wait on load (ISS-14106), default-branch resolution (ISS-14022) and stale chat bindings (ISS-14036).
+
+### vibe v1.1.141
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.140, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+- Cloud worker: a stale Claude cloud pin now names the working environment and the exact pin command, in both `check` and create refusals (ISS-15234). A refused create makes one read-only routine list call to diagnose it, and the create is never resent.
+- Cloud worker: an optional implementation plan is bound into both cloud briefs, and the imported Claude result ref is lease-deleted after import, with a retry from its receipt (ISS-14438, ISS-14165).
+- Evals: the isolated Codex writer's model is pinned in configuration, not the prompt (ISS-13759). Upgrade evals keep sanitized Claude install diagnostics (ISS-14210).
+- Evals: one pass per arm, then reruns only of cases that disagree, shared across both runners (ISS-14072). Retained verdicts were compared for the 1.1.114 failures (ISS-15025), and per-phase cost was accounted for ISS-15023.
+- Handoff: mutation-proof refusals name both the runner frame path and the expected repo path, in place of the generic exact-assertion message (ISS-14056). Large Git diffs reach the PR-facts reader whole (ISS-13828).
+- Handoff inventory shares one line index across its scans, for large diffs (ISS-14325).
+- Pre-PR lanes reuse a verified failure while the same main commit holds (ISS-15232, ISS-14387).
+- Guardrails and lockfile recovery use reproducible install evidence instead of an install receipt (ISS-14168).
+
+#### Added
+- `pixel-parity` skill: exact PNG comparison that shares the frozen-render comparator (ISS-13172).
+- Advisory Storybook-over-E2E guidance and E2E timing findings (ISS-14079, ISS-15186). Timing findings come from a `fixedTestWaits` scan in the bundled QA-impact parser.
+
+### vibe-closedloop-provider v1.0.19
+
+#### Changed
+- Handoff UI reference: Desktop inspection in a worktree launches through `pnpm control up desktop --mode e2e` with a throwaway profile, never the developer's own profile (ISS-13910).
+
+### vibe v1.1.140
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15825: Attribute a reachable pnpm snapshot's `optional: true` change to the dependency upgrade, including when its dependency edges also change.
+- ISS-15825: Discover main-sync lanes through the repository's current `laneCiCommand` export and identify it by name if it is missing.
+- ISS-15825: Prepare frozen-render base worktrees in vibe's private state directory, outside Git metadata, so Storybook source scanning honors ignore rules.
+- ISS-15825: Strip ANSI color codes from play failure messages before applying the recording length limit.
+- ISS-15825: Confirm pixel-only head differences with two additional renders and clear a transient frame when both match the base.
+- ISS-15825: Single-worker pixel mismatches get two head confirmation renders; parallel runs keep their provisional block and isolation receipt (ISS-14476), and matching stories still take one base and one head render (ISS-14395).
 
 ### vibe v1.1.139
 

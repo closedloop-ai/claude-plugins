@@ -197,6 +197,42 @@ function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
     && validSourceIdentity(witness.importedSource);
 }
 
+/**
+ * Remove the exact Claude result ref witnessed by import. The receipt and
+ * witness retain the retry target, and the lease protects later ref updates.
+ */
+export function cleanImportedResultBranch(request, receipt, { run = runCommand, repository = verifyRepository } = {}) {
+  if (receipt?.provider !== "claude" || !existsSync(importWitnessPath(request.worktree))) return null;
+  const branch = receipt.resultBranch;
+  if (branch !== request.branch || !/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch)) return null;
+  const dispatchRepository = receipt.resultRepository ?? request.repository;
+  if (!dispatchRepository) return { branch, status: "pending", reason: "the dispatch did not record its repository" };
+  let commit;
+  try {
+    const witness = JSON.parse(readFileSync(importWitnessPath(request.worktree), "utf8"));
+    const receiptBytes = readFileSync(receiptPath(request.worktree, request.ticket));
+    if (!isDeepStrictEqual(receipt, JSON.parse(receiptBytes.toString("utf8"))) ||
+      !importMatchesReceipt(witness, receipt, request.ticket, receiptBytes)) return null;
+    commit = witness.result.commit;
+    const remote = `https://github.com/${repository(request.worktree, dispatchRepository)}.git`;
+    const ref = `refs/heads/${branch}`;
+    const gitRemote = (...args) => run("git", ["-C", request.worktree, ...args],
+      { cwd: request.worktree, timeout: COMMAND_MS });
+    const observed = gitRemote("ls-remote", "--exit-code", "--refs", remote, ref);
+    if (observed.status === 2) return { branch, commit, status: "removed" };
+    if (observed.status !== 0) return { branch, commit, status: "pending", reason: "could not read the remote result ref" };
+    if (observed.stdout.trim() !== `${commit}\t${ref}`) {
+      return { branch, commit, status: "pending", reason: "the remote tip differs from the imported commit" };
+    }
+    const removed = gitRemote("push", `--force-with-lease=${ref}:${commit}`, remote, `:${ref}`);
+    return removed.status === 0 ? { branch, commit, status: "removed" }
+      : { branch, commit, status: "pending", reason: "the leased result ref deletion failed" };
+  } catch {
+    return { branch, commit, status: "pending", reason: commit
+      ? "could not reach the verified dispatch repository" : "could not read the dispatch receipt and import witness" };
+  }
+}
+
 /** Return cloud evidence proven to belong to the recorded merged PR, ready for archival. */
 export function importedBranchState(worktree, ticket, head) {
   const witnessFile = importWitnessPath(worktree);
