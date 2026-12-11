@@ -72,8 +72,10 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
   const problems = result.costProblems.length
     ? costOverride({ result, evidence, git, binding, program, bodyText, verifyReply, policy, worktree })
     : result.problems;
+  if (problems.length && result.costProblems.length) problems.push(...result.costProblems);
   const reviewed = createHash("sha256").update(JSON.stringify([comparison.base, comparison.head, evidence.workload, evidence.cost])).digest("hex");
   return { ...comparison, evidence, reviewFinding: `database-evidence-${reviewed}`,
+    notApplicable: result.notApplicable, ...(result.costApplicability !== undefined ? { costApplicability: result.costApplicability } : {}),
     ...(program ? { program } : {}), problems };
 }
 

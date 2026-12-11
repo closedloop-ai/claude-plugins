@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
@@ -88,14 +88,28 @@ function laneFile(directory, lane, suffix) {
   return path.join(directory, `lane-${lane}.${suffix}`);
 }
 
-export function recordManagedLaneStart(directory, lane) {
-  writeFileSync(laneFile(directory, lane, "started"), "", { flag: "wx", mode: 0o600 });
+/** Record the private stream locations before spawning the lane. */
+export function recordManagedLaneStart(directory, lane, streamFiles) {
+  writeFileSync(laneFile(directory, lane, "started"), JSON.stringify({ streamFiles }), { flag: "wx", mode: 0o600 });
 }
 
 export function recordManagedLaneEnd(directory, result) {
   const file = laneFile(directory, result.name, "json");
   writeFileSync(file + ".pending", JSON.stringify(result), { flag: "wx", mode: 0o600 });
   renameSync(file + ".pending", file);
+}
+
+function interruptedStreams(directory, start) {
+  const files = start && JSON.parse(start).streamFiles;
+  if (!files) return {};
+  const root = realpathSync(directory);
+  for (const [channel, suffix] of [["stdout", ".out"], ["stderr", ".err"]]) {
+    const file = files[channel];
+    if (typeof file !== "string" || !/^\d+$/.test(path.basename(file, suffix)) || !file.endsWith(suffix) ||
+        path.dirname(path.dirname(file)) !== root || !/^streams-[A-Za-z0-9]{6}$/.test(path.basename(path.dirname(file))) ||
+        !existsSync(file) || !lstatSync(file).isFile() || realpathSync(file) !== file) return {};
+  }
+  return { streamFiles: files };
 }
 
 /** Keep already completed lanes and derive not-run outcomes from the stopped runner's own records. */
@@ -105,7 +119,10 @@ export function interruptedManagedLanes(directory, lanes, setupResults) {
     if (setup.has(name)) return setup.get(name);
     try { return JSON.parse(readFileSync(laneFile(directory, name, "json"), "utf8")); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
-    const reason = existsSync(laneFile(directory, name, "started")) ? INTERRUPTED_LANE : UNSTARTED_LANE;
-    return { name, exitCode: null, notRun: reason, stdoutTail: "", stderrTail: "", diagnosis: reason };
+    const startFile = laneFile(directory, name, "started");
+    const started = existsSync(startFile);
+    const reason = started ? INTERRUPTED_LANE : UNSTARTED_LANE;
+    const streams = started ? interruptedStreams(directory, readFileSync(startFile, "utf8")) : {};
+    return { name, exitCode: null, notRun: reason, stdoutTail: "", stderrTail: "", diagnosis: reason, ...streams };
   });
 }

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
@@ -76,10 +77,11 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
   mkdirSync(reporterRoot, { recursive: true });
   for (const name of reporterFiles) writeFileSync(path.join(reporterRoot, name), readFileSync(new URL(name, import.meta.url)));
-  git(worktree, ["add", "tools"], f.home);
+  writeFileSync(path.join(worktree, "interrupted.mjs"), 'console.log("FAIL preserves the test name"); console.error("test failure detail"); await new Promise(resolve => setTimeout(resolve, 2000));');
+  git(worktree, ["add", "tools", "interrupted.mjs"], f.home);
   git(worktree, ["commit", "-m", "fixture reporter"], f.home);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "b".repeat(64);
-  const lanes = ["api", "integration"].map(name => ({ name, command: "node --version" }));
+  const lanes = [{ name: "api", command: "node --version" }, { name: "integration", command: "node interrupted.mjs" }];
   const plan = { commit, lanes, batches: [[0], [1]], batchKey: key,
     reporter: { tool: commit, root: "tools", files: reporterFiles, key, repository, probe: -1, frozen: [] } };
   const directory = path.join(env.TMPDIR, "vibe-validation-" + createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16));
@@ -95,15 +97,41 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   assert.match(ok("lanes-0"), /CLOUD_HOST_LANE_FINISHED [a-f0-9]{64} 0 0 \d+/);
   assert.match(call("lanes-0").stderr, /already started/);
   assert.equal(readFileSync(runner + ".lanes-0.exit", "utf8"), "0\n");
-  // Represent the second task being killed after it claimed its lane.
-  writeFileSync(runner + ".lanes-1.started", JSON.stringify({ pid: 2147483647 }));
-  writeFileSync(path.join(directory, "lane-integration.started"), "");
+  // Kill only the fixture runner while the finite fixture lane is still executing.
+  const active = spawn(process.execPath, ["--import", linux, runner, "lanes-1"], { cwd: worktree, env, stdio: "ignore" });
+  const stopped = new Promise(resolve => active.once("exit", resolve));
+  try {
+    const manifest = path.join(directory, "lane-integration.started");
+    const deadline = Date.now() + 8000;
+    let output;
+    while (Date.now() < deadline && active.exitCode === null) {
+      if (existsSync(manifest)) {
+        const record = readFileSync(manifest, "utf8");
+        const streams = record && JSON.parse(record).streamFiles;
+        if (streams && existsSync(streams.stdout) && existsSync(streams.stderr) && readFileSync(streams.stderr, "utf8")) {
+          assert.match(streams.stdout, /\.out$/);
+          output = readFileSync(streams.stdout, "utf8");
+          break;
+        }
+      }
+      await delay(20);
+    }
+    assert.equal(active.exitCode, null, "the output is readable before the lane exits");
+    assert.match(output, /FAIL preserves the test name/);
+    assert.equal(existsSync(runner + ".lanes-1.exit"), false);
+  } finally {
+    active.kill("SIGKILL");
+    await stopped;
+  }
   assert.match(call("report").stderr, /wait for every lane batch/);
   const published = ok("report-interrupted");
-  const encoded = /^VIBE_OUTCOMES_V1 (\S+)$/m.exec(published);
-  assert.ok(encoded);
+  const encoded = /^VIBE_OUTCOMES_V1 (\S+)(?: |$)/m.exec(published);
+  assert.ok(encoded, published);
   const outcome = decodeOutcomes(encoded[1], { key, commit, repository, names: lanes.map(({ name }) => name), probe: -1 });
   assert.deepEqual(outcome.lanes.map(({ exitCode }) => exitCode), [0, null]);
+  const diagnostics = / VIBE_VALIDATION_FAILURES (\S+)/.exec(published);
+  assert.ok(diagnostics, published);
+  assert.match(Buffer.from(diagnostics[1], "base64url").toString("utf8"), /FAIL preserves the test name/);
   const record = /^CLOUD_HOST_LANES (\{.*\})$/m.exec(published);
   assert.ok(record);
   const { directory: saved, count } = JSON.parse(record[1]);
@@ -113,6 +141,8 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   assert.equal(result(0).exitCode, 0);
   assert.equal(result(1).exitCode, null);
   assert.match(result(1).notRun, /killed or interrupted/);
+  assert.match(readFileSync(path.join(saved, "1.stdout"), "utf8"), /FAIL preserves the test name/);
+  assert.match(readFileSync(path.join(saved, "1.stderr"), "utf8"), /test failure detail/);
 });
 
 test("ISS-14023 names the rejected Turbo descendant instead of the working launcher", t => {

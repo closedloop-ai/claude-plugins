@@ -359,7 +359,7 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false } 
     ...phases.map(phase => `node ${target} ${phase}`),
     ...(batches ? [
       `Run each command above as its own Bash call, in order. Stop if the tooling check fails. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
-      `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, run \`node ${target} report-interrupted\` once instead of the remaining phases. It publishes recorded outcomes and marks interrupted lanes not-run. Do not kill, restart or replace any runner call.`,
+      `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, read the ${HOST_LANE_PROGRESS} lines from ${target}.progress, then run \`node ${target} report-interrupted\` once instead of the remaining phases. The checkpoints and the recovered report are partial results. Keep them in the run log, and keep raw lane output private. Do not kill, restart or replace any runner call.`,
     ] : [`Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
       ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. Do not cancel the Bash task or start a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
     ]),
@@ -396,7 +396,7 @@ export function boundProbeReceipt(file, lanes, state, env) {
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
 export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, pool, signal, remote, timeoutMs,
-  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, warnings = [], freshProbe = false }) {
+  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, resumeCommand, warnings = [], freshProbe = false }) {
   const state = ledger();
   const pin = state.environmentPin;
   const binding = pin ?? (pool ? { accountUuid: pool.accountUuid, environmentId: env.id } : null);
@@ -459,21 +459,34 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
         return launching(launch,requirements);
       }, launchRefused);
       const pinBinding = binding ? { accountUuid: binding.accountUuid, ...(binding.organizationUuid ? { organizationUuid: binding.organizationUuid } : {}) } : {};
-      started = { ...started, ...pinBinding, requestDigest: digest, commit: request.commit, laneKeys, ...(warnings.length ? { warnings } : {}) };
+      started = { ...started, status: started.status ?? "running", ...pinBinding, requestDigest: digest, commit: request.commit, laneKeys,
+        ...(warnings.length ? { warnings } : {}) };
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
     }
     // Older archival receipts used the final report as their completion record.
     const completed = started.status === "completed" && (started.completionConfirmed || started.validationReport || started.outcomeTransport === undefined);
-    const finished = completed ? started : await poll(started);
+    const watch = (receipt) => ({ sessionId: receipt.sessionId ?? null, runId: receipt.runId ?? receipt.taskId, resume: resumeCommand });
+    if (!completed && resumeCommand) writeAtomic(file, { ...started, watch: watch(started) });
+    const finished = completed ? started : await poll(started, (sessionId) => {
+      started.sessionId = sessionId;
+      if (resumeCommand) writeAtomic(file, { ...started, watch: watch(started) });
+    });
+    if (TERMINAL.has(finished.status)) {
+      delete finished.watch;
+      delete finished.idleEventAt;
+    }
+    else if (resumeCommand) finished.watch = watch(finished);
     if (finished.status === "archived" && finished.sessionId && finished.initError === undefined) finished.initError = archiveProblem(finished.sessionId);
+    if (finished.status !== "completed" && finished.laneProgress?.length) finished.partialValidation = partialValidation(finished);
     writeAtomic(file, { ...finished, laneKeys });
-    if (started.status !== finished.status) await mark(finished);
+    if (started.status !== finished.status && TERMINAL.has(finished.status)) await mark(finished);
     if (finished.status !== "completed") throw validationEnded(finished, endedDetail);
     let result = finished.validationReport;
     if (!result) {
       try { result = await parse(finished); }
       catch (error) {
+        if (finished.laneProgress?.length) finished.partialValidation = partialValidation(finished);
         // An unreadable log can be fetched again for the completed run. A refused probe report requires a new measurement.
         if (canonicalProbe(lanes) && !error?.pollReadFailed) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
         else if (error?.missingPublication || finished.laneProgress?.length) writeAtomic(file, {
@@ -482,6 +495,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
         throw error;
       }
       await onReport(result, finished);
+      delete finished.partialValidation;
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
     }
     const artifact = result.artifact ? artifactReader(request, result.artifact) : null;
@@ -493,9 +507,15 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
   }));
 }
 
+/** Checkpoints describe only the lanes observed before final publication. */
+function partialValidation(receipt) {
+  return { status: "partial", passed: false, lanes: receipt.laneProgress };
+}
+
 /** Surface archived setup failures under the same named error as the setup check. */
 function validationEnded(receipt, detail, saved = false) {
-  const message = `cloud validation ${saved ? "already ended: " : "ended "}${detail(receipt)}`;
+  const message = `cloud validation ${saved ? "already ended: " : "ended "}${detail(receipt)}` +
+    (receipt.partialValidation ? `; ${receipt.partialValidation.lanes.length} partial lane checkpoint(s) saved in its receipt` : "");
   return receipt.status === "archived" && receipt.initError
     ? Object.assign(new Error(message), { code: "CLOUD_ENV_SETUP_FAILED" })
     : new Error(message);

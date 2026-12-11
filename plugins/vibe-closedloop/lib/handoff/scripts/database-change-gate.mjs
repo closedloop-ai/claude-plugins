@@ -11,6 +11,7 @@ const TEST = /(?:^|\/)(?:__tests__|__mocks__|fixtures|tests?)\/|\b(?:test|spec|f
 const DB_PATH = /(?:^|\/)(?:database|db|prisma|migrations?|sql|query-services?|cron)(?:\/|$)|\.(?:sql|prisma)$|(?:^|\/)(?:[^/]+[-_.])?(?:sql|queries|query|cron|schema|migration)\.[cm]?[jt]sx?$/i;
 const WORKFLOW = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
 const DB_CONFIG = /(?:^|\/)(?:vercel\.json|wrangler\.(?:toml|jsonc?)|[^/]*(?:schedule|cron)[^/]*\.(?:ya?ml|json|toml))$/i;
+const LIVE_DB_PATH = /(?:^|\/)(?:routes?|crons?|jobs?|desktop|schemas?|migrations?)(?:\/|\.|$)|\.prisma$/i;
 const DB_CODE = /\b(?:SELECT\s+[\s\S]{0,500}?\s+FROM|INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+[\w."']+\s+SET|(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX)|NOT\s+EXISTS\s*\(|PrismaClient|prisma\s*\.\s*(?:sql|raw|join|empty)\b)|\.\s*\$(?:queryRaw(?:Unsafe)?|executeRaw(?:Unsafe)?|transaction)\b|['"](?:@prisma\/client|drizzle-orm(?:\/[^'"]*)?|sequelize|typeorm|knex|kysely|sqlalchemy|psycopg(?:2)?|pg)['"]|\.\s*(?:findUnique(?:OrThrow)?|findFirst(?:OrThrow)?|findMany|findByPk|createMany(?:AndReturn)?|updateMany(?:AndReturn)?|deleteMany|upsert|groupBy)\s*(?:\?\.)?\s*\(|\b(?:prisma|orm|db|tx|trx|client)\s*(?:\?\.|\.)[\w\s$.?]*(?:\.\s*)?(?:aggregate|count|query|execute|select|insert|update|delete|create)\s*\(/i;
 const SCHEDULE = /\b(?:cron|crons|schedule|scheduled|crontab|CronJob|cronSchedule)\b/i;
 const IMPORT = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"]([^'"\r\n]+)['"]/g;
@@ -194,34 +195,47 @@ function workloadProblems(workload, comparison) {
   return problems;
 }
 
-function costProblems(cost, workload, comparison, requiredFlag) {
+/** Evaluate recorded measurements and explain missing cells for reviewed offline statements. */
+function costEvidence(cost, workload, comparison, requiredFlag) {
+  const measurements = Array.isArray(cost?.measurements) ? cost.measurements : [];
   const valid = sameRevision(cost, comparison) && nonempty(cost.seed) && cost.seedScale === "production"
     && nonempty(cost.seedEvidence) && nonempty(cost.run) && nonempty(cost.runEvidence) && nonempty(cost.flag)
     && (!requiredFlag || cost.flag === requiredFlag) && Array.isArray(cost.measurements);
   const problems = [];
-  for (const { id, benchmark } of workload.statements) {
+  const notApplicable = [];
+  const scheduledFiles = new Set(comparison.changes.filter(change => change.reason === "schedule changed").map(change => change.file));
+  for (const statement of workload.statements) {
+    const { id, benchmark, file, callers } = statement;
+    const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
     for (const version of ["base", "head"]) {
+      const field = version === "base" ? "baseApplicability" : "flagApplicability";
       for (const flagState of ["off", "on"]) {
-        const cells = valid ? cost.measurements.filter(item => item?.statement === id && item.version === version && item.flagState === flagState) : [];
+        const cells = measurements.filter(item => item?.statement === id && item.version === version && item.flagState === flagState);
+        if (!cells.length && offline && nonempty(statement[field])) {
+          notApplicable.push({ statement: id, version, flagState, status: "N/A", reason: statement[field] });
+          continue;
+        }
         const cell = cells[0];
-        if (cells.length !== 1 || !sameRevision(cell, comparison) || cell.seed !== cost.seed || cell.run !== cost.run || cell.flag !== cost.flag
+        if (!valid || cells.length !== 1 || !sameRevision(cell, comparison) || cell.seed !== cost.seed || cell.run !== cost.run || cell.flag !== cost.flag
             || cell.benchmark !== benchmark || !number(cell.elapsedMs) || cell.elapsedMs === 0
             || !Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])) {
-          problems.push(`${id}: missing or stale ${version} flag ${flagState} EXPLAIN and timing`);
+          const reason = offline && !cells.length ? `, or a non-empty ${field} reason` : "";
+          problems.push(`${id}: missing or stale ${version} flag ${flagState} EXPLAIN and timing${reason}`);
         }
       }
     }
   }
-  return problems;
+  return { problems, notApplicable };
 }
 
-/** Confirm every changed source and affected statement has a manifest and four reproducible measurement cells. */
+/** Check the selected workload and report applicable measurement cells and documented omissions. */
 export function checkDatabaseChange({ workload, cost, requiredFlag, comparison = null, ...input }) {
   comparison ??= classifyDatabaseChange(input);
   if (!comparison.changes.length) return { ...comparison, problems: [], costProblems: [] };
   const problems = workloadProblems(workload, comparison);
-  const measurementProblems = problems.length ? [] : costProblems(cost, workload, comparison, requiredFlag);
-  return { ...comparison, problems: [...problems, ...measurementProblems], costProblems: measurementProblems };
+  const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag);
+  return { ...comparison, problems: [...problems, ...measurements.problems], costProblems: measurements.problems,
+    notApplicable: measurements.notApplicable, ...(cost?.applicability !== undefined ? { costApplicability: cost.applicability } : {}) };
 }
 
 /** Read one private database evidence file using the shared bounded, fingerprinting reader. */

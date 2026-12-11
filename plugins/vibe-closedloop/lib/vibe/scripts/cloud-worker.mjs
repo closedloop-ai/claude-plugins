@@ -60,6 +60,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { recordCloudCheck } from "../../fleet-orchestrator/scripts/cloud-slot-routing.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
@@ -68,7 +69,7 @@ import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
-import { dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
+import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, validationRuntimeAdmission } from "./cloud-validation-environment.mjs";
@@ -88,7 +89,7 @@ import { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyF
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
 import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
-import { readHostLaneProgress } from "./cloud-host-lifecycle.mjs";
+import { INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
 export const MAX_WALL_MS = 100 * 60 * 1000;
@@ -449,8 +450,8 @@ function validationPollFailure(error, receipt, resume, budgetExhausted) {
 }
 
 /** Retry only reads of the existing run. A later invocation can still reconcile an overdue receipt with one read attempt. */
-function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now }) {
-  const deadline = Date.parse(receipt.startedAt) + (request.maxWallMs ?? DEFAULT_WALL_MS);
+function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now,
+  deadline = Date.parse(receipt.startedAt) + (request.maxWallMs ?? DEFAULT_WALL_MS) }) {
   const enteredAt = now();
   const readDeadline = enteredAt >= deadline ? enteredAt + COMMAND_MS : deadline;
   const readRemote = (action, payload) => {
@@ -479,29 +480,36 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
 /** Poll one active task until it ends; after the budget, return an overdue receipt that a later poll can reconcile. */
 export async function pollTask(receipt, request, { codex = codexStatus, remote = remoteTrigger, sleep = delay, now = Date.now,
   resume = "run the same cloud-worker.mjs command with the same request again; its saved receipt resumes this poll", waitForVisibility = false,
-  read = (operation) => operation(remote), confirmCompletion, observeLog } = {}) {
-  try { return await pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog }); }
+  read = (operation) => operation(remote), confirmCompletion, observeLog, noteSession, deadline } = {}) {
+  try { return await pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog, noteSession, deadline }); }
   catch (error) { throw pollTimeout(error, receipt, resume); }
 }
 
-async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog }) {
+async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog, noteSession, deadline }) {
   const started = Date.parse(receipt.startedAt);
   if (!Number.isFinite(started)) throw new Error("task receipt has no valid start time");
-  const deadline = started + (request.maxWallMs ?? DEFAULT_WALL_MS);
+  deadline ??= started + (request.maxWallMs ?? DEFAULT_WALL_MS);
+  let idleEvent = receipt.idleEventAt, sessionId = receipt.sessionId;
   for (;;) {
     let state;
     if (receipt.provider === "codex") state = codex(receipt.taskId);
     else {
       const {run,unknownAt} = await read(transport => visibleRun(transport,receipt,{waitForVisibility,deadline,now,sleep,pollMs:request.pollMs ?? DEFAULT_POLL_MS}));
-      if (unknownAt !== undefined) return {...receipt,status:"overdue",remoteStatus:"unknown",
+      if (unknownAt !== undefined) return {...receipt,status:"overdue",remoteStatus:"unknown",...(sessionId ? {sessionId} : {}),
         overdueAt:new Date(unknownAt).toISOString(),wallMs:unknownAt-started};
       if (!run) throw runNotCreated(receipt.routineId, receipt.environment ?? { id: "(not recorded)", source: "an older receipt" }, requireRepository(request), remote);
-      const remoteStatus = String(run.status ?? "").toLowerCase();
-      const workerStatus = String(run.worker_status ?? "").toLowerCase();
-      state = { status: remoteStatus === "active" && workerStatus === "idle" ? "completed" : remoteStatus === "active" ? "running" : remoteStatus, remoteStatus, sessionId: run.session_id ?? receipt.sessionId ?? (receipt.runId ? null : run.id) };
+      state = claudeRunState(run);
+      if (!sessionId && run.session_id) noteSession?.(run.session_id);
+      sessionId = run.session_id ?? sessionId ?? (receipt.runId ? null : run.id);
+      if (state.status === "completed" && state.lastEventAt) {
+        const stable = idleEvent === state.lastEventAt;
+        idleEvent = state.lastEventAt;
+        if (!stable) state.status = "running";
+      } else idleEvent = undefined;
     }
     if (TERMINAL.has(state.status)) {
-      const finished = { ...receipt, status: state.status, finishedAt: new Date(now()).toISOString(), wallMs: now() - started, ...(state.sessionId ? { sessionId: state.sessionId } : {}) };
+      const finished = { ...receipt, status: state.status, finishedAt: new Date(now()).toISOString(), wallMs: now() - started,
+        ...(sessionId ? { sessionId } : {}), ...(state.lastEventAt ? { lastEventAt: state.lastEventAt } : {}) };
       if (receipt.provider === "claude" && state.status !== "archived") {
         if (!finished.sessionId) throw new Error("Claude run has no resolved cloud session id for its log");
         const log = await read(transport => transport("get_run_log", { session_id: finished.sessionId }));
@@ -519,7 +527,8 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
     if (remaining > 0) await sleep(Math.min(request.pollMs ?? DEFAULT_POLL_MS, remaining));
     const observedAt = now();
     if (observedAt >= deadline) {
-      return { ...receipt, status: "overdue", remoteStatus: state.status,
+      return { ...receipt, status: "overdue", remoteStatus: state.status, ...(sessionId ? { sessionId } : {}), idleEventAt: idleEvent,
+        ...(state.lastEventAt ? { lastEventAt: state.lastEventAt } : {}),
         overdueAt: new Date(observedAt).toISOString(), wallMs: observedAt - started };
     }
   }
@@ -754,7 +763,7 @@ async function main(argv) {
   if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
   if (action === "validate") {
     if (raw.provider === "claude") requireOrganizationPin(raw);
-    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity });
+    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity, requestFile: values.request });
   }
   if (action === "retire-uncreated") return retireUncreatedDispatch(raw, { confirm: values.confirm === true, remote: cliRemote(raw.worktree) });
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
@@ -1007,7 +1016,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
     withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw.stdoutTail,text]:[text],redact:redactSecrets});
     const diagnostic = machine?.diagnostics?.["lane" + index];
-    if (diagnostic && !result.passed && Number.isInteger(result.exitCode)) {
+    if (diagnostic && !result.passed && (Number.isInteger(result.exitCode) || result.notRun === INTERRUPTED_LANE)) {
       result.stdoutTail ||= diagnostic[0];
       result.stderrTail ||= diagnostic[1];
     }
@@ -1032,6 +1041,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   return { commit: request.commit, branch: request.branch, repository: request.repository,
     provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) }, lanes,
+    ...(lanes.some(lane => [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)) ? { partial: true } : {}),
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), passed: lanes.every((lane) => lane.passed), ...(artifact ? { artifact } : {}) };
 }
 
@@ -1341,7 +1351,7 @@ function validationLaunchTransport(remote, { file, requestDigest, commit, enviro
 }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
-export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity, freshProbe = false, rerun = false, accountIdentity } = {}) {
+export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity, freshProbe = false, rerun = false, accountIdentity, requestFile } = {}) {
   validateValidationRequest(request);
   const digest = rerun ? await validationRerunKey(request, { home, remote, currentAccount })
     : sha256(JSON.stringify(request));
@@ -1367,12 +1377,17 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
+  const command = `cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request`;
+  const shellArg = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
+  const resumeCommand = requestFile
+    ? `node ${shellArg(fileURLToPath(import.meta.url))} validate${rerun ? " --rerun" : ""} --request ${shellArg(path.resolve(requestFile))}`
+    : `${command} <same request file>`;
   const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
     environmentId: env.id, timeout: Math.min(COMMAND_MS, request.maxWallMs ?? DEFAULT_WALL_MS),
-    retryCommand: `cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request <same request file>` });
-  const resume = `run the same cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request again; its receipt ${selected} resumes this poll`;
-  const readPoll = (receipt) => validationPollReader(receipt, routed, { remote, resume, sleep, now });
-  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, freshProbe, timeoutMs: DEFAULT_WALL_MS,
+    retryCommand: `${command} <same request file>` });
+  const resume = `${requestFile ? `run ${resumeCommand}` : `run the same ${command} again`}; its receipt ${selected} resumes this poll`;
+  const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });
+  return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, freshProbe, resumeCommand, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
       if ((outcomeArtifact(routed) || routed.mainSync) &&
@@ -1394,9 +1409,14 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
       return { ...started, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
     },
-    async poll(started) {
+    async poll(started, noteSession) {
       for (const checkpoint of started.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
-      const finished = await pollTask(started, routed, { remote, resume, waitForVisibility: true, sleep, now, read: readPoll(started),
+      const budget = request.maxWallMs ?? DEFAULT_WALL_MS;
+      const began = Date.parse(started.startedAt);
+      const entered = now();
+      const resuming = started.watch || started.status === "overdue";
+      const deadline = resuming && entered >= began + budget ? entered + budget : began + budget;
+      const finished = await pollTask(started, routed, { remote, resume, waitForVisibility: true, sleep, now, deadline, noteSession, read: readPoll(started, deadline),
         observeLog: (log) => observeProgress(logText(log)),
         confirmCompletion: (log, status) => validationCompletion(log, status, lanes.length) });
       return progress.size ? { ...finished, laneProgress: [...progress.values()] } : finished;

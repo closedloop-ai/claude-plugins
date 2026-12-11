@@ -102,6 +102,73 @@ test("requires complete workload and base/head by OFF/ON cost evidence for the s
   assert.match(checkDatabaseChange({ ...input, ...incomplete }).problems.join("\n"), /account-read.*head.*on/i);
 });
 
+const baseApplicability = "No changed direct SQL to compare. Existing delegated queries retain their text and production callers.";
+const flagApplicability = "No production feature flag controls this statement. --scale is a local command argument.";
+
+function offlineEvidence(t) {
+  const input = history(t, { "README.md": "fixture" }, {
+    "scripts/local-report.ts": "export const report = () => client.account.findMany({ take: 2 });",
+  });
+  const { workload, cost } = evidence(input);
+  const statement = workload.statements[0];
+  const [hotCaller] = statement.callers;
+  Object.assign(statement, { file: "scripts/local-report.ts", baseApplicability, flagApplicability,
+    callers: [{ ...hotCaller, id: "cli", entryPoint: "scripts/local-report.ts:main", kind: "offline", evidence: "manual CLI invocation" }] });
+  return { input, workload, cost: { base: cost.base, head: cost.head, measurements: [], applicability: "Local reporting command" }, hotCaller };
+}
+
+test("reports offline base and flag cells as N/A with the statement's reasons", async t => {
+  const { input, workload, cost } = offlineEvidence(t);
+  const result = checkDatabaseChange({ ...input, workload, cost, requiredFlag: "query-switch" });
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.costApplicability, cost.applicability);
+  assert.deepEqual(result.notApplicable, ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
+    statement: "account-read", version, flagState, status: "N/A",
+    reason: version === "base" ? baseApplicability : flagApplicability,
+  }))));
+
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const publication = databasePublicationProblems({ ...input, worktree, binding: null,
+    read: () => ({ workload, cost }), policy: { flag: "query-switch" } });
+  assert.deepEqual(publication.problems, []);
+  assert.deepEqual(publication.notApplicable, result.notApplicable);
+  assert.equal(publication.costApplicability, cost.applicability);
+});
+
+test("an offline caller alongside a hot caller still requires the full measurement matrix", t => {
+  const { input, workload, cost, hotCaller } = offlineEvidence(t);
+  workload.statements[0].callers.push(hotCaller);
+  const result = checkDatabaseChange({ ...input, workload, cost });
+  assert.equal(result.problems.length, 4);
+  assert.deepEqual(result.notApplicable, []);
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: evidence(input).cost }).problems, []);
+});
+
+test("an offline statement needs a non-empty reason on each omitted dimension, and submitted cells still need plans", t => {
+  const { input, workload, cost } = offlineEvidence(t);
+  for (const [field, version] of [["baseApplicability", "base"], ["flagApplicability", "head"]]) {
+    const incomplete = structuredClone(workload);
+    incomplete.statements[0][field] = " \t";
+    const result = checkDatabaseChange({ ...input, workload: incomplete, cost });
+    assert.equal(result.problems.length, 2);
+    assert.ok(result.problems.every(problem => problem.includes(`${version} flag`) && problem.includes(field)));
+  }
+  assert.deepEqual(checkDatabaseChange({ ...input, workload }).problems, []);
+  const invalid = { ...cost, measurements: [{ statement: "account-read", version: "head", flagState: "on" }] };
+  assert.match(checkDatabaseChange({ ...input, workload, cost: invalid }).problems[0], /head flag on/i);
+});
+
+test("database schema changes still need measurements with an offline caller", t => {
+  const { workload, cost } = offlineEvidence(t);
+  const input = history(t, { "README.md": "fixture" }, { "db/schema.prisma": "model Account { id Int @id }" });
+  Object.assign(workload, { base: input.base, head: input.head });
+  workload.statements[0].file = "db/schema.prisma";
+  const result = checkDatabaseChange({ ...input, workload, cost });
+  assert.equal(result.problems.length, 4);
+  assert.deepEqual(result.notApplicable, []);
+});
+
 test("the database check reads private evidence and an exact operator reply before accepting a recorded cost exception", async t => {
   const { databasePublicationProblems, databaseEvidencePath, databaseFindingProblems } = await import("./database-publication.mjs");
   const input = history(t, { "src/read.ts": "export const limit = 1;" },

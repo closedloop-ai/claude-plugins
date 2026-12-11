@@ -238,16 +238,66 @@ test('a final provider success without publication fails validation and saves it
   const request = validationRequest(worktree);
   const key = createHash('sha256').update(JSON.stringify(request)).digest('hex');
   const log = [
-    `[2026-12-10T02:32:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 0 0 716`,
+    `[2026-12-10T02:32:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 0 1 391`,
+    `[2026-12-10T02:42:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 1 1 588`,
     '[2026-12-10T03:02:35Z] result: success is_error=false turns=12 duration=3289s: The lane runner was stopped at the 30-minute background limit before it finished, so there is no result record.',
   ].join('\n');
   const { remote } = fakeRemote(log);
   await assert.rejects(validateCommit(request, { home: homeOf(worktree), remote, executor: NO_EXECUTOR,
     sleep: async () => assert.fail('the final provider event should settle the poll') }),
-  /provider ended without a verified final publication\. 1 lane checkpoint/);
+  /provider ended without a verified final publication\. 2 lane checkpoint/);
   const receipt = JSON.parse(readFileSync(path.join(worktree, '.git', validationReceiptName(request.commit, key)), 'utf8'));
   assert.equal(receipt.validationReport, undefined);
-  assert.deepEqual(receipt.laneProgress.map(({ name, exitCode, seconds }) => [name, exitCode, seconds]), [['node', 0, 716]]);
+  assert.deepEqual(receipt.laneProgress.map(({ name, exitCode, seconds }) => [name, exitCode, seconds]), [['node', 1, 391], ['pytest', 1, 588]]);
+  assert.deepEqual(receipt.partialValidation, { status: 'partial', passed: false, lanes: receipt.laneProgress });
+});
+
+test('validations wait for the worker to go idle and its last event to stop changing before completing', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = validationRequest(worktree);
+  const { remote: provider } = fakeRemote(machineTestReport(request, [0, 0]));
+  const samples = [['working', '01'], ['idle', '01'], ['idle', '02'], ['idle', '02']];
+  let reads = 0;
+  const remote = (action, input, options) => {
+    if (action === 'list_runs') {
+      const [worker_status, second] = samples[reads++];
+      const [run] = provider(action, input, options).data;
+      return { data: [{ ...run, status: 'completed', worker_status, last_event_at: `2026-12-10T02:00:${second}Z` }] };
+    }
+    if (action === 'get_run_log') assert.equal(reads, samples.length);
+    return provider(action, input, options);
+  };
+  const result = await validateCommit(request, { home, remote, executor: NO_EXECUTOR, sleep: async () => {
+    assert.equal(readLedger(home).runs.at(-1).status, 'started');
+  } });
+  assert.equal(result.passed, true);
+  assert.equal(readLedger(home).runs.at(-1).status, 'completed');
+});
+
+test('a stopped local poll leaves a session watch handle and the same request resumes without another launch', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = validationRequest(worktree);
+  const key = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+  const file = path.join(worktree, '.git', validationReceiptName(request.commit, key));
+  const { calls, remote: provider } = fakeRemote(machineTestReport(request, [0, 0]));
+  let disconnected = true;
+  const remote = (action, input, options) => {
+    if (action === 'list_runs' && disconnected) throw new Error('provider read refused');
+    return provider(action, input, options);
+  };
+  const validate = () => validateCommit(request, { home, remote, requestFile: 'fixture request.json', executor: NO_EXECUTOR });
+  await assert.rejects(validate(), /session session_v may still be running/);
+  const waiting = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(waiting.status, 'running');
+  assert.equal(waiting.watch.sessionId, 'session_v');
+  assert.match(waiting.watch.resume, /validate --request .*fixture request\.json/);
+  assert.equal(readLedger(home).runs.at(-1).status, 'started');
+  disconnected = false;
+  assert.equal((await validate()).passed, true);
+  assert.equal(calls.filter(({ action }) => action === 'run').length, 1);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).watch, undefined);
 });
 
 test('ISS-14355 validation returns the complete JSON result from a result-only branch', async (t) => {

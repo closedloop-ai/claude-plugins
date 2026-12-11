@@ -416,16 +416,13 @@ function execFormatDiagnosis(result, command, options, descriptors = []) {
 }
 
 /** Direct lane streams into private files so verbose output never terminates the child or masks its exit. */
-function runLane(command, args, options, directory, index, limits, requestedCommand, tracer) {
-  const streamFiles = {};
+function runLane(command, args, options, streamFiles, limits, requestedCommand, tracer) {
   const descriptors = [];
   try {
     for (const channel of ["stdout","stderr"]) {
-      const file = path.join(directory,index+"."+channel);
-      descriptors.push(openSync(file,"wx+",0o600));
-      streamFiles[channel] = file;
+      descriptors.push(openSync(streamFiles[channel],"wx+",0o600));
     }
-    const traceFile = path.join(directory, index + ".exec-trace");
+    const traceFile = streamFiles.stdout + ".exec-trace";
     if (tracer) {
       writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" });
       if (process.getuid?.() === 0) lchownSync(traceFile, options.uid ?? 0, options.gid ?? 0);
@@ -762,7 +759,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         { env: { ...hostNetworkEnvironment(environment), PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, stdio: [NO_INPUT, "ignore", "ignore"] }, { timeout });
     }
     for (const lane of lanes) reserved.push(allocate(leases));
-    const runOne = (lane, index) => {
+    const runOne = (lane, index, streamFiles) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
       if (now() >= deadline) return skipped(lane.name, "the cloud lane batch reached its execution budget");
       if (lane.container === true) {
@@ -776,7 +773,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         const env = rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root);
         if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
         const options = { cwd: root, env };
-        const result = streams ? runLane(...argv, options, streams, index, limits()) : boundedRun(...argv, options);
+        const result = streamFiles ? runLane(...argv, options, streamFiles, limits()) : boundedRun(...argv, options);
         return { name: lane.name, ...containerResult(result) };
       }
       const ports = reserved[index];
@@ -824,7 +821,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const includingBrowser = failedPreflight
         // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
         ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
-        : streams ? runLane(...validCommand, options, streams, index, limits(), command, tracer) : boundedRun(...validCommand, options);
+        : streamFiles ? runLane(...validCommand, options, streamFiles, limits(), command, tracer) : boundedRun(...validCommand, options);
       if (!streams && !failedPreflight) {
         const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
         if (diagnosis) includingBrowser.diagnosis = diagnosis;
@@ -841,8 +838,9 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     // Each lane reports its own wall time as it ends, so a run cut off by a host limit still shows where the time went.
     return lanes.map((lane, index) => {
       const started = now();
-      onLaneStart(lane);
-      const result = runOne(lane, index);
+      const streamFiles = streams && { stdout: path.join(streams, `${index}.out`), stderr: path.join(streams, `${index}.err`) };
+      onLaneStart(lane, streamFiles);
+      const result = runOne(lane, index, streamFiles);
       onLane(result, (now() - started) / 1000);
       return result;
     });
@@ -947,9 +945,9 @@ export function hostResultLines(laneDirectory, count, report = null) {
   ];
 }
 
-/** The runner's own record of what it printed and how it ended; the exit file is written last so a poll sees both. */
+/** Write an output snapshot if needed, then publish the exit marker after the output is ready. */
 export function writeHostRunFiles(runner, output, exitCode) {
-  writeFileSync(runner + ".out", output, { mode: 0o600 });
+  if (output !== undefined) writeFileSync(runner + ".out", output, { mode: 0o600 });
   writeFileSync(runner + ".exit", `${exitCode}\n`, { mode: 0o600 });
 }
 
@@ -1083,10 +1081,16 @@ if (runsAsScript(import.meta.url)) {
   const batchCall = /^lanes-\d+$/.test(argument);
   const phase = batchCall || ["lanes", "report", "report-interrupted"].includes(argument) ? argument : "setup";
   const phaseFile = phase === "setup" || batchCall ? `${runner}.${phase}` : runner;
-  let output = "";
+  let outputStarted = false;
   let writesExit = true;
   let cleanupAfterExit;
-  const emit = (line, stream = process.stdout) => { stream.write(line + "\n"); output += line + "\n"; };
+  const emit = (line, stream = process.stdout) => {
+    if (writesExit) {
+      writeFileSync(phaseFile + ".out", line + "\n", { flag: outputStarted ? "a" : "w", mode: 0o600 });
+      outputStarted = true;
+    }
+    stream.write(line + "\n");
+  };
   try {
     if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true" || process.argv.length !== 3) {
       throw new Error("run the exact checked Cloud validation host plan on Claude cloud Linux");
@@ -1112,7 +1116,7 @@ if (runsAsScript(import.meta.url)) {
     const ports = path.join(os.tmpdir(), "vibe-cloud-validation-ports");
     const recipeFile = runner + ".provider.json";
     const contract = existsSync(recipeFile) ? JSON.parse(readFileSync(recipeFile, "utf8")) : null;
-    const onLane = (result, seconds) => { const line = hostTimeLine(result, seconds); emit(line); appendFileSync(runner + ".progress", line + "\n"); };
+    const onLane = (result, seconds) => { const line = hostTimeLine(result, seconds); appendFileSync(runner + ".progress", line + "\n"); emit(line); };
     const deadline = phases ? Date.now() + lifecycle.HOST_BATCH_MS : Infinity;
     const setupResults = path.join(directory, "setup-results.json");
     if (phase === "setup") {
@@ -1143,14 +1147,14 @@ if (runsAsScript(import.meta.url)) {
         writesExit = true;
         const positions = new Map(plan.batches[index].map((position) => [plan.lanes[position].name, position]));
         if (setup.every(({ exitCode }) => exitCode === 0)) runRequested(plan.batches[index].map((position) => plan.lanes[position]), {
-          onLaneStart: ({ name }) => lifecycle.recordManagedLaneStart(directory, name),
+          onLaneStart: ({ name }, streams) => lifecycle.recordManagedLaneStart(directory, name, streams),
           onLane(result, elapsed) {
             if (positions.has(result.name)) {
               const checkpoint = { ...result, seconds: Math.round(elapsed) };
               lifecycle.recordManagedLaneEnd(directory, checkpoint);
               const line = lifecycle.hostLaneProgress(plan.batchKey, positions.get(result.name), checkpoint);
-              emit(line);
               appendFileSync(runner + ".progress", line + "\n");
+              emit(line);
             }
             onLane(result, elapsed);
           },
@@ -1165,7 +1169,7 @@ if (runsAsScript(import.meta.url)) {
         const lanes = mergeHostPhases(plan, setup, () => (phases || phase === "report-interrupted")
           ? lifecycle.interruptedManagedLanes(directory, requested, [])
           : runRequested(requested, {
-            onLaneStart: lifecycle ? (lane) => lifecycle.recordManagedLaneStart(directory, lane.name) : undefined,
+            onLaneStart: lifecycle ? (lane, streams) => lifecycle.recordManagedLaneStart(directory, lane.name, streams) : undefined,
             onLane: (result, seconds) => { if (requestedNames.has(result.name)) lifecycle?.recordManagedLaneEnd(directory, result); onLane(result, seconds); },
           }));
         if (phase !== "report-interrupted" && plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
@@ -1195,7 +1199,7 @@ if (runsAsScript(import.meta.url)) {
     emit(`CLOUD_HOST_UNAVAILABLE: ${error.message}`, process.stderr);
     process.exitCode = 78;
   } finally {
-    if (writesExit) writeHostRunFiles(phaseFile, output, process.exitCode ?? 0);
+    if (writesExit) writeHostRunFiles(phaseFile, outputStarted ? undefined : "", process.exitCode ?? 0);
     if (cleanupAfterExit) rmSync(cleanupAfterExit, { recursive: true, force: true });
   }
 }

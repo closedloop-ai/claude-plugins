@@ -27,7 +27,7 @@ const REQUIRED_CHECKS = [
 ];
 // Preserve all historical V1 bit positions. Old probe records decode without the new measurement.
 const CHECKS = [...REQUIRED_CHECKS, "controlPortPairs"];
-const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
+export const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
 const UNSTARTED_LANE = "the managed runner stopped before this lane started";
 const incompleteManagedLane = (diagnosis) => diagnosis === INTERRUPTED_LANE || diagnosis === UNSTARTED_LANE;
 const DIAGNOSES = [

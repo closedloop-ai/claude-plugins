@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { processIdentityStatus, readProcessIdentity } from "../../../shared/process-identity.mjs";
 import { acquire, release } from "./e2e-lock.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
+import { claudeRunState } from "./cloud-receipts.mjs";
 
 // An accepted run logs its launch marker within minutes. Past this window a launch whose launcher is gone, that no
 // provider run acknowledged and that every provider read proved absent is reclaimed, so the same request can launch again.
@@ -329,7 +330,7 @@ export function recoverValidationReservation(entry, { ledger, remote }) {
   try {
     const observed = findRun(remote, run.routineId, run.runId);
     if (!observed) return "unknown";
-    if (TERMINAL.has(observed.status) || (observed.status === "active" && observed.worker_status === "idle")) return "terminal";
+    if (TERMINAL.has(claudeRunState(observed).status)) return "terminal";
     return "active";
   } catch (error) { return unproven(error); }
 }

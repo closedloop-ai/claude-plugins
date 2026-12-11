@@ -21,6 +21,8 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Bound cloud validation routine updates to one attempt and save a retryable failure receipt when the local Claude CLI times out before dispatch (ISS-15823).
 - Split multi-lane cloud validation into bounded batches, checkpoint completed lanes, and require a final publication for success (ISS-15823).
 - Allow Desktop builds, typechecks, and Node-only tests in fleet heavy slots while requiring the displayless harness for Desktop app launches and E2E (ISS-15823).
+- Accept documented, per-statement database measurement omissions for offline-only callers and show the reasons in the check results (ISS-15823).
+- Wait for cloud workers to settle, save a resumable watch when polling stops, and retain partial lane outcomes and live output after an interruption (ISS-15823).
 
 #### Removed
 

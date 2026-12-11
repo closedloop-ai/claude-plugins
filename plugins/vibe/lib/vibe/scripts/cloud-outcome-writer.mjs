@@ -28,6 +28,7 @@ import {
   DIAGNOSTIC_BYTES,
   encodeOutcomes,
   FAILURES_LABEL,
+  INTERRUPTED_LANE,
   laneFailureLine,
   observeProbeLine,
   probeFailureLine,
@@ -224,7 +225,8 @@ export function machineOutcomes(spec, directory) {
       deny("actual lane name or missing status differs");
     records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
-    const capture = Number.isInteger(rec.exitCode) && rec.exitCode !== 0 && index !== spec.probe ? secrets : null;
+    const capture = index !== spec.probe && (Number.isInteger(rec.exitCode) && rec.exitCode !== 0 || rec.notRun === INTERRUPTED_LANE)
+      ? secrets : null;
     const tails = {};
     for (const ch of ["stdout", "stderr"]) {
       const read = checkedStream(
