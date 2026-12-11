@@ -339,11 +339,25 @@ function reuseUnaffectedLanes(values, lanes, records, selected, already) {
   try { impact = unaffectedImpact(values.worktree, request, boundary); } catch (error) { why = error.message; }
   const touched = impact && lanesTouchedSince(request, impact);
   const covered = [];
+  const mainFailures = [];
+  const currentMain = touched && records.some(record => record.result === "main-preexisting")
+    ? spawnSync("git", ["-C", values.worktree, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], { encoding: "utf8" }).stdout?.trim()
+    : null;
+  const includesMain = currentMain && spawnSync("git", ["-C", values.worktree, "merge-base", "--is-ancestor", currentMain, selected.source.head]).status === 0;
   const written = [];
   for (const lane of missingLanes(lanes, records, selected).filter((name) => !already.some((item) => item.lane === name))) {
-    const earlier = touched && !touched.has(lane)
-      ? records.find((record) => record.command === lane && record.result === "pass" && record.provenance !== Provenance.Cached && record.head === boundary && record.source?.diffSha256 === NO_DIFF && !witnessProblem(record))
-      : undefined;
+    if (!touched || touched.has(lane)) continue;
+    const atBoundary = records.filter(record => record.command === lane && record.provenance !== Provenance.Cached
+      && record.head === boundary && record.source?.diffSha256 === NO_DIFF);
+    const previousFailure = includesMain && selected.source.diffSha256 === NO_DIFF &&
+      !records.some(record => record.command === lane && sameSelection(record, selected) && record.result === "fail") &&
+      atBoundary.find(record => record.result === "main-preexisting" && record.mainSha === currentMain
+        && verifiedMainFailureEvidence(record));
+    if (previousFailure) {
+      mainFailures.push({ lane, record: previousFailure });
+      continue;
+    }
+    const earlier = atBoundary.find(record => record.result === "pass" && !witnessProblem(record));
     if (!earlier) continue;
     const key = createHash("sha256").update(JSON.stringify({ unaffectedSince: boundary, impact: impact.laneKey ?? null, command: lane })).digest("hex");
     const existing = records.find((record) => record.command === lane && sameSelection(record, selected) && record.cacheKey === key);
@@ -355,7 +369,7 @@ function reuseUnaffectedLanes(values, lanes, records, selected, already) {
   if (written.length || records.some(stale)) {
     storeRecords(values, [...records.filter((record) => !stale(record)), ...written]);
   }
-  return { covered, impact, request, boundary, why };
+  return { covered, mainFailures, impact, request, boundary, why };
 }
 
 function selectedScope(values, command) {
@@ -879,7 +893,12 @@ async function main(argv) {
       const reuse = values["reuse-unaffected"] ? reuseUnaffectedLanes(values, lanes, records, selected, covered) : null;
       const unaffected = reuse?.covered ?? [];
       for (const { lane, from } of unaffected) process.stdout.write(`CACHED-LANE ${lane} (reused from ${from.slice(0, 12)}: nothing changed since touches this lane; not a fresh run)\n`);
-      const missing = missingLanes(lanes, witnessedRecords, selected).filter((lane) => ![...covered, ...unaffected].some((item) => item.lane === lane));
+      const knownFailures = reuse?.mainFailures ?? [];
+      for (const { lane, record } of knownFailures) {
+        process.stdout.write(`MAIN-PREEXISTING-LANE ${lane} (reused from ${record.head.slice(0, 12)}; captured main ${record.mainSha}; list it under Known main failures)\n`);
+      }
+      const missing = missingLanes(lanes, witnessedRecords, selected)
+        .filter((lane) => ![...covered, ...unaffected, ...knownFailures].some((item) => item.lane === lane));
       for (const lane of missing) {
         if (selected.workflowCommands?.includes(lane)) {
           process.stdout.write(`MISSING-LANE ${lane}: run the owning workflow job and record its exact recipe with pre-pr-lanes.mjs record --witness <its witness JSON> --report <lane report>, or replay the job on the heavy host with pre-pr-lanes.mjs run --background --fleet-where remote --fleet-orch <orchDir> --fleet-owner <owner> --head <HEAD> --command <this recipe> --report <lane report>\n`);

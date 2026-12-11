@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.142
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.139, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+- Handoff: mutation-proof refusals name both the runner frame path and the expected repo path (ISS-14056). Large Git diffs reach the PR-facts reader whole (ISS-13828).
+- Handoff inventory shares one line index across its scans, for large diffs (ISS-14325).
+- Pre-PR lanes reuse a verified failure while the same main commit holds (ISS-15232, ISS-14387).
+- Guardrails and lockfile recovery use reproducible install evidence instead of an install receipt (ISS-14168).
+
+#### Added
+- `pixel-parity` skill: exact PNG comparison that shares the frozen-render comparator (ISS-13172).
+- Advisory Storybook-over-E2E guidance and E2E timing findings (ISS-14079, ISS-15186).
+
 ### vibe v1.1.139
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.138. The count excludes the generated ClosedLoop edition.

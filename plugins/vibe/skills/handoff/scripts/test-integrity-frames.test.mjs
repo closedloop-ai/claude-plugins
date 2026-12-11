@@ -55,6 +55,8 @@ test("ISS-14883 AC-5 AC-6 a frame relative to the test's package root binds; an 
     "a listed diagnostic root still binds without a package.json read");
   const unlisted = packageRelativeProof("services/worker/src/job.test.ts", "src/job.test.ts", []).join("\n");
   assert.match(unlisted, /primary assertion location/);
+  assert.match(unlisted, /frame path "src\/job\.test\.ts" does not match expected path "services\/worker\/src\/job\.test\.ts"/);
+  assert.doesNotMatch(unlisted, /setup or runtime error/);
   assert.match(unlisted, /services\/worker\//, "the refusal names the unlisted root");
   const nested = packageRelativeProof("services/worker/src/job.test.ts", "src/job.test.ts", ["services/"]).join("\n");
   assert.match(nested, /services\/worker\//, "a package.json above the derived root is not the frame's root");

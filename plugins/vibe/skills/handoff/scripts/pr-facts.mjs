@@ -51,6 +51,7 @@ const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs"
 const { upstreamBranchName } = await vibeCore("lib/vibe/scripts/upstream-branch.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
+// Diffs, worktree status and GitHub evidence are read in full and can exceed Node's 1 MiB default.
 const MAX_BUFFER = 64 * 1024 * 1024;
 const GH_LIST_FILE_CAP = 100;
 const SCOPED_CORPUS_AUTHORITY = Symbol("scoped pull-request corpus authenticated by inventory");

@@ -104,9 +104,11 @@ export function checkStaleCitations(files, repo, add) {
     const removed = new Set(file.removed.filter((entry) => COMMENT_LINE.test(entry.text)).flatMap((entry) => entry.text.match(citations(repo)) ?? []));
     if (!removed.size) continue;
     const kept = new Set(file.added.filter((entry) => COMMENT_LINE.test(entry.text)).flatMap((entry) => entry.text.match(citations(repo)) ?? []));
-    const comments = headComments(repo.head(file.path) ?? "");
+    const comments = headComments(repo.head(file.path) ?? "").map(entry => ({
+      line: entry.line, tokens: new Set(entry.text.match(citations(repo)) ?? []),
+    }));
     for (const token of [...removed].filter((item) => !kept.has(item))) {
-      const still = comments.filter((entry) => (entry.text.match(citations(repo)) ?? []).includes(token));
+      const still = comments.filter((entry) => entry.tokens.has(token));
       if (still.length) {
         add("stale-citation", file.path, still[0].line, `the diff replaced the citation ${token} in one comment, but line${still.length === 1 ? "" : "s"} ${still.map((entry) => entry.line).join(", ")} still cite${still.length === 1 ? "s" : ""} it`, "check each still names the right source; correct the ones the change made wrong");
       }
@@ -121,9 +123,11 @@ export function checkRemovedNameComments(files, repo, add) {
     const lines = head.split("\n");
     const code = lines.filter((line) => !COMMENT_LINE.test(line)).join("\n");
     const removed = new Set(file.removed.filter((entry) => !COMMENT_LINE.test(entry.text)).flatMap((entry) => entry.text.match(COMPOUND_NAME) ?? []));
+    const comments = headComments(head);
     for (const name of removed) {
-      if (new RegExp(`\\b${name}\\b`).test(code)) continue;
-      const comment = headComments(head).find((entry) => new RegExp(`\\b${name}\\b`).test(entry.text));
+      const identifier = new RegExp(`\\b${name}\\b`);
+      if (identifier.test(code)) continue;
+      const comment = comments.find((entry) => identifier.test(entry.text));
       if (comment) {
         add("removed-name-comment", file.path, comment.line, `the comment still names \`${name}\`, which the diff removed from this file's code`, "rewrite the comment for the code that replaced it, or delete it");
       }

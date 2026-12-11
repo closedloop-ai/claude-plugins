@@ -31,6 +31,7 @@
 
 import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { lineIndex } from "./line-index.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -151,10 +152,11 @@ export function codeOnly(line) {
 /** The 1-based lines of `text` inside an import statement, an export list or an export-from, where `as` renames. */
 export function renameLines(text) {
   const lines = new Set();
+  let lineOf;
   for (const match of text.matchAll(RENAME_STATEMENT)) {
-    const first = text.slice(0, match.index).split("\n").length;
-    const count = match[0].split("\n").length;
-    for (let at = 0; at < count; at += 1) lines.add(first + at);
+    lineOf ??= lineIndex(text);
+    const last = lineOf(match.index + match[0].length);
+    for (let line = lineOf(match.index); line <= last; line += 1) lines.add(line);
   }
   return lines;
 }
