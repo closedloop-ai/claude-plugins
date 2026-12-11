@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.139
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.138. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15823: Rebind fleet board writers to a same-ticket follow-up after verifying the previous PR merged. Archive the merged PR and require fresh readiness and merge admission. Accept ticket-scoped operator rulings for separate assignments and allow the orchestrator to own standing duties.
+- ISS-15823: Import cloud validation outcomes published under the full request key and verify the result commit, file, request identity, and published checksum.
+- ISS-15823: Honor a numbered operator answer that approves an extra review round for the named target.
+
 ### vibe v1.1.138
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 210 words longer than v1.1.137. The count excludes the generated ClosedLoop edition.
@@ -25,7 +35,6 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Wait for cloud workers to settle, save a resumable watch when polling stops, and retain partial lane outcomes and live output after an interruption (ISS-15823).
 - Allow one operator reply to accept named same-head database evidence repairs after specialist rechecks, and verify that offline caller entries match the committed source (ISS-15823).
 - Publish bounded lists of cloud lane test failures with counts, error messages and explicit partial or truncation status (ISS-15823).
-- Import published cloud validation outcomes named by the full request key after verifying the result commit and file (ISS-15823).
 
 #### Removed
 

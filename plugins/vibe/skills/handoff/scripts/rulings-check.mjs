@@ -247,16 +247,28 @@ export function exactOperatorRuling(program, { quote, source, ticket }) {
 const AFFIRMATIVE_ANSWER = /^(?:yes|approved)[.!]?$/i;
 const SEPARATION = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
 
-/** Interpret a numbered answer using only the question and the option it actually selects. */
-function numberedSeparationScope(question, answer) {
+/** Return the question lead and selected option from an unambiguous, sequential numbered exchange. */
+export function readNumberedRulingOption(question, answer, { allowUnpunctuated = false } = {}) {
   if (!/^[1-9]\d*$/.test(answer)) return null;
-  const options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
+  let options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
+  if (!options.length && allowUnpunctuated) {
+    options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\s+(?=[A-Za-z])/g)];
+  }
   if (options.length < 2 || options.some((option, index) => Number(option[1]) !== index + 1)) return null;
   const index = Number(answer) - 1;
   const option = options[index];
   if (!option) return null;
-  const prompt = question.slice(0, options[0].index);
-  const selected = question.slice(option.index + option[0].length, options[index + 1]?.index).trim();
+  return {
+    prompt: question.slice(0, options[0].index),
+    selected: question.slice(option.index + option[0].length, options[index + 1]?.index).trim(),
+  };
+}
+
+/** Apply the board's separation policy to the selected option and question lead. */
+function numberedSeparationScope(question, answer) {
+  const choice = readNumberedRulingOption(question, answer);
+  if (!choice) return null;
+  const { prompt, selected } = choice;
   const describesSeparation = (text) => SEPARATION.test(text) || (/\bin parallel\b/i.test(text) && /\b(?:own|different) branch\b/i.test(text));
   if (/^(?:no|never|reject|decline)\b/i.test(selected) ||
       /\b(?:serial|sequential(?:ly)?|together|(?:one|single|same) writer|same branch|not|never|don['’]t)\b/i.test(selected)) return null;

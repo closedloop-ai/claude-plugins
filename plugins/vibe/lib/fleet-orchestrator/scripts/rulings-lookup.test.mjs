@@ -133,16 +133,16 @@ test("AC-6 the standalone lookup surfaces the parser's acceptance criterion befo
   assert.ok(result.stdout.split("\n").some(line => line.endsWith(PARSER)));
 });
 
-function acceptedReview(dir) {
+function acceptedReview(dir, target = "TASK-7") {
   writeFileSync(path.join(dir, "helpers.json"), JSON.stringify({
-    final: { kind: "reviewer", ticket: "TASK-7", acceptedAt: new Date().toISOString() },
+    final: { kind: "reviewer", ticket: target, acceptedAt: new Date().toISOString() },
   }));
 }
 
 /** Stop at argument validation after admission, before starting any reviewer. */
-function review(dir, env, cli = REVIEWER) {
+function review(dir, env, cli = REVIEWER, target = "TASK-7") {
   return spawnSync(process.execPath, [cli, "run", "--orch-dir", dir, "--helper", "retry-review",
-    "--worktree", dir, "--model", "gpt-5.5", "--target", "TASK-7"], { encoding: "utf8", env });
+    "--worktree", dir, "--model", "gpt-5.5", "--target", target], { encoding: "utf8", env });
 }
 
 test("AR-01 reviewer CLI consults the live round limit even with caller-supplied lookup files", (t) => {
@@ -181,6 +181,26 @@ test("AR-02 reviewer CLI requires a sourced operator quote in the live program",
   writeFileSync(programFile, rules);
   writeFileSync(path.join(home, "standing-rulings.md"), "");
   assert.match(review(dir, env).stderr, /RULINGS-ROUND-LIMIT/, "removing the live exception does not leave an authorization in a receipt");
+});
+
+test("reviewer CLI uses only the selected extra-round option from a sourced numbered ruling", (t) => {
+  const { dir, env } = program(t);
+  const target = "#42";
+  acceptedReview(dir, target);
+  const programFile = path.join(dir, "rulings.md");
+  const rules = readFileSync(programFile, "utf8");
+  const question = "Q7: How should we proceed with PR #42? 1 approve one adversarial review 2 accept the completed review";
+  const verify = (answer, words, expected) => {
+    const record = `- Ruling 2026-12-08 (operator message: chat 16:05): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(words)}`;
+    writeFileSync(programFile, `${rules}${record}\n`);
+    assert.match(review(dir, env, REVIEWER, target).stderr, expected, record);
+  };
+  verify("2", question, /RULINGS-ROUND-LIMIT/);
+  verify("1", question.replace("#42", "#43"), /RULINGS-ROUND-LIMIT/);
+  verify("1", "Q7: What review should we run? 1) Approve one adversarial review for PR #43. 2) Review PR #42.", /RULINGS-ROUND-LIMIT/);
+  verify("1", question.replace("review 2", "review for PR #43 2"), /RULINGS-ROUND-LIMIT/);
+  verify("1", question, /Missing --role/);
+  verify("1", "Q7: What review should we run? 1) Approve one additional review for PR #42. 2) Keep the completed review.", /Missing --role/);
 });
 
 test("AR-03 helpers start records a fresh launcher lookup despite a caller's old clock", (t) => {

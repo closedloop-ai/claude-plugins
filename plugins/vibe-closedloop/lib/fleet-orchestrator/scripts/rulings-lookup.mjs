@@ -9,7 +9,7 @@ import path from "node:path";
 import { readConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { chatBinding, commandChat } from "./chat-binding.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
-import { questionRulings, readOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
+import { questionRulings, readNumberedRulingOption, readOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { installedProviders } from "../../vibe/scripts/provider.mjs";
 
@@ -22,6 +22,8 @@ const MEMORY_TIMEOUT_MS = 20_000;
 /** A ruling that limits review rounds: "one final review round per PR, no rerun per fix", "freeze ... restart final review". */
 export const ROUND_LIMIT = /\b(?:one|single|1)\s+(?:final\s+)?review\s+rounds?\b|\breview\s+rounds?\b[^.;]*\b(?:only|at most|limit(?:ed)?|max(?:imum)?)\b|\bno\s+(?:review\s+)?reruns?\b|\bfreeze\b[^.]*\brestart\b[^.;]*\breview\b/i;
 const EXTRA_ROUND = /^(?:(?:yes[, .]+)?(?:please\s+)?(?:run|start|allow|approve|do|go ahead with)\s+(?:an?\s+)?(?:another|extra|additional|second|further)\s+(?:final\s+)?review\b|(?:yes[, .]+)?(?:please\s+)?rerun\s+(?:the\s+)?(?:final\s+)?review\b)/i;
+const ONE_REVIEW = /^(?:please\s+)?(?:run|start|allow|approve|do|go ahead with)\s+one\s+(?:(?:more|extra|additional|further)\s+)?(?:(?:final|adversarial)\s+)?review\b/i;
+const EXPLICIT_REVIEW_TARGET = /#\d+\b|\b[A-Z][A-Z0-9]*-\d+\b|\b(?:for|on|of)\s+(?:the\s+)?(?:PR|pull request|ticket|writer|unit|helper)\b/i;
 
 /** The program directory bound to this harness chat, even if its files are missing. */
 export function boundProgramDir(env = process.env, chat = commandChat(env)) {
@@ -197,6 +199,15 @@ export function completedReviews(dir, names) {
     .map(([key]) => key);
 }
 
+/** A numbered approval can inherit the question's target when the selected option gives none of its own. */
+function approvesExtraReview(ruling, names) {
+  if (!ruling?.source?.trim()) return false;
+  if (EXTRA_ROUND.test(ruling.quote) && namesIn(ruling.quote, names)) return true;
+  const choice = ruling.question && readNumberedRulingOption(ruling.question, ruling.quote.trim(), { allowUnpunctuated: true });
+  if (!choice || !(EXTRA_ROUND.test(choice.selected) || ONE_REVIEW.test(choice.selected))) return false;
+  return namesIn(choice.selected, names) || (!EXPLICIT_REVIEW_TARGET.test(choice.selected) && namesIn(choice.prompt, names));
+}
+
 /** Review limits can come from any source. Only the current program can authorize an exception. */
 function roundLimitProblem(dir, receipt, names) {
   const done = completedReviews(dir, names);
@@ -207,7 +218,7 @@ function roundLimitProblem(dir, receipt, names) {
   const exception = receipt.rulings.some(({ source, text }) => {
     if (source !== programFile) return false;
     const { ruling } = readOperatorRuling(text);
-    return Boolean(ruling?.source?.trim()) && EXTRA_ROUND.test(ruling.quote) && namesIn(ruling.quote, names);
+    return approvesExtraReview(ruling, names);
   });
   if (exception) return null;
   const citations = limits.map(({ source, line }) => `${path.basename(source)}:${line}`).join(", ");
