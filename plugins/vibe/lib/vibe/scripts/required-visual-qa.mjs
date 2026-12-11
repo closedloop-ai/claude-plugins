@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { crc32, inflateSync } from "node:zlib";
-import { isCollectedTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { validationChange, ValidationChange } from "./validation-diff.mjs";
 import { providerDataOr, sessionBinding } from "./provider.mjs";
 import { writeAtomic } from "./owned-state.mjs";
 import { decisionTableRows, sessionDecisionTable } from "./session-artifact-paths.mjs";
@@ -59,21 +59,22 @@ export function declaresUiPaths(binding) {
 }
 
 /** A file no screen renders: a test file, anything under a `__tests__` folder, or Markdown. */
-export function neverRendered(file) {
-  return isCollectedTestFile(file) || /(?:^|\/)__tests__\//.test(file) || /\.(?:md|markdown)$/i.test(file);
+export function neverRendered(file, readStory) {
+  return /(?:^|\/)__tests__\//.test(file) || /\.(?:md|markdown)$/i.test(file) ||
+    validationChange(file, readStory) !== ValidationChange.Other;
 }
 
 /**
  * { required, reason, paths } for `diffPaths` in the repository `binding` names: required when a changed file a
  * screen can render sits under one of its UI paths.
  */
-export function visualQaRequired(binding, diffPaths) {
+export function visualQaRequired(binding, diffPaths, readStory) {
   const ui = uiPaths(binding);
   if (ui.length === 0) return { required: false, reason: "the repository declares no UI paths (provider recipe recipes.areas.ui)", paths: [] };
   const underUi = [...new Set(diffPaths.filter((file) => ui.some((prefix) => file.startsWith(prefix))))];
   if (underUi.length === 0) return { required: false, reason: "no changed file is under the repository's UI paths", paths: underUi };
-  const paths = underUi.filter((file) => !neverRendered(file));
-  if (paths.length === 0) return { required: false, reason: "every changed file under the repository's UI paths is a test or Markdown file", paths };
+  const paths = underUi.filter((file) => !neverRendered(file, readStory));
+  if (paths.length === 0) return { required: false, reason: "every changed file under the repository's UI paths is a test, a play-only story change or a Markdown file", paths };
   return { required: true, reason: `${paths.length} changed file(s) under the repository's UI paths, first ${paths[0]}`, paths };
 }
 

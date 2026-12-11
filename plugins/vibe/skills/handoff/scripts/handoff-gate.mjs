@@ -35,6 +35,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { bodyCriteriaIds } from "./criteria-list.mjs";
 import { reusableReviewRoles } from "./review-impact.mjs";
+import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
@@ -168,9 +169,16 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
   const listed = (...args) => git(...args, "-z").split("\0").filter(Boolean);
   const uncommitted = [...listed("diff", "--name-only", "--no-renames", "HEAD"), ...readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).trim().split("\0").filter(Boolean)];
-  const verdict = visualQaRequired(binding, [...changedPaths(git, baseOid, head), ...uncommitted]);
+  const committed = visualQaRequired(binding, changedPaths(git, baseOid, head), comparisonStoryReader(git, baseOid, head));
+  let dirty;
+  if (uncommitted.some(file => STORY_MODULE.test(file))) {
+    try { dirty = validationDiff(worktree, head).byPath; } catch { /* Keep the original path verdict. */ }
+  }
+  const pending = visualQaRequired(binding, uncommitted.filter(file => dirty?.get(file) !== ValidationChange.Play));
+  const verdict = { ...(!committed.required && pending.required ? pending : committed),
+    paths: [...new Set([...committed.paths, ...pending.paths])] };
   if (!verdict.required) return { ...verdict, problems: [] };
-  const open = visualQaRequired(binding, uncommitted).paths;
+  const open = pending.paths;
   const problems = open.length ? [`uncommitted UI changes (${open.join(", ")}) have no visual QA: commit them, then run visual QA on that head`] : [];
   // A disclosed exception covers the missing capture only. Supplied findings and dirty UI still need verification.
   const override = !open.length && !findings && quotedGateOverride(body, binding, OVERRIDE_CHECKS.VisualQa);

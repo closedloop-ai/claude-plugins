@@ -215,6 +215,38 @@ function uiBinding(t) {
   return { worktree, binding: recordedBinding({ worktree }) };
 }
 
+test("ISS-15838 merge exempts a play-only change at the verified PR refs", t => {
+  const { worktree, binding } = uiBinding(t);
+  const file = "apps/storybook/stories/row.stories.tsx";
+  const story = 'export default { title: "Row" };\nexport const Row = { play: () => { verify("old"); } };\n';
+  mkdirSync(path.dirname(path.join(worktree, file)), { recursive: true });
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = source => {
+    writeFileSync(path.join(worktree, file), source);
+    git("add", file);
+    git("commit", "-qm", "story");
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit(story);
+  const play = commit(story.replace('"old"', '"new"'));
+  const render = commit(story.replace("play:", "args: { label: 'changed' }, play:"));
+  const verdict = (head, comparedHead = head) => mergeProblem("gh pr merge 7 --squash", args => {
+    if (args[0] === "api") return "operator\n";
+    if (args.includes("files,changedFiles,headRefOid,body")) {
+      return JSON.stringify({ files: [{ path: file }], changedFiles: 1, headRefOid: head });
+    }
+    if (args.includes("baseRefOid,headRefOid")) return JSON.stringify({ baseRefOid: base, headRefOid: comparedHead });
+    return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
+  }, { cwd: worktree, environment: {}, binding });
+  assert.equal(verdict(play), null);
+  assert.match(verdict(render), /visual QA is required/);
+  assert.match(verdict(play, render), /visual QA is required/);
+});
+
 test("a pull request that changes UI paths is merged only with visual QA findings for its current head (a UI PR was reported ready with none)", (t) => {
   const { worktree, binding } = uiBinding(t);
   const head = "c".repeat(40);

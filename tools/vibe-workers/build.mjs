@@ -71,15 +71,7 @@ const licenses = [...packages.keys()].sort().map(name => {
   return name + "\n" + readFileSync(resolve(root,license),"utf8").trim();
 });
 writeFileSync(markdown.outputFiles[0].path,markdown.outputFiles[0].text+"\n/*!\n"+licenses.join("\n\n")+"\n*/\n");
-await buildBundles({
-  build,
-  toolDir,
-  outdir,
-  isEntry: (file) => entries.workers.some(name => !compilerEntries.includes(name) && file === `${name}.ts`),
-  banner,
-  extra: { plugins: [loadVibeCoreAtRunTime] },
-});
-const compilerBuild = await build({
+const buildCompilerEntries = () => build({
   entryPoints: compilerEntries.map(name => resolve(toolDir, `src/${name}.ts`)),
   outdir,
   outExtension: { ".js": ".mjs" },
@@ -96,11 +88,23 @@ const compilerBuild = await build({
   banner: { js: banner },
   plugins: [loadVibeCoreAtRunTime],
 });
-console.log(`built main-sync and QA-impact with a shared parser to ${outdir}`);
-const compilerOutputs = Object.entries(compilerBuild.metafile.outputs).filter(([, output]) =>
-  Object.keys(output.inputs).some(input => input.endsWith("/typescript/lib/typescript.js")));
-for (const [file, output] of compilerOutputs) console.log(`TypeScript compiler output: ${file} (${output.bytes} bytes)`);
-if (compilerOutputs.length !== 1) console.warn(`expected one TypeScript compiler output, found ${compilerOutputs.length}`);
+await buildBundles({
+  async build(options) {
+    // The driver has cleaned dist. Build the parser before the worker stubs
+    // inspect runtime modules that import it to classify handoff evidence.
+    const compilerBuild = await buildCompilerEntries();
+    const compilerOutputs = Object.entries(compilerBuild.metafile.outputs).filter(([, output]) =>
+      Object.keys(output.inputs).some(input => input.endsWith("/typescript/lib/typescript.js")));
+    for (const [file, output] of compilerOutputs) console.log(`TypeScript compiler output: ${file} (${output.bytes} bytes)`);
+    if (compilerOutputs.length !== 1) console.warn(`expected one TypeScript compiler output, found ${compilerOutputs.length}`);
+    await build(options);
+  },
+  toolDir,
+  outdir,
+  isEntry: (file) => entries.workers.some(name => !compilerEntries.includes(name) && file === `${name}.ts`),
+  banner,
+  extra: { plugins: [loadVibeCoreAtRunTime] },
+});
 // Preserve the bundled Apache notice while removing its upstream whitespace-only comment lines.
 for (const name of readdirSync(outdir).filter((file) => file.endsWith(".mjs"))) {
   const path = resolve(outdir, name);

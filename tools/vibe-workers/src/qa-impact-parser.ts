@@ -5,6 +5,7 @@ export { storyFlagBindings, exportedStoryRenderer } from "./story-render.js";
 export { storyFlagArms } from "./story-flag-arms.js";
 import { posix } from "node:path";
 import * as ts from "typescript";
+import { storyRenderSource } from "./story-play-diff.js";
 
 export const BUNDLED_TYPESCRIPT_VERSION = ts.version;
 
@@ -31,6 +32,16 @@ function parsedSourceFile(file: string, source: string): ts.SourceFile | null {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const diagnostics = (tree as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
   return diagnostics.length === 0 ? tree : null;
+}
+
+/** Prove that a modified CSF module differs only in plays or their private dependencies. */
+export function storyPlaysOnly(file: string, before: string, after: string): boolean {
+  if (before === after) return false;
+  const oldTree = parsedSourceFile(file, before);
+  const newTree = parsedSourceFile(file, after);
+  if (!oldTree || !newTree) return false;
+  const oldRender = storyRenderSource(oldTree);
+  return oldRender !== null && oldRender === storyRenderSource(newTree);
 }
 
 /**
