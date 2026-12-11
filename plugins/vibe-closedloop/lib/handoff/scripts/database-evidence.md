@@ -26,8 +26,16 @@ Use the repository's code graph when available and verify its call paths
 against the selected commits. Include dynamic dispatch and transport
 boundaries in the source trace. Preserve an immutable link to the run and
 seed with the evidence so the reviewer can inspect them.
+For an offline caller, use a committed Git-relative file as `entryPoint`,
+optionally followed by `:symbol` or a line number. The workload check follows
+source imports from that file to the statement and checks for live entry
+points. The reviewer verifies the complete caller graph against registration
+and runtime boundaries.
 
 Collect the four version and flag combinations per statement and benchmark.
+When all callers of an eligible statement are offline, supply the per-statement
+`baseApplicability` or `flagApplicability` reason for omitted cells. The optional
+`cost.applicability` summary is informational.
 Use the same synthetic seed and comparable parameters, statistics and
 settings. Use a fresh disposable clone for write `EXPLAIN ANALYZE` because
 the statement executes. The reviewer judges scaling, access paths, CPU and
@@ -62,3 +70,10 @@ with the same ID and `recheckedCommit`. For an accepted risk, use `id`,
 `kind: "accepted"` and `reason`. The operator records
 `Accept database finding <head> <id>: <reason>` in the owning chat. A reviewer
 receipt for a different head cannot satisfy the final handoff.
+
+For several evidence-only repairs on the same head, use one disposition with
+`kind: "accepted"`, `ids: ["id-a", "id-b"]` and `reason`. The final reviewer
+returns each named ID as advisory with `recheckedCommit` set to that head and
+describes the verified repair in `evidence`. The check shows those rechecks and
+prints the exact operator reply, including the named IDs and current evidence
+digest. Findings without recorded operator acceptance remain blocking.

@@ -1020,7 +1020,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       result.stdoutTail ||= diagnostic[0];
       result.stderrTail ||= diagnostic[1];
     }
-    const first = result.passed ? null : firstFailure(diagnostic?.[0], diagnostic?.[1], result.stdoutTail, result.stderrTail);
+    const failures = machine?.testFailures?.["lane" + index];
+    if (failures && !result.passed) result.testFailures = failures;
+    const first = result.passed ? null : failures?.failures[0] ?? firstFailure(diagnostic?.[0], diagnostic?.[1], result.stdoutTail, result.stderrTail);
     if (first) result.firstFailure = first;
     return result;
   });
@@ -1451,6 +1453,12 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
 if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then((result) => {
     for (const line of firstFailureLines(result)) process.stderr.write(`${line}\n`);
+    for (const { name, testFailures } of result?.lanes ?? []) {
+      if (!testFailures) continue;
+      const { failed, total, partial, truncated, failures } = testFailures;
+      const notes = [partial && "partial output", truncated && `truncated, ${failures.length} names shown`].filter(Boolean);
+      process.stderr.write(`TEST-FAILURES ${name}: ${failed ?? "unknown"} failed, ${total ?? "unknown"} total${notes.length ? ` (${notes.join("; ")})` : ""}\n`);
+    }
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result?.confirmRequired) process.exitCode = 1;
   }).catch((error) => {

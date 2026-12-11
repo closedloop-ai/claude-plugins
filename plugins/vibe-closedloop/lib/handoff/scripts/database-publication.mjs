@@ -68,7 +68,7 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
   catch (error) {
     return { ...comparison, evidence: null, problems: [`read the workload manifest and cost evidence from the worktree's ${DATABASE_EVIDENCE_FILE}: ${error.message}`] };
   }
-  const result = checkDatabaseChange({ comparison, workload: evidence.workload, cost: evidence.cost, requiredFlag: policy.flag });
+  const result = checkDatabaseChange({ comparison, git, workload: evidence.workload, cost: evidence.cost, requiredFlag: policy.flag });
   const problems = result.costProblems.length
     ? costOverride({ result, evidence, git, binding, program, bodyText, verifyReply, policy, worktree })
     : result.problems;
@@ -87,7 +87,8 @@ export function databaseFindingProblems(worktree, review, publication, { verifyR
   const git = localGit(worktree);
   const currentFindings = review.findings.filter(item => item.role === DATABASE_REVIEW_ROLE);
   const problems = [];
-  if (!publication.reviewFinding || !currentFindings.some(item => item.id === publication.reviewFinding && !item.blocking)) {
+  const evidenceReviewed = publication.reviewFinding && currentFindings.some(item => item.id === publication.reviewFinding && !item.blocking);
+  if (!evidenceReviewed) {
     problems.push("the final database reviewer must verify the current workload and measurement evidence");
   }
   const findings = new Map(previousDatabaseFindings(worktree, publication.base, current.head, git)
@@ -95,7 +96,13 @@ export function databaseFindingProblems(worktree, review, publication, { verifyR
   for (const finding of currentFindings) {
     if (finding.blocking) findings.set(finding.id, finding);
   }
-  const dispositions = publication.evidence?.dispositions;
+  const recorded = publication.evidence?.dispositions;
+  const dispositions = Array.isArray(recorded) ? recorded : [];
+  let notBefore;
+  const accepted = (message) => {
+    notBefore ??= +git("show", "-s", "--format=%ct", current.head).trim() * 1000 - 1;
+    return verifyReply(publication.program, message, notBefore, { worktree });
+  };
   function fixed(disposition, finding) {
     if (!finding.observedHead || !/^[\da-f]{40}$/.test(disposition.commit ?? "") || disposition.commit === finding.observedHead
         || !currentFindings.some(item => item.id === finding.id && !item.blocking && item.recheckedCommit === disposition.commit)) return false;
@@ -105,18 +112,43 @@ export function databaseFindingProblems(worktree, review, publication, { verifyR
       return git("merge-base", publication.base, disposition.commit).trim() === publication.base && disposition.commit !== publication.base;
     } catch { return false; }
   }
+  const grouped = new Set();
+  const noted = new Set();
+  const validReason = (text) => typeof text === "string" && Boolean(text.trim());
+  const rechecked = new Map([...findings.keys()].flatMap(id => {
+    if (!evidenceReviewed || !/^[\w.-]+$/.test(id) || currentFindings.some(item => item.id === id && item.blocking)) return [];
+    const check = currentFindings.find(item => item.id === id && !item.blocking && item.recheckedCommit === current.head);
+    return check && validReason(check.evidence) ? [[id, check.evidence]] : [];
+  }));
+  const groupReply = (ids, reason) => `Accept database findings ${current.head} [${[...ids].sort().join(", ")}] ${publication.reviewFinding}: ${reason}`;
+  const ask = (ids, reason) => {
+    const rechecks = ids.map(id => `${id} — ${rechecked.get(id)}`).join("\n");
+    problems.push(`Database reviewer rechecks on this head:\n${rechecks}\nAsk the operator to reply in the owning chat with:\n${groupReply(ids, reason)}`);
+    ids.forEach(id => noted.add(id));
+  };
+  const entriesFor = id => dispositions.filter(item => item?.id === id || Array.isArray(item?.ids) && item.ids.includes(id));
+  for (const group of dispositions.filter(item => Array.isArray(item?.ids))) {
+    const { ids, reason } = group;
+    if (group.kind !== "accepted" || group.id !== undefined || !ids.length || new Set(ids).size !== ids.length || !validReason(reason) ||
+        ids.some(id => !rechecked.has(id) || entriesFor(id).length !== 1)) {
+      problems.push("grouped database acceptance needs unique, unresolved finding IDs rechecked by the current specialist, a reason and one disposition per finding");
+    } else if (accepted(groupReply(ids, reason))) {
+      ids.forEach(id => grouped.add(id));
+    } else ask(ids, reason);
+  }
   const unresolved = [...findings.values()].flatMap(finding => {
-    const disposition = Array.isArray(dispositions) ? dispositions.filter(item => item?.id === finding.id) : [];
+    if (grouped.has(finding.id)) return [];
+    const disposition = entriesFor(finding.id);
     const item = disposition[0];
-    if (disposition.length === 1) {
+    if (disposition.length === 1 && item.id === finding.id && !Array.isArray(item.ids)) {
       if (item.kind === "fixed" && fixed(item, finding)) return [];
-      if (item.kind === "accepted" && typeof item.reason === "string" && item.reason.trim()) {
-        const after = +git("show", "-s", "--format=%ct", current.head).trim() * 1000 - 1;
-        if (verifyReply(publication.program, `Accept database finding ${current.head} ${finding.id}: ${item.reason}`, after, { worktree })) return [];
-      }
+      if (item.kind === "accepted" && validReason(item.reason) &&
+          accepted(`Accept database finding ${current.head} ${finding.id}: ${item.reason}`)) return [];
     }
     return [`blocking database finding ${finding.id} needs a verified fix commit or an operator's recorded acceptance`];
   });
+  const offered = [...rechecked.keys()].filter(id => !noted.has(id) && !entriesFor(id).length);
+  if (offered.length) ask(offered, "<reason>");
   return [...problems, ...unresolved];
 }
 
@@ -138,6 +170,9 @@ function fixFor(problem) {
   }
   if (/cost receipt|unmeasured|EXPLAIN and timing/i.test(problem)) {
     return "Run the repository benchmark for the listed statements on the production-scale seed. Record EXPLAIN and timings from both commits and both flag states.";
+  }
+  if (/Database reviewer rechecks|grouped database acceptance/i.test(problem)) {
+    return "Record one accepted disposition with the named IDs and reason, then obtain the matching operator reply in the owning chat.";
   }
   if (/finding .*needs/i.test(problem)) {
     return "Record a fix commit and have the specialist recheck it, or record the operator acceptance for the finding.";

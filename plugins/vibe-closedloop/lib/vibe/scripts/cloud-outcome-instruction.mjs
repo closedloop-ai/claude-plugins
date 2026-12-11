@@ -141,6 +141,7 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   requireOutcomeCapacity(lanes, artifact);
   const failures = [
     `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} or ${PUBLICATION_MARKER} suffix. This line is required in your final message and counts toward the 1,800 characters.`,
+    "Keep any supplemental VIBE_TEST_FAILURES line in the run log. It carries bounded lane failure lists and counts for inline outcomes.",
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
   if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));

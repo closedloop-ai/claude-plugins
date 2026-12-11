@@ -1,6 +1,6 @@
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
-import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, OUTCOMES_MARKER, PUBLICATION_MARKER, probeFailureLine } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, renameSync } from "node:fs";
@@ -367,6 +367,7 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false } 
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
     ...(plan.reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
+      `If the runner printed a ${TEST_FAILURES_LABEL} line for an inline outcome, read it with \`grep -m1 '^${TEST_FAILURES_LABEL} ' ${target}.out\` in its own Bash call to retain the lane failure list in the run log.`,
       `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`,
       "Claim validation success only when the reporter produces a verified final result record and every requested lane passed. If publication fails or the record is missing, give the exact failure and keep the checkpoints in the run log."] : []),
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",

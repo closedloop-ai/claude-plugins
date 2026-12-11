@@ -12,6 +12,8 @@ const DB_PATH = /(?:^|\/)(?:database|db|prisma|migrations?|sql|query-services?|c
 const WORKFLOW = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
 const DB_CONFIG = /(?:^|\/)(?:vercel\.json|wrangler\.(?:toml|jsonc?)|[^/]*(?:schedule|cron)[^/]*\.(?:ya?ml|json|toml))$/i;
 const LIVE_DB_PATH = /(?:^|\/)(?:routes?|crons?|jobs?|desktop|schemas?|migrations?)(?:\/|\.|$)|\.prisma$/i;
+const SERVICE_PATH = /(?:^|\/)(?:services?|[^/]+[-.]service)(?:\/|\.|$)/i;
+const LIVE_REGISTRATION = /\b(?:export\s+(?:async\s+)?(?:function|const)\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|(?:app|router)\s*\.\s*(?:get|post|put|patch|delete|route|listen)\s*\(|(?:cron|scheduler)\s*\.\s*(?:schedule|register)\s*\(|ipcMain\s*\.\s*(?:handle|on)\s*\()/;
 const DB_CODE = /\b(?:SELECT\s+[\s\S]{0,500}?\s+FROM|INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+[\w."']+\s+SET|(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX)|NOT\s+EXISTS\s*\(|PrismaClient|prisma\s*\.\s*(?:sql|raw|join|empty)\b)|\.\s*\$(?:queryRaw(?:Unsafe)?|executeRaw(?:Unsafe)?|transaction)\b|['"](?:@prisma\/client|drizzle-orm(?:\/[^'"]*)?|sequelize|typeorm|knex|kysely|sqlalchemy|psycopg(?:2)?|pg)['"]|\.\s*(?:findUnique(?:OrThrow)?|findFirst(?:OrThrow)?|findMany|findByPk|createMany(?:AndReturn)?|updateMany(?:AndReturn)?|deleteMany|upsert|groupBy)\s*(?:\?\.)?\s*\(|\b(?:prisma|orm|db|tx|trx|client)\s*(?:\?\.|\.)[\w\s$.?]*(?:\.\s*)?(?:aggregate|count|query|execute|select|insert|update|delete|create)\s*\(/i;
 const SCHEDULE = /\b(?:cron|crons|schedule|scheduled|crontab|CronJob|cronSchedule)\b/i;
 const IMPORT = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"]([^'"\r\n]+)['"]/g;
@@ -79,7 +81,7 @@ function version(git, commit) {
       const index = files();
       const destinations = relative ? candidates.filter(name => index.has(name))
         : [...index.keys()].filter(name => candidates.some(suffix => name === suffix || name.endsWith(`/${suffix}`)));
-      for (const name of destinations) if (SOURCE.test(name) && !TEST.test(name)) resolved.add(name);
+      for (const name of destinations) if ((SOURCE.test(name) || DB_PATH.test(name) || DB_CONFIG.test(name) || WORKFLOW.test(name)) && !TEST.test(name)) resolved.add(name);
     }
     return resolved;
   }
@@ -92,27 +94,33 @@ function version(git, commit) {
   }
   const inspected = new Map();
   const importCache = new Map();
+  function reachable(file, entry, matches) {
+    const pending = [[file, entry]];
+    const seen = new Set();
+    for (let i = 0; i < pending.length; i += 1) {
+      const [name, object] = pending[i];
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (matches(name, object)) return name;
+      if (object?.mode?.startsWith("100") && !/^0+$/.test(object.oid)) {
+        if (!importCache.has(name)) importCache.set(name, imports(name, read(object.oid)));
+        for (const target of importCache.get(name)) pending.push([target, files().get(target)]);
+      }
+    }
+    return null;
+  }
   return {
     read, signature,
+    entryPoint(file, statement) {
+      const entry = files().get(file);
+      if (!entry?.mode.startsWith("100")) return null;
+      if (LIVE_REGISTRATION.test(read(entry.oid))) return "live";
+      return reachable(file, entry, name => name === statement) ? "offline" : null;
+    },
     dependencies(file, entry) {
-      if (inspected.has(file)) return inspected.get(file);
-      const pending = [[file, entry]];
-      const seen = new Set();
-      for (let i = 0; i < pending.length; i += 1) {
-        const [name, object] = pending[i];
-        if (seen.has(name)) continue;
-        seen.add(name);
-        if (name !== file && (DB_PATH.test(name) || signature(name, object))) {
-          inspected.set(file, name);
-          return name;
-        }
-        if (object?.mode?.startsWith("100") && !/^0+$/.test(object.oid)) {
-          if (!importCache.has(name)) importCache.set(name, imports(name, read(object.oid)));
-          for (const target of importCache.get(name)) pending.push([target, files().get(target)]);
-        }
-      }
-      inspected.set(file, null);
-      return null;
+      if (!inspected.has(file)) inspected.set(file, reachable(file, entry,
+        (name, object) => name !== file && (DB_PATH.test(name) || signature(name, object))));
+      return inspected.get(file);
     },
   };
 }
@@ -163,12 +171,14 @@ const number = value => Number.isFinite(value) && value >= 0;
 const sameRevision = (record, comparison) => record?.base === comparison.base && record.head === comparison.head;
 const duplicates = values => new Set(values).size !== values.length;
 
-function workloadProblems(workload, comparison) {
+function workloadProblems(workload, comparison, git) {
   if (!sameRevision(workload, comparison)) return ["workload manifest is missing or does not match the selected base and head"];
   if (!nonempty(workload.databaseOwner) || !Array.isArray(workload.statements) || !workload.statements.length) {
     return ["workload manifest needs a named database owner and statement inventory"];
   }
   const problems = [];
+  const revisions = [version(git, comparison.base), version(git, comparison.head)];
+  const scheduled = new Set(comparison.changes.filter(change => change.reason === "schedule changed").map(change => change.file));
   const ids = workload.statements.map(item => item?.id);
   if (duplicates(ids)) problems.push("workload manifest statement IDs must be unique");
   for (const file of comparison.changes.map(item => item.file)) {
@@ -189,6 +199,16 @@ function workloadProblems(workload, comparison) {
           || !nonempty(caller.owner) || !nonempty(caller.evidence) || !number(caller.executionsPerMinute)
           || !number(caller.rowsPerExecution) || !number(caller.concurrency)) {
         problems.push(`${statement.id}: workload manifest caller needs entry point, hot/offline, evidence, owner and workload figures`);
+        continue;
+      }
+      if (caller.kind !== "offline") continue;
+      const entryPoint = posix.normalize(caller.entryPoint.trim().split(/[:#]/, 1)[0]);
+      const outcomes = SOURCE.test(entryPoint) && !TEST.test(entryPoint)
+        ? revisions.map(revision => revision.entryPoint(entryPoint, statement.file)) : [];
+      if (LIVE_DB_PATH.test(entryPoint) || SERVICE_PATH.test(entryPoint) || scheduled.has(entryPoint) || outcomes.includes("live")) {
+        problems.push(`${statement.id}: workload manifest caller ${caller.id} records ${caller.entryPoint} as offline, but it is a live entry point`);
+      } else if (!outcomes.includes("offline")) {
+        problems.push(`${statement.id}: workload manifest offline caller ${caller.id} needs a committed source entry point that reaches ${statement.file}`);
       }
     }
   }
@@ -232,7 +252,7 @@ function costEvidence(cost, workload, comparison, requiredFlag) {
 export function checkDatabaseChange({ workload, cost, requiredFlag, comparison = null, ...input }) {
   comparison ??= classifyDatabaseChange(input);
   if (!comparison.changes.length) return { ...comparison, problems: [], costProblems: [] };
-  const problems = workloadProblems(workload, comparison);
+  const problems = workloadProblems(workload, comparison, input.git ?? localGit(input.worktree));
   const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag);
   return { ...comparison, problems: [...problems, ...measurements.problems], costProblems: measurements.problems,
     notApplicable: measurements.notApplicable, ...(cost?.applicability !== undefined ? { costApplicability: cost.applicability } : {}) };

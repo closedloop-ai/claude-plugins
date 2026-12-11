@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.138
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 41 words shorter than v1.1.137. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 210 words longer than v1.1.137. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 
@@ -23,6 +23,8 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Allow Desktop builds, typechecks, and Node-only tests in fleet heavy slots while requiring the displayless harness for Desktop app launches and E2E (ISS-15823).
 - Accept documented, per-statement database measurement omissions for offline-only callers and show the reasons in the check results (ISS-15823).
 - Wait for cloud workers to settle, save a resumable watch when polling stops, and retain partial lane outcomes and live output after an interruption (ISS-15823).
+- Allow one operator reply to accept named same-head database evidence repairs after specialist rechecks, and verify that offline caller entries match the committed source (ISS-15823).
+- Publish bounded lists of cloud lane test failures with counts, error messages and explicit partial or truncation status (ISS-15823).
 
 #### Removed
 

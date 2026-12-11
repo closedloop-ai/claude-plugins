@@ -344,6 +344,9 @@ test('two chats bound to two programs in one home each resolve their own program
   assert.match(run(['close', '--home', home], chatEnv('chat-b')).stdout, /^closed prog-b for this chat; prog-a stays current/m);
   assert.equal(readFileSync(path.join(home, 'current'), 'utf8'), 'prog-a\n');
   assert.match(run(['resume', '--home', home], chatEnv('chat-a')).stdout, /^ACTIVE prog-a /m, 'closing one chat leaves the other bound');
+  for (const program of [programA, programB]) {
+    assert.equal(existsSync(path.join(program, 'worker-check.log')), false, 'the command fixture must not leave a detached writer in the program');
+  }
 });
 
 test('a chat with no binding is told how to bind, never handed the program another chat runs', (t) => {

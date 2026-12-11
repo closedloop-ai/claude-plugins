@@ -62,7 +62,7 @@ test("an interrupted ordinary batch preserves its published checkpoint and leave
 });
 
 test("the runner CLI saves each batch and publishes completed lanes after a later batch stops", async (t) => {
-  const { decodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const { decodeOutcomes, readOutcomeReport } = await import("./cloud-outcome-artifact.mjs");
   const { reporterFiles } = await import("./cloud-outcome-instruction.mjs");
   const f = makeHome("vibe-cli-batches-");
   t.after(f.cleanup);
@@ -77,7 +77,7 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
   mkdirSync(reporterRoot, { recursive: true });
   for (const name of reporterFiles) writeFileSync(path.join(reporterRoot, name), readFileSync(new URL(name, import.meta.url)));
-  writeFileSync(path.join(worktree, "interrupted.mjs"), 'console.log("FAIL preserves the test name"); console.error("test failure detail"); await new Promise(resolve => setTimeout(resolve, 2000));');
+  writeFileSync(path.join(worktree, "interrupted.mjs"), `console.log("FAIL preserves the test name\\nAssertionError: first partial failure\\nFAIL a second test\\nTypeError: second partial failure"); console.error("test failure detail"); await new Promise(resolve => setTimeout(resolve, 2500));`);
   git(worktree, ["add", "tools", "interrupted.mjs"], f.home);
   git(worktree, ["commit", "-m", "fixture reporter"], f.home);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "b".repeat(64);
@@ -132,6 +132,11 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   const diagnostics = / VIBE_VALIDATION_FAILURES (\S+)/.exec(published);
   assert.ok(diagnostics, published);
   assert.match(Buffer.from(diagnostics[1], "base64url").toString("utf8"), /FAIL preserves the test name/);
+  const recovered = readOutcomeReport(published, {}, { key, commit, repository, names: lanes.map(({ name }) => name), probe: -1 }).testFailures.lane1;
+  assert.deepEqual(recovered, { failed: 2, total: null, partial: true, truncated: false, failures: [
+    { test: "preserves the test name", error: "AssertionError: first partial failure" },
+    { test: "a second test", error: "TypeError: second partial failure" },
+  ] });
   const record = /^CLOUD_HOST_LANES (\{.*\})$/m.exec(published);
   assert.ok(record);
   const { directory: saved, count } = JSON.parse(record[1]);

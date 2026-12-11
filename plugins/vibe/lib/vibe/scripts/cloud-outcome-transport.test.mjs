@@ -99,9 +99,15 @@ esac
   };
   const inline = run(2);
   assert.equal(inline.result.status, 0, inline.result.stderr);
-  assert.match(inline.result.stdout, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied\n$/);
-  assert.deepEqual(inline.parse().lanes.map(({ stdoutTail }) => stdoutTail), [
+  const [primary, supplemental] = inline.result.stdout.trim().split("\n");
+  assert.match(primary, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied$/);
+  assert.match(supplemental, /^VIBE_TEST_FAILURES [a-f\d]{64} /);
+  const lanes = inline.parse().lanes;
+  assert.deepEqual(lanes.map(({ stdoutTail }) => stdoutTail), [
     "FAILED tests/test_cloud.py::test_lane_0", "FAILED tests/test_cloud.py::test_lane_1",
+  ]);
+  assert.deepEqual(lanes.map(({ testFailures }) => testFailures.failures[0].test), [
+    "tests/test_cloud.py::test_lane_0", "tests/test_cloud.py::test_lane_1",
   ]);
   const oversized = run(3);
   assert.equal(oversized.result.status, 1);
@@ -189,7 +195,11 @@ test("the requested result ref supplies the same verified outcomes when its log 
       privateStreams: { stdout: stream, stderr: stream },
     })),
   });
-  const bytes = JSON.stringify({ version: 1, encoded }) + "\n";
+  const testFailures = { lane4: { failed: 2, total: 10, partial: false, truncated: false, failures: [
+    { test: "refusal keeps the original state", error: "AssertionError: state changed" },
+    { test: "retry keeps the observed result", error: "Error: result missing" },
+  ] } };
+  const bytes = JSON.stringify({ version: 1, encoded, testFailures }) + "\n";
   const origin = join(fixture.root, "result.git");
   run("init", "--quiet", "--bare", origin);
   run("remote", "set-url", "origin", origin);
@@ -202,7 +212,7 @@ test("the requested result ref supplies the same verified outcomes when its log 
   const publish = () =>
     execFileSync(
       process.execPath,
-      ["--input-type=module", "-e", script, JSON.stringify([req.resultArtifact, base, encoded])],
+      ["--input-type=module", "-e", script, JSON.stringify([req.resultArtifact, base, encoded, null, testFailures])],
       { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     ).trim();
   const pointer = publish();
@@ -215,6 +225,7 @@ test("the requested result ref supplies the same verified outcomes when its log 
   assert.equal(result.artifact.commit, child);
   assert.equal(result.artifact.sha256, createHash("sha256").update(bytes).digest("hex"));
   assert.equal(result.lanes[4].exitCode, 17);
+  assert.deepEqual(result.lanes[4].testFailures, testFailures.lane4);
   assert.throws(
     () => parseValidationResult(log + "\nVIBE_OUTCOME_ARTIFACT " + child + ":" + "0".repeat(64), req),
     /SHA-256 differs/,
@@ -417,6 +428,52 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   assert.throws(run, /checkout has tracked or untracked changes/);
 });
 
+test("the outcome reporter preserves multiple named failures and counts and marks a large list truncated", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const fixture = makeHome("outcome-test-failures-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const gitAt = (...args) => git(worktree, args, fixture.home);
+  gitAt("config", "--unset", gitAt("config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"));
+  const commit = gitAt("rev-parse", "HEAD");
+  const resultArtifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/fixture" };
+  const request = { ...subject, worktree, commit, lanes: specs.slice(0, 1), resultArtifact };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = request.lanes[0].name;
+  writeFileSync(join(directory, "0.json"), JSON.stringify({ name, exitCode: 1 }));
+  writeFileSync(join(directory, "0.stderr"), "");
+  const secret = "fixture-secret-00-not-for-publication";
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const script = `import {machineOutcomes} from ${JSON.stringify(writer)}; process.stdout.write(JSON.stringify(machineOutcomes(...JSON.parse(process.argv[1]))));`;
+  const capture = (count) => {
+    const fixtures = Array.from({ length: count }, (_, i) => ` FAIL  src/documents.test.ts > Documents > rejects document ${i}\nAssertionError: reason ${i} (${secret})\n`);
+    writeFileSync(join(directory, "0.stdout"), fixtures.join("\n") + `\n     Tests  ${count} failed | 7 passed (${count + 7})\n`);
+    const args = [{ key, commit, repository: request.repository, names: [name], probe: -1, artifact: resultArtifact }, directory];
+    return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(args)], {
+      cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", FIXTURE_SECRET: secret }, encoding: "utf8",
+    }));
+  };
+  const parse = ({ encoded, testFailures }) => parseValidationResult("assistant: done", request, {
+    artifactReader: () => ({ commit: "d".repeat(40), sha256: "e".repeat(64), result: { version: 1, encoded, testFailures } }),
+  }).lanes[0].testFailures;
+  const small = parse(capture(3));
+  assert.deepEqual(small, { failed: 3, total: 10, partial: false, truncated: false, failures: [0, 1, 2].map(i => ({
+    test: `src/documents.test.ts > Documents > rejects document ${i}`, error: `AssertionError: reason ${i} (<redacted>)`,
+  })) });
+  const large = parse(capture(155));
+  assert.deepEqual([large.failed, large.total, large.truncated], [155, 162, true]);
+  assert.ok(large.failures.length >= 3 && large.failures.length < 155);
+  assert.equal(large.failures[0].test, small.failures[0].test);
+  assert.doesNotMatch(JSON.stringify(large), new RegExp(secret));
+});
+
 test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded fallback for each lane", async (t) => {
   const { execFileSync } = await import("node:child_process");
   const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
@@ -462,9 +519,11 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
     cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", API_TOKEN: secret }, encoding: "utf8",
   });
   const [required, supplemental] = log.trim().split("\n");
-  assert.equal(supplemental, undefined, "failure evidence travels on the required result line");
-  const condensed = `tool_result: ${required.slice(0, 400)}\nassistant: ${required}`;
+  assert.match(supplemental, /^VIBE_TEST_FAILURES [a-f\d]{64} /);
+  const condensed = `tool_result: ${required.slice(0, 400)}\ntool_result: ${supplemental}\nassistant: ${required}`;
   const [pytest, fallback] = parseValidationResult(condensed, request).lanes;
+  assert.deepEqual([pytest.testFailures.failed, pytest.testFailures.total], [2, 2]);
+  assert.equal(pytest.testFailures.failures.length, 2);
   assert.deepEqual([
     /^FAILED tests\/test_workflow\.py::test_checkout\b/m.test(pytest.stdoutTail),
     /^ERROR tests\/test_workflow\.py::test_collect\b/m.test(pytest.stdoutTail),
@@ -472,7 +531,8 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
     /^FAILED tests\/test_parallel\.py::test_second_lane\b/m.test(fallback.stdoutTail),
     [pytest, fallback].every((lane) => lane.stderrTail.includes("last stderr warning")),
   ], [true, true, true, true, true]);
-  assert.ok(Buffer.byteLength(log) < 1800);
+  assert.ok(Buffer.byteLength(required) < 1800);
+  assert.ok(Buffer.byteLength(supplemental) <= 900);
   assert.doesNotMatch(log, new RegExp(secret));
   const [marker, encoded, label, packed] = required.split(" ");
   const legacy = `${marker} ${encoded}\n${label} ${Buffer.from(packed, "base64url").toString("utf8")}`;
