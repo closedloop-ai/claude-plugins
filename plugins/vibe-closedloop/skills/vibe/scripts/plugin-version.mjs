@@ -273,9 +273,9 @@ async function updateTarget({ clis, latestBase, timeoutMs, env, home }) {
       status: reason ? "not-updated" : outcomes.length > 0 ? "updated" : "current", ...(reason ? { reason } : {}) };
   });
   const { plugins, restart, commands } = result;
-  const approval = hookApprovalLine((await withHookApproval(afterUpdate(record, result, Harness.Codex)))?.hookApproval);
+  const codex = await withHookApproval(afterUpdate(record, result, Harness.Codex));
   return { status: harnesses.every(({ status }) => status !== "not-updated") ? "updated" : "failed",
-    harnesses, plugins, restart, commands, ...(approval ? { hookApproval: approval } : {}) };
+    harnesses, plugins, restart, commands, ...hookApprovalOutput(codex) };
 }
 
 /** Updates every outdated plugin `record` lists, then lists again; never throws. */
@@ -804,10 +804,9 @@ async function main(argv, env, home) {
     // Named before the update, which removes the release their writers are bound to.
     const stranded = vibe ? writersBoundBefore(vibe.latest, home) : [];
     const result = updatePlugins(record, { clis, env, home });
-    // Asked of Codex after the update, so an approval the update made necessary is named, and nothing when none is.
+    // Read current trust again after installing the update.
     const codex = await withHookApproval(afterUpdate(record, result, Harness.Codex));
-    const approval = hookApprovalLine(codex?.hookApproval);
-    if (approval) result.hookApproval = approval;
+    Object.assign(result, hookApprovalOutput(codex));
     const reached = result.plugins.find((plugin) => plugin.plugin === vibe?.name && plugin.status === "updated");
     if (stranded.length) {
       result.sessions = migrateStrandedWriters(stranded, reached?.after ?? null);
@@ -872,7 +871,19 @@ export async function withHookApproval(entry) {
   const vibe = entry?.plugins?.find((plugin) => isVibePlugin(plugin.name));
   if (entry?.harness !== Harness.Codex || !entry.cli || (compareVersions(vibe?.version, FIRST_SPLIT_VIBE) ?? -1) < 0) return entry;
   const installed = entry.plugins.some((plugin) => plugin.name === "vibe-core" && !plugin.missing);
-  return { ...entry, hookApproval: installed ? await codexHookApproval(entry.cli) : { state: HookApproval.Missing } };
+  if (!installed) return { ...entry, hookApproval: { state: HookApproval.Missing } };
+  const approval = await codexHookApproval(entry.cli);
+  return { ...entry, hookApproval: approval.state === HookApproval.Missing
+    ? { state: HookApproval.Unchecked, reason: "Codex listed no hooks for the installed vibe-core plugin" }
+    : approval };
+}
+
+/** Keep the approval instructions and publish current hook trust for callers of either update command. */
+function hookApprovalOutput(entry) {
+  const approval = entry?.hookApproval;
+  if (!approval) return {};
+  const line = hookApprovalLine(approval);
+  return { hookApprovalState: approval.state, ...(line ? { hookApproval: line } : {}) };
 }
 
 /** `harness`'s entry in `record` with the versions `result` (an update) reached, without listing the plugins again. */

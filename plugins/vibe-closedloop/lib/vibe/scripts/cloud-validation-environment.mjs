@@ -25,7 +25,7 @@ const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPatt
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
 const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
-const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]` on the exact tooling checkout and the same pinned account and environment';
+const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
 const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
 const CONTROL_PORTS = /(?:--filter(?:=|\s+)|-F\s+)(?:@repo\/)?control\b|\bpkgs-a\b|\bweb-stack-env\b/i;
 const AFFECTED = new Map([
@@ -39,6 +39,14 @@ const AFFECTED = new Map([
 
 const quoted = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+
+/** Name the requested tooling source and the inputs for a replacement capability run. */
+function probeRecovery(tool) {
+  const checkout = validTool(tool)
+    ? `the ${TOOL_REPO} checkout at commit ${tool.commit} from ${tool.ref}`
+    : "the exact tooling checkout";
+  return `Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST} using ${checkout} as the request's worktree and the same pinned account and environment`;
+}
 
 const proofDirectory = (home) => path.join(home, ".codex", "vibe", "cloud", "runtime-proof");
 function proofPath(home, pin) {
@@ -220,22 +228,22 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     return missing.length ? [`${name} (${missing.join(", ")})`] : [];
   });
   if (problems.length && tool === undefined) {
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, then set runtimeTool.commit and runtimeTool.ref to that commit and ref, or run on L2 (remote slot heavy)`);
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. ${probeRecovery(tool)}, then set runtimeTool.commit and runtimeTool.ref to the recorded commit and ref, or run on L2 (remote slot heavy)`);
   }
   if (problems.length && !proof) {
     if (exact) {
       const localTime = new Date(expiresAt).toLocaleString("en-US", {
         year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
       });
-      throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}: capability proof expired at ${localTime}; rerun the cloud-capabilities lane, then resubmit. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}.`);
+      throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}: capability proof expired at ${localTime}; rerun the cloud-capabilities lane, then resubmit. ${probeRecovery(tool)}.`);
     }
     const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
       missingProof(home, { environmentId, currentAccount, pin, now });
-    if (detail) throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}: ${detail}. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, or run on L2 (remote slot heavy)`);
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} have no current exact environment, account and tooling proof. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST}, or run on L2 (remote slot heavy)`);
+    const reason = detail ? `: ${detail}` : " have no current exact environment, account and tooling proof";
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${reason}. ${probeRecovery(tool)}, or run on L2 (remote slot heavy)`);
   }
   if (problems.length) {
-    const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST} to collect them` : "";
+    const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. ${probeRecovery(tool)} to collect them` : "";
     throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${detail}; run on L2 (remote slot heavy)`);
   }
   // The host owns the container lifecycle. Desktop keeps its separate committed workflow and displayless pre-suite steps.

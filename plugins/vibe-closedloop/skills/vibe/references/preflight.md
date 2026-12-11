@@ -106,6 +106,10 @@ These are checked by the skill, not the script:
   stop; a human adds it (`guardrails.md`, "Plugins and tooling").
 - Codex plugin hooks: the person reviews and trusts the current vibe hook
   definition, by the steps the setup check's hook line names, before relying on its PreToolUse refusals.
+  `plugin-version.mjs check` reads current trust from Codex's `hooks/list`.
+  An approved status describes the current definition. Re-approving the same
+  definition can leave its trusted hash unchanged, so a watcher cannot detect
+  the approval action or its timing from the hash.
   Installing the plugin alone does not trust hooks; until a hook has recorded
   the conversation, `plugin-version.mjs loaded` reports `enforced: false` and
   work can continue without recorded load evidence.

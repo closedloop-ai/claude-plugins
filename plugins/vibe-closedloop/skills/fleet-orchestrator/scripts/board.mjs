@@ -613,7 +613,10 @@ function recordUnit(orchDir, board, name, values, at) {
     return;
   }
   const tickets = list(values.tickets);
-  if (tickets.length === 0 || tickets.some((slug) => !workItem().test(slug))) {
+  const boundItem = workItem();
+  // The board can store opaque project keys from other trackers without a live binding.
+  const portableSlug = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+  if (tickets.length === 0 || tickets.some((slug) => !boundItem.test(slug) && !portableSlug.test(slug))) {
     throw new Error("unit needs --tickets <slug,slug>: every ticket the unit delivers.");
   }
   if (board.units[name]?.closed) throw new Error(`unit ${name} is closed; start the new unit as ${freeUnitName(name, Object.keys(board.units))}, the name ticket-units.mjs group prints`);

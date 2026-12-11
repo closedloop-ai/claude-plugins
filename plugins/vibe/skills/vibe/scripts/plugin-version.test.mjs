@@ -258,21 +258,27 @@ test("Claude Code with vibe-core installed adds nothing to the setup check, and 
     "- ClosedLoop connection: connected", "- closedloop-graph connection: connected"]);
 });
 
-test("after an update, approval is named only when Codex's hooks/list says a vibe-core hook needs it", async (t) => {
-  for (const [codexState, expected] of [
-    [{}, undefined],
-    [{ hookTrust: "modified" }, `vibe-core's hooks are not approved in Codex (vibe-core@closedloop-ai:hooks/hooks.json:pre_tool_use:0:0 is modified), so vibe's guards cannot run there: ${APPROVE}`],
-    [{ noHooksList: true }, "couldn't check whether vibe-core's hooks are approved in Codex (this Codex App Server has no hooks/list)"],
+test("ISS-15823 after an update, report current hook trust even without an approval prompt", async (t) => {
+  for (const [codexState, state, expected] of [
+    [{}, "approved", undefined],
+    [{ hookTrust: "modified" }, "needed", `vibe-core's hooks are not approved in Codex (vibe-core@closedloop-ai:hooks/hooks.json:pre_tool_use:0:0 is modified), so vibe's guards cannot run there: ${APPROVE}`],
+    [{ noHooksListed: true }, "unchecked", "couldn't check whether vibe-core's hooks are approved in Codex (Codex listed no hooks for the installed vibe-core plugin)"],
+    [{ noHooksList: true }, "unchecked", "couldn't check whether vibe-core's hooks are approved in Codex (this Codex App Server has no hooks/list)"],
   ]) {
-    const { home, bin } = sandbox(t);
-    const main = await marketplace(t, { files: mainFiles(SPLIT) });
+    const { root, home, bin } = sandbox(t);
     const claude = fakeCli(bin, "claude", { installed: [] });
     const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.1.70" }, { name: "vibe-core", version: "1.0.0" }], main: SPLIT, ...codexState });
-    await run(home, ["check", ...both(claude, codex, main.url)]);
-    await run(home, ["choose", "--choice", "update"]);
-    const { code, result } = await run(home, ["update", "--claude", claude.file, "--codex", codex.file]);
+    const stateFile = path.join(root, "plugin-version.json");
+    writeFileSync(stateFile, JSON.stringify({ choice: { choice: "update" }, harnesses: [{
+      harness: "codex", cli: codex.file, plugins: [
+        { id: "vibe@closedloop-ai", name: "vibe", version: "1.1.70", latest: SPLIT.vibe, status: "outdated" },
+        { id: "vibe-core@closedloop-ai", name: "vibe-core", version: "1.0.0", status: "current" },
+      ],
+    }] }));
+    const { code, result } = await run(home, ["update", "--state", stateFile, "--claude", claude.file, "--codex", codex.file]);
     assert.equal(code, 0);
     assert.equal(result.hookApproval, expected, JSON.stringify(codexState));
+    assert.equal(result.hookApprovalState, state, JSON.stringify(codexState));
   }
 });
 

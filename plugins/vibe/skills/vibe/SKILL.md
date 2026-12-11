@@ -365,14 +365,17 @@ for a plugin script the installed release no longer has.
   migrated when that session resumes (`references/quality-loop.md`,
   "Recorded definition migration"). Neither is news for the person. When its
   migration runs, preserve the original recorded binding and actual writer ID until the supported command replaces them.
-  If the output has `hookApproval`, tell the person that line in plain words (it
-  appears only when Codex says a vibe-core hook needs approval).
+  If the output has `hookApproval`, tell the person that line in plain words.
+  `hookApprovalState` gives watchers Codex's current trust verdict.
   If Claude Code appears in `restart`, run `/reload-plugins` in the same Claude Code session
   and reload the vibe skill in this conversation before continuing.
   In Codex, reload the vibe skill in this conversation and run the loaded-release
   check. If the thread still exposes the old plugin, refresh the Codex client and
   reopen the same Codex thread. In CLI use `codex resume <thread-id>` from the
   updated client. If the update failed, report which plugin did not update.
+  If the update changes the tooling identity, measure capabilities for the new
+  tooling before using protected cloud validation. Follow the `cloud-capabilities`
+  instructions in [Cloud workers](../fleet-orchestrator/SKILL.md#cloud-workers).
 
 
 ### Setup check
@@ -380,8 +383,8 @@ for a plugin script the installed release no longer has.
 When the check prints `"print":true` (the escalated run's output, when there
 was one), its `block` (the installed closedloop-core, vibe and vibe-core
 versions for each installed harness, each marked latest, newer available or
-not checked, a Codex line when vibe-core is missing there or its hooks need
-approval, the session's max context and autocompact sizes with a 400k
+not checked, a Codex line when vibe-core is missing there or its hook trust
+needs attention, the session's max context and autocompact sizes with a 400k
 recommendation for a Claude Code session that has no autocompact window, and
 the provider's connections when one is enabled) opens your first reply word for word, before the
 version question or the endings line. Send that reply as soon as you have the

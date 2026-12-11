@@ -18,6 +18,7 @@
 # `remote` publishes the scripts it needs, and a session's prompt file (with its <prompt>.evidence/ folder), as one
 # immutable generation behind <REMOTE_STATE_DIR>/.fleet-orchestrator.current and pins each call to that generation.
 # on REMOTE_HOST over ssh and runs them there in REMOTE_SHELL.
+# An ordinary heavy slot accepts argv or a single quoted shell command.
 # --installed-plugin-script runs a script of the vibe plugin installed on the target (remote: the one its Codex lists,
 # refused with 78 unless it is this plugin's version), for a script that needs more of the plugin than one shipped file.
 set -euo pipefail
@@ -64,6 +65,10 @@ extra=()
 # Runs a shell command line on REMOTE_HOST after unpacking the shipped scripts (and `extra`) into remote_dir.
 run_remote() {
   local outer stage files status=0 remote_stage_prefix pinned_command mirror='' skip='' item
+  local transport=(ssh -o ConnectTimeout=10 -o ServerAliveInterval=15)
+  if [ -n "${2:-}" ]; then
+    transport=(node "$skills/vibe/scripts/run-bounded.mjs" "$2" "${transport[@]}" -o BatchMode=yes)
+  fi
   remote_stage_prefix=$(printf %q "$remote_store.ship")
   pinned_command=${1//"$remote_dir"/'$FLEET_SHIPPED_ROOT'}
   # Prompts, their evidence and the rulings are also copied to the stable store, where briefs name them; each
@@ -80,7 +85,7 @@ run_remote() {
   files=$(cat "$stage/files")
   # shellcheck disable=SC2086 # plugin file paths have no spaces; each line is one path
   COPYFILE_DISABLE=1 tar -chf - -C "$stage" files $files ${extra[@]+"${extra[@]}"} |
-    ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 "$REMOTE_HOST" "$outer" || status=$?
+    "${transport[@]}" "$REMOTE_HOST" "$outer" || status=$?
   rm -rf "$stage"
   return "$status"
 }
@@ -285,6 +290,21 @@ session() {
   # Check the target shell before its plugin lookup, so a missing CLI cannot be
   # hidden by a later mocked or successful node command.
   local codex_check="command -v codex >/dev/null 2>&1 || { printf 'fleet: codex CLI is missing on remote host %s (PATH=%s); install Codex CLI on that host and make it available in REMOTE_SHELL\\n' $(printf %q "$REMOTE_HOST") \"\$PATH\" >&2; exit 127; }; "
+  if [ "$command" = last ]; then
+    # A status read needs the daemon and shipped client, independent of the target's installed plugin.
+    local deadline=25 last_status=0 cause
+    run_remote "${codex_check}exec $(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs" last "$REMOTE_STATE_DIR" "$name" ${args[@]+"${args[@]}"})" "$deadline" || last_status=$?
+    case "$last_status" in
+      0) return 0 ;;
+      74) cause="could not install the status reader on the remote host" ;;
+      124) cause="remote status read exceeded ${deadline}s" ;;
+      127) cause="Codex CLI or Node is missing on the remote host" ;;
+      255) cause="SSH transport failed (exit 255)" ;;
+      *) cause="remote status reader exited $last_status; see the error above" ;;
+    esac
+    echo "fleet: $name unreachable on $REMOTE_HOST: $cause" >&2
+    return "$last_status"
+  fi
   local preflight=
   if [ -n "$prompt" ] && [ "$command" != fresh ]; then
     local remote_bootstrap=

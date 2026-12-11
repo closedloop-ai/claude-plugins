@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.138
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 140 words longer than v1.1.137. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15823: Accept quoted shell commands and explicit arguments in heavy slots.
+- ISS-15823: Read recent Codex turns without loading the full thread, and report why a remote status read failed.
+- ISS-15823: Name the exact tooling checkout and probe command when cloud capability proof needs refreshing.
+- ISS-15823: Record fleet units with ticket slugs when the helper has no tracker binding.
+- ISS-15823: Report current Codex hook trust after plugin updates, including when Codex cannot verify it.
+
 ### vibe v1.1.137
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 507 words longer than v1.1.136. The count excludes the generated ClosedLoop edition.

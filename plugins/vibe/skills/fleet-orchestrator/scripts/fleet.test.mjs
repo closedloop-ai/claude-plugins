@@ -929,6 +929,52 @@ test('ordinary heavy checks have no Docker admission preflight', TIMEOUT, () => 
   assert.equal(f.argv(remote).some((arg) => arg.endsWith('e2e-lock.mjs')), false);
 });
 
+test('ISS-15823 heavy slots accept shell command strings and preserve explicit argv', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const executable = join(f.root, 'one command');
+  writeFileSync(executable, '#!/bin/sh\nprintf "%s\\n" literal\n', { mode: 0o755 });
+  for (const where of ['remote', 'local']) {
+    const run = (...args) => f.run([where, 'slot', 'heavy', 'writer', f.root, ...args]);
+    const shell = run("printf '%s\\n' 'two words' | cat");
+    assert.equal(shell.status, 0, shell.stderr);
+    assert.equal(shell.stdout, 'two words\n');
+    const argv = run('printf', '%s\n', 'two words; exit 7');
+    assert.equal(argv.status, 0, argv.stderr);
+    assert.equal(argv.stdout, 'two words; exit 7\n');
+    assert.equal(run(executable).stdout, 'literal\n');
+    assert.equal(run('true; exit 23').status, 23);
+  }
+});
+
+test('ISS-15823 heavy preflight checks a quoted command before it can launch', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [join(SCRIPTS, 'heavy-payload.mjs'),
+    '--preflight', '--cwd', f.root, 'echo harmless; electron --version'], {
+    encoding: 'utf8', env: { ...process.env, PATH: f.root },
+  });
+  assert.equal(result.status, 78, result.stderr);
+  assert.match(result.stderr, /This payload could start Electron: it runs electron/);
+});
+
+test('ISS-15823 remote session last explains a failed or timed-out SSH transport', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const ssh = join(f.root, 'bin', 'ssh');
+  writeFileSync(ssh, '#!/bin/sh\necho "Connection refused" >&2\nexit 255\n');
+  const failure = f.run(['remote', 'session', 'last', 'w1']);
+  assert.equal(failure.status, 255, failure.stderr);
+  assert.match(failure.stderr, /Connection refused/);
+  assert.match(failure.stderr, /w1.*unreachable.*SSH/);
+  writeFileSync(ssh, '#!/bin/sh\nexit 124\n');
+  const timeout = f.run(['remote', 'session', 'last', 'w1']);
+  assert.equal(timeout.status, 124, timeout.stderr);
+  assert.match(timeout.stderr, /w1.*unreachable.*exceeded 25s/);
+});
+
 test('rejects unknown machines and actions with usage', TIMEOUT, () => {
   const f = fixture();
   for (const args of [['elsewhere', 'session', 'last', 'w1'], ['local', 'deploy'], ['local', 'session', 'last'], ['local', 'slot', 'heavy', 'w1', '/']]) {

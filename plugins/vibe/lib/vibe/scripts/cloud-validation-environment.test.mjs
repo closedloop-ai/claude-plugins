@@ -30,7 +30,7 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` }, ...fields,
   });
   const refuses = /desktop-tests.*gardener.*run on L2 \(remote slot heavy\)/;
-  assert.throws(check, { message: "CLOUD_LANES_UNAVAILABLE: desktop-tests (workspace, ports, chromium, chromium1254); gardener (gitUtc) have no current exact environment, account and tooling proof. Run `node plugins/vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json` with `lanes: [{\"name\":\"cloud-capabilities\"}]` on the exact tooling checkout and the same pinned account and environment, or run on L2 (remote slot heavy)" });
+  assert.throws(check, /CLOUD_LANES_UNAVAILABLE: desktop-tests \(workspace, ports, chromium, chromium1254\); gardener \(gitUtc\) have no current exact environment, account and tooling proof.*same pinned account and environment, or run on L2 \(remote slot heavy\)/);
   assert.equal(record(CHECKS), true);
   const ready = check();
   assert.deepEqual(ready.affected.map(({ name }) => name), ["desktop-tests", "gardener"]);
@@ -65,6 +65,13 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.throws(() => check({ currentAccount: "other-actor" }), /the signed-in account differs from the pinned account/);
   assert.throws(() => check({ tool: { ...TOOL, ref: "refs/heads/other" } }), /the recorded capability proof is for different tooling.*commit and ref/);
   assert.throws(() => check({ tool: { ...TOOL, commit: "b".repeat(40) } }), /the recorded capability proof is for different tooling/);
+  assert.throws(() => check({ tool: { commit: "b".repeat(40), ref: "refs/heads/new-release" } }), (error) => {
+    assert.match(error.message, /https:\/\/github\.com\/closedloop-ai\/claude-plugins\.git/);
+    assert.match(error.message, /refs\/heads\/new-release/);
+    assert.match(error.message, /b{40}/);
+    assert.match(error.message, /node plugins\/vibe-closedloop\/lib\/vibe\/scripts\/cloud-worker\.mjs validate --request cloud-capabilities-request\.json/);
+    return true;
+  });
   assert.throws(() => check({ environmentId: "env_01Other", pin: { ...PIN, environmentId: "env_01Other" } }), /no capability proof for the requested environment/);
   assert.throws(() => check({ currentAccount: "other-actor", pin: { ...PIN, accountUuid: "other-actor" } }), /no capability proof for the signed-in account/);
   assert.equal(record({ ...CHECKS, chromium: false }), true);
