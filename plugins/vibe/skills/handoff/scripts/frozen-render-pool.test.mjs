@@ -34,7 +34,7 @@ test("a branch render matching the base's play and pixels skips the second base 
     ["d--changed", FrozenOutcome.Blocking],
   ]);
   for (const id of ["a--unchanged", "b--varies-later", "c--same-failure"]) assert.deepEqual(sides(browser, id), ["base", "head"], id);
-  assert.deepEqual(sides(browser, "d--changed"), ["base", "head", "base", "base", "base"]);
+  assert.deepEqual(sides(browser, "d--changed"), ["base", "head", "base", "base", "base", "head", "head"]);
   assert.deepEqual(Object.keys(details[0].renders), ["base", "head"]);
   assert.deepEqual(summary.blocking.map((story) => story.storyId), ["d--changed"]);
 });

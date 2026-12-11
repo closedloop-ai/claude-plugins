@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { PLAY_EVENT_RECORDER, playVerdictProblems, playVerdicts } from "./story-play-verdict.mjs";
 import { makeHome } from "./test-fixtures.mjs";
-import { playOutcome } from "../../handoff/scripts/frozen-parallel-confirmation.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "story-play-verdict.mjs");
 
@@ -43,13 +42,16 @@ test("a play that throws is FAIL even though storyFinished reports success", () 
   ]);
 });
 
-test("ISS-15825 the recorded play compares the entire plain or ANSI-colored failure", () => {
-  const message = "a".repeat(500) + " expected a menu";
-  const recorded = text => storybookRun({ "menu--open": () => { throw new Error(text); } })[0];
-  const outcome = failure => playOutcome({ verdict: "FAIL", reason: "playFunctionThrewException fired", failure });
-  assert.equal(recorded(message).message, message);
-  assert.equal(outcome(recorded(message)), outcome(recorded(`\x1b[31m${message}\x1b[0m`)));
-  assert.notEqual(outcome(recorded(message)), outcome(recorded(message + " on the toolbar")));
+test("ISS-15825 records the same first 500 characters of a plain or colored assertion", () => {
+  const storyId = "related-sessions-cell--activation-disclosure";
+  const expected = "Expected: disclosure is expanded\n";
+  const received = "Received: disclosure is collapsed\n".repeat(18);
+  const message = expected + received;
+  const colored = `\x1b[32m${expected}\x1b[39m${received.replaceAll("Received:", "\x1b[31mReceived:\x1b[39m")}`;
+  const record = (text) => storybookRun({ [storyId]: () => { throw new Error(text); } })
+    .find(({ type }) => type === "playFunctionThrewException").message;
+  assert.equal(record(message), message.slice(0, 500));
+  assert.equal(record(colored), record(message));
 });
 
 test("a story with no observed completion is FAIL, and an unjudged or failing storybook-plays run blocks the evidence", () => {

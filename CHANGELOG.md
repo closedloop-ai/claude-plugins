@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.141
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.139, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.140, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 - Cloud worker: a stale Claude cloud pin now names the working environment and the exact pin command, in both `check` and create refusals (ISS-15234). A refused create makes one read-only routine list call to diagnose it, and the create is never resent.
@@ -27,6 +27,18 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 #### Changed
 - Handoff UI reference: Desktop inspection in a worktree launches through `pnpm control up desktop --mode e2e` with a throwaway profile, never the developer's own profile (ISS-13910).
 
+### vibe v1.1.140
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15825: Attribute a reachable pnpm snapshot's `optional: true` change to the dependency upgrade, including when its dependency edges also change.
+- ISS-15825: Discover main-sync lanes through the repository's current `laneCiCommand` export and identify it by name if it is missing.
+- ISS-15825: Prepare frozen-render base worktrees in vibe's private state directory, outside Git metadata, so Storybook source scanning honors ignore rules.
+- ISS-15825: Strip ANSI color codes from play failure messages before applying the recording length limit.
+- ISS-15825: Confirm pixel-only head differences with two additional renders and clear a transient frame when both match the base.
+- ISS-15825: Single-worker pixel mismatches get two head confirmation renders; parallel runs keep their provisional block and isolation receipt (ISS-14476), and matching stories still take one base and one head render (ISS-14395).
 
 ### vibe v1.1.139
 

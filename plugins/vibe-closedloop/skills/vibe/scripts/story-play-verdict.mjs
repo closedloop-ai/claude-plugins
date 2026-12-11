@@ -21,6 +21,8 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const FAILURE_EVENTS = new Set(["storyThrewException", "storyErrored", "playFunctionThrewException", "storyMissing", "unhandledErrorsWhilePlaying"]);
 const COMPLETION_EVENTS = new Set(["storyFinished", "storyRendered"]);
+// Storybook formats assertion messages with ANSI CSI sequences. The recorder runs in the browser.
+const ANSI_CSI = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g;
 
 /** Records every Storybook channel event with its story id; injected before the story loads. */
 export const PLAY_EVENT_RECORDER = `(() => {
@@ -31,7 +33,7 @@ export const PLAY_EVENT_RECORDER = `(() => {
     if (!channel) return setTimeout(attach, 50);
     for (const type of events) {
       channel.on(type, (payload) => window.__vibePlayEvents.push({ type, storyId: payload?.storyId ?? payload?.id ?? null, status: payload?.status ?? null,
-        message: typeof payload?.message === "string" ? payload.message : null }));
+        message: typeof payload?.message === "string" ? payload.message.replace(${ANSI_CSI}, "").slice(0, 500) : null }));
     }
   };
   attach();
