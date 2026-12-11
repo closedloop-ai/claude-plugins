@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { captureMain, remoteSlotReport, syncFixture } from "./main-sync-test-fixtures.js";
+import { captureMain, invokeSync, remoteSlotReport, syncFixture } from "./main-sync-test-fixtures.js";
 import { bundleDirectory } from "./test-fixtures.js";
 import { checkRecipe } from "./main-sync-checks.js";
 import { requireSyncReceipt, syncContext } from "./main-sync-state.js";
@@ -298,9 +298,16 @@ describe("production main-sync publication CLIs", () => {
       expect(proof.validation.commands[0].remote).toEqual({ host: "fleet-remote", commit: proof.validation.headSha,
         logSha256: createHash("sha256").update("remote log 0").digest("hex") });
       expect(readFileSync(proof.validation.commands[0].log, "utf8")).toBe("remote log 0");
-      // Admission now passes the validation proof and stops only at the later publication gate.
+      // The authenticated remote receipt passes validation. The normal push records publication for dispatch-inputs.
       const publisher = shared.value.start("create");
-      try { expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/validated result is not published/); }
+      try {
+        expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/validated result is not published/);
+        const pushed = invokeSync(shared.value, "push", publisher.context);
+        expect(pushed.status, pushed.stderr).toBe(0);
+        const request = invokeSync(shared.value, "request", publisher.context);
+        expect(request.status, request.stderr).toBe(0);
+        expect(request.json).toMatchObject({ requestId: expect.any(String), workflow: expect.any(String) });
+      }
       finally { publisher.finish(); }
     });
   });
