@@ -16,6 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-14355: Include hash-pinned Linux Pillow wheels for Claude cloud evals.
 - ISS-14225: Verify that a remote main-sync validation receipt can prepare an environment request after canonical publication.
 
+### vibe-closedloop-provider v1.0.22
+
+#### Changed
+
+- Document ruling scope and retirement lookups through ClosedLoop ticket lineage (ISS-15840).
+
 ### vibe v1.1.143
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 179 words longer than v1.1.142. The count excludes the generated ClosedLoop edition.
