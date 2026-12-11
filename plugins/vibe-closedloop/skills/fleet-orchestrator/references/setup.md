@@ -45,6 +45,17 @@ normal load routing and a busy machine is refused.
 
 Session, request and remote state dirs are derived per program. `fleet.sh` uses `CODEX_MODEL` and `CODEX_EFFORT` as `turn` defaults, the slot and load keys, and the `REMOTE_*` keys. Vibe's worker-model policy owns sub-agent models. `MOVE_AT_PERCENT` is yours to compare with each `codex-usage` line.
 
+Direct `slot-lock.sh heavy` calls use the host's `HEAVY_SLOTS` in `$FLEET_HOME/config.env`
+(default `~/fleet-orchestrator/config.env`). `--slots N` limits an individual call. With no configured
+count, existing lock and release records establish the observed capacity, starting at one slot.
+
+Use `fleet.sh <orchDir> <local|remote> slot-queue` (or `slot-lock.sh --queue heavy` on the host)
+to read tab-separated PID, program, label, age in seconds and optional critical-path reason.
+`slot-waiters` reports idle capacity for the invoking program. To promote a queued run, use
+`fleet.sh <orchDir> <local|remote> slot-prioritize <pid> <reason>` or
+`slot-lock.sh --prioritize heavy <pid> <reason>` on the host. The reason is recorded on
+the queue entry, on the acquired slot and in the admission output.
+
 ## First-run interview
 
 Ask once, in one question set, only for keys `config.env` lacks; offer the default first.

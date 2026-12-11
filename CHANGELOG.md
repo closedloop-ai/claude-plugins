@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.147
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 106 words longer than v1.1.146. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15845: Record per-lane cloud advisories for service-dependent steps and broad Node discovery while still dispatching every lane. Retry an untraced exec-format failure once to name the rejected executable, and retain output and timing for an interrupted lane.
+- ISS-15846: Take heavy-slot capacity from the host configuration, report idle slots across the host, and add queue inspection and promotion of a critical-path waiter with a recorded reason.
+- ISS-15845: List the pinned CI workflow tree through the shared Git inventory reader, and name a generic heavy host in cloud routing messages.
+- Compare Docker scratch ownership timestamps at second precision so resources created in the helper registration second can be recorded.
+- Warn and continue on unknown pnpm patch mappings, ungrounded critic questions, Desktop files outside the CI census, and changed review receipt evidence.
+- Load review admission only when the Claude launcher starts a review member.
+- Drop ticket ids from the generic heavy-slot test names.
+
 ### vibe v1.1.146
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 360 words shorter than v1.1.145. The count excludes the generated ClosedLoop edition.

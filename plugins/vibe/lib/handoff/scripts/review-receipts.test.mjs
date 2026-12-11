@@ -267,7 +267,13 @@ test("Codex native FINAL helper artifacts reach the same four-role handoff gate"
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body }), null);
   const changed = JSON.parse(readFileSync(receipts[0], "utf8"));
   writeFileSync(changed.trace.path, "changed after native receipt\n");
-  assert.match(handoffGateProblem(worktree, { base: "main", bodyFile: body }) ?? "", /review|evidence/);
+  const warnings = [];
+  assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body, warn: line => warnings.push(line) }), null);
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes(changed.role) && warnings[0].includes(changed.trace.path));
+  const recorded = JSON.parse(readFileSync(gatePath(worktree) + ".review-warnings.json", "utf8")).warnings;
+  assert.deepEqual(recorded.map(({ role, file }) => [role, file]), [[changed.role, changed.trace.path]]);
+  assert.match(recorded[0].reason, /evidence.*changed/i);
 });
 
 test("AC-001 DT-12 R4 R5: stacked gate checks and stores one main identity", (t) => {

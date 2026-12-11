@@ -224,6 +224,16 @@ test("an unreadable, added, removed or reshaped lockfile counts as a change (ISS
   assert.equal(lockfileChangesImporterResolution(lockfile(), flow, ROOTS), true);
 });
 
+test("an unknown patch mapping records a warning and still compares other documents", () => {
+  const withUnknown = (text, block = "unknown-a") => text.replace("lockfileVersion: '9.0'", "lockfileVersion: '9.0'\npatchedDependencies: [" + block + "]");
+  const before = withUnknown(lockfile());
+  const warnings = [];
+  assert.equal(lockfileChangesImporterResolution(before, before, ROOTS, { warn: warning => warnings.push(warning) }), false);
+  assert.deepEqual(warnings, ["document 1: PNPM_PATCH_MAPPING_UNKNOWN: comparing the raw patchedDependencies block"]);
+  assert.equal(lockfileChangesImporterResolution(before, withUnknown(lockfile(), "unknown-b"), ROOTS, { warn: () => {} }), true);
+  assert.equal(lockfileChangesImporterResolution(before, withUnknown(lockfile({ tslib: "2.8.2" })), ROOTS, { warn: () => {} }), true);
+});
+
 test("the render-manifest rule judges pnpm-lock.yaml by Storybook resolution and keeps the version-only manifest rule (ISS-14395, ISS-14171)", () => {
   assert.equal(frozenGlobalInputAffectsRender(LOCKFILE, new Set(), lockfile(), lockfile({ analyticsLinks: ANALYTICS_DESIGN_SYSTEM_LINK })), false);
   assert.equal(frozenGlobalInputAffectsRender(LOCKFILE, new Set(), lockfile(), lockfile({ tslib: "2.8.2" })), true);

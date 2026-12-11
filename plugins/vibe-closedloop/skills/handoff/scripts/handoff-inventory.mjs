@@ -379,6 +379,7 @@ const result = withStableSource(worktree, (source) => {
     frozenStoryMoves: frozenMoves.moves,
     ...(frozenMoves.problems.length ? { frozenStoryMoveProblems: frozenMoves.problems } : {}),
     diffRules: { blocking: diffRulesBlocking, deferredToHandoff, requiredTests: diffRules.requiredTests, requiredChecks: diffRules.requiredChecks,
+      ...(diffRules.warnings?.length ? { warnings: diffRules.warnings } : {}),
       ...(diffRules.frozenRenderFiles ? { frozenRenderFiles: diffRules.frozenRenderFiles } : {}),
       ...(frozenDisposition ? { frozenRenderDisposition: frozenDisposition } : {}),
       ...(diffRules.flagRetirements ? { flagRetirements: diffRules.flagRetirements } : {}) },

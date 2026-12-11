@@ -726,7 +726,7 @@ test("AC 12 keeps a contradiction out of defects in a reviewer receipt and criti
   }
 });
 
-test("an unmatched code review question stays advisory while a critic still requires grounded visual QA", async t => {
+test("an unmatched question is recorded while the reviewer and critic both finish", async t => {
   const questions = [{ contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" }];
   const finalBody = identity => JSON.stringify({ ...identity, findings: [], questions });
   const { input, client, runtimeRead } = reviewFixture(t, { finalBody });
@@ -737,9 +737,11 @@ test("an unmatched code review question stays advisory while a critic still requ
   const problems = reviewReceiptProblems([saved], saved.source).problems.filter(problem => problem.startsWith(input.role + ":"));
   assert.deepEqual(problems, []);
   const critic = criticFixture(t, { finalBody });
-  await assert.rejects(runManagedReviewer(critic.input, async () => critic.client),
-    /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
-  assert.ok(critic.readHelper().abandonedAt);
+  const finished = await runManagedReviewer(critic.input, async () => critic.client);
+  const criticReport = JSON.parse(readFileSync(finished.report, "utf8"));
+  assert.match(criticReport.reviewWarnings.join(" "), /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
+  assert.equal(critic.readHelper().abandonedAt, undefined);
+  assert.ok(critic.readHelper().finalizedAt);
 });
 
 test("AC-8 R-09 R-10: a managed reviewer of a two-ticket unit gets both tickets' criteria and rulings, and a contradiction in the second ticket becomes a QUESTION", async t => {
@@ -926,19 +928,17 @@ test("AC-10 W-09: final binds a managed critic's findings file only when it is e
   assert.notEqual(differs.status, 0);
   assert.match(differs.stderr, /managed critic findings differ from its finalized result/);
   assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
-  // The visual QA gate reads no questions, so a question that quotes nothing bound is never accepted as findings.
+  // The finalized report carries the warning without changing the fingerprinted findings.
   const asked = { contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" };
   writeFileSync(output, JSON.stringify({ head, findings: [], questions: [asked] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
   writeFileSync(findings, JSON.stringify({ head, findings: [], questions: [{ kind: "QUESTION", ...asked, unmatched: true }] }));
   const unmatched = final("unmatched.json");
-  assert.notEqual(unmatched.status, 0);
+  assert.equal(unmatched.status, 0, unmatched.stderr);
   assert.match(unmatched.stderr, /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
-  assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
-  writeFileSync(output, JSON.stringify({ head, findings: [] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
-  writeFileSync(findings, JSON.stringify({ head, findings: [] }) + "\n");
-  const bound = final("report.json");
-  assert.equal(bound.status, 0, bound.stderr);
-  assert.equal(JSON.parse(readFileSync(path.join(input.orchDir, "report.json"), "utf8")).findings.path, realpathSync(findings));
+  assert.ok(readHelper().finalizedAt, "the warning is recorded on the finalized report");
+  const bound = JSON.parse(readFileSync(path.join(input.orchDir, "unmatched.json"), "utf8"));
+  assert.equal(bound.findings.path, realpathSync(findings));
+  assert.match(bound.reviewWarnings.join(" "), /QUESTION quotes no bound criterion or ruling/);
 });
 
 test("DT-10 AC-10 rejects mismatched heads and malformed findings before publishing", async t => {

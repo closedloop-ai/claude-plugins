@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
+import { witnessedLaneRun } from "./lane-run-witness.mjs";
 import { PROVIDER_BINDING, bindProvider, git, gitEnv, makeCheckout, makeHome, passingPnpmPath } from "./test-fixtures.mjs";
 
 const DRIVER = new URL("./pre-pr-lanes.mjs", import.meta.url).pathname;
@@ -90,4 +92,51 @@ test("ISS-15838 production or render changes preserve whole lanes", t => {
   assert.match(checked.stdout, /^MISSING-LANE pnpm test:ci:/m);
   assert.match(checked.stdout, /^MISSING-LANE pnpm test:lint:/m);
   assert.doesNotMatch(checked.stdout, /CHANGED-TESTS/);
+});
+
+test("a Desktop file outside the census warns in its witness while the collected file still runs", t => {
+  const fixture = setup(t);
+  const root = path.join(fixture.worktree, "apps/desktop");
+  mkdirSync(path.join(root, "scripts"), { recursive: true });
+  const selected = "apps/desktop/test/selected.test.ts";
+  fixture.write(selected, "verify('old');\n");
+  const baseline = fixture.commit();
+  const tracer = JSON.parse(readFileSync(new URL("../../../../vibe-closedloop-provider/provider.json", import.meta.url), "utf8"))
+    .data.recipes.changedTests.find(route => route.runner === "desktop-node").tracerPreloadModule;
+  for (const [file, text] of Object.entries({
+    "scripts/node-test-census.mjs": 'export const censusTestFiles = () => ({ nodeTest: [], vitest: ["test/selected.test.ts"] });',
+    "scripts/hermetic-git-env.mjs": "export const hermeticGitEnv = () => process.env; export const DESKTOP_TEST_STRICT_ENV = {};",
+    "scripts/node-test-lane-settings.mjs": "export const resolveLaneConcurrency = () => 1; export const resolveTestTimeoutMs = () => 1000;",
+    ["node_modules/" + tracer]: "export const withoutTracerPreload = env => env;",
+  })) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), text);
+  }
+  // Only the two test files change relative to the baseline.
+  const base = fixture.commit();
+  assert.notEqual(base, baseline);
+  fixture.write(DESKTOP, "verify('new');\n");
+  fixture.write(selected, "verify('new');\n");
+  const head = fixture.commit();
+  const lanes = changedTestLanes(fixture.worktree, base, head, PROVIDER_BINDING);
+  const bin = path.join(path.dirname(fixture.worktree), "replay-bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "pnpm"), `#!${process.execPath}
+const argv = process.argv.slice(2);
+if (argv[0] === "--dir") {
+  const child = require("node:child_process").spawnSync(process.execPath, argv.slice(4), { cwd: argv[1], stdio: "inherit" });
+  process.exit(child.status ?? 1);
+}
+console.log(JSON.stringify(argv));
+`, { mode: 0o755 });
+  const previous = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + previous;
+  t.after(() => { process.env.PATH = previous; });
+  const records = Object.fromEntries(lanes.map(lane => {
+    const run = witnessedLaneRun({ worktree: fixture.worktree, command: lane.command }, sourceIdentity(fixture.worktree));
+    assert.equal(run.status, 0);
+    return [lane.name, JSON.parse(readFileSync(run.recorded.witness.path, "utf8"))];
+  }));
+  assert.deepEqual(records[DESKTOP].warnings, ["DESKTOP_TEST_NOT_COLLECTED: Desktop Node CI does not collect test/row.test.ts"]);
+  assert.match(readFileSync(records[selected].log.path, "utf8"), /"vitest","run","--config","vitest.node.config.ts","test\/selected.test.ts"/);
 });

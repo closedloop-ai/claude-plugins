@@ -479,6 +479,35 @@ test('expired scratch PostgreSQL/perf/seed stacks reconcile only exact owner-lab
   }
 });
 
+for (const [created, accepted] of [['2026-12-11T18:49:26Z', true], ['2026-12-11T18:49:25Z', false]]) {
+  test(`scratch resource CreatedAt ${accepted ? 'in the registration second is accepted' : 'one second earlier is refused'}`, t => {
+    const dir = tempDir(t);
+    const ledger = path.join(dir, 'helpers.json');
+    const project = 'scratch-one';
+    const ownerToken = 'owner-one';
+    writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',
+      project, ownerToken, startedAt: '2026-12-11T18:49:26.209Z' } }));
+    const docker = path.join(dir, 'docker');
+    const volume = { Name: 'data', CreatedAt: created, Labels: {
+      'com.docker.compose.project': project, 'vibe.owner-token': ownerToken,
+    } };
+    writeFileSync(docker, `#!/bin/sh
+if [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume])}'; else exit 0; fi
+`, { mode: 0o755 });
+    writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+    const result = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'resources', 'scratch', '--volume', 'data'],
+      { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
+    assert.equal(result.status, accepted ? 0 : 2, result.stderr);
+    const captured = JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources;
+    if (accepted) {
+      assert.equal(captured.volumes[0].created, created);
+    } else {
+      assert.match(result.stderr, /predates this helper/);
+      assert.equal(captured, undefined);
+    }
+  });
+}
+
 test('first scratch resource capture still requires the recorded owner token label', () => {
   const ledger = { scratch: { kind: 'scratch', owner: 'writer', ticket: 'ticket-one', ownerToken: 'owner-one',
     project: 'scratch-one', worktree: '/owned', startedAt: '2026-11-03T00:00:00Z',

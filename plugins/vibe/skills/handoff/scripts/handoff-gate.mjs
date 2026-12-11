@@ -256,7 +256,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     try {
       return !reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length;
     } catch { return false; }
-  }).map(({ fingerprint }) => fingerprint);
+  }).map(({ fingerprint, receipt }) => ({ ...fingerprint, role: receipt.role }));
   const findings = [];
   for (const receipt of parsedReceipts) {
     try { reviewWarnings.push(...reviewReceiptWarnings(receipt, worktree).map(problem => `${receipt.role}: ${problem}`)); }

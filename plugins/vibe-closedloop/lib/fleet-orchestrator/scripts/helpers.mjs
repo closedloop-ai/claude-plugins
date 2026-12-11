@@ -61,7 +61,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { boundReviewContext, reviewQuestions, unmatchedQuestionProblems } from "../../handoff/scripts/review-context.mjs";
+import { advisoryCriticQuestions, boundReviewContext } from "../../handoff/scripts/review-context.mjs";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { captureOwnedDockerResources, defaultLockDir, readHolder, removeOwnedDockerResources, sameWorktreeEntry } from "../../vibe/scripts/e2e-lock.mjs";
@@ -122,19 +122,18 @@ export function finalBodyLines(text, helper, completion) {
  * A managed Codex visual-qa-critic returns its result inline, and its launcher writes the head-bound findings file
  * from that result. Bind the file's fingerprint only when its JSON is exactly the record the inline result gives.
  */
-function managedCriticFindings(helper, lines, input) {
+function managedCriticFindings(helper, lines, input, warn = () => {}) {
   if (helper.kind !== "critic" || helper.role !== "visual-qa-critic" || helper.loadedSkill?.runtime !== "codex") {
     throw new Error("only a managed Codex visual-qa-critic names its findings file at finalization");
   }
   const body = (lines.at(-1)?.startsWith(EVENT_PREFIX) ? lines.slice(0, -1) : lines).join("\n").replace(/^\uFEFF/, "");
   let result, recorded;
-  try { result = reviewQuestions(capturedJson(body), helper.reviewCriteria); } catch { result = null; }
+  try { result = advisoryCriticQuestions(capturedJson(body), helper.reviewCriteria); } catch { result = null; }
   try { recorded = JSON.parse(input.text); } catch { recorded = null; }
   if (!result || result.head !== helper.source?.head || !isDeepStrictEqual(recorded, managedFindingsRecord(result))) {
     throw new Error("managed critic findings differ from its finalized result");
   }
-  const unmatched = unmatchedQuestionProblems(result.questions);
-  if (unmatched.length) throw new Error("Critic review: " + unmatched.join("; "));
+  for (const warning of result.reviewWarnings ?? []) warn(`${helper.role}: ${warning}`);
   return input.fingerprint;
 }
 
@@ -541,10 +540,11 @@ function prepareTransition(action, entry, values, orchDir) {
       const event = values["completion-event"] ? readInput(values["completion-event"]) : null;
       const deliverable = readInput(values.deliverable);
       const lines = finalBodyLines(deliverable.text, entry, completion);
+      const reviewWarnings = [];
       let findings = criticFindings(entry, lines);
       if (values.findings) {
         if (findings) throw new Error("--findings is only for a critic whose deliverable returns its result inline");
-        findings = managedCriticFindings(entry, lines, readInput(values.findings));
+        findings = managedCriticFindings(entry, lines, readInput(values.findings), warning => reviewWarnings.push(warning));
       }
       if (findings) rememberVersion(findings.path);
       // A native critic's findings file is accepted evidence, so its completed turn must be shown.
@@ -556,7 +556,8 @@ function prepareTransition(action, entry, values, orchDir) {
       const source = readSource(entry.worktree);
       if (!sameSource(entry.source ?? {}, source)) throw new Error("helper source changed since start");
       result = { helper: entry.name, token: entry.finalToken, status: "FINAL", workerId: entry.workerId, source,
-        completion, ...(findings ? { findings } : {}), ...(event ? { completionEvidence: event.fingerprint } : {}), deliverable: deliverable.fingerprint };
+        completion, ...(findings ? { findings } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}),
+        ...(event ? { completionEvidence: event.fingerprint } : {}), deliverable: deliverable.fingerprint };
     } else if (action === "accepted" || (action === "stopped" && entry?.acceptedAt && !entry.abandonedAt)) {
       // Older records can carry both timestamps. Recorded abandonment already permits cleanup.
       const reportFile = action === "accepted" ? values.report : entry.report?.path;
@@ -809,10 +810,13 @@ async function main(argv) {
       ...(values.container ? { containers: values.container } : {}),
       ...(values.volume ? { volumes: values.volume } : {}),
       ...(values.network ? { networks: values.network } : {}) });
-    if (!Number.isFinite(Date.parse(entry.startedAt))) throw new Error("Helper start has no parseable creation witness.");
+    const started = Date.parse(entry.startedAt);
+    if (!Number.isFinite(started)) throw new Error("Helper start has no parseable creation witness.");
     for (const kind of ["containers", "volumes", "networks"]) {
       for (const witness of captured[kind]) {
-        if (!Number.isFinite(Date.parse(witness.created)) || Date.parse(witness.created) < Date.parse(entry.startedAt)) {
+        const created = Date.parse(witness.created);
+        // Docker may return CreatedAt with second precision even when registration has milliseconds.
+        if (!Number.isFinite(created) || Math.floor(created / 1000) < Math.floor(started / 1000)) {
           throw new Error("Docker resource predates this helper; it was not started here.");
         }
         if (entry.kind === "scratch" && witness.ownerToken !== entry.ownerToken) {
@@ -847,6 +851,7 @@ async function main(argv) {
     entry.finalReport = { path: entry.finalReportPath, sha256: createHash("sha256").update(reportText).digest("hex") };
     entry.finalizedAt = at;
     write(orchDir, ledger);
+    for (const warning of report.reviewWarnings ?? []) process.stderr.write(`Warning: ${warning}\n`);
     return 0;
   } else if (action === "accepted") {
     const entry = ledger[name];

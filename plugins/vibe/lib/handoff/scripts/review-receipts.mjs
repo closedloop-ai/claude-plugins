@@ -14,7 +14,7 @@ import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
+import { advisoryCriticQuestions, reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
 import { codexGraphSetupProblem, readCodexReviewTurn } from "./codex-review-runtime.mjs";
 import { exitOnProviderBroken } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -136,11 +136,9 @@ export function nativeReviewResult(bodyLines, helper, completion) {
   const body = lines.join("\n").replace(/^\uFEFF/, "");
   try { result = capturedJson(body); } catch { /* Report invalid framing at the receipt boundary. */ }
   if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Native FINAL requires one JSON review object before its completion markers");
+  if (helper.kind === "critic") return advisoryCriticQuestions(result, helper.reviewCriteria);
   try { return reviewQuestions(result, helper.reviewCriteria); }
-  catch (error) {
-    if (helper.kind === "critic") throw error;
-    return result;
-  }
+  catch { return result; }
 }
 
 /** Capture a Codex-native helper's private FINAL artifact through its owning helper ledger. */
@@ -177,7 +175,8 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     result: evidence.record.fingerprint, trace: evidence.deliverable.fingerprint,
     capabilities: evidence.capabilities.fingerprint, sessionId: report.completion.sessionId,
     requestId: report.completion.turnId, graphStatus: aliases.length === 0 ? "unavailable" : "used",
-    graphCalls: usedGraphCalls, ...(reviewPass ? { reviewPass } : {}), findings: result.findings, ...(result.questions ? { questions: result.questions } : {}) };
+    graphCalls: usedGraphCalls, ...(reviewPass ? { reviewPass } : {}), findings: result.findings,
+    ...(result.questions ? { questions: result.questions } : {}), ...(result.reviewWarnings ? { reviewWarnings: result.reviewWarnings } : {}) };
   const unlock = await acquireLedgerLock(orchDir);
   try {
     const ledger = readHelpers(orchDir);
@@ -216,7 +215,8 @@ const OWNER_CHANGED = "native FINAL owner or evidence changed";
 
 /** Diagnose questions and evidence behind reported findings without invalidating a receipt. */
 export function reviewReceiptWarnings(receipt, worktree) {
-  const warnings = unmatchedQuestionProblems(receipt.questions, { advisory: true });
+  const warnings = [...new Set([...(Array.isArray(receipt.reviewWarnings) ? receipt.reviewWarnings : []),
+    ...unmatchedQuestionProblems(receipt.questions, { advisory: true })])];
   if (receipt.findings === undefined) return warnings;
   if (!Array.isArray(receipt.findings)) return [...warnings, "structured findings must be a list when supplied"];
   return [...warnings, ...receipt.findings.flatMap((finding, index) => {

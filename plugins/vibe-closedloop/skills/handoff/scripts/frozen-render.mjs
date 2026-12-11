@@ -175,11 +175,13 @@ export function frozenGlobalInputPredicate(previewClosure = new Set(), layout = 
  * frozen render: what those specifiers resolve to is the lockfile's, and a pnpm lockfile change counts only when it
  * changes what the render manifests' importers resolve.
  */
-export function frozenGlobalInputAffectsRender(file, previewClosure, before, after) {
+export function frozenGlobalInputAffectsRender(file, previewClosure, before, after, warn = console.warn) {
   if (!isFrozenGlobalInput(file, previewClosure)) return false;
   const manifests = repositoryLayout().renderManifests ?? [];
   if (!manifests.includes(file) || before === null || after === null) return true;
-  if (PNPM_LOCKFILE.test(file)) return lockfileChangesImporterResolution(before, after, storybookImporters(file, manifests));
+  if (PNPM_LOCKFILE.test(file)) {
+    return lockfileChangesImporterResolution(before, after, storybookImporters(file, manifests), { warn: message => warn(message, file) });
+  }
   try {
     return JSON.stringify(renderRelevantPackageFields(before)) !== JSON.stringify(renderRelevantPackageFields(after));
   } catch {
@@ -784,7 +786,7 @@ export function frozenInputs(repo, base, storyFiles = []) {
  * `{ path, oldPath }` entries; `baseText` and `headText` read one file (null when absent); `baseBlobs` optionally reads
  * many base files at once.
  */
-export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFiles, baseText, headText, baseBlobs }) {
+export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFiles, baseText, headText, baseBlobs, warn }) {
   if (stories.length === 0) return [];
   const paths = (entry) => [entry.path, entry.oldPath].filter(Boolean);
   const changedFiles = new Set(changed.flatMap(paths));
@@ -801,7 +803,7 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
     if (!candidates.length) return false;
     const before = baseText(entry.oldPath ?? entry.path);
     const after = headText(entry.path);
-    return candidates.some(candidate => frozenGlobalInputAffectsRender(candidate, previewClosure, before, after));
+    return candidates.some(candidate => frozenGlobalInputAffectsRender(candidate, previewClosure, before, after, warn));
   });
   if (globalChanged) return [...stories];
   return stories.filter((story) => [...baseClosure([story]), ...headClosure([story])].some((file) => file !== story && changedFiles.has(file)));

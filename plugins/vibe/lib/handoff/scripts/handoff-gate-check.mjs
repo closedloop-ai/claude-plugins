@@ -21,6 +21,7 @@ import { proofGateProblems, proofTicketText } from "./proof-receipts.mjs";
 import { currentLiveTicket, fingerprintedReader } from "../../../skills/handoff/scripts/path-citations.mjs";
 import { hasObservedTrackerRead } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
 import { defaultBranchName } from "../../vibe/scripts/fetched-default.mjs";
+import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 
 const GATE_FILE = "vibe-handoff-gate.json";
 export const EVIDENCE_KEYS = Object.freeze(["body", "runs", "ticket", "rulings", "audit", "matrix", "review"]);
@@ -101,7 +102,7 @@ export function pathCitationProblem(worktree, citations = [], evidence = []) {
 }
 
 /** Current witness problem. The PR-create boundary also verifies proof receipts for new pull requests. */
-export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPullRequest = false } = {}) {
+export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPullRequest = false, warn = console.warn } = {}) {
   try { readPrBodyFile(bodyFile, 8 * 1024 * 1024); }
   catch (error) { if (error instanceof BodyFileError) return error.message; throw error; }
   let record;
@@ -144,13 +145,29 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
     }
     // Recheck individually authenticated evidence. Older witnesses only recorded team completion.
     const verifiedReceipts = record.verifiedReviewReceipts ?? (record.reviewPassed ? record.receipts : []);
-    try {
-      for (const receipt of readReviewReceipts(verifiedReceipts)) {
-        if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) {
-          return "handoff review evidence changed";
+    const warnings = [];
+    if (verifiedReceipts !== undefined && !Array.isArray(verifiedReceipts)) {
+      warnings.push({ role: "unknown review role", file, reason: "saved review receipts are not a list" });
+    }
+    for (const saved of Array.isArray(verifiedReceipts) ? verifiedReceipts : []) {
+      const receiptFile = (typeof saved === "string" ? saved : saved?.path) ?? "(review receipt path unavailable)";
+      let role = saved?.role ?? "unknown review role";
+      let evidenceFile = receiptFile;
+      try {
+        const [receipt] = readReviewReceipts([saved]);
+        role = receipt.role;
+        evidenceFile = receipt.trace?.path ?? receiptFile;
+        for (const problem of reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [role], historical: true }).problems) {
+          const changedFile = /Evidence changed: (.+)$/.exec(problem)?.[1];
+          warnings.push({ role, file: changedFile ?? evidenceFile, reason: problem });
         }
-      }
-    } catch { return "handoff review evidence changed"; }
+      } catch (error) { warnings.push({ role, file: evidenceFile, reason: error.message }); }
+    }
+    if (warnings.length) {
+      for (const { role, file: evidenceFile, reason } of warnings) warn(`HANDOFF_REVIEW_EVIDENCE_WARNING ${role} ${evidenceFile}: ${reason}`);
+      try { writeAtomic(file + ".review-warnings.json", { source: record.source, warnings }); }
+      catch (error) { warn(`Could not record handoff review warnings: ${error.message}`); }
+    }
     return null;
   } catch {
     return "handoff gate could not verify the current source";

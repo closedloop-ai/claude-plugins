@@ -306,6 +306,10 @@ export function machineOutcomes(spec, directory) {
     if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {
       tails.stderr = boundedDiagnostic(rec.diagnosis, secrets);
     }
+    if (capture && Number.isInteger(rec.seconds) && (rec.exitCode === null || rec.diagnosis?.startsWith("ETIMEDOUT:") || rec.signal)) {
+      const elapsed = "Elapsed: " + (rec.elapsedLowerBound ? "at least " : "") + rec.seconds + " s";
+      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), secrets);
+    }
     if (capture && !tails.stdout && !tails.stderr) {
       tails.stderr = boundedDiagnostic(rec.stderrTail || rec.stdoutTail || rec.notRun || rec.diagnosis ||
         `Process exited ${rec.exitCode} without stdout or stderr`, secrets);

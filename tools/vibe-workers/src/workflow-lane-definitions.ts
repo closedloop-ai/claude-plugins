@@ -19,6 +19,7 @@ const workflowStep = z.object({ run: z.string().min(1).optional(), uses: z.strin
   .refine(step => !step.run || step.with === undefined, "run steps cannot have action inputs")
   .refine(step => !step.uses || step.shell === undefined && step["working-directory"] === undefined, "action steps cannot have shell/cwd");
 const workflowJob = z.object({ steps: z.array(workflowStep).min(1), env: z.record(workflowScalar).optional(), name: z.string().optional(),
+  services: z.record(z.unknown()).optional(),
   "runs-on": z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]), if: condition.optional(),
   "timeout-minutes": z.number().int().positive().optional(), "continue-on-error": z.boolean().optional(),
   needs: z.union([z.string(), z.array(z.string())]).optional(), permissions: z.union([z.string(), z.record(z.string())]).optional(),
@@ -86,6 +87,37 @@ type Fields = Record<string, unknown>;
 
 /** A YAML mapping's fields, or null for any other value. */
 const fields = (value: unknown): Fields | null => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
+
+/** Read steps with a concrete connection to a declared service, even in workflows with runner-only expressions. */
+export function workflowServiceJobs(source: string) {
+  const document = parseDocument(source, { uniqueKeys: true });
+  if (document.errors.length) throw new Error("invalid workflow YAML");
+  const workflow = fields(document.toJS({ maxAliasCount: 100 }));
+  const jobs = fields(workflow?.jobs) ?? {};
+  return Object.entries(jobs).flatMap(([name, value]) => {
+    const job = fields(value);
+    const services = Object.entries(fields(job?.services) ?? {});
+    if (services.length === 0 || !Array.isArray(job?.steps)) return [];
+    const commands = job.steps.flatMap(step => {
+      const run = fields(step)?.run;
+      if (typeof run !== "string") return [];
+      const stepEnv = fields(fields(step)?.env) ?? {};
+      const inherited = { ...fields(workflow?.env), ...fields(job.env) };
+      return run.replace(/\\\r?\n/g, " ").split(/\r?\n/).map(line => line.trim()).filter(line => {
+        const referenced = [...line.matchAll(/\$(?:\{)?([A-Za-z_][\w]*)/g)].map(match => inherited[match[1]!]);
+        return [line, ...Object.values(stepEnv), ...referenced].some(value => typeof value === "string" &&
+          services.some(([service, definition]) => {
+            if (value.includes("job.services." + service + ".")) return true;
+            const ports = fields(definition)?.ports;
+            return [...value.matchAll(/:\/\/(?:[^/\s@]+@)?([a-z0-9.-]+)(?::(\d+))?(?=[/\s?#"']|$)/gi)].some(([, host, port]) =>
+              host === service || (["localhost", "127.0.0.1"].includes(host!) && Array.isArray(ports) &&
+                ports.some(mapping => String(mapping).startsWith(port + ":"))));
+          }));
+      });
+    });
+    return commands.length ? [{ name, commands }] : [];
+  });
+}
 
 const isLiteral = (item: unknown): boolean => ["string", "number", "boolean"].includes(typeof item) && !/\$\{\{/.test(String(item));
 

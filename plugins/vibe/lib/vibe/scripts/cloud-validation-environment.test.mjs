@@ -25,13 +25,23 @@ test("declared host protocols admit current tooling and each missing marker has 
   const web = [{ name: "smoke", command: "pnpm e2e:containerized -- --grep @smoke" }];
   const inspect = (lanes, absent) => verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
     read: file => file.endsWith("/cloud-validation-host.mjs") && absent ? host.replace(`export const ${absent} = 1;`, "") : host });
-  assert.deepEqual(inspect(web), { batch: true, reporter: true });
+  assert.deepEqual(inspect(web), { batch: true, reporter: true, recoverInterrupted: true });
   assert.deepEqual(inspect(LANES, "HOST_BATCH_PROTOCOL"), { batch: false, reporter: true });
-  assert.deepEqual(inspect(LANES, "HOST_MACHINE_OUTCOME_PROTOCOL"), { batch: true, reporter: false });
+  assert.deepEqual(inspect(LANES, "HOST_MACHINE_OUTCOME_PROTOCOL"), { batch: true, reporter: false, recoverInterrupted: true });
+  assert.deepEqual(inspect(LANES, "HOST_INTERRUPTED_OUTPUT_PROTOCOL"), { batch: true, reporter: true });
   for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_CI_SELECTION_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
     assert.throws(() => inspect(web, name), { code: "CLOUD_HOST_TOOL_UNAVAILABLE",
       message: new RegExp(name + ".*validate --request cloud-capabilities-request[.]json") });
   }
+});
+
+test("current managed tooling checkpoints a one-lane request", () => {
+  const lane = { name: "unit", command: "node --test unit.mjs" };
+  const brief = cloudHostInstruction({ tool: TOOL, affected: [], recoverInterrupted: true },
+    { lanes: [lane], commit: TOOL.commit });
+  assert.match(brief, /"batches":\[\[0\]\]/);
+  assert.match(brief, /cloud-host-lifecycle\.mjs/);
+  assert.match(brief, /report-interrupted/);
 });
 
 test("a legacy managed host launches one lane per request and uses the local machine reporter", async (t) => {

@@ -30,7 +30,6 @@ import { readReferenceImages } from "./reference-images.js";
 import { asksForUsage, claudeWorkerUsage } from "./usage.js";
 import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./claude-usage.js";
 import { WorkerRefusal } from "./worker-refusal.js";
-import { claimReviewMember } from "../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs";
 import { isCodeReviewRole } from "../../../plugins/vibe/lib/handoff/scripts/code-review-roles.mjs";
 import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
 import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
@@ -542,6 +541,7 @@ export async function runWorker(rawInput: unknown) {
     // Verifier checks and Storybook placement advice also use these agents
     // during the build. They join code review only with a team pass.
     if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
+      const { claimReviewMember } = await import("../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs");
       claimReviewMember(place.root, input.reviewPass, input.agentName, input.requestId);
     }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
@@ -986,6 +986,35 @@ function failureCause(error: unknown): FailureCause {
   return { ...(message ? { message } : {}), ...(code ? { code } : {}) };
 }
 
+/** Verify a saved requirements report against its exact launcher trace and return the checked identity. */
+export function verifyRequirementsAnalysis(input: unknown, worktree: string, requestId: string) {
+  const record = z.object({ runtime: z.literal("claude"), agentName: z.literal("vibe-requirements-worker"),
+    requestId: identifierSchema, workerId: z.string().uuid(), sessionId: z.string().uuid(), tracePath: z.string() })
+    .passthrough().parse(input);
+  const file = basename(record.tracePath);
+  const directory = checkoutLocation(worktree).dir;
+  const expected = join(directory, file);
+  if (record.requestId !== requestId || record.sessionId !== record.workerId
+    || !/^vibe-worker-[\da-f-]{36}\.jsonl$/i.test(file) || record.tracePath !== expected
+    || realpathSync(expected) !== join(realpathSync(directory), file)) {
+    throw new Error("Analysis identity differs from its request or checkout");
+  }
+  const events = readFileSync(expected, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const completion = events.pop();
+  events.reverse();
+  const init = events.find(event => initSchema.safeParse(event).success);
+  const terminal = resultSchema.safeParse(events.find(event => event.type === "result"));
+  if (completion?.type !== "requirements_completion" || !isDeepStrictEqual(completion.record, record)
+    || init?.session_id !== record.sessionId || !terminal.success || terminal.data.session_id !== record.sessionId || terminal.data.is_error) {
+    throw new Error("No matching requirements-worker completion in the launcher's private trace");
+  }
+  const data = terminal.data.structured_output ?? JSON.parse(terminal.data.result ?? "null");
+  const outcome = workerResultSchema.parse(capWorkerResult(data));
+  if (outcome.status !== "DONE" || record.status !== outcome.status || record.summary !== outcome.summary ||
+      !isDeepStrictEqual(record.data, outcome.data)) throw new Error("Requirements analysis has no matching completed outcome");
+  return { verified: true, requestId: record.requestId, workerId: record.workerId };
+}
+
 export async function main(argv: string[]): Promise<number> {
   if (asksForUsage(argv)) {
     process.stdout.write(`${claudeWorkerUsage()}\n`);
@@ -995,31 +1024,8 @@ export async function main(argv: string[]): Promise<number> {
   try {
     if (argv[0] === "check-analysis") {
       if (argv.length !== 3) throw new Error("Usage: check-analysis <worktree> <request-id> < result.json");
-      const record = z.object({ runtime: z.literal("claude"), agentName: z.literal("vibe-requirements-worker"),
-        requestId: identifierSchema, workerId: z.string().uuid(), sessionId: z.string().uuid(), tracePath: z.string() })
-        .passthrough().parse(await readInput());
-      const file = basename(record.tracePath);
-      const directory = checkoutLocation(argv[1]!).dir;
-      const expected = join(directory, file);
-      if (record.requestId !== argv[2] || record.sessionId !== record.workerId
-        || !/^vibe-worker-[\da-f-]{36}\.jsonl$/i.test(file) || record.tracePath !== expected
-        || realpathSync(expected) !== join(realpathSync(directory), file)) {
-        throw new Error("Analysis identity differs from its request or checkout");
-      }
-      const events = readFileSync(expected, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
-      const completion = events.pop();
-      events.reverse();
-      const init = events.find(event => initSchema.safeParse(event).success);
-      const terminal = resultSchema.safeParse(events.find(event => event.type === "result"));
-      if (completion?.type !== "requirements_completion" || !isDeepStrictEqual(completion.record, record)
-        || init?.session_id !== record.sessionId || !terminal.success || terminal.data.session_id !== record.sessionId || terminal.data.is_error) {
-        throw new Error("No matching requirements-worker completion in the launcher's private trace");
-      }
-      const data = terminal.data.structured_output ?? JSON.parse(terminal.data.result ?? "null");
-      const outcome = workerResultSchema.parse(capWorkerResult(data));
-      if (outcome.status !== "DONE" || record.status !== outcome.status || record.summary !== outcome.summary ||
-          !isDeepStrictEqual(record.data, outcome.data)) throw new Error("Requirements analysis has no matching completed outcome");
-      process.stdout.write(JSON.stringify({ verified: true, requestId: record.requestId, workerId: record.workerId }) + "\n");
+      const verified = verifyRequirementsAnalysis(await readInput(), argv[1]!, argv[2]!);
+      process.stdout.write(JSON.stringify(verified) + "\n");
       return 0;
     }
     if (argv.length) throw new Error("Send the worker brief and capability metadata on stdin, never argv");

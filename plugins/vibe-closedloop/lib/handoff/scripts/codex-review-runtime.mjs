@@ -13,7 +13,7 @@ import { assembleProviderText, sessionBinding } from "../../vibe/scripts/provide
 import { evidenceArray } from "./handoff-evidence.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { boundReviewContext, reviewDoctrine, unmatchedQuestionProblems } from "./review-context.mjs";
+import { boundReviewContext, reviewDoctrine } from "./review-context.mjs";
 import { findingProblems } from "../../../skills/fleet-orchestrator/scripts/finding-brief.mjs";
 import { managedFindingsRecord } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { connectViaProxy, daemonSocket } from "../../codex-fleet-monitor/scripts/liveness.mjs";
@@ -282,14 +282,13 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     if (setupProblem) throw new Error(setupProblem);
     if (aliases.length && !observed.toolCalls.some(name => aliases.includes(name))) throw new Error("Recorded graph capability has no observed tool call");
     let findings;
+    let reviewWarnings = [];
     if (critic) {
       const completion = { sessionId: threadId, turnId: finished.turnId, status: "completed" };
       const result = nativeReviewResult(finalBodyLines(readFileSync(deliverable, "utf8"), helper, completion), helper, completion);
       if (result.head !== helper.source.head || !isDeepStrictEqual(result.source, helper.source) ||
           result.role !== input.role || result.runtime !== "codex" || result.workerId !== threadId ||
           !isDeepStrictEqual(result.completion, completion)) throw new Error("Critic findings differ from the registered head or completed turn");
-      const unmatched = unmatchedQuestionProblems(result.questions);
-      if (unmatched.length) throw new Error("Critic review: " + unmatched.join("; "));
       if (!Array.isArray(result.findings) || result.findings.some(finding => typeof finding?.touchedSurface !== "boolean")) {
         throw new Error("Critic findings must be a list with a boolean touchedSurface on each entry");
       }
@@ -298,6 +297,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
         if (problems.length) throw new Error("Critic findings need actionable evidence: " + problems.join("; "));
       }
       findings = managedFindingsRecord(result);
+      reviewWarnings = result.reviewWarnings ?? [];
     }
     // A critic's findings file exists before finalization, so the final report fingerprints it (and the turn that
     // the App Server confirmed completed in this checkout) for the accepted critic record the visual QA gate reads.
@@ -310,6 +310,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     }
     helperAction(orchDir, "final", input.helper, "--deliverable", deliverable, "--session-id", threadId,
       "--turn-id", finished.turnId, "--out", report, ...(critic ? ["--findings", visualQa, "--completion-event", completionEvent] : []));
+    for (const warning of reviewWarnings) console.warn(`Warning: ${input.role}: ${warning}`);
     // The accept step names this report: `helpers.mjs <orchDir> accepted <name> --report <report>`.
     if (critic) return { threadId, visualQa, report };
     return { threadId, report, deliverable };

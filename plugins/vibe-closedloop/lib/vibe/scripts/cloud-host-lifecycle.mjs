@@ -89,8 +89,8 @@ function laneFile(directory, lane, suffix) {
 }
 
 /** Record the private stream locations before spawning the lane. */
-export function recordManagedLaneStart(directory, lane, streamFiles) {
-  writeFileSync(laneFile(directory, lane, "started"), JSON.stringify({ streamFiles }), { flag: "wx", mode: 0o600 });
+export function recordManagedLaneStart(directory, lane, streamFiles, startedAt = Date.now()) {
+  writeFileSync(laneFile(directory, lane, "started"), JSON.stringify({ streamFiles, startedAt }), { flag: "wx", mode: 0o600 });
 }
 
 export function recordManagedLaneEnd(directory, result) {
@@ -100,7 +100,7 @@ export function recordManagedLaneEnd(directory, result) {
 }
 
 function interruptedStreams(directory, start) {
-  const files = start && JSON.parse(start).streamFiles;
+  const files = start?.streamFiles;
   if (!files) return {};
   const root = realpathSync(directory);
   for (const [channel, suffix] of [["stdout", ".out"], ["stderr", ".err"]]) {
@@ -113,16 +113,21 @@ function interruptedStreams(directory, start) {
 }
 
 /** Keep already completed lanes and derive not-run outcomes from the stopped runner's own records. */
-export function interruptedManagedLanes(directory, lanes, setupResults) {
+export function interruptedManagedLanes(directory, lanes, setupResults, now = Date.now()) {
   const setup = new Map(setupResults.map((lane) => [lane.name, lane]));
   return lanes.map(({ name }) => {
     if (setup.has(name)) return setup.get(name);
     try { return JSON.parse(readFileSync(laneFile(directory, name, "json"), "utf8")); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
     const startFile = laneFile(directory, name, "started");
-    const started = existsSync(startFile);
+    const started = existsSync(startFile) ? JSON.parse(readFileSync(startFile, "utf8")) : null;
     const reason = started ? INTERRUPTED_LANE : UNSTARTED_LANE;
-    const streams = started ? interruptedStreams(directory, readFileSync(startFile, "utf8")) : {};
-    return { name, exitCode: null, notRun: reason, stdoutTail: "", stderrTail: "", diagnosis: reason, ...streams };
+    const streams = interruptedStreams(directory, started);
+    // Use the last write as a lower bound on elapsed runtime. Reporting can be much later than the kill.
+    const lastOutput = Math.max(started?.startedAt ?? 0,
+      ...Object.values(streams.streamFiles ?? {}).map(file => lstatSync(file).mtimeMs));
+    const seconds = Number.isFinite(started?.startedAt) ? Math.floor((Math.min(now, lastOutput) - started.startedAt) / 1000) : null;
+    return { name, exitCode: null, notRun: reason, stdoutTail: "", stderrTail: "", diagnosis: reason,
+      ...(seconds !== null ? { seconds: Math.max(0, seconds), elapsedLowerBound: true } : {}), ...streams };
   });
 }

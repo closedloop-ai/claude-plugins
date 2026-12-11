@@ -803,25 +803,36 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
  * lockfile setting, reached directly, through workspace links or transitively. A specifier rewrite or an added
  * workspace link changes nothing. An added or removed lockfile, an unreadable shape or no roots counts as a change.
  */
-export function lockfileChangesImporterResolution(before, after, roots) {
+export function lockfileChangesImporterResolution(before, after, roots, { warn = console.warn } = {}) {
   if (before === null || after === null || roots.length === 0) return true;
   try {
     const oldDocuments = documents(before);
     const newDocuments = documents(after);
     if (oldDocuments.length !== newDocuments.length) return true;
-    return oldDocuments.some((text, index) => importerResolution(text, roots) !== importerResolution(newDocuments[index], roots));
+    const warnings = new Set();
+    let changed = false;
+    for (const [index, text] of oldDocuments.entries()) {
+      const compare = input => importerResolution(input, roots, { warn: message => warnings.add(`document ${index + 1}: ${message}`) });
+      if (compare(text) !== compare(newDocuments[index])) changed = true;
+    }
+    for (const warning of warnings) warn(warning);
+    return changed;
   } catch {
     return true;
   }
 }
 
 /** One lockfile document's resolution for `roots`, as one comparable string; throws on a shape it cannot read. */
-export function importerResolution(text, roots) {
+export function importerResolution(text, roots, { warn = console.warn } = {}) {
   const lock = parseLock(text);
   const parts = ["lockfileVersion", "settings"].map(field => `${field} ${rawBlock(lock.sections.get(field))}`);
   const patchBlock = lock.sections.get("patchedDependencies");
-  if (!supportedMappingHeader(patchBlock)) throw new Error("unsupported pnpm patchedDependencies mapping");
-  const patches = nested(patchBlock, 2);
+  const supportedPatches = supportedMappingHeader(patchBlock);
+  if (!supportedPatches) {
+    warn("PNPM_PATCH_MAPPING_UNKNOWN: comparing the raw patchedDependencies block");
+    parts.push("patchedDependencies " + rawBlock(patchBlock));
+  }
+  const patches = supportedPatches ? nested(patchBlock, 2) : new Map();
   const refs = [];
   const seenImporters = new Set();
   const importers = roots.filter((root) => lock.importers.has(root));

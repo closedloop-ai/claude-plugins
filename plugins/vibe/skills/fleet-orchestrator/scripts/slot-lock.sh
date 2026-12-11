@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: slot-lock.sh [--slots N] [--exclusive] [--wait-seconds N] [--preflight-node <file>] [--stack-head <sha>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
-#        slot-lock.sh --status <lockName> | --waiters <lockName> <program>
-# Runs <command> once one of N slots named <lockName> is free on this machine (default 1), and frees the
+#        slot-lock.sh --status <lockName> | --waiters <lockName> <program> [hostCount] | --queue heavy | --prioritize heavy <pid> <reason>
+# Runs <command> once one of N slots named <lockName> is free (heavy defaults to the host count), and frees the
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
 # --exclusive drains the machine's heavy slots before starting a capture.
 # Locks live in absolute SLOT_LOCK_DIR (default ~/.local/state/fleet-orchestrator/locks); SLOT_LOCK_POLL_SECONDS
@@ -32,7 +32,7 @@ fi
 
 lock_root=${SLOT_LOCK_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/fleet-orchestrator/locks}
 poll=${SLOT_LOCK_POLL_SECONDS:-20}
-slots=1
+slots=
 wait_seconds=
 draining=
 preflight_node=
@@ -77,18 +77,77 @@ ancestor_holds_slot() {
   return 1
 }
 
-# Each check compares a real owned waiter with currently free capacity on that same host.
-waiters() {
-  local record pid count started scope since cadence label n free released available now
+# Read the host's existing fleet configuration without sourcing it.
+host_heavy_slots() {
+  local config="${FLEET_HOME:-$HOME/fleet-orchestrator}/config.env" count=
+  if [ -r "$config" ]; then
+    count=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?HEAVY_SLOTS=[[:space:]]*['\"]?([1-9][0-9]*)['\"]?([[:space:]]*(#.*)?)$/\2/p" "$config" | tail -n 1)
+  fi
+  count=${count:-${HEAVY_SLOTS:-}}
+  [[ "$count" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$count"
+}
+
+# When no host count is set, an existing holder or release record still identifies a host slot.
+observed_heavy_slots() {
+  local file count=1
+  for file in "$lock_root"/heavy-*.lock "$lock_root"/heavy-*.free; do
+    if [[ ${file##*/} =~ ^heavy-([1-9][0-9]*)\.(lock|free)$ && ${BASH_REMATCH[1]} -gt "$count" ]]; then
+      count=${BASH_REMATCH[1]}
+    fi
+  done
+  printf '%s\n' "$count"
+}
+
+# All queue readers validate the recorded process identity using its start time.
+read_waiter() {
+  [ -f "$1" ] || return 1
+  IFS=$'\t' read -r pid count started scope since cadence label <"$1" || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$count" =~ ^[1-9][0-9]*$ && -n "$started" ]] || return 1
+  [[ "$since" =~ ^[1-9][0-9]*$ && "$cadence" =~ ^[1-9][0-9]*$ ]] || return 1
+  [ "$started" = "$(start_of "$pid")" ]
+}
+
+queue() {
+  local record pid count started scope since cadence label reason now
   now=$(date +%s)
+  for record in "$lock_root"/heavy-*.wait/queue; do
+    read_waiter "$record" || continue
+    reason=
+    if [ -f "${record%/queue}/critical" ]; then IFS= read -r reason <"${record%/queue}/critical"; fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$scope" "$label" "$((now - since))" "$reason"
+  done
+}
+
+# Publish a complete reason against a live wait record. The waiter removes it on exit.
+prioritize() {
+  local record pid count started scope since cadence label mark pending
+  [[ "$1" =~ ^[1-9][0-9]*$ && -n "$2" && "$2" != *$'\n'* && "$2" != *$'\t'* ]] || usage
+  for record in "$lock_root"/heavy-"$1"-*.wait/queue; do
+    read_waiter "$record" && [ "$pid" = "$1" ] || continue
+    mark="${record%/queue}/critical"
+    pending=$(mktemp "$lock_root/.critical.XXXXXX") || return 1
+    if printf '%s\n' "$2" >"$pending" && ln "$pending" "$mark" 2>/dev/null; then
+      rm -f "$pending"
+      return 0
+    fi
+    rm -f "$pending"
+  done
+  echo "slot-lock: no live unmarked heavy waiter with pid $1" >&2
+  return 1
+}
+
+# Check the whole host while preserving program scope and the release grace period.
+waiters() {
+  local record pid count started scope since cadence label n free released available now host_count requested
+  now=$(date +%s)
+  host_count=${3:-$(host_heavy_slots || observed_heavy_slots)}
   if [ "$1" = heavy ] && [ -d "$lock_root/heavy-capture.fence" ]; then return 0; fi
   for record in "$lock_root/$1"-*.wait/queue; do
-    [ -f "$record" ] || continue
-    IFS=$'\t' read -r pid count started scope since cadence label <"$record" || continue
+    read_waiter "$record" || continue
     [ "$scope" = "$2" ] || continue
-    [[ "$pid" =~ ^[1-9][0-9]*$ && "$count" =~ ^[1-9][0-9]*$ && -n "$started" ]] || continue
-    [[ "$since" =~ ^[1-9][0-9]*$ && "$cadence" =~ ^[1-9][0-9]*$ ]] || continue
-    [ "$started" = "$(start_of "$pid")" ] || continue
+    requested=$count
+    if [ "$1" = heavy ] && [ "$count" -lt "$host_count" ]; then count=$host_count; fi
     free=0
     for n in $(seq 1 "$count"); do
       [ ! -e "$lock_root/$1-$n.lock" ] || continue
@@ -97,8 +156,8 @@ waiters() {
         IFS= read -r released <"$lock_root/$1-$n.free" || continue
         if [[ "$released" =~ ^[1-9][0-9]*$ ]] && [ "$released" -gt "$available" ]; then available=$released; fi
       fi
-      # A normal poll delay after a recent release isn't excess serialization.
-      if [ $((now - available)) -gt "$cadence" ]; then free=$((free + 1)); fi
+      # The grace period applies to slots the waiter could take at its next poll.
+      if [ "$n" -gt "$requested" ] || [ $((now - available)) -gt "$cadence" ]; then free=$((free + 1)); fi
     done
     [ "$free" -gt 0 ] && [ -f "$record" ] && printf '%s\t%s\n' "$label" "$free"
   done
@@ -111,14 +170,23 @@ if [ "${1:-}" = "--status" ]; then
   exit 0
 fi
 if [ "${1:-}" = "--waiters" ]; then
-  [ $# -eq 3 ] || usage
-  [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || usage
-  waiters "$2" "$3"
+  [[ $# -ge 3 && $# -le 4 && "$2" =~ ^[A-Za-z0-9._-]+$ && ${4:-1} =~ ^[1-9][0-9]*$ ]] || usage
+  waiters "$2" "$3" "${4:-}"
   exit 0
+fi
+if [ "${1:-}" = "--queue" ]; then
+  [[ $# -eq 2 && "$2" = heavy ]] || usage
+  queue
+  exit 0
+fi
+if [ "${1:-}" = "--prioritize" ]; then
+  [[ $# -eq 4 && "$2" = heavy ]] || usage
+  prioritize "$3" "$4"
+  exit $?
 fi
 while :; do
   case "${1:-}" in
-    --slots) slots=${2:-}; shift 2 2>/dev/null || usage ;;
+    --slots) slots=${2:-}; [ -n "$slots" ] || usage; shift 2 2>/dev/null || usage ;;
     --wait-seconds) wait_seconds=${2:-}; [ -n "$wait_seconds" ] || usage; shift 2 2>/dev/null || usage ;;
     --exclusive) exclusive=1; shift ;;
     --drain-command) draining=1; shift ;;
@@ -132,12 +200,15 @@ while :; do
     *) break ;;
   esac
 done
-case "$slots" in '' | *[!0-9]* | 0) usage ;; esac
 case "$wait_seconds" in *[!0-9]*) usage ;; esac
 [ $# -ge 3 ] || usage
 name=$1 owner=$2
 shift 2
 case "$name" in '' | *[!A-Za-z0-9._-]*) usage ;; esac
+if [ -z "$slots" ]; then
+  if [ "$name" = heavy ]; then slots=$(host_heavy_slots || observed_heavy_slots); else slots=1; fi
+fi
+[[ "$slots" =~ ^[1-9][0-9]*$ ]] || usage
 [ -z "$exclusive" ] || [ "$name" = heavy ] || usage
 case "$admission_note" in *$'\n'*) usage ;; esac
 local_stack_owner() {
@@ -168,8 +239,26 @@ prune_dead_holder() {
   if [ -f "$1/pid" ] && ! kill -0 "$(cat "$1/pid")" 2>/dev/null; then rm -rf "$1"; fi
 }
 
+# Yield to a live critical waiter only for slots within its requested capacity.
+critical_precedes() {
+  local mark pid count started scope since cadence label
+  if [ -n "$wait_dir" ] && [ -f "$wait_dir/critical" ]; then return 1; fi
+  for mark in "$lock_root"/heavy-*.wait/critical; do
+    [ -f "$mark" ] && read_waiter "${mark%/critical}/queue" && [ "$1" -le "$count" ] && return 0
+  done
+  return 1
+}
+
+clear_waiter() {
+  [ -n "$wait_dir" ] || return 0
+  rm -f "$wait_dir/queue" "$wait_dir/critical"
+  # A promotion racing with admission can only link into the old wait directory.
+  if ! rmdir "$wait_dir" 2>/dev/null; then rm -f "$wait_dir/critical"; rmdir "$wait_dir"; fi
+  wait_dir=
+}
+
 acquire() {
-  local n candidate
+  local n candidate critical_reason=
   if [ "$name" = heavy ]; then
     if [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
     prune_dead_holder "$exclusive_dir"
@@ -188,16 +277,20 @@ acquire() {
     fi
   fi
   for n in $(seq 1 "$slots"); do
+    if [ "$name" = heavy ] && [ -z "$exclusive" ] && critical_precedes "$n"; then continue; fi
     candidate="$lock_root/$name-$n.lock"
     prune_dead_holder "$candidate"
     if mkdir "$candidate" 2>/dev/null; then
-      if [ "$name" = heavy ] && [ -z "$exclusive" ] && [ -d "$exclusive_dir" ]; then
+      if [ "$name" = heavy ] && [ -z "$exclusive" ] &&
+          { [ -d "$exclusive_dir" ] || critical_precedes "$n"; }; then
         rmdir "$candidate"
         return 1
       fi
       printf '%s\n' "$slot_born" >"$candidate/process-start"
       pwd -P >"$candidate/cwd"
-      printf '%s pid %s since %s%s\n' "$owner" $$ "$(date '+%Y-%m-%d %H:%M')" "${admission_note:+; $admission_note}" >"$candidate/owner"
+      if [ -n "$wait_dir" ] && [ -f "$wait_dir/critical" ]; then IFS= read -r critical_reason <"$wait_dir/critical"; fi
+      printf '%s pid %s since %s%s%s\n' "$owner" $$ "$(date '+%Y-%m-%d %H:%M')" "${admission_note:+; $admission_note}" "${critical_reason:+; critical path: $critical_reason}" >"$candidate/owner"
+      if [ -n "$critical_reason" ]; then printf 'slot-lock: admitted %s as critical path (%s)\n' "$owner" "$critical_reason" >&2; fi
       echo $$ >"$candidate/pid"
       lock=$candidate
       return 0
@@ -219,10 +312,7 @@ release() {
     rm -rf "$lock"
   fi
   if [ -n "$exclusive_held" ]; then rm -rf "$exclusive_dir"; fi
-  if [ -n "$wait_dir" ]; then
-    rm -f "$wait_dir/queue"
-    rmdir "$wait_dir"
-  fi
+  clear_waiter
 }
 trap release EXIT
 trap 'exit 130' INT
@@ -243,22 +333,19 @@ until acquire; do
       *) if [ "$remaining" -lt "$sleep_for" ]; then sleep_for=$remaining; fi ;;
     esac
   fi
-  if [ "$name" = heavy ] && [ -n "$queue_scope" ] && [ -z "$wait_dir" ] && [[ "$owner" != *$'\t'* && "$owner" != *$'\n'* ]]; then
+  if [ "$name" = heavy ] && [ -z "$wait_dir" ]; then
     wait_dir=$(mktemp -d "$lock_root/$name-$$-XXXXXX") || exit 2
     # The directory is published only after its identity and capacity are recorded.
     cadence=$(awk -v poll="$poll" 'BEGIN { n = int(poll); print (n >= 1 ? n + (n < poll) : 1) }')
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$$" "$slots" "$(start_of "$$")" "$queue_scope" "$(date +%s)" "$cadence" "$owner" >"$wait_dir/queue"
+    label=${owner//$'\t'/ }
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$$" "$slots" "$slot_born" "${queue_scope:-${FLEET_PROGRAM:-direct}}" "$(date +%s)" "$cadence" "${label//$'\n'/ }" >"$wait_dir/queue"
     mv "$wait_dir" "$wait_dir.wait" || exit 2
     wait_dir=$wait_dir.wait
   fi
   echo "slot-lock: $name busy ($(holders "$name")); waiting ${poll}s" >&2
   sleep "$sleep_for"
 done
-if [ -n "$wait_dir" ]; then
-  rm -f "$wait_dir/queue"
-  rmdir "$wait_dir"
-  wait_dir=
-fi
+clear_waiter
 
 if [ "$name" = heavy ] && [ -n "$lock" ]; then
   here=$(cd "$(dirname "$0")" && pwd)
