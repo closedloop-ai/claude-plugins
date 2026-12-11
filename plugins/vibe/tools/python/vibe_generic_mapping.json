@@ -1,5 +1,8 @@
 {
  "6427f25f8c9d4b95a9c2": "ISS-15827 note 7 removed the keep-apart refusal. plugins/vibe/skills/fleet-orchestrator/scripts/ticket-units.test.mjs now verifies that an unrelated pair remains in separate units and the grouping report records the reason.",
+ "7bd2b9a8050f34dc5ee3": "ISS-15839 makes code review rows advisory at publication. The same member criteria fixture in criteria-audit.test.mjs still checks the missing visual QA capture.",
+ "9a94ed82a9b6c936fda2": "ISS-15839 replaces the extra code review dispatch with the single team in plugins/vibe/skills/handoff/references/handoff-pr.md. The independent logical QA checks remain in handoff step 6.",
+ "b4057b7f87298afbe827": "ISS-15839 supersedes the per-criterion code review refusal in plugins/vibe/skills/handoff/scripts/handoff-gate-members.test.mjs. That test still requires the relevant visual QA evidence.",
  "afa03823286b2c404bb2": "the provider still gates tracker status updates on review and now documents verified terminal cleanup: plugins/vibe-closedloop-provider/skills/closedloop-provider/references/ticket-units.md",
  "f55e1a0eb5ffc5e3a07a": "Handoff inventory tests still use the same checkout and path policy fixtures. Shared setup is in plugins/vibe/skills/handoff/scripts/handoff-inventory-test-support.mjs and mutation preload moved with its caller to handoff-inventory-paths.test.mjs.",
  "ae193f4637593968e1eb": "The unchanged allowlist fixture builder is exported from plugins/vibe/skills/handoff/scripts/handoff-inventory-test-support.mjs for both inventory suites.",

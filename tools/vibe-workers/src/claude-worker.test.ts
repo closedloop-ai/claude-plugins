@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { capWorkerResult } from "./worker-result-cap.js";
 import { boundDefinition, checkPreviewResult, createTurnCap, DEFAULT_WORKER_TIMEOUT_MS, dispatchFreshnessProblem, MAX_WORKER_TIMEOUT_MS, protectedWriteLaunchArgs, protectedWriteSettings, safeFailure, stderrTail, testAuthoringGranted, workerResultJsonSchemaFor, workerSessionName } from "./claude-worker.js";
+import { beginReviewPass } from "../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs";
 import { providerAware } from "./cli.js";
 import { ProviderBroken } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { checkProtectedWriteSupportAsync } from "./claude-preflight.js";
@@ -241,9 +242,10 @@ describe("production Claude CLI adapter", () => {
     const value = setup();
     expect(run(value, { input: "WRITE_ALLOWED" }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-verify-worker" }).status).toBe(0);
     expect(readProof(value.metadata).at(-1)?.launchedAgent, "a writer launch replaces an inherited role").toBe("vibe-change-worker");
+    const reviewPass = beginReviewPass({ worktree: value.worktree }).file;
     for (const agentName of ["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-verify-worker"]) {
       writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
-      const result = run(value, { agentName, input: "inspect", requestId: agentName }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-change-worker" });
+      const result = run(value, { agentName, input: "inspect", requestId: agentName, reviewPass }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-change-worker" });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(readProof(value.metadata).at(-1)?.launchedAgent).toBe(agentName);
     }
@@ -260,8 +262,9 @@ describe("production Claude CLI adapter", () => {
     };
     expect(launch({})).toBe("chosen-model");
     expect(launch({ requestId: "launch", model: "launch-model" })).toBe("launch-model");
-    expect(launch({ requestId: "alias", agentName: "vibe-guardrails-reviewer", reviewModel: "claude-fable-5-2" })).toBe("claude-fable-5-2");
-    expect(launch({ requestId: "any", agentName: "vibe-guardrails-reviewer", reviewModel: "opus" })).toBe("opus");
+    const reviewPass = beginReviewPass({ worktree: value.worktree }).file;
+    expect(launch({ requestId: "alias", agentName: "vibe-guardrails-reviewer", reviewPass, reviewModel: "claude-fable-5-2" })).toBe("claude-fable-5-2");
+    expect(launch({ requestId: "any", agentName: "vibe-guardrails-reviewer", reviewPass, reviewModel: "opus" })).toBe("opus");
     const proofs = readProof(value.metadata).length;
     const refusal = (input: Record<string, unknown>) => {
       const result = run(value, { agentName: "vibe-requirements-worker", input: "inspect", capabilities: [...graph, ...liveReads], ...input }, undefined, env);
@@ -1318,15 +1321,15 @@ describe("production Claude CLI adapter", () => {
     expect(review.status).toBe(1);
     const result = JSON.parse(review.stdout);
     expect(result.code).toBe("REVIEWER_SOURCE_CHANGED");
-    expect(result.summary).toMatch(/from .* to .*Rerun the review on the final settled source/);
+    expect(result.summary).toMatch(/from .* to .*Finish preparing the source before the code review team starts/);
   });
-  it("holds mandatory reviewers to the receipt premise shape in structured output", () => {
+  it("offers advisory findings without requiring them in structured output", () => {
     const reviewer = workerResultJsonSchemaFor("vibe-guardrails-reviewer");
-    expect(reviewer.required).toContain("data");
-    expect(reviewer.properties.data.required).toEqual(["findings"]);
+    expect(reviewer.required).not.toContain("data");
+    expect(reviewer.properties.data.required).toBeUndefined();
     const finding = reviewer.properties.data.properties.findings.items;
-    expect(finding.required).toEqual(["id", "blocking", "evidence"]);
-    expect(finding.allOf[0].then.required).toEqual(["premises"]);
+    expect(finding.required).toBeUndefined();
+    expect(finding.allOf).toBeUndefined();
     expect(finding.properties.premises.items.required).toEqual(["claim", "evidence"]);
     expect(workerResultJsonSchemaFor("vibe-change-worker").required).toEqual(["status", "summary"]);
   });

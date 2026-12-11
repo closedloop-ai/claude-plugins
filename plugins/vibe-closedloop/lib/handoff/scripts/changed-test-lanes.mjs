@@ -14,13 +14,13 @@ export const quoteLaneArgument = value => /^[\w./:@=-]+$/.test(value) ? value : 
  * owning node lane, using its census rather than a second file allowlist.
  * This source is sent as argv to Node inside that package on the runner.
  */
-function desktopNodeReplay() {
+function desktopNodeReplay(tracerPreloadModule) {
   return [
     'const { spawnSync } = await import("node:child_process");',
     'const { censusTestFiles } = await import("./scripts/node-test-census.mjs");',
     'const { hermeticGitEnv, DESKTOP_TEST_STRICT_ENV } = await import("./scripts/hermetic-git-env.mjs");',
     'const { resolveLaneConcurrency, resolveTestTimeoutMs } = await import("./scripts/node-test-lane-settings.mjs");',
-    'const { withoutTracerPreload } = await import("@repo/vitest-config/tracer-preload-tokens.mjs");',
+    'const { withoutTracerPreload } = await import(' + JSON.stringify(tracerPreloadModule) + ');',
     'const [file] = process.argv.slice(1);',
     'const census = censusTestFiles();',
     'const env = { ...hermeticGitEnv(), ...DESKTOP_TEST_STRICT_ENV };',
@@ -61,8 +61,8 @@ export function changedTestLanes(worktree, base, head = null, binding = sessionB
       const prefix = directory === "." ? ["pnpm"] : ["pnpm", "--dir", directory];
       const script = route?.script ?? "test";
       let argv;
-      if (route?.runner === "desktop-node" && owner.scripts?.[script]?.includes("scripts/run-node-tests.mjs")) {
-        argv = [...prefix, "exec", "node", "--input-type=module", "-e", desktopNodeReplay(), "--", localFile];
+      if (route?.runner === "desktop-node" && typeof route.tracerPreloadModule === "string" && owner.scripts?.[script]?.includes("scripts/run-node-tests.mjs")) {
+        argv = [...prefix, "exec", "node", "--input-type=module", "-e", desktopNodeReplay(route.tracerPreloadModule), "--", localFile];
       } else if (route?.runner === "storybook-browser" && owner.scripts?.[script]?.startsWith("STORYBOOK_BROWSER_TESTS=1 vitest run")) {
         argv = ["STORYBOOK_BROWSER_TESTS=1", ...prefix, "exec", "vitest", "run", localFile];
       } else if (route?.runner === "single-file-script" && typeof owner.scripts?.[script] === "string") {

@@ -166,9 +166,8 @@ running the session for approval.
 For a replacement, new version or parallel capability, copy the requirements
 worker's flag into `Architecture Fit` and write its `Existing path comparison`
 before code. Use the format in `quality-loop.md`, "Local plan", and run
-`session-plan.mjs check-existing-path` before editing source. If it reports
-`databaseReview`, return the plan paths and expected finding to the orchestrator
-for the required design review before implementing those changes. If the requirement
+`session-plan.mjs check-existing-path` before editing source. For database code,
+collect the workload and measurement evidence the final code review team needs. If the requirement
 brief missed a predecessor you found in the code, record the same flag and
 comparison. Compare the existing code and all five dimensions with the proposed
 path, with a specific justification for every deviation.
@@ -469,10 +468,8 @@ Throughout:
   (`record --result env-skip`), and every other test in that run passed.
 - Classify the affected checks with
   `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` whose
-  `lastQa.boundary` identifies the source the passing lanes and clean reviews
-  covered. Run only its `MISSING-LANE`s
-  and ask for a new review only from the roles its `REVIEW-ROLES` line names;
-  a `CACHED-LANE` is reported as cached, never as a fresh pass.
+  `lastQa.boundary` identifies the source the passing lanes covered.
+  Run its `MISSING-LANE`s and report each `CACHED-LANE` as cached.
 - A workflow-recipe lane (a JSON lane report's job) can replay on the heavy
   host: `pre-pr-lanes.mjs run --fleet-where remote` runs the job's steps
   with its Node, `CI`, Python and `env` and records the result.
@@ -510,7 +507,7 @@ the changed files, the affected typecheck and the source gates
 (`quality-loop.md`, "Lean build loop"). When local heavy checks are barred
 (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected typecheck
 runs through `fleet.sh <orchDir> remote slot heavy` after each writer fix and
-before each review round; it is never skipped and never run locally. When the
+before the review team starts; it is never skipped and never run locally. When the
 quick checks fail on an existing test or fixture your change broke, repair it
 under "Tests: repair, don't author" below. Fix your implementation, never suppress or weaken a check. Browser E2E,
 visual QA, logical QA, product-contract QA, existing test suites, Storybook footprint

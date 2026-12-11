@@ -177,7 +177,7 @@ test("the gate runs the real criteria audit over each member ticket it is given,
   assert.throws(() => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(["AC-1", "ISS-124:AC-1"]), matrix: matrix(["AC-1", "ISS-124:AC-1"]), members: [`ISS-124=${member}`], title: TITLE }, { runScript }),
     /this session delivers a unit \(member tickets or a PRD\); pass --review/, "a unit's gate needs the review of the completed work");
   assert.throws(() => gate([`ISS-124=${member}`], ["AC-1", "ISS-124:AC-1"], TITLE, ["AC-1"]),
-    /GAP ISS-124 AC-1: no code review row \(file:line\); no visual QA capture for Sessions on Web/, "a member criterion without code review and visual QA fails the gate");
+    /GAP ISS-124 AC-1: no visual QA capture for Sessions on Web/, "a member criterion without required visual QA fails the gate");
   assert.deepEqual(inventoryArgs, [], "no inventory runs once the audit fails");
 
   gate([`ISS-124=${member}`], ["AC-1", "ISS-124:AC-1"]);

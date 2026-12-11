@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Finish a vibe session and hand it to whoever picks it up next, usually design and then engineering. Settles in plain words how the session ends: a pull request the person takes through review and merge (plain-language intent such as "I'll get the PR merged" counts as asking for one), or passing it to someone, asking for a name or email only then. When the person later asks for changes on that pull request, resumes the session so the same writer fixes it, pushes to the same branch and answers each review thread with the fixing commit. Use when someone says "handoff", "hand this off", "send this to engineering", or "I'm done with this". Pairs with the vibe skill.
+description: Finish a vibe session and hand it to whoever picks it up next, usually design and then engineering. Settles in plain words how the session ends: a pull request the person takes through review and merge (plain-language intent such as "I'll get the PR merged" counts as asking for one), or passing it to someone, asking for a name or email only then. When the person later asks for changes on that pull request, resumes the session so the same writer fixes it, pushes to the same branch and updates the pull request. Use when someone says "handoff", "hand this off", "send this to engineering", or "I'm done with this". Pairs with the vibe skill.
 ---
 
 # Handoff
@@ -79,8 +79,7 @@ Only a failure the session caused blocks.
 
 Handoff authors no tests without an explicit top-level test-authoring grant (`../vibe/references/guardrails.md`, "Tests"). It runs the existing affected tests; on a failure the SAME persistent `vibe-change-worker` fixes the session's own code, never what the test asserts, and, without that grant, repairs only an existing test or fixture the change broke ("Repair, don't author"). Tests still needed go on the live ticket under Missing tests, each entry naming the uncovered host, the acceptance criterion ID it covers and the lane that owns it by name (for example `desktop-e2e` for a Desktop host-adapter test). Verification/review helpers are read-only, and no check is weakened. Never ask the person about tests or any other engineering choice.
 
-The build loop is lean (`../vibe/references/quality-loop.md`, "Lean build
-loop"), so the guardrails and adversarial reviews, browser E2E, visual QA, logical QA and product-contract QA run here. Handoff opens a pull request only when the person asks for one ("A
+Handoff runs the required browser E2E, visual QA, logical QA, and product-contract QA. Step 9 runs the code review team before opening a pull request. Handoff opens a pull request only when the person asks for one ("A
 requested pull request" below), the one exception to the no-tests rule.
 
 Harness notes match the `vibe` skill: in Codex invoke as `$handoff` and spawn
@@ -131,9 +130,7 @@ answer on every screen it touches and reports it already met (with evidence)
 or builds it under its usual rules. If
 it changed any file, re-run before the ticket is finished: step 3 (inventory
 and guardrails), step 4 when a component or story changed, step 5 (checks),
-step 5's final main-sync/pre-push candidate, then step 6's reviews and
-running-app verification (lighter: both reviewers; backend: one
-`workflow-code-review` pass). Only then may step 7 commit and publish. Only then does the answer go to `vibe-ticket-worker`.
+step 5's final main-sync candidate and step 6's running-app verification. Only then may step 7 commit and publish. Only then does the answer go to `vibe-ticket-worker`.
 Before code, extend the same session decision table with the answer's source,
 row IDs, cross-request interactions and explicit Superseded decisions, and add
 the answer to its `## Acceptance Criteria` list
@@ -153,17 +150,13 @@ change worker has not handled is refused with `NEEDS_CHANGE`.
 |---|---|
 | Summary | `vibe-handoff-summarizer` |
 | ALL source fixes, behavior answers, the missing tests list, the feature docs record and the frozen behavior rows (test authoring only under an explicit top-level grant) | the SAME persistent `vibe-change-worker` context |
-| Judgment guardrails, shared-owner placement, and red flags | `vibe-guardrails-reviewer` |
 | Commits | you, with `../vibe/scripts/commit-worktree.mjs` |
 | Storybook placement and advice only | read-only `vibe-storybook-decomposer`; the SAME writer applies it |
 | Existing code checks, coverage advice, suite and footprint | read-only `vibe-verify-worker` |
 | Running app checks with `pnpm control` | read-only `vibe-verify-worker` (control mode) |
 | Desktop running app checks, before any launch | the same worker runs `pnpm -C apps/desktop build` first, then checks that `apps/desktop/dist` holds the documented Electron entry; if the build fails or that entry is missing, it aborts the Desktop check without any Electron or `control up desktop` launch and returns the limitation |
-| Lighter: tough review | repo `review-soul` and `vibe-adversarial-reviewer`, in parallel |
-| Consolidated review, only when `review-scope.mjs` says so (step 6) | `vibe-consolidated-reviewer` |
-| Requested pull request: review of the tests the writer wrote | repo `review-soul`, required (step 6) |
+| Code review before opening a PR | One read-only reviewer team in step 9 |
 | Visual QA, logical QA and product-contract QA | the repository's own read-only skills (step 6) |
-| Backend: two review passes | the `workflow-code-review` skill (itself orchestrator-only) |
 | Last push and Vercel check | `vibe-environment-worker` (redeploy mode) |
 | Opening a requested pull request | `vibe-environment-worker` (`pull-request` mode) |
 | Next owner, ticket check, and assignment | `vibe-ticket-worker` (lookup mode, then handoff mode, then assign mode; a requested pull request skips lookup and assign) |
@@ -429,7 +422,7 @@ backend changed (`../../agents/vibe-verify-worker.md`, "Existing checks"):
 Biome without write flags on the changed files, gates, the affected typecheck
 and only the tests selected for each file of the whole branch diff
 (`code_tests_for`, the repo's related-test command where the graph has none,
-and e2e specs by reference), never a broad or full local suite. Backend changes add the two review passes, not a
+and e2e specs by reference). Changes use affected checks before a
 wider test run. It reports defects back to this same writer.
 Do not weaken tests, skip required coverage or fall back to visible automated
 browser/Electron windows. Record exact unsupported local limitations.
@@ -450,9 +443,9 @@ sessions skip this step.
 Before step 6, stop Desktop, pin current `origin/main`, and prepare its merge
 without committing. The SAME writer resolves the final candidate uncommitted;
 rerun only checks and QA that `qa-impact.mjs` selects. Any source change repeats
-this preparation before independent review.
+this preparation for the candidate.
 
-## 6. Independent integrated review
+## 6. Candidate audit and running-app verification
 
 Reviewer launches refuse a session with no flag-keys record; the handoff gate
 checks the proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
@@ -486,62 +479,8 @@ Each such criterion goes on the Engineering checklist (`../vibe/references/ticke
 "Criteria waiting on other work"), so the people who close the dependency
 receive the work. A requested pull request still needs every criterion met.
 
-Consolidated review, off unless `VIBE_CONSOLIDATED_REVIEW=1`: when a
-precomputed findings file exists (`vibe.guardrails-findings/1`), run
-`node scripts/review-scope.mjs --worktree "<wt>" --findings <file> --inventory <inventory json>`.
-Only when it prints `"mode": "consolidated"` does one `vibe-consolidated-reviewer`
-take the place of step 3's guardrails reviewer and the adversarial reviewer
-below, on the final diff; `review-soul` on a requested pull request's tests and
-the backend passes still run. Any other output, a missing script or file, a
-skipped check or an error means the existing reviewers run unchanged. The
-escalation numbers are `REVIEW_SCOPE_DEFAULTS` in that script, unruled.
-
-Triage manifest (ITEM 2 = A, the owner's ruling): when the session has a
-triage manifest file (`../vibe/references/triage.md`), add
-`--manifest <file>` to that command, and run it for the manifest even when no
-findings file exists (the decision is then the existing full review). The script reads the manifest only when
-it passes `vibe-triage.mjs check`; a missing or invalid one changes nothing.
-When its `triage.applied` is `true` (the triage switch was on at classify
-time), also run each `triage.addedReviews` entry (`vibe-adversarial-reviewer`
-beside the consolidated reviewer, when the manifest scope asks for it) and each
-`triage.extraGates` entry (`workflow-code-review`, `logical-qa`) as an
-additional gate on the final diff, skipping one this handoff already ran for
-this head; their confirmed findings are handled like any handoff reviewer's.
-The manifest only adds review work: `mode` and its reasons stay as the diff
-decided them, so it never removes a review. With `applied` `false`, run
-nothing extra.
-
-Lighter: repo `review-soul` and `vibe-adversarial-reviewer`
-may review independently in parallel, read-only. Backend: named core
-`workflow-code-review` runs its two existing review passes
-(`$workflow-code-review` in Codex or `/closedloop-core:workflow-code-review` in
-Claude Code). ALL confirmed code/story findings resume the SAME writer,
-which verifies and corrects them; recheck its current result and repeat
-validation. A coverage gap goes on the missing tests list; nobody writes a
-test here.
-Save the exact JSON stdout from each mandatory vibe reviewer launcher turn in
-the private git directory. Keep its trace path and completion identity; do not
-retype a summary into a receipt. Guardrails, adversarial and Storybook
-decomposer each need a clean final-source turn before the PR gate.
-
-A finding from any handoff reviewer, step 3's guardrails check included,
-that a mechanism, a one-way door, or an unratified or conflicting decision
-needs a human decision is never the writer's to resolve, downgrade or
-absorb, including after verification. The SAME writer logs it in the change
-log as `Engineering decision: <question>; built: <what the session built>;
-evidence: <files, records or finding>`, and the ticket worker puts it on the
-live ticket's Engineering checklist (the provider's `../vibe/references/ticket-template.md`,
-"Engineering decisions"), never to the person.
-
-On a requested pull request, lighter and backend alike, the repo's
-`review-soul` critic is REQUIRED on the tests the writer wrote in its
-`pull-request` turn, not optional: give it
-those test files and the code they cover. It checks above all that each
-test can fail when the behavior it names breaks and that no test name claims
-more than its assertions pin; the handoff inventory gates their
-`testIntegrityProofs` mutation evidence. Its confirmed findings resume the SAME writer
-in its `pull-request` turn, and the pull request does not open, or take a new
-push, until its rerun on the corrected tests is clean.
+Finish the candidate checks before the code review team runs in step 9.
+Use the existing test integrity and mutation proof checks for tests the SAME writer authored in the pull-request turn.
 
 An authenticated web E2E mutation proof without the staging test password can
 run in a repository-owned credential-free Playwright project that collects the
@@ -634,11 +573,11 @@ release. The queue settles later collisions.
 
 ### Candidate audits and pre-PR verification
 
-Before the first commit/push, after independent review and running-app
+Before the first commit/push, after running-app
 verification, audit the uncommitted candidate:
 `scripts/criteria-audit.mjs --ticket <body> --worktree "<wt>" --audit <audit> --matrix <matrix>`
 (add `--member <slug>=<body>` for each of the session's `memberTickets`, the other tickets a fleet unit delivers in this PR; their rows are `<slug>:AC-n`, and run rulings-check and rollout-gate for each member too)
-(a unit, meaning member tickets or a PRD, also passes `--prd <slug>=<PRD body>` and `--review <review.json>` for `scripts/unit-review.mjs`; `../fleet-orchestrator/references/ticket-units.md`, step 4, says what the review holds: a code review row and a visual QA capture per page and surface, from the visual QA pass below, and a `measured` row per list query. Send its `GAP <ticket> <criterion>` lines to the SAME writer, and to the person before anything is called ready)
+(a unit, meaning member tickets or a PRD, also passes `--prd <slug>=<PRD body>` and `--review <review.json>` for `scripts/unit-review.mjs`; `../fleet-orchestrator/references/ticket-units.md`, step 4, says what the review holds: a visual QA capture per page and surface, from the visual QA pass below, and a `measured` row per list query. Send its `GAP <ticket> <criterion>` lines to the SAME writer, and to the person before anything is called ready)
 (audit rows: `../vibe/references/spec-card.md`, "Audit rows";
 `../vibe/scripts/spec-card.mjs audit-skeleton` prints them)
 `node scripts/rulings-check.mjs --ticket <body> --record <QA record> --plan <each linked PLN's get-document JSON> --plan-body <its latest text>`
@@ -696,7 +635,7 @@ Its tree must match the accepted candidate.
 Then follow [Main-sync before publication](../vibe/references/environment.md#main-sync-before-publication)
 for handoff. `--prepare-main-sync` fetches fresh `origin/main`; when it stages a
 merge newer than step 5's reviewed pin, the SAME writer resolves it uncommitted
-and reruns affected review, verification, and all CI lanes. ROOT then records
+and runs affected verification and CI lanes. ROOT then records
 that staged result as an ordinary merge commit through `commit-worktree.mjs`.
 This is the one extra main-sync commit allowed after the reviewed feature commit;
 it brings in main and is not iteration. Only the settled committed merge tree
@@ -704,9 +643,9 @@ reaches the same actor's one `main-sync-inputs` pass and real
 `mainSyncValidation`. Its retained reports are never PASS, readiness is not test
 authority, and `requiredE2eComplete` remains a separate final-coverage gate.
 Every main sync is checked for capability removal, this one included. Use
-`qa-impact.mjs`, dispatch `vibe-guardrails-reviewer` for its check 13 on that
+`qa-impact.mjs`, check for capability removal on that
 merge, and rerun the inventory's `requiredChecks` on the merged tree before
-accepting it; a source change returns to the uncommitted review loop.
+accepting it; revalidate affected checks when the source changes.
 
 A result listing `mainPreexistingFailures` still has `publicationReady: true`:
 carry every entry to step 8's ticket worker as a Known main failure; never send
@@ -716,7 +655,7 @@ Dispatch `vibe-environment-worker` in redeploy mode with the accepted review,
 verification and check evidence. It runs the normal pre-push hook, pushes that
 exact commit, deploys it, and carries verified main-only failures to the ticket.
 If the pre-push hook refuses after the single local commit, the SAME writer
-fixes uncommitted source and reruns the affected review and verification. ROOT runs
+fixes uncommitted source and runs affected verification. ROOT runs
 `commit-worktree.mjs --worktree "<wt>" --amend` on that still-unpushed commit,
 then reruns the normal pre-push checks; it never creates a second repair commit.
 Once pushed, that commit is immutable in this flow. Any later required source fix
@@ -779,7 +718,7 @@ grade the finished code and its appearance/Storybook implementation:
   Docs and plays, intentional ID/category moves/sidebar folds and retained
   state access; removed/unavailable historical links are identified honestly.
 - Actual footprint/canonical catalog commands, baseline/current commits and
-  reports, including unresolved advisories and their dispositions.
+  reports, including any advisory observations the orchestrator chose to include.
 - Actual design/visual-QA reports with screens, viewports, hosts, states and
   flag arms, plus accessible evidence,
   including the running app verification's control captures, embedded rather

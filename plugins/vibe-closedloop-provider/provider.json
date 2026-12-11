@@ -245,7 +245,7 @@
       "changedTests": [
         { "kind": "story-play", "file": "apps/storybook/stories/surfaces-v2/v2-branches-list.stories.tsx", "directory": "apps/storybook", "script": "test:branches-plays", "runner": "single-file-script" },
         { "kind": "story-play", "prefix": "apps/storybook/", "directory": "apps/storybook", "script": "test:storybook", "runner": "storybook-browser" },
-        { "kind": "test", "prefix": "apps/desktop/test/", "directory": "apps/desktop", "script": "test:node", "runner": "desktop-node" },
+        { "kind": "test", "prefix": "apps/desktop/test/", "directory": "apps/desktop", "script": "test:node", "runner": "desktop-node", "tracerPreloadModule": "@repo/vitest-config/tracer-preload-tokens.mjs" },
         { "kind": "test", "prefix": "apps/desktop/src/renderer/", "directory": "apps/desktop", "script": "test:renderer" },
         { "kind": "test", "prefix": "scripts/ci/", "directory": ".", "script": "test:ci" },
         { "kind": "test", "prefix": "scripts/lint/", "directory": ".", "script": "test:lint" }

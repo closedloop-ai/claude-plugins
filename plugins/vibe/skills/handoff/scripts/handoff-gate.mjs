@@ -11,8 +11,8 @@
 // the witness binds; the body, not the title, names the members.
 // A unit (member tickets or a PRD) also needs `--review <review.json>` and its
 // PRD as `--prd <slug>=<body>` (and any plan as `--plan`): the criteria audit
-// runs unit-review.mjs over them, so the PR opens only once every member and
-// PRD criterion passed code review and visual QA on each page and surface it
+// runs unit-review.mjs over them, so the PR opens once every member and
+// PRD criterion has its applicable visual QA and measured evidence on each page and surface it
 // names. Their fingerprints join the witness, and `unitReviewPassed` records it
 // for vibe's ticket status guard.
 // A diff under the repository's UI paths also needs `--visual-qa <findings.json>` for this source's tree with
@@ -39,8 +39,8 @@ import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange }
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
+const { publicationReviewProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
@@ -238,8 +238,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const checkedRuns = readEvidence(runs);
   const runsEvidence = parseRunsEvidence(runs, checkedRuns.text);
   const reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest);
-  const verified = reviewReceiptProblems(parsedReceipts, source, { reusableRoles, worktree });
-  const reviewProblems = [...verified.problems, ...reviewFindingProblems({ source, findings: verified.findings }, source)];
+  const reviewProblems = publicationReviewProblems(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid });
   if (reviewProblems.length) throw new Error(reviewProblems.join("; "));
   // A body that verified a citation is bound below by the fingerprint of the bytes read here.
   const cited = new Map();

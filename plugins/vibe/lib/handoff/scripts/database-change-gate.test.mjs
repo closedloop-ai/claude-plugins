@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -198,44 +198,143 @@ test("blocks a production entry point mislabeled as offline even with a complete
   }
 });
 
-test("one exact operator reply clears only the named same-head database rechecks", async t => {
-  const { databaseFindingProblems, databasePublicationProblems } = await import("./database-publication.mjs");
-  const { captureReviewReceipt } = await import("./review-receipts.mjs");
-  const { committedSourceIdentity } = await import("../../vibe/scripts/tested-head.mjs");
-  const input = history(t, { "src/read.ts": "export const limit = 1;" },
-    { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
-  const worktree = input.git("rev-parse", "--show-toplevel").trim();
-  const source = committedSourceIdentity(worktree, input.head);
-  const gitDir = input.git("rev-parse", "--absolute-git-dir").trim();
-  const resultFile = path.join(gitDir, "database-result.json");
-  const tracePath = path.join(gitDir, "database-trace.jsonl");
-  const role = "vibe-database-reviewer", sessionId = "database-review-fixture";
-  const ids = ["first", "second", "unlisted"];
-  writeFileSync(tracePath, JSON.stringify({ type: "result", session_id: sessionId }) + "\n");
-  writeFileSync(resultFile, JSON.stringify({ runtime: "claude", agentName: role, status: "DONE", source, worktree, sessionId,
-    requestId: "fixture-request", tracePath, graphToolAliases: [], data: { findings: ids.map(id => ({ id, blocking: true,
-      evidence: `Missing private evidence for ${id}`, premises: [{ claim: "a measurement is missing",
-        evidence: { kind: "command", command: "database check", result: "measurement missing" } }] })) } }));
-  captureReviewReceipt({ worktree, resultFile, role, outFile: path.join(gitDir, "database-receipt.json") });
-  const data = { ...evidence(input), dispositions: [{ kind: "accepted", ids: ["second", "first"], reason: "private evidence repaired" }] };
-  const publication = databasePublicationProblems({ ...input, worktree, binding: null, read: () => data, policy: {} });
-  const findings = [{ role, id: publication.reviewFinding, blocking: false }, ...ids.map(id => ({ role, id, blocking: false,
-    recheckedCommit: input.head, evidence: `Rechecked the repaired ${id} measurement` }))];
-  const prompt = databaseFindingProblems(worktree, { source, findings }, publication, { verifyReply: () => null });
-  assert.ok(ids.every(id => prompt.some(problem => problem.includes(`blocking database finding ${id}`))));
-  assert.match(prompt.join("\n"), /first — Rechecked the repaired first measurement/);
-  assert.match(prompt.join("\n"), /second — Rechecked the repaired second measurement/);
-  const reply = `Accept database findings ${input.head} [first, second] ${publication.reviewFinding}: private evidence repaired`;
-  const cleared = databaseFindingProblems(worktree, { source, findings }, publication, { verifyReply: (_program, text) => text === reply });
-  assert.equal(cleared.filter(problem => /blocking database finding/.test(problem)).length, 1);
-  assert.match(cleared.join("\n"), /blocking database finding unlisted/);
-  const unchecked = databaseFindingProblems(worktree, { source, findings: findings.filter(item => item.id !== "second") }, publication,
-    { verifyReply: () => assert.fail("an unverified recheck cannot authorize a group") });
-  assert.match(unchecked.join("\n"), /blocking database finding second/);
+test("ISS-15839 a same-session database follow-up proves only the original role, head and evidence", async t => {
+  const { claimReviewMember } = await import("./code-review-pass.mjs");
+  const { evidenceFingerprint } = await import("./handoff-evidence.mjs");
+  const { finalMarker, write: writeLedger } = await import("../../fleet-orchestrator/scripts/helpers.mjs");
+  const { databaseEvidencePath, databasePublicationProblems } = await import("./database-publication.mjs");
+  const { publicationReviewProblems } = await import("./review-receipts.mjs");
+  const { followUpManagedReviewer, runManagedReviewTeam } = await import("./codex-review-runtime.mjs");
+  const { reviewFixture } = await import("./codex-reviewer-test-support.mjs");
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { input, client } = reviewFixture(t, { role: "vibe-database-reviewer" });
+  const { worktree } = input;
+  const git = (...args) => execFileSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", ...args], { encoding: "utf8" }).trim();
+  const base = git("rev-parse", "HEAD");
+  mkdirSync(path.join(worktree, "src"));
+  writeFileSync(path.join(worktree, "src/read.ts"), "export const accounts = () => client.account.findMany({ take: 2 });");
+  git("add", ".");
+  git("commit", "-qm", "query");
+  const head = git("rev-parse", "HEAD");
+  const file = databaseEvidencePath(git);
+  const data = evidence({ base, head });
+  const dispatched = [];
+  const testTeam = { ...input, base };
+  const pending = await runManagedReviewTeam(testTeam, { run: async () => assert.fail("missing evidence must not start a reviewer") });
+  assert.equal(pending.pass, undefined);
+  assert.match(pending.members[0].error, /vibe-database-evidence/);
+  writeFileSync(file, JSON.stringify(data));
+  const team = await runManagedReviewTeam(testTeam, {
+    run: async member => { dispatched.push(member); return { report: "report" }; },
+    accept: async member => ({ receipt: member.role + ".json" }),
+  });
+  const { reviewPassFor } = await import("./code-review-pass.mjs");
+  const pass = reviewPassFor(worktree, team.pass);
+  assert.equal(dispatched.length, 5);
+  assert.equal(dispatched.filter(member => member.role === input.role).length, 1);
+  assert.ok(dispatched.every(member => member.pass === team.pass));
+  assert.equal(pass.roles.at(-1), input.role);
+  await assert.rejects(runManagedReviewTeam(testTeam, { run: async () => assert.fail("no unapproved launch") }),
+    /Do you explicitly approve code review pass 2/);
+  // Seed completed turns; the follow-up writer and both publication checks are real.
+  const ledger = {};
+  const seedMember = (role, helperName, sessionId) => {
+    claimReviewMember(worktree, pass.file, role, helperName);
+    const directory = path.join(input.orchDir, `codex-review-${helperName}`);
+    mkdirSync(directory);
+    const report = path.join(directory, "report.json");
+    const trace = path.join(directory, "final.txt");
+    const runtime = path.join(directory, "runtime.json");
+    const receipt = path.join(directory, "receipt.json");
+    const completion = { sessionId, turnId: "original-turn", status: "completed" };
+    const date = new Date(1_000).toISOString();
+    const definition = fileURLToPath(new URL(`../../../agents/${role}.md`, import.meta.url));
+    const owner = { worktree, name: helperName, kind: "reviewer", role, workerId: sessionId,
+      source: pass.source, requiresFinal: true, finalToken: "test-token", startedAt: date, finalizedAt: date, acceptedAt: date,
+      finalReportPath: report, loadedSkill: { runtime: "codex" }, agentDefinition: evidenceFingerprint(definition),
+      capabilities: evidenceFingerprint(input.capabilities) };
+    const findings = role === input.role ? [{ id: "slow-query", blocking: true }] : undefined;
+    const result = { role, runtime: "codex", workerId: sessionId, source: pass.source, completion, observedToolCalls: [], findings };
+    writeFileSync(trace, JSON.stringify(result) + "\n" + finalMarker(owner, completion) + "\n");
+    writeFileSync(runtime, JSON.stringify({ ...completion, cwd: worktree, toolCalls: ["mcp__test_graph__code_symbols"] }));
+    writeFileSync(report, JSON.stringify({ helper: owner.name, token: owner.finalToken, status: "FINAL",
+      workerId: sessionId, completion, source: pass.source, deliverable: evidenceFingerprint(trace) }));
+    owner.report = evidenceFingerprint(report);
+    owner.runtimeEvidence = evidenceFingerprint(runtime);
+    const record = { kind: "native-final", role, runtime: "codex", workerId: sessionId, helperName, orchDir: input.orchDir,
+      worktree, source: pass.source, reviewPass: pass.file, result: owner.report, trace: evidenceFingerprint(trace),
+      capabilities: owner.capabilities, sessionId, requestId: completion.turnId, findings, runtimeEvidence: owner.runtimeEvidence };
+    writeFileSync(receipt, JSON.stringify(record));
+    owner.reviewReceipt = evidenceFingerprint(receipt);
+    ledger[helperName] = owner;
+    writeLedger(input.orchDir, ledger);
+    return { threadId: sessionId, receipt, record };
+  };
+  const original = seedMember(input.role, input.helper, "thread-1");
+  const script = fileURLToPath(new URL("./database-publication.mjs", import.meta.url));
+  const gate = (receipt, sha = head) => {
+    const result = spawnSync(process.execPath, [script, "review", "--worktree", worktree,
+      "--base", base, "--head", sha, "--receipt", receipt], { encoding: "utf8",
+      env: { ...process.env, HOME: input.orchDir, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(gate(original.receipt).status, "clear", "the reviewer’s advisory defect does not block");
+  assert.match(publicationReviewProblems(worktree, [original.record], pass.source, { base }).join(),
+    /Complete one code review team pass/, "the database role alone is insufficient for PR publication");
+  const receipts = [original.record, ...pass.roles.filter(role => role !== input.role)
+    .map((role, index) => seedMember(role, role, `member-${index}`).record)];
+  assert.deepEqual(publicationReviewProblems(worktree, receipts, pass.source, { base }), []);
+  let notify;
+  const followClient = { ...client, onNotification(handler) { notify = handler; return () => {}; },
+    async request(method, params) {
+      if (method === "thread/resume") return { thread: { id: original.threadId, cwd: worktree, status: { type: "idle" } } };
+      if (method !== "turn/start") return client.request(method, params);
+      const turn = { id: "follow-up", status: "completed" };
+      notify("item/completed", { threadId: original.threadId, turnId: turn.id,
+        item: { type: "agentMessage", phase: "final_answer", text: "Same evidence reviewed." } });
+      notify("turn/completed", { threadId: original.threadId, turn });
+      return { turn };
+    } };
+  const ask = { ...input, threadId: original.threadId, base, approval: "1",
+    admissionDependencies: { verifyReply: () => ({ chat: "operator", text: "1", timestamp: new Date().toISOString() }) } };
+  await assert.rejects(followUpManagedReviewer({ ...ask, approval: undefined }, async () => followClient),
+    /Do you explicitly approve same-session reviewer follow-up/);
+  const follow = await followUpManagedReviewer(ask, async () => followClient);
+  const followReport = gate(follow.record);
+  assert.equal(followReport.status, "clear", JSON.stringify(followReport.findings));
+  const saved = JSON.parse(readFileSync(follow.record, "utf8"));
+  assert.equal(saved.role, input.role);
+  assert.equal(saved.source.head, head);
+  assert.equal(saved.sessionId, original.threadId);
+  assert.equal(saved.databaseEvidence, databasePublicationProblems({ worktree, base, head }).reviewFinding);
+  for (const changed of [{ role: "vibe-verify-worker" }, { source: { ...saved.source, head: base } },
+    { databaseEvidence: "different-measurement" }, { sessionId: "another-session" },
+    { kind: undefined, role: undefined, source: undefined, sessionId: undefined }]) {
+    const wrong = path.join(input.orchDir, "wrong-follow-up.json");
+    writeFileSync(wrong, JSON.stringify({ ...saved, ...changed }));
+    assert.equal(gate(wrong).status, "blocking-review-findings");
+  }
+  data.cost.measurements[0].elapsedMs += 1;
+  writeFileSync(file, JSON.stringify(data));
+  assert.match(gate(follow.record).findings[0].evidence, /head or database evidence/);
+  writeFileSync(path.join(worktree, "src/read.ts"), "export const accounts = () => client.account.findMany({ take: 1 });");
+  git("commit", "-qam", "Fix an advisory finding on the same branch");
+  const { sourceIdentity } = await import("../../vibe/scripts/tested-head.mjs");
+  const currentSource = sourceIdentity(worktree);
+  assert.deepEqual(publicationReviewProblems(worktree, receipts, currentSource, { base }), []);
+  const again = { ...ask, approval: "Go ahead.",
+    admissionDependencies: { verifyReply: () => ({ chat: "operator", text: "Go ahead.", timestamp: new Date().toISOString() }) } };
+  const advisory = await followUpManagedReviewer(again, async () => followClient);
+  const warnings = JSON.parse(readFileSync(advisory.record, "utf8")).warnings.join("\n");
+  assert.match(warnings, /original role, session or reviewed head/);
+  assert.match(warnings, /evidence differs from the original review/);
+  assert.equal(gate(advisory.record, currentSource.head).status, "blocking-review-findings");
 });
 
 test("the database check reads private evidence and an exact operator reply before accepting a recorded cost exception", async t => {
-  const { databasePublicationProblems, databaseEvidencePath, databaseFindingProblems } = await import("./database-publication.mjs");
+  const { databasePublicationProblems, databaseEvidencePath } = await import("./database-publication.mjs");
   const input = history(t, { "src/read.ts": "export const limit = 1;" },
     { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
   const gitDir = input.git("rev-parse", "--show-toplevel").trim();
@@ -246,17 +345,6 @@ test("the database check reads private evidence and an exact operator reply befo
   writeFileSync(databaseEvidencePath(input.git), JSON.stringify(valid));
   const publication = databasePublicationProblems(options);
   assert.deepEqual(publication.problems, []);
-  const { committedSourceIdentity } = await import("../../vibe/scripts/tested-head.mjs");
-  const source = committedSourceIdentity(worktree, input.head);
-  const findings = [{ id: publication.reviewFinding, role: "vibe-database-reviewer", blocking: false }];
-  assert.deepEqual(databaseFindingProblems(worktree, { source, findings }, publication), []);
-  const retimed = structuredClone(valid);
-  retimed.cost.measurements[0].elapsedMs += 4;
-  const changed = databasePublicationProblems({ ...options, read: () => retimed });
-  const unresolved = databaseFindingProblems(worktree, { source,
-    findings: [{ id: "slow-join", role: "vibe-database-reviewer", blocking: true }] }, changed);
-  assert.match(unresolved.join("\n"), /current workload/);
-  assert.match(unresolved.join("\n"), /slow-join.*verified fix commit/);
   const read = () => ({ workload: valid.workload });
   const bodyText = "Vibe gate override: #1: database cost: seed access is pending";
   const refused = databasePublicationProblems({ ...options, bodyText, read, verifyReply: () => null });

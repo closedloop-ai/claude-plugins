@@ -10,5 +10,4 @@ and session records out of the PR body.
 
 - **Cost receipt** <base and head, seed and run references, OFF and ON results, or the recorded interim exception>
 - **Workload manifest** <reviewed artifact, affected statement IDs and production caller coverage>
-- **Finding dispositions** <each finding ID, verified fix commit or operator acceptance, and any findings still open>
 ```

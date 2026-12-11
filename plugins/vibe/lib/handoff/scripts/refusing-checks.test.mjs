@@ -36,6 +36,7 @@ test("class A: a change to a replayed check's source names that check", () => {
   assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/full-ci-check.mjs"]), []);
   assert.deepEqual(replayedChecksTouched(["plugins/vibe/skills/vibe/scripts/lane-record-store.mjs"]), ["e2eGateProblems"]);
   assert.deepEqual(replayedChecksTouched(["plugins/vibe/README.md"]), []);
+  assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/code-review-pass.mjs"]), ["publicationReviewProblems"]);
 });
 
 for (const [name, entry] of Object.entries(REFUSING_CHECKS).filter(([, item]) => item.replay)) {
@@ -51,4 +52,11 @@ test("class A: on the same branch the proof checks still ask about the case adde
   const input = { worktree: f.worktree, base: f.main, head: f.head, pushed: [f.pushed], passed: [f.pushed], bodyText: "", binding: null };
   const problems = REFUSING_CHECKS.proofGateProblems.replay(input);
   assert.equal(problems.filter((line) => line.startsWith("test ")).length, LONG_LIVED_SHAPE.newCases);
+});
+
+
+test("class A: a new PR without a completed review still needs one team pass", () => {
+  const f = branch;
+  const problems = REFUSING_CHECKS.publicationReviewProblems.replay({ worktree: f.worktree, base: f.main, head: f.head });
+  assert.match(problems.join(), /Complete one code review team pass/);
 });

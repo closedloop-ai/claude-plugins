@@ -292,8 +292,7 @@ code and observable behavior with the affected and interacting prior row IDs.
 Apply the named skill's applicable edge-case and review-prevention passes;
 fix source gaps now, append findings/fixes and reverify. At handoff,
 independent reviewers read the same table and source evidence. A reviewer
-proposal is not a product ruling: verify it, record its disposition, and never
-expand scope or remove a live capability because a hypothetical fix suggests it.
+proposal is advisory. The orchestrator decides which findings to address within the existing scope.
 A finding that a mechanism, a one-way door, or an unratified or conflicting
 decision needs a human decision is never the writer's to resolve, downgrade
 or absorb: it becomes an `Engineering decision` item on the live ticket's
@@ -387,15 +386,7 @@ Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path
 before coding. Plan publication runs the same structural check. Reviewers verify
 that the comparison matches the code and that the reasons hold.
 
-When that check reports `databaseReview`, dispatch its read-only database
-reviewer on the local plans before implementation. Include the plan files
-and the exact `finding` from the check in the brief. The reviewer returns
-that advisory finding only after reviewing this version without unresolved
-design blockers. Capture its launcher receipt at the reported `receipt`
-path. Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs
-check-database-design --worktree "<wt>"` and report any blocking findings to
-the writer. Repeat after each material plan change and run the database
-review again on the final committed head.
+When the plan involves database code, capture the workload and cost evidence for the final handoff team review.
 
 <!-- generic: local-plan -->
 Write the technical plan at the `plan` path
@@ -492,7 +483,7 @@ the orchestrator's push-ready commit, deploy and showing the person.
   (`guardrails.md`, "Repair, don't author"). When local heavy checks are
   barred (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected
   typecheck runs through `fleet.sh <orchDir> remote slot heavy` after each
-  writer fix and before each review round; it is never skipped and never run
+  writer fix and before the review team starts; it is never skipped and never run
   locally.
 - Self-review: before `DONE`, the writer runs the reviewers' duplicate-helper
   and contradicting-text checks on its own diff (`../../agents/vibe-change-worker.md`,

@@ -112,7 +112,7 @@ test("a fleet unit's member tickets are audited with the session's ticket, as <s
     };
     writeFileSync(audit, met("AC-1") + met("AC-2"));
     writeFileSync(matrix, cells(["AC-1", "AC-2"]));
-    const needsReview = "this session delivers a unit (member tickets or a PRD); pass --review <review.json> and --prd <slug>=<body> for its PRD, so every member and PRD criterion is reviewed in code and in visual QA (unit-review.mjs)";
+    const needsReview = "this session delivers a unit (member tickets or a PRD); pass --review <review.json> and --prd <slug>=<body> for its PRD, so every member and PRD criterion is checked for applicable visual QA (unit-review.mjs)";
     assert.deepEqual(run().json.problems, ["member ISS-124 is recorded on the session but has no --member body; its criteria are not audited", needsReview]);
     const unaudited = run("--member", `ISS-124=${member}`);
     assert.equal(unaudited.status, 1);
@@ -127,7 +127,7 @@ test("a fleet unit's member tickets are audited with the session's ticket, as <s
     ]);
     writeFileSync(review, JSON.stringify({ pages: ["Sessions"], surfaces: ["Web"], listQueries: [], rows: rows(["AC-1", "AC-2"]) }));
     const unreviewed = run("--member", `ISS-124=${member}`, "--review", review, "--slug", "ISS-1");
-    assert.deepEqual(unreviewed.json.problems, ["GAP ISS-124 AC-1: no code review row (file:line); no visual QA capture for Sessions on Web"], "a member criterion with no code review or visual QA blocks");
+    assert.deepEqual(unreviewed.json.problems, ["GAP ISS-124 AC-1: no visual QA capture for Sessions on Web"], "a member criterion without visual QA blocks");
     writeFileSync(review, JSON.stringify({ pages: ["Sessions"], surfaces: ["Web"], listQueries: [], rows: rows(["AC-1", "AC-2", "ISS-124:AC-1"]) }));
     const passing = run("--member", `ISS-124=${member}`, "--review", review, "--slug", "ISS-1");
     assert.equal(passing.status, 0);
@@ -338,11 +338,12 @@ test("AC-9 N-09 N-10: through the unit review, a review.json row naming a letter
     const audit = path.join(dir, "audit.md");
     const matrix = path.join(dir, "matrix.json");
     const review = path.join(dir, "review.json");
-    writeFileSync(ticket, "## Acceptance criteria\n\n6. The audit refuses a review with no code row\n6a. The refusal names the criterion\n");
+    writeFileSync(ticket, "## Acceptance criteria\n\n6. The audit requires visual QA for the review\n6a. The refusal names the criterion\n");
     writeFileSync(audit, "| AC-6 | MET | script | pnpm test |\n| AC-6a | MET | script | pnpm test |\n");
     writeFileSync(matrix, JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: ["AC-6", "AC-6a"].map((criterion) => ({ criterion, surface: "cli", input: "*", evidence: "not input-driven: unit test" })) }));
+    writeFileSync(path.join(dir, "review.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
     const run = (criteria) => {
-      writeFileSync(review, JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: criteria.map((criterion) => ({ criterion, part: "code", verdict: "MET", ref: "ticket.md:1" })) }));
+      writeFileSync(review, JSON.stringify({ pages: ["Review"], surfaces: ["Web"], listQueries: [], rows: criteria.map((criterion) => ({ criterion, part: "visual", verdict: "MET", page: "Review", surface: "Web", capture: "review.png" })) }));
       return spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--review", review, "--slug", "ISS-1"], { encoding: "utf8" });
     };
     const both = run(["AC-6", "AC-6a"]);
@@ -364,14 +365,15 @@ test("AC-9 N-17 GR14-1: an uppercase lettered criterion is audited by its own id
     const audit = path.join(dir, "audit.md");
     const matrix = path.join(dir, "matrix.json");
     const review = path.join(dir, "review.json");
-    writeFileSync(ticket, "## Acceptance criteria\n\n2. The audit refuses a review with no code row\n2A. The refusal names the criterion\n");
+    writeFileSync(ticket, "## Acceptance criteria\n\n2. The audit requires visual QA for the review\n2A. The refusal names the criterion\n");
     writeFileSync(audit, "| AC-2 | MET | script | pnpm test |\n| AC-2A | MET | script | pnpm test |\n");
     writeFileSync(matrix, JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: ["AC-2", "AC-2A"].map((criterion) => ({ criterion, surface: "cli", input: "*", evidence: "not input-driven: unit test" })) }));
     const alone = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix], { encoding: "utf8" });
     assert.equal(alone.status, 0, alone.stdout + alone.stderr);
     assert.deepEqual(JSON.parse(alone.stdout).criteria, ["AC-2", "AC-2A"]);
+    writeFileSync(path.join(dir, "review.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
     const run = (criteria) => {
-      writeFileSync(review, JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: criteria.map((criterion) => ({ criterion, part: "code", verdict: "MET", ref: "ticket.md:1" })) }));
+      writeFileSync(review, JSON.stringify({ pages: ["Review"], surfaces: ["Web"], listQueries: [], rows: criteria.map((criterion) => ({ criterion, part: "visual", verdict: "MET", page: "Review", surface: "Web", capture: "review.png" })) }));
       return spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--review", review, "--slug", "ISS-1"], { encoding: "utf8" });
     };
     const both = run(["AC-2", "AC-2A"]);

@@ -21,8 +21,8 @@ Keep your context for the conversation and session state; NEVER do the work:
   installers, git, or `gh`.
 - You commit; no worker ever does, because a commit runs the repository's
   commit hooks. You commit only through `scripts/commit-worktree.mjs`, after the complete
-  change is push-ready: iterate uncommitted through all selected checks,
-  independent review and verification before the first PR commit. Each result
+  change is push-ready: run the selected checks and verification before committing.
+  Complete the code review team pass before opening the pull request. Each result
   names HEAD plus the diff/tree hashes (`scripts/tested-head.mjs`). This extends
   the fleet-orchestrator push-ready guidance.
 - You may talk to the person; run this skill's scripts
@@ -498,15 +498,10 @@ Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
   changes on my PR", the pull request's link). That session resumes, without
   asking resume or new, through the handoff skill's "Changes on the open pull
   request":
-  - the SAME writer fixes it;
-  - the guardrails review and checks rerun;
-  - the fixes are pushed to the same branch (never forced);
-  - the pull request body is refreshed from the session record;
-  - each review thread is answered with the fixing commit and resolved once
-    its fix is verified. Apply the same process to each new thread.
-  When recording this sequence, name `vibe-guardrails-reviewer`, the pull
-  request body, and the fixing commit explicitly rather than paraphrasing those
-  required steps away.
+  The orchestrator decides which advisory findings to address, and the SAME writer makes those fixes on the existing branch.
+  Run the affected checks, push through the normal hook, and refresh the PR body.
+  Complete one code review team pass before opening the PR, with the database reviewer on database changes.
+  Only the operator's explicit approval for a specific additional review authorizes that run.
 
 Before offering anything, for each `handed-off` session whose
 `livePlanStatus` is `APPROVED`, dispatch `vibe-ticket-worker` in plan mode

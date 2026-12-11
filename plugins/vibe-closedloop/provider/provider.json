@@ -262,7 +262,8 @@
           "prefix": "apps/desktop/test/",
           "directory": "apps/desktop",
           "script": "test:node",
-          "runner": "desktop-node"
+          "runner": "desktop-node",
+          "tracerPreloadModule": "@repo/vitest-config/tracer-preload-tokens.mjs"
         },
         {
           "kind": "test",

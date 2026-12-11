@@ -17,6 +17,10 @@ import { boundReviewContext, reviewDoctrine, unmatchedQuestionProblems } from ".
 import { findingProblems } from "../../../skills/fleet-orchestrator/scripts/finding-brief.mjs";
 import { managedFindingsRecord } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { connectViaProxy, daemonSocket } from "../../codex-fleet-monitor/scripts/liveness.mjs";
+import { beginReviewPass, claimReviewMember, reviewCandidate, reviewPassFor, recordReviewFollowUp } from "./code-review-pass.mjs";
+import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
+import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { readEvidence, evidenceObject } from "./handoff-evidence.mjs";
 import { findCli } from "../../../skills/vibe/scripts/plugin-cli.mjs";
 
 /** Use the same installed executable to discover a daemon and connect its proxy. */
@@ -148,6 +152,38 @@ export async function launchQaGuide(input, openClient = managedReviewClient, res
   } finally { client.close(); }
 }
 
+function previousManagedReview(orchDir, worktree) {
+  const times = Object.values(readHelpers(orchDir))
+    .filter(helper => helper.worktree === worktree && helper.acceptedAt && helper.role !== "visual-qa-critic" && helper.requiresFinal)
+    .map(helper => Date.parse(helper.acceptedAt)).filter(Number.isFinite);
+  return times.length ? { startedAt: Math.max(...times) } : null;
+}
+
+/** Start one pass and dispatch its independent read-only reviewers as a team. */
+export async function runManagedReviewTeam(input, { run = runManagedReviewer, accept = acceptManagedReviewer } = {}) {
+  const location = resolveWorkDir(input.orchDir);
+  const orchDir = realpathSync(location.dir);
+  // Validate the common inputs before claiming the pass.
+  const brief = readHelperInput(resolveHelperBrief(orchDir, input.brief));
+  boundReviewContext(brief.text, input.worktree, orchDir);
+  const capability = evidenceArray(readHelperInput(input.capabilities));
+  if (capability.some(item => item.access !== "read")) throw new Error("Reviewers require read-only capabilities");
+  const legacyPrior = previousManagedReview(orchDir, realpathSync(input.worktree));
+  const candidate = reviewCandidate(input);
+  if (!candidate.database || candidate.database.problems.length || (candidate.database.changes.length && candidate.warnings.length)) {
+    return { head: candidate.source?.head, members: [{ error: "Complete database publication evidence before review: " +
+      (candidate.warnings.join("; ") || "the comparison could not be checked") }] };
+  }
+  const pass = beginReviewPass({ ...input, program: location.program ? orchDir : undefined, legacyPrior, candidate, team: true });
+  const results = await Promise.allSettled(pass.roles.map(async role => {
+    const member = { ...input, orchDir, role, helper: `${input.helper}-${pass.number}-${role.slice(5)}`, pass: pass.file };
+    const review = await run(member);
+    return { role, ...review, ...await accept({ ...member, report: review.report }) };
+  }));
+  return { pass: pass.file, head: pass.source.head, members: results.map((result, index) =>
+    result.status === "fulfilled" ? result.value : { role: pass.roles[index], error: result.reason?.message ?? String(result.reason) }) };
+}
+
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
 export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory } = {}) {
   const { nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
@@ -178,6 +214,13 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   if (realpathSync(definitionPath) !== definitionPath) throw new Error("Canonical reviewer definition must be inside its owning plugin");
   const definition = readHelperInput(definitionPath);
   if (critic && agentFrontmatterName(definition.text) !== input.role) throw new Error("Canonical repository agent definition does not name visual-qa-critic");
+  if (input.role === DATABASE_REVIEW_ROLE &&
+      !reviewPassFor(worktree, input.pass)?.databaseEvidence) {
+    throw new Error("Launch the database reviewer as part of codex-reviewer.mjs team after database publication evidence is clear");
+  }
+  const pass = critic ? null : claimReviewMember(worktree, input.pass, input.role, input.helper, "launch",
+    { approval: input.approval, program: resolveWorkDir(input.orchDir).program ? orchDir : undefined,
+      legacyPrior: previousManagedReview(orchDir, worktree) });
   const directory = ownedDirectory ?? mkdtempSync(path.join(orchDir, "codex-review-"));
   const stateFile = path.join(directory, "session.json");
   const report = path.join(directory, "report.json");
@@ -190,7 +233,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     const kind = critic ? "critic" : input.role === "vibe-verify-worker" ? "verifier" : "reviewer";
     helperAction(orchDir, "start", input.helper, "--kind", kind,
       "--runtime", "codex", "--role", input.role, "--agent-definition", definitionPath, "--worker-id", threadId,
-      "--worktree", worktree, "--brief", input.brief, "--capabilities", capabilities.fingerprint.path);
+      "--worktree", worktree, "--brief", input.brief, "--capabilities", capabilities.fingerprint.path,
+      ...(pass?.file ? ["--review-pass", pass.file] : []));
     const registered = readHelpers(orchDir)[input.helper];
     if (registered?.workerId !== threadId) throw new Error("Managed reviewer registration changed after start");
     helper = registered;
@@ -202,9 +246,11 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     const instruction = [
       "You are a read-only reviewer. Follow the canonical agent definition at " + definitionPath + ". Resolve its relative paths from that file.",
       assembleProviderText(definition.text, binding), brief.text, reviewDoctrine,
+      input.role === DATABASE_REVIEW_ROLE && pass.databaseEvidence ? `You are the database sub-agent in this code review team. Review head ${pass.source.head} against ${pass.base} using the workload and cost evidence for ${pass.databaseEvidence}.` : "",
+      critic ? "" : "The orchestrator decides what to do with advisory code findings.",
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",
       aliases.length ? "First call a relevant graph read from " + aliases.join(", ") + ". Stop immediately on approval refusal." : "",
-      "Return your final answer as one JSON object with runtime, role, workerId, source, completion, observedToolCalls and findings, then the exact FINAL line.",
+      "Return your final answer as one JSON object with runtime, role, workerId, source, completion and observedToolCalls, then the exact FINAL line. Include any advisory findings you want the orchestrator to consider.",
       critic ? "Return the supplied head and a findings array. Each finding needs boolean touchedSurface. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
       "Use the identity and FINAL line supplied in the follow-up message for this turn. Verify and cite every finding's material premises. Make no changes.",
     ].filter(Boolean).join("\n\n");
@@ -292,7 +338,8 @@ export async function acceptManagedReviewer(input, runtimeRead = readCodexReview
   }
   if (!helper.acceptedAt) helperAction(orchDir, "accepted", input.helper, "--report", report);
   const receipt = path.join(directory, "receipt.json");
-  await captureNativeReviewReceipt({ worktree: helper.worktree, orchDir, helperName: helper.name, outFile: receipt, role: helper.role }, runtimeRead);
+  await captureNativeReviewReceipt({ worktree: helper.worktree, orchDir, helperName: helper.name, outFile: receipt, role: helper.role,
+    pass: input.pass ?? helper.reviewPass }, runtimeRead);
   return { threadId: helper.workerId, receipt };
 }
 
@@ -316,6 +363,29 @@ export async function followUpManagedReviewer(input, openClient = managedReviewC
   const { createTurnCollector } = await import("../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs");
   const worktree = realpathSync(helper.worktree);
   const threadId = helper.workerId;
+  const accepted = helper.role === DATABASE_REVIEW_ROLE && !helper.reviewReceipt
+    ? await acceptManagedReviewer({ orchDir, helper: helper.name, report: recordFile }, input.runtimeRead) : null;
+  const originalReceipt = accepted ? readHelperInput(accepted.receipt).fingerprint : helper.reviewReceipt;
+  const original = helper.role === DATABASE_REVIEW_ROLE ? evidenceObject(readEvidence(originalReceipt?.path, originalReceipt)) : null;
+  const originalPass = original?.reviewPass && reviewPassFor(worktree, original.reviewPass);
+  const location = resolveWorkDir(input.orchDir);
+  const candidate = reviewCandidate({ worktree, base: originalPass?.base ?? input.base ?? report.source.head, body: input.body });
+  const databaseWarnings = [];
+  if (original) {
+    if (!candidate.source || !sameSource(original.source, candidate.source) || original.role !== helper.role ||
+        original.sessionId !== helper.workerId) {
+      databaseWarnings.push("Database follow-up differs from the original role, session or reviewed head");
+    }
+    const evidence = candidate.database?.reviewFinding;
+    const matches = originalPass ? originalPass.databaseEvidence === evidence : original.findings?.some(finding => finding.id === evidence);
+    if (!evidence || !matches || candidate.database.problems.length) {
+      databaseWarnings.push("Database follow-up evidence differs from the original review (pass --base for a legacy review)");
+    }
+  }
+  databaseWarnings.forEach(message => console.warn(message));
+  const admission = beginReviewPass({ worktree, program: location.program ? orchDir : undefined,
+    approval: input.approval, followUp: true, candidate,
+    legacyPrior: { startedAt: Date.parse(helper.acceptedAt ?? helper.finalizedAt) } }, input.admissionDependencies);
   const client = await openClient();
   let collector;
   try {
@@ -341,8 +411,14 @@ export async function followUpManagedReviewer(input, openClient = managedReviewC
     }
     if (!answer.trim()) throw new Error("Reviewer follow-up returned no final answer");
     const record = path.join(directory, `follow-up-${randomUUID()}.json`);
-    writeFileSync(record, JSON.stringify({ threadId, turnId: turn.id, reviewTurnId: report.completion.turnId, question, answer }, null, 2) + "\n",
+    const receipt = original && {
+      kind: "native-follow-up", role: original.role, runtime: "codex", sessionId: threadId, requestId: turn.id,
+      source: original.source, worktree, review: originalReceipt, reviewTurnId: report.completion.turnId,
+      databaseEvidence: admission.databaseEvidence, admission: admission.file,
+    };
+    writeFileSync(record, JSON.stringify({ ...receipt, ...(databaseWarnings.length ? { warnings: databaseWarnings } : {}), threadId, turnId: turn.id, reviewTurnId: report.completion.turnId, question, answer }, null, 2) + "\n",
       { flag: "wx", mode: 0o600 });
+    if (receipt && !databaseWarnings.length) recordReviewFollowUp(admission, readHelperInput(record).fingerprint);
     return { threadId, turnId: turn.id, record, answer };
   } finally {
     collector?.close();

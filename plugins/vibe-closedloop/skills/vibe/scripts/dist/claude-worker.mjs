@@ -5332,7 +5332,7 @@ function bindTakeoverWriter(worktree, binding) {
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 var module7 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, previousDatabaseFindings, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module7;
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module7;
 
 // vibe-core:lib/vibe/scripts/plugin-script-references.mjs
 var module8 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
@@ -5910,9 +5910,17 @@ function mustStopForUsage(rateLimit, allowCredits) {
   return rateLimit.status === RATE_LIMIT_REJECTED || rateLimit.isUsingOverage === true;
 }
 
+// vibe-core:lib/handoff/scripts/code-review-pass.mjs
+var module11 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+var { beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor } = module11;
+
+// vibe-core:lib/handoff/scripts/code-review-roles.mjs
+var module12 = await vibeCore("lib/handoff/scripts/code-review-roles.mjs");
+var { REVIEW_ROLES: REVIEW_ROLES2, isCodeReviewRole } = module12;
+
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
-var module11 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module11;
+var module13 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module13;
 
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -6046,13 +6054,14 @@ function signalFailure(pid, error) {
 }
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
-var module12 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module12;
+var module14 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module14;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
 var DEFAULT_WORKER_TIMEOUT_MS = MAX_WORKER_TIMEOUT_MS;
 var launchSchema = recordContextSchema.extend({
+  reviewPass: external_exports.string().optional(),
   /** Optional: the launcher binds its own installed plugin root (or a resumed writer's recorded root) when omitted. */
   agentRoot: external_exports.string().min(1).optional(),
   requestId: identifierSchema,
@@ -6164,13 +6173,9 @@ function workerResultJsonSchemaFor(agentName) {
           } },
           required: ["claim", "evidence"]
         } }
-      },
-      required: ["id", "blocking", "evidence"],
-      allOf: [{ if: { properties: { blocking: { const: true } }, required: ["blocking"] }, then: { required: ["premises"] } }]
-    } } },
-    required: ["findings"]
+      }
+    } } }
   };
-  schema.required = ["status", "summary", "data"];
   return schema;
 }
 function testAuthoringGranted(input) {
@@ -6574,6 +6579,9 @@ async function runWorker(rawInput) {
     trace = openSync(tracePath, "wx", 384);
     const timeoutMs = input.mainSyncValidation ? await deriveValidationEnvelope(operationContext, place.dir, place.branch, () => prelaunchCanceled) : input.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
     if (prelaunchCanceled) throw new Error("Owned worker turn canceled before Claude spawn");
+    if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
+      claimReviewMember(place.root, input.reviewPass, input.agentName, input.requestId);
+    }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
     const args = [
       "--print",
@@ -6627,7 +6635,7 @@ async function runWorker(rawInput) {
     if (reviewSource && JSON.stringify(endingReviewSource) !== JSON.stringify(reviewSource)) {
       throw new WorkerRefusal(
         "REVIEWER_SOURCE_CHANGED",
-        `Reviewer source changed during its read-only turn from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}. Rerun the review on the final settled source.`
+        `Reviewer source changed during its read-only turn from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}. Finish preparing the source before the code review team starts.`
       );
     }
     const graphCapabilities = input.capabilities.filter((capability) => capability.service === "graph" && capability.access === "read");
@@ -6649,7 +6657,7 @@ async function runWorker(rawInput) {
       ...output,
       runtime: "claude",
       agentName: input.agentName,
-      ...reviewSource ? { source: reviewSource, worktree: realpathSync9(place.root) } : {},
+      ...reviewSource ? { source: reviewSource, worktree: realpathSync9(place.root), reviewPass: input.reviewPass } : {},
       ...reviewCriteria ? { reviewCriteria } : {},
       ...takeover ? { takeover } : {},
       graphToolIdentities: graphCapabilities.map((capability) => mcpToolIdentity(capability.name)),

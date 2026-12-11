@@ -12,7 +12,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
-import { reviewReceiptProblems } from "./review-receipts.mjs";
+import { publicationReviewProblems } from "./review-receipts.mjs";
 import { missingTicketNames } from "./ticket-names.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { BodyFileError, readPrBodyFile } from "./gate-override.mjs";
@@ -143,8 +143,8 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
       if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
     }
     if (!Array.isArray(record.receipts)) return "handoff review receipt changed";
-    if (reviewReceiptProblems(readReviewReceipts(record.receipts), sourceIdentity(worktree),
-      { worktree, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []) }).problems.length) return "handoff review evidence is stale or incomplete";
+    if (publicationReviewProblems(worktree, readReviewReceipts(record.receipts), sourceIdentity(worktree),
+      { base: record.base.oid, reusableRoles: new Set(Array.isArray(record.reviewCarry) ? record.reviewCarry : []) }).length) return "handoff review evidence is stale or incomplete";
     return null;
   } catch {
     return "handoff gate could not verify the current source";
@@ -175,16 +175,6 @@ export function mergeabilityProblem(worktree, base) {
   catch (error) { return `current base or default branch cannot be verified: ${error.message}`; }
 }
 
-/** A current blocking review finding must be fixed and independently rechecked. */
-export function reviewFindingProblems(report, source) {
-  if (!Array.isArray(report?.findings) || !sameSource(report.source ?? {}, source)) {
-    return ["review findings report must cover the current source and list findings"];
-  }
-  return report.findings.flatMap((finding, index) => {
-    if (finding?.blocking !== true) return [];
-    return [`blocking review finding ${finding?.id ?? index + 1} remains on the current source`];
-  });
-}
 
 /** The member tickets the session records, sorted, so the witness can tell when they change. */
 export function sessionMembers(worktree) {
