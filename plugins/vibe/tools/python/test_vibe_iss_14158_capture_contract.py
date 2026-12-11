@@ -113,10 +113,13 @@ def test_ac3_ac4_the_fleet_slot_declares_captures_to_the_guard() -> None:
     assert "vibe/scripts/capture-guard.mjs" in fleet_sh.split("ship=(", 1)[1].split(")", 1)[0], "shipped to remote hosts"
 
 
-def test_ac5_every_eta_is_computed_from_the_remaining_queue_count() -> None:
-    reporting = flat(section(FLEET.read_text(), "## Reporting to the operator"))
-    assert ("Every ETA for queued work is computed from the remaining queue: state how many runs are still queued"
-            " or running and each one's estimate, and restate the ETA the moment a step adds more than 30 minutes.") in reporting
-    template = flat(TEMPLATES.read_text().split("## Remaining work report\n", 1)[1].split("\n## ", 1)[0])
-    assert ("Name the remaining queue count (runs still queued or running, each with its estimate) and compute the"
-            " ETA from it; restate the ETA the moment a step adds more than 30 minutes.") in template
+def test_ac5_reports_the_remaining_queue_and_updates_supported_etas() -> None:
+    reporting = section(FLEET.read_text(), "## Reporting to the operator")
+    template = section(TEMPLATES.read_text(), "## Remaining work report")
+    for text in (reporting, template):
+        assert "State how many runs are still queued or running" in text
+        assert "comparable earlier timed runs" in text
+        assert "unknown" in text
+        assert "Update a supported ETA when new evidence shows a delay of more than 30 minutes." in text
+    assert "longest dependent path" in reporting
+    assert "longest prerequisite chain" in template

@@ -357,7 +357,7 @@ for a plugin script the installed release no longer has.
   migrated when that session resumes (`references/quality-loop.md`,
   "Recorded definition migration"). Neither is news for the person. When its
   migration runs, preserve the original recorded binding and actual writer ID until the supported command replaces them.
-  output has `hookApproval`, tell the person that line in plain words (it
+  If the output has `hookApproval`, tell the person that line in plain words (it
   appears only when Codex says a vibe-core hook needs approval).
   If Claude Code appears in `restart`, run `/reload-plugins` in the same Claude Code session
   and reload the vibe skill in this conversation before continuing.

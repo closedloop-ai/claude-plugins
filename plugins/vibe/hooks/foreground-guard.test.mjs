@@ -29,6 +29,7 @@ test("the hook applies only inside a vibe session's worktree", (t) => {
 });
 
 test("the denial reports the limit without offering an alternate execution path", () => {
-  assert.equal(foregroundProblem({ timeout: 600000 }),
-    "a foreground command may wait at most 5 minutes in a vibe session (timeout 600000 ms)");
+  const timeout = 600_000;
+  assert.equal(foregroundProblem({ timeout }),
+    `a foreground command may wait at most 5 minutes in a vibe session (timeout ${timeout} ms)`);
 });

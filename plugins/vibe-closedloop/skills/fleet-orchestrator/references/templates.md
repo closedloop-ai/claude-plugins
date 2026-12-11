@@ -135,7 +135,7 @@ Branch isolation: one writer per branch; helpers never edit or touch the ticket 
 
 ## Remaining work report
 
-Before sending, verify the reply says which selected integration, typecheck and other lanes start immediately on which allowed machines; what waits on a real prerequisite; what runs concurrently with queued or running e2e; and which lane moved for capacity. Name the lanes running in Claude cloud or why none can run there. Name the remaining queue and its prerequisites. Include a duration or ETA only when you are at least 90% confident and can cite comparable earlier timed runs. Use the longest prerequisite chain for a supported readiness estimate.
+Before sending, verify the reply says which selected integration, typecheck and other lanes start immediately on which allowed machines; what waits on a real prerequisite; what runs concurrently with queued or running e2e; and which lane moved for capacity. Name the lanes running in Claude cloud or why none can run there. State how many runs are still queued or running and name their prerequisites. Include a duration or ETA only when you are at least 90% confident and can cite comparable earlier timed runs. Use the longest prerequisite chain for a supported readiness estimate. Update a supported ETA when new evidence shows a delay of more than 30 minutes.
 
 ```text
 Estimate: <duration, ETA, or unknown> | Evidence: <timestamps, logs or receipts from earlier timed runs, or unknown>

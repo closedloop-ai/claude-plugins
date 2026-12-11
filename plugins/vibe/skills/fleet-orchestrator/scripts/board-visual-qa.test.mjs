@@ -99,7 +99,7 @@ test("a recorded visual gap is scoped to its ticket, exact head and disclosed op
   const body = 'Vibe gate override: ISS-7: visual QA: "Disclose the missing Desktop capture."';
   const ruling = '- Ruling 2026-12-10 (operator message): "Disclose the missing Desktop capture." ISS-7 visual QA override: ' + head;
   const ready = (rulings, draft = body, reviewedHead = head) => readyVisualQa(row, reviewedHead, undefined, {}, { body: draft, rulings });
-  for (const unverified of ["", ruling.replace("operator message", "orchestrator message"), ruling.replace("ISS-7", "ISS-70")]) {
+  for (const unverified of ["", ruling.replace("operator message", "orchestrator message"), ruling.replace("ISS-7", "$&0")]) {
     assert.throws(() => ready(unverified), /no visual QA findings file/);
   }
   assert.throws(() => ready(ruling, body, "b".repeat(40)), /no visual QA findings file/);

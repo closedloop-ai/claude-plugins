@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.137
 
+Across all plugin Markdown, including eval prompts and graders, this release is about 507 words longer than v1.1.136. The count excludes the generated ClosedLoop edition.
+
 #### Fixed
 
 - ISS-15022: Honor quoted visual QA exceptions during handoff and fleet readiness. Reuse accepted reviews and captures for the current source.
