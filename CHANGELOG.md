@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.147
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 106 words longer than v1.1.145. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15845: Route cloud validation lanes whose CI job needs services, and broad Node suites, to a heavy host before dispatch; retry an untraced exec-format failure once to name the rejected executable; keep output and timing for an interrupted lane.
+- ISS-15846: Take heavy-slot capacity from the host configuration, report idle slots across the host, and add queue inspection and promotion of a critical-path waiter with a recorded reason.
+
+
 ### vibe v1.1.145
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 349 words longer than v1.1.143. The count excludes the generated ClosedLoop edition.
