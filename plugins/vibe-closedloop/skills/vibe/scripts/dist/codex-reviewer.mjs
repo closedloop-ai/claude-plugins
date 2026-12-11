@@ -90,7 +90,7 @@ var { acceptManagedReviewer, codexGraphSetupProblem, followUpManagedReviewer, la
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 var module2 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module2;
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, publicationReviewWarnings, resolveReviewRole, reviewReceiptProblems, reviewReceiptWarnings, reviewTraceFacts, verifiedReviewModel } = module2;
 
 // ../../plugins/vibe/skills/vibe/scripts/agent-models.mjs
 var CodexWorkerRole = Object.freeze({

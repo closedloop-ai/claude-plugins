@@ -52,7 +52,7 @@ reviews, the Storybook work and the ticket worker's and PLN work that does not
 
 <!-- block: selected-tests -->
 (`code_tests_for`, the repo's related-test command where the graph has none,
-and e2e specs by reference). Changes use affected checks before a
+and e2e specs by reference), never a broad or full local suite. Backend changes keep the same scope rather than a
 <!-- end: selected-tests -->
 
 <!-- block: feature-docs -->
@@ -73,6 +73,10 @@ No criterion or PLN task that depends on external work is complete until the
 Each such criterion goes on the Engineering checklist (`provider:ticket-template.md`,
 "Criteria waiting on other work"), so the people who close the dependency
 <!-- end: alignment-3 -->
+
+<!-- block: extra-gates -->
+`triage.extraGates` entry (`workflow-code-review`, `logical-qa`) as an
+<!-- end: extra-gates -->
 
 <!-- block: e2e-mutation-proof -->
 An authenticated web E2E mutation proof without the staging test password can

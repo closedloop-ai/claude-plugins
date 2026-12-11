@@ -508,8 +508,12 @@ Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
   changes on my PR", the pull request's link). That session resumes, without
   asking resume or new, through the handoff skill's "Changes on the open pull
   request":
-  The orchestrator decides which advisory findings to address, and the SAME writer makes those fixes on the existing branch.
-  Run the affected checks, push through the normal hook, and refresh the PR body.
+  - the SAME writer fixes the advisory findings the orchestrator selects;
+  - the affected checks rerun;
+  - the fixes are pushed to the same branch (never forced);
+  - the pull request body is refreshed from the session record;
+  - when the operator requests replies and resolution for handled fixes, each review thread is answered with the fixing commit and resolved once
+    its fix is verified. Apply the same process to each new thread.
   Complete one code review team pass before opening the PR, with the database reviewer on database changes.
   Only the operator's explicit approval for a specific additional review authorizes that run.
 

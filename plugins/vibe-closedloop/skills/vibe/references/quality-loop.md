@@ -291,7 +291,9 @@ code and observable behavior with the affected and interacting prior row IDs.
 Apply the named skill's applicable edge-case and review-prevention passes;
 fix source gaps now, append findings/fixes and reverify. At handoff,
 independent reviewers read the same table and source evidence. A reviewer
-proposal is advisory. The orchestrator decides which findings to address within the existing scope.
+proposal is not a product ruling; the orchestrator treats it as advisory
+and decides which findings to address within the existing scope. A
+hypothetical fix never expands scope or removes a live capability.
 A finding that a mechanism, a one-way door, or an unratified or conflicting
 decision needs a human decision is never the writer's to resolve, downgrade
 or absorb: it becomes an `Engineering decision` item on the live ticket's

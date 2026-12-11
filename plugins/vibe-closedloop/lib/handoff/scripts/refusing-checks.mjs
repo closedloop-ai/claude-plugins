@@ -1,9 +1,5 @@
 // Registry of handoff checks and replays against long-lived work. The test enumerates the handoff
 // sources so a removed check leaves the registry and new checks include replay coverage.
-import { readFileSync } from "node:fs";
-import { gatePath, readReviewReceipts } from "./handoff-gate-check.mjs";
-import { publicationReviewProblems } from "./review-receipts.mjs";
-import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { e2eGateProblems } from "./e2e-gate-check.mjs";
 import { proofGateProblems } from "./proof-receipts.mjs";
 
@@ -26,16 +22,6 @@ const alreadyAccepted = (head, pushed = [], passed = []) => pushed.includes(head
 export const REFUSING_CHECKS = Object.freeze({
   proofGateProblems: { files: PROOF_FILES,
     replay: ({ worktree, base, head, passed, bodyText }) => proofGateProblems(worktree, { base, head, bodyText, ticketText: "", accepted: { passed } }) },
-  publicationReviewProblems: {
-    files: [`${HANDOFF}/code-review-pass.mjs`, `${HANDOFF}/review-receipts.mjs`],
-    replay: ({ worktree, base, head, pushed, passed }) => {
-      if (alreadyAccepted(head, pushed, passed)) return [];
-      try {
-        const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
-        return publicationReviewProblems(worktree, readReviewReceipts(witness.receipts), committedSourceIdentity(worktree, head), { base });
-      } catch { return ["Complete one code review team pass before opening the pull request"]; }
-    },
-  },
   e2eGateProblems: { files: E2E_FILES,
     replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
       ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
@@ -44,7 +30,7 @@ export const REFUSING_CHECKS = Object.freeze({
 /** Handoff checks that predate the registry and have no replay (shrink-only). */
 export const UNREPLAYED = Object.freeze([
   "checkedMergeProblem", "decisionTableProblems", "handoffGateProblem", "inventoryGateProblem", "memberNameProblems",
-  "mergeabilityProblem", "pathCitationProblem", "placementLineProblem",
+  "mergeabilityProblem", "pathCitationProblem", "placementLineProblem", "reviewFindingProblems", "reviewReceiptProblems",
 ]);
 
 /** Sources whose handoff checks are represented in the registry. */

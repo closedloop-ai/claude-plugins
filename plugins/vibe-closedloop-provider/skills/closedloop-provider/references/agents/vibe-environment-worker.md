@@ -538,6 +538,8 @@ or `--body-file`).
      `gh pr edit <number> --repo <nameWithOwner> --body-file <file>`,
      the file named and re-read as step 4 says.
      Keep the title unless the summary it names changed.
+  3. When the operator requests replies, for each selected thread reply through the REST review-comment reply endpoint,
+     `gh api -X POST repos/<nameWithOwner>/pulls/<number>/comments/<comment databaseId>/replies --input <payload.json>`,
 <!-- end: update-pr-2 -->
 
 <!-- block: return -->

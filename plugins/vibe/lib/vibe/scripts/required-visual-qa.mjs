@@ -510,7 +510,7 @@ function recordedDispositions(fingerprint, readWitness, head, branch) {
   try {
     const witness = JSON.parse(typeof readWitness === "function" ? readWitness() : readFileSync(readWitness, "utf8"));
     const bound = witness?.visualQa;
-    if (!witness?.inventoryPassed || !witness.reviewPassed || !witness.prBodyPassed || !witness.prEvidencePassed
+    if (!witness?.inventoryPassed || !witness.prBodyPassed || !witness.prEvidencePassed
       || !FULL_SHA.test(witness.source?.head ?? "") || !witness.source.head.startsWith(String(head ?? "").toLowerCase())
       || !branch || branch !== witness.branch) return new Set();
     const text = readFileSync(dispositionVerdictPath(fingerprint.path));

@@ -44,3 +44,12 @@ I/O, row counts, lock scope and duration, frequency and peak overlap.
 The code review team runs `database-publication.mjs check` on the exact comparison before launch and includes the database specialist when the diff touches database code.
 The specialist's findings are advisory, and the team receipt records the covered head and evidence.
 Use `database-publication.mjs review` with the same arguments and `--receipt <path>` to verify database review completion on that exact head and evidence.
+
+For repositories with an interim cost exception, a missing measurement
+names the statement and prints the scoped operator reply. The operator
+replies in the owning session or bound fleet lead chat. Carry the approved
+reason in the PR body's Database change section using
+`Vibe gate override: <ticket>: database cost: <reason>` and give both
+checks the PR body file via `--body`. The exception is scoped to the named
+measurements and the exact comparison. Include the workload inventory and
+final specialist's receipt in the review.

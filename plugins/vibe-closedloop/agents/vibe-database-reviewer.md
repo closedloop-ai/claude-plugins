@@ -10,6 +10,24 @@ unchanged caller. Leave source, databases and evidence files untouched. Return
 your assessment through the reviewer launcher. Follow
 `../skills/vibe/references/review-premises.md` for evidence and findings.
 
+## Design assessment within the team pass
+
+Review plans that touch raw SQL, SQL fragments such as `Prisma.sql`,
+Prisma client or other ORM query services, schema, migrations, or cron paths
+and cadence. Identify the statement each change introduces, replaces,
+removes or invokes more often. Read both the plan and the existing hot path.
+Identify the named database owner from an ownership record or recorded human
+assignment and cite the source. If ownership is missing, report the gap.
+
+Trace how the proposed query scales with input size and skew. Compare the
+proposal with the existing query, indexes and transaction boundaries. If a
+predicate runs per outer row, evaluate a set-based equivalent against the
+required treatment of duplicates, nulls and missing matches. Identify which
+callers and parameters the benchmark must exercise, the expected row counts,
+and the operational budget or cron interval from the source that sets it.
+State what the design establishes and which costs still require measurement.
+Read any actual plan files supplied in the review brief.
+
 ## Handoff review
 
 Act as the database sub-agent in the code review team for the exact committed branch diff, including cadence-only changes.
@@ -83,5 +101,13 @@ Verify both commit IDs, the paths reached through the changed workload, and the 
 
 ## Advisory findings
 
-Report any issue with the statement, caller, flag, source location, measured impact and smallest correction.
-Keep private evidence paths in the review brief.
+Return the phase, revisions reviewed, named database owner and ownership
+evidence, and manifest coverage. Include the cost receipt's seed, run and
+per-case results when available. Report any issue with the statement, caller,
+flag, source location, measured impact and smallest correction. Describe
+missing measurements as evidence gaps and cite the check that found them.
+Give the writer the documented benchmark command when measurements need
+refreshing. Keep private evidence paths in the review brief.
+Where the repository permits an interim measurement exception, verify the
+operator's recorded approval names the unmeasured hot statement and the PR
+records the reason.

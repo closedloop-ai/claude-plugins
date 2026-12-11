@@ -11,10 +11,6 @@ const vibeDir = resolve(toolDir, "../../plugins/vibe");
 // The vibe modules the hooks run (lib/**, hooks/**) and the process-identity helper: loaded from vibe's own root at run time.
 const RUN_TIME_MODULES = /^(?:lib|hooks)\/|^shared\/process-identity\.mjs$/;
 const vibeCoreLoader = resolve(toolDir, "../../plugins/vibe/shared/vibe-core.mjs");
-// Only these entry points use the AST parser. Build them together so esbuild
-// emits the pinned compiler in one runtime chunk, leaving other workers independent.
-const compilerEntries = ["main-sync", entries.parser];
-
 // A module under vibe's lib/ or hooks/ is loaded from vibe's own root at run time, never inlined, so a bundled
 // copy cannot diverge from the module the hooks run and its import.meta.url and module-level state stay vibe's
 // (ISS-13869, ISS-14116). The stub re-exports the module's names.
@@ -71,37 +67,28 @@ const licenses = [...packages.keys()].sort().map(name => {
   return name + "\n" + readFileSync(resolve(root,license),"utf8").trim();
 });
 writeFileSync(markdown.outputFiles[0].path,markdown.outputFiles[0].text+"\n/*!\n"+licenses.join("\n\n")+"\n*/\n");
-const buildCompilerEntries = () => build({
-  entryPoints: compilerEntries.map(name => resolve(toolDir, `src/${name}.ts`)),
-  outdir,
-  outExtension: { ".js": ".mjs" },
-  chunkNames: "parser-[hash]",
+const buildParser = () => build({
+  entryPoints: [resolve(toolDir, `src/${entries.parser}.ts`)],
+  outfile: resolve(outdir, "qa-impact-parser.mjs"),
   absWorkingDir: toolDir,
   bundle: true,
-  splitting: true,
   minify: true,
-  metafile: true,
   platform: "node",
   format: "esm",
   target: "node18",
-  // The compiler initializes its filesystem adapter with CommonJS path globals.
   banner: { js: banner },
   plugins: [loadVibeCoreAtRunTime],
 });
 await buildBundles({
   async build(options) {
-    // The driver has cleaned dist. Build the parser before the worker stubs
-    // inspect runtime modules that import it to classify handoff evidence.
-    const compilerBuild = await buildCompilerEntries();
-    const compilerOutputs = Object.entries(compilerBuild.metafile.outputs).filter(([, output]) =>
-      Object.keys(output.inputs).some(input => input.endsWith("/typescript/lib/typescript.js")));
-    for (const [file, output] of compilerOutputs) console.log(`TypeScript compiler output: ${file} (${output.bytes} bytes)`);
-    if (compilerOutputs.length !== 1) console.warn(`expected one TypeScript compiler output, found ${compilerOutputs.length}`);
+    // The driver cleans dist first. Runtime modules inspected by worker
+    // stubs import the standalone parser, so build it before the workers.
+    await buildParser();
     await build(options);
   },
   toolDir,
   outdir,
-  isEntry: (file) => entries.workers.some(name => !compilerEntries.includes(name) && file === `${name}.ts`),
+  isEntry: (file) => entries.workers.some(name => file === `${name}.ts`),
   banner,
   extra: { plugins: [loadVibeCoreAtRunTime] },
 });

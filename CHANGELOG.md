@@ -6,11 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.144
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 2,348 words shorter than v1.1.142. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 360 words shorter than v1.1.142. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 
-- ISS-14351: Share one bundled TypeScript compiler between main-sync and QA impact.
+- ISS-14351: Keep the standalone main-sync and QA-impact bundles. The shared compiler experiment is deferred.
 - ISS-14325: Reduce repeated handoff inventory scans and name the step when a Git or handoff child command times out.
 - ISS-14395: Avoid reading unrelated changed files during frozen-render selection and include reachable pnpm patches in cache identity.
 - ISS-14387: Carry a recorded frozen-render exception on an existing PR when it matches the current head and selected stories.
@@ -18,7 +18,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-13172: Keep the reusable pixel comparator available for application adapters. The application migration remains separate.
 - ISS-13910: Keep the supported isolated Desktop and displayless test launch paths. Direct-launch enforcement remains outside this release.
 - ISS-15838: Replay the changed tests with their CI runners for test-only and Storybook play-only changes. Require visual QA for rendered changes and when the merge guard cannot verify the story comparison.
-- ISS-15839: Require a completed advisory review team before opening a PR. Include the database specialist when needed, require operator approval for each additional run, and record helper registration and follow-up evidence.
+- ISS-15839: Run one advisory review pass before opening a PR and warn if review evidence is incomplete. Include the database specialist when needed, require operator approval for each additional pass, and record helper registration and follow-up evidence.
 
 ### vibe-closedloop-provider v1.0.21
 

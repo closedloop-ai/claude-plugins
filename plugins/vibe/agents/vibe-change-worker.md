@@ -470,6 +470,8 @@ Throughout:
   `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` whose
   `lastQa.boundary` identifies the source the passing lanes covered.
   Run its `MISSING-LANE`s and report each `CACHED-LANE` as cached.
+  If the operator approves an additional review pass, use its `REVIEW-ROLES`
+  line to brief the affected roles.
 - A workflow-recipe lane (a JSON lane report's job) can replay on the heavy
   host: `pre-pr-lanes.mjs run --fleet-where remote` runs the job's steps
   with its Node, `CI`, Python and `env` and records the result.

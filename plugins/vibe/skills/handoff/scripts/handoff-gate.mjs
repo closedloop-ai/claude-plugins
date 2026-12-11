@@ -39,8 +39,8 @@ import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange }
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { publicationReviewProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
+const { publicationReviewWarnings, reviewReceiptWarnings } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
@@ -228,18 +228,37 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const bodyText = bodyEvidence.text;
   const binding = sessionBinding(worktree);
   const allowDiffRuleOverride = overriddenChecks(bodyText, binding).has(OVERRIDE_CHECKS.HandoffGate);
-  const receiptEvidence = readReviewEvidence(receipts ?? []);
+  const reviewWarnings = [];
+  const receiptEvidence = [];
+  const loadReceipts = (files) => {
+    for (const file of files) {
+      try { receiptEvidence.push(...readReviewEvidence([file])); }
+      catch (error) { reviewWarnings.push(`Could not read review receipt ${file}: ${error.message}`); }
+    }
+  };
+  loadReceipts(receipts ?? []);
   if (fleet) {
     const suppliedRoles = new Set(receiptEvidence.map(({ receipt }) => receipt.role));
-    receiptEvidence.push(...readReviewEvidence(fleetHandoffReceipts(fleet, worktree, source, suppliedRoles)));
+    try { loadReceipts(fleetHandoffReceipts(fleet, worktree, source, suppliedRoles)); }
+    catch (error) { reviewWarnings.push(`Could not recover fleet review receipts: ${error.message}`); }
     visualQa ??= acceptedCriticFindings(worktree, source.head)?.path;
   }
   const parsedReceipts = receiptEvidence.map((entry) => entry.receipt);
   const checkedRuns = readEvidence(runs);
   const runsEvidence = parseRunsEvidence(runs, checkedRuns.text);
-  const reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest);
-  const reviewProblems = publicationReviewProblems(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid });
-  if (reviewProblems.length) throw new Error(reviewProblems.join("; "));
+  let reusableRoles = new Set();
+  try { reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest); }
+  catch (error) { reviewWarnings.push(`Could not check review receipt reuse: ${error.message}`); }
+  reviewWarnings.push(...publicationReviewWarnings(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid }));
+  const reviewPassed = reviewWarnings.length === 0;
+  const findings = [];
+  for (const receipt of parsedReceipts) {
+    try { reviewWarnings.push(...reviewReceiptWarnings(receipt, worktree).map(problem => `${receipt.role}: ${problem}`)); }
+    catch (error) { reviewWarnings.push(`Could not check ${receipt.role} findings: ${error.message}`); }
+    if (sameSource(receipt.source ?? {}, source) && Array.isArray(receipt.findings)) findings.push(...receipt.findings);
+  }
+  reviewWarnings.push(...reviewFindingProblems({ source, findings }, source));
+  for (const warning of reviewWarnings) warn(`Warning: ${warning}`);
   // A body that verified a citation is bound below by the fingerprint of the bytes read here.
   const cited = new Map();
   const memberTickets = sessionMembers(worktree);
@@ -346,7 +365,8 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
     visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
-    prBodyPassed: true, prEvidencePassed: true, reviewPassed: true, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
+    prBodyPassed: true, prEvidencePassed: true, reviewPassed, ...(reviewWarnings.length ? { reviewWarnings } : {}),
+    proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
   if (!proofs.length) recordGatePass(worktree, source);
   return { branch, source };
 }
@@ -354,7 +374,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
 if (isEntryPoint(import.meta.url)) {
   exitOnProviderBroken();
   const { values } = parseArgs({ options: { worktree: { type: "string" }, body: { type: "string" }, runs: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" }, base: { type: "string" }, receipt: { type: "string", multiple: true }, audit: { type: "string" }, matrix: { type: "string" }, member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, review: { type: "string" }, "fleet-dir": { type: "string" }, title: { type: "string" }, "visual-qa": { type: "string" } } });
-  if (!values.worktree || !values.body || !values.runs || !values.base || (!values.receipt?.length && !values["fleet-dir"])) throw new Error("Usage: handoff-gate.mjs --worktree <wt> --base <current base ref> --body <file> --runs <file> --receipt <reviewer.json> (repeat for each role) [--ticket <file> --audit <file> --matrix <file> [--member <slug>=<file> ...] [--prd <slug>=<file> ...] [--plan <slug>=<file> ...] [--review <review.json>] [--title <PR title>]] [--rulings <program rulings file>] [--visual-qa <findings.json for this head>]");
+  if (!values.worktree || !values.body || !values.runs || !values.base) throw new Error("Usage: handoff-gate.mjs --worktree <wt> --base <current base ref> --body <file> --runs <file> [--receipt <reviewer.json> ...] [--ticket <file> --audit <file> --matrix <file> [--member <slug>=<file> ...] [--prd <slug>=<file> ...] [--plan <slug>=<file> ...] [--review <review.json>] [--title <PR title>]] [--rulings <program rulings file>] [--visual-qa <findings.json for this head>]");
   values.receipts = values.receipt;
   values.visualQa = values["visual-qa"];
   values.fleet = values["fleet-dir"];

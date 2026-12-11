@@ -3,7 +3,7 @@
 Each block replaces the stub of the same id there, in a session bound to this provider.
 
 <!-- block: tests-then-push -->
-step 6's candidate verification and test integrity checks before step 7's commit and publication through
+step 6's test integrity checks before step 7's commit and its push and publication through
 `vibe-environment-worker` in redeploy mode. The pull request does not open
 <!-- end: tests-then-push -->
 

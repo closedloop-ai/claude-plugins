@@ -8,12 +8,13 @@ import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { EVENT_PREFIX, parseGenericCallback } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
-import { absoluteGitDir } from "../../vibe/scripts/session-record.mjs";
+import { absoluteGitDir, git } from "../../vibe/scripts/session-record.mjs";
 import { sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { reviewQuestions } from "./review-context.mjs";
+import { reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
 import { codexGraphSetupProblem, readCodexReviewTurn } from "./codex-review-runtime.mjs";
 import { exitOnProviderBroken } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -21,7 +22,6 @@ import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 
 import { REVIEW_ROLES } from "./code-review-roles.mjs";
 import { branchReviewPasses, reviewMemberRecorded, reviewPassFor } from "./code-review-pass.mjs";
-import { git } from "../../vibe/scripts/session-record.mjs";
 export { REVIEW_ROLES };
 
 const SUPPORTED_ROLES = [...REVIEW_ROLES, DATABASE_REVIEW_ROLE];
@@ -214,6 +214,26 @@ function publishObject(file, value, expected) {
 
 const OWNER_CHANGED = "native FINAL owner or evidence changed";
 
+/** Diagnose questions and evidence behind reported findings without invalidating a receipt. */
+export function reviewReceiptWarnings(receipt, worktree) {
+  const warnings = unmatchedQuestionProblems(receipt.questions, { advisory: true });
+  if (receipt.findings === undefined) return warnings;
+  if (!Array.isArray(receipt.findings)) return [...warnings, "structured findings must be a list when supplied"];
+  return [...warnings, ...receipt.findings.flatMap((finding, index) => {
+    if (typeof finding?.id !== "string" || !finding.id.trim() || typeof finding.blocking !== "boolean"
+      || typeof finding.evidence !== "string" || !finding.evidence.trim()) return [`finding ${index + 1} needs id, blocking and evidence`];
+    if (!finding.blocking) return [];
+    const problems = premiseProblems(finding, worktree);
+    const browser = finding.browserCase;
+    if (browser && (browser.status !== "reproduced" || typeof browser.name !== "string" || !browser.name.trim()
+      || !finding.premises?.some((premise) => premise?.evidence?.kind === "command"
+        && JSON.stringify(premise.evidence).includes(browser.name)))) {
+      problems.push(`${finding.id}: a browser case needs its reproducing runtime result before it can support the finding`);
+    }
+    return problems;
+  })];
+}
+
 /** Check the team that ran on this branch, allowing subsequent fixes on the same branch. */
 export function publicationReviewProblems(worktree, receipts, source, { base, reusableRoles } = {}) {
   const admissions = branchReviewPasses(worktree);
@@ -235,6 +255,12 @@ export function publicationReviewProblems(worktree, receipts, source, { base, re
     } catch { /* The next candidate pass may still prove the branch review. */ }
   }
   return ["Complete one code review team pass before opening the pull request"];
+}
+
+/** Report missing or unreadable team evidence as a publication warning. */
+export function publicationReviewWarnings(worktree, receipts, source, options) {
+  try { return publicationReviewProblems(worktree, receipts, source, options); }
+  catch (error) { return [`Could not verify a completed code review team pass: ${error.message}`]; }
 }
 
 /** Verify every mandatory role and collect its actual findings on the current source. */
