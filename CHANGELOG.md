@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.142
 
-Plugin Markdown is about 1,340 words shorter than v1.1.141, excluding the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 870 words shorter than v1.1.141. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 

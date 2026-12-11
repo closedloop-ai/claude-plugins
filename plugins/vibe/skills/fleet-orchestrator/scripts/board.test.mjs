@@ -1017,7 +1017,7 @@ globalThis.fetch = async url => new Response(JSON.stringify({
   assert.equal(board.writers.legacy.retiredPr.state, "MERGED");
 });
 
-test('status flags a unit whose writer has not recorded every other ticket, and every case it cannot check', (t) => {
+test('status reports advisory unit member gaps and every case it cannot check', (t) => {
   const dir = tempDir(t);
   for (const ticket of ['ISS-2', 'ISS-3', 'ISS-4', 'ISS-5', 'ISS-6']) placeLocal(t, dir, ticket);
   const worktree = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-unit-wt-'));
@@ -1029,10 +1029,11 @@ test('status flags a unit whose writer has not recorded every other ticket, and 
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--worktree', worktree]).status, 0);
   assert.equal(run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-1,ISS-2,ISS-3', '--writer', 'w1']).status, 0);
   let status = run([dir, 'status']);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /^UNIT-MEMBERS-UNCHECKED ISS-1 w1: no vibe session record in its worktree yet;/m);
   record(['ISS-2']);
   status = run([dir, 'status']);
-  assert.equal(status.status, 1);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /^UNIT-MEMBERS-UNRECORDED ISS-1 w1: ISS-3; the writer runs vibe-sessions\.mjs touch/m);
   record(['ISS-2', 'ISS-3']);
   status = run([dir, 'status']);
@@ -1045,7 +1046,8 @@ test('status flags a unit whose writer has not recorded every other ticket, and 
     assert.equal(run([dir, 'unit', unit, '--tickets', unit, ...(writer ? ['--writer', writer] : [])]).status, 0);
   }
   status = run([dir, 'status']);
-  assert.equal(status.status, 1);
+  assert.equal(status.status, 1, status.stdout + status.stderr);
+  assert.match(status.stdout, /^UNIT-UNREVIEWED ISS-6 w4 #9:/m);
   for (const line of [
     /^UNIT-MEMBERS-UNCHECKED ISS-4 w2: cannot read its session record/m,
     /^UNIT-MEMBERS-UNCHECKED ISS-5 w3: remote writer; its session record is on the owning machine;/m,

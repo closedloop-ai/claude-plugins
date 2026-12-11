@@ -91,11 +91,11 @@
 // status-audit stops reading it. `--closed` is refused until the unit's
 // recorded review passed (handoff's unit-review.mjs --record), and `status`
 // prints UNIT-UNREVIEWED for an open unit whose writer has a PR before then.
-// `status` prints UNIT-MEMBERS-UNRECORDED while
-// a local writer's vibe session lacks one of its unit's other tickets.
+// `status` prints advisory UNIT-MEMBERS-UNRECORDED and UNIT-MEMBERS-UNCHECKED lines
+// when the writer's session membership is incomplete or unavailable.
 // <orchDir> is a fleet home or a program dir (work-dir.mjs). `status` also prints
 // fleet-home.mjs check's lines for a home, or for a flat dir that watches sessions or PRs.
-// All of these count toward the exit status, as does `WATCHER-MISSING(<why>)` when the
+// Unit review and fleet-home problems count toward the exit status, as does `WATCHER-MISSING(<why>)` when the
 // work dir watches sessions or PRs (sessions.txt or prs.txt) and its watcher is
 // not running: a watcher left unarmed overnight let writers' questions sit
 // unanswered for 7 hours.

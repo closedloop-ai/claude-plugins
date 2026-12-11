@@ -701,12 +701,13 @@ export { cloudPrProblem, completeFromCommit, importFromGit, importResult, readyF
 export function followupClaude(sessionId, message, { run = runCommand, cwd, timeout = DEFAULT_WALL_MS } = {}) {
   if (!/^\w[\w-]{5,}$/.test(sessionId ?? "") || typeof message !== "string" || !message.trim()) throw new Error("Claude cloud session id and follow-up message are required");
   const result = run("claude", ["-p", message, "--cloud", sessionId, "--no-session-persistence", "--output-format", "json"], { cwd, timeout });
+  const exitedSuccessfully = result.status === 0;
   let response;
   if (result.stdout?.trim()) {
     try { response = capturedJson(result.stdout); }
-    catch (error) { if (result.status === 0) throw error; }
+    catch (error) { if (exitedSuccessfully) throw error; }
   }
-  if (result.status !== 0 || response?.is_error === true) {
+  if (!exitedSuccessfully || response?.is_error === true) {
     const output = logText(response?.errors ?? response?.result) || result.stderr || result.stdout;
     const detail = cloudFailureDetail(output) ?? redactedLine(firstLine(output || result.error?.message));
     throw Object.assign(new Error(`Claude cloud follow-up failed: ${detail}`), { remoteFailed: response?.is_error === true });

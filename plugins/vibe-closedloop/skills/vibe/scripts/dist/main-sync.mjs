@@ -224992,12 +224992,15 @@ var claudeOwnerSchema = external_exports.object({
   branch: external_exports.string(),
   primaryOwner: external_exports.object({ workerId: external_exports.string(), lease: external_exports.string().uuid() }).strict().optional()
 }).strict();
-function ownedSyncCheckout(worktree) {
+function ownedSyncCheckout(worktree, { allowStaleBranch = false } = {}) {
   const place = checkoutLocation(worktree);
   readPrivateJson(join4(place.dir, "vibe-session.json"));
   const session = sessionSchema.parse(readSessionRecord(place.root));
   if (session.worktree && realpathSync5(session.worktree) !== place.root) {
     throw new MainSyncError("Main-sync requires the exact owned session worktree");
+  }
+  if (!allowStaleBranch && session.branch !== place.branch) {
+    throw new MainSyncError("Main-sync requires the exact active owned session branch");
   }
   return { ...place, session };
 }
@@ -225005,7 +225008,7 @@ function syncLocation(worktree) {
   const place = ownedSyncCheckout(worktree);
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
-  if (session.branch !== place.branch || (session.kind === "prototype" || session.branch.startsWith("prototype/")) && !prototype) {
+  if ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !prototype) {
     throw new MainSyncError("Main-sync requires the exact active owned session branch");
   }
   if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
@@ -229724,7 +229727,7 @@ function admitMainSyncShare(raw) {
   };
 }
 function readMainSyncProvenance(worktree) {
-  const place = ownedSyncCheckout(worktree);
+  const place = ownedSyncCheckout(worktree, { allowStaleBranch: true });
   const file = join22(place.dir, MAIN_SYNC_FILE);
   if (!existsSync13(file)) return void 0;
   const state = mainSyncStateSchema.parse(readPrivateJson(file));

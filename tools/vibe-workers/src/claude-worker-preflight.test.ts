@@ -12,11 +12,11 @@ const installedName = (JSON.parse(readFileSync(join(installedRoot, ".claude-plug
 const fixtures: ReturnType<typeof fixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup() { const value = fixture(); fixtures.push(value); return value; }
-function launch(value: ReturnType<typeof fixture>, input: Record<string, unknown>, env: Record<string, string> = {}) {
+function launch(value: ReturnType<typeof fixture>, input: Record<string, unknown>, env: Record<string, string> = {}, timeout = 15000) {
   const result = spawnSync(process.execPath, [join(bundleDirectory, "claude-worker.mjs")], {
     input: JSON.stringify({ worktree: value.worktree, agentName: "vibe-change-worker", capabilities: graph,
       mode: "request", requestId: "first", ...withReviewCriteria(input, value.base) }),
-    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...env }, timeout: 15000,
+    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...env }, timeout,
   });
   return { status: result.status, json: JSON.parse(result.stdout || "{}") as Record<string, unknown> };
 }
@@ -72,12 +72,13 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
   }, 20000);
   it("restores all persisted graph grants into both Claude CLI allowlists", () => {
     const value = setup();
+    const launchTimeout = 2_000;
     const capabilities = [{ ...graph[0]!, name: "mcp__custom-graph__sync-status" },
       { ...testsForChanges, name: "mcp__custom-graph__code_tests_for_changes" }];
-    const first = launch(value, { agentRoot: value.agentRoot, input: "PLAN_FIRST", capabilities });
+    const first = launch(value, { agentRoot: value.agentRoot, input: "PLAN_FIRST", capabilities }, {}, launchTimeout);
     expect(first.status, JSON.stringify(first.json)).toBe(0);
     const restored = launch(value, { continuation: "Continue the stored writer", capabilities },
-      { FAKE_CLAUDE_NORMALIZE_MCP: "1" });
+      { FAKE_CLAUDE_NORMALIZE_MCP: "1" }, launchTimeout);
     expect(restored.status, JSON.stringify(restored.json)).toBe(0);
     const args = readProof(value.metadata)[1]!.args;
     expect(args[args.indexOf("--resume") + 1]).toBe(first.json.sessionId);
@@ -86,7 +87,7 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
       expect(tools).toEqual(expect.arrayContaining(["mcp__custom_graph__sync_status", "mcp__custom-graph__sync-status",
         "mcp__custom_graph__code_tests_for_changes", "mcp__custom-graph__code-tests-for-changes"]));
     }
-  }, 20000);
+  });
   it("resolves the same way for the Codex writer registration (writer-state)", () => {
     const value = setup();
     const registration = { worktree: value.worktree, runtime: "codex", workerId: "native-installed-root",

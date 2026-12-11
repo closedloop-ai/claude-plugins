@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dispositionProblems, findingProblems } from './finding-brief.mjs';
-import { writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { remotePluginLookup, writeRemoteCodexStub } from './fleet-test-support.mjs';
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -52,7 +52,7 @@ test('a remote brief copies the screenshots beside the prompt, names them at the
 
   const bin = join(f.root, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nexit 0\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'ssh'), '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n', { mode: 0o755 });
   writeRemoteCodexStub(bin, realpathSync(new URL('../../..', import.meta.url)));
   const sent = spawnSync('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'w2', '--prompt-file', prompt, '--cwd', '/wt'], {

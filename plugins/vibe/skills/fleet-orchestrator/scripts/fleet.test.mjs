@@ -237,7 +237,7 @@ test('a remote new writer refuses an existing worktree without a Vibe record on 
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  assert.match(result.stderr, /existing --cwd .* needs an owned Vibe-created session: no vibe session record.*first \$vibe turn must create it before any resume/);
   assert.equal(existsSync(join(f.root, 'remote', 'sessions', 'writer.json')), false);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.json')), false);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
@@ -258,7 +258,7 @@ test('a refused remote new writer preserves an existing local remote marker byte
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  assert.match(result.stderr, /existing --cwd .* needs an owned Vibe-created session: no vibe session record.*first \$vibe turn must create it before any resume/);
   assert.equal(readFileSync(marker, 'utf8'), previous);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
 });
