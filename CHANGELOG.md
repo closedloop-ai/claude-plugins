@@ -15,6 +15,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-15825: Prepare frozen-render base worktrees in vibe's private state directory, outside Git metadata, so Storybook source scanning honors ignore rules.
 - ISS-15825: Strip ANSI color codes from play failure messages before applying the recording length limit.
 - ISS-15825: Confirm pixel-only head differences with two additional renders and clear a transient frame when both match the base.
+- ISS-15825: Single-worker pixel mismatches get two head confirmation renders; parallel runs keep their provisional block and isolation receipt (ISS-14476), and matching stories still take one base and one head render (ISS-14395).
 
 ### vibe v1.1.139
 

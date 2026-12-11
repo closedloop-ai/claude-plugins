@@ -586,13 +586,14 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
   const basePlays = new Set(confirmedBases.map(playOutcome));
   const firstPlay = playOutcome(first);
   const changedPlay = !basePlays.has(firstPlay);
-  const pixelOnly = first.verdict === "PASS" && basePlays.size === 1 && !changedPlay;
-  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && (pixelOnly || changedPlay)) {
+  // Keep parallel pixel differences provisional for the assigned worker's post-drain pairs.
+  const confirmPixels = !parallelPrimary && first.verdict === "PASS" && basePlays.size === 1 && !changedPlay;
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && (confirmPixels || changedPlay)) {
     for (let n = 1; n <= CONFIRM_RENDERS; n++) await render(`${Side.HeadConfirm}-${n}`, headUrl);
     await resolvePixelHashes(Object.values(renders));
     const confirms = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm)).map(([, rendered]) => rendered);
     result.headConfirmRenders = CONFIRM_RENDERS;
-    if (pixelOnly) {
+    if (confirmPixels) {
       // Clear a single transient head frame only when both follow-up renders match the stable base.
       if (confirms.every((confirm) => sameRender(confirm, renders[Side.Base]))) {
         diff = undefined;
