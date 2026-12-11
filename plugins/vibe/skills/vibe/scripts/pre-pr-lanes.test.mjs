@@ -750,7 +750,8 @@ test("ISS-14387 a lane run elsewhere is recorded main-preexisting only with a ma
   git(worktree, ["add", "a.txt"], home);
   git(worktree, ["commit", "--quiet", "-m", "main"], home);
   const mainSha = git(worktree, ["rev-parse", "HEAD"], home).trim();
-  git(worktree, ["update-ref", "refs/remotes/origin/main", mainSha], home);
+  git(worktree, ["update-ref", "refs/remotes/origin/master", mainSha], home);
+  git(worktree, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"], home);
   writeFileSync(path.join(worktree, "a.txt"), "session\n");
   git(worktree, ["commit", "--quiet", "--all", "-m", "session"], home);
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
@@ -762,7 +763,7 @@ test("ISS-14387 a lane run elsewhere is recorded main-preexisting only with a ma
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, "record", "--worktree", worktree, "--head", head, "--command", lane, "--report", report, ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
   const refused = [
     [["--result", "main-preexisting", "--main-sha", mainSha], /needs --main-sha and --failures/],
-    [["--result", "main-preexisting", "--main-sha", head, "--failures", failures({ branch: [red], main: [red] })], /not this clone's exact fetched origin\/main/],
+    [["--result", "main-preexisting", "--main-sha", head, "--failures", failures({ branch: [red], main: [red] })], /not this clone's exact fetched origin\/master/],
     [["--result", "main-preexisting", "--main-sha", mainSha, "--failures", failures({ branch: [red], main: [{ ...red, assertion: "expected 3" }] })], /does not fail on main with the same assertion/],
     [["--result", "main-preexisting", "--main-sha", mainSha, "--failures", failures({ branch: [], main: [red] })], /nonempty branch and main lists/],
     [["--result", "pass", "--failures", failures({ branch: [red], main: [red] })], /--failures goes only with it/],

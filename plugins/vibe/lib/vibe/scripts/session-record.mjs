@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assertIsolatedTestRead } from "./test-state-isolation.mjs";
 
@@ -85,9 +85,10 @@ export function proofSession(worktree, identity) {
  */
 export function exportProofSession(worktree, { committed = false } = {}) {
   const record = readSessionRecord(worktree);
-  if (!SESSION_ID.test(record?.slug ?? "") || git(worktree, ["branch", "--show-current"]) !== `vibe/${record.slug}`) {
+  if (!SESSION_ID.test(record?.slug ?? "")) {
     throw new Error("proof session requires the originating vibe worktree");
   }
+  assertOwnedSessionLocation(worktree, record);
   if (!committed && git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
     throw new Error("proof session requires a clean originating worktree");
   }
@@ -117,20 +118,17 @@ export function sessionLiveTicket(record) {
   return record.liveTicket ?? record.handoffTicket ?? null;
 }
 
-/** A follow-up branch that can be stored in canonical session history. */
-export function isSessionFollowUpBranch(branch) {
-  return /^vibe\/[a-z0-9][a-z0-9/-]*$/.test(branch ?? "");
-}
-
-/** Check that each recorded move continues from the original branch to the current one. */
-function recordedSessionBranch(session) {
-  let branch = `vibe/${session.slug}`;
-  for (const move of session.branchHistory ?? []) {
-    if (move?.from !== branch || !isSessionFollowUpBranch(move.to)
-      || !/^[a-f0-9]{40}$/i.test(move.pullRequest?.head ?? "") || !Number.isFinite(Date.parse(move.movedAt))) return false;
-    branch = move.to;
+/** Verify the exact worktree and local ownership before using or changing its private record. */
+export function assertOwnedSessionLocation(worktree, record) {
+  const root = realpathSync(worktree);
+  const privateDir = absoluteGitDir(worktree);
+  const file = path.join(privateDir, "vibe-session.json");
+  if (realpathSync(git(worktree, ["rev-parse", "--show-toplevel"])) !== root
+    || (record.worktree && realpathSync(record.worktree) !== root)
+    || !lstatSync(file).isFile() || [root, privateDir, file].some(entry => statSync(entry).uid !== process.getuid())) {
+    throw new Error("Use the exact owned worktree and private session record.");
   }
-  return branch === session.branch;
+  return privateDir;
 }
 
 /** Verify the linked, canonical worktree and private creation evidence written by `vibe new`. */
@@ -144,19 +142,16 @@ export function assertVibeCreatedWorktree(worktree, record) {
     throw new Error("a Vibe-created linked worktree is required");
   }
   const session = record ?? readSessionRecord(worktree);
-  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "") || !recordedSessionBranch(session)) {
-    throw new Error("a Vibe-created session record and branch are required");
+  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "")) {
+    throw new Error("a Vibe-created session record is required");
   }
+  assertOwnedSessionLocation(worktree, session);
   const canonical = path.join(path.dirname(realpathSync(commonDir)), ".claude", "worktrees", `vibe-${session.slug}`);
   if (realpathSync(worktree) !== canonical) throw new Error("Vibe worktree is outside its canonical creation path");
-  if (git(worktree, ["branch", "--show-current"]) !== session.branch) throw new Error("Vibe branch and worktree disagree");
-  if (session.worktree && realpathSync(session.worktree) !== realpathSync(worktree)) throw new Error("Vibe record belongs to another worktree");
   if (typeof session.liveTicketCreatedBySession !== "boolean") throw new Error("Vibe ticket ownership provenance is missing");
   if (!session.operator?.id || !session.operator?.email) throw new Error("Vibe operator identity is missing");
   if (!/^[a-f0-9]{40}$/i.test(session.baseCommit ?? "") || !Number.isFinite(Date.parse(session.createdAt ?? ""))) {
     throw new Error("Vibe creation base and time are missing");
   }
-  try { git(worktree, ["merge-base", "--is-ancestor", session.baseCommit, "HEAD"]); }
-  catch { throw new Error("Vibe creation base is not an ancestor of this worktree"); }
   return session;
 }

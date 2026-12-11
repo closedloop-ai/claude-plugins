@@ -248,12 +248,9 @@ const AFFIRMATIVE_ANSWER = /^(?:yes|approved)[.!]?$/i;
 const SEPARATION = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
 
 /** Return the question lead and selected option from an unambiguous, sequential numbered exchange. */
-export function readNumberedRulingOption(question, answer, { allowUnpunctuated = false } = {}) {
+export function readNumberedRulingOption(question, answer) {
   if (!/^[1-9]\d*$/.test(answer)) return null;
-  let options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
-  if (!options.length && allowUnpunctuated) {
-    options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\s+(?=[A-Za-z])/g)];
-  }
+  const options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
   if (options.length < 2 || options.some((option, index) => Number(option[1]) !== index + 1)) return null;
   const index = Number(answer) - 1;
   const option = options[index];

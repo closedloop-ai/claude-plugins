@@ -117,7 +117,7 @@ ambiguous, blocks root adoption/finish, and cannot be replayed by
 `notify-parent`.
 When the parent is known `notLoaded` because another writer owns it, do not
 create that ambiguous fence; persist the accepted callback as `pending_retry`
-with the exact parent-writer reason so project-root adoption can rebind and
+with the exact parent-writer reason so project-root adoption can transfer callback ownership and
 retry it safely. For legacy state already marked `delivering` with that exact
 pre-input failure, run `app-server-worker-session.mjs
 repair-parent-writer-delivery` before root adoption or finish; it must not

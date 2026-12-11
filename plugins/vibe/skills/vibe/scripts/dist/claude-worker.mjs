@@ -4172,13 +4172,6 @@ function mcpToolIdentity(name) {
   const boundary = name.lastIndexOf("__");
   return `${name.slice(0, boundary)}__${name.slice(boundary + 2).replaceAll("-", "_")}`;
 }
-function mcpToolAliases(name) {
-  const identity = mcpToolIdentity(name);
-  if (!identity) return [name];
-  const boundary = identity.lastIndexOf("__");
-  const hyphenated = `${identity.slice(0, boundary)}__${identity.slice(boundary + 2).replaceAll("_", "-")}`;
-  return [.../* @__PURE__ */ new Set([name, identity, hyphenated])];
-}
 var capabilitySchema = external_exports.object({
   name: external_exports.string().regex(capabilityName),
   service: external_exports.enum(["graph", TRACKER_SERVICE, LEGACY_TRACKER_SERVICE]).transform((service) => service === LEGACY_TRACKER_SERVICE ? TRACKER_SERVICE : service),
@@ -4336,6 +4329,10 @@ async function readInput(stream = process.stdin, emptyError) {
   return JSON.parse(Buffer.concat(buffers).toString("utf8"));
 }
 
+// vibe-core:lib/handoff/scripts/mcp-tool-names.mjs
+var module3 = await vibeCore("lib/handoff/scripts/mcp-tool-names.mjs");
+var { graphAliases, mcpToolAliases, mcpToolIdentity: mcpToolIdentity2 } = module3;
+
 // src/claude-preflight.ts
 var LaunchPrecheckError = class extends Error {
   constructor(code, message, personAction) {
@@ -4442,11 +4439,8 @@ function checkRoleCapabilities(agentName, capabilities) {
   }
 }
 function missingMcpTools(initTools, granted) {
-  const available = new Set(initTools.map(mcpToolIdentity).filter((name) => name !== null));
-  return granted.filter((name) => {
-    const identity = mcpToolIdentity(name);
-    return identity !== null && !available.has(identity);
-  });
+  const available = new Set(initTools.flatMap(mcpToolAliases));
+  return granted.filter((name) => mcpToolIdentity(name) !== null && !mcpToolAliases(name).some((alias) => available.has(alias)));
 }
 function missingServers(missing) {
   return [...new Set(missing.map((name) => name.slice("mcp__".length, name.lastIndexOf("__"))))];
@@ -4496,8 +4490,8 @@ import { readFileSync as readFileSync3, realpathSync as realpathSync5 } from "no
 import { join as join3 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/agent-frontmatter.mjs
-var module3 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
-var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module3;
+var module4 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
+var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module4;
 
 // src/plugin-root.ts
 import { existsSync, readFileSync as readFileSync2, realpathSync as realpathSync4 } from "node:fs";
@@ -4646,8 +4640,8 @@ import { existsSync as existsSync2, readFileSync as readFileSync4, realpathSync 
 import { join as join4, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
-var module4 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, isSessionFollowUpBranch, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
+var module5 = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module5;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -4890,8 +4884,8 @@ function missingSessionRoute(agentName) {
 }
 
 // vibe-core:lib/vibe/scripts/test-state-isolation.mjs
-var module5 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
-var { assertIsolatedTestRead } = module5;
+var module6 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
+var { assertIsolatedTestRead } = module6;
 
 // src/reference-images.ts
 import { existsSync as existsSync3, readFileSync as readFileSync5, statSync as statSync2 } from "node:fs";
@@ -4940,7 +4934,7 @@ function sessionPlace(place) {
   const record = external_exports.object({ worktree: external_exports.string().optional(), branch: external_exports.string() }).passthrough().parse(
     JSON.parse(readFileSync6(file, "utf8"))
   );
-  if (record.worktree && realpathSync7(record.worktree) !== place.root || record.branch !== place.branch) throw new Error("Session worktree or branch changed");
+  if (record.worktree && realpathSync7(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 function readWriterSummary(worktree) {
@@ -5227,7 +5221,8 @@ function git2(cwd, args) {
 }
 function readLedger(place) {
   const ledger = ledgerSchema.parse(JSON.parse(readFileSync6(place.file, "utf8")));
-  if (ledger.worktree !== place.root || ledger.branch !== place.branch) throw new Error("Writer ledger does not belong to this session");
+  if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
+  if (!ledger.active?.lease && existsSync4(join6(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function save(place, ledger) {
@@ -5336,16 +5331,16 @@ function bindTakeoverWriter(worktree, binding) {
 }
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
-var module6 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, previousDatabaseFindings, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module6;
+var module7 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, previousDatabaseFindings, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module7;
 
 // vibe-core:lib/vibe/scripts/plugin-script-references.mjs
-var module7 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
-var { installedPluginVersion, isVibePluginRoot, pluginScriptProblems, pluginScriptReferences } = module7;
+var module8 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
+var { installedPluginVersion, isVibePluginRoot, pluginScriptProblems, pluginScriptReferences } = module8;
 
 // vibe-core:lib/vibe/scripts/provider-brief.mjs
-var module8 = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
-var { WRITER_BRIEF, briefProviderLine, briefProviderProblem, briefWithProviderLine, providerLine } = module8;
+var module9 = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
+var { WRITER_BRIEF, briefProviderLine, briefProviderProblem, briefWithProviderLine, providerLine } = module9;
 
 // ../../plugins/vibe/skills/vibe/scripts/agent-models.mjs
 import { existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync7, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "node:fs";
@@ -5463,8 +5458,8 @@ function isRecord(value) {
 }
 
 // vibe-core:lib/vibe/scripts/worker-scope.mjs
-var module9 = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
-var { launcherWorker, readWorkerScope, recordWorkerScope } = module9;
+var module10 = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
+var { launcherWorker, readWorkerScope, recordWorkerScope } = module10;
 
 // src/main-sync-state.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
@@ -5679,7 +5674,7 @@ var readinessStateSchema = external_exports.object({
 var mainSyncStateSchema = external_exports.union([readinessStateSchema, mainSyncReceiptSchema]);
 var sessionSchema = external_exports.object({
   worktree: external_exports.string().optional(),
-  branch: external_exports.string().regex(/^(?:vibe|prototype)\/[^\s]+$/),
+  branch: external_exports.string().min(1),
   slug: external_exports.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   status: external_exports.literal("active"),
   mode: external_exports.enum(["seeded", "blank"]).nullable(),
@@ -5916,8 +5911,8 @@ function mustStopForUsage(rateLimit, allowCredits) {
 }
 
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
-var module10 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, ROUND_LIMIT, boundProgramDir, completedReviews, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module10;
+var module11 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module11;
 
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -6051,8 +6046,8 @@ function signalFailure(pid, error) {
 }
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
-var module11 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module11;
+var module12 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module12;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6386,14 +6381,15 @@ function boundDefinition(definition, input) {
     throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required.");
   }
   const roleTools = prototypeAdvice ? definition.tools.filter((tool) => tool !== "Write" && tool !== "Edit") : definition.tools;
-  const tools = [.../* @__PURE__ */ new Set([...roleTools, "ToolSearch", structuredOutputTool, ...input.capabilities.filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation)).flatMap((capability) => mcpToolAliases(capability.name))])];
+  const grants = input.capabilities.filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation)).map((capability) => capability.name);
+  const tools = [.../* @__PURE__ */ new Set([...roleTools, "ToolSearch", structuredOutputTool, ...grants.flatMap(mcpToolAliases)])];
   const persistent = input.agentName === "vibe-change-worker";
   const phasePolicy = persistent ? "Current phase, test-authoring and test-repair authority come only from the orchestrator's top-level turn envelope, separate from raw input text. Only an explicit pull-request turn or an explicit top-level testsRequired grant may author tests. Never author tests in plan or record turns, or in request, fix or handoff turns without that grant; never infer authority from the person's words. A request, fix or handoff turn with test-repair authority but without a test-authoring grant may only repair existing tests and fixtures your own change broke (imports, renamed or retired symbols, setup, type errors) without changing what any test asserts; never add a test file. Delete a test file or case only when it covers nothing but code the request retires, recorded with retired-tests.mjs and the ticket or PRD that retires it; a test of live behavior is only repaired. " : `This is mode ${input.mode}. Never write or edit tests. `;
   const verifyEvidencePolicy = input.agentName === "vibe-verify-worker" ? `This is a source read-only verification role. Never edit product source, tests, fixtures, snapshots, catalog or allowlists. Bash may write only owned private verification artifacts: <gitdir>/vibe-pr-evidence.json, <gitdir>/vibe-lane-report.txt from the repository-declared lane source, verifier-owned Storybook birth records and logs in its private git directory, and .control/ runtime files from the repository control command in control mode. Move only this turn's control captures to the private git directory before publication. Lane records (<gitdir>/vibe-lane-results.json, the typed lane run receipts) belong to the session's writer: run pre-pr-lanes.mjs check only, never its run, witness or record, and report each missing lane to the writer. Never write a ${connectionLabel(binding, "tickets", "tracker") ?? "tracker"} or session record. ` : "";
   const storybookEvidencePolicy = input.agentName === "vibe-storybook-decomposer" ? "This advisor may write only verifier-owned Storybook birth records and logs in the private git directory through verify-storybook-process.mjs. Stop each new process before returning. Never edit product source, tests or live records, and never adopt an unrecorded process. " : "";
   const prompt = `${assembleProviderText(definition.prompt, binding)}
 
-Runtime binding: work only in ${input.worktree}. Resolve this canonical definition's relative resource references against ${join11(definition.root, "agents")}. ` + pushPolicy(input) + phasePolicy + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "") + (reader && !["vibe-verify-worker", "vibe-storybook-decomposer"].includes(input.agentName) ? "This session is read-only. Bash and Skill may inspect existing sources, never mutate files or records. " : `${verifyEvidencePolicy}${storybookEvidencePolicy}`) + (input.agentName === "vibe-prototype-worker" ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "") + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Finish by calling the native StructuredOutput tool exactly once with that compact object. Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. DONE means the whole current request is complete; intermediate units keep the request active.";
+Runtime binding: work only in ${input.worktree}. Resolve this canonical definition's relative resource references against ${join11(definition.root, "agents")}. ` + pushPolicy(input) + phasePolicy + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "") + (reader && !["vibe-verify-worker", "vibe-storybook-decomposer"].includes(input.agentName) ? "This session is read-only. Bash and Skill may inspect existing sources, never mutate files or records. " : `${verifyEvidencePolicy}${storybookEvidencePolicy}`) + (input.agentName === "vibe-prototype-worker" ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "") + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. Finish by calling the native StructuredOutput tool exactly once with that compact object. Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. DONE means the whole current request is complete; intermediate units keep the request active.";
   const agent = {
     description: definition.metadata.description,
     prompt,
@@ -6401,7 +6397,7 @@ Runtime binding: work only in ${input.worktree}. Resolve this canonical definiti
     tools,
     ...definition.skills.length ? { skills: definition.skills } : {}
   };
-  return { agent, reader, tools, model };
+  return { agent, reader, tools, grants, model };
 }
 function pushPolicy(input) {
   if (isPublisherContext(input)) {
@@ -6606,7 +6602,7 @@ async function runWorker(rawInput) {
       "--name",
       workerSessionName(input.agentName, place.branch, input.requestId)
     ];
-    const launch = launchProcess(args, bound.tools, place.root, JSON.stringify({
+    const launch = launchProcess(args, bound.grants, place.root, JSON.stringify({
       requestId: input.requestId,
       mode: input.mode,
       authority: {
@@ -6693,6 +6689,27 @@ async function runWorker(rawInput) {
     if (capHit) {
       failure.summary = `CAP-HIT: the turn hit its time cap with ${capHit.dirtyFiles} changed files${capHit.midMerge ? ", mid-merge" : ""}${capHit.patch ? `; work saved as ${capHit.patch}` : ""}. Continue this request with the same writer.`;
     }
+    let savedOutputPath;
+    if (error instanceof WorkerRefusal && [
+      "STRUCTURED_OUTPUT_RETRY_EXHAUSTED",
+      "WORKER_RESULT_JSON_INVALID",
+      "WORKER_RESULT_SCHEMA_INVALID",
+      "CLAUDE_RESULT_EMPTY"
+    ].includes(error.code)) {
+      const file = join11(place.dir, `vibe-worker-${turnId}.result.txt`);
+      try {
+        const report = lastWorkerOutput(readFileSync10(tracePath, "utf8"));
+        if (report) {
+          writeFileSync5(file, `${failure.summary}
+
+${report}
+`, { flag: "wx", mode: 384 });
+          savedOutputPath = file;
+          failure.summary += ` Worker output: ${file}.`;
+        }
+      } catch {
+      }
+    }
     throw new WorkerLaunchError({
       status: "BLOCKED",
       ...failure,
@@ -6702,6 +6719,7 @@ async function runWorker(rawInput) {
       tracePath,
       leaseRetained,
       recordLeaseRetained: recordLock && cleanupBlocked,
+      ...savedOutputPath ? { savedOutputPath } : {},
       ...capHit ? { capHit } : {}
     });
   } finally {
@@ -6763,8 +6781,8 @@ async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTi
       const missing = missingMcpTools(init.data.tools, granted);
       if (missing.length) {
         const servers = missingServers(missing);
-        const statuses = new Map(init.data.mcp_servers?.map((server) => [server.name, server.status]));
-        if (servers.every((server) => statuses.get(server) === "pending")) {
+        const statuses = new Map(init.data.mcp_servers?.map((server) => [server.name.replaceAll("-", "_"), server.status]));
+        if (servers.every((server) => statuses.get(server.replaceAll("-", "_")) === "pending")) {
           stop(new PendingMcpError(servers));
         } else {
           stop(new LaunchPrecheckError(
@@ -6992,6 +7010,53 @@ var WorkerLaunchError = class extends Error {
   }
   result;
 };
+function lastWorkerOutput(trace) {
+  let summary2;
+  let text;
+  const nonempty = (value) => typeof value === "string" && value.trim() ? value.trim() : void 0;
+  const report = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const fields = value;
+    const payload = fields.data;
+    const status = nonempty(fields.status);
+    if (status && !statusSchema.safeParse(status).success) return status;
+    if (payload && typeof payload === "object" && Object.keys(payload).length > 0) {
+      return [nonempty(fields.summary), JSON.stringify(payload, null, 2)].filter(Boolean).join("\n\n");
+    }
+    summary2 ??= nonempty(fields.summary);
+  };
+  for (const line of trace.trimEnd().split("\n").reverse()) {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event?.type === "result") {
+      const structured = report(event.structured_output);
+      if (structured) return structured;
+      const raw = nonempty(event.result);
+      if (raw && !event.is_error) {
+        try {
+          const legacy = report(capturedJson(raw));
+          if (legacy) return legacy;
+        } catch {
+          text ??= raw;
+        }
+      }
+    } else if (event?.type === "assistant" && Array.isArray(event.message?.content)) {
+      const parts = event.message.content;
+      const prose = parts.filter((part) => part?.type === "text").map((part) => nonempty(part.text)).filter(Boolean).join("\n\n");
+      text ??= nonempty(prose);
+      for (const part of parts.slice().reverse()) {
+        if (part?.type !== "tool_use" || part.name !== structuredOutputTool) continue;
+        const attempted = report(part.input);
+        if (attempted) return attempted;
+      }
+    }
+  }
+  return text ?? summary2;
+}
 function invalidRequestSummary(error, rawInput) {
   const input = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? rawInput : void 0;
   const modeIssue = error.issues.find((issue) => issue.path.join(".") === "mode");

@@ -116,11 +116,11 @@
 // the writer; its `check` writes nothing and prints `RECORDS-LEFT-TO-WRITER`.
 
 import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
+import { comparisonRef, fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { parseTargetedSpecs } from "./lane-targeted-command.mjs";
 import { ownedCloudLaneReceipt } from "./lane-cloud-receipt.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
-import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -403,7 +403,7 @@ function selectedScope(values, command) {
 
 function targetBase(values) {
   if (values.base) return git(values.worktree, ["rev-parse", "--verify", `${values.base}^{commit}`]);
-  return git(values.worktree, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
+  return git(values.worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(values.worktree, args))]);
 }
 
 /** Bind graph proof to the whole diff, including deletions and untracked additions. */
@@ -584,7 +584,7 @@ export async function targetedE2eCoverage(values, lanes, records, selected, read
 function withStoryTypecheck(values, lanes) {
   let base = values.base;
   if (!base) {
-    try { base = git(values.worktree, ["merge-base", "HEAD", "refs/remotes/origin/main"]); } catch { base = null; }
+    try { base = targetBase(values); } catch { base = null; }
   }
   const lane = base ? storyTypecheckLane(values.worktree, base) : null;
   return lane && !lanes.includes(lane) ? [...lanes, lane] : lanes;

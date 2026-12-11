@@ -224039,7 +224039,7 @@ var NEVER = INVALID;
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module3 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, isSessionFollowUpBranch, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module3;
+var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module3;
 
 // vibe-core:lib/vibe/scripts/heavy-bar.mjs
 var module4 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");
@@ -224430,7 +224430,7 @@ function sessionPlace(place) {
   const record = external_exports.object({ worktree: external_exports.string().optional(), branch: external_exports.string() }).passthrough().parse(
     JSON.parse(readFileSync4(file, "utf8"))
   );
-  if (record.worktree && realpathSync4(record.worktree) !== place.root || record.branch !== place.branch) throw new Error("Session worktree or branch changed");
+  if (record.worktree && realpathSync4(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 function readWriterSummary(worktree) {
@@ -224500,7 +224500,8 @@ function git3(cwd, args) {
 }
 function readLedger(place) {
   const ledger = ledgerSchema.parse(JSON.parse(readFileSync4(place.file, "utf8")));
-  if (ledger.worktree !== place.root || ledger.branch !== place.branch) throw new Error("Writer ledger does not belong to this session");
+  if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
+  if (!ledger.active?.lease && existsSync2(join3(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function locked(place, operation) {
@@ -224862,7 +224863,7 @@ var readinessStateSchema = external_exports.object({
 var mainSyncStateSchema = external_exports.union([readinessStateSchema, mainSyncReceiptSchema]);
 var sessionSchema = external_exports.object({
   worktree: external_exports.string().optional(),
-  branch: external_exports.string().regex(/^(?:vibe|prototype)\/[^\s]+$/),
+  branch: external_exports.string().min(1),
   slug: external_exports.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   status: external_exports.literal("active"),
   mode: external_exports.enum(["seeded", "blank"]).nullable(),
@@ -224991,11 +224992,14 @@ var claudeOwnerSchema = external_exports.object({
   branch: external_exports.string(),
   primaryOwner: external_exports.object({ workerId: external_exports.string(), lease: external_exports.string().uuid() }).strict().optional()
 }).strict();
-function ownedSyncCheckout(worktree) {
+function ownedSyncCheckout(worktree, { allowStaleBranch = false } = {}) {
   const place = checkoutLocation(worktree);
   readPrivateJson(join4(place.dir, "vibe-session.json"));
   const session = sessionSchema.parse(readSessionRecord(place.root));
-  if (session.branch !== place.branch || session.worktree && realpathSync5(session.worktree) !== place.root || (session.kind === "prototype" || session.branch.startsWith("prototype/")) && !isOwnedPrototypeSession(session, place.branch)) {
+  if (session.worktree && realpathSync5(session.worktree) !== place.root) {
+    throw new MainSyncError("Main-sync requires the exact owned session worktree");
+  }
+  if (!allowStaleBranch && session.branch !== place.branch) {
     throw new MainSyncError("Main-sync requires the exact active owned session branch");
   }
   return { ...place, session };
@@ -225004,6 +225008,9 @@ function syncLocation(worktree) {
   const place = ownedSyncCheckout(worktree);
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
+  if ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !prototype) {
+    throw new MainSyncError("Main-sync requires the exact active owned session branch");
+  }
   if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
     throw new MainSyncError(prototype ? "Main-sync requires the exact active owned session branch and mode" : "Main-sync requires the exact active owned session branch and mode. Run vibe-sessions.mjs repair-mode for this worktree with its deployed data mode.");
   }
@@ -229720,7 +229727,7 @@ function admitMainSyncShare(raw) {
   };
 }
 function readMainSyncProvenance(worktree) {
-  const place = ownedSyncCheckout(worktree);
+  const place = ownedSyncCheckout(worktree, { allowStaleBranch: true });
   const file = join22(place.dir, MAIN_SYNC_FILE);
   if (!existsSync13(file)) return void 0;
   const state = mainSyncStateSchema.parse(readPrivateJson(file));

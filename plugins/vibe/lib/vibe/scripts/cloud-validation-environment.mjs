@@ -1,12 +1,12 @@
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
-import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
-import { withValidationReportLock } from "./cloud-validation-report.mjs";
+import { withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { TERMINAL } from "./cloud-receipts.mjs";
 import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
@@ -16,6 +16,7 @@ import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
+import { HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
 
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 // Reuse a probe across a workday's validations while allowing for changes within the same environment ID.
@@ -26,6 +27,7 @@ const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium12
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
+const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
 const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
 const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
@@ -168,7 +170,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     if (ordinary && requiresSetup && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")) capabilities.push("workspace");
     // A containerized lane starts the daemon itself when none runs (cloud-validation-e2e.mjs dockerStartCommand, default
     // storage driver then vfs), so the measured bootstrap admits it; a daemon already running at lane start is not required.
-    if (lane.containerPnpm || (lane.cloudE2E && lane.command.startsWith("e2e/"))) capabilities.push("dockerBootstrap");
+    if (lane.containerPnpm || (lane.cloudE2E && isManagedWebLane(lane))) capabilities.push("dockerBootstrap");
     else if (lane.cloudE2E) capabilities.push("display");
     const needsEnv = ordinary && commands.some((command) => API_TEST?.test(command));
     if (needsEnv) capabilities.push("nonRoot");
@@ -301,6 +303,54 @@ function canonicalProbe(lanes) {
     lane.name === CLOUD_CAPABILITIES_LANE && lane.command === CLOUD_CAPABILITIES_COMMAND);
 }
 
+/** Test the declaration shared with the in-session batch guard. */
+export function supportsHostBatches(source) {
+  return new RegExp(BATCH_PROTOCOL, "m").test(source);
+}
+
+/** A missing or unreadable pinned host must be replaced at the source of its capability proof. */
+export function hostToolUnavailable(tool, detail) {
+  const code = "CLOUD_HOST_TOOL_UNAVAILABLE";
+  const commit = SHA.test(tool?.commit ?? "") ? tool.commit : "(invalid commit)";
+  throw Object.assign(new Error(`${code}: runtimeTool ${commit} cannot run this plan: ${detail}. ${probeRecovery()} at an updated tooling commit, then set runtimeTool.commit and runtimeTool.ref to that proof's commit and ref.`), { code });
+}
+
+/** Check the immutable files that the managed plan will load before sending it to the provider. */
+export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
+  const web = lanes.some(isManagedWebLane);
+  const root = `${toolingRoot}/lib/vibe/scripts/`;
+  const fail = detail => hostToolUnavailable(tool, detail);
+  const source = file => {
+    try { return read(root + file); }
+    catch (error) { fail(`${file} could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
+  };
+  const host = source("cloud-validation-host.mjs");
+  const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
+  const batch = supportsHostBatches(host);
+  const managedReporter = protocol("HOST_MACHINE_OUTCOME_PROTOCOL");
+  if (batch || managedReporter || web) source("cloud-redaction.mjs");
+  if (recipeProvider) {
+    try { read(`${toolingRoot}/provider/provider.json`); }
+    catch (error) { fail(`the pinned provider recipe could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
+  }
+  if (web || (batch && lanes.filter(lane => !lane.prerequisite).length > 1)) {
+    source("cloud-host-lifecycle.mjs");
+  }
+  if (web) {
+    for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
+      if (!protocol(name)) fail(`the host lacks ${name} = 1 for managed web reporting`);
+    }
+    if (!protocol("HOST_CI_SELECTION_PROTOCOL") &&
+        lanes.some(lane => isManagedWebLane(lane) && !["e2e/run-containerized.sh -- --list", "pnpm e2e:containerized"].includes(lane.command))) {
+      fail("the host lacks HOST_CI_SELECTION_PROTOCOL = 1 for this web selection");
+    }
+    source("cloud-docker-daemon.mjs");
+    source("cloud-validation-container.mjs");
+  }
+  if (reporter && managedReporter) for (const file of reporter.files) source(file);
+  return { batch, reporter: managedReporter };
+}
+
 /** Save measured capability output in the current account without treating a different login as evidence. */
 export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch }, result, finished) {
   if (!canonicalProbe(lanes)) return;
@@ -341,24 +391,24 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
   ];
-  return cloudHostCommands(target, plan, prepare, { managedWeb });
+  return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit });
 }
 
 /** Run the phases of the same non-root host plan regardless of how the runner was installed. */
-export function cloudHostCommands(target, plan, prepare, { managedWeb = false } = {}) {
+export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null } = {}) {
   const batches = plan.batches?.map((_, index) => `lanes-${index}`);
   const phases = batches ? [...batches, "report"] : ["lanes"];
   return [
     managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
       : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
     ...prepare,
-    ...(batches ? [`grep -q '^export const HOST_BATCH_PROTOCOL = 1;' ${target} || { printf '%s\\n' 'CLOUD_HOST_BATCH_UNAVAILABLE: the pinned tool lacks bounded lane batches. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
+    ...(batches ? [`grep -q '${BATCH_PROTOCOL}' ${target} || { printf '%s\\n' '${HOST_BATCH_UNAVAILABLE}: hostSha=${hostSha ?? "unknown"} exit=78; the tool lacks HOST_BATCH_PROTOCOL = 1. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     `node ${target} ${quoted(JSON.stringify(plan))}`,
     ...phases.map(phase => `node ${target} ${phase}`),
     ...(batches ? [
-      `Run each command above as its own Bash call, in order. Stop if the tooling check fails. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
+      `Run each command above as its own Bash call, in order. If the tooling check fails, stop and preserve its exact stderr and exit code in your final message. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
       `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, read the ${HOST_LANE_PROGRESS} lines from ${target}.progress, then run \`node ${target} report-interrupted\` once instead of the remaining phases. The checkpoints and the recovered report are partial results. Keep them in the run log, and keep raw lane output private. Do not kill, restart or replace any runner call.`,
     ] : [`Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
       ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. Do not cancel the Bash task or start a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
@@ -370,6 +420,7 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false } 
       `If the runner printed a ${TEST_FAILURES_LABEL} line for an inline outcome, read it with \`grep -m1 '^${TEST_FAILURES_LABEL} ' ${target}.out\` in its own Bash call to retain the lane failure list in the run log.`,
       `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`,
       "Claim validation success only when the reporter produces a verified final result record and every requested lane passed. If publication fails or the record is missing, give the exact failure and keep the checkpoints in the run log."] : []),
+    `If a tooling or runner call fails before publication, keep the exact command, exit code and stderr in the run log. After a failed host call, read any CLOUD_HOST_LANE_FAILED lines from ${target}.progress in a separate tool call. If it failed before writing progress, report the Bash tool's failure output.`,
     "CLOUD_HOST_LANES gives a private directory and count. Read each zero-based <index>.json file separately, preserving exitCode, stdoutTail, stderrTail and diagnosis in the indexed report parts. Keep the private files in this provider session. Include only each privateStreams locator, byte count and SHA-256 with its lane. Never publish or emit full stream contents. Do not run a requested command a second time.",
   ].join("\n");
 }
@@ -396,7 +447,7 @@ export function boundProbeReceipt(file, lanes, state, env) {
 }
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
-export async function executeCloudValidation({ file, digest, request, env, lanes, laneKeys, home, ledger, currentAccount, pool, signal, remote, timeoutMs,
+export async function executeCloudValidation({ file, digest, originalRequestDigest, request, env, lanes, laneKeys, home, ledger, currentAccount, pool, signal, remote, timeoutMs,
   start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, resumeCommand, warnings = [], freshProbe = false }) {
   const state = ledger();
   const pin = state.environmentPin;
@@ -417,8 +468,10 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
         latest?.organizationUuid !== pin.organizationUuid) throw new Error("validation account, organization or environment changed during admission");
   };
   verifyAccount();
+  const lineage = { ...(originalRequestDigest ? { originalRequestDigest } : {}),
+    ...(request.resultArtifact ? { resultArtifact: request.resultArtifact } : {}) };
   const enter = (action) => withCloudValidationAdmission({ home, key: digest, receipt: file, signal,
-    metadata: { commit: request.commit, environment: env, laneKeys, ...(request.cloudProof ? { proof: cloudcheckProofIdentity(request.commit, digest) } : {}) }, timeoutMs,
+    metadata: { commit: request.commit, environment: env, laneKeys, ...lineage, ...(request.cloudProof ? { proof: cloudcheckProofIdentity(request.commit, digest) } : {}) }, timeoutMs,
     recover: async entry => {
       const disposition = recoverValidationReservation(entry,{ledger:ledger(),remote});
       // A run the reservation recorded as acknowledged is restored even before the provider lists it.
@@ -443,7 +496,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
           (freshProbe || !(Date.parse(started.startedAt) >= Date.now()-PROOF_MAX_MS));
       const failedProbe = started.probeRefused !== undefined || started.validationReport?.passed === false;
       if (canonicalProbe(lanes) && (safeSetupRetry || refreshMeasurement || failedProbe)) {
-        const history = freshProbe ? ".previous." + digest(started.runId ?? started.startedAt) : ".previous";
+        const history = freshProbe ? ".previous." + createHash("sha256").update(started.runId ?? started.startedAt).digest("hex") : ".previous";
         renameSync(file, file + history);
         started = undefined;
       } else if (TERMINAL.has(started.status) && started.status !== "completed") {
@@ -460,7 +513,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
         return launching(launch,requirements);
       }, launchRefused);
       const pinBinding = binding ? { accountUuid: binding.accountUuid, ...(binding.organizationUuid ? { organizationUuid: binding.organizationUuid } : {}) } : {};
-      started = { ...started, status: started.status ?? "running", ...pinBinding, requestDigest: digest, commit: request.commit, laneKeys,
+      started = { ...started, status: started.status ?? "running", ...pinBinding, ...lineage, requestDigest: digest, commit: request.commit, laneKeys,
         ...(warnings.length ? { warnings } : {}) };
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
@@ -489,9 +542,10 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       catch (error) {
         if (finished.laneProgress?.length) finished.partialValidation = partialValidation(finished);
         // An unreadable log can be fetched again for the completed run. A refused probe report requires a new measurement.
-        if (canonicalProbe(lanes) && !error?.pollReadFailed) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
-        else if (error?.missingPublication || finished.laneProgress?.length) writeAtomic(file, {
+        const probeRefusal = canonicalProbe(lanes) && !error?.pollReadFailed;
+        if (probeRefusal || error?.missingPublication || finished.laneProgress?.length) writeAtomic(file, {
           ...finished, laneKeys, ...(error?.missingPublication ? { missingPublication: true } : {}),
+          ...(probeRefusal ? { probeRefused: String(error?.message ?? error).slice(0, 500) } : {}),
         });
         throw error;
       }
@@ -499,10 +553,24 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       delete finished.partialValidation;
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
     }
-    const artifact = result.artifact ? artifactReader(request, result.artifact, { requestKey: digest }) : null;
+    let artifact;
+    try { artifact = result.artifact ? artifactReader(request, result.artifact, { requestKey: digest }) : null; }
+    catch (error) {
+      if (error?.code === MISSING_RESULT_BRANCH) {
+        writeAtomic(file, { ...finished, laneKeys, validationReport: result, missingPublication: true });
+        const detail = finished.failureDetail;
+        if (detail && !error.message.includes(detail)) error.message += ` Cloud session failure: ${detail}`;
+        error.message += " Retry with cloud-worker.mjs validate --request <same request file>.";
+      }
+      throw error;
+    }
     // Each lane report says where it ran; a lane routed elsewhere was refused before dispatch.
-    const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map((lane) => ({ ...lane, ranOn: "claude-cloud" })) } : {};
+    const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map(lane => ({
+      ...(finished.outcomeTransport === MACHINE_OUTCOMES ? withFailureDiagnosticStatus(lane, finished.sessionId) : lane), ranOn: "claude-cloud",
+    })) } : {};
     return { ...result, ...lanesWhere, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,
+      hostSha: finished.hostSha ?? result.hostSha ?? null,
+      ...(finished.hostSourceSha256 ? { hostSourceSha256: finished.hostSourceSha256 } : {}),
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
       ...(warnings.length ? { warnings } : {}), ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
@@ -517,7 +585,7 @@ function partialValidation(receipt) {
 function validationEnded(receipt, detail, saved = false) {
   const message = `cloud validation ${saved ? "already ended: " : "ended "}${detail(receipt)}` +
     (receipt.partialValidation ? `; ${receipt.partialValidation.lanes.length} partial lane checkpoint(s) saved in its receipt` : "");
-  return receipt.status === "archived" && receipt.initError
+  return receipt.status === "archived" && /^Setup script failed/i.test(receipt.initError ?? "")
     ? Object.assign(new Error(message), { code: "CLOUD_ENV_SETUP_FAILED" })
     : new Error(message);
 }

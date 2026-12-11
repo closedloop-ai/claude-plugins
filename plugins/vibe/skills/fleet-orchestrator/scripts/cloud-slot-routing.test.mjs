@@ -116,15 +116,15 @@ test("an indirect refusal clears only for its advised request and committed work
     laneSource:{kind:"github-workflow",path:".github/workflows/checks.yml",commit:f.head,sha256:"a".repeat(64)}};
   writeFileSync(requestFile, JSON.stringify(request));
   const digest = validationCommandKey(JSON.stringify(request));
-  const record = (command, requestDigest = digest) => {
+  const record = (command, requestDigest = digest, originalRequestDigest) => {
     const lane = {name:"checks", workflow:request.laneSource, command:JSON.stringify({version:1, job:{steps:[{run:command}]}})};
-    writeFileSync(path.join(f.gitdir, validationReceiptName(f.head, requestDigest)), JSON.stringify({commit:f.head, requestDigest,
+    writeFileSync(path.join(f.gitdir, validationReceiptName(f.head, requestDigest)), JSON.stringify({commit:f.head, requestDigest, originalRequestDigest,
       laneKeys:[validationCommandKey(lane.command)], taskId:"fixture",status:"completed",
       validationReport:{passed:true,commit:f.head,laneSource:request.laneSource,lanes:[{...lane,passed:true,exitCode:0}]}}));
   };
   record(cmd, "b".repeat(64));
   record("node --test other.test.mjs");
   assert.match(f.audit().stdout, /CLOUD-VALIDATE-MISSING/);
-  record(cmd);
+  record(cmd, "c".repeat(64), digest);
   assert.doesNotMatch(f.audit().stdout, /CLOUD-VALIDATE-MISSING/);
 });

@@ -9,12 +9,16 @@ export function mcpToolIdentity(name) {
   return `${name.slice(0, boundary)}__${name.slice(boundary + 2).replaceAll("-", "_")}`;
 }
 
-/** Concrete names a runtime may report for one capability. */
+/** Concrete names a runtime may report, including Codex's normalized server name. */
 export function mcpToolAliases(name) {
   const identity = mcpToolIdentity(name);
   if (!identity) return [name];
   const boundary = identity.lastIndexOf("__");
-  return [...new Set([name, identity, `${identity.slice(0, boundary)}__${identity.slice(boundary + 2).replaceAll("_", "-")}`])];
+  const server = identity.slice(0, boundary);
+  const codexServer = server.replaceAll("-", "_");
+  const operation = identity.slice(boundary + 2);
+  const hyphenated = operation.replaceAll("_", "-");
+  return [...new Set([name, identity, `${server}__${hyphenated}`, `${codexServer}__${operation}`, `${codexServer}__${hyphenated}`])];
 }
 
 /** Exact graph aliases derived only from recorded read capabilities. */

@@ -45,9 +45,7 @@ test('parseCli reads each command and its options', () => {
   assert.equal(parseCli(['steer', 'state', 'w1', '--prompt-file', 'p.md']).command, 'steer');
   assert.equal(parseCli(['last', 'state', 'w1', '--count', '3']).count, 3);
   assert.equal(parseCli(['last', 'state', 'w1']).count, 1);
-  const rebind = parseCli(['rebind', 'state', 'w1', '--ticket', 'ISS-2', '--merged-pr', '42']);
-  assert.equal(rebind.ticket, 'ISS-2');
-  assert.equal(rebind.mergedPrNumber, 42);
+  assert.equal(parseCli(['fresh', 'state', 'w1', '--prompt-file', 'p.md', '--ticket', 'ISS-2']).ticket, 'ISS-2');
 });
 
 test('parseCli rejects bad commands, names and option combinations', () => {
@@ -66,9 +64,7 @@ test('parseCli rejects bad commands, names and option combinations', () => {
   rejects(['last', 'state', 'w1', '--count', '0'], /count must be a positive integer/);
   rejects(['last', 'state', 'w1', '--count', '1.5'], /count must be a positive integer/);
   rejects(['last', 'state', 'w1', '--bogus'], /Unknown option/);
-  rejects(['steer', 'state', 'w1', '--prompt-file', 'p', '--ticket', 'ISS-1'], /--ticket applies to turn and rebind only/);
-  rejects(['rebind', 'state', 'w1'], /rebind needs --ticket/);
-  rejects(['rebind', 'state', 'w1', '--ticket', 'ISS-2', '--merged-pr', '0'], /positive PR number/);
+  rejects(['steer', 'state', 'w1', '--prompt-file', 'p', '--ticket', 'ISS-1'], /--ticket applies to turn and fresh only/);
   rejects(['end', 'state', 'w1'], /end needs --reason stopped\|merged/);
   rejects(['end', 'state', 'w1', '--reason', 'done'], /end needs --reason/);
   rejects(['end', 'state', 'w1', '--reason', 'merged', '--prompt-file', 'p'], /--prompt-file applies to turn, steer and fresh only/);
@@ -94,7 +90,7 @@ test('nextState binds a session to its first cwd and keeps model and effort betw
   assert.deepEqual(nextState(null, { cwd: '/wt', ticket: 'ISS-1', model: 'm1', effort: 'high' }), {
     threadId: undefined, cwd: '/wt', model: 'm1', effort: 'high', sandbox: undefined, turns: [], ticket: 'ISS-1',
   });
-  assert.throws(() => nextState({ threadId: 'T1', cwd: '/wt', ticket: 'ISS-1', turns: [] }, { ticket: 'ISS-2' }), /session is for ISS-1/);
+  assert.equal(nextState({ threadId: 'T1', cwd: '/wt', ticket: 'ISS-1', turns: [] }, { ticket: 'ISS-2' }).ticket, 'ISS-2');
   // A single-use run, or an older caller, has no ticket; the session still starts.
   assert.deepEqual(nextState(null, { cwd: '/wt', model: 'm1', effort: 'high' }), {
     threadId: undefined, cwd: '/wt', model: 'm1', effort: 'high', sandbox: undefined, turns: [],

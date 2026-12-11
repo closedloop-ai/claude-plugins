@@ -107,6 +107,11 @@ describe("ISS-14476 launcher and source admission", () => {
       expect(readMainSyncProvenance(home.worktree)).toBeUndefined();
       save({ ...record, branch: "vibe/other" });
       expect(() => ownedSyncCheckout(home.worktree)).toThrow(/exact active owned session branch/);
+      expect(() => syncLocation(home.worktree)).toThrow(/exact active owned session branch/);
+      expect(readMainSyncProvenance(home.worktree)).toBeUndefined();
+      save({ ...record, worktree: home.metadata });
+      expect(() => syncLocation(home.worktree)).toThrow(/exact owned session worktree/);
+      expect(() => readMainSyncProvenance(home.worktree)).toThrow(/exact owned session worktree/);
     } finally {
       home.cleanup();
     }

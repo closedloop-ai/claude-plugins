@@ -58,6 +58,21 @@ function deadPid() {
   return spawnSync('true').pid;
 }
 
+test('a same-owner descendant uses its ancestor slot when the second heavy slot is held', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  holdSlot(root, 'heavy', 2, 'other');
+  const result = runSync(root, ['--slots', '2', 'heavy', 'writer',
+    'bash', SCRIPT, '--slots', '2', '--wait-seconds', '0', 'heavy', 'writer', 'printf', 'nested ran']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'nested ran');
+  assert.equal(existsSync(join(root, 'heavy-1.lock')), false);
+  assert.equal(existsSync(join(root, 'heavy-2.lock')), true);
+  const different = runSync(root, ['--slots', '2', 'heavy', 'writer',
+    'bash', SCRIPT, '--slots', '2', '--wait-seconds', '0', 'heavy', 'different', 'true']);
+  assert.equal(different.status, 75, different.stderr);
+});
+
 test('runs the command with its stdin, returns its exit status and frees the slot', TIMEOUT, () => {
   const root = lockRoot();
   const ok = runSync(root, ['e2e', 'w1', 'sh', '-c', 'cat; ls "$1"', '_', join(root, 'e2e-1.lock')], 'piped\n');

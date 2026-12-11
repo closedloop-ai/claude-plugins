@@ -31,6 +31,8 @@ function parseProbe(line) {
   }
   const [, session, week] = /^session=(\S+) week=(\S+)(?: |$)/.exec(body) ?? [];
   const band = { session, week };
+  const failedAt = readTime(/ failed=(\S+)$/.exec(body)?.[1]);
+  if (validBand(band) && failedAt && readAt && failedAt >= readAt) return { machine, readAt: failedAt, band: null, fallbackBand: band };
   return validBand(band) ? { machine, readAt, band } : null;
 }
 
@@ -69,10 +71,10 @@ function usageHistory(workDir) {
 function seedCheckpoint(workDir, before, reset) {
   const { probes, stale } = parseSnapshot(before);
   const history = !reset && [...probes.values()].some(({ band }) => band === null) ? usageHistory(workDir) : [];
-  return new Map([...probes].map(([machine, { band, readAt }]) => {
+  return new Map([...probes].map(([machine, { band, fallbackBand, readAt }]) => {
     const lastGood = latestUsageReadings(history.filter((reading) => reading.runtime === 'claude'
       && reading.machine === machine && reading.readAt < readAt))[0]?.lastGood;
-    const lastGoodBand = band ?? (lastGood ? parseProbe(lastGood.line)?.band ?? null : null);
+    const lastGoodBand = band ?? fallbackBand ?? (lastGood ? parseProbe(lastGood.line)?.band ?? null : null);
     return [machine, { lastGoodBand, lastProbeAt: readAt, consecutiveFailures: band ? 0 : 1,
       stale: Boolean(lastGoodBand && stale.has(machine)) }];
   }));
@@ -89,10 +91,11 @@ export function watchUsageEvents(workDir, before, current, { reset = false } = {
   const machines = !reset && saved ? new Map(saved) : seedCheckpoint(workDir, before, reset);
   const { probes, stale } = parseSnapshot(current);
   const events = [];
-  for (const [machine, { band, readAt }] of probes) {
+  for (const [machine, { band, fallbackBand, readAt }] of probes) {
     const prior = machines.get(machine) ?? { lastGoodBand: null, lastProbeAt: null, consecutiveFailures: 0, stale: false };
     if (prior.lastProbeAt !== null && (readAt === null || readAt < prior.lastProbeAt)) continue;
     const next = { ...prior };
+    next.lastGoodBand ??= fallbackBand ?? null;
     // The producer reprints cached probe lines. Only a new read can advance an episode.
     if (prior.lastProbeAt === null || readAt > prior.lastProbeAt) {
       next.lastProbeAt = readAt;

@@ -106,6 +106,9 @@ if (process.env.FAKE_CLAUDE_HYPHENATE_MCP === '1') {
     ? tool.slice(0, tool.lastIndexOf('__') + 2) + tool.slice(tool.lastIndexOf('__') + 2).replaceAll('_', '-')
     : tool))];
 }
+if (process.env.FAKE_CLAUDE_NORMALIZE_MCP === '1') {
+  initTools = [...new Set(initTools.map(tool => tool.startsWith('mcp__') ? tool.replaceAll('-', '_') : tool))];
+}
 const mcpStatus = pending ? 'pending' : failedServer ? 'failed' : dropped.includes('custom_graph') ? null : 'connected';
 process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: id, tools: initTools,
   mcp_servers: mcpStatus ? [{ name: 'custom_graph', status: mcpStatus }] : [] }) + '\n');
@@ -242,6 +245,13 @@ process.stdin.on('end', () => {
     if (schemaTool && args.includes('--json-schema')) result.structured_output = compact;
   }
   if (payload.input.includes('INVALID_STRUCTURED')) result.structured_output = { status: 'DONE' };
+  if (payload.input.includes('INVALID_REPORT_STATUS')) {
+    process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use',
+      name: 'StructuredOutput', input: { status: 'Research report: the first branch contains the needed source history.' } }] } }) + '\n');
+    result.is_error = true;
+    result.terminal_reason = 'structured_output_retry_exhausted';
+    delete result.result;
+  }
   process.stdout.write(JSON.stringify(result) + '\n');
 });
 `, { mode: 0o700 });

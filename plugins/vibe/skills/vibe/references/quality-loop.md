@@ -5,7 +5,7 @@ Lines that start `> Provider` stand for an optional provider's text. With no pro
 <!-- end provider-rule -->
 
 This is the shared workflow for app and owned prototype sessions. Each session
-has one worktree, one branch and one persistent implementation writer:
+has one owned worktree and one persistent implementation writer:
 `vibe-change-worker`. Keep that underlying worker/session ID and resume its
 context for every request, correction and handoff. Never create feature-unit
 branches, worktrees or replacement source writers outside the recorded definition

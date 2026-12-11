@@ -190,14 +190,14 @@ function snapshotChildren(snapshot) {
     .flatMap((prd) => (Array.isArray(prd?.children) ? prd.children : []).map((child) => ({ child, prdSlug: prd?.slug })));
 }
 
-/** Admission requires a current ticket read. An existing writer PR must match the delivering link. */
-export function assignmentStatusProblems(snapshot, tickets, writer) {
+/** Admission uses current tracker status and can recognize any open linked delivery. */
+export function assignmentStatusProblems(snapshot, tickets) {
   const children = snapshotChildren(snapshot);
   return tickets.flatMap(slug => {
     const reads = children.filter(({ child }) => child?.slug === slug).map(({ child }) => child);
     const valid = row => row.status === "IN_PROGRESS" || (row.status === "IN_REVIEW" &&
       Array.isArray(row.pullRequests) && row.pullRequests.some(pr => pr?.state === "OPEN" &&
-        (writer.pr ? isWriterPull(pr.url, writer) : /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pr.url ?? ""))));
+        /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pr.url ?? "")));
     if (reads.length && reads.every(valid)) return [];
     const status = [...new Set(reads.map(row => row.status ?? "unread"))].join(", ") || "unread";
     return [`${slug} is ${status}; set the ticket to IN_PROGRESS and refresh status-audit.json, or verify an open delivering PR for IN_REVIEW`];

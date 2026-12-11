@@ -45,11 +45,11 @@
 // `ticket` and `writer` record what the board does not hold, in worker-check-state.json. A fix count on a
 // ticket a live writer holds only grows through `fold`.
 // `fold` adds fixes to an in-flight ticket; it prints `FOLD-REFUSED` and exits 1, recording nothing, when the
-// ticket or its writer's pull request would exceed the cap or the writer has declared a push-ready head (its
-// final review would restart). board.mjs `unit` refuses folding tickets into an in-flight unit the same way.
+// ticket or its writer's pull request would exceed the cap. board.mjs `unit` uses the same check.
 
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, closeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +69,7 @@ const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER
 const { currentProgram, programChats } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
 const { machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
+const { acquire, release } = await vibeCore("lib/vibe/scripts/e2e-lock.mjs");
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 const { read: readHelpers } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 
@@ -78,6 +79,7 @@ export const DEFAULT_PUSH_READY_DAYS = 2;
 const STATE = "worker-check-state.json";
 const EVENT = path.join("events", "worker-check.md");
 const ERROR_EVENT = path.join("events", "worker-check-error.md");
+const ETA_FINDING = /^(?:- )?ETA-DRIFT (.+?): more than /;
 const POLL_MS = 5_000;
 const LOCK_WRITE_MS = 30_000;
 const ACTIVITY_FILES = 200;
@@ -286,10 +288,8 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
     for (const { owner, host, free } of waiters) {
       if (owner.split(/\s+/)[0] === name) lines.push(`WASTE-QUEUED ${name}: a heavy lane is waiting on the ${host} host with ${free} free slot${free === 1 ? "" : "s"}; check excess serialization`);
     }
-    const eta = Date.parse(state.writers[name]?.eta ?? "");
-    if (!row.ready && Number.isFinite(eta) && now - eta > ETA_DRIFT_MINUTES * 60_000) {
-      lines.push(`ETA-DRIFT ${name}: more than ${ETA_DRIFT_MINUTES}m past its ETA ${new Date(eta).toISOString()}; ask for a new ETA or unblock it`);
-    }
+    const drift = row.ready ? null : etaFinding(name, state.writers[name]?.eta, now);
+    if (drift) lines.push(drift);
     const tickets = ticketsOf(board, name);
     const total = tickets.reduce((sum, ticket) => sum + fixesOf(state, ticket), 0);
     if (total > cap) lines.push(`OVER-CAP-PR ${name}: its pull request carries ${total} fixes (${tickets.join(", ")}), over the cap of ${cap}; freeze it and file the rest as a new ticket`);
@@ -307,6 +307,36 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
     if (fixes > cap) lines.push(`OVER-CAP ${ticket}: ${fixes} fixes, over the cap of ${cap}; freeze it and file the rest as a new ticket`);
   }
   return lines;
+}
+
+/** Render the existing ETA warning against the saved ETA and the clock of the check. */
+function etaFinding(name, eta, now) {
+  const time = Date.parse(eta ?? "");
+  if (!(now - time > ETA_DRIFT_MINUTES * 60_000)) return null;
+  return `ETA-DRIFT ${name}: more than ${ETA_DRIFT_MINUTES}m past its ETA ${new Date(time).toISOString()}; ask for a new ETA or unblock it`;
+}
+
+/** Give report publication and ETA edits a short turn with the lock, then allow atomic updates. */
+async function withWorkerCheckFiles(orchDir, action) {
+  const lock = path.join(orchDir, "worker-check-files.lock");
+  const owner = { pid: process.pid, token: randomUUID(), purpose: "worker-check-files" };
+  const { acquired } = await acquire(lock, owner, { waitSeconds: 3, pollMs: 50, createParent: false });
+  try { return action(); } finally { if (acquired) release(lock, owner); }
+}
+
+/** Refresh existing ETA alerts without changing other findings or claiming a new pass ran. */
+function refreshEtaReports(orchDir, name, eta, now) {
+  for (const event of [EVENT, ERROR_EVENT]) {
+    const file = path.join(orchDir, event);
+    if (!existsSync(file)) continue;
+    const original = readFileSync(file, "utf8");
+    const drift = etaFinding(name, eta, now);
+    const updated = original.split("\n").flatMap(line => ETA_FINDING.exec(line)?.[1] === name
+      ? (drift ? [`- ${drift}`] : []) : [line]).join("\n");
+    if (updated === original) continue;
+    if (event === EVENT && !/^- /m.test(updated)) rmSync(file, { force: true });
+    else writeAtomic(file, updated);
+  }
 }
 
 /** Read each configured host's active queue and slot availability as one observation on that host. */
@@ -332,10 +362,11 @@ function slotQueues(orchDir) {
 }
 
 /** One pass over `orchDir`: findings, heartbeat and event file. Returns the findings. */
-export function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null } = {}) {
+export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null } = {}) {
   let intervalSeconds = DEFAULT_WORKER_CHECK_SECONDS;
   let findings = [];
   let error = problem;
+  let sampledState;
   try {
     intervalSeconds = workerCheckSeconds(orchDir);
     const { cap, days } = workerCheckLimits(orchDir);
@@ -348,22 +379,36 @@ export function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, pa
       catch { queues.errors.push("could not read remote heavy-slot holders"); }
     }
     error = [problem, ...queues.errors].filter(Boolean).join(", ") || null;
-    findings = workerCheckFindings({ board, state: readWorkerCheckState(orchDir), now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), remoteHolders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    sampledState = readWorkerCheckState(orchDir);
+    findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), remoteHolders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
     findings.push(...uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now }));
   } catch (failure) {
     error = oneLine(failure);
   }
   // A program dir removed while this pass ran (closed and deleted) is never recreated.
   if (!existsSync(orchDir)) return { findings, error: error ?? `${orchDir} was removed` };
-  // An error that only quotes another time or id is the earlier one, so the watcher does not wake for it again.
-  let last = ""; try { last = String(JSON.parse(readFileSync(path.join(orchDir, WORKER_CHECK_HEARTBEAT), "utf8")).lastError); } catch { /* The first pass. */ }
-  if (error && last.replace(/\d+/g, "") === error.replace(/\d+/g, "")) error = last;
-  const listed = ["The recurring worker check found these; act on each (worker-check.mjs explains each kind).", "", ...findings.map((line) => `- ${line}`)];
-  if (!error) writeEvent(orchDir, EVENT, findings.length ? listed : null);
-  // A failed pass may have missed findings, so the earlier ones stay and this pass's go beside the error.
-  writeEvent(orchDir, ERROR_EVENT, error ? [`The last worker check pass failed, so the earlier findings stand: ${error}`, ...(findings.length ? ["", ...listed] : [])] : null);
-  writeAtomic(path.join(orchDir, WORKER_CHECK_HEARTBEAT), `${JSON.stringify({ at: new Date(now).toISOString(), pid: process.pid, intervalSeconds, passes, findings: findings.length, lastError: error })}\n`);
-  return { findings, error };
+  return withWorkerCheckFiles(orchDir, () => {
+    // A writer may have recorded a new ETA while this pass was reading fleet state.
+    if (sampledState) {
+      let current;
+      try { current = readWorkerCheckState(orchDir); } catch (failure) { error ??= oneLine(failure); }
+      if (current) findings = findings.flatMap(line => {
+        const name = ETA_FINDING.exec(line)?.[1];
+        if (!name || current.writers[name]?.eta === sampledState.writers[name]?.eta) return [line];
+        const drift = etaFinding(name, current.writers[name]?.eta, now);
+        return drift ? [drift] : [];
+      });
+    }
+    // An error that only quotes another time or id is the earlier one, so the watcher does not wake for it again.
+    let last = ""; try { last = String(JSON.parse(readFileSync(path.join(orchDir, WORKER_CHECK_HEARTBEAT), "utf8")).lastError); } catch { /* The first pass. */ }
+    if (error && last.replace(/\d+/g, "") === error.replace(/\d+/g, "")) error = last;
+    const listed = ["The recurring worker check found these; act on each (worker-check.mjs explains each kind).", "", ...findings.map((line) => `- ${line}`)];
+    if (!error) writeEvent(orchDir, EVENT, findings.length ? listed : null);
+    // A failed pass may have missed findings, so the earlier ones stay and this pass's go beside the error.
+    writeEvent(orchDir, ERROR_EVENT, error ? [`The last worker check pass failed, so the earlier findings stand: ${error}`, ...(findings.length ? ["", ...listed] : [])] : null);
+    writeAtomic(path.join(orchDir, WORKER_CHECK_HEARTBEAT), `${JSON.stringify({ at: new Date(now).toISOString(), pid: process.pid, intervalSeconds, passes, findings: findings.length, lastError: error })}\n`);
+    return { findings, error };
+  });
 }
 
 /** The board, with an error that names the file when it cannot be read. */
@@ -450,7 +495,7 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       count += 1;
       let error;
       try {
-        ({ error } = runWorkerCheck(programDir, { now: clock(), passes: count, problem }));
+        ({ error } = await runWorkerCheck(programDir, { now: clock(), passes: count, problem }));
       } catch (failure) {
         if (!existsSync(programDir)) break;
         error = failure instanceof Error ? failure.message : String(failure);
@@ -478,7 +523,6 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
 export function foldProblem({ board, state, cap, writer, tickets, fixes }) {
   const row = board.writers[writer];
   if (!isLive(row)) return null;
-  if (row.ready) return `FOLD-REFUSED ${tickets.join(", ")}: writer ${writer} declared push-ready head ${row.ready}; folding more work restarts that pull request's final review; file it as a new ticket`;
   const current = ticketsOf(board, writer);
   const counts = Object.fromEntries([...new Set([...current, ...tickets])].map((ticket) => [ticket, fixesOf(state, ticket)]));
   for (const ticket of tickets) counts[ticket] = (current.includes(ticket) ? counts[ticket] : 0) + (fixes ?? fixesOf(state, ticket));
@@ -525,7 +569,7 @@ async function main(argv) {
   if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0, cleanup: runCleanupPass });
   const { dir } = resolveWorkDir(target);
   if (command === "run") {
-    const { findings, error } = runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });
+    const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });
     if (error) throw new Error(error);
     process.stdout.write([...findings, `worker-check: ${findings.length} finding(s)`].map((line) => `${line}\n`).join(""));
     return findings.some((line) => !line.startsWith("WAITING ")) ? 1 : 0;
@@ -534,38 +578,45 @@ async function main(argv) {
   if (command === "ticket") {
     const fixes = countOption(values.fixes, "--fixes");
     const board = readBoard(dir);
-    updateState(dir, (state) => {
+    await withWorkerCheckFiles(dir, () => updateState(dir, (state) => {
       const record = state.tickets[name] ?? {};
       const writer = writerOf(board, name);
-      if (fixes !== undefined && writer && fixes > fixesOf(state, name)) throw new Error(`${name} is in flight with ${writer}; add fixes to it with worker-check.mjs fold, which checks the cap and its final review`);
+      if (fixes !== undefined && writer && fixes > fixesOf(state, name)) throw new Error(`${name} is in flight with ${writer}; add fixes to it with worker-check.mjs fold, which checks the fix cap`);
       state.tickets[name] = { ...record, ...(values.filed ? { filed: true } : {}), ...(values.start ? { start: isoOption(values.start, "--start") } : {}),
         ...(fixes !== undefined ? { fixes } : {}), ...(values.closed ? { closed: true } : {}) };
-    });
+    }));
     process.stdout.write(`recorded ticket ${name}\n`);
     return 0;
   }
   if (command === "writer") {
-    updateState(dir, (state) => {
-      state.writers[name] = { ...state.writers[name], ...(values.eta ? { eta: isoOption(values.eta, "--eta") } : {}), ...(values.started ? { started: isoOption(values.started, "--started") } : {}) };
+    const eta = isoOption(values.eta, "--eta");
+    const started = isoOption(values.started, "--started");
+    await withWorkerCheckFiles(dir, () => {
+      updateState(dir, (state) => {
+        state.writers[name] = { ...state.writers[name], ...(eta ? { eta } : {}), ...(started ? { started } : {}) };
+      });
+      if (eta) refreshEtaReports(dir, name, eta, Date.now());
     });
     process.stdout.write(`recorded writer ${name}\n`);
     return 0;
   }
   if (command === "fold") {
     const fixes = countOption(values.fixes, "--fixes") ?? 1;
-    const board = readBoard(dir);
-    const state = readWorkerCheckState(dir);
-    const writer = writerOf(board, name);
-    if (!writer) throw new Error(`${name} has no live writer, so it is not in flight; record its fixes with worker-check.mjs ticket <orchDir> ${name} --fixes <n>`);
-    const problem = foldProblem({ board, state, cap: workerCheckLimits(dir).cap, writer, tickets: [name], fixes });
-    if (problem) {
-      process.stdout.write(`${problem}\n`);
-      return 1;
-    }
-    const total = fixesOf(state, name) + fixes;
-    updateState(dir, (next) => { next.tickets[name] = { ...next.tickets[name], fixes: total }; });
-    process.stdout.write(`folded ${fixes} fix(es) into ${name}: ${total} now\n`);
-    return 0;
+    return withWorkerCheckFiles(dir, () => {
+      const board = readBoard(dir);
+      const state = readWorkerCheckState(dir);
+      const writer = writerOf(board, name);
+      if (!writer) throw new Error(`${name} has no live writer, so it is not in flight; record its fixes with worker-check.mjs ticket <orchDir> ${name} --fixes <n>`);
+      const problem = foldProblem({ board, state, cap: workerCheckLimits(dir).cap, writer, tickets: [name], fixes });
+      if (problem) {
+        process.stdout.write(`${problem}\n`);
+        return 1;
+      }
+      const total = fixesOf(state, name) + fixes;
+      updateState(dir, (next) => { next.tickets[name] = { ...next.tickets[name], fixes: total }; });
+      process.stdout.write(`folded ${fixes} fix(es) into ${name}: ${total} now\n`);
+      return 0;
+    });
   }
   throw new Error("Usage: worker-check.mjs run|loop|ticket|writer|fold <orchDir> ...");
 }

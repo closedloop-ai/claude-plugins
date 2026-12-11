@@ -52,6 +52,31 @@ start_of() {
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'
 }
 
+# A matching label alone is insufficient: only descendants can share the live holder's slot.
+ancestor_holds_slot() {
+  local candidate holder birth label ancestors parent current=$$ depth=0
+  ancestors=' '
+  for candidate in "$lock_root"/heavy-[0-9]*.lock; do
+    [ -f "$candidate/pid" ] && [ -f "$candidate/process-start" ] && [ -f "$candidate/owner" ] || continue
+    IFS= read -r holder <"$candidate/pid" || continue
+    IFS= read -r birth <"$candidate/process-start" || continue
+    IFS= read -r label <"$candidate/owner" || continue
+    [[ "$holder" =~ ^[1-9][0-9]*$ && "$label" == "$owner pid $holder since "* ]] || continue
+    [ -n "$birth" ] && [ "$birth" = "$(start_of "$holder")" ] || continue
+    ancestors+="$holder "
+  done
+  [ "$ancestors" != ' ' ] || return 1
+  while [ "$current" -gt 1 ] && [ "$depth" -lt 64 ]; do
+    parent=$(LC_ALL=C ps -o ppid= -p "$current" 2>/dev/null) || return 1
+    parent=${parent//[[:space:]]/}
+    [[ "$parent" =~ ^[0-9]+$ ]] || return 1
+    [[ "$ancestors" == *" $parent "* ]] && return 0
+    current=$parent
+    depth=$((depth + 1))
+  done
+  return 1
+}
+
 # Each check compares a real owned waiter with currently free capacity on that same host.
 waiters() {
   local record pid count started scope since cadence label n free released available now
@@ -146,6 +171,7 @@ prune_dead_holder() {
 acquire() {
   local n candidate
   if [ "$name" = heavy ]; then
+    if [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
     prune_dead_holder "$exclusive_dir"
     if [ -n "$exclusive" ]; then
       if [ -z "$exclusive_held" ]; then
@@ -234,7 +260,7 @@ if [ -n "$wait_dir" ]; then
   wait_dir=
 fi
 
-if [ "$name" = heavy ]; then
+if [ "$name" = heavy ] && [ -n "$lock" ]; then
   here=$(cd "$(dirname "$0")" && pwd)
   admitting=1
   node "$here/../../vibe/scripts/owned-state.mjs" admit-heavy "$lock" "$$" "$owner" "$slots" </dev/null >/dev/null &

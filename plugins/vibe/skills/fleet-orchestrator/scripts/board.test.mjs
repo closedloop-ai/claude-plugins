@@ -49,6 +49,20 @@ const placeLocal = (t, dir, ticket) => {
   assert.equal(recorded.status, 0, recorded.stderr);
 };
 
+test("board status is readable while provider connections await probes", t => {
+  // A flat work directory keeps this status check read-only.
+  const dir = mkdtempSync(path.join(os.tmpdir(), "board-unprobed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const conversation = "unprobed-board-fixture";
+  const file = path.join(os.homedir(), ".codex", "vibe", "plugin-version", conversation + ".json");
+  writeFileSync(file, JSON.stringify({ provider: { state: "unprobed", name: "fixture-provider", capabilities: [] } }));
+  t.after(() => rmSync(file, { force: true }));
+  const result = run([dir, "status"], { CLAUDE_CODE_SESSION_ID: conversation });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /^TRACKER-STATUS-UNCHECKED .*connection states/m);
+  assert.match(result.stdout, /^board: 0 writers/m);
+});
+
 test('AC 11 writer and fold read the tracker and refuse until each assigned ticket can start', t => {
   const dir = tempDir(t);
   placeLocal(t, dir, 'ISS-2');
@@ -65,9 +79,7 @@ test('AC 11 writer and fold read the tracker and refuse until each assigned tick
   }
   snapshot('IN_REVIEW', 'TODO', { ...pull, state: 'CLOSED' });
   assert.match(start().stderr, /ISS-1.*IN_REVIEW.*IN_PROGRESS/);
-  snapshot('IN_REVIEW', 'TODO', { ...pull, url: 'https://github.com/other/r/pull/7' });
-  assert.match(start().stderr, /ISS-1.*IN_REVIEW.*IN_PROGRESS/);
-  snapshot('IN_REVIEW', 'TODO');
+  snapshot('IN_REVIEW', 'TODO', { ...pull, url: 'https://github.com/other/r/pull/8' });
   assert.equal(start().status, 0);
   assert.match(fold().stderr, /ISS-2.*TODO.*IN_PROGRESS/);
   snapshot('IN_PROGRESS', 'IN_REVIEW', { ...pull, state: 'MERGED' });
@@ -311,24 +323,38 @@ test('DT 08 AC-8 refuses overlapping board admission, records a separate reason,
   }
 });
 
-test('DT 09 AC-9 refuses duplicate writer, branch and PR; records a scoped operator exception', (t) => {
+test('DT 09 AC-9 detects duplicate assignments while an existing writer can change PR and branch', (t) => {
   const dir = tempDir(t);
   assert.equal(run([dir, 'writer', 'one', '--tickets', 'ISS-1', '--pr', '21', '--branch', 'one']).status, 0);
   for (const args of [
     ['writer', 'two', '--tickets', 'ISS-1'], ['unit', 'other', '--tickets', 'ISS-1', '--writer', 'two'],
-    ['writer', 'one', '--pr', '22'], ['writer', 'one', '--branch', 'two'],
   ]) {
     const denied = run([dir, ...args]);
     assert.equal(denied.status, 2);
     assert.match(denied.stderr, /one.*--separate-reason/s);
   }
   assert.equal(run([dir, 'writer', 'one', '--pr', '21', '--status', 'tested']).status, 0);
-  writeFileSync(path.join(dir, 'rulings.md'), '- Ruling 2026-11-23 (operator message: chat): "Maintain two release lines" for ISS-1\n- Ruling 2026-11-23 (AskUserQuestion: program owner): "Client backport" for ISS-1\n');
-  assert.equal(run([dir, 'writer', 'one', '--pr', '22', '--separate-reason', 'Maintain two release lines']).status, 0);
-  assert.equal(run([dir, 'writer', 'one', '--pr', '23']).status, 2);
-  assert.match(readFileSync(path.join(dir, 'board.json'), 'utf8'), /Maintain two release lines/);
+  writeFileSync(path.join(dir, 'rulings.md'), '- Ruling 2026-11-23 (AskUserQuestion: program owner): "Client backport" for ISS-1\n');
+  assert.equal(run([dir, 'writer', 'one', '--pr', '22', '--branch', 'two']).status, 0);
+  assert.match(readFileSync(path.join(dir, 'board.json'), 'utf8'), /branch two/);
   assert.equal(run([dir, 'writer', 'two', '--tickets', 'ISS-1', '--separate-reason', 'Client backport']).status, 0);
   assert.equal(run([dir, 'writer', 'two', '--status', 'building']).status, 0);
+});
+
+test('an existing board writer follows the checked-out branch and records the brief ticket', t => {
+  const dir = tempDir(t);
+  const worktree = path.join(dir, 'checkout');
+  execFileSync('git', ['init', '-q', '-b', 'original', worktree]);
+  const brief = path.join(dir, 'turn.md');
+  writeFileSync(brief, '$vibe ISS-1\nStart in this checkout.\n');
+  assert.equal(run([dir, 'writer', 'w1', '--worktree', worktree, '--tickets', 'ISS-9', '--launch-brief', brief]).status, 0);
+  execFileSync('git', ['-C', worktree, 'symbolic-ref', 'HEAD', 'refs/heads/renamed']);
+  writeFileSync(brief, '$vibe ISS-2\nContinue in this checkout.\n');
+  const result = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--branch', 'original', '--launch-brief', brief]);
+  assert.equal(result.status, 0, result.stderr);
+  const row = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).writers.w1;
+  assert.equal(row.branch, 'renamed');
+  assert.deepEqual(row.tickets, ['ISS-1', 'ISS-2']);
 });
 
 test('a writer that ran, whose worktree and session are both gone, no longer blocks a launch; one that may still run does', (t) => {
@@ -991,7 +1017,7 @@ globalThis.fetch = async url => new Response(JSON.stringify({
   assert.equal(board.writers.legacy.retiredPr.state, "MERGED");
 });
 
-test('status flags a unit whose writer has not recorded every other ticket, and every case it cannot check', (t) => {
+test('status reports advisory unit member gaps and every case it cannot check', (t) => {
   const dir = tempDir(t);
   for (const ticket of ['ISS-2', 'ISS-3', 'ISS-4', 'ISS-5', 'ISS-6']) placeLocal(t, dir, ticket);
   const worktree = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-unit-wt-'));
@@ -1003,10 +1029,11 @@ test('status flags a unit whose writer has not recorded every other ticket, and 
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--worktree', worktree]).status, 0);
   assert.equal(run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-1,ISS-2,ISS-3', '--writer', 'w1']).status, 0);
   let status = run([dir, 'status']);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /^UNIT-MEMBERS-UNCHECKED ISS-1 w1: no vibe session record in its worktree yet;/m);
   record(['ISS-2']);
   status = run([dir, 'status']);
-  assert.equal(status.status, 1);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /^UNIT-MEMBERS-UNRECORDED ISS-1 w1: ISS-3; the writer runs vibe-sessions\.mjs touch/m);
   record(['ISS-2', 'ISS-3']);
   status = run([dir, 'status']);
@@ -1019,7 +1046,8 @@ test('status flags a unit whose writer has not recorded every other ticket, and 
     assert.equal(run([dir, 'unit', unit, '--tickets', unit, ...(writer ? ['--writer', writer] : [])]).status, 0);
   }
   status = run([dir, 'status']);
-  assert.equal(status.status, 1);
+  assert.equal(status.status, 1, status.stdout + status.stderr);
+  assert.match(status.stdout, /^UNIT-UNREVIEWED ISS-6 w4 #9:/m);
   for (const line of [
     /^UNIT-MEMBERS-UNCHECKED ISS-4 w2: cannot read its session record/m,
     /^UNIT-MEMBERS-UNCHECKED ISS-5 w3: remote writer; its session record is on the owning machine;/m,
@@ -1215,7 +1243,7 @@ test('a live writer moves to a same-ticket follow-up after GitHub verifies the o
   const record = (response = pull) => writeFileSync(gh,
     `#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "pr view 41 --repo ${repo}" ] || exit 1\nprintf '%s\\n' '${JSON.stringify(response)}'\n`, { mode: 0o700 });
   const followUp = [...writer, '--pr', '42', '--branch', newBranch];
-  for (const response of [{ ...pull, state: 'OPEN' }, { ...pull, state: 'CLOSED' }, { ...pull, url: 'https://github.com/other/widgets/pull/41' }]) {
+  for (const response of [{ ...pull, state: 'OPEN' }, { ...pull, url: 'https://github.com/other/widgets/pull/41' }]) {
     record(response);
     assert.equal(run(followUp, { BOARD_GH: gh }).status, 2);
     assert.deepEqual(read(), board);
@@ -1325,7 +1353,7 @@ test("hold-pr persists its reason and turns the exact fleet PR to draft, and mer
   assert.equal(readFileSync(draft,"utf8").trim(),"true","a refused promotion leaves the PR in draft");
   assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
   const other=run([dir,"hold-pr","w2","--reason","x"],{BOARD_GH:gh});
-  assert.notEqual(other.status,0);assert.match(other.stderr,/no active fleet-owned pull request/);
+  assert.notEqual(other.status,0);assert.match(other.stderr,/GitHub transition requires an active writer with a recorded PR/);
 });
 
 test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps are all disposed and refuses one with an undisposed gap",t=>{
@@ -1359,7 +1387,7 @@ test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps ar
   assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
 });
 
-test("AC 22 board.mjs unit refuses a fold that would restart its writer's final review, and records nothing", (t) => {
+test("board.mjs unit can fold work into a writer with a push-ready head", (t) => {
   const dir = tempDir(t);
   for (const ticket of ['ISS-2', 'ISS-3']) placeLocal(t, dir, ticket);
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'o/r']).status, 0);
@@ -1368,10 +1396,9 @@ test("AC 22 board.mjs unit refuses a fold that would restart its writer's final 
   const declared = JSON.parse(readFileSync(file, 'utf8'));
   declared.writers.w1.ready = 'abc1234';
   writeFileSync(file, JSON.stringify(declared));
-  const refused = run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']);
-  assert.equal(refused.status, 2);
-  assert.ok(refused.stderr.includes("FOLD-REFUSED ISS-3: writer w1 declared push-ready head abc1234; folding more work restarts that pull request's final review"), refused.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).units['ISS-1'].tickets, ['ISS-1', 'ISS-2']);
+  const folded = run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']);
+  assert.equal(folded.status, 0, folded.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).units['ISS-1'].tickets, ['ISS-1', 'ISS-2', 'ISS-3']);
 });
 
 test("AC 21 board.mjs unit refuses a fold that would take its writer's pull request past the fix cap", (t) => {

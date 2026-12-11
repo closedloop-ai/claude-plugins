@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LoadBasis, loadedSkillEvidence } from '../../vibe/scripts/loaded-skill.mjs';
 import { writeRemoteCodexStub } from '../../../../vibe/skills/fleet-orchestrator/scripts/fleet-test-support.mjs';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
-import { ambiguousHome, bindChat, captureBinding, chatBinding, programChats, programFor, reclaimStaleLock, releaseLeftoverClaims, restoreBinding, unbindChat } from './chat-binding.mjs';
+import { ambiguousHome, bindChat, captureBinding, chatBinding, programChats, programFor, pruneChatBindings, reclaimStaleLock, releaseLeftoverClaims, restoreBinding, unbindChat } from './chat-binding.mjs';
 import { closeProgram, startProgram } from './fleet-home.mjs';
 import { bindProviderInProcess, writeActiveTicketSnapshot } from '../../../../vibe/skills/vibe/scripts/test-fixtures.mjs';
 
@@ -410,14 +410,17 @@ test('with one orchestrator a chat binds to the home current program on its firs
   assert.match(run(['resume', '--home', home], chatEnv('chat-a')).stdout, /^NO-ACTIVE-PROGRAM/m);
 });
 
-test('launcher prints and installs fleet-claude, which starts Claude Code with the home compaction window', (t) => {
+test('fleet-claude uses the machine default and follows an explicit home without pinning the install home', (t) => {
   const root = tempRoot(t);
-  const home = path.join(root, 'fleet');
+  const home = path.join(root, 'fleet-orchestrator');
   run(['start', 'prog-a', '--shape', 'fleet', '--home', home]);
   writeFileSync(path.join(home, 'context-guard.json'), JSON.stringify({ compactWindowTokens: 450000 }));
   assert.match(run(['launcher', '--home', home]).stdout, /^LAUNCH CLAUDE_CODE_AUTO_COMPACT_WINDOW=450000 claude$/m);
   const bin = path.join(root, 'bin');
-  const installed = run(['launcher', '--install', '--bin', bin, '--home', home]);
+  const otherHome = path.join(root, 'other');
+  mkdirSync(otherHome);
+  writeFileSync(path.join(otherHome, 'context-guard.json'), JSON.stringify({ compactWindowTokens: 600000 }));
+  const installed = run(['launcher', '--install', '--bin', bin, '--home', otherHome]);
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, new RegExp(`^INSTALLED ${path.join(bin, 'fleet-claude')}: `, 'm'));
   assert.match(installed.stdout, /^NOT-ON-PATH /m);
@@ -425,10 +428,7 @@ test('launcher prints and installs fleet-claude, which starts Claude Code with t
   mkdirSync(stubs);
   writeFileSync(path.join(stubs, 'claude'), '#!/bin/sh\necho "window=$CLAUDE_CODE_AUTO_COMPACT_WINDOW args=$*"\n', { mode: 0o755 });
   const launch = (env) => spawnSync(path.join(bin, 'fleet-claude'), ['--resume', 's-1'], { encoding: 'utf8', env: { PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, ...env } });
-  assert.equal(launch({}).stdout, 'window=450000 args=--resume s-1\n', 'the home it was installed for, with no FLEET_HOME');
-  const otherHome = path.join(root, 'other');
-  mkdirSync(otherHome);
-  writeFileSync(path.join(otherHome, 'context-guard.json'), JSON.stringify({ compactWindowTokens: 600000 }));
+  assert.equal(launch({}).stdout, 'window=450000 args=--resume s-1\n', 'the machine default home, with no FLEET_HOME');
   assert.equal(launch({ FLEET_HOME: otherHome }).stdout, 'window=600000 args=--resume s-1\n', 'FLEET_HOME still overrides the home');
   assert.equal(launch({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' }).stdout, 'window=200000 args=--resume s-1\n', 'a window set by hand wins');
   writeFileSync(path.join(home, 'context-guard.json'), '{broken');
@@ -438,6 +438,24 @@ test('launcher prints and installs fleet-claude, which starts Claude Code with t
   assert.equal(foreign.status, 2);
   assert.match(foreign.stderr, /was not written by fleet-home\.mjs launcher/);
   assert.equal(readFileSync(path.join(bin, 'fleet-claude'), 'utf8'), '#!/bin/sh\necho mine\n');
+});
+
+test('binding pruning frees confirmed ended chats in both homes and keeps an old live binding', (t) => {
+  const root = tempRoot(t);
+  const env = { HOME: root };
+  const first = path.join(root, 'first');
+  const second = path.join(root, 'second');
+  for (const [home, program] of [[first, 'live'], [first, 'ended'], [second, 'ended']]) {
+    mkdirSync(path.join(home, 'programs', program), { recursive: true });
+  }
+  const now = new Date('2025-01-01');
+  bindChat('live', first, 'live', env, { now });
+  bindChat('end-a', first, 'ended', env, { now });
+  bindChat('end-b', second, 'ended', env, { now });
+  assert.deepEqual(pruneChatBindings(['end-a', 'end-b'], env).bindings, ['end-a', 'end-b']);
+  assert.deepEqual(programChats(first, 'ended', env), []);
+  assert.deepEqual(programChats(second, 'ended', env), []);
+  assert.deepEqual(programChats(first, 'live', env), ['live']);
 });
 
 // ISS-14024: migrate half-moved a tree on a target collision and overwrote an existing home's files.

@@ -17,13 +17,15 @@ const MAX_PRIVATE_BYTES = 1024 * 1024;
 const claudeOwnerSchema = z.object({ context: operationContextSchema, branch: z.string(),
   primaryOwner: z.object({ workerId: z.string(), lease: z.string().uuid() }).strict().optional() }).strict();
 
-/** Resolve the exact active session and authoritative checkout for read-only source provenance. */
-export function ownedSyncCheckout(worktree: string) {
+/** Resolve the owned checkout. Read-only provenance may inspect it before its branch is recorded. */
+export function ownedSyncCheckout(worktree: string, { allowStaleBranch = false } = {}) {
   const place = checkoutLocation(worktree);
   readPrivateJson(join(place.dir, "vibe-session.json"));
   const session = sessionSchema.parse(readSessionRecord(place.root));
-  if (session.branch !== place.branch || (session.worktree && realpathSync(session.worktree) !== place.root)
-    || ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !isOwnedPrototypeSession(session, place.branch))) {
+  if (session.worktree && realpathSync(session.worktree) !== place.root) {
+    throw new MainSyncError("Main-sync requires the exact owned session worktree");
+  }
+  if (!allowStaleBranch && session.branch !== place.branch) {
     throw new MainSyncError("Main-sync requires the exact active owned session branch");
   }
   return { ...place, session };
@@ -34,6 +36,9 @@ export function syncLocation(worktree: string) {
   const place = ownedSyncCheckout(worktree);
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
+  if ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !prototype) {
+    throw new MainSyncError("Main-sync requires the exact active owned session branch");
+  }
   if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
     throw new MainSyncError(prototype ? "Main-sync requires the exact active owned session branch and mode"
       : "Main-sync requires the exact active owned session branch and mode. Run vibe-sessions.mjs repair-mode for this worktree with its deployed data mode.");

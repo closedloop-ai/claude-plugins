@@ -18,7 +18,7 @@
 // flushAtPercent of the window the model is told, once per compaction cycle, to
 // bring the program's state files current (with no window, at each step of growth).
 // PreCompact (compactionInstructions): Claude Code uses the hook's stdout as the
-// summary's instructions, so the summary leaves out what those files hold.
+// summary's instructions, so it puts the reload first and leaves out saved state.
 //
 // Context = input + cache read + cache write tokens of the latest assistant
 // request. Only sessions that loaded fleet-orchestrator, never a subagent's tool
@@ -62,13 +62,14 @@ export function compactionInstructions(event, env = process.env) {
     if (!dirs?.programDir) return null;
     const { programDir, home } = dirs;
     return [
-      "This chat is a vibe fleet-orchestrator chat. Its program state lives in files that vibe's SessionStart hook has the chat reread right after this compaction:",
+      "Make this the summary's FIRST next step: reload the fleet-orchestrator skill, run `fleet-home.mjs resume` and read every READ file in order, then follow the program's handover reload steps. Only then resume the last task.",
+      "Program state is saved in:",
       ...PROGRAM_READING.map((name) => `- ${path.join(programDir, name)}`),
       `- ${path.join(home, "lessons.md")} and ${path.join(home, "standing-rulings.md")}`,
       "Do not restate what those files hold (program history, the board, recorded rulings, lessons). Keep the summary short, and keep only:",
-      "- every question to the operator that is still open, word for word;",
+      "- every open operator question, with its number and exact wording;",
       "- every operator ruling not yet written to rulings.md, quoted with who said it and when;",
-      "- the name of every live worker, session, watcher and background job, with what it is doing and where its output goes;",
+      "- every live worker, session, watcher and background job, with its work and output location, plus worker thread IDs and heads;",
       "- every promise made to the operator that is not yet kept.",
     ].join("\n");
   } catch {

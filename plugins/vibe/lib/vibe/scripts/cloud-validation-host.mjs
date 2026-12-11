@@ -20,6 +20,12 @@ const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/ch
 // 15.3 min on CI's 8 cores. 60 minutes leaves that suite room to grow and stays under the 100-minute run limit.
 const HOST_TIMEOUT = 60 * 60_000;
 export const HOST_BATCH_PROTOCOL = 1;
+export const HOST_MACHINE_OUTCOME_PROTOCOL = 1;
+export const HOST_MANAGED_WEB_PROTOCOL = 1;
+export const HOST_CI_SELECTION_PROTOCOL = 1;
+export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
+const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
+const REPORT_MAX_BYTES = 32 * 1024 * 1024;
 
 function digest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
@@ -668,6 +674,31 @@ export function validationHostActor({ uid = process.getuid?.(), gid = process.ge
 
 function skipped(name, why) { return { name, exitCode: null, notRun: why, stdoutTail: "", stderrTail: "", diagnosis: why }; }
 
+/** Snapshot only Playwright JSON written by this lane, before another lane can replace it. */
+function webReportSnapshot(root, before, streams) {
+  const reports = {};
+  for (const [index, file] of WEB_REPORT_FILES.entries()) {
+    const source = path.join(root, file);
+    let fd;
+    try {
+      fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.size > BigInt(REPORT_MAX_BYTES)) continue;
+      const version = `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      if (!streams) reports[file] = version;
+      else if (before[file] !== version) {
+        const target = streams.stdout + `.playwright-${index}`;
+        const bytes = Buffer.alloc(Number(stat.size));
+        if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) continue;
+        writeFileSync(target, bytes, { flag: "wx", mode: 0o600 });
+        reports[file] = target;
+      }
+    } catch { /* The runner may fail before it writes a report. Its stream evidence is still available. */ }
+    finally { if (fd !== undefined) closeSync(fd); }
+  }
+  return reports;
+}
+
 /**
  * Execute a committed plan with a non-root child, dedicated state and a port lease for every lane. Workspace
  * preparation runs before requested lanes and leaves each result available to the existing per-lane importer.
@@ -749,7 +780,9 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if (result.exitCode !== 0) { prerequisiteFailure = "dependency install"; prerequisiteDetail = setupFailureDetail(result); }
     }
     if (install && prerequisiteFailure) {
-      return [{ ...skipped(prerequisiteFailure, prerequisiteDetail || prerequisiteFailure), exitCode: 1 }];
+      const failure = { ...skipped(prerequisiteFailure, prerequisiteDetail || prerequisiteFailure), exitCode: 1 };
+      onLane(failure, 0);
+      return [failure];
     }
     const strace = "/usr/bin/strace";
     if (streams && asRoot && process.platform === "linux" && !existsSync(strace) &&
@@ -773,8 +806,11 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         const env = rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root);
         if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
         const options = { cwd: root, env };
+        const before = streamFiles ? webReportSnapshot(root) : {};
         const result = streamFiles ? runLane(...argv, options, streamFiles, limits()) : boundedRun(...argv, options);
-        return { name: lane.name, ...containerResult(result) };
+        const outcome = containerResult(result);
+        const reports = streamFiles && outcome.exitCode !== 0 ? webReportSnapshot(root, before, streamFiles) : null;
+        return { name: lane.name, ...outcome, ...(reports && Object.keys(reports).length ? { reports } : {}) };
       }
       const ports = reserved[index];
       const registry = path.join(home, `control-${index}-${ports.first}-${ports.last}`);
@@ -885,6 +921,9 @@ export function writeHostLaneFiles(root, lanes) {
       // Keep the preflight output in the private metadata, separate from the two empty lane files.
       if (!lane.streamFiles && (lane.exitCode===null && lane.notRun || lane.exitCode!==0 && lane.diagnosis==="Chromium preflight failed")) {
         for (const channel of ["stdout","stderr"]) writeFileSync(path.join(directory,index+"."+channel),"",{flag:"wx",mode:0o600});
+      }
+      for (const [position, report] of WEB_REPORT_FILES.entries()) {
+        if (lane.reports?.[report]) copyFileSync(lane.reports[report], path.join(directory, `${index}.playwright-${position}.json`));
       }
       writeFileSync(path.join(directory,index+".json"),JSON.stringify(saved),{flag:"wx",mode:0o600});
     }
@@ -1053,6 +1092,15 @@ export function mergeHostPhases(plan, setupResults, runRequested) {
 export const hostTimeLine = (result, seconds) =>
   "CLOUD_HOST_LANE_TIME " + JSON.stringify({ name: result.name, exitCode: result.exitCode ?? null, seconds: Math.round(seconds) });
 
+/** Keep the reason for a failed or unstarted lane available even if the reporter stops. */
+export function hostFailureLine(result) {
+  if (result.exitCode === 0) return null;
+  const tail = redactSecrets(result.stderrTail?.trim() || result.stdoutTail?.trim() || "").slice(-220);
+  const detail = [...new Set([result.notRun, result.diagnosis, tail]
+    .filter(Boolean))].join(" ").replace(/[\x00-\x1f\x7f]+/g, " ");
+  return "CLOUD_HOST_LANE_FAILED " + redactSecrets(`${result.name} (exit ${result.exitCode ?? "none"})${detail ? `: ${detail}` : ""}`).slice(0, 332);
+}
+
 /** Validate that runner phases cover each requested lane once, in order, on the prepared checkout. */
 function batchPhases(plan) {
   const requested = plan.lanes.flatMap((lane, index) => lane.prerequisite ? [] : [index]);
@@ -1116,7 +1164,16 @@ if (runsAsScript(import.meta.url)) {
     const ports = path.join(os.tmpdir(), "vibe-cloud-validation-ports");
     const recipeFile = runner + ".provider.json";
     const contract = existsSync(recipeFile) ? JSON.parse(readFileSync(recipeFile, "utf8")) : null;
-    const onLane = (result, seconds) => { const line = hostTimeLine(result, seconds); appendFileSync(runner + ".progress", line + "\n"); emit(line); };
+    const onLane = (result, seconds) => {
+      const failure = hostFailureLine(result);
+      if (failure) {
+        appendFileSync(runner + ".progress", failure + "\n");
+        emit(failure, process.stderr);
+      }
+      const line = hostTimeLine(result, seconds);
+      appendFileSync(runner + ".progress", line + "\n");
+      emit(line);
+    };
     const deadline = phases ? Date.now() + lifecycle.HOST_BATCH_MS : Infinity;
     const setupResults = path.join(directory, "setup-results.json");
     if (phase === "setup") {

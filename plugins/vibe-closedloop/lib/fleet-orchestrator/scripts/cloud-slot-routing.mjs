@@ -132,7 +132,11 @@ function readReceiptKeys(worktree, head, host) {
       try { recipe = JSON.parse(lane.command); } catch { continue; }
       if (recipe?.version !== 1 || !Array.isArray(recipe.job?.steps)) continue;
       for (const step of recipe.job.steps) {
-        if (typeof step.run === "string" && !step.if && !step["continue-on-error"]) keys.add(data.requestDigest + ":" + validationCommandKey(step.run.trim()));
+        if (typeof step.run !== "string" || step.if || step["continue-on-error"]) continue;
+        const stepKey = validationCommandKey(step.run.trim());
+        keys.add(data.requestDigest + ":" + stepKey);
+        // The refusal recorded the submitted request digest; a fresh attempt has its own evidence digest.
+        if (DIGEST.test(data.originalRequestDigest ?? "")) keys.add(data.originalRequestDigest + ":" + stepKey);
       }
     }
   }

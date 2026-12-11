@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
+import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 
 installPnpmHelpFixture();
@@ -1115,4 +1115,14 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const result = parse(log);
   assert.deepEqual(result.lanes.map(({ name, passed }) => ({ name, passed })), [{ name: "test-ci", passed: true }]);
   assert.equal(result.passed, true);
+});
+test("host failures stay visible without a reporter and remove secrets", () => {
+  assert.equal(hostFailureLine({ name: "test", exitCode: 0 }), null);
+  assert.match(hostFailureLine({ name: "control", exitCode: 78, stderrTail: "control-lane: python3 loopback fallback failed" }),
+    /^CLOUD_HOST_LANE_FAILED control \(exit 78\): control-lane: python3 loopback fallback failed$/);
+  assert.match(hostFailureLine({ name: "test", exitCode: null, notRun: "prerequisite install failed" }), /prerequisite install failed/);
+  const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const line = hostFailureLine({ name: "install", exitCode: 17, stderrTail: `fatal: package download failed\nGITHUB_TOKEN=${token}` });
+  assert.match(line, /fatal: package download failed/);
+  assert.ok(!line.includes(token) && !line.includes("\n") && line.length < 400);
 });

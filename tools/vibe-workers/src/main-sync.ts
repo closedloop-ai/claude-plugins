@@ -445,7 +445,7 @@ export function admitMainSyncShare(raw: unknown) {
 
 /** Read-only inventory uses the captured main, never a later tracking-ref value masquerading as its sync base. */
 export function readMainSyncProvenance(worktree: string) {
-  const place = ownedSyncCheckout(worktree);
+  const place = ownedSyncCheckout(worktree, { allowStaleBranch: true });
   const file = join(place.dir, MAIN_SYNC_FILE);
   if (!existsSync(file)) return undefined;
   const state = mainSyncStateSchema.parse(readPrivateJson(file));

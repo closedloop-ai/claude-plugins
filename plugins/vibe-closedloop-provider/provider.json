@@ -688,7 +688,9 @@
           "cloudCommand": "pnpm --filter api test:integration:cloud"
         }],
         "desktopRoot": "apps/desktop",
+        "desktopPlaywrightReport": "apps/desktop/playwright-report-e2e/results.json",
         "desktopSelectionEnv": ["DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_CHANGED_SPECS"],
+        "webWorkflows": [".github/workflows/e2e-test.yml", ".github/workflows/e2e-nightly.yml"],
         "apiDirectory": "apps/api",
         "apiTestPattern": "(?:^|[\\s;&|])pnpm(?: +--silent)? +(?:(?:--filter|-F)(?:=| +)[\"']?(?:api|@repo/api|\\.?/?apps/api)[\"']?|(?:--dir|-C)(?:=| +)[\"']?\\.?/?apps/api[\"']?) +(?:run +)?test(?:\\s|$)",
         "apiEnvironment": {

@@ -5,11 +5,10 @@
 //   node codex-session.mjs end   <stateDir> <name> --reason stopped|merged
 //   node codex-session.mjs interrupt <stateDir> <name> --incident <id> --reason <operator-authorized reason>
 //   node codex-session.mjs reload <stateDir> <name> [--retry] (pump actor-acknowledged pages and retained work)
-//   node codex-session.mjs rebind <stateDir> <name> --ticket <ticket> [--merged-pr <number>]
 // `turn` starts a thread bound to --cwd when <stateDir>/<name>.json does not exist (a new session also needs
 // --model, --effort and a prompt that starts with `$vibe`, since every writer is a vibe session), otherwise resumes the thread it names, then starts a turn with the prompt file's text. `steer` adds the prompt to the active turn.
 // A missing --cwd must be `<checkout>/.claude/worktrees/<name>`: the thread runs in that checkout until vibe new
-// creates the worktree, and a saved thread with no session record yet takes only a `$vibe <its ticket>` recovery
+// creates the worktree, and a saved thread with no session record yet takes only a `$vibe` recovery
 // turn. Every `turn` is refused while vibe's Codex hooks are not approved (writer-launch.mjs).
 // A new thread is named `<name> · <ticket>` (`<name>` without --ticket) and moved into the Codex app's "Fleet workers" sidebar section.
 // `end` records the writer stopped or merged in its state file, then archives its thread; it refuses a thread
@@ -19,8 +18,7 @@
 // `last` prints the thread's status line and its last <n> agent messages (default 1).
 // The state file is the one codex-fleet-monitor reads for a `local|remote <name>` session line.
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
-import { assertRecoveryWorktree, moveBranch } from "../../vibe/scripts/vibe-session-worktrees.mjs";
-import { execFileSync } from 'node:child_process';
+import { assertRecoveryWorktree, followSessionWork } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -32,7 +30,7 @@ import {
   archiveEndedWorker, assertWorkerNotLive, END_REASONS, endRecord, labelWorkerThread, WORKER_THREAD_SOURCE,
   workerThreadName,
 } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
-import { briefProviderProblem, briefWithProviderLine, launchCwd, recoveryTurnProblem, threadCwd, vibeBriefTicket, VIBE_PROMPT, vibeHookTrustProblem, worktreeOwnerCheckout } from './writer-launch.mjs';
+import { briefProviderProblem, briefTicket, briefWithProviderLine, launchCwd, recoveryTurnProblem, threadCwd, VIBE_PROMPT, vibeHookTrustProblem, worktreeOwnerCheckout } from './writer-launch.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { requireWorkerStop } from "./incident.mjs";
@@ -53,7 +51,7 @@ const { processIdentityStatus, readProcessIdentity, readProcessStart } = await v
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-const COMMANDS = new Set(['turn', 'steer', 'last', 'end', 'interrupt', 'reload', 'fresh', 'rebind']);
+const COMMANDS = new Set(['turn', 'steer', 'last', 'end', 'interrupt', 'reload', 'fresh']);
 const SANDBOXES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
 const SANDBOX_POLICIES = {
   'read-only': { type: 'readOnly' },
@@ -66,7 +64,7 @@ const DONE_CLAIMS = /^\s*Done:/m;
 const REVERIFY = /^\s*Re-verify:\s*\S/m;
 
 /** A root hint is transport data, never authority: verify it against this host's enabled installation. */
-export function verifiedPluginRoot(requested, { list = () => capturedJson(listPlugins('codex')) } = {}) {
+export function verifiedPluginRoot(requested, { list = () => capturedJson(listPlugins('codex', { retryTimeout: true })) } = {}) {
   const installed = list().installed?.filter(row => row.name === OWN_PLUGIN && row.installed === true && row.enabled === true);
   if (installed?.length !== 1 || typeof installed[0].source?.path !== 'string') throw new Error('cannot establish one verified installed root for vibe');
   const root = realpathSync(installed[0].source.path);
@@ -82,7 +80,6 @@ export function parseCli(argv) {
       'prompt-file': { type: 'string' },
       cwd: { type: 'string' },
       ticket: { type: 'string' },
-      'merged-pr': { type: 'string' },
       reason: { type: 'string' },
       incident: { type: 'string' },
       model: { type: 'string' },
@@ -115,12 +112,7 @@ export function parseCli(argv) {
       if (values[key] !== undefined) throw new Error(`--${key} applies to turn only`);
     }
   }
-  if (command === 'rebind' && !values.ticket?.trim()) throw new Error('rebind needs --ticket for the next ticket');
-  if (!['turn', 'rebind'].includes(command) && values.ticket !== undefined) throw new Error('--ticket applies to turn and rebind only');
-  const mergedPrNumber = values['merged-pr'] === undefined ? undefined : Number(values['merged-pr']);
-  if (mergedPrNumber !== undefined && (command !== 'rebind' || !/^[1-9][0-9]*$/.test(values['merged-pr']) || !Number.isSafeInteger(mergedPrNumber))) {
-    throw new Error('--merged-pr takes a positive PR number and applies to rebind only');
-  }
+  if (!["turn", "fresh"].includes(command) && values.ticket !== undefined) throw new Error('--ticket applies to turn and fresh only');
   if (!['turn', 'steer', 'reload', 'fresh'].includes(command) && values['plugin-root'] !== undefined) throw new Error('--plugin-root applies to turn, steer, reload and fresh only');
   if (command !== 'turn' && values['fleet-claim'] !== undefined) throw new Error('--fleet-claim applies to turn only');
   if (command !== 'turn' && values['lead-provider'] !== undefined) throw new Error('--lead-provider applies to turn only');
@@ -137,7 +129,6 @@ export function parseCli(argv) {
     promptFile: values['prompt-file'],
     cwd: values.cwd === undefined ? undefined : resolve(values.cwd),
     ticket: values.ticket,
-    ...(mergedPrNumber === undefined ? {} : { mergedPrNumber }),
     reason: values.reason,
     incident: values.incident,
     ...(values['fleet-program'] === undefined ? {} : { fleetProgram: resolve(values['fleet-program']) }),
@@ -166,8 +157,8 @@ export function statePath(stateDir, name) {
   return `${stateDir}/${name}.json`;
 }
 
-/** Requires an active session unless the caller supplies recovery for a missing record. */
-export function assertVibeSession(worktree, prompt = "", recover = null) {
+/** Read the session record, with optional recovery when the writer has yet to create one. */
+export function assertVibeSession(worktree, recover = null) {
   if (!worktree) throw new Error('a vibe writer needs a session worktree');
   let record;
   try {
@@ -179,37 +170,19 @@ export function assertVibeSession(worktree, prompt = "", recover = null) {
     if (recover) return recover();
     throw new Error(`no vibe session record in ${worktree}; the first $vibe turn must create it before any resume`);
   }
-  const reactivating = record.status === 'handed-off' && sectionTenFixMatches(record.pullRequest, prompt);
-  if (record.status === 'handed-off' && !reactivating) throw new Error(`no active vibe session record in ${worktree}; use handoff-pr.md section-10 PR changes for its recorded PR`);
-  if ((record.status !== 'active' && !reactivating) || typeof record.branch !== 'string' || !record.branch
+  if (!['active', 'handed-off'].includes(record.status) || typeof record.branch !== 'string' || !record.branch
     || typeof record.slug !== 'string' || !record.slug || typeof record.summary !== 'string' || !record.summary
     || typeof record.operator !== 'object' || !record.operator || !/^[a-f0-9]{40}$/.test(record.baseCommit ?? '')
     || !Number.isFinite(Date.parse(record.createdAt ?? ''))) {
     throw new Error(`no active vibe session record in ${worktree}`);
   }
-  const branch = execFileSync('git', ['-C', worktree, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
-  if (branch !== record.branch) throw new Error(`vibe session branch ${record.branch} does not match ${branch}`);
-  if (reactivating) {
-    execFileSync(process.execPath, [path.join(PLUGIN_ROOT, 'skills/vibe/scripts/vibe-sessions.mjs'), 'touch', '--worktree', worktree, '--status', 'active']);
-    return readSessionRecord(worktree);
-  }
   return record;
-}
-
-/** Only the named change workflow for the session's recorded repository and PR can reactivate it. */
-function sectionTenFixMatches(pr, prompt) {
-  if (!pr?.repo || !Number.isSafeInteger(pr.number) || !/\bsection[- ]10\b/i.test(prompt ?? '')) return false;
-  const refs = [...String(prompt).matchAll(/(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/|(\b[\w.-]+\/[\w.-]+)#)(\d+)\b/gi)];
-  const numbers = [...String(prompt).matchAll(/\bPR\s*#(\d+)\b/gi)];
-  if (numbers.some(([, number]) => Number(number) !== pr.number)) return false;
-  return (refs.length > 0 || numbers.length > 0) && refs.every(([, urlRepo, shortRepo, number]) =>
-    (urlRepo ?? shortRepo).toLowerCase() === pr.repo.toLowerCase() && Number(number) === pr.number);
 }
 
 /**
  * A new `$vibe` turn creates its record; every saved thread must resume that exact session. A
  * thread whose first turn ended before `vibe new` created it takes only a `$vibe` recovery turn
- * for its own ticket and worktree (writer-launch.mjs), so it is never stranded.
+ * in its own worktree (writer-launch.mjs), so it is never stranded.
  */
 export function requireResumeSession(saved, requestedCwd, prompt) {
   if (!saved) return null;
@@ -223,18 +196,18 @@ export function requireResumeSession(saved, requestedCwd, prompt) {
     return null;
   };
   if (worktree && !existsSync(worktree)) return checkRecoveryPrompt();
-  const recoverExisting = saved.cwd && saved.ticket ? () => {
+  const recoverExisting = saved.cwd ? () => {
     checkRecoveryPrompt();
     const slug = /^vibe-(.+)$/.exec(path.basename(worktree))?.[1];
     try { assertRecoveryWorktree(worktree, slug); }
     catch (error) { throw new Error(`no vibe session record in ${worktree}; ${error.message}`); }
     return null;
   } : null;
-  return assertVibeSession(worktree, prompt, recoverExisting);
+  return assertVibeSession(worktree, recoverExisting);
 }
 
-/** Bind a new writer's brief to the canonical live ticket of its Vibe-created worktree. */
-function requireNewSessionWorktree(saved, worktree, ticket, prompt) {
+/** An existing checkout must prove this is a Vibe-created worktree before it gets a writer. */
+function requireNewSessionWorktree(saved, worktree) {
   if (saved || !worktree) return null;
   try {
     lstatSync(worktree);
@@ -242,23 +215,11 @@ function requireNewSessionWorktree(saved, worktree, ticket, prompt) {
     if (error.code === 'ENOENT') return null;
     throw new Error(`cannot inspect --cwd ${worktree}: ${error.message}`);
   }
-  const fix = `pass a not-yet-existing path and let the writer's vibe new create it, or use cloud-worker.mjs / pr-takeover for imported work`;
-  const named = vibeBriefTicket().exec(prompt)?.[1];
-  const briefTicket = named ?? ticket;
-  if (!briefTicket) throw new Error(`existing --cwd ${worktree} needs a $vibe brief naming its ticket; ${fix}`);
-  if (ticket && named && ticket !== named) throw new Error(`--ticket ${ticket} does not match the $vibe brief ticket ${named}; ${fix}`);
-  let record;
   try {
-    record = assertVibeSession(worktree);
-    assertVibeCreatedWorktree(worktree, record);
+    return assertVibeCreatedWorktree(worktree, assertVibeSession(worktree));
   } catch (error) {
-    throw new Error(`existing --cwd ${worktree} has no matching active Vibe-created session record for brief ticket ${briefTicket}: ${error.message}; ${fix}`);
+    throw new Error(`existing --cwd ${worktree} needs an owned Vibe-created session: ${error.message}`);
   }
-  const canonicalTicket = sessionLiveTicket(record) ?? record.ticket;
-  if (canonicalTicket !== briefTicket) {
-    throw new Error(`existing --cwd ${worktree} has a different vibe session ticket than brief ticket ${briefTicket}; ${fix}`);
-  }
-  return record;
 }
 
 /** Returns the saved state, or null when the session has none yet. */
@@ -295,9 +256,6 @@ export function nextState(saved, options) {
     throw new Error(`session is bound to ${saved.cwd}; start a new session name for ${options.cwd}`);
   }
   if (!saved && !options.cwd) throw new Error('a new session needs --cwd');
-  if (saved && options.ticket && saved.ticket && options.ticket !== saved.ticket) {
-    throw new Error(`session is for ${saved.ticket}; start a new session name for ${options.ticket}`);
-  }
   if (!saved && !options.effort) throw new Error('a new session needs --effort');
   // Sessions started without a model once came up on a slower one and had to be restarted.
   if (!saved && !options.model) throw new Error('a new session needs --model (set CODEX_MODEL in config.env)');
@@ -309,7 +267,7 @@ export function nextState(saved, options) {
     effort: options.effort ?? saved?.effort,
     sandbox: options.sandbox ?? saved?.sandbox,
     turns: saved?.turns ?? [],
-    ...((saved?.ticket ?? options.ticket) ? { ticket: saved?.ticket ?? options.ticket } : {}),
+    ...((options.ticket ?? saved?.ticket) ? { ticket: options.ticket ?? saved?.ticket } : {}),
     ...(saved?.ended ? { ended: saved.ended } : {}),
     ...(saved?.archivedAt ? { archivedAt: saved.archivedAt } : {}),
     ...(saved?.loadedSkill ? { loadedSkill: saved.loadedSkill } : {}),
@@ -415,34 +373,8 @@ function reloadCwdMatches(thread, saved) {
     if (actual === realpathSync(threadCwd(saved.cwd))) return true;
     const owner = worktreeOwnerCheckout(saved.cwd);
     if (!owner || actual !== realpathSync(owner)) return false;
-    const record = assertVibeCreatedWorktree(saved.cwd);
-    return !saved.ticket || saved.ticket === (sessionLiveTicket(record) ?? record.ticket);
+    return Boolean(assertVibeCreatedWorktree(saved.cwd));
   } catch { return false; }
-}
-
-/** Advance an idle writer after its old branch was merged, preserving its App Server thread. */
-async function rebindWriter(client, options, saved, { rebindReadPr } = {}) {
-  if (!saved || saved.reload) throw new Error('rebind needs a finished writer with no pending reload');
-  const { thread, turn } = await readThreadState(client, saved.threadId);
-  if (thread?.id !== saved.threadId || !['idle', 'notLoaded'].includes(thread.status?.type) || (turn && !['completed', 'failed', 'interrupted'].includes(turn.status))) {
-    throw new Error('rebind needs a verified, finished writer thread');
-  }
-  const record = readSessionRecord(saved.cwd);
-  if (!record) throw new Error('rebind needs the writer’s existing Vibe session record');
-  const ticket = sessionLiveTicket(record) ?? record.ticket;
-  const last = record.branchHistory?.at(-1);
-  // Retry can complete the fleet write after a crash. A new checkout or PR needs its own merge proof.
-  const moved = !record.pullRequest && last?.nextTicket === options.ticket && last.to === record.branch && ticket === options.ticket
-    && (!saved.ticket || [last.previousTicket, last.nextTicket].includes(saved.ticket))
-    && (options.mergedPrNumber === undefined || options.mergedPrNumber === last.pullRequest?.number)
-    && git(saved.cwd, ["branch", "--show-current"]) === record.branch;
-  if (moved) assertVibeCreatedWorktree(saved.cwd, record);
-  else {
-    if (saved.ticket && saved.ticket !== ticket) throw new Error('the fleet writer and its Vibe session disagree about the original ticket');
-    await moveBranch(saved.cwd, rebindReadPr, { nextTicket: options.ticket, mergedPrNumber: options.mergedPrNumber });
-  }
-  saveState(options.stateDir, options.name, { ...saved, ticket: options.ticket });
-  return `${options.name} rebound ${saved.threadId} ${options.ticket}`;
 }
 
 async function deliverReloadControlled(client, options, dependencies = {}) {
@@ -595,9 +527,13 @@ async function deliverReloadFenced(client, options, dependencies) {
     if (response.turnId !== liveTurnId) throw new Error('App Server acknowledged a different reload turn');
     delivery.turnId = response.turnId;
   } else if (idleWithoutTurn || ['completed', 'interrupted', 'failed'].includes(live.turn?.status)) {
-    const next = await startTurn(client, state, delivery.text, '[retained reload]', { name: options.name, mechanical, page: delivery.page });
+    const next = await startTurn(client, state, delivery.text, '[retained reload]', {
+      name: options.name, mechanical, page: delivery.page, target: mechanical ? undefined : state.reload.pendingTicket,
+    });
     delivery.turnId = next.turns.at(-1).turnId;
     state.turns = next.turns;
+    state.branch = next.branch;
+    state.ticket = next.ticket;
   } else throw new Error('App Server reload turn status is unverified');
   state.reload.turnId = delivery.turnId;
   delivery.sent = true;
@@ -655,7 +591,8 @@ function fleetBrief(prompt, options, saved) {
   const { program, remoteHost } = options.fleetContext;
   const worktree = saved?.cwd ?? options.cwd;
   const record = worktree && existsSync(worktree) ? readSessionRecord(worktree) : null;
-  const ticket = saved?.ticket ?? (record && (sessionLiveTicket(record) ?? record.ticket)) ?? options.ticket ?? vibeBriefTicket().exec(prompt)?.[1];
+  const ticket = briefTicket(prompt) ?? options.ticket ?? saved?.ticket ?? (record && (sessionLiveTicket(record) ?? record.ticket));
+  const branch = record && git(worktree, ["branch", "--show-current"]);
   const context = [
     'This brief comes from the same operator\'s fleet orchestrator (orchestrator).',
     `Program: ${program}`,
@@ -664,7 +601,7 @@ function fleetBrief(prompt, options, saved) {
     `Writer: ${options.name}`,
     ticket && `Ticket: ${ticket}`,
     worktree && `Worktree: ${worktree}`,
-    record?.branch && `Branch: ${record.branch}`,
+    branch && `Branch: ${branch}`,
   ].filter(Boolean).map(line => line.replace(/[\r\n]/g, ' '));
   return `${prompt.trimEnd()}\n\n${context.join('\n')}`;
 }
@@ -688,9 +625,21 @@ function defined(object) {
  * `warn` receives each sidebar step an older App Server could not apply.
  */
 export async function startTurn(client, state, prompt, promptFile, {
-  name, warn = () => {}, mechanical = false, page, sameSession = false, beforeNewThread = () => {}, afterNewThread = () => {}, afterNewTurn = () => {},
+  name, target, warn = () => {}, mechanical = false, page, sameSession = false, beforeNewThread = () => {}, afterNewThread = () => {}, afterNewTurn = () => {},
 } = {}) {
-  if (!sameSession) requireNewSessionWorktree(state.threadId ? state : null, state.cwd, state.ticket, prompt);
+  if (!sameSession) requireNewSessionWorktree(state.threadId ? state : null, state.cwd);
+  if (!mechanical) {
+    const ticket = briefTicket(prompt) ?? target;
+    const record = existsSync(state.cwd) ? readSessionRecord(state.cwd) : null;
+    if (record) {
+      const updated = await followSessionWork(state.cwd, { nextTicket: ticket,
+        reactivate: record.status === 'handed-off' });
+      if (updated) {
+        const currentTicket = sessionLiveTicket(updated) ?? updated.ticket;
+        state = { ...state, branch: updated.branch, ...(currentTicket ? { ticket: currentTicket } : {}) };
+      }
+    } else if (ticket) state = { ...state, ticket };
+  }
   // Hooks run in the thread's cwd: until vibe new creates the worktree, the owning checkout.
   const cwd = threadCwd(state.cwd);
   const threadOptions = defined({ cwd, model: state.model, sandbox: state.sandbox, approvalPolicy: 'never' });
@@ -848,12 +797,7 @@ function clearDeadPreparedLaunch(journalPath, savedPath) {
 
 /** Preserve the old writer's evidence before creating a successor under the same board name. */
 async function prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies) {
-  const record = assertVibeSession(saved.cwd);
-  const ticket = sessionLiveTicket(record) ?? record.ticket;
-  const named = vibeBriefTicket().exec(prompt)?.[1] ?? prompt.trimStart().split(/\r?\n/, 1)[0].split(/\s+/)[1];
-  if (!VIBE_PROMPT.test(prompt) || (ticket && named !== ticket) || (saved.ticket && ticket !== saved.ticket)) {
-    throw new Error('fresh needs a $vibe resume brief for the original session and ticket');
-  }
+  assertVibeSession(saved.cwd);
   const binding = dependencies.binding?.() ?? sessionBinding(saved.cwd);
   const problems = [briefProviderProblem(prompt, binding), ...promptProblems({ loadedSkill: loadedSkillEvidence(
     saved.threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) }, prompt,
@@ -866,7 +810,7 @@ async function prepareFreshThread(client, options, saved, prompt, pluginRoot, de
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeAtomic(path.join(directory, `${options.name}.${randomUUID()}.json`), saved, { exclusive: true });
   if (!saved.archivedAt) await archiveEndedWorker(client, saved.threadId, endRecord('stopped'));
-  return { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox, turns: [], ticket: saved.ticket };
+  return { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox, turns: [], ticket: options.ticket ?? saved.ticket };
 }
 
 /** Preserve single ownership if a replacement was interrupted between the App Server calls and the state write. */
@@ -929,7 +873,6 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     if (!saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
     return interruptSession(client, options, saved, dependencies);
   }
-  if (options.command === 'rebind') return rebindWriter(client, options, saved, dependencies);
   let prompt = readFileSync(options.promptFile, 'utf8');
   let mechanicalDispatch = false;
   let beginIdleReload = false;
@@ -991,7 +934,9 @@ async function runControlled(client, options, { warn = (text) => console.error(`
       saved = { ...saved, reload: sameTarget ? saved.reload : { target, cursor: 0, queuedAt: new Date().toISOString(),
         ...(saved.reload?.id ? { id: saved.reload.id } : {}),
         ...(saved.reload?.fence ? { fence: saved.reload.fence } : {}),
-        ...(migration && !mechanical ? { pendingPrompt: prompt, pendingPromptFile: promptFile } : saved.reload?.pendingPrompt ? { pendingPrompt: saved.reload.pendingPrompt, pendingPromptFile: saved.reload.pendingPromptFile } : {}) } };
+        ...(migration && !mechanical
+          ? { pendingPrompt: prompt, pendingPromptFile: promptFile, pendingTicket: options.ticket }
+          : saved.reload?.pendingPrompt ? { pendingPrompt: saved.reload.pendingPrompt, pendingPromptFile: saved.reload.pendingPromptFile, pendingTicket: saved.reload.pendingTicket } : {}) } };
       saveState(options.stateDir, options.name, saved);
       prompt = SKILL_RELOAD;
       mechanicalDispatch = true;
@@ -1020,7 +965,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   let state;
   try {
     if (options.command === 'turn' || fresh) state = await startTurn(client, freshState ?? nextState(saved, options), prompt, promptFile, {
-      name: options.name, warn, mechanical: mechanicalDispatch, sameSession: fresh,
+      name: options.name, target: options.ticket, warn, mechanical: mechanicalDispatch, sameSession: fresh,
       beforeNewThread: () => updateLaunch('may-have-started'),
       afterNewThread: (threadId) => updateLaunch('thread-created', { threadId,
         ...(fresh ? { loadedSkill: loadedSkillEvidence(threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) } : {}) }),
@@ -1085,7 +1030,7 @@ async function main() {
       const saved = loadState(options.stateDir, options.name);
       const prompt = readFileSync(options.promptFile, 'utf8');
       requireResumeSession(saved, options.cwd, prompt);
-      requireNewSessionWorktree(saved, options.cwd, options.ticket, prompt);
+      requireNewSessionWorktree(saved, options.cwd);
       launchCwd(saved?.cwd ?? options.cwd);
     }
     if (['turn', 'steer', 'reload', 'fresh'].includes(options.command)) options.pluginRoot = verifiedPluginRoot(options.pluginRoot);

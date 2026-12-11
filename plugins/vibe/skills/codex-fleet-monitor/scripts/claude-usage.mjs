@@ -12,18 +12,18 @@
 // imported into the Codex app's sidebar as an "Imported session" chat.
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { highUsagePercent, usageBand } from './ratelimit.mjs';
-import { recordUsageReading } from './usage-state.mjs';
+import { claudeFallback, DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS, recordUsageReading, writeUsageText } from './usage-state.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 
 const LINE = /^\s*Current (session|week \(all models\)):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$/gim;
-export const DEFAULT_INTERVAL_SECONDS = 600;
+export const DEFAULT_INTERVAL_SECONDS = DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS;
 export const USAGE_ARGS = Object.freeze(['-p', '--no-session-persistence', '/usage']);
 
 /** The session and all-models weekly percentages and reset times in `/usage` output, or null when absent. */
@@ -47,9 +47,23 @@ export function claudeUsageLine(label, usage, high = highUsagePercent(), metadat
   return `claude-usage ${label} session=${band(usage.session)} week=${band(usage.week)}${resets}${suffix}`;
 }
 
-function cachedLine(file, maxAgeSeconds, now = Date.now()) {
+/** Convert the documented timeout to Node timer milliseconds. */
+export function usageTimeoutMilliseconds(seconds) {
+  const milliseconds = Number(seconds) * 1000;
+  return Number.isInteger(milliseconds) && milliseconds > 0 && milliseconds <= 2_147_483_647 ? milliseconds : 90_000;
+}
+
+function cachedLine(file, label, maxAgeSeconds, now = Date.now()) {
   try {
-    if ((now - statSync(file).mtimeMs) / 1000 < maxAgeSeconds) return readFileSync(file, 'utf8').trim();
+    const age = now - statSync(file).mtimeMs;
+    if (age < 0 || age >= maxAgeSeconds * 1000) return null;
+    const line = readFileSync(file, 'utf8').trim();
+    if (!line.startsWith(`claude-usage ${label} `)) return null;
+    if (line.includes(' failed=')) {
+      const goodAge = now - Date.parse(/ read=(\S+)/.exec(line)?.[1]);
+      if (!(goodAge >= 0 && goodAge < maxAgeSeconds * 2000)) return null;
+    }
+    return line;
   } catch {}
   return null;
 }
@@ -66,19 +80,28 @@ function main() {
   }
   const resolved = resolveWorkDir(workDir).dir;
   const file = join(resolved, 'claude-usage.txt');
-  const interval = Number(process.env.CLAUDE_USAGE_SECONDS) > 0 ? Number(process.env.CLAUDE_USAGE_SECONDS) : DEFAULT_INTERVAL_SECONDS;
-  let line = cachedLine(file, interval);
+  const configuredInterval = Number(process.env.CLAUDE_USAGE_SECONDS);
+  const interval = Number.isFinite(configuredInterval) && configuredInterval > 0 ? configuredInterval : DEFAULT_INTERVAL_SECONDS;
+  let line = cachedLine(file, label, interval);
   if (!line) {
     let output = '';
     try {
-      output = execFileSync(process.env.CLAUDE_BIN || 'claude', USAGE_ARGS, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000 });
+      output = execFileSync(process.env.CLAUDE_BIN || 'claude', USAGE_ARGS, {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: usageTimeoutMilliseconds(process.env.CLAUDE_USAGE_TIMEOUT_SECONDS), killSignal: 'SIGKILL',
+      });
     } catch {}
     const usage = parseUsage(output);
     const readAt = new Date().toISOString();
     const source = values.source ?? 'claude-usage';
-    line = claudeUsageLine(label, usage, highUsagePercent(), { readAt, source });
-    recordUsageReading(resolved, { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line });
-    writeFileSync(file, `${line}\n`);
+    const raw = claudeUsageLine(label, usage, highUsagePercent(), { readAt, source });
+    line = recordUsageReading(resolved, { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw },
+      (entry) => {
+        const fallback = claudeFallback(entry, interval);
+        const display = fallback ? `${fallback.line} failed=${entry.latest.readAt}` : entry.latest.line;
+        writeUsageText(file, `${display}\n`);
+        return display;
+      });
   }
   console.log(line);
 }

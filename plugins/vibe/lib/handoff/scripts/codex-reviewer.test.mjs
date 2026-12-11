@@ -647,6 +647,58 @@ test("AC-1, AC-5, AC-7: the shipped launcher requires the selected model and ref
   }
 });
 
+test("the shipped reviewer launches after an accepted review and recognizes a hyphenated graph server", t => {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "review-ruling-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const directory = path.join(home, "programs", "fixture");
+  mkdirSync(directory, { recursive: true });
+  const { input, readHelper } = reviewFixture(t, { directory });
+  writeFileSync(input.capabilities, JSON.stringify([{ name: "mcp__test-graph__code_symbols", service: "graph", access: "read", operation: "code_symbols" }]));
+  const target = "TASK-42";
+  const ledger = path.join(directory, "helpers.json");
+  writeFileSync(ledger, JSON.stringify({ previous: {
+    kind: "reviewer", ticket: target, worktree: input.worktree, acceptedAt: "2026-12-08T16:00:00Z",
+  } }));
+  const rulings = path.join(directory, "rulings.md");
+  writeFileSync(rulings, [
+    "- Ruling 2026-12-08 (operator message: chat 16:00): One final review round per PR.",
+  ].join("\n") + "\n");
+  writeFileSync(input.brief, formatReviewContext("TASK-42", path.join(directory, "review-ticket.json"), rulings));
+
+  // Replace only the App Server connection boundary in the spawned CLI.
+  // The launcher, rulings checks, helper subprocess and turn lifecycle are real.
+  const preload = path.join(home, "fake-review-transport.mjs");
+  const stub = `
+    import { reviewClientFixture } from ${JSON.stringify(new URL("./codex-reviewer-test-support.mjs", import.meta.url).href)};
+    export function AppServerClient() { return reviewClientFixture(${JSON.stringify(input.worktree)}).client; }
+    export function managedDaemon() { return { socketPath: "fixture" }; }
+    export async function initializeClient() {}
+  `;
+  writeFileSync(preload, `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith("/core-client-process.mjs") && context.parentURL?.endsWith("/codex-review-runtime.mjs")) {
+        return { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(stub))}, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    } });
+  `);
+  writeFileSync(path.join(home, "codex"), "#!/bin/sh\nexit 97\n", { mode: 0o700 });
+  // Give the isolated ledger a process identity even when ps is sandboxed.
+  writeFileSync(path.join(home, "ps"), `#!/bin/sh
+if [ "$1 $2 $3" = "-o lstart=,command= -p" ]; then printf 'Thu Dec 10 16:00:00 2026 fixture-%s\\n' "$4"; else exit 1; fi
+`, { mode: 0o700 });
+  const cli = fileURLToPath(new URL("../../../skills/vibe/scripts/dist/codex-reviewer.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", preload, cli, "run", "--orch-dir", directory,
+    "--helper", input.helper, "--worktree", input.worktree, "--role", input.role, "--model", input.model,
+    "--capabilities", input.capabilities, "--brief", input.brief, "--target", target],
+  { encoding: "utf8", env: { ...process.env, HOME: home, PATH: home + path.delimiter + process.env.PATH }, timeout: 20_000 });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.equal(readHelper().reviewCriteria.ticket, target);
+  const { report } = JSON.parse(result.stdout);
+  assert.equal(JSON.parse(readFileSync(report, "utf8")).completion.turnId, "turn-1");
+});
+
 function criticFixture(t, options) {
   const fixture = reviewFixture(t, options);
   const { input } = fixture;

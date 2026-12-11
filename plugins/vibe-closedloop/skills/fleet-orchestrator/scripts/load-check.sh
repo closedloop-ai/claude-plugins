@@ -6,6 +6,20 @@
 # A load above four times the core count is never admitted. --evaluate exposes the pure policy for tests;
 # fleet.sh never passes it, so a heavy slot always uses this machine's OS reading.
 set -euo pipefail
+if [ "${1:-}" = --wait-seconds ]; then
+  [ "$#" -eq 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || exit 2
+  deadline=$((SECONDS + $2))
+  cadence=${SLOT_LOCK_POLL_SECONDS:-20}
+  [[ "$cadence" =~ ^[1-9][0-9]*$ ]] || cadence=20
+  while :; do
+    reason=0
+    bash "$0" || reason=$?
+    [ "$reason" -eq 4 ] || exit "$reason"
+    left=$((deadline - SECONDS))
+    [ "$left" -gt 0 ] || exit 4
+    if [ "$left" -lt "$cadence" ]; then sleep "$left"; else sleep "$cadence"; fi
+  done
+fi
 if [ "${1:-}" = --evaluate ]; then
   [ "$#" -eq 3 ] || { echo "Usage: load-check.sh [--evaluate <load1> <cores>]" >&2; exit 2; }
   reading="$2 $3"

@@ -133,7 +133,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { boundEvidenceReader, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
-const { readSessionRecord, sessionRecordPath } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { assertVibeCreatedWorktree, readSessionRecord, sessionRecordPath } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { parseLeadBinding, sessionBinding, useProofBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
@@ -203,9 +203,7 @@ const result = withStableSource(worktree, (source) => {
   const record = readSessionRecord(worktree);
   let verifiedDefault;
   const prototype = isOwnedPrototypeSession(record, branch);
-  if (!branch.startsWith(BRANCH_PREFIX) && !prototype) {
-    fail(`${worktree} is on ${branch}, not a vibe branch (${BRANCH_PREFIX}*).`);
-  }
+  if (!branch.startsWith(BRANCH_PREFIX) && !prototype) assertVibeCreatedWorktree(worktree, record);
 
   let publicationProblem;
   if (prototype) {

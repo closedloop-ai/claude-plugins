@@ -4,6 +4,35 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.142
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 870 words shorter than v1.1.141. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15827: Remove review-round limits and apply the same verification to findings on every round. Match observed graph calls from hyphenated Codex server names.
+- ISS-15827: Let fleet writers follow the checked-out branch and brief ticket while keeping session history. Remove the manual branch and ticket reassignment commands.
+- ISS-15827: Put the fleet reload first in Claude Code's compaction summary and preserve open numbered questions, worker threads and heads, and outstanding promises.
+- ISS-15827: Show local board status while provider probes are pending, and refresh stale worker-check findings when an ETA changes.
+- Fleet: fleet.sh keeps a 120-second plugin inventory budget instead of failing every turn on a slow `codex plugin list` (ISS-13844).
+- Fleet: `fleet.sh remote slot heavy` runs detached, so a dropped ssh session no longer kills the heavy run (ISS-14027).
+- Fleet: the watcher's Claude usage read survives a slow /usage (ISS-13821). A same-owner run holding a heavy slot no longer deadlocks on frozen-render's own slot request (ISS-13773).
+- Fleet: a Claude worker's whole report is kept when its structured result fails (ISS-14035). A restored Claude writer keeps its granted graph tools (ISS-13802).
+- Fleet: partial fixes for WRITER_BUSY and launcher setup (ISS-14116), the turn cap while checks wait on load (ISS-14106), default-branch resolution (ISS-14022) and stale chat bindings (ISS-14036).
+- ISS-15827: Honor the portable cloud runner's `runtimeTool` pin, verify the exact host files and declared protocols before dispatch, and record the selected host SHA. Run one lane per session on hosts that predate batching and give the capability re-pin command when a required protocol has no fallback.
+- ISS-15827: Start fresh cloud attempts after failure, absent results or abandonment. Keep each attempt's receipt and result ref, and support evidence follow-up on finished validation sessions.
+- ISS-15827: Surface cloud tooling, setup and publication failures with redacted output, failed test names and the first error. Publish bounded Playwright report evidence alongside the outcome. When workflow or Playwright diagnostics are incomplete, identify the session and private stream receipts in an explicit unavailable status.
+- ISS-15827: Identify occupied, cooling-down and unresolved Claude routine slots separately when validation must wait for capacity.
+- ISS-15827: Preserve an early batch-tooling exit 78 as `CLOUD_HOST_BATCH_UNAVAILABLE` with the reported host SHA and every lane marked unrun, even when Claude reports success without a result branch.
+- ISS-15827: Accept committed CI web smoke, changed-spec, quarantine, shard and direct spec selections, plus grouped Desktop specs through the displayless workflow.
+- ISS-15827: Use provider-configured workflow files for cloud web test selection and a provider-configured path for Desktop Playwright reports.
+
+### vibe-closedloop-provider v1.0.20
+
+#### Changed
+
+- Document cloud validation retries, host protocol compatibility, evidence follow-up and CI E2E selectors (ISS-15827).
+
 ### vibe v1.1.141
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.140, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.

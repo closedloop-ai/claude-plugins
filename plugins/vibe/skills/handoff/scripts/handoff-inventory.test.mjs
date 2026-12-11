@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { git, runNode } from "../../vibe/scripts/test-fixtures.mjs";
 import { writeCheckoutFile as write } from "../../vibe/scripts/test-fixtures.mjs";
+import { followSessionWork } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { moveCriterion, resolveFrozenStoryMoves, ticketMoveCriteria } from "./frozen-story-moves.mjs";
 import { storybookSchemeOf } from "./storybook-taxonomy.mjs";
 
@@ -19,6 +20,16 @@ test("frontend-only work reports no backend change", (t) => {
   assert.equal(result.status, 0, JSON.stringify(result.json));
   assert.equal(result.json.backendChanged, false);
   assert.deepEqual(result.json.backendFiles, []);
+});
+
+test("handoff policy reads an owned session after its branch is renamed", async t => {
+  const { home, worktree } = setup(t, "rename");
+  git(worktree, ["branch", "-m", "renamed"], home);
+  await followSessionWork(worktree);
+  const result = runNode(INVENTORY, ["--worktree", worktree, "--phase", "policy"], home);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.json.branch, "renamed");
+  assert.equal(result.json.sessionSlug, "rename");
 });
 
 test("backend work is allowed and reported for the full checks", (t) => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { bindProvider, git, makeCheckout, makeHome, runNode } from "./test-fixtures.mjs";
 import { assertVibeCreatedWorktree } from "../../../lib/vibe/scripts/session-record.mjs";
 import { readMainSyncProvenance } from "./dist/main-sync.mjs";
-import { baseBranch, moveBranch, requireTicketBranch } from "./vibe-session-worktrees.mjs";
+import { baseBranch, followSessionWork, requireTicketBranch } from "./vibe-session-worktrees.mjs";
 
 const cli = fileURLToPath(new URL("./vibe-sessions.mjs", import.meta.url));
 
@@ -22,7 +22,6 @@ test("sessions use the remote default and honor the explicit base override", t =
 
 for (const [args, expected] of [
   [["new", "--adopt-branch", "vibe/example"], /requires.*ticket/i],
-  [["move-branch"], /worktree is required/i],
   [["repair-mode"], /worktree is required/i],
 ]) {
   test(`session CLI registers ${args[0]} ${args[1] ?? ""}`, t => {
@@ -88,8 +87,8 @@ test("a stale retained checkout uses the recipe in the fetched base and can repa
   assert.equal(readMainSyncProvenance(worktree), undefined, "main-sync can resolve the repaired owned checkout");
 });
 
-test("the branch move refuses an open PR and retains evidence from the exact merged head", async t => {
-  const { home, repo } = checkout(t, "https://github.com/example/project.git");
+test("session bookkeeping archives the previous PR after a branch change", async t => {
+  const { home, repo } = checkout(t);
   const result = runNode(cli, ["new", "--repo", repo, "--slug", "old", "--summary", "Work", ...operatorArgs], home);
   assert.equal(result.status, 0, result.json.error);
   const { worktree, branch, baseCommit } = result.json.session;
@@ -97,19 +96,19 @@ test("the branch move refuses an open PR and retains evidence from the exact mer
   const pr = { repo: "example/project", number: 5, head: baseCommit };
   const file = path.join(privateDir, "vibe-session.json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), status: "handed-off", pullRequest: pr }));
-  git(worktree, ["switch", "-qc", "vibe/follow-up"], home);
-  await assert.rejects(moveBranch(worktree, () => ({ ...pr, branch, state: "OPEN" })), /must match a merged pull request/);
-  assert.equal(JSON.parse(readFileSync(file)).branch, branch);
-  const receipt = path.join(privateDir, "vibe-main-sync.json");
-  writeFileSync(receipt, "{}");
-  const moved = await moveBranch(worktree, () => ({ ...pr, branch, state: "MERGED" }));
-  assert.equal(moved.status, "active");
-  assert.equal(moved.branch, "vibe/follow-up");
-  assert.equal(moved.branchHistory[0].from, branch);
-  assert.equal(moved.branchHistory[0].to, moved.branch);
+  git(worktree, ["switch", "-qc", "follow-up"], home);
+  writeFileSync(path.join(privateDir, "vibe-main-sync.json"), "{}");
+
+  const current = await followSessionWork(worktree);
+  assert.equal(current.status, "active");
+  assert.equal(current.branch, "follow-up");
+  assert.deepEqual(current.branchHistory.map(({ from, to, pullRequest }) => ({ from, to, pullRequest })),
+    [{ from: branch, to: current.branch, pullRequest: pr }]);
   assert.equal(readFileSync(path.join(privateDir, `vibe-main-sync-5-${baseCommit}.json`), "utf8"), "{}");
   assert.doesNotThrow(() => assertVibeCreatedWorktree(worktree));
-  assert.equal(readMainSyncProvenance(worktree), undefined);
+  const listed = runNode(cli, ["list", "--repo", repo], home);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.ok(listed.json.sessions.some(session => session.branch === current.branch && session.worktree === worktree));
 });
 
 test("adoption verifies the exact linked ticket, repository and branch without a PR", async () => {

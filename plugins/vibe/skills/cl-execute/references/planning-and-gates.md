@@ -510,7 +510,7 @@ through the [Discovery Routes](../SKILL.md#discovery-routes).
     private path for its review file (the ticket's private evidence directory
     from Execution step 12 in
     [implementation-review-pr.md](implementation-review-pr.md)).
-    Two review generations are for finished code before the PR, not for plans.
+    The coordinated code review applies to finished code.
     After the single plan
     review, verify each finding against the code before acting on it. Fix
     outline-level findings in the plan: a wrong premise or root cause, a

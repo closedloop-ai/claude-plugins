@@ -485,7 +485,7 @@ for it.
 
 ### Finding a session to resume
 
-When the previous pull request merged and the person wants to continue, have the writer check out a follow-up Vibe branch from the current default branch in the same worktree. Run the `vibe-sessions.mjs move-branch` command with that worktree before resuming.
+For follow-up work, continue in the owned worktree. The fleet turn records the current branch and the brief's ticket.
 
 Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
 (it uses the remembered checkout).
@@ -513,13 +513,7 @@ Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
   - the fixes are pushed to the same branch (never forced);
   - the pull request body is refreshed from the session record;
   - each review thread is answered with the fixing commit and resolved once
-    fixed, in round one. One review round per pull request, only while an
-    operator's single-review ruling is in force (otherwise every valid thread
-    is fixed, every round): a thread raised
-    after the round-one fixes are pushed is never fixed in it; a valid one
-    becomes a criterion on the pull request's one follow-up ticket
-    (`scripts/review-followup.mjs`), and the thread gets that ticket's link
-    (or why it is invalid) and is resolved, so it never blocks the merge.
+    its fix is verified. Apply the same process to each new thread.
   When recording this sequence, name `vibe-guardrails-reviewer`, the pull
   request body, and the fixing commit explicitly rather than paraphrasing those
   required steps away.
