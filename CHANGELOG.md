@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.141
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+- Cloud worker: a stale Claude cloud pin now names the working environment and the exact pin command, in both `check` and create refusals (ISS-15234).
+- Cloud worker: an optional implementation plan is bound into both cloud briefs, and the imported Claude result ref is lease-deleted after import, with a retry from its receipt (ISS-14438, ISS-14165).
+- Evals: the isolated Codex writer's model is pinned in configuration, not the prompt (ISS-13759). Upgrade evals keep sanitized Claude install diagnostics (ISS-14210).
+- Evals: one pass per arm, then reruns only of cases that disagree, shared across both runners (ISS-14072). Retained verdicts were compared for the 1.1.114 failures (ISS-15025), and per-phase cost was accounted for ISS-15023.
+
 ### vibe v1.1.139
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.138. The count excludes the generated ClosedLoop edition.
