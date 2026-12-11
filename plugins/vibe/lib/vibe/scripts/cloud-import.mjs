@@ -14,7 +14,7 @@ import { readReviewReceipts, gatePath, handoffGateProblem } from "../../handoff/
 import { decisionTableProblems } from "../../handoff/scripts/decision-table-gate.mjs";
 import { reviewReceiptProblems, verifiedReviewModel } from "../../handoff/scripts/review-receipts.mjs";
 import { provenanceProblem } from "./cloud-repository.mjs";
-import { validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
+import { claudeRunState, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { FABLE_REVIEW_MODELS } from "./review-models.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
 import { findRun } from "./cloud-validation-admission.mjs";
@@ -208,7 +208,7 @@ function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
 export function cleanImportedResultBranch(request, receipt, { run = runCommand, repository = verifyRepository } = {}) {
   if (receipt?.provider !== "claude" || !existsSync(importWitnessPath(request.worktree))) return null;
   const branch = receipt.resultBranch;
-  if (branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun) ||
+  if (branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun, receipt.resultNonce) ||
       !/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch)) return null;
   const dispatchRepository = receipt.resultRepository ?? request.repository;
   if (!dispatchRepository) return { branch, status: "pending", reason: "the dispatch did not record its repository" };
@@ -219,22 +219,62 @@ export function cleanImportedResultBranch(request, receipt, { run = runCommand, 
     if (!isDeepStrictEqual(receipt, JSON.parse(receiptBytes.toString("utf8"))) ||
       !importMatchesReceipt(witness, receipt, request.ticket, receiptBytes)) return null;
     commit = witness.result.commit;
-    const remote = `https://github.com/${repository(request.worktree, dispatchRepository)}.git`;
-    const ref = `refs/heads/${branch}`;
-    const gitRemote = (...args) => run("git", ["-C", request.worktree, ...args],
-      { cwd: request.worktree, timeout: COMMAND_MS });
-    const observed = gitRemote("ls-remote", "--exit-code", "--refs", remote, ref);
-    if (observed.status === 2) return { branch, commit, status: "removed" };
-    if (observed.status !== 0) return { branch, commit, status: "pending", reason: "could not read the remote result ref" };
-    if (observed.stdout.trim() !== `${commit}\t${ref}`) {
-      return { branch, commit, status: "pending", reason: "the remote tip differs from the imported commit" };
-    }
-    const removed = gitRemote("push", `--force-with-lease=${ref}:${commit}`, remote, `:${ref}`);
-    return removed.status === 0 ? { branch, commit, status: "removed" }
-      : { branch, commit, status: "pending", reason: "the leased result ref deletion failed" };
+    return removeResultRef(request, { branch, commit, dispatchRepository, run, repository,
+      changedTip: "the remote tip differs from the imported commit" });
   } catch {
     return { branch, commit, status: "pending", reason: commit
       ? "could not reach the verified dispatch repository" : "could not read the dispatch receipt and import witness" };
+  }
+}
+
+function removeResultRef(request, { branch, commit, dispatchRepository, run, repository, changedTip }) {
+  const remote = `https://github.com/${repository(request.worktree, dispatchRepository)}.git`;
+  const ref = `refs/heads/${branch}`;
+  const gitRemote = (...args) => run("git", ["-C", request.worktree, ...args], { cwd: request.worktree, timeout: COMMAND_MS });
+  const pending = (reason) => ({ branch, commit, status: "pending", reason });
+  const observed = gitRemote("ls-remote", "--exit-code", "--refs", remote, ref);
+  if (observed.status === 2) return { branch, commit, status: "removed" };
+  if (observed.status !== 0) return pending("could not read the remote result ref");
+  const [tip, name, ...rest] = observed.stdout.trim().split("\t");
+  if (name !== ref || rest.length || !/^[0-9a-f]{40}$/.test(tip)) return pending("could not verify the remote result ref");
+  if (commit && tip !== commit) return pending(changedTip);
+  commit = tip;
+  const removed = gitRemote("push", `--force-with-lease=${ref}:${commit}`, remote, `:${ref}`);
+  return removed.status === 0 ? { branch, commit, status: "removed" } : pending("the leased result ref deletion failed");
+}
+
+/**
+ * Clean a discarded Claude attempt only after its provider run stops publishing.
+ * Legacy names carry no ownership proof. A failed delete retains the observed tip for retry.
+ */
+export function cleanUnimportedResultBranch(request, receipt, { remote, run = runCommand, repository = verifyRepository } = {}) {
+  if (receipt.provider !== "claude" || receipt.requestDigest !== requestDigest(request)) return null;
+  if (receipt.branchCleanup?.status === "removed") return receipt.branchCleanup;
+  const { resultBranch: branch, resultNonce: nonce, resultRepository: dispatchRepository } = receipt;
+  const commit = receipt.branchCleanup?.commit ?? null;
+  const pending = (reason) => ({ branch, commit, status: "pending", reason });
+  if (!/^[0-9a-f]{32}$/.test(nonce ?? "") || branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun, nonce)) {
+    return pending("the dispatch has no owned result ref");
+  }
+  if (!dispatchRepository) return pending("the dispatch did not record its repository");
+  try {
+    const deadline = Date.now() + 3000;
+    const read = (action, input) => {
+      const timeout = deadline - Date.now();
+      if (timeout <= 0) throw new Error("cleanup provider read timed out");
+      return remote(action, input, { timeout, retryTimeouts: false });
+    };
+    const live = findRun(read, receipt.routineId, receipt.runId ?? receipt.taskId, receipt.sessionId);
+    // A fresh read can report completed while the backing cloud session is still running.
+    if (!live || !TERMINAL.has(claudeRunState(live).status)) return pending("the provider run has no confirmed terminal state");
+  } catch {
+    return pending("could not verify the provider run state");
+  }
+  try {
+    return removeResultRef(request, { branch, commit, dispatchRepository, run, repository,
+      changedTip: "the remote tip differs from the prior cleanup attempt" });
+  } catch {
+    return pending("could not reach the verified dispatch repository");
   }
 }
 
