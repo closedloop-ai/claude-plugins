@@ -26,10 +26,10 @@ export function slowRows(board, threads, now) {
     .map(([name, row]) => ({ name, minutes: Math.floor((now - Date.parse(row.headAt)) / 60_000), threads: threads[name] }));
 }
 
-/** Duties whose owner is not a board writer and not a started, unstopped helper. */
+/** Duties without the orchestrator, a board writer, or a running helper as owner. */
 export function unownedDuties(board, helpers) {
   return Object.entries(board.duties).flatMap(([duty, { owner }]) => {
-    if (board.writers[owner]) return [];
+    if (owner === "orchestrator" || board.writers[owner]) return [];
     const helper = helpers[owner];
     if (helper?.startedAt && !helper.stoppedAt) return [];
     return [{ duty, owner, why: helper?.stoppedAt ? `stopped ${helper.stoppedAt}` : "is not a writer or a running helper" }];

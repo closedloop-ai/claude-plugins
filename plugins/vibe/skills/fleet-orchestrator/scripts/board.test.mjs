@@ -247,6 +247,31 @@ test('writer assignment uses the selected option in the recorded operator answer
   assert.equal(saved.separations.at(-1).source.source, "chat 11:27");
 });
 
+test('a separate writer can cite a complete operator ruling line for its ticket', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  assert.equal(run([dir, 'writer', 'primary', '--tickets', 'ISS-1']).status, 0);
+  const ruling = '- Ruling 2026-12-10 (operator message: chat): "Ship the follow-up separately" for ISS-1';
+  const log = path.join(dir, 'rulings.md');
+  const assign = (reason, writer = 'follow-up') => run([dir, 'writer', writer, '--tickets', 'ISS-1', `--separate-reason=${reason}`]);
+  for (const line of [ruling.replace('ISS-1', ticket => `${ticket}0`), ruling.replace(': chat', ': orchestrator')]) {
+    writeFileSync(log, line + '\n');
+    assert.match(assign(line).stderr, /must quote an operator ruling/);
+  }
+  writeFileSync(log, '```md\n' + ruling + '\n```\n');
+  assert.match(assign(ruling).stderr, /must quote an operator ruling/);
+  writeFileSync(log, ruling + '\n');
+  assert.match(assign(ruling.replace('Ship', 'Land')).stderr, /must quote an operator ruling/);
+  const admitted = assign(ruling);
+  assert.equal(admitted.status, 0, admitted.stderr);
+  const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  assert.equal(saved.separations.at(-1).reason, ruling);
+  assert.equal(saved.separations.at(-1).source.source, 'chat');
+  const wordsAndScope = '"Ship the follow-up separately" for ISS-1';
+  writeFileSync(log, ruling.replace(': chat', '') + '\n');
+  const withoutLocator = assign(wordsAndScope, 'another-follow-up');
+  assert.equal(withoutLocator.status, 0, withoutLocator.stderr);
+});
+
 test('DT 08 AC-8 refuses overlapping board admission, records a separate reason, and allows a fold', (t) => {
   for (const kind of ['files', 'surfaces', 'collisions', 'historyFiles', 'prd']) {
     const dir = tempDir(t, { initializedRulings: true });
@@ -619,6 +644,18 @@ test('a standing duty whose owner is stopped or unknown is UNOWNED-DUTY, and its
   assert.equal(helpers(['stopped', 'main-ci-watch']).status, 0, 'once the duty moved, the old owner stops');
   assert.equal(run([dir, 'duty', 'main-health', '--owner', 'main-ci-watch']).status, 0);
   assert.match(run([dir, 'status']).stdout, /^UNOWNED-DUTY main-health owner main-ci-watch stopped /m);
+});
+
+test('the orchestrator can own green watch and status sweep without a writer or helper row', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  writeFileSync(path.join(dir, 'config.env'), 'REQUIRED_DUTIES="green-watch status-sweep"\n');
+  for (const duty of ['green-watch', 'status-sweep']) {
+    const result = run([dir, 'duty', duty, '--owner', 'orchestrator']);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const status = run([dir, 'status']);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
+  assert.doesNotMatch(status.stdout, /^(?:UNOWNED|MISSING)-DUTY /m);
 });
 
 test('a Codex writer with no push for 30 minutes on a PR with unresolved human threads is SLOW', (t) => {
@@ -1143,6 +1180,65 @@ test("settled fleet watcher reports a locally completed writer with no remote br
   assert.doesNotMatch(run([dir, "watch-lines", "--now", "2026-11-20T10:01:00Z"]).stdout, /HANDOFF-MISSING/);
   const late = run([dir, "watch-lines", "--now", "2026-11-20T11:00:00Z"]);
   assert.match(late.stdout, /HANDOFF-MISSING w/);
+});
+
+test('a live writer moves to a same-ticket follow-up after GitHub verifies the old PR merged', (t) => {
+  const dir = tempDir(t);
+  const repo = 'example/widgets';
+  const oldBranch = 'vibe/original';
+  const newBranch = 'vibe/follow-up';
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const worktree = path.join(dir, 'checkout');
+  const git = (...args) => execFileSync('git', ['-C', worktree, ...args]);
+  mkdirSync(worktree);
+  git('init', '-q', '-b', oldBranch);
+  git('-c', 'user.name=Test', '-c', 'user.email=test', 'commit', '--allow-empty', '-qm', 'initial');
+  const writer = [dir, 'writer', 'live'];
+  const started = run([...writer, '--tickets', 'ISS-1', '--runtime', 'codex', '--worktree', worktree,
+    '--repo', repo, '--pr', '41', '--head', oldHead, '--status', 'DONE']);
+  assert.equal(started.status, 0, started.stderr);
+  writeFileSync(path.join(dir, 'sessions.txt'), 'local live\n');
+  assert.match(run([...writer, '--retired', '--pr', '41']).stderr, /active or unverified session still owns the writer/);
+
+  const file = path.join(dir, 'board.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const board = read();
+  Object.assign(board.writers.live, {
+    ready: oldHead, readyHeads: [oldHead], visualQa: { head: oldHead }, trustedBase: { oid: 'c'.repeat(40) },
+    mergeListed: { head: oldHead }, mergeHold: { reason: 'waiting for QA' },
+  });
+  writeFileSync(file, JSON.stringify(board));
+  git('branch', '-m', newBranch);
+  const gh = path.join(dir, 'gh-follow-up');
+  const pull = { number: 41, url: `https://github.com/${repo}/pull/41`, state: 'MERGED', headRefName: oldBranch, headRefOid: oldHead };
+  const record = (response = pull) => writeFileSync(gh,
+    `#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "pr view 41 --repo ${repo}" ] || exit 1\nprintf '%s\\n' '${JSON.stringify(response)}'\n`, { mode: 0o700 });
+  const followUp = [...writer, '--pr', '42', '--branch', newBranch];
+  for (const response of [{ ...pull, state: 'OPEN' }, { ...pull, state: 'CLOSED' }, { ...pull, url: 'https://github.com/other/widgets/pull/41' }]) {
+    record(response);
+    assert.equal(run(followUp, { BOARD_GH: gh }).status, 2);
+    assert.deepEqual(read(), board);
+  }
+  record();
+  const moved = run(followUp, { BOARD_GH: gh });
+  assert.equal(moved.status, 0, moved.stderr);
+  const { writers, log } = read();
+  const { live } = writers;
+  assert.deepEqual(Object.keys(writers), ['live']);
+  assert.equal(live.pr, '42');
+  assert.equal(live.branch, newBranch);
+  assert.equal(live.head, undefined);
+  assert.deepEqual(live.tickets, board.writers.live.tickets);
+  for (const field of ['repo', 'runtime', 'worktree', 'startedAt']) assert.equal(live[field], board.writers.live[field]);
+  for (const field of ['retiredAt', 'ready', 'readyHeads', 'visualQa', 'trustedBase', 'status', 'doneAt', 'mergeListed', 'mergeHold']) {
+    assert.equal(live[field], undefined, field);
+  }
+  assert.deepEqual(live.mergedPulls, [{ repo, number: 41, url: pull.url, state: 'MERGED', branch: oldBranch, head: oldHead }]);
+  assert.match(log.at(-1), /example\/widgets#41 merged.*pr 42/);
+  assert.equal(run([...followUp, '--head', newHead], { BOARD_GH: gh }).status, 0);
+  assert.equal(read().writers.live.head, newHead);
+  assert.deepEqual(read().writers.live.mergedPulls, live.mergedPulls);
 });
 
 test("a replacement pull request needs its own operator list admission",t=>{
