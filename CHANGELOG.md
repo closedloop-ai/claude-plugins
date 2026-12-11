@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-15022: Refresh the loaded Vibe skill in the existing conversation after an update.
 - ISS-15022: Rebind a finished fleet writer to a same-ticket follow-up branch after verifying the previous pull request merged.
 - ISS-15819: Recognize tagged Prisma database calls and cover both attribution changes in classifier tests.
+- ISS-15797: Accept handoff lockfile changes where an admitted upgrade re-keys an unchanged dependency's pnpm peer variant or prunes transitive entries from the old graph.
+- ISS-15797: Ignore terminal color codes when comparing and reporting frozen Storybook play failures, while still blocking changes to the failure text.
 
 ### vibe v1.1.136
 
