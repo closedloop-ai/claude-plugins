@@ -497,9 +497,7 @@ changes and gates fields.
    on, which `blocking.prBody` checks; it never blocks the pull request. Fetch
    the current PR base and run `node ../skills/handoff/scripts/handoff-gate.mjs
    --worktree "<wt>" --base "<fetched base ref>" --body <file> --runs
-   <verifier evidence file> --receipt <guardrails receipt> --receipt
-   <adversarial receipt> --receipt <Storybook receipt> --receipt
-   <verifier receipt> --visual-qa <findings.json> --ticket
+   <verifier evidence file> --receipt <team-member-receipt> --visual-qa <findings.json> --ticket
    <ticket body file> --audit <criteria audit file> --matrix <coverage matrix
    file>` (plus `--member <slug>=<body file>` for each `memberTickets` entry and `--title "<title>"`; the body must name every member while the title may name the lead, and add `--rulings <program rulings file>` when the evidence cites a targeted-tests ruling recorded there) immediately before creation. Use the paths step 9 of handoff passed;
    `<findings.json>` is handoff's visual QA findings for this head. When the
@@ -540,7 +538,7 @@ or `--body-file`).
      `gh pr edit <number> --repo <nameWithOwner> --body-file <file>`,
      the file named and re-read as step 4 says.
      Keep the title unless the summary it names changed.
-  3. For each thread, reply through the REST review-comment reply endpoint,
+  3. When the operator requests replies, for each selected thread reply through the REST review-comment reply endpoint,
      `gh api -X POST repos/<nameWithOwner>/pulls/<number>/comments/<comment databaseId>/replies --input <payload.json>`,
 <!-- end: update-pr-2 -->
 

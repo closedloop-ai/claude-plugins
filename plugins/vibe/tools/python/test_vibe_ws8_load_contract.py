@@ -124,10 +124,16 @@ def test_handoff_starts_the_lane_run_before_the_reviews_and_joins_it_before_alig
     text = skill_split.read(HANDOFF_SKILL)
     start_title = "Start the lane run in the background"
     join_title = "Join the background lane run"
-    titles = [name for _, name, _ in headings(text)]
+    review_title = "6. Independent integrated review"
+    audit_title = "6. Candidate audit and running-app verification"
+    all_headings = headings(text)
+    titles = [name for _, name, _ in all_headings]
     assert parent_of(text, start_title) == "1. Internal checklist"
-    assert parent_of(text, join_title) == "6. Independent integrated review"
-    order = [titles.index(name) for name in (start_title, "2. Summarize internally", "3. Guardrail check", "6. Independent integrated review", join_title)]
+    assert parent_of(text, join_title) == audit_title
+    # The candidate audit continues step 6, so the join remains inside the independent review step.
+    steps = [name for level, name, _ in all_headings if level == 2]
+    assert steps[steps.index(review_title) + 1] == audit_title
+    order = [titles.index(name) for name in (start_title, "2. Summarize internally", "3. Guardrail check", review_title, audit_title, join_title)]
     assert order == sorted(order), "start must precede the summary and guardrail steps; the join sits in step 6"
     start = flat(body_of(text, start_title))
     for needle in ("verify-run.mjs", "--background", "run id", "never skipped"):
@@ -156,6 +162,8 @@ def test_current_version_and_prior_release_notes() -> None:
     changelog = skill_split.read(PLUGIN_ROOT.parents[1] / "CHANGELOG.md")
     assert f"### vibe v{version}" in changelog
     assert "### vibe v1.1.145" in changelog
+    assert "### vibe v1.1.146" in changelog
+    assert "### vibe v1.1.143" in changelog
     assert "### vibe v1.1.138" in changelog
     assert "### vibe v1.1.137" in changelog
     assert "### vibe v1.1.136" in changelog

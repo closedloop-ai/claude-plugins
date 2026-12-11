@@ -272,6 +272,10 @@ historical evidence; a table made now is not proof it existed before.
 Once the writer has begun a scoped request, every session-scoped worker brief
 includes the same path, current request, affected and interacting prior row IDs,
 and current findings; operational helpers do not author its rows.
+A large plan is easier to resume when the writer gets one executable phase
+at a time. Include the bound plan path, phase heading, row IDs, and the
+evidence that completes that phase. Start the next request from the saved
+checkpoint and the same plan and table.
 Read the actual table before code, advice or review; a returned path, checkbox
 or placeholder is not evidence that it exists or represents the behavior.
 Only the writer authors/extends it. Before session creation, requirements and
@@ -287,8 +291,9 @@ code and observable behavior with the affected and interacting prior row IDs.
 Apply the named skill's applicable edge-case and review-prevention passes;
 fix source gaps now, append findings/fixes and reverify. At handoff,
 independent reviewers read the same table and source evidence. A reviewer
-proposal is not a product ruling: verify it, record its disposition, and never
-expand scope or remove a live capability because a hypothetical fix suggests it.
+proposal is not a product ruling; the orchestrator treats it as advisory
+and decides which findings to address within the existing scope. A
+hypothetical fix never expands scope or removes a live capability.
 A finding that a mechanism, a one-way door, or an unratified or conflicting
 decision needs a human decision is never the writer's to resolve, downgrade
 or absorb: it becomes an `Engineering decision` item on the live ticket's
@@ -298,7 +303,13 @@ a question for the person.
 Keep implementation evidence, executed existing-test evidence and missing
 tests separate: planned tests are not coverage. `Required Tests` maps stable
 row IDs to the invariant, positive control, wrong-input/mixed-state negative
-case and real production boundary. Vibe and handoff never author tests,
+case and real production boundary. When an acceptance criterion names several
+paths, record a check for each path, such as fresh launch and restore, each
+agent runtime, or the API and CLI views of the same data. Name the executed
+case and result for each in the Checks log. For an absence assertion, link the
+matching `testIntegrityProofs` entry by file, case, and assertion location so a
+reviewer can verify its failing mutation and restored pass.
+Vibe and handoff never author tests,
 fixtures or snapshots without a top-level pull-request or `testsRequired` grant; the writer
 only repairs existing ones its change broke (`guardrails.md`, "Tests"), and
 existing tests run at handoff. A
@@ -374,15 +385,7 @@ Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path
 before coding. Plan publication runs the same structural check. Reviewers verify
 that the comparison matches the code and that the reasons hold.
 
-When that check reports `databaseReview`, dispatch its read-only database
-reviewer on the local plans before implementation. Include the plan files
-and the exact `finding` from the check in the brief. The reviewer returns
-that advisory finding only after reviewing this version without unresolved
-design blockers. Capture its launcher receipt at the reported `receipt`
-path. Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs
-check-database-design --worktree "<wt>"` and report any blocking findings to
-the writer. Repeat after each material plan change and run the database
-review again on the final committed head.
+When the plan involves database code, capture the workload and cost evidence for the final handoff team review.
 
 Write the technical plan inside the session worktree at
 `.closedloop-ai/vibe-plans/<request-id>.md`, with revisions/review evidence in
@@ -478,7 +481,7 @@ the orchestrator's push-ready commit, deploy and showing the person.
   (`guardrails.md`, "Repair, don't author"). When local heavy checks are
   barred (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected
   typecheck runs through `fleet.sh <orchDir> remote slot heavy` after each
-  writer fix and before each review round; it is never skipped and never run
+  writer fix and before the review team starts; it is never skipped and never run
   locally.
 - Self-review: before `DONE`, the writer runs the reviewers' duplicate-helper
   and contradicting-text checks on its own diff (`../../agents/vibe-change-worker.md`,

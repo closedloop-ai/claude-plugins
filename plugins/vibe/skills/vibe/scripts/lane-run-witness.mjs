@@ -96,7 +96,12 @@ export function witnessedLaneRun(values, source) {
   const packageKeys = WHOLE_PACKAGE_COMMAND.test(command) ? PACKAGE_SELECTION_KEYS : [];
   const environment = witnessEnvironment([...(values.env ?? []), ...packageKeys], launch.env);
   if (targeted) environment[targeted.selector] = targeted.value;
-  const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1, log: evidenceFingerprint(`${stem}.log`, LANE_LOG_MAX_BYTES),
+  const logFile = `${stem}.log`;
+  const desktopReport = command.includes("DESKTOP_TEST_NOT_COLLECTED") ? readEvidence(logFile, undefined, LANE_LOG_MAX_BYTES) : null;
+  const warnings = desktopReport?.text.match(/^DESKTOP_TEST_NOT_COLLECTED: Desktop Node CI does not collect [\w./-]+$/gm) ?? [];
+  for (const warning of warnings) process.stderr.write(warning + "\n");
+  const witness = { command, head: source.head, gitTree, source, environment, exitCode: result.status ?? 1,
+    log: desktopReport?.fingerprint ?? evidenceFingerprint(logFile, LANE_LOG_MAX_BYTES), ...(warnings.length ? { warnings } : {}),
     ...(targeted ? { targetedSpecs, executedCommand: targeted.command } : {}),
     ...(outcomes && existsSync(outcomes) ? { outcomes: evidenceFingerprint(outcomes) } : {}), startedAt, finishedAt: new Date().toISOString() };
   writeFileSync(`${stem}.json`, `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });

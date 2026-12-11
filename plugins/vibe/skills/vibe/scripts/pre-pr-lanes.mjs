@@ -142,6 +142,7 @@ import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs,
 import { commandOnPath, electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
 import { declaredEnvironment, remoteRun, remoteRunLog, streamFleetLane, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
+import { changedTestLanes, quoteLaneArgument } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
 import { importNativeReceipt, nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 export { witnessProblem };
@@ -248,7 +249,7 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
   }
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
   admission.push("--expected-head", source.head);
-  if (fullPackageLaneCommand(values.command.trim())) {
+  if (values.changedTestLane || fullPackageLaneCommand(values.command.trim())) {
     const witnessNonce = randomUUID();
     return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
       values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []),
@@ -375,6 +376,16 @@ function reuseUnaffectedLanes(values, lanes, records, selected, already) {
 
 function selectedScope(values, command) {
   if (Boolean(values.report) === Boolean(values.impact)) throw new Error("exactly one of --report or --impact is required");
+  let base;
+  try { base = targetBase(values); } catch { /* Use the existing report or QA boundary when there is no comparison tree. */ }
+  const changedTests = changedTestLanes(values.worktree, base);
+  if (changedTests) {
+    const lanes = [...new Set(changedTests.map(lane => lane.command))];
+    if (!command || lanes.includes(command)) {
+      const laneKey = createHash("sha256").update(JSON.stringify([base, changedTests])).digest("hex").slice(0, 16);
+      return { lanes, laneKey, impact: null, changedTests };
+    }
+  }
   if (values.impact) {
     const impact = qaImpactRequest(values.worktree, JSON.parse(readFileSync(values.impact, "utf8")));
     const lanes = Array.isArray(impact.lanes) ? withStoryTypecheck(values, impact.lanes) : null;
@@ -681,6 +692,7 @@ async function main(argv) {
       if (values.source && !sameSource(JSON.parse(values.source), source)) throw new Error('record --source does not match the current inputs');
     }
     const selected = { ...selectedScope(values, values.command.trim()), source };
+    values.changedTestLane = command === "run" && Boolean(selected.changedTests);
     values.recipe = command === "run" && selected.workflowCommands?.includes(values.command.trim());
     if (values.recipe && values["fleet-where"] !== "remote") {
       throw new Error("a workflow recipe is a CI lane identity. Replay its job on the heavy host with run --fleet-where remote, or run its job or matrix entry in the owning harness, then use record with its exact recipe and source evidence");
@@ -749,7 +761,7 @@ async function main(argv) {
         const preflight = lanePreflightProblem(values.command);
         if (preflight) throw new Error(preflight);
         const fleet = fleetLaneInvocation(values, expected, tree, ticket);
-        const run = !fleet && wholePackage ? witnessedLaneRun({ ...values, worktree: tree }, expected)
+        const run = !fleet && (wholePackage || values.changedTestLane) ? witnessedLaneRun({ ...values, worktree: tree }, expected)
           : await withStableSource(tree, (current) => {
             if (!sameSource(expected, current)) throw new Error('SOURCE-MOVED before lane startup');
             if (values.recipe || fleet?.witnessNonce) return witnessWorkflowRun(fleet, tree, expected, values.command.trim());
@@ -832,6 +844,9 @@ async function main(argv) {
       const selected = { ...selectedScope(values), source };
       const named = selected.lanes;
       const impact = selected.impact;
+      if (selected.changedTests) {
+        process.stdout.write(`CHANGED-TESTS Only the changed tests and story plays are selected: ${selected.changedTests.map(lane => lane.name).join(", ")}. Full suites run after merge.\n`);
+      }
       if (impact && !["None", "Lanes only", "Visual QA"].includes(impact.outcome)) throw new Error("the impact file has no valid qa-impact outcome");
       const skip = values.skip ? new RegExp(values.skip, "i") : null;
       values.recordsRefusal = laneWriteRefusal(values.worktree);
@@ -904,7 +919,8 @@ async function main(argv) {
         if (selected.workflowCommands?.includes(lane)) {
           process.stdout.write(`MISSING-LANE ${lane}: run the owning workflow job and record its exact recipe with pre-pr-lanes.mjs record --witness <its witness JSON> --report <lane report>, or replay the job on the heavy host with pre-pr-lanes.mjs run --background --fleet-where remote --fleet-orch <orchDir> --fleet-owner <owner> --head <HEAD> --command <this recipe> --report <lane report>\n`);
         } else {
-          process.stdout.write(`MISSING-LANE ${lane}: run it with pre-pr-lanes.mjs run --background --head <HEAD> --command "${lane}" ${impact ? "--impact <qa-impact JSON>" : "--report <lane report>"} (a coordinator background job, never inside a worker turn)\n`);
+          const argument = selected.changedTests ? quoteLaneArgument(lane) : `"${lane}"`;
+          process.stdout.write(`MISSING-LANE ${lane}: run it with pre-pr-lanes.mjs run --background --head <HEAD> --command ${argument} ${values.impact ? "--impact <qa-impact JSON>" : "--report <lane report>"} (a coordinator background job, never inside a worker turn)\n`);
         }
       }
       if (values.recordsLeft) process.stdout.write(`RECORDS-LEFT-TO-WRITER (${values.recordsRefusal})\n`);

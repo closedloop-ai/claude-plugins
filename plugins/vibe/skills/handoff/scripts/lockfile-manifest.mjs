@@ -803,27 +803,41 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
  * lockfile setting, reached directly, through workspace links or transitively. A specifier rewrite or an added
  * workspace link changes nothing. An added or removed lockfile, an unreadable shape or no roots counts as a change.
  */
-export function lockfileChangesImporterResolution(before, after, roots) {
+export function lockfileChangesImporterResolution(before, after, roots, { warn = console.warn } = {}) {
   if (before === null || after === null || roots.length === 0) return true;
   try {
     const oldDocuments = documents(before);
     const newDocuments = documents(after);
     if (oldDocuments.length !== newDocuments.length) return true;
-    return oldDocuments.some((text, index) => importerResolution(text, roots) !== importerResolution(newDocuments[index], roots));
+    const warnings = new Set();
+    let changed = false;
+    for (const [index, text] of oldDocuments.entries()) {
+      const compare = input => importerResolution(input, roots, { warn: message => warnings.add(`document ${index + 1}: ${message}`) });
+      if (compare(text) !== compare(newDocuments[index])) changed = true;
+    }
+    for (const warning of warnings) warn(warning);
+    return changed;
   } catch {
     return true;
   }
 }
 
 /** One lockfile document's resolution for `roots`, as one comparable string; throws on a shape it cannot read. */
-export function importerResolution(text, roots) {
+export function importerResolution(text, roots, { warn = console.warn } = {}) {
   const lock = parseLock(text);
-  const parts = [`settings ${rawBlock(lock.sections.get("settings"))}`];
+  const parts = ["lockfileVersion", "settings"].map(field => `${field} ${rawBlock(lock.sections.get(field))}`);
+  const patchBlock = lock.sections.get("patchedDependencies");
+  const supportedPatches = supportedMappingHeader(patchBlock);
+  if (!supportedPatches) {
+    warn("PNPM_PATCH_MAPPING_UNKNOWN: comparing the raw patchedDependencies block");
+    parts.push("patchedDependencies " + rawBlock(patchBlock));
+  }
+  const patches = supportedPatches ? nested(patchBlock, 2) : new Map();
   const refs = [];
   const seenImporters = new Set();
   const importers = roots.filter((root) => lock.importers.has(root));
-  while (importers.length) {
-    const importer = importers.shift();
+  for (let index = 0; index < importers.length; index++) {
+    const importer = importers[index];
     if (seenImporters.has(importer)) continue;
     seenImporters.add(importer);
     for (const [field, category] of nested(lock.importers.get(importer), 4)) {
@@ -847,8 +861,13 @@ export function importerResolution(text, roots) {
     }
   }
   const seen = new Set();
-  while (refs.length) {
-    const ref = refs.shift();
+  for (let index = 0; index < refs.length; index++) {
+    const ref = refs[index];
+    // pnpm keys a patch by package or package@version, outside the package and
+    // snapshot maps. Only include patches a reachable reference can use.
+    for (const patch of [ref.name, `${ref.name}@${ref.version.split("(")[0]}`]) {
+      if (patches.has(patch)) parts.push(`patch ${patch} ${rawBlock(patches.get(patch))}`);
+    }
     const keys = resolvedKeys(lock, ref);
     if (keys.length === 0) parts.push(`unresolved ${ref.name}@${ref.version}`);
     for (const [section, key] of keys) {

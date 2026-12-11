@@ -8,10 +8,10 @@ const toolDir = dirname(fileURLToPath(import.meta.url));
 const entries = JSON.parse(readFileSync(resolve(toolDir, "bundle-entries.json"), "utf8"));
 const outdir = resolve(toolDir, "../../plugins/vibe/skills/vibe/scripts/dist");
 const vibeDir = resolve(toolDir, "../../plugins/vibe");
+const compilerEntries = ["main-sync", entries.parser];
 // The vibe modules the hooks run (lib/**, hooks/**) and the process-identity helper: loaded from vibe's own root at run time.
 const RUN_TIME_MODULES = /^(?:lib|hooks)\/|^shared\/process-identity\.mjs$/;
 const vibeCoreLoader = resolve(toolDir, "../../plugins/vibe/shared/vibe-core.mjs");
-
 // A module under vibe's lib/ or hooks/ is loaded from vibe's own root at run time, never inlined, so a bundled
 // copy cannot diverge from the module the hooks run and its import.meta.url and module-level state stay vibe's
 // (ISS-13869, ISS-14116). The stub re-exports the module's names.
@@ -69,27 +69,22 @@ const licenses = [...packages.keys()].sort().map(name => {
 });
 writeFileSync(markdown.outputFiles[0].path,markdown.outputFiles[0].text+"\n/*!\n"+licenses.join("\n\n")+"\n*/\n");
 await buildBundles({
-  build,
+  async build(options) {
+    // Worker stub introspection can load the parser, so emit both parser consumers first.
+    await build({
+      ...options,
+      entryPoints: compilerEntries.map(name => resolve(toolDir, `src/${name}.ts`)),
+      splitting: true,
+      chunkNames: "parser-[hash]",
+    });
+    await build(options);
+  },
   toolDir,
   outdir,
-  isEntry: (file) => entries.workers.some(name => file === `${name}.ts`),
-  // The bundled compiler parser initializes its filesystem adapter using CommonJS path globals.
+  isEntry: (file) => entries.workers.some(name => !compilerEntries.includes(name) && file === `${name}.ts`),
   banner,
   extra: { plugins: [loadVibeCoreAtRunTime] },
 });
-await build({
-  entryPoints: [resolve(toolDir, `src/${entries.parser}.ts`)],
-  outfile: resolve(outdir, "qa-impact-parser.mjs"),
-  absWorkingDir: toolDir,
-  bundle: true,
-  minify: true,
-  platform: "node",
-  format: "esm",
-  target: "node18",
-  banner: { js: banner },
-  plugins: [loadVibeCoreAtRunTime],
-});
-console.log(`built the bundled QA-impact parser to ${outdir}`);
 // Preserve the bundled Apache notice while removing its upstream whitespace-only comment lines.
 for (const name of readdirSync(outdir).filter((file) => file.endsWith(".mjs"))) {
   const path = resolve(outdir, name);

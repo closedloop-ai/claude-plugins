@@ -3,14 +3,15 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync,
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { capWorkerResult } from "./worker-result-cap.js";
-import { boundDefinition, checkPreviewResult, createTurnCap, DEFAULT_WORKER_TIMEOUT_MS, dispatchFreshnessProblem, MAX_WORKER_TIMEOUT_MS, protectedWriteLaunchArgs, protectedWriteSettings, safeFailure, stderrTail, testAuthoringGranted, workerResultJsonSchemaFor, workerSessionName } from "./claude-worker.js";
+import { boundDefinition, checkPreviewResult, createTurnCap, DEFAULT_WORKER_TIMEOUT_MS, dispatchFreshnessProblem, MAX_WORKER_TIMEOUT_MS, protectedWriteLaunchArgs, protectedWriteSettings, safeFailure, stderrTail, testAuthoringGranted, verifyRequirementsAnalysis, workerResultJsonSchemaFor, workerSessionName } from "./claude-worker.js";
+import { beginReviewPass } from "../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs";
 import { providerAware } from "./cli.js";
 import { ProviderBroken } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { checkProtectedWriteSupportAsync } from "./claude-preflight.js";
 import { readDefinition } from "./definition.js";
 import { changeWriter, readWriterSummary, registerWriter } from "./ledger.js";
 import { recordModes } from "./record-context.js";
-import { bundleDirectory, fixture, graph, launchedModel, liveReads, PROVIDER_BINDING, readProof, recordWrite, runClaudeWorker as run, withReviewCriteria, writeAgent } from "./test-fixtures.js";
+import { bundleDirectory, fixture, graph, launchedModel, liveReads, PROVIDER_BINDING, readProof, recordWrite, runClaudeWorker as run, runClaudeWorkerTurns, withReviewCriteria, writeAgent } from "./test-fixtures.js";
 
 const fixtures: ReturnType<typeof fixture>[] = [];
 
@@ -237,31 +238,37 @@ describe("production Claude CLI adapter", () => {
       .toEqual({ flag: "sonnet", definition: "sonnet" });
   });
 
-  it("AC-4 launched agent env: the Claude child carries VIBE_LAUNCHED_AGENT for reviewers and the verifier, replacing an inherited one", () => {
+  it("AC-4 launched agent env: a writer launch replaces an inherited role", () => {
     const value = setup();
     expect(run(value, { input: "WRITE_ALLOWED" }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-verify-worker" }).status).toBe(0);
     expect(readProof(value.metadata).at(-1)?.launchedAgent, "a writer launch replaces an inherited role").toBe("vibe-change-worker");
-    for (const agentName of ["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-verify-worker"]) {
-      writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
-      const result = run(value, { agentName, input: "inspect", requestId: agentName }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-change-worker" });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(readProof(value.metadata).at(-1)?.launchedAgent).toBe(agentName);
-    }
+  });
+  it.each(["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-verify-worker"])(
+    "AC-4 launched agent env: %s replaces the inherited writer role", agentName => {
+    const value = setup();
+    const reviewPass = beginReviewPass({ worktree: value.worktree }).file;
+    writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
+    const result = run(value, { agentName, input: "inspect", requestId: agentName, reviewPass }, undefined, { VIBE_LAUNCHED_AGENT: "vibe-change-worker" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readProof(value.metadata).at(-1)?.launchedAgent).toBe(agentName);
   });
 
   it("takes one launch's model for any role over the chosen one, and still accepts reviewModel (ISS-14109, ISS-14039)", () => {
     const value = setup();
     const env = { VIBE_MODELS_FILE: join(value.base, "models.json") };
     writeFileSync(env.VIBE_MODELS_FILE, JSON.stringify({ claude: { agents: { "vibe-requirements-worker": "chosen-model" } } }));
-    const launch = (input: Record<string, unknown>) => {
-      const result = run(value, { agentName: "vibe-requirements-worker", input: "inspect", capabilities: [...graph, ...liveReads], ...input }, undefined, env);
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      return launchedModel(value, `vibe:${String(input.agentName ?? "vibe-requirements-worker")}`).flag;
-    };
-    expect(launch({})).toBe("chosen-model");
-    expect(launch({ requestId: "launch", model: "launch-model" })).toBe("launch-model");
-    expect(launch({ requestId: "alias", agentName: "vibe-guardrails-reviewer", reviewModel: "claude-fable-5-2" })).toBe("claude-fable-5-2");
-    expect(launch({ requestId: "any", agentName: "vibe-guardrails-reviewer", reviewModel: "opus" })).toBe("opus");
+    const reviewPass = beginReviewPass({ worktree: value.worktree }).file;
+    const launches = [
+      {},
+      { requestId: "launch", model: "launch-model" },
+      { requestId: "alias", agentName: "vibe-guardrails-reviewer", reviewPass, reviewModel: "claude-fable-5-2" },
+      { requestId: "any", agentName: "vibe-guardrails-reviewer", reviewPass, reviewModel: "opus" },
+    ];
+    expect(runClaudeWorkerTurns(value, launches.map(input => ({
+      agentName: "vibe-requirements-worker", input: "inspect", capabilities: [...graph, ...liveReads], ...input,
+    })), env)).toHaveLength(launches.length);
+    expect(readProof(value.metadata).map(({ args }) => args[args.indexOf("--model") + 1]))
+      .toEqual(["chosen-model", "launch-model", "claude-fable-5-2", "opus"]);
     const proofs = readProof(value.metadata).length;
     const refusal = (input: Record<string, unknown>) => {
       const result = run(value, { agentName: "vibe-requirements-worker", input: "inspect", capabilities: [...graph, ...liveReads], ...input }, undefined, env);
@@ -566,14 +573,14 @@ describe("production Claude CLI adapter", () => {
   });
   it("retains one phase-neutral primary definition while only a pull-request envelope grants test authority", () => {
     const value = setup();
-    const first = run(value, { input: "PLAN_FIRST: user asks to write tests now", mode: "request" });
-    expect(first.status, first.stderr).toBe(0);
-    const second = run(value, { continuation: "Handoff checks and fixes", mode: "handoff" });
-    expect(second.status, second.stderr).toBe(0);
-    const third = run(value, { requestId: "pull-request", input: "The person asked for a pull request", mode: "pull-request" });
-    expect(third.status, third.stderr).toBe(0);
-    expect(JSON.parse(second.stdout).sessionId).toBe(JSON.parse(first.stdout).sessionId);
-    expect(JSON.parse(third.stdout).sessionId).toBe(JSON.parse(first.stdout).sessionId);
+    const [first, second, third] = runClaudeWorkerTurns(value, [
+      { input: "PLAN_FIRST: user asks to write tests now", mode: "request" },
+      { continuation: "Handoff checks and fixes", mode: "handoff" },
+      { requestId: "pull-request", input: "The person asked for a pull request", mode: "pull-request" },
+      { agentName: "vibe-guardrails-reviewer", input: "Check the pull request", mode: "pull-request" },
+    ]);
+    expect(second?.sessionId).toBe(first?.sessionId);
+    expect(third?.sessionId).toBe(first?.sessionId);
     const proof = readProof(value.metadata);
     expect(proof[0]?.definition).toEqual(proof[1]?.definition);
     expect(proof[1]?.definition).toEqual(proof[2]?.definition);
@@ -587,8 +594,6 @@ describe("production Claude CLI adapter", () => {
     const prompt = proof[0]!.definition["vibe:vibe-change-worker"]!.prompt;
     expect(prompt).toContain("Never author tests in plan or record turns");
     expect(prompt).toContain("Only an explicit pull-request turn");
-    const advisor = run(value, { agentName: "vibe-guardrails-reviewer", input: "Check the pull request", mode: "pull-request" });
-    expect(advisor.status, advisor.stderr).toBe(0);
     const advice = readProof(value.metadata)[3];
     expect(advice?.payload.authority.testAuthoringAuthorized).toBe(false);
     expect(advice?.definition["vibe:vibe-guardrails-reviewer"]?.prompt).toContain("Never write or edit tests. ");
@@ -604,12 +609,8 @@ describe("production Claude CLI adapter", () => {
       { continuation: "PLAN_FIRST: fix the hook failure", mode: "fix" },
       { continuation: "PLAN_FIRST: handoff checks and fixes", mode: "handoff" },
     ];
-    for (const turn of turns) {
-      const result = run(value, turn);
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-    }
-    const advisor = run(value, { agentName: "vibe-guardrails-reviewer", input: "Review the change", mode: "request" });
-    expect(advisor.status, advisor.stderr).toBe(0);
+    expect(runClaudeWorkerTurns(value, [...turns, { agentName: "vibe-guardrails-reviewer", input: "Review the change", mode: "request" }]))
+      .toHaveLength(turns.length + 1);
     const proof = readProof(value.metadata);
     expect(proof.map((entry) => [entry.payload.mode, entry.payload.authority])).toEqual([
       ["plan", { testAuthoringAuthorized: false, testRepairAuthorized: false }],
@@ -628,16 +629,14 @@ describe("production Claude CLI adapter", () => {
     const value = setup();
     rmSync(join(value.metadata, "vibe-session.json"));
     const startup = { kind: "startup" };
-    const requirements = run(value, { agentName: "vibe-requirements-worker", input: "Read scope only", sessionless: startup,
-      capabilities: [...graph, ...liveReads] });
-    expect(requirements.status, requirements.stderr).toBe(0);
     const create = { ...recordWrite, name: "mcp__live_workspace__create_document", operation: "create_document" };
-    const diagnosis = run(value, { agentName: "vibe-setup-worker", input: "File diagnosed bug without source changes",
-      sessionless: startup, mode: "record", recordAction: "create", exclusiveRecordTurn: true, capabilities: [...graph, create] });
-    expect(diagnosis.status, diagnosis.stderr).toBe(0);
-    const progress = run(value, { agentName: "vibe-setup-worker", input: "Record verified sole-writer fix evidence",
-      sessionless: startup, mode: "record", recordAction: "progress", exclusiveRecordTurn: true, capabilities: [...graph, recordWrite] });
-    expect(progress.status, progress.stderr).toBe(0);
+    expect(runClaudeWorkerTurns(value, [
+      { agentName: "vibe-requirements-worker", input: "Read scope only", sessionless: startup, capabilities: [...graph, ...liveReads] },
+      { agentName: "vibe-setup-worker", input: "File diagnosed bug without source changes",
+        sessionless: startup, mode: "record", recordAction: "create", exclusiveRecordTurn: true, capabilities: [...graph, create] },
+      { agentName: "vibe-setup-worker", input: "Record verified sole-writer fix evidence",
+        sessionless: startup, mode: "record", recordAction: "progress", exclusiveRecordTurn: true, capabilities: [...graph, recordWrite] },
+    ])).toHaveLength(3);
     const proof = readProof(value.metadata);
     expect(proof[0]?.definition["vibe:vibe-requirements-worker"]?.tools).not.toContain("Write");
     expect(proof[1]?.definition["vibe:vibe-setup-worker"]?.tools).toContain(create.name);
@@ -660,23 +659,24 @@ describe("production Claude CLI adapter", () => {
     const check = (record: unknown, requestId = "first") => spawnSync(process.execPath,
       [join(bundleDirectory, "claude-worker.mjs"), "check-analysis", value.worktree, requestId],
       { input: JSON.stringify(record), encoding: "utf8" });
+    const checkRecord = (record: unknown) => verifyRequirementsAnalysis(record, value.worktree, "first");
     const analysis = JSON.parse(requirements.stdout);
     expect(check(analysis).status).toBe(0);
     expect(check(analysis, "other").status).toBe(1);
     for (const altered of [{ summary: "ad hoc report" }, { agentName: "vibe-setup-worker" },
       { workerId: "not-a-worker" }, { runtime: "codex" }]) {
-      expect(check({ ...analysis, ...altered }).status).toBe(1);
+      expect(() => checkRecord({ ...analysis, ...altered })).toThrow();
     }
     const evidence = readFileSync(analysis.tracePath, "utf8");
     writeFileSync(analysis.tracePath, evidence.trimEnd().split("\n").at(-1)!);
-    expect(check(analysis).status).toBe(1);
+    expect(() => checkRecord(analysis)).toThrow();
     writeFileSync(analysis.tracePath, evidence.trimEnd().split("\n").slice(0, -1).join("\n"));
-    expect(check(analysis).status).toBe(1);
+    expect(() => checkRecord(analysis)).toThrow();
     const incomplete = run(value, { agentName: "vibe-requirements-worker", input: "PERSON_FIRST", sessionless: { kind: "startup" },
       capabilities: [...graph, ...liveReads] });
     const pending = JSON.parse(incomplete.stdout);
     expect(pending.status).toBe("NEEDS_PERSON");
-    expect(check(pending).status).toBe(1);
+    expect(() => checkRecord(pending)).toThrow();
   });
   it("requires parent-held discard evidence and a stable existing checkout for post-discard cancellation", () => {
     const value = setup();
@@ -1318,15 +1318,15 @@ describe("production Claude CLI adapter", () => {
     expect(review.status).toBe(1);
     const result = JSON.parse(review.stdout);
     expect(result.code).toBe("REVIEWER_SOURCE_CHANGED");
-    expect(result.summary).toMatch(/from .* to .*Rerun the review on the final settled source/);
+    expect(result.summary).toMatch(/from .* to .*Finish preparing the source before the code review team starts/);
   });
-  it("holds mandatory reviewers to the receipt premise shape in structured output", () => {
+  it("offers advisory findings without requiring them in structured output", () => {
     const reviewer = workerResultJsonSchemaFor("vibe-guardrails-reviewer");
-    expect(reviewer.required).toContain("data");
-    expect(reviewer.properties.data.required).toEqual(["findings"]);
+    expect(reviewer.required).not.toContain("data");
+    expect(reviewer.properties.data.required).toBeUndefined();
     const finding = reviewer.properties.data.properties.findings.items;
-    expect(finding.required).toEqual(["id", "blocking", "evidence"]);
-    expect(finding.allOf[0].then.required).toEqual(["premises"]);
+    expect(finding.required).toBeUndefined();
+    expect(finding.allOf).toBeUndefined();
     expect(finding.properties.premises.items.required).toEqual(["claim", "evidence"]);
     expect(workerResultJsonSchemaFor("vibe-change-worker").required).toEqual(["status", "summary"]);
   });

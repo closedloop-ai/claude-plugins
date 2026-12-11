@@ -35,7 +35,7 @@ test("declared host protocols admit current tooling and each missing marker has 
   }
 });
 
-test("ISS-15845 current managed tooling checkpoints a one-lane request", () => {
+test("current managed tooling checkpoints a one-lane request", () => {
   const lane = { name: "unit", command: "node --test unit.mjs" };
   const brief = cloudHostInstruction({ tool: TOOL, affected: [], recoverInterrupted: true },
     { lanes: [lane], commit: TOOL.commit });

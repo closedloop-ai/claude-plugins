@@ -9,6 +9,7 @@ const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evid
 const { OVERRIDE_CHECKS, quotedGateOverride } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 const { gatePath } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { changedPaths, declaresUiPaths, VISUAL_QA_STEP, readVisualQaFindings, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
+const { comparisonStoryReader } = await vibeCore("lib/vibe/scripts/validation-diff.mjs");
 
 export function ghOid(row, field) {
   try {
@@ -84,7 +85,7 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, 
       let published;
       try { published = git("rev-parse", "@{upstream}"); } catch { published = null; }
       base = branchComparisonBase(git, trustedBaseOid(row, git, published), ready);
-      verdict = visualQaRequired(binding, changedPaths(git, base, ready));
+      verdict = visualQaRequired(binding, changedPaths(git, base, ready), comparisonStoryReader(git, base, ready));
     } catch { verdict = null; }
   }
   verdict ??= { required: true, reason: "no local tree to diff, so the ready head is treated as user-visible", paths: [] };

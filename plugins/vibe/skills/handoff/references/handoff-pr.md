@@ -30,7 +30,7 @@ before step 7's commit and its push through `vibe-environment-worker` in
 handover mode. The pull request does not open
 <!-- end generic: tests-then-push -->
 > Provider `recipes` (block `tests-then-push` of `handoff/handoff-pr.md`)
-until those tests pass, their independent review is clean and step 9's gate passes.
+until those tests pass and step 9's gate passes.
 
 During that turn, run `node scripts/parallel-prep.mjs --writer-state running
 --pull-request` and dispatch each lane. Prep may draft evidence, warm E2E,
@@ -53,49 +53,40 @@ Use the stable lane name in the PR body. A follow-up host or touch run can
 record `not-run` with the last proven published head and recomputed unaffected scope.
 
 <!-- block: step-9-pull-request -->
-For a requested pull request, after step 8 is `DONE`, capture the final
-launcher result for each mandatory read-only review role with
-`node scripts/review-receipts.mjs --worktree "<wt>" --result <exact launcher
-output file> --role <role> --out <private receipt file>`. The receipt records
-the model its trace shows the CLI ran; a launcher input with `"reviewModel":
-"claude-fable-5-2"` runs a review role on Fable 5.2.
-For a native Codex reviewer or verifier, run `node ../vibe/scripts/dist/codex-reviewer.mjs run --orch-dir <dir> --helper <fresh-name> --worktree <wt> --role <agent> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`. It registers a read-only managed App Server thread and returns its thread ID, deliverable and report. ROOT independently checks the findings, then runs the same entry with `accept --orch-dir <dir> --helper <name> --report <returned-report>` for the native receipt. A raw `codex exec` result cannot provide one.
+Complete one code review team pass before opening the PR, with the database reviewer as a sub-agent when the committed branch diff touches database code.
+Findings are advisory, and the orchestrator decides which fixes to make on the same branch.
+Only the operator's explicit approval for a specific additional review authorizes that run.
 
-For a clarification from a finished Codex reviewer, run the same entry with `follow-up --orch-dir <dir> --session-id <thread-id> --brief <file>`. It sends one read-only turn and saves the answer beside the original report.
+For every PR, check database publication on the exact committed comparison:
+`node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>" --body "<pr-body>"`.
+For a database change, measure cost on a production-scale seed and give the
+team's database reviewer the workload manifest, cost receipt and check report.
 
-Use `run --detach` to outlive the launcher. `status --orch-dir <dir> --review-dir <returned directory>` reports the owned process, completed report, or terminal failure reason.
+After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --body <pr-body> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
+The command checks the exact head and warns if database publication evidence is missing or unclear.
+It launches the read-only team and returns each member's native completion receipt.
+
+For a database change, run the same `database-publication.mjs` command with
+`review` in place of `check` and add `--receipt "<database-review-receipt>"`
+to verify the database team member's receipt against the exact head and evidence.
+Report missing, stale or unclear evidence, incomplete workload coverage and
+unresolved findings as advisory warnings. Add the
+[Database change PR body section](database-pr-section.md) with the actual
+evidence and any warnings or dispositions. Follow the
+[database evidence format](../../../lib/handoff/scripts/database-evidence.md).
+
 The receipt gate rechecks
 the owning helper ledger, role definition, source, completion marker,
-capability record, actual App Server turn items and findings. The helper's
+capability record and actual App Server turn items. The helper's
 `observedToolCalls` field is informational; only machine-observed turn items
 prove graph use. A Codex native subagent without a managed readable thread
 must be routed through the managed App Server reviewer path. A hand-written
 Claude launcher JSON file is not a native receipt.
-Rerun a reviewer
-after a source change, then capture its new result; an old source receipt
-cannot pass. Pass the four receipts (guardrails, adversarial, Storybook
-decomposer and final verifier), criteria audit and matrix paths, and verifier evidence path to
-the PR worker. A hand-written empty findings list is never a receipt. Any
-current blocking finding prevents the PR until the applicable reviewer
-verifies the correction.
 
-Before opening a database PR, the orchestrator runs
-`node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>" --body "<pr-body>"`.
-For a database change, dispatch `vibe-database-reviewer` on that exact head
-with the workload manifest, cost receipt and check report. Capture its
-receipt separately from the four handoff receipts. Run the same command
-with `review` in place of `check` and add
-`--receipt "<database-review-receipt>"` to verify the final specialist
-receipt and the dispositions for prior findings. Repeat the review after
-the source, workload or cost evidence changes.
-
-Report missing or stale cost evidence, incomplete workload coverage and
-unresolved findings as blocking review findings. Give the writer each
-finding's fix and exact command. Use the reported status and finding list
-to decide readiness before opening the PR. These checks run as part of
-the review workflow. Add the [Database change PR body section](database-pr-section.md)
-with the actual evidence and dispositions, and follow the
-[database evidence format](../../../lib/handoff/scripts/database-evidence.md).
+Pass the team's completion receipts (guardrails, adversarial, Storybook
+decomposer, final verifier and the database specialist when applicable),
+criteria audit and matrix paths, and verifier evidence path to the PR worker.
+A hand-written empty findings list is never a receipt.
 
 In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.
 
@@ -105,12 +96,21 @@ current fetched base, and the criteria ticket, audit and matrix (a session
 with a live ticket must pass `--ticket`: the proof gate reads its commands and bug signal); a unit also passes `--review`, `--prd` and any `--plan`, so its review of the completed work
 is rechecked and bound. Evidence citing a targeted-tests ruling from the
 program's rulings file, or a unit review whose `dispositions` cite it, also passes that file as `--rulings`. This gate rechecks mergeability, acceptance criteria, the PR body,
-verifier evidence and machine-produced reviewer findings,
-then records a private witness bound to the source. In fleet, pass
-`--fleet-dir <program>` to recover omitted exact-source review receipts and
+and verifier evidence, then records a private witness bound to the source.
+It records missing or incomplete review evidence and any review warnings in
+the witness and prints them for the orchestrator. In fleet, pass
+`--fleet-dir <program>` to recover recorded review receipts and
 accepted visual findings. Supply only the evidence that has to be collected
 now. If the operator approved publishing with a missing capture, disclose it
 in the PR body as `Vibe gate override: <ticket>: visual QA: "<operator words>"`.
+For a follow-up on the session's open PR, the dated operator entry cited by
+`targetedTestsRuling` can explicitly state `Frozen render: not run`. Record
+`frozenRender` in the verifier evidence with `status: "not-run"`, the current
+`commit`, the `ruling` ID, a one-line `reason`, and the inventory's exact
+`frozenRenderFiles` as `storyFiles`. Include
+`Frozen render: not run under <ruling ID> (<reason>).` in the PR body.
+Evidence of unchanged frozen inputs still carries forward through the existing
+render digest.
 This exception covers absent captures. Supply any existing findings for normal
 verification. A later source change
 invalidates it; finish the affected handoff steps and rerun this gate. The
@@ -169,9 +169,9 @@ never asking for a restart.
    feedback with the verified fixing commit or rationale. A resolution-only pass uses the
    current pushed head and skips the fix checks, commit, push and body refresh
    when there is no change to validate or publish.
-3. Resume the SAME writer by its recorded ID in its `pull-request` turn with
-   those threads and the person's own words. It verifies each claim against
-   the code, the session decision table and the ticket, fixes every valid one
+3. The orchestrator decides which advisory findings to address. Resume the SAME writer by its recorded ID in its `pull-request` turn with
+   those threads and the person's own words. It verifies the selected claims against
+   the code, the session decision table and the ticket, and implements the chosen fixes
    (tests included, under that turn's rules), and returns, per thread, `fixed`
    with the files it changed, `partial` with what remains, or `reason`; a
    flag-gated fix names the test or missing-tests entry pinning flag-off
@@ -184,15 +184,15 @@ never asking for a restart.
    A valid finding that still needs a fix remains unresolved.
 4. Rebuild step 1's pull-request inventory, then run `qa-impact.mjs` from the
    prior evidence. Run step 5's checks only for its named lanes or screens.
-   Run step 3's guardrails review on the files the fix changed, with
+   The following reviewer checks apply only when the operator explicitly
+   approves an additional review pass. Run step 3's guardrails review on the files the fix changed, with
    `review-soul` required on changed tests; never restart every check or
    critic on unaffected files. Confirmed findings return to the SAME writer.
-   Have the guardrails reviewer verify human rationales even on a
-   resolution-only pass. For every `fixed` thread and human `reason` eligible
-   for resolution under the target repository's instructions, record its
-   `verification` with its `by`, `verdict: verified` and concrete `evidence`
-   from code or requirements. A failed verification leaves work to do, and
-   the writer's own report is never that verification.
+   If the operator asks to resolve a thread, the resolver verifies the
+   selected `fixed` thread or human `reason` under the target repository's
+   instructions. Use concrete `evidence` from code or requirements;
+   the writer's own report is never that verification. Unresolved review
+   feedback remains advisory for PR publication and merge.
    The handoff gate's `--visual-qa` check refuses the findings file until it covers this head and an accepted visual critic record for this head fingerprints it.
 <!-- generic: fix-push -->
 5. Step 7: ROOT commits the fixes, and
@@ -209,9 +209,9 @@ never asking for a restart.
 7. Dispatch `vibe-environment-worker` in `pull-request` mode with the current
    pushed head and per-thread results. When the diff changed, refresh the body
    from the session record using the same template and rules as opening it.
-   Use the REST review-comment reply endpoint for each missing reply. Give the
+   When the operator requests replies, Use the REST review-comment reply endpoint for each missing reply. Give the
    fixing commit SHA for a fix and the concrete reason for a rationale.
-   `scripts/review-threads.mjs resolve` resolves verified fixes and verified
+   If thread resolution was requested, `scripts/review-threads.mjs resolve` resolves verified fixes and verified
    human rationales after its check passes in the same run. If any thread is
    missing a resolvable result, the command exits 1 before resolving any
    threads and reports each problem. Re-read the live threads to confirm
@@ -230,4 +230,5 @@ From then on the pull request is shepherded:
 every two minutes and stops on a conflict (merge main at once in final-merge
 mode, push, run it again), failed checks (the SAME writer fixes them), an
 unresolved review thread, even if the writer already replied, a merge or a close.
+A thread notification reports advisory feedback to the orchestrator.
 <!-- end: section-10-changes -->

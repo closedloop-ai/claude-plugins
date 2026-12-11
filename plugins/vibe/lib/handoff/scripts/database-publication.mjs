@@ -6,7 +6,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { checkDatabaseChange, classifyDatabaseChange, DATABASE_REVIEW_ROLE, readDatabaseEvidence } from "./database-change-gate.mjs";
-import { previousDatabaseFindings, reviewReceiptProblems } from "./review-receipts.mjs";
+import { reviewReceiptProblems } from "./review-receipts.mjs";
+import { reviewFollowUpRecorded, reviewPassFor } from "./code-review-pass.mjs";
+import { evidenceObject, readEvidence } from "./handoff-evidence.mjs";
 import { gateOverrideEntries, readPrBodyFile } from "./gate-override.mjs";
 import { recordedOperatorReply } from "./operator-reply.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
@@ -79,89 +81,34 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
     ...(program ? { program } : {}), problems };
 }
 
-/** Bind database findings to the verified reviewer output and require a source or operator disposition. */
-export function databaseFindingProblems(worktree, review, publication, { verifyReply = recordedOperatorReply } = {}) {
-  if (!publication.changes.length) return [];
-  const current = committedSourceIdentity(worktree, publication.head);
-  if (!sameSource(review.source, current)) return ["database review must cover the committed final head"];
-  const git = localGit(worktree);
-  const currentFindings = review.findings.filter(item => item.role === DATABASE_REVIEW_ROLE);
-  const problems = [];
-  const evidenceReviewed = publication.reviewFinding && currentFindings.some(item => item.id === publication.reviewFinding && !item.blocking);
-  if (!evidenceReviewed) {
-    problems.push("the final database reviewer must verify the current workload and measurement evidence");
-  }
-  const findings = new Map(previousDatabaseFindings(worktree, publication.base, current.head, git)
-    .map(finding => [finding.id, finding]));
-  for (const finding of currentFindings) {
-    if (finding.blocking) findings.set(finding.id, finding);
-  }
-  const recorded = publication.evidence?.dispositions;
-  const dispositions = Array.isArray(recorded) ? recorded : [];
-  let notBefore;
-  const accepted = (message) => {
-    notBefore ??= +git("show", "-s", "--format=%ct", current.head).trim() * 1000 - 1;
-    return verifyReply(publication.program, message, notBefore, { worktree });
-  };
-  function fixed(disposition, finding) {
-    if (!finding.observedHead || !/^[\da-f]{40}$/.test(disposition.commit ?? "") || disposition.commit === finding.observedHead
-        || !currentFindings.some(item => item.id === finding.id && !item.blocking && item.recheckedCommit === disposition.commit)) return false;
-    try {
-      git("merge-base", "--is-ancestor", disposition.commit, current.head);
-      git("merge-base", "--is-ancestor", finding.observedHead, disposition.commit);
-      return git("merge-base", publication.base, disposition.commit).trim() === publication.base && disposition.commit !== publication.base;
-    } catch { return false; }
-  }
-  const grouped = new Set();
-  const noted = new Set();
-  const validReason = (text) => typeof text === "string" && Boolean(text.trim());
-  const rechecked = new Map([...findings.keys()].flatMap(id => {
-    if (!evidenceReviewed || !/^[\w.-]+$/.test(id) || currentFindings.some(item => item.id === id && item.blocking)) return [];
-    const check = currentFindings.find(item => item.id === id && !item.blocking && item.recheckedCommit === current.head);
-    return check && validReason(check.evidence) ? [[id, check.evidence]] : [];
-  }));
-  const groupReply = (ids, reason) => `Accept database findings ${current.head} [${[...ids].sort().join(", ")}] ${publication.reviewFinding}: ${reason}`;
-  const ask = (ids, reason) => {
-    const rechecks = ids.map(id => `${id} — ${rechecked.get(id)}`).join("\n");
-    problems.push(`Database reviewer rechecks on this head:\n${rechecks}\nAsk the operator to reply in the owning chat with:\n${groupReply(ids, reason)}`);
-    ids.forEach(id => noted.add(id));
-  };
-  const entriesFor = id => dispositions.filter(item => item?.id === id || Array.isArray(item?.ids) && item.ids.includes(id));
-  for (const group of dispositions.filter(item => Array.isArray(item?.ids))) {
-    const { ids, reason } = group;
-    if (group.kind !== "accepted" || group.id !== undefined || !ids.length || new Set(ids).size !== ids.length || !validReason(reason) ||
-        ids.some(id => !rechecked.has(id) || entriesFor(id).length !== 1)) {
-      problems.push("grouped database acceptance needs unique, unresolved finding IDs rechecked by the current specialist, a reason and one disposition per finding");
-    } else if (accepted(groupReply(ids, reason))) {
-      ids.forEach(id => grouped.add(id));
-    } else ask(ids, reason);
-  }
-  const unresolved = [...findings.values()].flatMap(finding => {
-    if (grouped.has(finding.id)) return [];
-    const disposition = entriesFor(finding.id);
-    const item = disposition[0];
-    if (disposition.length === 1 && item.id === finding.id && !Array.isArray(item.ids)) {
-      if (item.kind === "fixed" && fixed(item, finding)) return [];
-      if (item.kind === "accepted" && validReason(item.reason) &&
-          accepted(`Accept database finding ${current.head} ${finding.id}: ${item.reason}`)) return [];
-    }
-    return [`blocking database finding ${finding.id} needs a verified fix commit or an operator's recorded acceptance`];
-  });
-  const offered = [...rechecked.keys()].filter(id => !noted.has(id) && !entriesFor(id).length);
-  if (offered.length) ask(offered, "<reason>");
-  return [...problems, ...unresolved];
-}
-
-/** Check the specialist's explicit review receipt and any verified dispositions. */
-function finalReviewProblems(worktree, publication, receipt) {
+/** Verify that the database member reviewed this exact head and workload evidence. */
+export function finalReviewProblems(worktree, publication, receipt) {
   const source = committedSourceIdentity(worktree, publication.head);
-  if (!receipt) return ["capture the final database review receipt and pass its path with --receipt"];
-  let record;
-  try { record = readDatabaseEvidence(receipt); }
-  catch (error) { return [`the final database review receipt could not be read (${error.code ?? error.name})`]; }
-  const verified = reviewReceiptProblems([record], source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
-  if (verified.problems.length) return verified.problems;
-  return databaseFindingProblems(worktree, { source, findings: verified.findings }, publication);
+  if (!receipt) return ["pass the database team member's review receipt with --receipt"];
+  try {
+    const input = readEvidence(receipt);
+    let record = evidenceObject(input);
+    if (record.kind === "native-follow-up") {
+      if (record.role !== DATABASE_REVIEW_ROLE || !sameSource(record.source ?? {}, source) ||
+          record.databaseEvidence !== publication.reviewFinding ||
+          !reviewFollowUpRecorded(worktree, record.admission, input.fingerprint)) {
+        return ["database follow-up differs from the completed role, head or database evidence"];
+      }
+      const original = evidenceObject(readEvidence(record.review.path, record.review));
+      if (record.sessionId !== original.sessionId || record.reviewTurnId !== original.requestId || record.role !== original.role ||
+          record.worktree !== original.worktree || !sameSource(record.source, original.source)) {
+        return ["database follow-up belongs to a different reviewer session"];
+      }
+      record = original;
+    }
+    const verified = reviewReceiptProblems([record], source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
+    if (verified.problems.length) return verified.problems;
+    const pass = record.reviewPass && reviewPassFor(worktree, record.reviewPass);
+    const reviewed = pass
+      ? sameSource(source, pass.source ?? {}) && pass.databaseEvidence === publication.reviewFinding
+      : record.findings?.some(item => item.id === publication.reviewFinding);
+    return reviewed ? [] : ["the database reviewer must cover the current workload and measurement evidence"];
+  } catch (error) { return [`the database review receipt could not be verified (${error.code ?? error.name})`]; }
 }
 
 function fixFor(problem) {
@@ -171,14 +118,8 @@ function fixFor(problem) {
   if (/cost receipt|unmeasured|EXPLAIN and timing/i.test(problem)) {
     return "Run the repository benchmark for the listed statements on the production-scale seed. Record EXPLAIN and timings from both commits and both flag states.";
   }
-  if (/Database reviewer rechecks|grouped database acceptance/i.test(problem)) {
-    return "Record one accepted disposition with the named IDs and reason, then obtain the matching operator reply in the owning chat.";
-  }
-  if (/finding .*needs/i.test(problem)) {
-    return "Record a fix commit and have the specialist recheck it, or record the operator acceptance for the finding.";
-  }
   if (/review/i.test(problem)) {
-    return "Run the database specialist on the selected commit and evidence, then capture its current launcher receipt.";
+    return "Supply the database team member’s receipt for the selected commit and evidence.";
   }
   return "Verify the selected Git refs and restore access to the committed comparison.";
 }

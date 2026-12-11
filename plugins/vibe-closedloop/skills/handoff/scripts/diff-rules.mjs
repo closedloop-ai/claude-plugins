@@ -161,6 +161,7 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   const classified = exactReplacedMoves(changedFiles, repo);
   const files = classified.filter((file) => !isGeneratedFile(repo, file.path));
   const blocking = [];
+  const warnings = [];
   const requiredTests = [];
   const requiredChecks = [];
   const logLines = changeLog.split("\n");
@@ -220,7 +221,7 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   checkTicketedComments(files, repo, logged, add, rules);
   checkCommentRules(live, repo, add);
   checkStories(live, files, repo, logged, add);
-  checkFrozenRenders(classified, repo, logLines, add);
+  const frozenRenderFiles = checkFrozenRenders(classified, repo, logLines, add, (message, file) => warnings.push({ file, message }));
   checkLostStoryIds(files, repo, logged, add);
   checkCopyProvenance(live, files, repo, logged, add);
   const storyConfig = readStorybookRules(repo.head)?.config;
@@ -251,7 +252,8 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   checkDuplicateHelpers(classified.filter((file) => file.status !== "D" && !isGeneratedFile(repo, file.path, { header: false })), repo, add);
   checkStorybookRules(files, repo, logged, add);
   requiredTests.push(...routeSpecs(live, repo), ...gridParityTests(files, repo, add), ...sidebarOrderTests(files, repo), ...pathGateTests(live, (file) => repo.head(file)), ...storybookRuleTests(files, (file) => repo.head(file)), ...sharedComponentTests(live, repo, logged, add));
-  return { ok: blocking.length === 0, blocking, requiredTests, requiredChecks, ...(flagRetirements.length ? { flagRetirements } : {}) };
+  return { ok: blocking.length === 0, blocking, requiredTests, requiredChecks, ...(warnings.length ? { warnings } : {}),
+    ...(frozenRenderFiles ? { frozenRenderFiles } : {}), ...(flagRetirements.length ? { flagRetirements } : {}) };
 }
 
 /** Consolidated transactions and user-id set transforms need measured, mutation-backed evidence before review. */
@@ -550,7 +552,7 @@ function checkStories(files, allFiles, repo, logged, add) {
  * evidence; a byte-identical story file is not enough. Edits to the story file
  * itself are the inventory's `v1Stories` and `compileOnlyV1Repairs`.
  */
-function checkFrozenRenders(files, repo, logLines, add) {
+function checkFrozenRenders(files, repo, logLines, add, warn) {
   // A ticket-authorized move or retirement is no longer frozen, so its render is not held to main's.
   const stories = repo.frozenStories().filter((story) => !repo.frozenStoryMoves?.has(story));
   if (stories.length === 0) {
@@ -561,7 +563,7 @@ function checkFrozenRenders(files, repo, logLines, add) {
     return;
   }
   const affected = frozenAffectedStoryFiles({ changed: files, stories, baseFiles: repo.baseFiles, headFiles: new Set(repo.headFiles),
-    baseText: repo.base, headText: repo.head, baseBlobs: repo.baseBlobs });
+    baseText: repo.base, headText: repo.head, baseBlobs: repo.baseBlobs, warn });
   // Only the shipped driver's line counts; a hand-rolled capture skipped real play completion.
   // It counts story files, as `affected` does; their stories follow in parentheses. It names the
   // rendered states and their dependency inputs. Unrelated branch changes do not invalidate that evidence.
@@ -579,6 +581,7 @@ function checkFrozenRenders(files, repo, logLines, add) {
   const recorded = logLines.some((line) => line.includes(prefix) && line.includes(": frozen-render.mjs ") && current(line));
   if (affected.length && !recorded) {
     add("frozen-render", affected[0], 1, `${affected.length} frozen v1.0 story files render files this diff changed: ${affected.join(", ")}`, `run handoff's scripts/frozen-render-gate.mjs as its own shell step, never a capture of your own; on FROZEN PASS it records the \`Frozen render unchanged\` line itself, on FROZEN BLOCK keep the frozen renders unchanged; rerun it only when qa-impact.mjs names one of these story states or its dependency inputs changed`);
+    return affected;
   }
 }
 

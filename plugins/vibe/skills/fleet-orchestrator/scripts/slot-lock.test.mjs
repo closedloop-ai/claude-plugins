@@ -70,7 +70,7 @@ printf 'fixture-birth-%s\\n' "$4"
   return { FLEET_HOME: root, PATH: bin + ':' + process.env.PATH };
 }
 
-test('ISS-15846 a direct heavy lane can use the second slot in the host configuration', TIMEOUT, (t) => {
+test('a direct heavy lane can use the second slot in the host configuration', TIMEOUT, (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, 'config.env'), 'export HEAVY_SLOTS="3" # host capacity\n');
@@ -80,7 +80,7 @@ test('ISS-15846 a direct heavy lane can use the second slot in the host configur
   assert.match(result.stdout, /^direct pid /);
 });
 
-test('ISS-15846 the queue lists both programs, detects a free host slot and admits the promoted waiter first', TIMEOUT, async (t) => {
+test('the queue lists both programs, detects a free host slot and admits the promoted waiter first', TIMEOUT, async (t) => {
   const root = lockRoot();
   writeFileSync(join(root, 'config.env'), 'HEAVY_SLOTS=2\n');
   const configuration = queueEnvironment(root);

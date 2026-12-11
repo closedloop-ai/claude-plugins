@@ -126,7 +126,7 @@ export function boundReviewContext(brief, worktree, orchDir, ticket, { ticketles
 /**
  * Move findings that contradict a bound criterion or ruling into the review's questions. A question whose quote matches
  * no bound text is still returned, marked `unmatched`, and a finding that carries one stays a finding.
- * unmatchedQuestionProblems stops the handoff on the mark.
+ * unmatchedQuestionProblems can report the mark in review diagnostics.
  */
 export function reviewQuestions(result, binding) {
   if (!Array.isArray(result?.findings)) return result;
@@ -149,9 +149,19 @@ export function reviewQuestions(result, binding) {
 }
 
 /** What still refuses a review whose question quotes nothing bound: answer it, then review again with the answer bound. */
-export function unmatchedQuestionProblems(questions) {
+export function unmatchedQuestionProblems(questions, { advisory = false } = {}) {
   return (Array.isArray(questions) ? questions : []).filter(item => item?.unmatched).map(item =>
-    `a QUESTION quotes no bound criterion or ruling ("${item.contradicts}"): ${item.question} Answer it and rerun this review with the answer on the ticket or in the rulings.`);
+    `a QUESTION quotes no bound criterion or ruling ("${item.contradicts}"): ${item.question}`
+    + (advisory ? "" : " Answer it and rerun this review with the answer on the ticket or in the rulings."));
+}
+
+/** Normalize critic questions while retaining malformed or ungrounded questions as evidence and warnings. */
+export function advisoryCriticQuestions(result, binding) {
+  let reviewed;
+  try { reviewed = reviewQuestions(result, binding); }
+  catch (error) { return { ...result, reviewWarnings: [error.message] }; }
+  const reviewWarnings = unmatchedQuestionProblems(reviewed?.questions, { advisory: true });
+  return reviewWarnings.length ? { ...reviewed, reviewWarnings } : reviewed;
 }
 
 if (isEntryPoint(import.meta.url)) {

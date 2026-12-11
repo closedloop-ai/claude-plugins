@@ -248,7 +248,7 @@ test("the claude-plugins handoff exception admits only edits to its existing roo
   // Existing repositories can still carry the older declaration without a root instruction allowance.
   const legacyPolicy = JSON.parse(CLAUDE_PLUGIN_POLICY);
   legacyPolicy.allowedFiles = legacyPolicy.allowedFiles.filter((file) => file !== "AGENTS.md");
-  const { home, worktree } = setup(t, "root-instructions", {
+  const { home, origin, worktree } = setup(t, "root-instructions", {
     [PATH_POLICY]: JSON.stringify(legacyPolicy),
     "AGENTS.md": "Root instructions\n",
     "CLAUDE.md": "Load AGENTS.md\n",
@@ -276,7 +276,9 @@ test("the claude-plugins handoff exception admits only edits to its existing roo
   assert.ok(inventory().forbidden.some(({ path, status }) => path === "AGENTS.md" && status === "D"));
 
   write(worktree, "AGENTS.md", "Root instructions, edited\n");
-  git(worktree, ["config", "remote.origin.url", "git@github.com:example/claude-plugins.git"], home);
+  const otherRemote = "git@github.com:example/claude-plugins.git";
+  git(worktree, ["config", `url.${origin}.insteadOf`, otherRemote], home);
+  git(worktree, ["config", "remote.origin.url", otherRemote], home);
   assert.ok(inventory().forbidden.some(({ path, status }) => path === "AGENTS.md" && status === "M"));
 });
 

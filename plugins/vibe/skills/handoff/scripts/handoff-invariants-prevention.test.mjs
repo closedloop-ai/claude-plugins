@@ -128,7 +128,7 @@ test("ISS-14476 captures each scroll end and the findings gate rejects wrong run
 });
 
 
-test("AC-31 ISS-14476 keeps an available browser scenario advisory until the exact case is reproduced", (t) => {
+test("AC-31 ISS-14476 keeps a code reviewer’s browser scenario advisory while preserving its evidence", (t) => {
   const fixture = makeHome("vibe-browser-premise-");
   t.after(fixture.cleanup);
   const worktree = path.join(fixture.root, "checkout");
@@ -149,13 +149,12 @@ test("AC-31 ISS-14476 keeps an available browser scenario advisory until the exa
     return captureReviewReceipt({ worktree, resultFile, outFile, role });
   };
 
-  assert.throws(() => receipt(finding), /browser case needs its reproducing runtime result/);
-  assert.equal(receipt({ ...finding, blocking: false }).findings[0].blocking, false);
-  const named = { ...finding, browserCase: { ...finding.browserCase, status: "reproduced" } };
-  const runtime = (result) => ({ claim: "Run the named reproduction",
-    evidence: { kind: "command", command: "fixture browsers report", result } });
-  assert.throws(() => receipt({ ...named, premises: [...finding.premises, runtime("other case reproduced")] }), /its reproducing runtime result/);
-  assert.equal(receipt({ ...named, premises: [...finding.premises, runtime("narrow row reproduced")] }).findings[0].blocking, true);
+  const queued = receipt(finding);
+  assert.equal(queued.findings[0].browserCase.status, "queued");
+  const reproduced = { ...finding, browserCase: { ...finding.browserCase, status: "reproduced" },
+    premises: [...finding.premises, { claim: "Run the named reproduction",
+      evidence: { kind: "command", command: "fixture browsers report", result: "narrow row reproduced" } }] };
+  assert.equal(receipt(reproduced).findings[0].premises.at(-1).evidence.result, "narrow row reproduced");
 });
 
 test("ISS-14476 admits exactly root AGENTS under the repository policy while other instruction files remain protected", () => {

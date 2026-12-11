@@ -275,13 +275,13 @@ function ticketStatuses(entries, worktree) {
   }));
 }
 
-/** A unit (member tickets, recorded or given, or a PRD) needs its review of the completed work: code and visual QA per criterion, page and surface. */
+/** Check a unit's applicable visual and measured evidence per criterion, page and surface. */
 function unitReview(values, recorded, at, marks, read) {
   const isUnit = recorded.length > 0 || (values.member ?? []).length > 0 || (values.prd ?? []).length > 0;
   if (!values.review) {
-    return { notVisible: [], lines: [], problems: isUnit ? ["this session delivers a unit (member tickets or a PRD); pass --review <review.json> and --prd <slug>=<body> for its PRD, so every member and PRD criterion is reviewed in code and in visual QA (unit-review.mjs)"] : [] };
+    return { notVisible: [], lines: [], problems: isUnit ? ["this session delivers a unit (member tickets or a PRD); pass --review <review.json> and --prd <slug>=<body> for its PRD, so every member and PRD criterion is checked for applicable visual QA (unit-review.mjs)"] : [] };
   }
-  const result = reviewUnit({ worktree: values.worktree, ticket: values.ticket, review: values.review, slug: values.slug, members: values.member ?? [], prds: values.prd ?? [], plans: values.plan ?? [], at, marks, read, rulings: values["bound-inputs"] ? values.rulings : undefined });
+  const result = reviewUnit({ worktree: values.worktree, ticket: values.ticket, review: values.review, slug: values.slug, members: values.member ?? [], prds: values.prd ?? [], plans: values.plan ?? [], at, marks, read, advisoryCode: true, rulings: values["bound-inputs"] ? values.rulings : undefined });
   const problems = result.ok ? [] : result.lines.filter((line) => /^(?:GAP|PROBLEM) /.test(line)).map((line) => line.replace(/^PROBLEM /, "unit review: "));
   return { notVisible: result.notVisible, lines: result.lines, problems };
 }

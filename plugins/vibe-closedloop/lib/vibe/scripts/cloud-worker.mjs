@@ -80,7 +80,8 @@ import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
-import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
+import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
+import { serviceWarning } from "./cloud-validation-ci.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -1068,6 +1069,8 @@ export function validationLanes(request) {
   const text = read(source.path);
   if (sha256(text) !== source.sha256) throw new Error("committed workflow SHA-256 differs from laneSource");
   const definitions = workflowLaneDefinitions(text);
+  let serviceJobs = [];
+  try { serviceJobs = workflowServiceJobs(text); } catch { /* Uncertain dependency evidence is advisory. */ }
   const lanes = request.lanes.map(({ name }) => {
     const matches = definitions.filter((definition) => definition.name === name);
     if (matches.length !== 1) throw new Error(`workflow lane ${name} is missing or ambiguous at ${request.commit}`);
@@ -1077,7 +1080,9 @@ export function validationLanes(request) {
     // A lane the cloud cannot finish is routed before dispatch with its reason, never learned at the end.
     const limit = workflowLaneLimit(matches[0].command);
     if (limit.routed) throw new Error(`${CLOUD_LANE_ROUTED}: workflow lane ${name}: ${limit.routed}; run it on L2 (remote slot heavy)`);
-    return { name, command: matches[0].command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 } };
+    const { command, job } = matches[0];
+    const warning = serviceJobs.some(entry => entry.name === job) ? { warning: serviceWarning(source.path, job) } : {};
+    return { name, command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 }, ...warning };
   });
   return { lanes: describeCloudLanes(lanes, { read, commit: request.commit }), laneSource: source };
 }
@@ -1801,7 +1806,7 @@ export async function validateCommit(request, options = {}) {
   const resume = `${requestFile ? `run ${resumeCommand}` : `run the same ${command} again`}; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });
   const result = executeCloudValidation({ file, digest, originalRequestDigest: digest !== original ? original : undefined,
-    request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, freshProbe, resumeCommand, timeoutMs: DEFAULT_WALL_MS,
+    request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, alert: report, freshProbe, resumeCommand, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
       if ((outcomeArtifact(routed) || routed.mainSync) &&

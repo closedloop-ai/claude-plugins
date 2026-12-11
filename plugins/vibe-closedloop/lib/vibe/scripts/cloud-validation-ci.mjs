@@ -31,19 +31,27 @@ export function committedServiceJobs({ worktree, commit }, readCommitted) {
   });
 }
 
-/** Route checks whose CI dependencies or breadth cannot be reproduced by a direct cloud lane. */
-export function admitDirectCiLane({ name, command }, serviceJobs) {
+const heavyHostCommand = "fleet.sh remote slot heavy";
+
+/** Record an advisory for a check whose CI dependencies or breadth may need a heavy host. */
+export function directCiWarning(command, serviceJobs) {
   const words = literalArgv(command);
   if (words[0] === "node" && words.includes("--test") &&
       (words.some(word => !word.startsWith("-") && /[*?{}]/.test(word)) ||
        !words.slice(1).some(word => !word.startsWith("-") && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(word)))) {
-    throw Object.assign(new Error(CLOUD_NODE_SUITE_ROUTED + ": lane " + name +
-      " uses broad Node test discovery, including broad shards. Run it on a heavy host (fleet.sh remote slot heavy) or select explicit test files."), { code: CLOUD_NODE_SUITE_ROUTED });
+    return { code: CLOUD_NODE_SUITE_ROUTED, reason: "Broad Node test discovery, including broad shards, can exceed the cloud runner budget.", command: heavyHostCommand };
   }
   const key = commandKey(command);
   const job = key && serviceJobs().find(({ keys }) => keys.includes(key));
   if (job) {
-    throw Object.assign(new Error(CLOUD_CI_SERVICES_UNAVAILABLE + ": lane " + name + " matches " + job.file + " job " + job.name +
-      ", which declares CI services and their environment. Run it on a heavy host (fleet.sh remote slot heavy) with that job's service setup."), { code: CLOUD_CI_SERVICES_UNAVAILABLE });
+    return serviceWarning(job.file, job.name);
   }
+  return null;
+}
+
+/** Describe the service setup suggested for the lane without copying credential-bearing CI values. */
+export function serviceWarning(file, job) {
+  return { code: CLOUD_CI_SERVICES_UNAVAILABLE,
+    reason: "A step in " + file + " job " + job + " uses declared services. Use that job's service setup if retrying.",
+    command: heavyHostCommand };
 }

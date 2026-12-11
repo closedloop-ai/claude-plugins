@@ -226,7 +226,7 @@ process.exitCode = 17;
   assert.match(readFileSync(outcome.streamFiles.stderr, "utf8"), /CLOUD_EXEC_FORMAT:/);
 });
 
-test("ISS-15845 an untraced foreign executable is retried once and named without exposing traced arguments", t => {
+test("an untraced foreign executable is retried once and named without exposing traced arguments", t => {
   const f = fixture(t);
   const binary = path.join(f.checkout, "foreign.exe");
   const pe = Buffer.alloc(68);

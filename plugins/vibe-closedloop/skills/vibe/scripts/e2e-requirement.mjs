@@ -31,6 +31,8 @@ import { laneRunCommit } from "./lane-run-witness.mjs";
 import { witnessProblem } from "./lane-witness-check.mjs";
 import { DESKTOP_RUN_ELSEWHERE, desktopTestInvocation, isDesktopE2eLane, isWebE2eLane } from "./displayless-electron.mjs";
 import { verifiedNativeReceipts, verifiedExecutedLegs } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
+import { isE2ePath } from "./test-files.mjs";
 
 const { absoluteGitDir, git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { boundWith, installedProviders } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -74,9 +76,18 @@ export function e2eLaneRequirement(worktree, { base, head, binding = null, files
   const declared = declaredRequirement(worktree, binding, providers);
   if (!declared) return [];
   const source = files ? worktreeSource(worktree, head) : treeSource(worktree, head);
-  const changed = files ? [...new Set(files)].sort() : changedFiles(worktree, base, head);
-  const added = base ? changed.filter((file) => !existsAt(worktree, base, file)) : [];
+  let changed = files ? [...new Set(files)].sort() : changedFiles(worktree, base, head);
   const surfaces = Object.entries(declared.surfaces ?? {});
+  if (base) {
+    try {
+      const { byPath, onlyTests } = validationDiff(worktree, base, files ? null : head);
+      if (onlyTests && changed.every(file => byPath.has(file) && !isE2ePath(file))) {
+        return surfaces.map(([surface, spec]) => ({ surface, required: false, full: false, reasons: [], lane: laneName(declared, spec), specs: [] }));
+      }
+      changed = changed.filter(file => byPath.get(file) !== ValidationChange.Play);
+    } catch { /* An unproven comparison keeps the workflow's original path-based scope. */ }
+  }
+  const added = base ? changed.filter((file) => !existsAt(worktree, base, file)) : [];
   let workflow;
   try {
     workflow = readWorkflow(worktree, head, declared);

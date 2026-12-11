@@ -3,26 +3,26 @@
 // managed Codex App Server thread plus its helper-owned FINAL artifact.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { EVENT_PREFIX, parseGenericCallback } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
-import { absoluteGitDir } from "../../vibe/scripts/session-record.mjs";
+import { absoluteGitDir, git } from "../../vibe/scripts/session-record.mjs";
 import { sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
+import { advisoryCriticQuestions, reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
 import { codexGraphSetupProblem, readCodexReviewTurn } from "./codex-review-runtime.mjs";
 import { exitOnProviderBroken } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 
-export const REVIEW_ROLES = Object.freeze([
-  "vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker",
-]);
+import { REVIEW_ROLES } from "./code-review-roles.mjs";
+import { branchReviewPasses, reviewMemberRecorded, reviewPassFor } from "./code-review-pass.mjs";
+export { REVIEW_ROLES };
 
 const SUPPORTED_ROLES = [...REVIEW_ROLES, DATABASE_REVIEW_ROLE];
 
@@ -40,23 +40,6 @@ export function resolveReviewRole(role) {
   const accepted = ["visual-qa-critic", ...SUPPORTED_ROLES, ...Object.keys(ROLE_ALIASES)];
   throw new Error(`Unknown review role: ${role}. Use one of ${accepted.join(", ")}`
     + (role === "reviewer" ? "; reviewer is ambiguous: name guardrails or adversarial" : ""));
-}
-
-function findingShapeProblems(findings, worktree) {
-  if (!Array.isArray(findings)) return ["structured findings are missing; [] is required when none were found"];
-  return findings.flatMap((finding, index) => {
-    if (typeof finding?.id !== "string" || !finding.id.trim() || typeof finding.blocking !== "boolean"
-      || typeof finding.evidence !== "string" || !finding.evidence.trim()) return [`finding ${index + 1} needs id, blocking and evidence`];
-    if (!finding.blocking) return []; // Advisory context can cite observations beyond the blocking premise forms.
-    const problems = premiseProblems(finding, worktree);
-    const browser = finding.browserCase;
-    if (browser && (browser.status !== "reproduced" || typeof browser.name !== "string" || !browser.name.trim()
-      || !finding.premises?.some((premise) => premise.evidence?.kind === "command"
-        && JSON.stringify(premise.evidence).includes(browser.name)))) {
-      problems.push(`${finding.id}: a browser case needs its reproducing runtime result before it can block`);
-    }
-    return problems;
-  });
 }
 
 /**
@@ -102,8 +85,6 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   if (facts.sessionId !== result.sessionId) throw new Error(`${role}: trace completion identity differs from launcher result`);
   const usedGraphCalls = graphCalls(result, facts);
   if (result.graphToolAliases.length > 0 && usedGraphCalls.length === 0) throw new Error(`${role}: graph capability was available but no graph call appears in trace`);
-  const shape = findingShapeProblems(result.data?.findings, worktree);
-  if (shape.length) throw new Error(`${role}: ${shape.join("; ")}`);
   const source = result.source;
   // Launcher output usually lives in scratch the writer later deletes; the receipt verifies against copies kept with it.
   const keptDir = keptEvidenceDir(worktree, outFile);
@@ -113,9 +94,8 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
     path.join(keptDir, `review-${receiptKey}.${evidence.fingerprint.sha256}.${suffix}`));
   const receipt = { role, runtime: result.runtime, worktree: realpathSync(worktree), source, result: kept(resultEvidence, "result.json"), trace: kept(trace, "trace.jsonl"), sessionId: result.sessionId,
     requestId: result.requestId, graphStatus: result.graphToolAliases.length === 0 ? "unavailable" : "used",
-    graphCalls: usedGraphCalls, findings: result.data.findings, ...(result.data.questions ? { questions: result.data.questions } : {}), model: facts.model, ...(takeover ? { takeover } : {}) };
+    graphCalls: usedGraphCalls, findings: result.data?.findings, ...(result.data?.questions ? { questions: result.data.questions } : {}), model: facts.model, ...(takeover ? { takeover } : {}) };
   writeFileSync(outFile, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
-  rememberDatabaseReview(worktree, receipt);
   return receipt;
 }
 
@@ -156,11 +136,13 @@ export function nativeReviewResult(bodyLines, helper, completion) {
   const body = lines.join("\n").replace(/^\uFEFF/, "");
   try { result = capturedJson(body); } catch { /* Report invalid framing at the receipt boundary. */ }
   if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Native FINAL requires one JSON review object before its completion markers");
-  return reviewQuestions(result, helper.reviewCriteria);
+  if (helper.kind === "critic") return advisoryCriticQuestions(result, helper.reviewCriteria);
+  try { return reviewQuestions(result, helper.reviewCriteria); }
+  catch { return result; }
 }
 
 /** Capture a Codex-native helper's private FINAL artifact through its owning helper ledger. */
-export async function captureNativeReviewReceipt({ worktree, orchDir, helperName, outFile, role }, runtimeRead = readCodexReviewTurn) {
+export async function captureNativeReviewReceipt({ worktree, orchDir, helperName, outFile, role, pass: passFile }, runtimeRead = readCodexReviewTurn) {
   if (!SUPPORTED_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
   const helper = readHelpers(orchDir)[helperName];
   if (!helper?.acceptedAt || helper.name !== helperName || helper.role !== role || helper.workerId === undefined) throw new Error(`${role}: native helper has no accepted owner and canonical role`);
@@ -172,8 +154,6 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     || result.completion?.status !== "completed" || result.completion?.sessionId !== report.completion.sessionId
     || result.completion?.turnId !== report.completion.turnId || !validSourceIdentity(result.source)
     || result.source.treeSha256 !== report.source.treeSha256) throw new Error(`${role}: native FINAL identity or source differs from its owner`);
-  const shape = findingShapeProblems(result.findings, worktree);
-  if (shape.length) throw new Error(`${role}: ${shape.join("; ")}`);
   if (!Array.isArray(result.observedToolCalls) || result.observedToolCalls.some(name => typeof name !== "string")) throw new Error(`${role}: native observed tool calls are missing`);
   if (helper.workerId !== report.completion.sessionId) throw new Error(`${role}: native owner is not the managed App Server thread`);
   const runtime = await runtimeRead(helper.workerId, report.completion.turnId);
@@ -187,12 +167,16 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
   if (setupProblem) throw new Error(`${role}: ${setupProblem}`);
   const usedGraphCalls = runtime.toolCalls.filter(name => aliases.includes(name));
   if (aliases.length > 0 && usedGraphCalls.length === 0) throw new Error(`${role}: recorded graph capability has no observed tool call`);
+  const pass = passFile && reviewPassFor(worktree, passFile);
+  const reviewPass = pass?.team && sameSource(pass.source, report.source) && reviewMemberRecorded(pass, role, helperName)
+    ? pass.file : undefined;
   const receipt = { kind: "native-final", role, runtime: "codex", workerId: helper.workerId,
     helperName, orchDir: realpathSync(orchDir), worktree: realpathSync(worktree), source: report.source,
     result: evidence.record.fingerprint, trace: evidence.deliverable.fingerprint,
     capabilities: evidence.capabilities.fingerprint, sessionId: report.completion.sessionId,
     requestId: report.completion.turnId, graphStatus: aliases.length === 0 ? "unavailable" : "used",
-    graphCalls: usedGraphCalls, findings: result.findings, ...(result.questions ? { questions: result.questions } : {}) };
+    graphCalls: usedGraphCalls, ...(reviewPass ? { reviewPass } : {}), findings: result.findings,
+    ...(result.questions ? { questions: result.questions } : {}), ...(result.reviewWarnings ? { reviewWarnings: result.reviewWarnings } : {}) };
   const unlock = await acquireLedgerLock(orchDir);
   try {
     const ledger = readHelpers(orchDir);
@@ -213,7 +197,6 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
       current.reviewReceipt = reviewReceipt;
       writeHelpers(orchDir, ledger);
     }
-    rememberDatabaseReview(worktree, complete);
     return complete;
   } finally { unlock(); }
 }
@@ -230,39 +213,58 @@ function publishObject(file, value, expected) {
 
 const OWNER_CHANGED = "native FINAL owner or evidence changed";
 
-function databaseReviewDir(worktree) {
-  return path.join(absoluteGitDir(worktree), "vibe-database-reviews");
-}
-
-function rememberDatabaseReview(worktree, receipt) {
-  if (receipt.role !== DATABASE_REVIEW_ROLE) return;
-  const key = createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
-  writeAtomic(path.join(databaseReviewDir(worktree), `${key}.json`), receipt);
-}
-
-/** Recheck recorded blocking findings on ancestors of this exact branch head. */
-export function previousDatabaseFindings(worktree, base, current, git) {
-  const directory = databaseReviewDir(worktree);
-  if (!existsSync(directory)) return [];
-  const findings = new Map();
-  for (const file of readdirSync(directory)) {
-    if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
-    const receipt = evidenceObject(readEvidence(path.join(directory, file)));
-    const head = receipt.source?.head;
-    if (!/^[a-f0-9]{40}$/.test(head ?? "") || head === base) continue;
-    if (git("merge-base", head, current).trim() !== head || git("merge-base", base, head).trim() !== base) continue;
-    const verified = reviewReceiptProblems([receipt], receipt.source, { roles: [DATABASE_REVIEW_ROLE], worktree });
-    if (verified.problems.length) throw new Error(verified.problems.join(", "));
-    for (const finding of verified.findings) {
-      if (finding.blocking) findings.set(finding.id, { ...finding, observedHead: head });
+/** Diagnose questions and evidence behind reported findings without invalidating a receipt. */
+export function reviewReceiptWarnings(receipt, worktree) {
+  const warnings = [...new Set([...(Array.isArray(receipt.reviewWarnings) ? receipt.reviewWarnings : []),
+    ...unmatchedQuestionProblems(receipt.questions, { advisory: true })])];
+  if (receipt.findings === undefined) return warnings;
+  if (!Array.isArray(receipt.findings)) return [...warnings, "structured findings must be a list when supplied"];
+  return [...warnings, ...receipt.findings.flatMap((finding, index) => {
+    if (typeof finding?.id !== "string" || !finding.id.trim() || typeof finding.blocking !== "boolean"
+      || typeof finding.evidence !== "string" || !finding.evidence.trim()) return [`finding ${index + 1} needs id, blocking and evidence`];
+    if (!finding.blocking) return [];
+    const problems = premiseProblems(finding, worktree);
+    const browser = finding.browserCase;
+    if (browser && (browser.status !== "reproduced" || typeof browser.name !== "string" || !browser.name.trim()
+      || !finding.premises?.some((premise) => premise?.evidence?.kind === "command"
+        && JSON.stringify(premise.evidence).includes(browser.name)))) {
+      problems.push(`${finding.id}: a browser case needs its reproducing runtime result before it can support the finding`);
     }
-  }
-  return [...findings.values()];
+    return problems;
+  })];
 }
 
+/** Check the team that ran on this branch, allowing subsequent fixes on the same branch. */
+export function publicationReviewProblems(worktree, receipts, source, { base, reusableRoles } = {}) {
+  const admissions = branchReviewPasses(worktree);
+  if (!admissions.length) {
+    // Existing branch receipts remain valid while teams migrate to pass recording.
+    return reviewReceiptProblems(receipts, source, { reusableRoles, worktree }).problems;
+  }
+  for (const pass of admissions.toReversed()) {
+    if (!pass.team || pass.followUp) continue;
+    const members = receipts.filter(receipt => receipt.reviewPass === pass.file);
+    if (!members.length) continue;
+    try {
+      if (!pass.base || !base || git(worktree, ["merge-base", pass.base, base]) !== pass.base ||
+          git(worktree, ["merge-base", base, pass.source.head]) !== git(worktree, ["merge-base", pass.base, pass.source.head]) ||
+          git(worktree, ["merge-base", pass.source.head, source.head]) !== pass.source.head) continue;
+      if (members.some(member => !reviewMemberRecorded(pass, member.role, member.helperName))) continue;
+      const verified = reviewReceiptProblems(members, pass.source, { worktree, roles: pass.roles, historical: true });
+      if (!verified.problems.length) return [];
+    } catch { /* The next candidate pass may still prove the branch review. */ }
+  }
+  return ["Complete one code review team pass before opening the pull request"];
+}
+
+/** Report missing or unreadable team evidence as a publication warning. */
+export function publicationReviewWarnings(worktree, receipts, source, options) {
+  try { return publicationReviewProblems(worktree, receipts, source, options); }
+  catch (error) { return [`Could not verify a completed code review team pass: ${error.message}`]; }
+}
 
 /** Verify every mandatory role and collect its actual findings on the current source. */
-export function reviewReceiptProblems(receipts, source, { reusableRoles = new Set(), worktree, roles = REVIEW_ROLES } = {}) {
+export function reviewReceiptProblems(receipts, source, { reusableRoles = new Set(), worktree, roles = REVIEW_ROLES, historical = false } = {}) {
   if (!Array.isArray(receipts)) return { problems: ["review receipts must be a list"], findings: [] };
   const problems = receipts.some((receipt) => !roles.includes(receipt?.role)) ? ["review receipts include an unvalidated role"] : [];
   const findings = [];
@@ -274,13 +276,12 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
     if (!validSourceIdentity(receipt.source)
       || (role === DATABASE_REVIEW_ROLE && !sameSource(receipt.source, source))
       || (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(role))) problems.push(`${role}: review source differs from current source`);
-    problems.push(...unmatchedQuestionProblems(receipt.questions).map(problem => `${role}: ${problem}`));
     if (receipt.kind === "native-final") {
       try {
         const helper = readHelpers(receipt.orchDir)[receipt.helperName];
         // An abandoned or missing owner no longer vouches for the receipt, whatever its evidence says.
         if (!helper || helper.abandonedAt) throw new Error(OWNER_CHANGED);
-        const evidence = verifiedFinalReport(helper, helper.report?.path);
+        const evidence = verifiedFinalReport(helper, helper.report?.path, undefined, undefined, { stopping: historical });
         const equals = (left, right) => left?.path === right?.path && left?.sha256 === right?.sha256;
         if (helper.role !== role || helper.workerId !== receipt.workerId || !helper.acceptedAt || helper.loadedSkill?.runtime !== "codex" ||
             receipt.worktree !== realpathSync(helper.worktree) || receipt.runtime !== "codex" ||
@@ -293,8 +294,7 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
         const aliases = graphAliases(evidenceArray(evidence.capabilities));
         if (result.runtime !== "codex" || result.role !== role || result.workerId !== helper.workerId
           || result.completion?.status !== "completed" || result.completion?.sessionId !== receipt.sessionId
-          || result.completion?.turnId !== receipt.requestId || result.source?.treeSha256 !== receipt.source.treeSha256
-          || findingShapeProblems(result.findings, receipt.worktree).length
+          || result.completion?.turnId !== receipt.requestId || !sameSource(result.source ?? {}, receipt.source)
           || JSON.stringify(result.findings) !== JSON.stringify(receipt.findings)
           || JSON.stringify(result.questions) !== JSON.stringify(receipt.questions)
           || runtime.sessionId !== helper.workerId || runtime.turnId !== receipt.requestId || runtime.status !== "completed"
@@ -321,7 +321,7 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
       if (JSON.stringify(result.data?.questions) !== JSON.stringify(receipt.questions)) problems.push(`${role}: questions differ from launcher output`);
       const usedGraphCalls = graphCalls(result, trace);
       if (result.graphToolAliases.length > 0 && usedGraphCalls.length === 0) problems.push(`${role}: graph calls missing`);
-      if (findingShapeProblems(result.data?.findings, receipt.worktree).length || JSON.stringify(result.data.findings) !== JSON.stringify(receipt.findings)) problems.push(`${role}: findings differ from launcher output or are malformed`);
+      if (JSON.stringify(result.data?.findings) !== JSON.stringify(receipt.findings)) problems.push(`${role}: findings differ from launcher output`);
     } catch (error) {
       const detail = error.message.startsWith("Evidence changed:") ? "launcher output or trace changed" : "launcher evidence could not be read";
       problems.push(`${role}: ${detail}: ${error.message}`);

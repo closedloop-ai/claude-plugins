@@ -455,7 +455,8 @@ export function boundProbeReceipt(file, lanes, state, env) {
 
 /** Keep one exact validation request and its account reservation coherent through launch, poll and import. */
 export async function executeCloudValidation({ file, digest, originalRequestDigest, request, env, lanes, laneKeys, home, ledger, currentAccount, pool, signal, remote, timeoutMs,
-  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, resumeCommand, warnings = [], freshProbe = false }) {
+  start, poll, archiveProblem, mark, parse, endedDetail, artifactReader, onReport, resumeCommand,
+  warnings = [], alert = console.warn, freshProbe = false }) {
   const state = ledger();
   const pin = state.environmentPin;
   const binding = pin ?? (pool ? { accountUuid: pool.accountUuid, environmentId: env.id } : null);
@@ -475,7 +476,12 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
         latest?.organizationUuid !== pin.organizationUuid) throw new Error("validation account, organization or environment changed during admission");
   };
   verifyAccount();
+  const laneWarnings = lanes.flatMap(({ name, warning }) => warning ? [{ name, ...warning }] : []);
+  for (const { name, code, reason, command } of laneWarnings) alert(`ALERT ${code} ${name}: ${reason} Suggested heavy-host command: ${command}`);
+  const warningByLane = new Map(lanes.map(({ name, warning }) => [name, warning]));
+  const annotate = (lane) => warningByLane.get(lane.name) ? { ...lane, warning: warningByLane.get(lane.name) } : lane;
   const lineage = { ...(originalRequestDigest ? { originalRequestDigest } : {}),
+    ...(laneWarnings.length ? { laneWarnings } : {}),
     ...(request.resultArtifact ? { resultArtifact: request.resultArtifact } : {}) };
   const enter = (action) => withCloudValidationAdmission({ home, key: digest, receipt: file, signal,
     metadata: { commit: request.commit, environment: env, laneKeys, ...lineage, ...(request.cloudProof ? { proof: cloudcheckProofIdentity(request.commit, digest) } : {}) }, timeoutMs,
@@ -533,6 +539,7 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       started.sessionId = sessionId;
       if (resumeCommand) writeAtomic(file, { ...started, watch: watch(started) });
     });
+    if (laneWarnings.length) finished.laneWarnings = laneWarnings;
     if (TERMINAL.has(finished.status)) {
       delete finished.watch;
       delete finished.idleEventAt;
@@ -556,6 +563,7 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
         });
         throw error;
       }
+      if (Array.isArray(result.lanes) && laneWarnings.length) result = { ...result, lanes: result.lanes.map(annotate) };
       await onReport(result, finished);
       delete finished.partialValidation;
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
@@ -571,15 +579,16 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       }
       throw error;
     }
-    // Each lane report says where it ran; a lane routed elsewhere was refused before dispatch.
+    // Routing advice accompanies the actual lane result and does not change where it ran.
     const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map(lane => ({
-      ...(finished.outcomeTransport === MACHINE_OUTCOMES ? withFailureDiagnosticStatus(lane, finished.sessionId) : lane), ranOn: "claude-cloud",
+      ...annotate(finished.outcomeTransport === MACHINE_OUTCOMES ? withFailureDiagnosticStatus(lane, finished.sessionId) : lane), ranOn: "claude-cloud",
     })) } : {};
     return { ...result, ...lanesWhere, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,
       hostSha: finished.hostSha ?? result.hostSha ?? null,
       ...(finished.hostSourceSha256 ? { hostSourceSha256: finished.hostSourceSha256 } : {}),
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
-      ...(warnings.length ? { warnings } : {}), ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
+      ...(warnings.length ? { warnings } : {}), ...(laneWarnings.length ? { laneWarnings } : {}),
+      ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
 }
 

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { validationLanes } from "./cloud-worker.mjs";
+import { executeCloudValidation } from "./cloud-validation-environment.mjs";
+import { routeArgv } from "./cloud-validation-host.mjs";
 
 const workflow = ".github/workflows/integration.yml";
 const integration = {
@@ -22,9 +25,10 @@ jobs:
       - run: pnpm --filter=api test:integration
         env:
           DATABASE_URL: postgresql://test:private-fixture-password@localhost:5432/test
+      - run: pnpm --filter=api test:unit
 `;
 
-test("ISS-15845 a service-backed CI job routes before dispatch through either lane entry point", t => {
+test("a service-backed step carries advice through either entry point while a unit step has none", t => {
   const f = makeHome("cloud-ci-services-");
   t.after(f.cleanup);
   const { checkout: worktree } = makeCheckout({ ...f, checkout: path.join(f.root, "checkout"), files: { [workflow]: ci } });
@@ -35,28 +39,66 @@ test("ISS-15845 a service-backed CI job routes before dispatch through either la
       kind: "github-workflow", path: workflow, commit, sha256: createHash("sha256").update(ci).digest("hex"),
     } },
   ]) {
-    assert.throws(() => validationLanes(request), error => {
-      assert.match(error.message, /CLOUD_CI_SERVICES_UNAVAILABLE.*remote slot heavy/);
-      if (!request.laneSource) {
-        assert.match(error.message, /Run it on a heavy host \(fleet\.sh remote slot heavy\)/);
-        assert.doesNotMatch(error.message, /\bL2\b/);
-      }
-      assert.doesNotMatch(error.message, /private-fixture-password/);
-      return true;
-    });
+    const { warning } = validationLanes(request).lanes.at(-1);
+    assert.equal(warning.code, "CLOUD_CI_SERVICES_UNAVAILABLE");
+    assert.equal(warning.command, "fleet.sh remote slot heavy");
+    assert.doesNotMatch(JSON.stringify(warning), /private-fixture-password|\bL2\b/);
   }
-  const ordinary = validationLanes({ worktree, commit, lanes: [{ name: "unit", command: "node --test unit.test.mjs" }] });
+  const ordinary = validationLanes({ worktree, commit, lanes: [{ name: "unit", command: "pnpm --filter api test:unit" }] });
   assert.equal(ordinary.lanes.at(-1).name, "unit");
+  assert.equal(ordinary.lanes.at(-1).warning, undefined);
 });
 
-test("ISS-15845 broad direct Node suites route before dispatch even when sharded", () => {
+test("broad direct Node suites carry an advisory even when sharded", () => {
   for (const command of [
     "node --test", "node --test --test-reporter spec",
     "node --test --test-shard=1/3 --test-reporter=spec plugins/**/*.test.{mjs,cjs,js}",
   ]) {
-    assert.throws(() => validationLanes({ lanes: [{ name: "node-suite", command }] }), {
-      code: "CLOUD_NODE_SUITE_ROUTED",
-      message: /Run it on a heavy host \(fleet\.sh remote slot heavy\)/,
-    });
+    const [lane] = validationLanes({ lanes: [{ name: "node-suite", command }] }).lanes;
+    assert.equal(lane.warning.code, "CLOUD_NODE_SUITE_ROUTED");
+    assert.equal(lane.warning.command, "fleet.sh remote slot heavy");
+    assert.equal(lane.command, command);
+    assert.equal(routeArgv(command)[0], "node");
   }
 });
+
+for (const allAdvised of [false, true]) {
+  test(`cloud dispatch and receipt retain ${allAdvised ? "all advised lanes" : "two ordinary lanes alongside an advised lane"}`, async t => {
+    const f = makeHome("cloud-warning-dispatch-");
+    t.after(f.cleanup);
+    const bin = path.join(f.root, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "ps"), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = bin + path.delimiter + oldPath;
+    t.after(() => { process.env.PATH = oldPath; });
+    const requested = [
+      { name: "suite", command: "node --test" },
+      { name: "first", command: allAdvised ? "node --test src" : "node --version" },
+      { name: "second", command: allAdvised ? "node --test lib" : "node --test unit.test.mjs" },
+    ];
+    const { lanes } = validationLanes({ lanes: requested });
+    const alerts = [];
+    const file = path.join(f.root, "receipt.json");
+    const env = { id: "fixture-env" };
+    let dispatched = [];
+    const result = await executeCloudValidation({ file, digest: "fixture-digest", request: { commit: "a".repeat(40) },
+      env, lanes, laneKeys: lanes.map(({ name }) => name), home: f.home, ledger: () => ({}), timeoutMs: 5000,
+      alert: line => alerts.push(line), start: async () => {
+        dispatched = lanes.map(({ command }) => command);
+        return { status: "running", sessionId: "test-run", environment: env };
+      },
+      poll: async run => ({ ...run, status: "completed" }), mark: () => {},
+      parse: () => ({ passed: true, lanes: lanes.map(({ name }) => ({ name, exitCode: 0 })) }), onReport: () => {},
+    });
+    assert.deepEqual(dispatched, requested.map(({ command }) => command));
+    assert.equal(result.passed, true);
+    assert.equal(alerts.length, allAdvised ? 3 : 1);
+    assert.match(alerts[0], /ALERT CLOUD_NODE_SUITE_ROUTED suite.*fleet\.sh remote slot heavy/);
+    assert.deepEqual(result.lanes.map(({ exitCode }) => exitCode), [0, 0, 0]);
+    assert.equal(result.lanes.filter(({ warning }) => warning).length, alerts.length);
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(saved.laneWarnings, result.laneWarnings);
+    assert.deepEqual(saved.validationReport.lanes[0].warning, result.lanes[0].warning);
+  });
+}

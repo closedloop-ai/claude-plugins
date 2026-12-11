@@ -581,7 +581,10 @@ export function literalArgv(command) {
 /** Check the decoded program and arguments against the managed host's allowed entry points. */
 export function routeArgv(command, bootstrap) {
   const words = literalArgv(command);
-  if (words.some((word) => !WORKSPACE.test(word)) || !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(words[0])) {
+  const nodeTest = words[0] === "node" && words.includes("--test");
+  const nodeTestGlob = /^[A-Za-z0-9_./*?{},\[\]-]+$/;
+  if (words.some((word) => !WORKSPACE.test(word) && !(nodeTest && nodeTestGlob.test(word))) ||
+      !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(words[0])) {
     throw new Error("cloud runtime needs a literal supported argv lane");
   }
   return words;
