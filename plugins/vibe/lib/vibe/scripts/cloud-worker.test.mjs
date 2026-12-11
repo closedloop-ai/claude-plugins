@@ -10,6 +10,10 @@ import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, routineLoc
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
+import { cleanImportedResultBranch } from './cloud-import.mjs';
+import { evidencePath, gitDir, hydrateCloudRequest, importWitnessPath, recordCloudEvidence, receiptPath, sha256 } from './cloud-worker.mjs';
+import { sessionBinding } from './provider.mjs';
+import { sourceIdentity } from './tested-head.mjs';
 import { git, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -41,6 +45,84 @@ function checkout(t) {
   git(worktree, ['remote', 'add', 'origin', 'https://github.com/closedloop-ai/claude-plugins.git'], fixture.home);
   return worktree;
 }
+
+test('ISS-14438 a recorded plan and selected phase reach both cloud briefs', (t) => {
+  const repo = checkout(t);
+  const home = homeOf(repo);
+  writeFileSync(path.join(repo, 'package.json'), '{}');
+  git(repo, ['add', 'package.json'], home);
+  git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'fixture'], home);
+  const worktree = path.join(repo, '.claude', 'worktrees', 'vibe-cloud-plan');
+  git(repo, ['worktree', 'add', '-b', 'vibe/cloud-plan', worktree], home);
+  const ticket = 'ISS-12345';
+  const record = { slug: 'cloud-plan', branch: 'vibe/cloud-plan', ticket, liveTicket: ticket,
+    liveTicketCreatedBySession: false, createdAt: new Date().toISOString(), baseCommit: git(repo, ['rev-parse', 'HEAD'], home),
+    operator: { id: 'self', name: 'Test', email: 'test@example.com' } };
+  const session = gitDir(worktree);
+  writeFileSync(path.join(session, 'vibe-session.json'), JSON.stringify(record));
+  writeFileSync(path.join(session, 'vibe-spec-card.json'), JSON.stringify({
+    stage: 'locked', source: ticket, criteria: [{ id: 'AC-1', source: ticket, text: 'Fix the widget.' }],
+  }));
+  const text = '# Meaningful plan\n\n## Phase 1\nStart with parser coverage.\n';
+  writeFileSync(path.join(worktree, 'plan.md'), text);
+  const rules = cloudRules(sessionBinding(worktree));
+  const graph = Object.fromEntries(Object.entries(rules.graphTools ?? {}).map(([field, tool]) =>
+    [field, { tool, query: field, text: 'Evidence only', observedAt: new Date().toISOString() }]));
+  const request = { worktree, ticket, provider: 'claude', model: 'claude-sonnet-5-5',
+    reservedVersion: '1.1.1', branch: 'cloud/widget', repository: 'example/widget', connectorAllowlist: [],
+    placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] } };
+  const { evidenceSha256 } = recordCloudEvidence(request, { graph, validationCommands: ['node --test widget.test.mjs'],
+    validationSources: ['package.json'], plan: { path: 'plan.md', phase: 'Phase 1' } });
+  for (const subject of [request, { ...request, provider: 'codex', codexEnvironment: 'fixture' }]) {
+    const bound = hydrateCloudRequest({ ...subject, evidenceSha256 });
+    const brief = generateBrief(bound, record, rules);
+    assert.ok(brief.includes(`Implementation plan (plan.md, SHA-256 ${sha256(text)}):`));
+    assert.ok(brief.includes('Work on this phase for this dispatch: Phase 1'));
+    assert.ok(brief.includes(text));
+  }
+  assert.throws(() => hydrateCloudRequest({ ...request, evidenceSha256, plan: { text: 'different' } }),
+    /plan differs from recorded cloud evidence/);
+  const file = evidencePath(worktree, evidenceSha256);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('Start with parser coverage.', 'Do something else.'));
+  assert.throws(() => hydrateCloudRequest({ ...request, evidenceSha256 }), /evidence digest changed/);
+});
+
+test('ISS-14165 a failed leased deletion retries from the same import witness', (t) => {
+  const worktree = checkout(t);
+  git(worktree, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'fixture'], homeOf(worktree));
+  const request = { worktree, ticket: 'ISS-12345', branch: 'cloud/widget' };
+  const receipt = { provider: 'claude', taskId: 'run_widget', status: 'completed',
+    resultBranch: request.branch, resultRepository: 'closedloop-ai/claude-plugins', requestDigest: 'a'.repeat(64) };
+  const bytes = JSON.stringify(receipt);
+  const witness = { schema: 'vibe.cloud-import/1', ticket: request.ticket,
+    provider: receipt.provider, taskId: receipt.taskId, requestDigest: receipt.requestDigest,
+    runId: null, sessionId: null, receiptSha256: sha256(bytes), importedSource: sourceIdentity(worktree),
+    result: { commit: COMMIT, diffSha256: 'b'.repeat(64) } };
+  writeFileSync(receiptPath(worktree, request.ticket), bytes);
+  writeFileSync(importWitnessPath(worktree), JSON.stringify(witness));
+  const ref = 'refs/heads/cloud/widget';
+  const pushes = [];
+  let tip = COMMIT;
+  const run = (_command, args) => {
+    if (args[2] === 'ls-remote') return tip ? { status: 0, stdout: `${tip}\t${ref}\n` } : { status: 2 };
+    pushes.push(args.slice(2));
+    if (pushes.length === 1) return { status: 1 };
+    tip = null;
+    return { status: 0 };
+  };
+  const sweep = () => cleanImportedResultBranch(request, receipt, { run });
+  assert.equal(sweep().status, 'pending');
+  tip = OTHER_COMMIT;
+  assert.match(sweep().reason, /remote tip differs/);
+  assert.equal(pushes.length, 1);
+  tip = COMMIT;
+  assert.equal(sweep().status, 'removed');
+  assert.equal(sweep().status, 'removed');
+  const deletion = ['push', `--force-with-lease=${ref}:${COMMIT}`,
+    'https://github.com/closedloop-ai/claude-plugins.git', `:${ref}`];
+  assert.deepEqual(pushes, [deletion, deletion]);
+  assert.equal(cleanImportedResultBranch(request, { ...receipt, taskId: 'other' }, { run }), null);
+});
 
 const validationRequest = (worktree = '/tmp/validate-example') => ({
   worktree, provider: 'claude', model: 'claude-sonnet-5-5', repository: 'closedloop-ai/claude-plugins',

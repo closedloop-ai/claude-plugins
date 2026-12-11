@@ -29,7 +29,7 @@ import { CLAUDE_WRITER_TIMEOUT_MS, CODEX_STATEFUL_ROOT_TIMEOUT_MS, mergeEvalSuit
   claudeUpgradeRootArgs, cleanupClaudeVersionRecords,
   cleanupClaudeVersionRecordsForSignal,
   classifyUpgradeFailure, codexStoppedTurn, enqueueUpgradeRequest, heldCodexWriter,
-  holdStatusText, linkCodexAuth,
+  holdStatusText, linkCodexAuth, prepareStatefulCodexHome,
   prepareClaudeVersionRecord, STATEFUL_CLAUDE_ROOT_TIMEOUT_MS, UPGRADE_GRAPH_CAPABILITIES,
   STATEFUL_INFRASTRUCTURE_RETRIES, runUpgradeCellWithRetry, preserveStatefulClaudeReply,
   runUpgradeResumeCases,
@@ -54,9 +54,18 @@ const RELEASE_REFS = [
 before(() => ensureGitCommits(REPO, RELEASE_REFS));
 
 test("ISS-13743 stateful Codex root and spawned writer use the shared model without effort overrides", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-stateful-model-"));
+  let config: string;
+  try {
+    writeFileSync(join(root, "auth.json"), "{}");
+    const home = join(root, "cell");
+    prepareStatefulCodexHome(home, root);
+    config = readFileSync(join(home, "config.toml"), "utf8");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+  assert.equal(config, `[agents]\ndefault_subagent_model = "${EVAL_POLICY.codexModel}"\n`);
   const calls: Array<{ method: string; params: Record<string, any> }> = [];
   const handlers = new Set<(message: { method: string; params?: Record<string, unknown> }) => void>();
-  let childModel = EVAL_POLICY.codexModel;
+  let childModel = JSON.parse(config.split(" = ")[1]) as string;
   let reroute = false;
   const client = {
     onNotification(handler: (message: { method: string; params?: Record<string, unknown> }) => void) {
@@ -84,7 +93,7 @@ test("ISS-13743 stateful Codex root and spawned writer use the shared model with
       return {};
     },
     async resumeThread(threadId: string, cwd: string, options: {
-      model: string; developerInstructions: string }) {
+      model: string }) {
       calls.push({ method: "thread/resume", params: { threadId, cwd, ...options } });
       return { id: threadId, model: options.model };
     },
@@ -102,10 +111,9 @@ test("ISS-13743 stateful Codex root and spawned writer use the shared model with
     assert.ok(matching.every((call) => call.params.model === EVAL_POLICY.codexModel), method);
     assert.ok(matching.every((call) => !("effort" in call.params)), method);
   }
-  assert.ok(calls.filter((call) => ["thread/start", "thread/resume"].includes(call.method))
-    .every((call) => call.params.developerInstructions.includes(EVAL_POLICY.codexModel)));
+  assert.ok(calls.every((call) => !("developerInstructions" in call.params)));
   const turns = calls.filter((call) => call.method === "turn/start");
-  assert.ok(turns.every((call) => call.params.input[0].text.includes(EVAL_POLICY.codexModel)));
+  assert.ok(turns.every((call) => call.params.input[0].text === input.prompt));
   childModel = "different-codex-model";
   await assert.rejects(appServerTurn(client, { ...input, threadId: first.threadId }),
     /eval-stateful-codex-model-mismatch/);

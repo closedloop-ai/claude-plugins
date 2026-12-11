@@ -10,7 +10,7 @@ import { requireLatestNightlyBenchmarkBaseline, runPhase2Baseline } from "./phas
 import type { BaselineArtifact } from "./baseline.ts";
 import type { ClaudeBenchmarkResult } from "./result-schema.ts";
 import type { BenchmarkShape } from "./result-schema.ts";
-import { runLocalEvals, runT2Evals } from "./eval-driver.ts";
+import { runLocalEvalComparison, runLocalEvals, runT2Evals } from "./eval-driver.ts";
 import { requireDeveloperMachine } from "./eval-policy.ts";
 import { evalCaseCatalog, evalChangedFiles } from "./eval-selection.ts";
 import { classifyVibeWorkingTreeScope } from "./vibe-change-scope.ts";
@@ -117,6 +117,8 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
     const tail = [...rest.slice(8)];
     let runtime: "claude" | "codex" | "both" = "both";
     let resultFile: string | null = null;
+    let baselineRepo: string | undefined;
+    let repeats: number | undefined;
     while (tail[0]?.startsWith("--")) {
       const option = tail.shift()!;
       if (option.startsWith("--runtime=")) {
@@ -127,19 +129,29 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
         resultFile = option.slice("--result-file=".length);
         if (!/^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._/-]+\.json$/.test(resultFile)
           || /(?:^|\/)auth\.json$/i.test(resultFile)) throw new Error("eval-result-file-invalid");
+      } else if (option.startsWith("--baseline-checkout=")) {
+        baselineRepo = option.slice("--baseline-checkout=".length);
+        if (!baselineRepo) throw new Error("eval-comparison-baseline-invalid");
+      } else if (option.startsWith("--repeats=")) {
+        repeats = Number(option.slice("--repeats=".length));
+        if (!Number.isSafeInteger(repeats) || repeats < 1) throw new Error("eval-comparison-repeats-invalid");
       } else throw new Error("eval-option-invalid");
     }
     const runtimes = runtime === "both" ? ["claude", "codex"] as const : [runtime] as const;
-    const output = await runLocalEvals({ repo: rest[0], pluginSha: rest[1], runRoot: rest[2],
+    if (repeats !== undefined && !baselineRepo) throw new Error("eval-comparison-repeats-require-baseline");
+    const options = { repo: rest[0], pluginSha: rest[1], runRoot: rest[2],
       outputDir: rest[3], claudeExecutable: rest[4], codexExecutable: rest[5],
       uvExecutable: rest[6], deterministicOnly: mode === "deterministic",
-      runtimes: [...runtimes], selectedCases: tail });
+      runtimes: [...runtimes], selectedCases: tail };
+    const output = baselineRepo
+      ? { jsonFile: await runLocalEvalComparison(options, baselineRepo, repeats), reportFile: null }
+      : await runLocalEvals(options);
     if (resultFile) {
       const destination = resolve(rest[0], resultFile);
       mkdirSync(dirname(destination), { recursive: true });
       writeFileSync(destination, readFileSync(output.jsonFile), { flag: "wx" });
     }
-    return `${output.jsonFile}\n${output.reportFile}`;
+    return [output.jsonFile, output.reportFile].filter(Boolean).join("\n");
   }
   if (command === "eval-scope" && rest.length === 2) {
     return JSON.stringify(classifyVibeWorkingTreeScope(rest[0], rest[1],
@@ -173,7 +185,7 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
       statefulTargetRef: rest[6] === rest[1] ? undefined : rest[6], runtimes: [...runtimes] });
     return `${output.jsonFile}\n${output.reportFile}`;
   }
-  throw new Error("usage: cli.ts collect <phase0-result> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | run-local <symphony-checkout> <sandbox> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | compare <local-eval-run> [--baseline latest|<version>] | compare <baseline-results-or-batch-json> <candidate-results-or-batch-json> <base-words> <candidate-words> <output-dir> <vibe-or-fleet-one-writer> [explanations-json] | baseline <symphony-checkout> <claude-plugins-repo> <pinned-plugin-sha> <empty-run-root> <output-dir> <claude> <gh> <nightly-results-store> | eval-scope <claude-plugins-repo> <base-ref> | eval-local <claude-plugins-repo> <full-branch-sha> <empty-run-root> <output-dir> <claude> <codex> <uv> <full-or-deterministic> [--runtime=claude|codex|both] [--result-file=<repo-relative.json>] [case ...] | eval-t2 <clean-main-repo> <sha> <empty-run-root> <results-store> <claude> <codex> <uv> <gh> | eval-upgrade-resume <claude-plugins-checkout> <worktree-head-sha> <empty-run-root> <output-dir> <claude> <codex> <target-ref> [claude|codex|both] [upgrade-resume-changed-definition|upgrade-resume-unchanged-definition]");
+  throw new Error("usage: cli.ts collect <phase0-result> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | run-local <symphony-checkout> <sandbox> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | compare <local-eval-run> [--baseline latest|<version>] | compare <baseline-results-or-batch-json> <candidate-results-or-batch-json> <base-words> <candidate-words> <output-dir> <vibe-or-fleet-one-writer> [explanations-json] | baseline <symphony-checkout> <claude-plugins-repo> <pinned-plugin-sha> <empty-run-root> <output-dir> <claude> <gh> <nightly-results-store> | eval-scope <claude-plugins-repo> <base-ref> | eval-local <claude-plugins-repo> <full-branch-sha> <empty-run-root> <output-dir> <claude> <codex> <uv> <full-or-deterministic> [--runtime=claude|codex|both] [--result-file=<repo-relative.json>] [--baseline-checkout=<clean-checkout>] [--repeats=N] [case ...] | eval-t2 <clean-main-repo> <sha> <empty-run-root> <results-store> <claude> <codex> <uv> <gh> | eval-upgrade-resume <claude-plugins-checkout> <worktree-head-sha> <empty-run-root> <output-dir> <claude> <codex> <target-ref> [claude|codex|both] [upgrade-resume-changed-definition|upgrade-resume-unchanged-definition]");
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {

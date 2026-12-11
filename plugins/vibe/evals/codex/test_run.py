@@ -30,6 +30,33 @@ def eval_case(source_name: str) -> dict:
     return next(case for case in runner.cases() if case["source"].name == source_name)
 
 
+@pytest.mark.parametrize("repeats", [None, 2])
+def test_comparison_repeats_only_disagreements_by_default(tmp_path, monkeypatch, repeats):
+    names = ["consistent", "noisy", "stable"]
+    calls = []
+
+    def run_selection(args, output, _budget, selection):
+        ids = [case["name"] for case in selection]
+        calls.append(ids)
+        first = output.parent.name == "wave-1"
+        results = [
+            {"case": name, "passed": args.arm == "generic" or name == "stable" or (name == "noisy" and not first)}
+            for name in ids
+        ]
+        return {"snapshot_unchanged": True}, results
+
+    monkeypatch.setattr(runner, "cases", lambda _path: [{"name": name} for name in names])
+    monkeypatch.setattr(runner, "run_selection", run_selection)
+    args = SimpleNamespace(arm="provider", plugin=tmp_path, baseline_plugin=None,
+                           baseline_arm="generic", repeats=repeats)
+    assert runner.run_comparison(args, tmp_path, runner.Budget(10), names) == 1
+    assert calls == ([names] * 4 if repeats else [names] * 2 + [names[:2]] * 4)
+    report = json.loads((tmp_path / "comparison.json").read_text())
+    assert {row["id"]: row["verdict"] for row in report["verdicts"]} == {
+        "consistent": "consistent-difference", "noisy": "noise",
+    }
+
+
 def test_iss_13760_mapped_graders_use_shared_checker_and_nonmapped_regex_is_unchanged(
     tmp_path: Path, monkeypatch
 ) -> None:
