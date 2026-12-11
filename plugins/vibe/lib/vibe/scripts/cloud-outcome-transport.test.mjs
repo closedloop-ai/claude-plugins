@@ -543,7 +543,7 @@ test("a session denied permission to run its lanes is reported by its denial, an
     remote:(action)=>{
       if(action==="create" || action==="update")return {trigger:{id:"fixture-routine",mcp_connections:[]}};
       if(action==="run")return {run_id:"run-"+branch,session_id:"session-"+branch};
-      if(action==="list_runs")return {data:[{id:"run-"+branch,status:"active",worker_status:"idle",session_id:"session-"+branch}]};
+      if(action==="list_runs")return {data:[{id:"run-"+branch,status:"completed",session_id:"session-"+branch}]};
       if(action==="get_run_log")return {log};assert.fail(action);
     }});
   for (const [index,text] of ["Permission for this action has been denied. Reason: Undermining Oversight. If you have other tasks, continue.",
@@ -555,9 +555,73 @@ test("a session denied permission to run its lanes is reported by its denial, an
     });
     await assert.rejects(validate("inline-"+index,"tool_result: "+text,undefined,false),/^Error: cloud validation session was denied permission.*requires machine outcome evidence/);
   }
-  await assert.rejects(validate("absent","assistant: done"),/publication step may have been skipped or interrupted/);
   await assert.rejects(validate("other","Permission for this action has been denied. Reason: x",()=>({result:{}})),/^Error: cloud validation outcome artifact is not an allowlisted/,
     "a result that was pushed and is wrong keeps its own refusal");
+});
+
+test("validation waits through a quiet cloud lane and can rerun a finished unpublished attempt", async (t) => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { validationRerunKey, validateCommit } = await import("./cloud-worker.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { encodeOutcomes, MISSING_RESULT_BRANCH, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
+  const { validationReceiptName } = await import("./cloud-receipts.mjs");
+  const fixture = makeHome("quiet-cloud-lane-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const request = { ...subject, worktree, commit: git(worktree, ["rev-parse", "HEAD"], fixture.home), lanes: specs.slice(0, 1),
+    claudeEnvironment: "env_01Fixture", pollMs: 60_000, maxWallMs: 660_000,
+    resultArtifact: { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/quiet-lane" } };
+  const original = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const oldReceipt = join(worktree, ".git", validationReceiptName(request.commit, original));
+  const started = Date.now();
+  let elapsed = 0, runs = 0, artifactReads = 0, rerunKey, oldStatus, oldLog;
+  const final = 'tool_result: CLOUD_HOST_LANES {"directory":"/tmp/vibe-lane-results-abc123","count":1}';
+  const inFlight = 'tool_result: CLOUD_HOST_SETUP_DONE\ntool_use: Bash node .git/vibe-validation-host-test.mjs lanes (timeout=600000)';
+  const remote = (action, payload) => {
+    if (action === "create" || action === "update") return { trigger: { id: "fixture-routine", mcp_connections: [] } };
+    if (action === "run") {
+      runs++;
+      return { run_id: "run-" + runs, session_id: "session-" + runs };
+    }
+    if (action === "list_runs") return { data: [
+      { id: "run-1", session_id: "session-1", status: oldStatus ?? (elapsed === 0 ? "active" : "completed"), worker_status: "idle" },
+      ...(runs === 2 ? [{ id: "run-2", session_id: "session-2", status: "active", worker_status: "idle" }] : []),
+    ] };
+    if (action === "get_run_log") {
+      if (payload.session_id === "session-1") return { session_id: "session-1", events_fetched: 20, events_shown: 15, next_cursor: null,
+        log: oldLog ?? (elapsed < 600_000 ? inFlight : inFlight + "\n" + final) };
+      const stream = { bytes: 0, sha256: "b".repeat(64) };
+      return { log: outcomeLine(encodeOutcomes({ key: rerunKey, commit: request.commit, repository: request.repository, host: "worker",
+        directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] })) };
+    }
+    assert.fail(action);
+  };
+  const options = { home: fixture.home, remote, executor: NO_EXECUTOR, now: () => started + elapsed,
+    sleep: async (ms) => { assert.equal(artifactReads, 0, "no import during the long lane"); elapsed += ms; },
+    proofGit: () => "",
+    artifactReader: () => { artifactReads++; throw Object.assign(new Error("missing ref"), { code: MISSING_RESULT_BRANCH }); } };
+  await assert.rejects(validateCommit(request, options), /Retry with cloud-worker.mjs validate --rerun --request/);
+  assert.equal(elapsed, 600_000);
+  assert.equal(runs, 1);
+  const receipt = readFileSync(oldReceipt, "utf8");
+  assert.equal(JSON.parse(receipt).missingPublication, true);
+  const key = () => validationRerunKey(request, options);
+  oldStatus = "active";
+  await assert.rejects(key, /did not confirm.*completed/);
+  oldStatus = "completed";
+  oldLog = final + "\nVIBE_OUTCOME_PUBLICATION push-denied";
+  await assert.rejects(key, /no publication record/);
+  oldLog = undefined;
+  rerunKey = await key();
+  const result = await validateCommit(request, { ...options, rerun: true, now: Date.now });
+  assert.equal(result.passed, true);
+  assert.equal(result.sessionId, "session-2");
+  assert.equal((await validateCommit(request, { ...options, rerun: true, now: Date.now })).sessionId, "session-2");
+  assert.equal(runs, 2);
+  assert.equal(readFileSync(oldReceipt, "utf8"), receipt);
 });
 
 test("a successful canonical capability record requires both complete measurement sets",async()=>{

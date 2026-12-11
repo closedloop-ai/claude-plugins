@@ -493,6 +493,10 @@ export function outcomeRecords(log, marker) {
 export const ARTIFACT_MARKER = "VIBE_OUTCOME_ARTIFACT";
 export const PUBLICATION_MARKER = "VIBE_OUTCOME_PUBLICATION";
 export const MISSING_RESULT_BRANCH = "VIBE_RESULT_BRANCH_MISSING";
+/** The reporter's recorded reason for a failed publication, when present. */
+export const publicationFailure = (log) =>
+  String(log ?? "").match(new RegExp(`\\b${PUBLICATION_MARKER} (push-denied|push-failed|publication-failed)\\b`))?.[1];
+
 export function artifactPointer(log, request) {
   // A plain word the agent writes after the marker in prose ("VIBE_OUTCOME_ARTIFACT recorded") is not a second
   // pointer; anything else that is not one exact commit:sha256 pair still refuses.
@@ -521,10 +525,14 @@ export function checkOutcomeArtifact(request) {
 }
 export const outcomeArtifact = (request) => request.resultArtifact?.kind === "validation-outcomes";
 
+/** Read records of the expected width, discarding prose and clipped copies before identity verification. */
+export function inlineOutcomeRecords(log, laneCount) {
+  const size = outcomeTransportBytes(laneCount) - MARKER.length;
+  return outcomeRecords(log, OUTCOMES_MARKER).filter((record) => record.length === size);
+}
+
 function inlineOutcome(log, context) {
-  // Exact width discards prose and clipped copies. The decoder still verifies the request identity and all lanes.
-  const size = 4 * Math.ceil((HEADER + LANE * (context?.names?.length ?? 0)) / 3);
-  const records = outcomeRecords(log, OUTCOMES_MARKER).filter((record) => record.length === size);
+  const records = inlineOutcomeRecords(log, context?.names?.length ?? 0);
   if (!records.length) return null;
   if (records.length !== 1 || MARKER.length + records[0].length > LIMIT) fail("has conflicting or oversized inline evidence");
   return records[0];
@@ -542,7 +550,7 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       if (error.code !== MISSING_RESULT_BRANCH) throw error;
       encoded = outcomeTransportBytes(context.names.length) <= LIMIT ? inlineOutcome(log, context) : null;
       if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded) };
-      const publication = String(log ?? "").match(new RegExp(`\\b${PUBLICATION_MARKER} (push-denied|push-failed|publication-failed)\\b`))?.[1];
+      const publication = publicationFailure(log);
       const reason = {
         "push-denied": "the cloud session's Git push was denied",
         "push-failed": "the cloud session's Git push failed or could not be verified",
@@ -550,7 +558,7 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       }[publication] ?? (artifact.commit ? "the cloud session reported publication, but the result branch is now missing"
         : "the cloud session returned no publication record. The publication step may have been skipped or interrupted");
       throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing: ${reason}. No complete inline outcome was returned.`),
-        { code: MISSING_RESULT_BRANCH });
+        { code: MISSING_RESULT_BRANCH, missingPublication: !publication && !artifact.commit });
     }
     const stored = fetched?.result;
     artifact = {

@@ -168,7 +168,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     // A containerized lane starts the daemon itself when none runs (cloud-validation-e2e.mjs dockerStartCommand, default
     // storage driver then vfs), so the measured bootstrap admits it; a daemon already running at lane start is not required.
     if (lane.containerPnpm || (lane.cloudE2E && lane.command.startsWith("e2e/"))) capabilities.push("dockerBootstrap");
-    else if (lane.cloudE2E && lane.command.startsWith("pnpm")) capabilities.push("display");
+    else if (lane.cloudE2E) capabilities.push("display");
     const needsEnv = ordinary && commands.some((command) => API_TEST?.test(command));
     if (needsEnv) capabilities.push("nonRoot");
     return { ...lane, prerequisites: { packages: ordinary ? packages : [], capabilities: [...new Set(capabilities)],
@@ -451,7 +451,9 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       // The provider has acknowledged the run. Keep its nonce even if local persistence fails.
       try { writeAtomic(file, started); } catch (error) { error.launchUncertain = true; throw error; }
     }
-    const finished = started.status === "completed" ? started : await poll(started);
+    // Older archival receipts used the final report as their completion record.
+    const completed = started.status === "completed" && (started.completionConfirmed || started.validationReport || started.outcomeTransport === undefined);
+    const finished = completed ? started : await poll(started);
     if (finished.status === "archived" && finished.sessionId && finished.initError === undefined) finished.initError = archiveProblem(finished.sessionId);
     writeAtomic(file, { ...finished, laneKeys });
     if (started.status !== finished.status) await mark(finished);
@@ -462,6 +464,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       catch (error) {
         // An unreadable log can be fetched again for the completed run. A refused probe report requires a new measurement.
         if (canonicalProbe(lanes) && !error?.pollReadFailed) writeAtomic(file, { ...finished, laneKeys, probeRefused: String(error?.message ?? error).slice(0, 500) });
+        else if (error?.missingPublication) writeAtomic(file, { ...finished, laneKeys, missingPublication: true });
         throw error;
       }
       await onReport(result, finished);

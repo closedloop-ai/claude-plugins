@@ -688,6 +688,7 @@
           "cloudCommand": "pnpm --filter api test:integration:cloud"
         }],
         "desktopRoot": "apps/desktop",
+        "desktopSelectionEnv": ["DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_CHANGED_SPECS"],
         "apiDirectory": "apps/api",
         "apiTestPattern": "(?:^|[\\s;&|])pnpm(?: +--silent)? +(?:(?:--filter|-F)(?:=| +)[\"']?(?:api|@repo/api|\\.?/?apps/api)[\"']?|(?:--dir|-C)(?:=| +)[\"']?\\.?/?apps/api[\"']?) +(?:run +)?test(?:\\s|$)",
         "apiEnvironment": {

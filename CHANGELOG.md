@@ -16,12 +16,18 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-15823: Record fleet units with ticket slugs when the helper has no tracker binding.
 - ISS-15823: Report current Codex hook trust after plugin updates, including when Codex cannot verify it.
 - ISS-15823: Reuse cloud capability proof for eight hours with the same pinned account, environment, and tooling commit and ref.
+- Accept the Desktop lane selector's environment assignments and fall back to the committed displayless job in the main E2E workflow (ISS-15823).
+- Keep polling through quiet cloud validation lanes and allow an explicit retry after a completed run publishes no result (ISS-15823).
 
 #### Removed
 
 - ISS-15823: Remove the fleet push check and the evidence records it used. Board readiness warnings are advisory.
 
 ### vibe-closedloop-provider v1.0.18
+
+#### Fixed
+
+- Declare the test selection variables accepted by the Desktop cloud lane (ISS-15823).
 
 #### Removed
 
