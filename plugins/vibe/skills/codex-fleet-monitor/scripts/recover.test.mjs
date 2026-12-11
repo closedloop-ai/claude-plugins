@@ -479,3 +479,13 @@ test('an idle writer whose question passed its deadline is resumed once on its s
     h.close();
   }
 });
+
+test('ISS-15852 recovery skips a Claude writer: its record names a Claude session, not an App Server thread', async () => {
+  const { claudeSession } = await import('./recover.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'recover-claude-'));
+  writeFileSync(join(dir, 'w1.json'), JSON.stringify({ runtime: 'claude', threadId: 'c1', cwd: '/w' }));
+  writeFileSync(join(dir, 'w2.json'), JSON.stringify({ threadId: 't2', cwd: '/w' }));
+  assert.equal(claudeSession('w1', dir), true);
+  assert.equal(claudeSession('w2', dir), false);
+  assert.equal(claudeSession('w1=c1', dir), false);
+});

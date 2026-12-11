@@ -21,6 +21,8 @@ function fixture(options) {
   } });
 }
 
+const { readUsageReadings, usageStatuses } = await import('./usage-state.mjs');
+
 const withoutUsageReadMetadata = (text) => text.replace(/ read=[^\s]+ source=[^\s]+/g, '');
 
 test('a blank gh read keeps the last value for each key, so it is not an event', TIMEOUT, () => {
@@ -91,10 +93,12 @@ test('GR-002 idle remote usage ships no freshness dependency bytes', TIMEOUT, ()
   // The usage scripts and what they load, from vibe alone laid out as a checkout; no freshness checker.
   assert.deepEqual(entries, [
     'plugins/vibe/.claude-plugin/plugin.json', 'plugins/vibe/.codex-plugin/plugin.json',
+    // liveness.mjs reads a Claude writer's turns itself (ISS-15852), with the process identity of its runner.
+    'plugins/vibe/lib/codex-fleet-monitor/scripts/claude-turns.mjs',
     'plugins/vibe/lib/codex-fleet-monitor/scripts/liveness.mjs', 'plugins/vibe/lib/codex-fleet-monitor/scripts/work-dir.mjs',
     // work-dir.mjs resolves a chat's bound program (ISS-14028).
     'plugins/vibe/lib/fleet-orchestrator/scripts/chat-binding.mjs', 'plugins/vibe/lib/vibe/scripts/captured-json.mjs', 'plugins/vibe/lib/vibe/scripts/harness-identity.mjs',
-    'plugins/vibe/shared/plugin-roots.mjs', 'plugins/vibe/shared/vibe-core.mjs',
+    'plugins/vibe/shared/plugin-roots.mjs', 'plugins/vibe/shared/process-identity.mjs', 'plugins/vibe/shared/vibe-core.mjs',
     'plugins/vibe/skills/codex-fleet-monitor/scripts/liveness.mjs', 'plugins/vibe/skills/codex-fleet-monitor/scripts/ratelimit.mjs',
     'plugins/vibe/skills/codex-fleet-monitor/scripts/recover.mjs', 'plugins/vibe/skills/codex-fleet-monitor/scripts/usage-state.mjs',
     'plugins/vibe/skills/codex-fleet-monitor/scripts/work-dir.mjs', 'plugins/vibe/skills/vibe/scripts/question-wait-policy.mjs',
@@ -320,4 +324,26 @@ test('AC-7 AC-8: each machine prints one docker-disk line: UNREADABLE on a faile
     'docker-disk local LOW free=79999998976 threshold=80000000000',
     'docker-disk remote LOW free=79999998976 threshold=80000000000',
   ]);
+});
+
+test('ISS-15852 each configured machine reports its own Claude usage, and a failed remote read is recorded here', TIMEOUT, () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote');
+  mkdirSync(remote);
+  writeLoopbackSsh(join(f.root, 'bin'), join(f.root, 'ssh-args'));
+  writeFileSync(join(f.work, 'config.env'), `REMOTE_HOST=loopback\nREMOTE_STATE_DIR=${remote}\nREMOTE_SHELL="bash -c"\n`);
+  writeFileSync(join(f.work, 'prs.txt'), '');
+  writeFileSync(join(f.root, 'claude-usage'), 'Current session: 51% used · resets Oct 22 at 12:39pm (America/Chicago)\nCurrent week (all models): 69% used · resets Oct 27 at 9am (America/Chicago)\n');
+  const output = f.run('ok');
+  assert.match(output, /^claude-usage local session=under80% week=under80% read=\S+ source=snapshot$/m);
+  assert.match(output, /^claude-usage remote session=under80% week=under80% read=\S+ source=snapshot$/m);
+  const claude = (machine) => usageStatuses(readUsageReadings(f.work)).find((row) => row.runtime === 'claude' && row.machine === machine);
+  assert.equal(claude('remote').status, 'ok');
+  // The remote host's Claude stops answering once its cached reading is gone: this program records the failure.
+  rmSync(join(f.root, 'claude-usage'));
+  rmSync(join(remote, 'claude-usage.txt'));
+  const failed = f.run('ok');
+  assert.match(failed, /^claude-usage remote session=under80% week=under80% read=\S+ source=snapshot failed=\S+$/m);
+  assert.equal(claude('remote').status, 'readfail');
+  assert.equal(claude('local').status, 'ok', 'the local reading is still cached');
 });

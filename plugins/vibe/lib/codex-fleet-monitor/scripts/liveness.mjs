@@ -4,9 +4,11 @@
 // changes while the turn works), flag is LIMIT, TRANSIENT, SYSTEM-ERROR, ERROR, READFAIL or -.
 // With CODEX_MODEL or CODEX_EFFORT set, a thread on another model or effort adds MODEL(<model>/<effort>!=<want>).
 // It never loads a thread's history: a long thread's full read is tens of MB of JSON.
-// Self-contained: speaks the Codex App Server protocol to the managed daemon through
-// `codex app-server proxy`, so a single file is all a remote host needs.
+// Speaks the Codex App Server protocol to the managed daemon through `codex app-server proxy`. A Claude writer's
+// record (runtime "claude", fleet-orchestrator's claude-session.mjs) is read from its own logs by claude-turns.mjs
+// into the same line, before and without the daemon, so a host whose Codex is down still reports its Claude writers.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
+import { claudeThreadState, isClaudeState, readState } from './claude-turns.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -343,9 +345,27 @@ export async function readThreadState(client, threadId, { progress = false } = {
   return { thread, turn, progress: loaded[0]?.id ?? '-', lastItem: loaded.find((item) => item?.type === 'agentMessage') };
 }
 
+/** A Claude writer's line, or null when `spec` names no Claude writer's record (`<name>=<id>` must name its session). */
+export function claudeSessionLine(dir, spec) {
+  const [name, id] = spec.split('=');
+  const state = readState(dir, name);
+  if (!isClaudeState(state) || (id !== undefined && id !== state.threadId)) return null;
+  try {
+    const { thread, turn, progress, lastItem } = claudeThreadState(dir, name);
+    return summarize(name, thread, turn, progress, lastItem);
+  } catch {
+    return `${name} unreadable 0 READFAIL`;
+  }
+}
+
 export async function readSessions(client, dir, specs, want = {}) {
   const lines = [];
   for (const spec of specs) {
+    const claude = claudeSessionLine(dir, spec);
+    if (claude) {
+      lines.push(claude);
+      continue;
+    }
     let label = spec.split('=')[0];
     try {
       const session = parseSession(spec, dir);
@@ -361,7 +381,14 @@ export async function readSessions(client, dir, specs, want = {}) {
 
 async function main() {
   exitAfterTotalTimeout();
-  const [dir, ...specs] = process.argv.slice(2);
+  const [dir, ...all] = process.argv.slice(2);
+  const specs = [];
+  for (const spec of all) {
+    const claude = claudeSessionLine(dir, spec);
+    if (claude) console.log(claude);
+    else specs.push(spec);
+  }
+  if (!specs.length) process.exit(0);
   const client = connectViaProxy(daemonSocket());
   try {
     await client.initialize();
