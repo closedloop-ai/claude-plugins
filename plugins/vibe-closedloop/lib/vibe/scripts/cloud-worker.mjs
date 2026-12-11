@@ -46,7 +46,7 @@
 import { logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
@@ -1030,7 +1030,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   if (machine) for (const [index,row] of machine.lanes.entries()) if(row.combinedOutput) lanes[index].combinedOutput=row.combinedOutput;
   if (request.resultArtifact && (!outcomeArtifact(request) || result.artifact)) {
     artifact = result.artifact;
-    if (artifact?.path !== request.resultArtifact.path || artifact?.branch !== request.resultArtifact.branch
+    const pathMatches = outcomeArtifact(request) ? matchesOutcomePath(request.resultArtifact.path, artifact?.path, requestKey)
+      : artifact?.path === request.resultArtifact.path;
+    if (!pathMatches || artifact?.branch !== request.resultArtifact.branch
       || !/^[0-9a-f]{40}$/.test(artifact?.commit ?? "") || !/^[0-9a-f]{64}$/.test(artifact?.sha256 ?? "")) {
       throw new Error("cloud validation result artifact identity is missing or differs from the request");
     }
@@ -1074,7 +1076,7 @@ function reportedLane(lane, reported, structured,index,managedHost) {
 }
 
 /** Fetch and verify the result-only child commit, then return its complete JSON payload. */
-export function readValidationArtifact(request, artifact, { run = runCommand, gitRead = git } = {}) {
+export function readValidationArtifact(request, artifact, { run = runCommand, gitRead = git, requestKey } = {}) {
   const ref = `refs/vibe/cloud-validation/${sha256(`${request.commit}:${artifact.branch}`)}`;
   const fetched = run("git", ["-C", request.worktree, "fetch", "--force", "origin", `refs/heads/${artifact.branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
   if (fetched.status !== 0) {
@@ -1086,22 +1088,35 @@ export function readValidationArtifact(request, artifact, { run = runCommand, gi
     throw new Error(`cloud validation result branch fetch failed: ${redactedLine(firstLine(reason))}`);
   }
   const commit = gitRead(request.worktree, ["rev-parse", ref]);
-  const discover = outcomeArtifact(request) && artifact.commit === undefined && artifact.sha256 === undefined;
+  const machine = outcomeArtifact(request);
+  const discover = machine && artifact.commit === undefined && artifact.sha256 === undefined;
   if ((!discover && commit !== artifact.commit) || gitRead(request.worktree, ["rev-parse", `${commit}^`]) !== request.commit) {
     throw new Error("cloud validation result commit is not the requested commit's direct child");
   }
-  if(outcomeArtifact(request) && (gitRead(request.worktree,["rev-list","--parents","-n","1",commit])!==commit+" "+request.commit
-    || !/^100644 blob [a-f0-9]{40}\t/.test(gitRead(request.worktree,["ls-tree",commit,"--",artifact.path])))) throw new Error("result artifact needs one direct parent and a regular JSON file");
-  const files = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--name-only", "-r", commit]).split("\n").filter(Boolean);
-  if (files.length !== 1 || files[0] !== artifact.path) throw new Error("cloud validation result commit changes files outside the requested artifact");
-  const shown = run("git", ["-C", request.worktree, "show", `${commit}:${artifact.path}`], { cwd: request.worktree, timeout: COMMAND_MS });
+  let published = artifact.path;
+  if (machine) {
+    if (gitRead(request.worktree, ["rev-list", "--parents", "-n", "1", commit]) !== `${commit} ${request.commit}`) {
+      throw new Error("result artifact needs one direct parent and a regular JSON file");
+    }
+    const diff = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--no-renames", "--name-status", "-r", "-z", commit]).split("\0");
+    if (diff.length !== 3 || diff[0] !== "A" || diff[2] !== "" || !matchesOutcomePath(request.resultArtifact.path, diff[1], requestKey)) {
+      throw new Error("cloud validation result commit changes files outside the requested artifact");
+    }
+    published = diff[1];
+    const blob = /^100644 blob [a-f0-9]{40}\t([^\0]+)\0$/.exec(gitRead(request.worktree, ["ls-tree", "-z", commit, "--", published]));
+    if (blob?.[1] !== published) throw new Error("result artifact needs one direct parent and a regular JSON file");
+  } else {
+    const files = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--name-only", "-r", commit]).split("\n").filter(Boolean);
+    if (files.length !== 1 || files[0] !== published) throw new Error("cloud validation result commit changes files outside the requested artifact");
+  }
+  const shown = run("git", ["-C", request.worktree, "show", `${commit}:${published}`], { cwd: request.worktree, timeout: COMMAND_MS });
   if (shown.status !== 0) throw new Error(`cloud validation result artifact read failed: ${firstLine(shown.stderr || shown.error?.message)}`);
   const bytes = shown.stdout;
   const hash = sha256(bytes);
   if (!discover && hash !== artifact.sha256) throw new Error("cloud validation result artifact SHA-256 differs");
   let result;
   try { result = capturedJson(bytes); } catch { throw new Error("cloud validation result artifact is not JSON"); }
-  return { ...artifact, commit, sha256:hash, result };
+  return { ...artifact, path: published, commit, sha256: hash, result };
 }
 
 /** An ended validation's status, session and recorded init error, for its refusal. */

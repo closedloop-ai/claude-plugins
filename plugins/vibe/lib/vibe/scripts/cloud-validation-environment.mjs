@@ -499,7 +499,7 @@ export async function executeCloudValidation({ file, digest, request, env, lanes
       delete finished.partialValidation;
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
     }
-    const artifact = result.artifact ? artifactReader(request, result.artifact) : null;
+    const artifact = result.artifact ? artifactReader(request, result.artifact, { requestKey: digest }) : null;
     // Each lane report says where it ran; a lane routed elsewhere was refused before dispatch.
     const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map((lane) => ({ ...lane, ranOn: "claude-cloud" })) } : {};
     return { ...result, ...lanesWhere, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,

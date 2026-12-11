@@ -630,6 +630,11 @@ export function checkOutcomeArtifact(request) {
 }
 export const outcomeArtifact = (request) => request.resultArtifact?.kind === "validation-outcomes";
 
+/** Some published machine outcomes use the full validation request key as their JSON filename. */
+export function matchesOutcomePath(requested, published, requestKey) {
+  return typeof published === "string" && (published === requested || (HEX.test(requestKey ?? "") && published === `${requestKey}.json`));
+}
+
 /** Read records of the expected width, discarding prose and clipped copies before identity verification. */
 export function inlineOutcomeRecords(log, laneCount) {
   const size = outcomeTransportBytes(laneCount) - MARKER.length;
@@ -650,7 +655,7 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     let artifact = artifactPointer(log, request);
     let fetched;
     try {
-      fetched = artifactReader(request, artifact);
+      fetched = artifactReader(request, artifact, { requestKey: context.key });
     } catch (error) {
       if (error.code !== MISSING_RESULT_BRANCH) throw error;
       encoded = outcomeTransportBytes(context.names.length) <= LIMIT ? inlineOutcome(log, context) : null;
@@ -668,6 +673,7 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     const stored = fetched?.result;
     artifact = {
       ...artifact,
+      path: fetched?.path ?? artifact.path,
       commit: fetched?.commit ?? artifact.commit,
       sha256: fetched?.sha256 ?? artifact.sha256,
     };
