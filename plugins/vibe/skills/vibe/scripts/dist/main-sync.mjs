@@ -225275,6 +225275,7 @@ var workflowJob = external_exports.object({
   steps: external_exports.array(workflowStep).min(1),
   env: external_exports.record(workflowScalar).optional(),
   name: external_exports.string().optional(),
+  services: external_exports.record(external_exports.unknown()).optional(),
   "runs-on": external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1)).min(1)]),
   if: condition.optional(),
   "timeout-minutes": external_exports.number().int().positive().optional(),

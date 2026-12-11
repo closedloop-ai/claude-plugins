@@ -28,6 +28,7 @@ const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPatt
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
 const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
+const INTERRUPTED_OUTPUT_PROTOCOL = /^export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;$/m;
 const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
 const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
 const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
@@ -308,6 +309,11 @@ export function supportsHostBatches(source) {
   return new RegExp(BATCH_PROTOCOL, "m").test(source);
 }
 
+/** New hosts can use a checkpointed phase for a single ordinary lane. */
+export function supportsInterruptedOutput(source) {
+  return supportsHostBatches(source) && INTERRUPTED_OUTPUT_PROTOCOL.test(source);
+}
+
 /** A missing or unreadable pinned host must be replaced at the source of its capability proof. */
 export function hostToolUnavailable(tool, detail) {
   const code = "CLOUD_HOST_TOOL_UNAVAILABLE";
@@ -327,13 +333,14 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   const host = source("cloud-validation-host.mjs");
   const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
   const batch = supportsHostBatches(host);
+  const recoverInterrupted = supportsInterruptedOutput(host);
   const managedReporter = protocol("HOST_MACHINE_OUTCOME_PROTOCOL");
   if (batch || managedReporter || web) source("cloud-redaction.mjs");
   if (recipeProvider) {
     try { read(`${toolingRoot}/provider/provider.json`); }
     catch (error) { fail(`the pinned provider recipe could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
   }
-  if (web || (batch && lanes.filter(lane => !lane.prerequisite).length > 1)) {
+  if (web || recoverInterrupted || (batch && lanes.filter(lane => !lane.prerequisite).length > 1)) {
     source("cloud-host-lifecycle.mjs");
   }
   if (web) {
@@ -348,7 +355,7 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
     source("cloud-validation-container.mjs");
   }
   if (reporter && managedReporter) for (const file of reporter.files) source(file);
-  return { batch, reporter: managedReporter };
+  return { batch, reporter: managedReporter, ...(recoverInterrupted ? { recoverInterrupted } : {}) };
 }
 
 /** Save measured capability output in the current account without treating a different login as evidence. */
@@ -368,7 +375,7 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 }
 
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
-export function cloudHostInstruction({ tool, affected }, { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
+export function cloudHostInstruction({ tool, affected, recoverInterrupted }, { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
   const managedWeb = lanes.some(isManagedWebLane);
   const batches = hostLaneBatches(lanes, laneSeconds);
@@ -377,7 +384,7 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
-    ...(batches.length > 1 || batches[0]?.length > 1 ? { batches, batchKey: key } : {}),
+    ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;

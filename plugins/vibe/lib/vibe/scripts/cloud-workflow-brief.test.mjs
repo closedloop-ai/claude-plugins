@@ -251,8 +251,8 @@ test("AC-68 workflow lanes whose commit lacks the shipped runner, or holds other
   const legacy={branch:"vibe-eval-results/refused",path:"eval-results/refused.json"};
   assert.throws(()=>brief(shipped,[{name:"check"}],true,legacy),new RegExp(`^Error: ${WORKFLOW_BRIEF_UNAVAILABLE}: workflow lanes run only through the shipped runner, and the runner reports only machine outcomes, never a legacy result artifact \\(a path and branch with no kind\\); ${managedRoute}$`),
     "a workflow lane with a legacy result artifact");
-  assert.match(brief({},[{name:"check",command:"node --test"}],false,legacy),/- check: node --test/,"a command lane with a legacy result artifact still briefs");
-  assert.match(brief({},[{name:"check",command:"node --test"}],false),/- check: node --test/,"a command lane needs no runner and still briefs");
+  assert.match(brief({},[{name:"check",command:"node --test smoke.test.mjs"}],false,legacy),/- check: node --test/,"a command lane with a legacy result artifact still briefs");
+  assert.match(brief({},[{name:"check",command:"node --test smoke.test.mjs"}],false),/- check: node --test/,"a command lane needs no runner and still briefs");
 });
 
 test("AC-68 a pnpm lane or a managed-host lane never gets the workflow refusal, even on a commit without the shipped runner (team-lead ruling (b), 2026-11-25)",t=>{

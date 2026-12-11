@@ -19,6 +19,7 @@ const workflowStep = z.object({ run: z.string().min(1).optional(), uses: z.strin
   .refine(step => !step.run || step.with === undefined, "run steps cannot have action inputs")
   .refine(step => !step.uses || step.shell === undefined && step["working-directory"] === undefined, "action steps cannot have shell/cwd");
 const workflowJob = z.object({ steps: z.array(workflowStep).min(1), env: z.record(workflowScalar).optional(), name: z.string().optional(),
+  services: z.record(z.unknown()).optional(),
   "runs-on": z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]), if: condition.optional(),
   "timeout-minutes": z.number().int().positive().optional(), "continue-on-error": z.boolean().optional(),
   needs: z.union([z.string(), z.array(z.string())]).optional(), permissions: z.union([z.string(), z.record(z.string())]).optional(),
@@ -86,6 +87,23 @@ type Fields = Record<string, unknown>;
 
 /** A YAML mapping's fields, or null for any other value. */
 const fields = (value: unknown): Fields | null => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
+
+/** Read service declarations and their run steps even when other CI fields use runner-only expressions. */
+export function workflowServiceJobs(source: string) {
+  const document = parseDocument(source, { uniqueKeys: true });
+  if (document.errors.length) throw new Error("invalid workflow YAML");
+  const jobs = fields(fields(document.toJS({ maxAliasCount: 100 }))?.jobs) ?? {};
+  return Object.entries(jobs).flatMap(([name, value]) => {
+    const job = fields(value);
+    const services = Object.keys(fields(job?.services) ?? {});
+    if (services.length === 0 || !Array.isArray(job?.steps)) return [];
+    const commands = job.steps.flatMap(step => {
+      const run = fields(step)?.run;
+      return typeof run === "string" ? run.replace(/\\\r?\n/g, " ").split(/\r?\n/).map(line => line.trim()) : [];
+    });
+    return [{ name, services, commands }];
+  });
+}
 
 const isLiteral = (item: unknown): boolean => ["string", "number", "boolean"].includes(typeof item) && !/\$\{\{/.test(String(item));
 

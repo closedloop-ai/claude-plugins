@@ -19,13 +19,13 @@ function env(root) {
   return { ...process.env, SLOT_LOCK_DIR: root, SLOT_LOCK_POLL_SECONDS: '0.1' };
 }
 
-function runSync(root, args, input) {
-  return spawnSync('bash', [SCRIPT, ...args], { env: env(root), encoding: 'utf8', input });
+function runSync(root, args, input, extra = {}) {
+  return spawnSync('bash', [SCRIPT, ...args], { env: { ...env(root), ...extra }, encoding: 'utf8', input });
 }
 
 /** Spawns the script and resolves `waitFor(stream, text)` once that text appears on the stream. */
-function start(root, args) {
-  const child = spawn('bash', [SCRIPT, ...args], { env: env(root) });
+function start(root, args, extra = {}) {
+  const child = spawn('bash', [SCRIPT, ...args], { env: { ...env(root), ...extra } });
   const seen = { stdout: '', stderr: '' };
   const waiters = [];
   for (const stream of ['stdout', 'stderr']) {
@@ -57,6 +57,61 @@ function holdSlot(root, name, n, owner = 'holder') {
 function deadPid() {
   return spawnSync('true').pid;
 }
+
+/** Provide fixture birth times on hosts where the test process cannot execute ps. */
+function queueEnvironment(root) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'ps'), `#!/bin/bash
+[[ "$#" -eq 4 && "$1" = -o && "$2" = lstart= && "$3" = -p && "$4" =~ ^[1-9][0-9]*$ && "$4" -gt 1 ]] || exit 2
+kill -0 "$4" 2>/dev/null || exit 1
+printf 'fixture-birth-%s\\n' "$4"
+`, { mode: 0o755 });
+  return { FLEET_HOME: root, PATH: bin + ':' + process.env.PATH };
+}
+
+test('ISS-15846 a direct heavy lane can use the second slot in the host configuration', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'config.env'), 'export HEAVY_SLOTS="3" # host capacity\n');
+  holdSlot(root, 'heavy', 1);
+  const result = runSync(root, ['heavy', 'direct', 'cat', join(root, 'heavy-2.lock', 'owner')], undefined, queueEnvironment(root));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^direct pid /);
+});
+
+test('ISS-15846 the queue lists both programs, detects a free host slot and admits the promoted waiter first', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  writeFileSync(join(root, 'config.env'), 'HEAVY_SLOTS=2\n');
+  const configuration = queueEnvironment(root);
+  const held = holdSlot(root, 'heavy', 1);
+  const order = join(root, 'order');
+  const enqueue = (scope, label) => start(root, ['--slots', '1', '--queue-scope', scope, 'heavy', label,
+    'sh', '-c', 'printf "%s\\n" "$1" >>"$2"; cat "$3"', '_', label, order, join(held, 'owner')],
+  configuration);
+  const earlier = enqueue('first-program', 'first run');
+  let later;
+  t.after(async () => {
+    for (const waiter of [earlier, later].filter(Boolean)) { waiter.child.kill(); await waiter.exited; }
+    rmSync(root, { recursive: true, force: true });
+  });
+  await earlier.waitFor('stderr', 'heavy busy');
+  later = enqueue('other-program', 'critical run');
+  await later.waitFor('stderr', 'heavy busy');
+  const list = () => runSync(root, ['--queue', 'heavy'], undefined, configuration).stdout;
+  assert.match(list(), new RegExp('^' + earlier.child.pid + '\\tfirst-program\\tfirst run\\t\\d+\\t$', 'm'));
+  assert.match(list(), new RegExp('^' + later.child.pid + '\\tother-program\\tcritical run\\t\\d+\\t$', 'm'));
+  assert.equal(runSync(root, ['--waiters', 'heavy', 'first-program'], undefined, configuration).stdout, 'first run\t1\n');
+  const promotion = runSync(root, ['--prioritize', 'heavy', String(later.child.pid), 'unblocks release'], undefined, configuration);
+  assert.equal(promotion.status, 0, promotion.stderr);
+  assert.match(list(), /critical run\t\d+\tunblocks release/);
+  rmSync(held, { recursive: true });
+  assert.deepEqual(await later.exited, { code: 0, signal: null });
+  assert.deepEqual(await earlier.exited, { code: 0, signal: null });
+  assert.equal(readFileSync(order, 'utf8'), 'critical run\nfirst run\n');
+  assert.match(later.seen.stdout, /critical path: unblocks release/);
+  assert.equal(list(), '');
+});
 
 test('a same-owner descendant uses its ancestor slot when the second heavy slot is held', TIMEOUT, (t) => {
   const root = lockRoot();

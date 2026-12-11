@@ -146,6 +146,10 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   assert.equal(result(0).exitCode, 0);
   assert.equal(result(1).exitCode, null);
   assert.match(result(1).notRun, /killed or interrupted/);
+  assert.match(result(1).stdoutTail, /FAIL preserves the test name/);
+  assert.match(result(1).stderrTail, /test failure detail/);
+  assert.ok(Number.isInteger(result(1).seconds));
+  assert.match(Buffer.from(diagnostics[1], "base64url").toString("utf8"), /Elapsed: at least \d+ s/);
   assert.match(readFileSync(path.join(saved, "1.stdout"), "utf8"), /FAIL preserves the test name/);
   assert.match(readFileSync(path.join(saved, "1.stderr"), "utf8"), /test failure detail/);
 });
@@ -220,6 +224,45 @@ process.exitCode = 17;
   assert.doesNotMatch(outcome.stderrTail, /Exec format error/, "the marker is absent from the original last 4 KiB");
   assert.match(outcome.diagnosis, /^CLOUD_EXEC_FORMAT:/);
   assert.match(readFileSync(outcome.streamFiles.stderr, "utf8"), /CLOUD_EXEC_FORMAT:/);
+});
+
+test("ISS-15845 an untraced foreign executable is retried once and named without exposing traced arguments", t => {
+  const f = fixture(t);
+  const binary = path.join(f.checkout, "foreign.exe");
+  const pe = Buffer.alloc(68);
+  pe.write("MZ");
+  pe.writeUInt32LE(64, 60);
+  pe.write("PE\0\0", 64);
+  writeFileSync(binary, pe, { mode: 0o755 });
+  writeFileSync(path.join(f.checkout, "run.cjs"), `
+const { spawnSync } = require("node:child_process");
+require("node:fs").appendFileSync("attempts", "run\\n");
+const child = spawnSync("./foreign.exe", ["private-trace-argument"]);
+if (!child.error && child.status === 0) process.exit(0);
+console.error("Exec format error:", child.error?.message || "shell fallback");
+process.exit(17);
+`);
+  const tracer = path.join(f.checkout, "fixture-strace");
+  writeFileSync(tracer, `#!/bin/sh
+while [ "$1" != -- ]; do
+  if [ "$1" = -o ]; then trace=$2; shift; fi
+  shift
+done
+shift
+"$@"
+status=$?
+if [ -n "$trace" ]; then
+  printf '55 execve("%s/foreign.exe", ["foreign.exe", "private-trace-argument"], 0x0) = -1 ENOEXEC (Exec format error)\\n' "$PWD" >"$trace"
+fi
+exit "$status"
+`, { mode: 0o755 });
+  const traceExecutable = process.platform === "linux" && existsSync("/usr/bin/strace") ? "/usr/bin/strace" : tracer;
+  const [lane] = runCloudHostPlan({ ...f, traceExecutable, lanes: [{ name: "fixture", command: "node run.cjs" }] });
+  assert.equal(lane.exitCode, 17);
+  assert.equal(readFileSync(path.join(f.checkout, "attempts"), "utf8"), "run\nrun\n");
+  assert.match(lane.diagnosis, /CLOUD_EXEC_FORMAT.*rejected executable.*foreign\.exe: Windows PE/);
+  assert.doesNotMatch(lane.diagnosis, /private-trace-argument/);
+  assert.equal(existsSync(lane.streamFiles.stdout + ".exec-trace"), false);
 });
 
 test("ISS-14023 the machine report prioritizes a redacted executable diagnosis over ordinary failures", async t => {
@@ -477,6 +520,8 @@ test("host executes quoted literal filters and the root typecheck with cloud con
 // A lane leader that ignores SIGTERM and waits on a SIGTERM-ignoring grandchild, the shape of the r17 hang
 // (pnpm waiting on its own stalled `pnpm add`).
 const HANG_LANE = `const { spawn } = require("node:child_process");
+console.log("stdout before timeout");
+console.error("stderr before timeout");
 process.on("SIGTERM", () => {});
 const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: "ignore" });
 require("node:fs").writeFileSync("grandchild.pid", String(child.pid));
@@ -493,6 +538,9 @@ test("AC-101 a lane timeout ends the lane's whole process group, its SIGTERM-ign
   t.after(()=>{ if (grandchild>1 && alive(grandchild)) process.kill(grandchild,"SIGKILL"); });
   assert.equal(outcome.exitCode,124);
   assert.match(outcome.diagnosis,/^ETIMEDOUT: the lane's process group was ended after 2 s$/);
+  assert.match(outcome.stdoutTail, /stdout before timeout/);
+  assert.match(outcome.stderrTail, /stderr before timeout/);
+  assert.ok(outcome.seconds >= 2);
   assert.ok(Date.now()-started<15_000,"the lane ends at its limit, not when its hung grandchild does");
   for (let waited=0; alive(grandchild) && waited<5000; waited+=100) await new Promise((resolve)=>setTimeout(resolve,100));
   assert.equal(alive(grandchild),false,"the SIGTERM-ignoring grandchild ended with its lane's group");

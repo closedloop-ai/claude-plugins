@@ -4,7 +4,7 @@
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
 #        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status <run-id>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
-#        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | local stop-owned <pid> | remote stop-owned <pid> <owner>
+#        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | slot-queue | slot-prioritize <pid> <reason> | local stop-owned <pid> | remote stop-owned <pid> <owner>
 #        fleet.sh <orchDir> remote plugin-update
 #        fleet.sh <orchDir> remote scratch-run <name> <owner> <ticket> <session worktree> <proof worktree> <ttl-seconds> <compose file>
 # A heavy slot first runs load-check.sh on that machine and refuses (exit 4) when its load per core is over MAX_LOAD_PER_CORE;
@@ -684,7 +684,7 @@ slot() {
     fi
   fi
   if [ "$name" = heavy ]; then
-    if [ "$where" = local ]; then slots=${HEAVY_SLOTS:-1}; else slots=${REMOTE_HEAVY_SLOTS:-1}; fi
+    if [ "$where" = local ]; then slots=${HEAVY_SLOTS:-}; else slots=${REMOTE_HEAVY_SLOTS:-}; fi
     check=1
   fi
   local admission_note= cloud_route= refusal_code=0
@@ -711,7 +711,9 @@ slot() {
         return "$refusal_code"
       fi
     fi
-    local slot_args=(--slots "$slots" ${wait_args[@]+"${wait_args[@]}"})
+    local slot_args=()
+    if [ -n "$slots" ]; then slot_args+=(--slots "$slots"); fi
+    slot_args+=(${wait_args[@]+"${wait_args[@]}"})
     if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     local slot_name=$name
     if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
@@ -725,6 +727,7 @@ slot() {
     if [ -n "$expected_head" ]; then
       command_args=(sh -c "$verify_slot_head" fleet-verify-head "$expected_head" bash "$here/slot-lock.sh" --run-payload "${command_args[@]}")
     fi
+    export FLEET_HOME
     if [ -z "$capture" ]; then exec bash "$here/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${command_args[@]}"; fi
     slot_args+=(--drain-command)
     # Kept as a child so a signal to this script stops slot-lock (which stops the command and frees the slot) before the entry is recorded failed.
@@ -759,7 +762,10 @@ slot() {
   for script in "${required[@]}"; do
     present+="test -f $(printf %q "$remote_scripts/$script") || { printf 'fleet: remote %s is missing; %s slot refused\\n' $(printf %q "$script") $(printf %q "$name") >&2; $refusal_action 78; }; "
   done
-  local slot_args=(--slots "$slots" ${wait_args[@]+"${wait_args[@]}"})
+  local slot_args=()
+  if [ -n "$slots" ]; then slot_args+=(--slots "$slots"); fi
+  slot_args+=(${wait_args[@]+"${wait_args[@]}"})
+  if [ -n "${REMOTE_FLEET_HOME:-}" ]; then present+="export FLEET_HOME=$(printf %q "$REMOTE_FLEET_HOME"); "; fi
   if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
   local slot_name=$name
   if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
@@ -904,13 +910,25 @@ check_terminal_launch() {
   run_remote "$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/launch-check.mjs" pane --tmux-pane "$1")"
 }
 
-# Read the existing host slot registry without starting a workload or installing a shipment.
-slot_waiters() {
-  [ "$#" -eq 0 ] || usage
-  if [ "$where" = local ]; then exec bash "$here/slot-lock.sh" --waiters heavy "$orch"; fi
+# Inspect or promote a waiter in the existing registry without starting a workload or installing a shipment.
+slot_registry() {
+  local args count
+  case "$action" in
+    slot-waiters)
+      [ "$#" -eq 0 ] || usage
+      args=(--waiters heavy "$orch")
+      if [ "$where" = local ]; then count=${HEAVY_SLOTS:-}; else count=${REMOTE_HEAVY_SLOTS:-}; fi
+      if [ -n "$count" ]; then args+=("$count"); fi
+      ;;
+    slot-queue) [ "$#" -eq 0 ] || usage; args=(--queue heavy) ;;
+    slot-prioritize) [ "$#" -eq 2 ] || usage; args=(--prioritize heavy "$@") ;;
+  esac
+  if [ "$where" = local ]; then FLEET_HOME=$FLEET_HOME exec bash "$here/slot-lock.sh" "${args[@]}"; fi
   local remote_script line
   remote_script=$(printf %q "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/slot-lock.sh")
-  line="test -f $remote_script && bash $remote_script --waiters heavy $(printf %q "$orch")"
+  line="test -f $remote_script && "
+  if [ -n "${REMOTE_FLEET_HOME:-}" ]; then line+="FLEET_HOME=$(printf %q "$REMOTE_FLEET_HOME") "; fi
+  line+="bash $remote_script $(printf '%q ' "${args[@]}")"
   ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$line")"
 }
 
@@ -956,6 +974,6 @@ case "$action" in
   review) remote_review "$@" ;;
   cleanup) cleanup "$@" ;;
   launch-check) check_terminal_launch "$@" ;;
-  slot-waiters) slot_waiters "$@" ;;
+  slot-waiters|slot-queue|slot-prioritize) slot_registry "$@" ;;
   *) usage ;;
 esac

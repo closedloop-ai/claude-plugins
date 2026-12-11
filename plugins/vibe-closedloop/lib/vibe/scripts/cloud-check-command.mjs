@@ -1,6 +1,7 @@
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { looksLikeCloudE2E, pnpmContainerLane, resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { resolveCloudFrozenLane } from "./cloud-validation-frozen.mjs";
+import { admitDirectCiLane, committedServiceJobs } from "./cloud-validation-ci.mjs";
 
 const CHECK_ENTRY_POINT = /^(?:uv run |node |pnpm |ruff |pyright|pytest )/;
 const SHELL_CONTROL = /[;&|`$<>\n]/;
@@ -34,6 +35,7 @@ function capabilityProbe(lane, request, readCommitted, currentHead) {
 
 /** Resolve the direct validation lane allowlist and exact-commit prerequisites before routine creation. */
 export function directValidationLanes(request, { readCommitted, currentHead }) {
+  let jobs;
   return request.lanes.map((lane) => {
     const probe = lane && capabilityProbe(lane, request, readCommitted, currentHead);
     if (probe) return probe;
@@ -50,6 +52,7 @@ export function directValidationLanes(request, { readCommitted, currentHead }) {
       throw new Error("Cloud E2E lanes need the repository's containerized web runner or its displayless Desktop suite. Run other E2E through the repository's hardware/CI route.");
     }
     if (!isCheckCommand(lane.command)) throw new Error("each lane needs a name and a documented check entry point without shell control");
+    admitDirectCiLane(lane, () => jobs ??= committedServiceJobs(request, readCommitted));
     return { name: lane.name, command: lane.command };
   });
 }

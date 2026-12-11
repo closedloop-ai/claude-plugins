@@ -259,7 +259,11 @@ export function jobLaneLimit(job) {
 
 /** The cloud limit for a resolved workflow lane's canonical command (its `{workflow, job}` JSON). */
 export function workflowLaneLimit(command) {
-  return cloudLaneLimit(JSON.parse(command).job);
+  const { job } = JSON.parse(command);
+  if (Object.keys(job.services ?? {}).length > 0) {
+    return { minutes: null, routed: "CLOUD_CI_SERVICES_UNAVAILABLE: its CI services and their environment require the CI job's service setup" };
+  }
+  return cloudLaneLimit(job);
 }
 
 /**

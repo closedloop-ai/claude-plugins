@@ -20,6 +20,7 @@ const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/ch
 // 15.3 min on CI's 8 cores. 60 minutes leaves that suite room to grow and stays under the 100-minute run limit.
 const HOST_TIMEOUT = 60 * 60_000;
 export const HOST_BATCH_PROTOCOL = 1;
+export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;
 export const HOST_MACHINE_OUTCOME_PROTOCOL = 1;
 export const HOST_MANAGED_WEB_PROTOCOL = 1;
 export const HOST_CI_SELECTION_PROTOCOL = 1;
@@ -422,23 +423,33 @@ function execFormatDiagnosis(result, command, options, descriptors = []) {
 }
 
 /** Direct lane streams into private files so verbose output never terminates the child or masks its exit. */
-function runLane(command, args, options, streamFiles, limits, requestedCommand, tracer) {
+function runLane(command, args, options, streamFiles, limits, requestedCommand, findTracer, traceFirst = false) {
   const descriptors = [];
+  const traceFile = streamFiles.stdout + ".exec-trace";
+  const started = Date.now();
+  const remaining = () => limits.timeout - (Date.now() - started);
+  const trace = (tracer, stdio, timeout) => {
+    writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" });
+    if (process.getuid?.() === 0) lchownSync(traceFile, options.uid ?? 0, options.gid ?? 0);
+    return runLaneGroup(tracer, ["-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-e", "status=failed",
+      "-o", traceFile, "--", command, ...args], { ...options, stdio }, { ...limits, timeout });
+  };
   try {
     for (const channel of ["stdout","stderr"]) {
       descriptors.push(openSync(streamFiles[channel],"wx+",0o600));
     }
-    const traceFile = streamFiles.stdout + ".exec-trace";
-    if (tracer) {
-      writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" });
-      if (process.getuid?.() === 0) lchownSync(traceFile, options.uid ?? 0, options.gid ?? 0);
-    }
-    const invocation = tracer
-      ? [tracer, ["-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-e", "status=failed", "-o", traceFile, "--", command, ...args]]
-      : [command, args];
-    const result = runLaneGroup(...invocation, { ...options, stdio: [NO_INPUT, ...descriptors] }, limits);
+    const stdio = [NO_INPUT, ...descriptors];
+    const tracer = traceFirst ? findTracer?.(options, remaining()) : null;
+    const result = tracer && remaining() > 0 ? trace(tracer, stdio, remaining())
+      : runLaneGroup(command, args, { ...options, stdio }, traceFirst ? { ...limits, timeout: Math.max(1, remaining()) } : limits);
     for (const [position,channel] of ["stdout","stderr"].entries()) result[channel+"Tail"] = readTail(descriptors[position]);
-    if (tracer && result.exitCode !== 0) {
+    const fallback = execFormatDiagnosis(result, requestedCommand, options, descriptors);
+    if (fallback && !existsSync(traceFile) && remaining() > 0) {
+      const retryTracer = findTracer?.(options, remaining());
+      // Keep the original failure and stdout/stderr. The one replay is solely for failed exec evidence.
+      if (retryTracer && remaining() > 0) trace(retryTracer, [NO_INPUT, "ignore", "ignore"], remaining());
+    }
+    if (result.exitCode !== 0 && existsSync(traceFile)) {
       const fd = openSync(traceFile, "r");
       try {
         const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(512 * 1024, size));
@@ -446,16 +457,17 @@ function runLane(command, args, options, streamFiles, limits, requestedCommand, 
         result.execTrace = bytes.toString("utf8");
       } finally { closeSync(fd); }
     }
-    const diagnosis = execFormatDiagnosis(result, requestedCommand, options, descriptors);
+    const diagnosis = result.execTrace ? execFormatDiagnosis(result, requestedCommand, options, descriptors) : fallback;
     delete result.execTrace;
     if (diagnosis) {
       result.diagnosis = diagnosis;
       appendFileSync(streamFiles.stderr, `\n${diagnosis}\n`);
     }
+    if (result.exitCode === null) result.notRun = result.diagnosis || "the lane ended without an exit code";
     return {...result,streamFiles};
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor);
-    if (tracer) rmSync(path.join(directory, index + ".exec-trace"), { force: true });
+    rmSync(traceFile, { force: true });
   }
 }
 
@@ -707,6 +719,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   contract, run = execFile, provision = ownTree, allocate = reserveCloudPorts, browser = prepareHostChromium, leaseDirectory,
   install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, now = Date.now, laneLimits,
   containerCommand, containerResult, repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
+  traceExecutable = process.platform === "linux" ? "/usr/bin/strace" : null,
 }) {
   const actor = validationHostActor({ uid, gid });
   const root = realpathSync(checkout);
@@ -784,13 +797,22 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       onLane(failure, 0);
       return [failure];
     }
-    const strace = "/usr/bin/strace";
-    if (streams && asRoot && process.platform === "linux" && !existsSync(strace) &&
-        lanes.some(lane => /^pnpm (?:(?:run|exec) )?test:lint(?: |$)/.test(lane.command))) {
-      const timeout = Math.min(60_000, limits().timeout);
-      runLaneGroup("apt-get", ["-o", "Acquire::Retries=2", "install", "-y", "--no-install-recommends", "strace"],
-        { env: { ...hostNetworkEnvironment(environment), PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, stdio: [NO_INPUT, "ignore", "ignore"] }, { timeout });
-    }
+    let triedInstallingTracer = false;
+    const findTracer = (options, remaining) => {
+      if (!traceExecutable || remaining <= 0) return null;
+      const until = Date.now() + remaining;
+      if (!existsSync(traceExecutable) && asRoot && process.platform === "linux" && !triedInstallingTracer) {
+        triedInstallingTracer = true;
+        runLaneGroup("apt-get", ["-o", "Acquire::Retries=2", "install", "-y", "--no-install-recommends", "strace"],
+          { env: { ...hostNetworkEnvironment(environment), PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, stdio: [NO_INPUT, "ignore", "ignore"] },
+          { timeout: Math.min(60_000, remaining) });
+      }
+      const timeout = Math.min(5000, until - Date.now());
+      // Restricted hosts may have strace installed without permission to trace a child.
+      return timeout > 0 && existsSync(traceExecutable) &&
+        execFile(traceExecutable, ["-qq", "-e", "trace=execve", "-e", "status=failed", "--", "/usr/bin/true"], { ...options, timeout }).exitCode === 0
+        ? traceExecutable : null;
+    };
     for (const lane of lanes) reserved.push(allocate(leases));
     const runOne = (lane, index, streamFiles) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
@@ -807,7 +829,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
         const options = { cwd: root, env };
         const before = streamFiles ? webReportSnapshot(root) : {};
-        const result = streamFiles ? runLane(...argv, options, streamFiles, limits()) : boundedRun(...argv, options);
+        const result = streamFiles ? runLane(...argv, options, streamFiles, limits(), argv[0], findTracer) : boundedRun(...argv, options);
         const outcome = containerResult(result);
         const reports = streamFiles && outcome.exitCode !== 0 ? webReportSnapshot(root, before, streamFiles) : null;
         return { name: lane.name, ...outcome, ...(reports && Object.keys(reports).length ? { reports } : {}) };
@@ -846,10 +868,6 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
       const preflight = lane.browser ? browser(root, { environment: env, run: boundedRun, actor, home }) : null;
-      // A startup probe avoids replacing the fixture with a ptrace failure on restricted hosts.
-      const tracer = streams && command === "pnpm" && program === "test:lint" && existsSync(strace) &&
-        execFile(strace, ["-qq", "-e", "trace=execve", "-e", "status=failed", "--", "/bin/true"], { ...options, timeout: 5000 }).exitCode === 0
-        ? strace : null;
       let validCommand = [command, args];
       // Nested control tests select from their own fixed port range. Give them a fresh loopback namespace.
       if (lane.isolateControlPorts) validCommand = inControlNamespace(...validCommand);
@@ -857,7 +875,8 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const includingBrowser = failedPreflight
         // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
         ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
-        : streamFiles ? runLane(...validCommand, options, streamFiles, limits(), command, tracer) : boundedRun(...validCommand, options);
+        : streamFiles ? runLane(...validCommand, options, streamFiles, limits(), command, findTracer, command === "pnpm" && program === "test:lint")
+          : boundedRun(...validCommand, options);
       if (!streams && !failedPreflight) {
         const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
         if (diagnosis) includingBrowser.diagnosis = diagnosis;
@@ -877,7 +896,9 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const streamFiles = streams && { stdout: path.join(streams, `${index}.out`), stderr: path.join(streams, `${index}.err`) };
       onLaneStart(lane, streamFiles);
       const result = runOne(lane, index, streamFiles);
-      onLane(result, (now() - started) / 1000);
+      const elapsed = (now() - started) / 1000;
+      if (streamFiles) result.seconds = Math.round(elapsed);
+      onLane(result, elapsed);
       return result;
     });
   } finally {
@@ -916,6 +937,12 @@ export function writeHostLaneFiles(root, lanes) {
           privateStreams[channel] = streamReceipt(target);
         }
         saved = {...lane,streamFiles,privateStreams};
+        if (lane.exitCode === null) {
+          for (const channel of ["stdout", "stderr"]) {
+            const fd = openSync(streamFiles[channel], "r");
+            try { saved[channel + "Tail"] = redactSecrets(readTail(fd)); } finally { closeSync(fd); }
+          }
+        }
       }
       // A skipped command and a failed browser preflight produced no validation process streams.
       // Keep the preflight output in the private metadata, separate from the two empty lane files.
