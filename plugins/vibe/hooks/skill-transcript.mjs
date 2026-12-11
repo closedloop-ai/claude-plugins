@@ -157,8 +157,8 @@ function readRange(fd, position, length) {
   return buffer.subarray(0, read).toString("utf8");
 }
 
-/** Loads observed from Claude's main-thread Skill calls and injected base directories. */
-export function claudeLoadedSkills(row) {
+/** Loads from Claude's main-thread Skill calls and injected base directories. Legacy base records are opt-in. */
+export function claudeLoadedSkills(row, { allowLegacyBase = false } = {}) {
   if (row?.isSidechain === true) return [];
   const content = row?.message?.content;
   if (row?.type === "assistant" && Array.isArray(content)) {
@@ -167,7 +167,14 @@ export function claudeLoadedSkills(row) {
       return name ? [{ name, plugin: true }] : [];
     });
   }
-  if (row?.type !== "user" || row.isMeta !== true) return [];
+  if (row?.type !== "user" || row.toolUseResult !== undefined) return [];
+  // Older records can omit isMeta and store the base line as a flat message or role-user content.
+  if (allowLegacyBase && row.isMeta === undefined) {
+    const text = typeof row.message === "string" ? row.message : row.message?.role === "user" ? content : null;
+    const match = typeof text === "string" ? BASE_DIRECTORY.exec(text) : null;
+    return match && match[0] === text && VIBE_BASE.test(match[1]) ? [{ name: match[2], plugin: true }] : [];
+  }
+  if (row.isMeta !== true) return [];
   const texts = typeof content === "string" ? [content] : Array.isArray(content)
     ? content.filter(block => block?.type === "text" && typeof block.text === "string").map(block => block.text) : [];
   return texts.flatMap(text => {
@@ -205,7 +212,7 @@ export function latestSkill(text, skills) {
     if (!line.includes("skill") && !line.includes("Skill")) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
-    for (const { name, plugin } of [...claudeLoadedSkills(row), ...codexLoadedSkills(row)]) {
+    for (const { name, plugin } of [...claudeLoadedSkills(row, { allowLegacyBase: true }), ...codexLoadedSkills(row)]) {
       const found = skills.find(skill => skill === "vibe-plugin" ? plugin : name === skill);
       if (found) latest = found;
     }

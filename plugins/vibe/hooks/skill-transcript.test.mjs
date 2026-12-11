@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { latestSkill, loadsSkill } from "./skill-transcript.mjs";
+import { claudeLoadedSkills, latestSkill, loadsSkill } from "./skill-transcript.mjs";
 
 const transcript = (...rows) => rows.map(row => JSON.stringify(row)).join("\n");
 const base = (dir) => ({ type: "user", isMeta: true, message: { content: `Base directory for this skill: ${dir}\n` } });
@@ -34,4 +34,23 @@ test("quoted markers, sidechains and other tools do not activate a skill", () =>
     skill("vibe-core:handoff"), codex("other:vibe"),
   );
   assert.equal(latestSkill(quoted, ["vibe-plugin", "vibe", "fleet-orchestrator"]), null);
+});
+
+test("conversation scope accepts standalone legacy Claude base records", () => {
+  const text = "Base directory for this skill: /plugins/vibe/skills/fleet-orchestrator";
+  const flat = { type: "user", message: text };
+  const nested = { type: "user", message: { role: "user", content: text } };
+  for (const row of [flat, nested]) {
+    assert.equal(loadsSkill(transcript(row), "fleet-orchestrator"), true);
+    assert.deepEqual(claudeLoadedSkills(row), [], "the context guard still needs explicit metadata");
+  }
+  for (const row of [
+    { ...flat, message: `${text}\nquoted in another message` },
+    { ...nested, isMeta: false },
+    { ...nested, isSidechain: true },
+    { ...nested, toolUseResult: {} },
+    { ...flat, message: text.replace("/plugins/vibe/", "/other/") },
+  ]) {
+    assert.equal(loadsSkill(transcript(row), "fleet-orchestrator"), false);
+  }
 });
