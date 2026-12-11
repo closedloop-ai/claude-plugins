@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRoot } from "./plugin-root.js";
 import * as worker from "./claude-worker.js";
-import { bundleDirectory, fixture, graph, liveReads, readProof, withReviewCriteria } from "./test-fixtures.js";
+import { bundleDirectory, fixture, graph, liveReads, readProof, testsForChanges, withReviewCriteria } from "./test-fixtures.js";
 
 const installedRoot = resolve(bundleDirectory, "../../../..");
 /** The name the installed plugin is published under: this source is vibe-generic, its ClosedLoop build vibe. */
@@ -69,6 +69,23 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
     const proof = readProof(value.metadata);
     expect(proof[1]?.args).toContain("--resume");
     expect(proof[1]?.definition["vibe:vibe-change-worker"]?.prompt).toContain("Canonical fixture prompt for vibe-change-worker");
+  }, 20000);
+  it("restores all persisted graph grants into both Claude CLI allowlists", () => {
+    const value = setup();
+    const capabilities = [{ ...graph[0]!, name: "mcp__custom-graph__sync-status" },
+      { ...testsForChanges, name: "mcp__custom-graph__code_tests_for_changes" }];
+    const first = launch(value, { agentRoot: value.agentRoot, input: "PLAN_FIRST", capabilities });
+    expect(first.status, JSON.stringify(first.json)).toBe(0);
+    const restored = launch(value, { continuation: "Continue the stored writer", capabilities },
+      { FAKE_CLAUDE_NORMALIZE_MCP: "1" });
+    expect(restored.status, JSON.stringify(restored.json)).toBe(0);
+    const args = readProof(value.metadata)[1]!.args;
+    expect(args[args.indexOf("--resume") + 1]).toBe(first.json.sessionId);
+    for (const option of ["--tools", "--allowedTools"]) {
+      const tools = args[args.indexOf(option) + 1]!.split(",");
+      expect(tools).toEqual(expect.arrayContaining(["mcp__custom_graph__sync_status", "mcp__custom-graph__sync-status",
+        "mcp__custom_graph__code_tests_for_changes", "mcp__custom-graph__code-tests-for-changes"]));
+    }
   }, 20000);
   it("resolves the same way for the Codex writer registration (writer-state)", () => {
     const value = setup();

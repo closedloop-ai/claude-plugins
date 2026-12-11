@@ -22,6 +22,7 @@
 //        fleet-home.mjs handoff --successor <SendMessage name> --mesh <id> [--peer <name>]... [--cron <id>]... [--notes <file>]
 //        fleet-home.mjs handoff --told <recipient> --via sendmessage|mesh | --cron-deleted <id> | --stop-watcher | --check
 //        fleet-home.mjs launcher [--install] [--bin <dir, default ~/.local/bin>] [--home <fleetHome>]
+//        fleet-home.mjs prune-bindings [<confirmed ended chat id> ...]
 //
 // Each orchestrator chat is bound to its own program (chat-binding.mjs):
 // `start`, `resume` and `migrate` bind the chat that runs them, and
@@ -86,7 +87,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { PER_PROGRAM_KEYS, parseConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
-import { bindChat, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
+import { bindChat, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, pruneChatBindings, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
 import { completeHandoff, HANDOVER_FILE, handoffProblems, recordCronDeleted, recordTold, startHandoff, stopRecordedWatcher, stopWatcher } from "./fleet-handoff.mjs";
 import { migrate } from "./fleet-migrate.mjs";
 import { skillFreshnessProblem } from "./skill-freshness.mjs";
@@ -475,8 +476,8 @@ function contextGuardLines(home) {
 const LAUNCHER_NAME = "fleet-claude";
 const LAUNCHER_MARK = "# Written by vibe fleet-home.mjs launcher (ISS-14028).";
 
-/** The `fleet-claude` script: Claude Code with `home`'s compaction window (FLEET_HOME overrides it), every argument passed through. */
-export function launcherScript(home) {
+/** The machine-wide launcher uses the default home unless the launch explicitly sets FLEET_HOME. */
+export function launcherScript() {
   const [min, max] = COMPACT_WINDOW_RANGE;
   const fallback = CONTEXT_GUARD_DEFAULTS.compactWindowTokens;
   const read = `try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).compactWindowTokens;process.stdout.write(String(Number.isInteger(v)&&v>=${min}&&v<=${max}?v:${fallback}))}catch{process.stdout.write("${fallback}")}`;
@@ -485,10 +486,9 @@ export function launcherScript(home) {
     LAUNCHER_MARK,
     "# Starts Claude Code for a fleet-orchestrator chat with CLAUDE_CODE_AUTO_COMPACT_WINDOW, which Claude Code",
     "# reads only at launch, set to compactWindowTokens in the fleet home's context-guard.json",
-    "# (FLEET_HOME, else the home it was installed for). A window already set in the environment wins.",
+    "# (FLEET_HOME, else ~/fleet-orchestrator). A window already set in the environment wins.",
     "# Every argument goes to claude: fleet-claude, fleet-claude --resume <id>.",
-    `installed_home='${String(path.resolve(home)).replaceAll("'", "'\\''")}'`,
-    'home="${FLEET_HOME:-$installed_home}"',
+    'home="${FLEET_HOME:-$HOME/fleet-orchestrator}"',
     `window=$(node -e '${read}' "$home/context-guard.json" 2>/dev/null) || window=${fallback}`,
     'CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-${window:-' + fallback + '}}" exec claude "$@"',
     "",
@@ -514,7 +514,7 @@ export function launcherLines(home, { install = false, bin, env = process.env } 
   }
   if (existsSync(file) && !readOr(file, "").includes(LAUNCHER_MARK)) throw new Error(`${file} exists and was not written by fleet-home.mjs launcher: move it aside or pass --bin <dir>`);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(file, launcherScript(home), { mode: 0o755 });
+  writeFileSync(file, launcherScript(), { mode: 0o755 });
   chmodSync(file, 0o755);
   const onPath = String(env.PATH ?? "").split(path.delimiter).some((entry) => entry && path.resolve(entry) === dir);
   return [`INSTALLED ${file}: start every orchestrator chat with ${LAUNCHER_NAME} (any claude arguments pass through)`,
@@ -616,7 +616,11 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     print(launcherLines(home, { install: values.install, bin: values.bin, env }));
     return 0;
   }
-  throw new Error("Usage: fleet-home.mjs start|shape|close|resume|check|migrate|handoff|launcher ...");
+  if (command === "prune-bindings") {
+    print([JSON.stringify(pruneChatBindings(positionals, env))]);
+    return 0;
+  }
+  throw new Error("Usage: fleet-home.mjs start|shape|close|resume|check|migrate|handoff|launcher|prune-bindings ...");
 }
 
 /** `handoff`: start it (--successor), record one send, cron or watcher stop, or --check; prints what is still missing. */

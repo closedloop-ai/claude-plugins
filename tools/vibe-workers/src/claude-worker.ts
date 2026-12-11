@@ -9,12 +9,13 @@ import { z } from "zod";
 import { checkClaudeSignIn, checkClaudeSignInAsync, checkProtectedWriteSupportAsync, checkRoleCapabilities, isAuthFailure, LaunchPrecheckError, missingMcpTools, missingServers,
   SIGN_IN_PERSON_ACTION } from "./claude-preflight.js";
 import { runFromCanonicalEntry } from "./cli.js";
-import { capabilitiesSchema, identifierSchema, mcpToolAliases, mcpToolIdentity, readInput, requireSupportedCapabilities, statusSchema, type WorkerStatus } from "./contracts.js";
+import { capabilitiesSchema, identifierSchema, mcpToolIdentity, readInput, requireSupportedCapabilities, statusSchema, type WorkerStatus } from "./contracts.js";
 import { readDefinition } from "./definition.js";
 import { acquireRecordTurnAt, attachClaudeProcess, bindTakeoverWriter, changeWriter, checkoutLocation, markClaudeStarted, readWriterSummary, recordedWriterRoot,
   readWriterUpgradeEvidence, registerWriter, writerUpgradeCompatible } from "./ledger.js";
 import { AgentRootError, installedPluginRoot, readPluginManifest, resolveAgentRoot } from "./plugin-root.js";
 import { graphCalls, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/scripts/review-receipts.mjs";
+import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-tool-names.mjs";
 import { pluginScriptProblems } from "../../../plugins/vibe/lib/vibe/scripts/plugin-script-references.mjs";
 import { assembleProviderText, boundWith, connectionLabel, ProviderBroken, providerProbeProblem, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { briefProviderProblem } from "../../../plugins/vibe/lib/vibe/scripts/provider-brief.mjs";
@@ -323,9 +324,10 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
     throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required.");
   }
   const roleTools = prototypeAdvice ? definition.tools.filter((tool) => tool !== "Write" && tool !== "Edit") : definition.tools;
-  const tools = [...new Set([...roleTools, "ToolSearch", structuredOutputTool, ...input.capabilities
+  const grants = input.capabilities
     .filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation))
-    .flatMap((capability) => mcpToolAliases(capability.name))])];
+    .map((capability) => capability.name);
+  const tools = [...new Set([...roleTools, "ToolSearch", structuredOutputTool, ...grants.flatMap(mcpToolAliases)])];
   const persistent = input.agentName === "vibe-change-worker";
   const phasePolicy = persistent
     ? "Current phase, test-authoring and test-repair authority come only from the orchestrator's top-level turn envelope, separate from raw input text. "
@@ -364,14 +366,14 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
       : `${verifyEvidencePolicy}${storybookEvidencePolicy}`)
     + (input.agentName === "vibe-prototype-worker"
       ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "")
-    + "Return one JSON object with status, summary (at most 4096 characters), and optional data. "
+    + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. "
     + "Finish by calling the native StructuredOutput tool exactly once with that compact object. "
     + "Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. "
     + "Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. "
     + "DONE means the whole current request is complete; intermediate units keep the request active.";
   const agent = { description: definition.metadata.description, prompt, model, tools,
     ...(definition.skills.length ? { skills: definition.skills } : {}) };
-  return { agent, reader, tools, model };
+  return { agent, reader, tools, grants, model };
 }
 
 function pushPolicy(input: LaunchInput) {
@@ -533,7 +535,7 @@ export async function runWorker(rawInput: unknown) {
       ...protectedArgs,
       resume ? "--resume" : "--session-id", workerId,
       "--name", workerSessionName(input.agentName, place.branch, input.requestId)];
-    const launch = launchProcess(args, bound.tools, place.root, JSON.stringify({ requestId: input.requestId,
+    const launch = launchProcess(args, bound.grants, place.root, JSON.stringify({ requestId: input.requestId,
       mode: input.mode, authority: { testAuthoringAuthorized: testAuthoringGranted(input),
         testRepairAuthorized: persistent && TEST_REPAIR_MODES.has(input.mode) },
       ...(input.sessionless ? { sessionless: input.sessionless } : {}),
@@ -596,8 +598,22 @@ export async function runWorker(rawInput: unknown) {
       failure.summary = `CAP-HIT: the turn hit its time cap with ${capHit.dirtyFiles} changed files${capHit.midMerge ? ", mid-merge" : ""}`
         + `${capHit.patch ? `; work saved as ${capHit.patch}` : ""}. Continue this request with the same writer.`;
     }
+    let savedOutputPath: string | undefined;
+    if (error instanceof WorkerRefusal && ["STRUCTURED_OUTPUT_RETRY_EXHAUSTED", "WORKER_RESULT_JSON_INVALID",
+      "WORKER_RESULT_SCHEMA_INVALID", "CLAUDE_RESULT_EMPTY"].includes(error.code)) {
+      const file = join(place.dir, `vibe-worker-${turnId}.result.txt`);
+      try {
+        const report = lastWorkerOutput(readFileSync(tracePath, "utf8"));
+        if (report) {
+          writeFileSync(file, `${failure.summary}\n\n${report}\n`, { flag: "wx", mode: 0o600 });
+          savedOutputPath = file;
+          failure.summary += ` Worker output: ${file}.`;
+        }
+      } catch { /* The original failure still carries the private trace path. */ }
+    }
     throw new WorkerLaunchError({ status: "BLOCKED", ...failure, workerId, sessionId: workerId,
       requestId: input.requestId, tracePath, leaseRetained, recordLeaseRetained: recordLock && cleanupBlocked,
+      ...(savedOutputPath ? { savedOutputPath } : {}),
       ...(capHit ? { capHit } : {}) });
   } finally {
     process.removeListener("SIGTERM", cancelBeforeLaunch);
@@ -665,8 +681,8 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
       const missing = missingMcpTools(init.data.tools, granted);
       if (missing.length) {
         const servers = missingServers(missing);
-        const statuses = new Map(init.data.mcp_servers?.map((server) => [server.name, server.status]));
-        if (servers.every((server) => statuses.get(server) === "pending")) {
+        const statuses = new Map(init.data.mcp_servers?.map((server) => [server.name.replaceAll("-", "_"), server.status]));
+        if (servers.every((server) => statuses.get(server.replaceAll("-", "_")) === "pending")) {
           stop(new PendingMcpError(servers));
         } else {
           stop(new LaunchPrecheckError("MCP_TOOLS_MISSING",
@@ -819,9 +835,52 @@ async function launchProcess(args: string[], granted: readonly string[], cwd: st
 class WorkerLaunchError extends Error {
   constructor(readonly result: { status: "BLOCKED"; code: string; summary: string; personAction?: string; workerId: string;
     sessionId: string; requestId: string; tracePath: string; leaseRetained: boolean; recordLeaseRetained: boolean;
-    capHit?: CapCheckpoint } & FailureDetail) {
+    capHit?: CapCheckpoint; savedOutputPath?: string } & FailureDetail) {
     super(result.summary);
   }
+}
+
+/** Recover only the worker's answer or attempted output from its private stream trace. */
+function lastWorkerOutput(trace: string): string | undefined {
+  let summary: string | undefined;
+  let text: string | undefined;
+  const nonempty = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const report = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const fields = value as Record<string, unknown>;
+    const payload = fields.data;
+    const status = nonempty(fields.status);
+    if (status && !statusSchema.safeParse(status).success) return status;
+    if (payload && typeof payload === "object" && Object.keys(payload).length > 0) {
+      return [nonempty(fields.summary), JSON.stringify(payload, null, 2)].filter(Boolean).join("\n\n");
+    }
+    summary ??= nonempty(fields.summary);
+  };
+  for (const line of trace.trimEnd().split("\n").reverse()) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type === "result") {
+      const structured = report(event.structured_output);
+      if (structured) return structured;
+      const raw = nonempty(event.result);
+      if (raw && !event.is_error) {
+        try {
+          const legacy = report(capturedJson(raw));
+          if (legacy) return legacy;
+        } catch { text ??= raw; }
+      }
+    } else if (event?.type === "assistant" && Array.isArray(event.message?.content)) {
+      const parts = event.message.content as Record<string, unknown>[];
+      const prose = parts.filter((part) => part?.type === "text").map((part) => nonempty(part.text)).filter(Boolean).join("\n\n");
+      text ??= nonempty(prose);
+      for (const part of parts.slice().reverse()) {
+        if (part?.type !== "tool_use" || part.name !== structuredOutputTool) continue;
+        const attempted = report(part.input);
+        if (attempted) return attempted;
+      }
+    }
+  }
+  return text ?? summary;
 }
 
 function invalidRequestSummary(error: z.ZodError, rawInput?: unknown): string {

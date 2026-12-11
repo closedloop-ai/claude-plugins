@@ -489,17 +489,44 @@ function writeAtomic(file, text) {
 }
 
 /** Removes `chat`'s binding and its claim; returns the binding it had, or null. */
-export function unbindChat(chat, env = process.env) {
-  const record = chatBinding(chat, env);
+export function unbindChat(chat, env = process.env, record = chatBinding(chat, env)) {
   if (!record) return null;
-  withProgramLock(record.home, record.program, env, () => {
+  const removed = withProgramLock(record.home, record.program, env, () => {
     // Read again under the lock, since a takeover may have removed the binding. The binding goes before the claim,
     // so a crash between them leaves a stale claim, never an unclaimed binding.
-    if (sameProgram(chatBinding(chat, env), record, env)) unlinkSync(bindingFile(chat, env));
+    const current = chatBinding(chat, env);
+    if (!sameProgram(current, record, env) || current.boundAt !== record.boundAt) return null;
+    unlinkSync(bindingFile(chat, env));
     releaseClaim(record.home, record.program, chat, env);
+    return record;
   });
   releaseLeftoverClaims(chat, env, null);
-  return record;
+  return removed;
+}
+
+/** Remove confirmed-ended chats and orphaned claims across homes. Idle transcripts can still belong to live chats. */
+export function pruneChatBindings(endedChats, env = process.env) {
+  const ended = new Set(endedChats);
+  if ([...ended].some((chat) => !validChat(chat))) throw new Error("Expected confirmed-ended chat IDs");
+  const removed = [];
+  for (const chat of ended) {
+    if (unbindChat(chat, env)) removed.push(chat);
+  }
+  let claims = 0;
+  for (const name of listDir(claimsDir(env))) {
+    if (!name.endsWith(".json")) continue;
+    const file = path.join(claimsDir(env), name);
+    const claim = readBindingFile(file);
+    if (!claim || claimFile(claim.home, claim.program, env) !== file) continue;
+    if (sameProgram(chatBinding(claim.chat, env), claim, env)) continue;
+    withProgramLock(claim.home, claim.program, env, () => {
+      const current = readBindingFile(file);
+      if (!current || current.chat !== claim.chat || sameProgram(chatBinding(current.chat, env), current, env)) return;
+      unlinkSync(file);
+      claims++;
+    });
+  }
+  return { bindings: removed, orphanedClaims: claims };
 }
 
 /**

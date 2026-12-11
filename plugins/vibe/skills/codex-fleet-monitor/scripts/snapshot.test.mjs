@@ -197,6 +197,9 @@ test('an open PR needing its writer with no push for 45 minutes is STALE-PR, how
 
 test('the Claude usage line reads claude -p /usage on the Codex bands, at most once per CLAUDE_USAGE_SECONDS', TIMEOUT, () => {
   const f = fixture();
+  const config = join(f.work, 'config.env');
+  writeFileSync(config, readFileSync(config, 'utf8') + 'CLAUDE_USAGE_TIMEOUT_SECONDS=3\n');
+  writeFileSync(join(f.root, 'bin', 'claude'), `#!/bin/sh\n[ "$CLAUDE_USAGE_TIMEOUT_SECONDS" = 3 ] || exit 1\ncat "${f.root}/claude-usage"\n`);
   writeFileSync(join(f.root, 'claude-usage'), 'Current session: 51% used \u00b7 resets Oct 22 at 12:39pm (America/Chicago)\nCurrent week (all models): 69% used \u00b7 resets Oct 27 at 9am (America/Chicago)\n');
   assert.match(f.run('ok'), /^claude-usage local session=under80% week=under80% read=\S+ source=snapshot$/m);
   writeFileSync(join(f.root, 'claude-usage'), 'Current session: 91% used \u00b7 resets Oct 22 at 12:39pm (America/Chicago)\nCurrent week (all models): 69% used\n');

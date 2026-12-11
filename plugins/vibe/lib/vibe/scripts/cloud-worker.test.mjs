@@ -417,16 +417,19 @@ test('a validation result that shows a changed file is refused', () => {
   assert.throws(() => parseValidationResult('VIBE_VALIDATION_RESULT, a space, then a JSON object', validationRequest()), /no result line/);
 });
 
-test('the implementation dispatch is unchanged: main-based brief, standing routine name, Codex on main', async (t) => {
+test('implementation dispatch shares the resolved default branch between the brief and Codex', async (t) => {
+  const worktree = checkout(t);
+  git(worktree, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master'], worktree);
   const request = {
-    worktree: '/tmp/vibe-example', ticket: 'ISS-13804', provider: 'claude', model: 'claude-sonnet-5-5', reservedVersion: '1.0.3', branch: 'cloud/iss-13804-cloud',
+    worktree, ticket: 'ISS-13804', provider: 'claude', model: 'claude-sonnet-5-5', reservedVersion: '1.0.3', branch: 'cloud/iss-13804-cloud',
     placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] },
     criteria: [{ id: 'AC-1', source: 'ISS-13804 v2', text: 'Dispatch autonomously.' }],
     graph: { ownership: 'owner', collisions: 'none', blastRadius: 'tests' },
     validationCommands: ['node --test plugins/x.test.mjs'], connectorAllowlist: [], claudeEnvironment: 'env_01TestRequest',
     repository: 'closedloop-ai/claude-plugins', codexEnvironment: 'claude-plugins',
   };
-  assert.match(generateBrief(request, { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } }), /Base: main\./);
+  const record = { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } };
+  assert.match(generateBrief(request, record), /Base: master\./);
   const calls = [];
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-dispatch-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -439,11 +442,15 @@ test('the implementation dispatch is unchanged: main-based brief, standing routi
   // Operator ruling 2026-11-13 (q3): the routine is named "vibe cloud worker", not after the ticket.
   assert.equal(calls[0].payload.body.name, ROUTINE_NAME);
   assert.deepEqual(calls[0].payload.body.job_config.ccr.session_context.sources, [{ git_repository: { url: 'https://github.com/closedloop-ai/claude-plugins' } }]);
-  const cwd = mkdtempSync(path.join(tmpdir(), 'codex-dispatch-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const codexCalls = [];
-  startCodex({ ...request, provider: 'codex', model: 'gpt-6-sol' }, 'brief', { cwd, run: (command, args) => { codexCalls.push([command, ...args]); return { status: 0, stdout: 'Task ID: task_abc', stderr: '' }; } });
-  assert.deepEqual(codexCalls[0].slice(0, 7), ['codex', 'cloud', 'exec', '--env', 'claude-plugins', '--branch', 'main']);
+  const run = (command, args) => { codexCalls.push([command, ...args]); return { status: 0, stdout: 'Task ID: task_abc', stderr: '' }; };
+  const codex = { ...request, provider: 'codex', model: 'gpt-6-sol' };
+  startCodex(codex, generateBrief(codex, record), { cwd: worktree, run });
+  assert.deepEqual(codexCalls[0].slice(0, 7), ['codex', 'cloud', 'exec', '--env', 'claude-plugins', '--branch', 'master']);
+  git(worktree, ['config', 'vibe.baseRef', 'origin/trunk'], worktree);
+  startCodex(codex, generateBrief(codex, record), { cwd: worktree, run });
+  assert.equal(codexCalls[1][6], 'trunk');
+  assert.match(codexCalls[1].at(-1), /Base: trunk\./);
 });
 
 test('a real condensed run log reaches the parser: the header line, then the log, with the result folded into the final message', async (t) => {

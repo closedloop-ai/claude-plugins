@@ -116,6 +116,7 @@
 // the writer; its `check` writes nothing and prints `RECORDS-LEFT-TO-WRITER`.
 
 import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { parseTargetedSpecs } from "./lane-targeted-command.mjs";
 import { ownedCloudLaneReceipt } from "./lane-cloud-receipt.mjs";
@@ -388,7 +389,7 @@ function selectedScope(values, command) {
 
 function targetBase(values) {
   if (values.base) return git(values.worktree, ["rev-parse", "--verify", `${values.base}^{commit}`]);
-  return git(values.worktree, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
+  return git(values.worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(values.worktree, args))]);
 }
 
 /** Bind graph proof to the whole diff, including deletions and untracked additions. */
@@ -569,7 +570,7 @@ export async function targetedE2eCoverage(values, lanes, records, selected, read
 function withStoryTypecheck(values, lanes) {
   let base = values.base;
   if (!base) {
-    try { base = git(values.worktree, ["merge-base", "HEAD", "refs/remotes/origin/main"]); } catch { base = null; }
+    try { base = targetBase(values); } catch { base = null; }
   }
   const lane = base ? storyTypecheckLane(values.worktree, base) : null;
   return lane && !lanes.includes(lane) ? [...lanes, lane] : lanes;
@@ -952,11 +953,12 @@ function unaffectedImpact(worktree, request, boundary) {
   return qaImpactDirectCommitScope(worktree, { ...request, lastQa: { ...request.lastQa, boundary } }, head);
 }
 
-/** `sha` when it exactly matches this clone's fetched origin/main; otherwise an error. */
+/** `sha` when it exactly matches this clone's fetched comparison branch. */
 export function verifiedMainCommit(worktree, sha) {
   if (!COMMIT.test(sha ?? "")) throw new Error("--main-sha must be a full 40-character commit SHA");
-  const main = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
-  if (sha !== main) throw new Error(`--main-sha ${sha} is not this clone's exact fetched origin/main ${main}; compare runs on current main`);
+  const ref = comparisonRef((...args) => git(worktree, args));
+  const main = git(worktree, ["rev-parse", "--verify", `${ref}^{commit}`]);
+  if (sha !== main) throw new Error(`--main-sha ${sha} is not this clone's exact fetched ${ref.replace(/^refs\/remotes\//, "")} ${main}; compare runs on the current base`);
   return sha;
 }
 

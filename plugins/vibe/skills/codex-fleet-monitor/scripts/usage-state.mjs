@@ -20,6 +20,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 
 export const DEFAULT_STALE_SECONDS = 30 * 60;
+export const DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS = 600;
 export const USAGE_HISTORY_LIMIT = 100;
 export const USAGE_READINGS_FILE = "usage-readings.json";
 const USAGE_LOCK_FILE = ".usage-readings.lock";
@@ -34,12 +35,12 @@ export function defaultUsageWorkDir() {
   return path.join(os.homedir(), ".codex", "vibe");
 }
 
-/** Persist one usage probe while retaining only the state the reader needs and a bounded recent history. */
-export function recordUsageReading(workDir, reading) {
+/** Persist a probe and optionally publish its display cache under the same lock. */
+export function recordUsageReading(workDir, reading, publish) {
   const normalized = normalizeReading(reading);
   const dir = resolveWorkDir(workDir).dir;
   mkdirSync(dir, { recursive: true });
-  withStateLock(dir, () => {
+  return withStateLock(dir, () => {
     const file = path.join(dir, USAGE_READINGS_FILE);
     const state = readUsageState(file);
     const key = `${normalized.runtime}:${normalized.machine}`;
@@ -48,9 +49,19 @@ export function recordUsageReading(workDir, reading) {
     const lastGood = normalized.status === "ok" ? newer(previous.lastGood, normalized) : previous.lastGood;
     const recent = [...previous.recent, normalized].slice(-USAGE_HISTORY_LIMIT);
     state.entries[key] = { latest, lastGood, recent };
-    writeUsageState(file, state);
+    writeUsageText(file, `${JSON.stringify(state)}\n`);
+    return publish ? publish({ latest, lastGood, recent }) : normalized;
   });
-  return normalized;
+}
+
+/** Allow one failed Claude probe to display the original recent success. */
+export function claudeFallback({ latest, lastGood, recent }, interval, now = Date.parse(latest.readAt)) {
+  if (latest.runtime !== "claude" || latest.status !== "readfail" || !lastGood) return null;
+  const age = now - Date.parse(lastGood.readAt);
+  if (age < 0 || age >= interval * 2000) return null;
+  const failures = recent.filter((row) => row.runtime === "claude" && row.machine === latest.machine
+    && row.status === "readfail" && row.readAt >= lastGood.readAt);
+  return failures.length === 1 ? lastGood : null;
 }
 
 /** Read the bounded recent probes plus separately retained latest and last-good readings. */
@@ -81,7 +92,8 @@ export function latestUsageReadings(readings) {
 }
 
 /** Structured freshness rows used by the CLI and board.mjs. */
-export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAULT_STALE_SECONDS } = {}) {
+export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAULT_STALE_SECONDS,
+  claudeIntervalSeconds = DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS } = {}) {
   requireStaleSeconds(staleSeconds);
   return latestUsageReadings(readings).map(({ latest, lastGood }) => {
     const readAgeSeconds = ageSeconds(latest.readAt, now);
@@ -93,6 +105,8 @@ export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAU
       lastGoodSource: lastGood?.source ?? null,
       lastGoodLine: lastGood?.line ?? null,
       lastGoodAgeSeconds: goodAgeSeconds,
+      usingClaudeFallback: Boolean(claudeFallback({ latest, lastGood, recent: readings },
+        claudeIntervalSeconds, now)),
       stale: goodAgeSeconds === null || goodAgeSeconds > staleSeconds,
       staleSeconds,
     };
@@ -110,7 +124,7 @@ export function formatUsageStatus(row) {
 
 /** Stable watcher flags. Read attempt times are deliberately absent so a failed retry is not an event every tick. */
 export function usageWatchLines(rows) {
-  return rows.filter((row) => row.stale || row.status === "readfail").map((row) => {
+  return rows.filter((row) => row.stale || (row.status === "readfail" && !row.usingClaudeFallback)).map((row) => {
     const flags = [row.status === "readfail" ? "READFAIL" : null, row.stale ? "STALE" : null].filter(Boolean).join(",");
     return `usage ${row.runtime} ${row.machine} ${flags} last-good=${row.lastGoodAt ?? "none"}`;
   });
@@ -183,10 +197,11 @@ function readUsageState(file) {
   return { version: 1, entries };
 }
 
-function writeUsageState(file, state) {
+/** Publish usage state or its text cache without exposing a partial write. */
+export function writeUsageText(file, text) {
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    writeFileSync(temporary, text, { mode: 0o600 });
     chmodSync(temporary, 0o600);
     renameSync(temporary, file);
   } finally {
@@ -296,7 +311,9 @@ async function main(argv) {
   const now = values.now === undefined ? Date.now() : Date.parse(values.now);
   if (!Number.isFinite(now)) throw new Error("--now must be an ISO timestamp");
   const staleSeconds = configuredStaleSeconds(workDir, values["stale-seconds"]);
-  const rows = usageStatuses(readUsageReadings(workDir), { now, staleSeconds });
+  const interval = Number(readConfig(resolveWorkDir(workDir)).CLAUDE_USAGE_SECONDS ?? process.env.CLAUDE_USAGE_SECONDS);
+  const rows = usageStatuses(readUsageReadings(workDir), { now, staleSeconds,
+    claudeIntervalSeconds: Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS });
   const lines = command === "status" ? rows.map(formatUsageStatus) : usageWatchLines(rows);
   if (lines.length) process.stdout.write(`${lines.join("\n")}\n`);
   return command === "status" && rows.some((row) => row.stale || row.status === "readfail") ? 1 : 0;

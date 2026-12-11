@@ -2,6 +2,7 @@
 # Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [codex-session.mjs options]
 #        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
+#        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status <run-id>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
 #        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | local stop-owned <pid> | remote stop-owned <pid> <owner>
 #        fleet.sh <orchDir> remote plugin-update
@@ -60,6 +61,7 @@ esac
 
 ship=(codex-fleet-monitor/scripts/liveness.mjs fleet-orchestrator/scripts/launch-check.mjs fleet-orchestrator/scripts/turn-end-check.mjs codex-fleet-monitor/scripts/watcher.mjs codex-fleet-monitor/scripts/thread-sidebar.mjs codex-fleet-monitor/scripts/work-dir.mjs fleet-orchestrator/scripts/codex-session.mjs fleet-orchestrator/scripts/incident.mjs fleet-orchestrator/scripts/incident-preflight.mjs fleet-orchestrator/scripts/fleet-remote-evidence.mjs fleet-orchestrator/scripts/skill-freshness.mjs fleet-orchestrator/scripts/writer-launch.mjs vibe/scripts/owned-state.mjs vibe/scripts/capture-guard.mjs fleet-orchestrator/scripts/slot-lock.sh fleet-orchestrator/scripts/load-check.sh fleet-orchestrator/scripts/request-visual.mjs fleet-orchestrator/scripts/fleet-admission.sh fleet-orchestrator/scripts/fleet-atomic-install.sh fleet-orchestrator/scripts/fleet-plugin-preflight.mjs)
 ship=("${ship[@]/#/skills/}" lib/fleet-orchestrator/scripts/codex-argv.mjs)
+ship+=(skills/fleet-orchestrator/scripts/slot-run.mjs)
 extra=()
 
 # Runs a shell command line on REMOTE_HOST after unpacking the shipped scripts (and `extra`) into remote_dir.
@@ -286,7 +288,8 @@ session() {
   # both whenever work is sent to another host.
   if [ -f "$orch/rulings.md" ]; then extra+=("-C" "$orch" "rulings.md"); fi
   if [ -n "$FLEET_HOME" ] && [ -f "$FLEET_HOME/standing-rulings.md" ]; then extra+=("-C" "$FLEET_HOME" "standing-rulings.md"); fi
-  local remote_root=$remote_vibe_root
+  local remote_root
+  remote_root='$('$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs" verified-plugin-root)')'
   # Check the target shell before its plugin lookup, so a missing CLI cannot be
   # hidden by a later mocked or successful node command.
   local codex_check="command -v codex >/dev/null 2>&1 || { printf 'fleet: codex CLI is missing on remote host %s (PATH=%s); install Codex CLI on that host and make it available in REMOTE_SHELL\\n' $(printf %q "$REMOTE_HOST") \"\$PATH\" >&2; exit 127; }; "
@@ -378,7 +381,8 @@ session() {
     fi
     rm "$stage"
   fi
-  remote_command="${codex_check}remote_root=$remote_root; "
+  remote_command=$codex_check
+  case "$command" in turn|steer|reload|fresh) remote_command+="remote_root=$remote_root || exit 2; " ;; esac
   if [ "$command" = turn ]; then
     local rejected_path preflight_claim evidence_script receipt
     rejected_path=$(printf %q "$REMOTE_STATE_DIR/$name.preflight-rejected.json")
@@ -540,8 +544,12 @@ esac'
 slot() {
   [ $# -ge 4 ] || usage
   local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head= lane_recipe=
+  local detached= wait_load= wait_args=()
   shift 3
+  if [ "${1:-}" = --detach ]; then detached=1; shift; fi
   if [ "${1:-}" = --fleet-admitted ]; then admitted=1; shift; fi
+  if [ "${1:-}" = --wait-load ]; then wait_load=1; shift; fi
+  if [ -n "$detached$wait_load" ] && [ "$name" != heavy ]; then usage; fi
   local admission_args=("$@")
   while :; do
     case "${1:-}" in
@@ -575,6 +583,14 @@ slot() {
       *) break ;;
     esac
   done
+  if [ -n "$detached" ] && [ -n "$capture" ]; then
+    echo "fleet: --capture uses the attached slot to record its result" >&2
+    return 2
+  fi
+  if [ -n "$detached" ] && [ "$where" = local ]; then
+    exec node "$here/slot-run.mjs" start "$orch/.fleet-slot-runs" bash "$0" "$orch" local slot "$name" "$owner" "$dir" --wait-load "${admission_args[@]}"
+  fi
+  if [ -n "$wait_load$detached" ]; then wait_args=(--wait-seconds 1800); fi
   if [ -n "$installed_entry" ] && { [ "$installed_entry" = invalid ] || [ -n "$plugin_entry" ]; }; then
     echo "fleet: installed plugin script must be a lib/ or skills/ mjs path, without --shipped-plugin-script" >&2
     return 2
@@ -609,8 +625,12 @@ slot() {
     fi
     if [ -z "$lane_recipe" ]; then lane_key=$(printf '%s\0' "$entry" "${lane_args[@]}" | shasum -a 256 | awk '{print $1}'); fi
     if [ -z "$admitted" ]; then
+      local launch_flags=()
+      if [ -n "$detached" ]; then launch_flags+=(--detach); fi
+      launch_flags+=(--fleet-admitted)
+      if [ -n "$wait_load" ]; then launch_flags+=(--wait-load); fi
       exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \
-        bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" --fleet-admitted "${admission_args[@]}"
+        bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" "${launch_flags[@]}" "${admission_args[@]}"
     fi
     local admission_key lock_pid
     admission_key=$(printf '%s\0' "$owner" "$tree" "$lane_key" | shasum -a 256 | awk '{print $1}')
@@ -658,7 +678,7 @@ slot() {
     check=1
   fi
   local admission_note= cloud_route= refusal_code=0
-  if [ -n "$check" ] && [ -z "$stack" ] && [ -z "$capture" ]; then cloud_route=1; fi
+  if [ -n "$check" ] && [ -z "$stack$capture$detached$wait_load" ]; then cloud_route=1; fi
   if [ "${FLEET_FORCE_HERE:-}" = 1 ] && [ -n "${FLEET_FORCE_REASON:-}" ]; then
     admission_note="force reason: ${FLEET_FORCE_REASON:-}"
   fi
@@ -675,13 +695,13 @@ slot() {
     fi
     cd "$dir"
     if [ -n "$check" ]; then
-      MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} bash "$here/load-check.sh" || refusal_code=$?
+      MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} bash "$here/load-check.sh" ${wait_args[@]+"${wait_args[@]}"} || refusal_code=$?
       if [ "$refusal_code" -ne 0 ]; then
         if [ -n "$cloud_route" ] && [ "$refusal_code" -eq 4 ]; then report_cloud_slot_refusal 4 "${command_args[@]}"; fi
         return "$refusal_code"
       fi
     fi
-    local slot_args=(--slots "$slots")
+    local slot_args=(--slots "$slots" ${wait_args[@]+"${wait_args[@]}"})
     if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     local slot_name=$name
     if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
@@ -722,14 +742,14 @@ slot() {
   fi
   if [ -n "$check" ]; then
     required+=(load-check.sh)
-    gate="MAX_LOAD_PER_CORE=$(printf %q "${REMOTE_MAX_LOAD_PER_CORE:-${MAX_LOAD_PER_CORE:-1.5}}") FLEET_FORCE_HERE=$(printf %q "${FLEET_FORCE_HERE:-}") FLEET_FORCE_REASON=$(printf %q "${FLEET_FORCE_REASON:-}") bash $(printf %q "$remote_scripts/load-check.sh") && "
+    gate="MAX_LOAD_PER_CORE=$(printf %q "${REMOTE_MAX_LOAD_PER_CORE:-${MAX_LOAD_PER_CORE:-1.5}}") FLEET_FORCE_HERE=$(printf %q "${FLEET_FORCE_HERE:-}") FLEET_FORCE_REASON=$(printf %q "${FLEET_FORCE_REASON:-}") $(printf '%q ' bash "$remote_scripts/load-check.sh" ${wait_args[@]+"${wait_args[@]}"})&& "
     if [ -n "$cloud_route" ]; then gate="${gate% && } || cloud_refuse \$?; "; fi
   fi
   # A stale or partial shipment must refuse with its own code; bash's 127 reads like the command itself was missing.
   for script in "${required[@]}"; do
     present+="test -f $(printf %q "$remote_scripts/$script") || { printf 'fleet: remote %s is missing; %s slot refused\\n' $(printf %q "$script") $(printf %q "$name") >&2; $refusal_action 78; }; "
   done
-  local slot_args=(--slots "$slots")
+  local slot_args=(--slots "$slots" ${wait_args[@]+"${wait_args[@]}"})
   if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
   local slot_name=$name
   if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
@@ -780,6 +800,15 @@ slot() {
       remote_line="${remote_pid_first}${present}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${remote_command_args[@]}")"
     fi
   fi
+  if [ -n "$detached" ]; then
+    # The remote coordinator owns this admission for the lifetime of the detached run.
+    local remote_admission="$remote_runtime/admission-$(printf '%s' "$orch" | shasum -a 256 | awk '{print $1}')"
+    local detached_command
+    detached_command=$(printf '%q ' node "$remote_scripts/slot-run.mjs" start "$remote_runtime/slot-runs" \
+      bash "$remote_scripts/fleet-admission.sh" "$remote_admission" "$owner" "$tree" "$admission_kind" "$lane_key" bash -c "$remote_line")
+    run_remote "$detached_command"
+    return
+  fi
   if [ -z "$capture" ]; then
     run_remote "$remote_line" || refusal_code=$?
     if [ -n "$cloud_marker" ] && { [ "$refusal_code" -eq 4 ] || [ "$refusal_code" -eq 78 ]; }; then
@@ -796,6 +825,19 @@ slot() {
   local remote_job=$!
   trap 'capture_stop_remote; wait "$remote_job"; exit $?' TERM INT HUP
   wait "$remote_job"
+}
+
+# Poll the existing target run; the status connection never owns the slot or its command.
+slot_status() {
+  [ "$#" -eq 1 ] && [[ "$1" =~ ^[a-f0-9-]{36}$ ]] || usage
+  if [ "$where" = local ]; then
+    node "$here/slot-run.mjs" status "$orch/.fleet-slot-runs" "$1" || return
+    bash "$here/slot-lock.sh" --status heavy
+    return
+  fi
+  local scripts="$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts" line
+  line="$(printf '%q ' node "$scripts/slot-run.mjs" status "$remote_runtime/slot-runs" "$1")&& $(printf '%q ' bash "$scripts/slot-lock.sh" --status heavy)"
+  node "$skills/vibe/scripts/run-bounded.mjs" 15 ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$line")"
 }
 
 cleanup() {
@@ -900,6 +942,7 @@ case "$action" in
   session) session "$@" ;;
   helper) [ "$where" = local ] || usage; exec node "$here/codex-disjoint-helper.mjs" "$orch" "$@" ;;
   slot) slot "$@" ;;
+  slot-status) slot_status "$@" ;;
   review) remote_review "$@" ;;
   cleanup) cleanup "$@" ;;
   launch-check) check_terminal_launch "$@" ;;

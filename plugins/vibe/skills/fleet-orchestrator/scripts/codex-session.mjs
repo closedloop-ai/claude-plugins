@@ -64,7 +64,7 @@ const DONE_CLAIMS = /^\s*Done:/m;
 const REVERIFY = /^\s*Re-verify:\s*\S/m;
 
 /** A root hint is transport data, never authority: verify it against this host's enabled installation. */
-export function verifiedPluginRoot(requested, { list = () => capturedJson(listPlugins('codex')) } = {}) {
+export function verifiedPluginRoot(requested, { list = () => capturedJson(listPlugins('codex', { retryTimeout: true })) } = {}) {
   const installed = list().installed?.filter(row => row.name === OWN_PLUGIN && row.installed === true && row.enabled === true);
   if (installed?.length !== 1 || typeof installed[0].source?.path !== 'string') throw new Error('cannot establish one verified installed root for vibe');
   const root = realpathSync(installed[0].source.path);

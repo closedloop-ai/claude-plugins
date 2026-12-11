@@ -540,6 +540,7 @@ describe("production Claude CLI adapter", () => {
     const structured = run(value, { input: "FENCED_RESULT" });
     expect(structured.status, structured.stderr).toBe(0);
     expect(JSON.parse(structured.stdout).status).toBe("DONE");
+    expect(JSON.parse(structured.stdout)).not.toHaveProperty("savedOutputPath");
     const proof = readProof(value.metadata)[0];
     const schema = JSON.parse(proof!.args[proof!.args.indexOf("--json-schema") + 1]!);
     expect(schema.required).toEqual(["status", "summary"]);
@@ -552,6 +553,16 @@ describe("production Claude CLI adapter", () => {
     const legacy = run(value, { requestId: "invalid-structured", continuation: "Legacy JSON without a structured field" });
     expect(legacy.status, legacy.stderr).toBe(0);
     expect(JSON.parse(legacy.stdout).sessionId).toBe(JSON.parse(structured.stdout).sessionId);
+  });
+  it("rescues the report when Claude exhausts structured output retries", () => {
+    const value = setup();
+    const result = run(value, { input: "INVALID_REPORT_STATUS" });
+    expect(result.status).toBe(1);
+    const failure = JSON.parse(result.stdout);
+    expect(failure.code).toBe("STRUCTURED_OUTPUT_RETRY_EXHAUSTED");
+    expect(failure.summary).toContain(failure.savedOutputPath);
+    expect(readFileSync(failure.savedOutputPath, "utf8")).toMatch(
+      /exhausted structured output retries[\s\S]*Research report: the first branch contains the needed source history/);
   });
   it("retains one phase-neutral primary definition while only a pull-request envelope grants test authority", () => {
     const value = setup();
