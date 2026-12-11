@@ -929,7 +929,7 @@ test('ordinary heavy checks have no Docker admission preflight', TIMEOUT, () => 
   assert.equal(f.argv(remote).some((arg) => arg.endsWith('e2e-lock.mjs')), false);
 });
 
-test('ISS-15823 heavy slots accept shell command strings and preserve explicit argv', TIMEOUT, (t) => {
+test('heavy slots accept shell command strings and preserve explicit argv', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
@@ -948,7 +948,7 @@ test('ISS-15823 heavy slots accept shell command strings and preserve explicit a
   }
 });
 
-test('ISS-15823 heavy preflight checks a quoted command before it can launch', (t) => {
+test('heavy preflight checks a quoted command before it can launch', (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const result = spawnSync(process.execPath, [join(SCRIPTS, 'heavy-payload.mjs'),
@@ -959,7 +959,7 @@ test('ISS-15823 heavy preflight checks a quoted command before it can launch', (
   assert.match(result.stderr, /This payload could start Electron: it runs electron/);
 });
 
-test('ISS-15823 remote session last explains a failed or timed-out SSH transport', TIMEOUT, (t) => {
+test('remote session last explains a failed or timed-out SSH transport', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));

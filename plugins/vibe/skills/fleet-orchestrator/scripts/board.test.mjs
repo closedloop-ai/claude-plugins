@@ -1026,7 +1026,7 @@ test('with no tracker bound a watched program needs only its green-watch owner, 
   assert.deepEqual([status.status, /^RULINGS-UNCHECKED writer keeper:/m.test(status.stdout)], [0, false], status.stdout);
 });
 
-test('ISS-15823 a fleet helper can record tracker slugs without a bound tracker', (t) => {
+test('a fleet helper can record tracker slugs without a bound tracker', (t) => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-helper-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, 'programs', 'p1');
@@ -1038,9 +1038,9 @@ test('ISS-15823 a fleet helper can record tracker slugs without a bound tracker'
   writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
   const unbound = { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '', PATH: bin + path.delimiter + process.env.PATH };
   const unit = (tickets) => run([dir, 'unit', 'fixes', '--tickets', tickets], unbound);
-  const recorded = unit('ISS-15823,TEAM2-7,#42');
+  const recorded = unit('ISS-1,TEAM2-7,#42');
   assert.equal(recorded.status, 0, recorded.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).units.fixes.tickets, ['ISS-15823', 'TEAM2-7', '#42']);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).units.fixes.tickets, ['ISS-1', 'TEAM2-7', '#42']);
   assert.match(unit('ISS-nope').stderr, /unit needs --tickets/);
 });
 

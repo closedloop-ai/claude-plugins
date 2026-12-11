@@ -492,7 +492,7 @@ test('last prints the monitor status line and the newest agent messages across t
   assert.deepEqual(client.calls.at(-1).params, { threadId: 'T1', includeTurns: true });
 });
 
-test('ISS-15823 last reads an unloaded completed turn without loading the full thread', async (t) => {
+test('last reads an unloaded completed turn without loading the full thread', async (t) => {
   const { dir } = workDir();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', turns: [] });
