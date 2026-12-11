@@ -401,6 +401,10 @@ and add your Progress line.
 
 ## Handover mode
 
+A fleet orchestrator preserving a flagged writer's checked work may also
+request this mode for the authorized branch. The orchestrator reads the
+completed result and makes the commit before sending the push request.
+
 A verified engineering-only block (`../skills/vibe/references/guardrails.md`,
 "Plugins and tooling") uses this supported handover so the work does not
 remain only on the person's machine.

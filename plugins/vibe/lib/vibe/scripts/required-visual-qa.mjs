@@ -1,5 +1,5 @@
 import { acceptedCriticFindings } from "./visual-critic-evidence.mjs";
-import { recordedMainBaseline } from "./capture-ledger.mjs";
+import { capturedRuntime, recordedMainBaseline } from "./capture-ledger.mjs";
 import { readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
 import { farEndCoveragePasses, validFarEndCoverage } from "./viewport-overflow.mjs";
 // Whether a change needs a visual QA pass before its pull request opens, a writer calls it ready, or it is
@@ -338,6 +338,14 @@ function captureProblems(record, root, current, changed, verification) {
         && (!desktop || round.runtime === "electron");
       if (!shape || artifacts.has(capture?.png) || !pngCapture(root, capture?.png)) {
         defects.push(`${round.id}: capture needs a unique PNG, surface, story or route, viewport, theme and changed UI paths; Desktop needs Electron`);
+        continue;
+      }
+      try {
+        const observed = capturedRuntime(path.resolve(root, capture.png), capture.target);
+        if (round.runtime === "electron" && !observed.witnessed) throw new Error("Electron capture needs a runtime record beside its PNG");
+        if (observed.runtime !== round.runtime) throw new Error(`capture records ${observed.runtime}, round declares ${round.runtime}`);
+      } catch (error) {
+        defects.push(`${round.id}: ${error.message}`);
         continue;
       }
       artifacts.add(capture.png);

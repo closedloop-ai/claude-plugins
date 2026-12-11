@@ -4,6 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.137
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 507 words longer than v1.1.136. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15022: Honor quoted visual QA exceptions during handoff and fleet readiness. Reuse accepted reviews and captures for the current source.
+- ISS-15022: Check app ownership for scripted quits and hides. Keep foreground denial messages descriptive.
+- ISS-15022: Verify capture runtime and give screenshots exclusive access to a host's existing heavy slots. Compare frozen renders with the merge base by default.
+- ISS-15022: Retain checked work and the requested PR path when stopping a flagged writer. Require operator quotes for privilege flags and cited timing evidence for ETAs.
+- ISS-15022: Refresh the loaded Vibe skill in the existing conversation after an update.
+- ISS-15022: Rebind a finished fleet writer to a same-ticket follow-up branch after verifying the previous pull request merged.
+- ISS-15819: Recognize tagged Prisma database calls and cover both attribution changes in classifier tests.
+- ISS-15797: Accept handoff lockfile changes where an admitted upgrade re-keys an unchanged dependency's pnpm peer variant or prunes transitive entries from the old graph.
+- ISS-15797: Ignore terminal color codes when comparing and reporting frozen Storybook play failures, while still blocking changes to the failure text.
+
 ### vibe v1.1.136
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 2462 words longer than v1.1.135. The count excludes the generated ClosedLoop edition.

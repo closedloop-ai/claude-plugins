@@ -190,3 +190,26 @@ test("the explicit handoff check reports blocking review findings with a concret
   assert.match(review.findings[0].evidence, /review receipt/);
   assert.ok(review.findings[0].fixCommand.includes("--receipt"));
 });
+
+const ATTRIBUTION_ACCEPT = "apps/api/app/agent-sessions/service/attribution/accept";
+
+test("classifies the database workload in attribution publication (#10520, 01f6c8bd04)", t => {
+  const changes = {
+    "apps/api/app/agent-components/analytics-service.ts": 'export const events = () => prisma.$queryRaw`SELECT * FROM "AgentSession" WHERE "accepted" = true`;',
+    "apps/api/app/agent-sessions/[id]/attribution/query.ts": "export const attribution = id => prisma.agentSession.findUnique({ where: { id } });",
+    [ATTRIBUTION_ACCEPT + "/accept-service.ts"]: "export const accept = id => prisma.$transaction(tx => tx.agentSession.update({ where: { id }, data: { accepted: true } }));",
+  };
+  const input = history(t, { "README.md": "attribution fixture" }, changes);
+  assert.deepEqual(classifyDatabaseChange(input).changes.map(item => item.file).sort(), Object.keys(changes).sort());
+});
+
+test("classifies the background attribution finish workload (#10540, 6a9c8d492c)", t => {
+  const changes = {
+    [ATTRIBUTION_ACCEPT + "/accept-service.ts"]: "export const findPending = id => prisma.attributionFinishJob.findFirst({ where: { id } });",
+    [ATTRIBUTION_ACCEPT + "/finish-job.ts"]: "export const finish = id => prisma.attributionFinishJob.update({ where: { id }, data: { state: 'finished' } });",
+    [ATTRIBUTION_ACCEPT + "/finish-job-claim.ts"]: 'export const claim = tx => tx.$queryRaw`SELECT id FROM "AttributionFinishJob" FOR UPDATE SKIP LOCKED`;',
+    [ATTRIBUTION_ACCEPT + "/payer-lock.ts"]: "export const lock = (tx, payer) => tx.$executeRaw`SELECT pg_advisory_xact_lock(${payer})`;",
+  };
+  const input = history(t, { "README.md": "background attribution fixture" }, changes);
+  assert.deepEqual(classifyDatabaseChange(input).changes.map(item => item.file).sort(), Object.keys(changes).sort());
+});

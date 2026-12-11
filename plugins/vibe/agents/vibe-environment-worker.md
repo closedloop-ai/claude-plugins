@@ -53,6 +53,10 @@ Find things in the repository with `rg` (`../skills/vibe/references/repository-i
 > Provider `recipes` (block `environment-modes` of `agents/vibe-environment-worker.md`)
 ## Handover mode
 
+A fleet orchestrator preserving a flagged writer's checked work may also
+request this mode for the authorized branch. The orchestrator reads the
+completed result and makes the commit before sending the push request.
+
 A verified engineering-only block (`../skills/vibe/references/guardrails.md`,
 <!-- generic: handover -->
 "Plugins and tooling"), or a session passed to someone, uses this supported

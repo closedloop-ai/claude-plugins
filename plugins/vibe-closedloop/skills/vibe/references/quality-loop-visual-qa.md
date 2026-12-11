@@ -89,6 +89,9 @@ Screenshots were never a standing requirement, and nothing here adds one.
 
 At each captured width, use `captureVisualQaViewport(page, options)` from
 `lib/vibe/scripts/viewport-overflow.mjs` with the active web or Electron Page.
+Keep the tool-written `<PNG>.runtime.json` beside its PNG. Repository capture tools
+that emit `capture.json` can use that record beside the screenshot it identifies.
+The ledger checks the captured runtime before crediting the round.
 Keep each far-end PNG and its foreground coverage in the ledger. In static cells and rows, trace absolute and sr-only descendants to their
 containing block.
 
@@ -138,7 +141,8 @@ accepted; after that, any edit to the file is refused as changed evidence.
 Merging or rebasing onto main never triggers a re-baseline capture;
 differences that come from main are not reviewed as the ticket's.
 
-Before any capture of more than one state, run
+Use the fleet capture slot when working in a fleet so validation on the same host
+waits until the capture ends. Outside a fleet, before any capture of more than one state, run
 `scripts/capture-guard.mjs begin`, and `end` with the capture's exit status
 after it. It refuses a main commit already captured
 for the ticket, a second main baseline, and a capture over 240 shots or about

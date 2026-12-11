@@ -286,8 +286,9 @@ The checklist stops immediately when `blocking.forbiddenPaths` is false
 false: each `diffRules` finding goes to the SAME writer, which fixes it or
 records the change log line it names. A `frozen-render` finding is settled
 only by one shell step that launches no agent:
-`node scripts/frozen-render-gate.mjs --repo <worktree>` fetches GitHub main. Run it
-as its own step, never inside `fleet.sh … slot heavy`: its builds take the
+When `main` is the default branch, `node scripts/frozen-render-gate.mjs --repo <worktree>` fetches GitHub main.
+The comparison defaults to the branch's merge base with the verified default branch.
+Run it as its own step, never inside `fleet.sh … slot heavy`: its builds take the
 heavy lock themselves. `FROZEN PASS` has already recorded the `Frozen render
 unchanged` line. On `FROZEN BLOCK`, read the cropped diff or the screenshots
 and play errors named in the blocking entries in `results.json`. A base-only
@@ -303,7 +304,7 @@ frozen stories any other way. The line names the session files it rendered
 and counts only while their story states and dependency inputs are
 unchanged. A later commit or main merge reruns it only when `qa-impact.mjs`
 names one of those states or the frozen-render dependency digest changes.
-On a host barred from heavy work, pin the comparison base and run
+On a host barred from heavy work, pin that merge base and run
 `frozen-render-gate.mjs --repo <worktree> --base <sha> --export-remote-selection`.
 Run the shipped `handoff/scripts/frozen-render-gate.mjs` through
 `fleet.sh <program> remote slot frozen <owner> <proof-worktree> --shipped-plugin-script`

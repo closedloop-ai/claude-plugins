@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Usage: slot-lock.sh [--slots N] [--wait-seconds N] [--preflight-node <file>] [--stack-head <sha>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
+# Usage: slot-lock.sh [--slots N] [--exclusive] [--wait-seconds N] [--preflight-node <file>] [--stack-head <sha>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
 #        slot-lock.sh --status <lockName> | --waiters <lockName> <program>
 # Runs <command> once one of N slots named <lockName> is free on this machine (default 1), and frees the
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
+# --exclusive drains the machine's heavy slots before starting a capture.
 # Locks live in absolute SLOT_LOCK_DIR (default ~/.local/state/fleet-orchestrator/locks); SLOT_LOCK_POLL_SECONDS
 # sets the wait between tries (default 20).
 set -u
@@ -40,6 +41,7 @@ stack_ticket=
 stack_head=
 admission_note=
 queue_scope=
+exclusive=
 
 holders() {
   cat "$lock_root/$1"-*.lock/owner 2>/dev/null | paste -sd ';' -
@@ -54,6 +56,7 @@ start_of() {
 waiters() {
   local record pid count started scope since cadence label n free released available now
   now=$(date +%s)
+  if [ "$1" = heavy ] && [ -d "$lock_root/heavy-capture.fence" ]; then return 0; fi
   for record in "$lock_root/$1"-*.wait/queue; do
     [ -f "$record" ] || continue
     IFS=$'\t' read -r pid count started scope since cadence label <"$record" || continue
@@ -92,6 +95,7 @@ while :; do
   case "${1:-}" in
     --slots) slots=${2:-}; shift 2 2>/dev/null || usage ;;
     --wait-seconds) wait_seconds=${2:-}; [ -n "$wait_seconds" ] || usage; shift 2 2>/dev/null || usage ;;
+    --exclusive) exclusive=1; shift ;;
     --drain-command) draining=1; shift ;;
     --stack-ticket) stack_ticket=${2:-}; [ -n "$stack_ticket" ] || usage; shift 2 ;;
     --stack-head) stack_head=${2:-}; [[ "$stack_head" =~ ^[0-9a-f]{40}$ ]] || usage; shift 2 ;;
@@ -109,6 +113,7 @@ case "$wait_seconds" in *[!0-9]*) usage ;; esac
 name=$1 owner=$2
 shift 2
 case "$name" in '' | *[!A-Za-z0-9._-]*) usage ;; esac
+[ -z "$exclusive" ] || [ "$name" = heavy ] || usage
 case "$admission_note" in *$'\n'*) usage ;; esac
 local_stack_owner() {
   if [[ ${1##*/} == node && ${2:-} -ef "$(dirname "$0")/capture-command.mjs" ]]; then shift 4; fi
@@ -129,12 +134,41 @@ if [ -z "$slot_born" ]; then
 fi
 lock=
 wait_dir=
+exclusive_dir="$lock_root/heavy-capture.fence"
+exclusive_held=
+
+# A published capture fence drains every numeric heavy slot before admitting a capture.
+# Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
+prune_dead_holder() {
+  if [ -f "$1/pid" ] && ! kill -0 "$(cat "$1/pid")" 2>/dev/null; then rm -rf "$1"; fi
+}
+
 acquire() {
   local n candidate
+  if [ "$name" = heavy ]; then
+    prune_dead_holder "$exclusive_dir"
+    if [ -n "$exclusive" ]; then
+      if [ -z "$exclusive_held" ]; then
+        mkdir "$exclusive_dir" 2>/dev/null || return 1
+        exclusive_held=1
+        printf '%s\n' "$$" >"$exclusive_dir/pid"
+      fi
+      for candidate in "$lock_root"/heavy-[0-9]*.lock; do
+        prune_dead_holder "$candidate"
+        [ ! -d "$candidate" ] || return 1
+      done
+    elif [ -d "$exclusive_dir" ]; then
+      return 1
+    fi
+  fi
   for n in $(seq 1 "$slots"); do
     candidate="$lock_root/$name-$n.lock"
-    if [ -f "$candidate/pid" ] && ! kill -0 "$(cat "$candidate/pid")" 2>/dev/null; then rm -rf "$candidate"; fi
+    prune_dead_holder "$candidate"
     if mkdir "$candidate" 2>/dev/null; then
+      if [ "$name" = heavy ] && [ -z "$exclusive" ] && [ -d "$exclusive_dir" ]; then
+        rmdir "$candidate"
+        return 1
+      fi
       printf '%s\n' "$slot_born" >"$candidate/process-start"
       pwd -P >"$candidate/cwd"
       printf '%s pid %s since %s%s\n' "$owner" $$ "$(date '+%Y-%m-%d %H:%M')" "${admission_note:+; $admission_note}" >"$candidate/owner"
@@ -158,6 +192,7 @@ release() {
     fi
     rm -rf "$lock"
   fi
+  if [ -n "$exclusive_held" ]; then rm -rf "$exclusive_dir"; fi
   if [ -n "$wait_dir" ]; then
     rm -f "$wait_dir/queue"
     rmdir "$wait_dir"

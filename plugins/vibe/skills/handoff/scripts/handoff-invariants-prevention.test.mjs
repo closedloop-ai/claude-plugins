@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { encodePng } from "./png-diff.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -68,9 +68,8 @@ test("AC-50 ISS-14476 checks near-ceiling story growth and recognizes the exact 
   assert.equal(gate().length, 0);
 });
 
-test("ISS-14476 distinguishes a fresh default frozen base and a slot-admission timeout", async () => {
+test("ISS-14476 distinguishes an unverified frozen base and a slot-admission timeout", async () => {
   const sha = "a".repeat(40);
-  assert.equal(frozenComparisonBase("/unused", undefined, () => ({ ok: true, fetched: true, originMain: sha })), sha);
   assert.throws(() => frozenComparisonBase("/unused", "main", () => ({ ok: true, fetched: false, originMain: sha })),
     /could not be verified/);
 
@@ -97,13 +96,14 @@ test("ISS-14476 captures each scroll end and the findings gate rejects wrong run
     async evaluate(fn) {
       steps.push(fn.name);
       if (fn.name === "inspectVisualQaOverflow") return structuredClone(base);
+      if (fn.name === "inspectCaptureRuntime") return "web";
       if (fn.name === "revealScrollEnd") return { reached: true, offsets: [], farEndCoverage: { height: 20, bands: 1, filled: [0] } };
     },
-    async screenshot({ path }) { writeFileSync(path, png); },
+    async screenshot({ path }) { writeFileSync(path, png); return png; },
   };
   const capture = await captureVisualQaViewport(page, { evidenceDir: root, name: "mobile",
     capture: { surface: "web", target: "/issues", theme: "light", paths: [file] } });
-  assert.deepEqual(steps, ["inspectVisualQaOverflow", "revealScrollEnd", "restoreScrollOffsets"]);
+  assert.deepEqual(steps, ["inspectVisualQaOverflow", "inspectCaptureRuntime", "revealScrollEnd", "restoreScrollOffsets"]);
   assert.equal(capture.overflow.entries[0].farEndPng, "mobile-scroll-1.png");
 
   const record = { head, findings: [], rounds: [{ id: "round-1", head, runtime: "web", captures: [capture] }] };
@@ -113,6 +113,9 @@ test("ISS-14476 captures each scroll end and the findings gate rejects wrong run
     return visualQaFindingsProblems(evidence, head, null, null, { paths: [file], body });
   };
   assert.deepEqual(validate(), []);
+  record.rounds[0].runtime = "electron";
+  assert.match(validate().join("\n"), /capture records web, round declares electron/);
+  record.rounds[0].runtime = "web";
   assert.match(validate("## Visual QA\nold round").join("\n"), /complete Visual QA section/);
   capture.surface = "Desktop";
   assert.match(validate().join("\n"), /Desktop needs Electron/);
@@ -286,7 +289,9 @@ test("the visual QA ledger credits each changed UI path only from a current-head
   const png = encodePng({ width: 1, height: 1, data: Buffer.alloc(4) });
   let shots = 0;
   const capture = (surface, paths) => {
-    const name = `shot-${++shots}.png`;
+    const dir = `shot-${++shots}`;
+    mkdirSync(path.join(root, dir));
+    const name = `${dir}/screenshot.png`;
     writeFileSync(path.join(root, name), png);
     return { surface, target: "/issues", viewport: "390x550", theme: "light", paths, png: name,
       overflow: { width: 390, height: 550, checkedContainers: 1, entries: [] } };
@@ -298,6 +303,15 @@ test("the visual QA ledger credits each changed UI path only from a current-head
   };
   const webRound = { id: "round-web", head, runtime: "web", captures: [capture("web", [web, desktop])] };
   const electronRound = { id: "round-electron", head, runtime: "electron", captures: [capture("Desktop", [desktop])] };
+  const artifact = electronRound.captures[0];
+  const captureRecord = path.join(root, path.dirname(artifact.png), "capture.json");
+  const recordRuntime = surface => writeFileSync(captureRecord, JSON.stringify({
+    surface, sessionMode: "e2e", capturedAt: "2026-12-10T00:00:00.000Z", screenshot: path.join(root, artifact.png),
+  }));
+  assert.match(validate({ head, findings: [], rounds: [webRound, electronRound] }), /Electron capture needs a runtime record/);
+  recordRuntime("web");
+  assert.match(validate({ head, findings: [], rounds: [webRound, electronRound] }), /capture records web, round declares electron/);
+  recordRuntime("desktop");
   assert.equal(validate({ head, findings: [], rounds: [webRound, electronRound] }), "");
   assert.match(validate({ head, findings: [], rounds: [webRound] }), new RegExp(`no current-head visual QA capture covers ${desktop}`),
     "a web capture naming a Desktop path gives it no Desktop credit");

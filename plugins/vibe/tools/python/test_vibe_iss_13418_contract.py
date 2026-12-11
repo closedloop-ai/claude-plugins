@@ -48,7 +48,7 @@ def test_writers_and_reports_preserve_parallel_work() -> None:
         assert "move a lane waiting only on load or a full slot to another allowed machine" in prompt
     report = section(templates, "## Remaining work report")
     for fact in ("integration, typecheck", "start immediately", "concurrently with queued or running e2e",
-                 "moved for capacity", "readiness estimate", "chain of prerequisites that finishes last"):
+                 "moved for capacity", "supported readiness estimate", "longest prerequisite chain"):
         assert fact in report, fact
     fleet_text = FLEET.read_text()
     fleet_report = section(fleet_text, "## Principles")
@@ -56,26 +56,24 @@ def test_writers_and_reports_preserve_parallel_work() -> None:
     assert "all parallel and queued work" in fleet_report
     assert "never send only its start action" in fleet_report
     assert "any capacity move" in fleet_report
-    assert "longest dependent path rather than a serial sum" in fleet_report
+    assert "prerequisite chain that determines readiness" in fleet_report
     assert fleet_text.count("Before replying with remaining work, use [Remaining work report]") == 1
     assert next(i for i, line in enumerate(fleet_text.splitlines(), 1) if "Before replying with remaining work, use" in line) < 100
 
 
-def test_operator_reporting_requires_visible_critical_path_eta() -> None:
-    """The owning reporting section and eval prompt both reach the ETA contract."""
+def test_operator_reporting_requires_evidence_for_critical_path_eta() -> None:
+    """Use the critical path only when earlier timed runs support a duration."""
     reporting = flat(section(FLEET.read_text(), "## Reporting to the operator"))
     template = TEMPLATES.read_text().split("## Remaining work report\n", 1)[1].split("\n## ", 1)[0]
     prompt = PARALLEL_PROMPT.read_text()
-    assert "time to ready" in reporting
+    for text in (reporting, template):
+        assert "earlier timed runs" in text
+        assert "unknown" in text
+        assert "90% confident" in text
+        assert "time to ready" not in text.lower()
     assert "longest dependent path" in reporting
-    assert "dependency graph" in reporting
-    assert "incomplete" in reporting
-    assert "Give the readiness estimate" in template
-    assert "chain of prerequisites that finishes last" in template
-    assert "named steps and assumptions" in template
-    assert "never add durations from lanes that can overlap" in template
-    assert "time to ready" not in template.lower()
-    assert "longest dependent path" not in template.lower()
+    assert "longest prerequisite chain" in template
+    assert "Estimate: <duration, ETA, or unknown> | Evidence:" in template
     assert '"Reporting to the operator" section' in prompt
     assert '"Remaining work report" template' in prompt
 

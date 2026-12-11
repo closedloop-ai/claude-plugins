@@ -99,7 +99,13 @@ with a live ticket must pass `--ticket`: the proof gate reads its commands and b
 is rechecked and bound. Evidence citing a targeted-tests ruling from the
 program's rulings file, or a unit review whose `dispositions` cite it, also passes that file as `--rulings`. This gate rechecks mergeability, acceptance criteria, the PR body,
 verifier evidence and machine-produced reviewer findings,
-then records a private witness bound to the source. A later source change
+then records a private witness bound to the source. In fleet, pass
+`--fleet-dir <program>` to recover omitted exact-source review receipts and
+accepted visual findings. Supply only the evidence that has to be collected
+now. If the operator approved publishing with a missing capture, disclose it
+in the PR body as `Vibe gate override: <ticket>: visual QA: "<operator words>"`.
+This exception covers absent captures. Supply any existing findings for normal
+verification. A later source change
 invalidates it; finish the affected handoff steps and rerun this gate. The
 PR publication requires a current witness. On Bitbucket Cloud, use
 `env-ctl.mjs pr` from the source checkout. See

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 export const FrozenOutcome = Object.freeze({
   Identical: "identical", UnstableOnBase: "unstable-on-base", SameFailure: "same-failure", Blocking: "blocking", BaseBroken: "base-broken",
@@ -8,9 +9,15 @@ const MAX_FRESH_PAIRS = 20;
 const MIN_REPEATS = 2;
 const SHA = /^[a-f0-9]{40}$/;
 
+/** Return the same failure text for comparison and diagnostics, including renders read from older caches. */
+export function playFailureMessage(render) {
+  const message = render.failure?.message;
+  return message == null ? null : stripVTControlCharacters(message);
+}
+
 /** One frozen play identity shared by historical and post-drain comparisons. */
 export function playOutcome(render) {
-  return JSON.stringify([render.verdict, render.reason, render.failure?.type ?? null, render.failure?.message ?? null]);
+  return JSON.stringify([render.verdict, render.reason, render.failure?.type ?? null, playFailureMessage(render)]);
 }
 
 function fingerprint(render) {
@@ -28,7 +35,7 @@ function confirmedIdentity(controls) {
 function failureSignatures(renders) {
   return new Map(renders.filter((render) => render?.verdict === "FAIL").map((render) => [
     playOutcome(render),
-    [render.reason, render.failure?.message].filter(Boolean).join(": ").replace(/\s+/g, " ").trim(),
+    describePlay(render),
   ]));
 }
 
@@ -53,7 +60,8 @@ export function repeatedFailureState(base, head) {
 
 /** The verdict reason and failure text on one line, so each story stays one line of output. */
 export function describePlay(render) {
-  return `${render.reason}${render.failure?.message ? `: ${render.failure.message.replace(/\s+/g, " ").trim()}` : ""}`;
+  const message = playFailureMessage(render);
+  return message ? `${render.reason}: ${message.replace(/\s+/g, " ").trim()}` : render.reason;
 }
 
 /** Explain a head play outcome not represented in the observed base repetitions. */

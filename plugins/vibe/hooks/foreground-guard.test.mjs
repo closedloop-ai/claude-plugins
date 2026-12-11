@@ -27,3 +27,9 @@ test("the hook applies only inside a vibe session's worktree", (t) => {
   assert.equal(JSON.parse(run(long)).hookSpecificOutput.permissionDecision, "deny");
   assert.equal(run({ ...long, tool_input: { ...long.tool_input, run_in_background: true } }), "");
 });
+
+test("the denial reports the limit without offering an alternate execution path", () => {
+  const timeout = 600_000;
+  assert.equal(foregroundProblem({ timeout }),
+    `a foreground command may wait at most 5 minutes in a vibe session (timeout ${timeout} ms)`);
+});

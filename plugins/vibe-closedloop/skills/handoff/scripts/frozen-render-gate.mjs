@@ -254,7 +254,7 @@ function gateError(reason) {
   return { exitCode: GateExit.Error, line: `FROZEN ERROR ${reason.replace(WHITESPACE_RUN, " ").trim()}` };
 }
 
-/** Pin a named historical commit or fetch GitHub main before comparing a live candidate. */
+/** Pin an explicit commit, or compare the candidate with its merge base on the verified default branch. */
 export function frozenComparisonBase(repo, supplied, readFreshness = freshness) {
   if (/^[a-f0-9]{40}$/i.test(supplied ?? "")) {
     return execFileSync("git", ["-C", repo, "rev-parse", "--verify", `${supplied}^{commit}`],
@@ -269,7 +269,8 @@ export function frozenComparisonBase(repo, supplied, readFreshness = freshness) 
   if (!current.ok || !current.fetched || !current.originMain) {
     throw new Error(current.problems?.[0] || "GitHub main could not be verified; refresh the comparison base");
   }
-  return current.originMain;
+  return execFileSync("git", ["-C", repo, "merge-base", "HEAD", current.originMain],
+    { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 async function main(argv, onVerdict) {

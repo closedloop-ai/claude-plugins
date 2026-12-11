@@ -63,7 +63,8 @@ def test_every_fleet_chat_starts_with_the_plugin_version_check() -> None:
         "Plugin version, first in every chat: run the check `fleet-home.mjs resume` prints (`node ../vibe/scripts/plugin-version.mjs check --state <orchDir>/plugin-version.json`",
         "\"A newer version of the plugins is available (<versions>). Update now, or proceed on this version? Proceeding on an outdated plugin could give worse results.\"",
         "`plugin-version.mjs choose --choice update|proceed --state <same file>` and in the resume log",
-        "run `plugin-version.mjs update --choice update --state <same file>`, `--choice update` only because the operator said update; whatever its status, tell the operator which harness in its `restart` needs a new session or a reopened app, and stop when yours is one of them",
+        "run `plugin-version.mjs update --choice update --state <same file>`, `--choice update` only because the operator said update",
+        "Use the runtime-specific refresh instructions in [Plugin version](../vibe/SKILL.md#plugin-version), then continue in the current conversation.",
     ):
         assert phrase in setup, phrase
     new_chat = section(skill_split.read(STATE), "## A new chat")
@@ -78,9 +79,11 @@ def test_writers_carry_the_operators_version_answer_instead_of_asking_again() ->
     assert "keep the current version" not in templates
 
 
-def test_a_partial_update_still_asks_for_the_restart_it_needs() -> None:
-    # PR #350 review: a failed update could leave one harness on replaced files with nobody told to restart it.
+def test_a_partial_update_still_refreshes_the_runtime_that_updated() -> None:
     version = section(skill_split.read(ROOT / "skills" / "vibe" / "SKILL.md"), "### Plugin version")
-    assert "Whatever its status, tell the person, for each harness in its `restart`" in version
-    assert "Then stop when the harness you run in is in `restart`: the update is used only from a new session." in version
+    assert "If Claude Code appears in `restart`, run `/reload-plugins` in the same Claude Code session" in version
+    assert "In Codex, reload the vibe skill in this conversation and run the loaded-release check" in version
+    assert "If the thread still exposes the old plugin, refresh the Codex client and reopen the same Codex thread." in version
+    assert "If the update failed, report which plugin did not update." in version
+    assert "the update is used only from a new session" not in version
     assert "a takeover of its writer, which keeps the writer's board row name" in section(skill_split.read(FLEET_SKILL), SINGLE_USE)

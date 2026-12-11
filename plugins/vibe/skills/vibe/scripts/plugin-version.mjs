@@ -46,8 +46,9 @@
 // each outdated plugin in every harness that has one (Claude Code, Codex, or
 // both), lists the plugins again, and prints {"status":"updated"|"failed",
 // "plugins", "restart", "commands"}, exiting 1 unless every plugin reached
-// the latest version. `restart` names the harnesses that need a new session
-// (Claude Code) or a reopened app (Codex) before the update takes effect.
+// the latest version. `restart` lists harnesses whose installed plugin changed.
+// Refresh the loaded skill in the current conversation (Claude Code uses
+// /reload-plugins), and verify the release before continuing.
 // `status` prints the startup setup check block (operator ruling,
 // 2026-10-27): the installed closedloop-core and vibe versions for each
 // installed harness, each with the latest-version result from this

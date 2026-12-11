@@ -247,7 +247,7 @@ function setMergeList(orchDir, board, name, action, reason, at) {
     row.mergeHold = { reason: reason.trim(), head: pull.headRefOid, at };
     delete row.mergeListed;
     write(orchDir, board, `${name}: held ${row.repo}#${row.pr} (${row.mergeHold.reason})`, at);
-  } else if (!row.ready || row.ready.length < 7 || !pull.headRefOid.startsWith(row.ready) || readyVisualQaProblem(row)
+  } else if (!row.ready || row.ready.length < 7 || !pull.headRefOid.startsWith(row.ready) || row.visualQa?.override || readyVisualQaProblem(row)
     || unitReviewLines(orchDir, { ...board, units: Object.fromEntries(Object.entries(board.units).filter(([, unit]) => unit.writer === name)) }).length) {
     throw new Error("merge-list-add needs the pushed, verified ready head and passing unit review");
   } else {
@@ -843,7 +843,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
         }
       }
     }
-    const visual = readyVisualQaProblem(row);
+    const visual = readyVisualQaProblem(row, row.visualQa?.override ? {
+      body: values.body ? readFileSync(values.body, "utf8") : "", rulings: programRulings(orchDir),
+    } : undefined);
     if (visual) {
       process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
       return 1;
@@ -1053,7 +1055,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       if (values.runs) update.releaseRuns = path.resolve(values.runs);
       const readRemote = !local && (values.where ?? row.where) === "remote"
         ? (args) => remoteWriterRead(readConfig(resolveWorkDir(orchDir)).REMOTE_HOST, args) : undefined;
-      update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), { readRemote });
+      update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), {
+        readRemote, body: values.body ? readFileSync(values.body, "utf8") : "", rulings: programRulings(orchDir),
+      });
     }
     if (values.ready) update.readyHeads = [...new Set([...(row.readyHeads ?? []), row.ready, values.ready].filter(Boolean))];
     if (values.status !== undefined) {

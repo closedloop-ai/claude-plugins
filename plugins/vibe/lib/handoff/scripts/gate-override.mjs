@@ -42,10 +42,18 @@ const QUOTED_RULING = /"[^"]{3,}"|“[^”]{3,}”/;
  * `Vibe gate override: <ticket>: <check>[, <check>]: <reason with the ruling in double quotes>`.
  */
 export function quotedRulingOverride(body, binding, check) {
-  return gateOverrideEntries(body, binding).some(({ reason }) => {
+  return Boolean(quotedGateOverride(body, binding, check));
+}
+
+/** Return the scoped ticket list and quoted operator words for one named exception. */
+export function quotedGateOverride(body, binding, check) {
+  for (const { tickets, reason } of gateOverrideEntries(body, binding)) {
     const [names, ...rest] = reason.split(":");
-    return names.split(",").map((name) => name.trim().toLowerCase()).includes(check) && QUOTED_RULING.test(rest.join(":"));
-  });
+    if (!names.split(",").some(name => name.trim().toLowerCase() === check.toLowerCase())) continue;
+    const quoted = QUOTED_RULING.exec(rest.join(":"));
+    if (quoted) return { tickets, quote: quoted[0].slice(1, -1) };
+  }
+  return null;
 }
 
 /** An entry must name only recognized checks and contain a specific reason. */

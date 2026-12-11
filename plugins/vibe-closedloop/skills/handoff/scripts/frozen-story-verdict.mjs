@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cropDiffPng } from "./png-diff.mjs";
-import { describePlay, FrozenOutcome, playChange, playOutcome, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
+import { describePlay, FrozenOutcome, playChange, playFailureMessage, playOutcome, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
 
 /**
  * The outcome for one story from its base renders (two, or more after a confirmation) and its branch render. `diff`
@@ -64,7 +64,7 @@ export function frozenStoryEvidence(out, id, renders, pair, headSide = "head") {
   const frame = (render) => {
     const side = Object.keys(renders).find((key) => renders[key] === render);
     return { ...(side && render?.screenshot ? { screenshot: path.join(out, side, id + ".png") } : {}),
-      play: render ? { verdict: render.verdict, reason: render.reason, error: render.failure?.message ?? null } : null };
+      play: render ? { verdict: render.verdict, reason: render.reason, error: playFailureMessage(render) } : null };
   };
   return { evidence: { base: frame(before), head: frame(after) } };
 }

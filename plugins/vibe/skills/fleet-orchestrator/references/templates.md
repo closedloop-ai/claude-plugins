@@ -32,6 +32,8 @@ Before any Claude prompt or reviewer/verifier/critic brief is sent, run
 It checks that referenced plugin scripts exist in the installed release. Never search the home directory for a missing plugin path;
 reload the current skill or correct the brief.
 
+Privilege and write-mode flags require the operator's own words explicitly authorizing the flag and scope. Label only quoted operator words as operator rulings, with a source for each quote. Attribute orchestrator directions to the orchestrator.
+
 For every separate reviewer, verifier or critic brief, prepend the shared
 [premise verification contract](../../vibe/references/review-premises.md): each
 material premise has a claim and primary-source evidence, `UNVERIFIED` cannot
@@ -146,7 +148,11 @@ Branch isolation: one writer per branch; helpers never edit or touch the ticket 
 
 ## Remaining work report
 
-Before sending, verify the reply says which selected integration, typecheck and other lanes start immediately on which allowed machines; what waits on a real prerequisite; what runs concurrently with queued or running e2e; and which lane moved for capacity. Name the lanes running in Claude cloud or why none can run there. Give the readiness estimate from the chain of prerequisites that finishes last, with its named steps and assumptions; never add durations from lanes that can overlap. Name the remaining queue count (runs still queued or running, each with its estimate) and compute the ETA from it; restate the ETA the moment a step adds more than 30 minutes. Do not send a report missing any applicable fact.
+Before sending, verify the reply says which selected integration, typecheck and other lanes start immediately on which allowed machines; what waits on a real prerequisite; what runs concurrently with queued or running e2e; and which lane moved for capacity. Name the lanes running in Claude cloud or why none can run there. State how many runs are still queued or running and name their prerequisites. Include a duration or ETA only when you are at least 90% confident and can cite comparable earlier timed runs. Use the longest prerequisite chain for a supported readiness estimate. Update a supported ETA when new evidence shows a delay of more than 30 minutes.
+
+```text
+Estimate: <duration, ETA, or unknown> | Evidence: <timestamps, logs or receipts from earlier timed runs, or unknown>
+```
 
 ## Lifecycle cleanup report
 

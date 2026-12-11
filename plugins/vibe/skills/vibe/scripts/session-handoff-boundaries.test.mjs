@@ -18,17 +18,25 @@ import { execCommand } from "./ws3-exec.mjs";
 const cli = fileURLToPath(new URL("./vibe-sessions.mjs", import.meta.url));
 const flags = fileURLToPath(new URL("./flag-keys.mjs", import.meta.url));
 
-test("a finished fleet writer rebinds to the checked-out branch and next ticket after a proven merge", async t => {
+test("a finished fleet writer rebinds to the checked-out branch and next ticket after a proven merge", t =>
+  exerciseFleetRebind(t, { sameTicket: false }));
+
+test("a finished fleet writer rebinds a same-ticket follow-up only after its previous PR merges", t =>
+  exerciseFleetRebind(t, { sameTicket: true }));
+
+async function exerciseFleetRebind(t, { sameTicket }) {
   const { parseCli, run, loadState, requireResumeSession, saveState } = await import("../../fleet-orchestrator/scripts/codex-session.mjs");
   const f = fixture(t, "main");
   const ticket = "ISS-13570";
-  const next = "ISS-13571";
+  const next = sameTicket ? ticket : "ISS-13571";
   const stateDir = join(f.privateDir, "fleet");
   mkdirSync(stateDir);
   const saved = { cwd: f.worktree, threadId: "writer-thread", ticket, turns: [] };
   saveState(stateDir, "writer", saved);
-  const session = { ...f.session, ticket, liveTicket: null, status: "handed-off", pullRequest: null };
-  writeFileSync(join(f.privateDir, "vibe-session.json"), JSON.stringify(session));
+  const session = { ...f.session, ticket, liveTicket: ticket, liveTicketCreatedBySession: true,
+    livePlan: "PLN-10", livePlanStatus: "APPROVED", memberTickets: ["ISS-13569"], status: "handed-off", pullRequest: null };
+  const sessionFile = join(f.privateDir, "vibe-session.json");
+  writeFileSync(sessionFile, JSON.stringify(session));
   const writerFile = join(f.privateDir, "vibe-writer.json");
   const binding = { agentRoot: "/fixture/vibe", agentName: "vibe-change-worker", digest: "a".repeat(64), capabilities: [] };
   const writer = { version: 1, worktree: f.worktree, branch: f.branch, runtime: "codex", workerId: "delegated-worker",
@@ -43,15 +51,23 @@ test("a finished fleet writer rebinds to the checked-out branch and next ticket 
   f.run("switch", "-qc", "vibe/follow-up");
   const options = parseCli(["rebind", stateDir, "writer", "--ticket", next, "--merged-pr", "5"]);
   let prState = "OPEN";
-  const deps = { control: { identityOf: () => "fixture identity" }, rebindReadPr: () => ({ repo: "example/handoff", number: 5,
-    head: previousHead, branch: f.branch, state: prState }) };
+  let priorPr = { repo: "example/handoff", number: 5, head: previousHead, branch: f.branch };
+  let prReads = 0;
+  const deps = { control: { identityOf: () => "fixture identity" }, rebindReadPr: (repo, number) => {
+    assert.equal(repo, priorPr.repo);
+    assert.equal(number, priorPr.number);
+    prReads++;
+    return { ...priorPr, state: prState };
+  } };
   const client = { request: async (method) => {
     if (method === "thread/read") return { thread: { id: saved.threadId, status: { type: "idle" }, cwd: f.worktree } };
     if (method === "thread/turns/list") return { data: [{ id: "old-turn", status: "completed" }] };
     throw new Error(`unexpected ${method}`);
   } };
   await assert.rejects(run(client, options, deps), /merged pull request/);
-  assert.equal(loadState(stateDir, "writer").ticket, ticket);
+  assert.deepEqual(loadState(stateDir, "writer"), saved);
+  assert.deepEqual(JSON.parse(readFileSync(sessionFile, "utf8")), session);
+  assert.deepEqual(JSON.parse(readFileSync(writerFile, "utf8")), writer);
   prState = "MERGED";
   writeFileSync(writerFile, JSON.stringify({ ...writer, pending: [{ id: "queued", input: "Finish the old ticket" }] }));
   await assert.rejects(run(client, options, deps), /Close the existing writer turn and queue/);
@@ -64,15 +80,37 @@ test("a finished fleet writer rebinds to the checked-out branch and next ticket 
   assert.equal(moved.ticket, next);
   assert.equal(moved.branch, "vibe/follow-up");
   assert.equal(moved.baseCommit, newBase);
+  assert.equal(moved.status, "active");
+  assert.equal(moved.pullRequest, null);
+  assert.equal(moved.branchHistory.at(-1).previousTicket, ticket);
+  assert.equal(moved.branchHistory.at(-1).nextTicket, next);
+  assert.equal(moved.liveTicketCreatedBySession, sameTicket);
+  assert.equal(moved.livePlan, sameTicket ? session.livePlan : null);
+  assert.equal(moved.livePlanStatus, sameTicket ? session.livePlanStatus : null);
+  assert.deepEqual(moved.memberTickets, sameTicket ? session.memberTickets : []);
   assert.deepEqual(moved.branchHistory.at(-1).pullRequest, { repo: "example/handoff", number: 5, head: previousHead });
   assert.deepEqual(JSON.parse(readFileSync(join(f.privateDir, `vibe-writer-5-${previousHead}.json`), "utf8")), writer);
   assert.deepEqual(JSON.parse(readFileSync(writerFile, "utf8")), { ...writer, branch: moved.branch, completed: [] });
   // A retry repairs the fleet ticket even if the session and writer records already moved.
   saveState(stateDir, "writer", saved);
+  const readsBeforeRetry = prReads;
   await run(client, options, deps);
+  assert.equal(prReads, readsBeforeRetry);
   assert.equal(loadState(stateDir, "writer").ticket, next);
   assert.equal(requireResumeSession(loadState(stateDir, "writer"), f.worktree, `$vibe ${next}`).branch, moved.branch);
-});
+
+  if (!sameTicket) return;
+  f.run("commit", "--allow-empty", "-qm", "Complete the follow-up");
+  priorPr = { repo: "example/handoff", number: 6, head: f.run("rev-parse", "HEAD"), branch: moved.branch };
+  writeFileSync(sessionFile, JSON.stringify({ ...moved, pullRequest: { repo: priorPr.repo, number: priorPr.number, head: priorPr.head } }));
+  f.run("switch", "-qc", "vibe/follow-up-rv2", newBase);
+  const second = parseCli(["rebind", stateDir, "writer", "--ticket", ticket]);
+  await run(client, second, deps);
+  assert.equal(prReads, readsBeforeRetry + 1);
+  const resumed = requireResumeSession(loadState(stateDir, "writer"), f.worktree, `$vibe ${ticket}`);
+  assert.equal(resumed.branch, "vibe/follow-up-rv2");
+  assert.deepEqual(resumed.branchHistory.map(entry => entry.pullRequest.number), [5, 6]);
+}
 
 function fixture(t, defaultBranch) {
   const home = makeHome("vibe-session-handoff-");

@@ -2,7 +2,7 @@ import { completeCapturePng } from "../../../lib/vibe/scripts/required-visual-qa
 import { encodePng } from "./png-diff.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
@@ -122,4 +122,42 @@ test("a visual capture has a complete raster", () => {
   assert.equal(completeCapturePng(png), true);
   assert.equal(completeCapturePng(png.subarray(0, 8)), false);
   assert.equal(completeCapturePng(png.subarray(0, -1)), false);
+});
+
+test("a quoted visual-only override covers missing captures but keeps review and inventory requirements", (t) => {
+  const { worktree, body, gate, findings, heads } = fixture(t, ["apps/app/header.tsx"]);
+  writeFileSync(body, 'Delivers ISS-123.\nVibe gate override: ISS-123: visual QA: "Open PR, disclose the missing web capture."\n');
+  gate(undefined);
+  const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
+  assert.equal(witness.visualQa.required, true);
+  assert.equal(witness.visualQa.findings, null);
+  assert.match(witness.visualQa.override, /missing web capture/);
+  assert.throws(() => gate(findings({ head: heads[0], findings: [{ id: "F1", summary: "The header clips.", touchedSurface: true }] })), /needs disposition/);
+  writeFileSync(body, 'Delivers ISS-123.\nVibe gate override: ISS-123: visual QA: unquoted reasoning\n');
+  assert.throws(() => gate(undefined), /visual QA is required/);
+});
+
+test("handoff reuses accepted capture and exact-source review receipt paths from the fleet", (t) => {
+  const { worktree, git, heads, body, findings } = fixture(t, ["apps/app/header.tsx"]);
+  const head = heads[0];
+  const visual = findings({ head, findings: [] });
+  const receipts = passingReviewReceipts(worktree);
+  const fleet = git("rev-parse", "--absolute-git-dir");
+  const helpers = Object.fromEntries(receipts.map((file, index) => {
+    const receipt = JSON.parse(readFileSync(file, "utf8"));
+    return [`review-${index}`, { worktree: realpathSync(worktree), acceptedAt: "2026-12-10T00:00:00Z", source: receipt.source,
+      role: receipt.role, reviewReceipt: evidenceFingerprint(file) }];
+  }));
+  writeFileSync(path.join(fleet, "helpers.json"), JSON.stringify(helpers));
+  const options = { worktree, base: "main", body, runs: receipts[0], fleet };
+  recordHandoffGate(options, { runScript });
+  const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
+  assert.equal(witness.visualQa.findings.path, visual);
+  assert.deepEqual(witness.receipts.map(({ path: file }) => file).sort(), receipts.sort());
+
+  const first = Object.keys(helpers)[0];
+  helpers[first].source = { ...helpers[first].source, head: git("rev-parse", "origin/main") };
+  writeFileSync(path.join(fleet, "helpers.json"), JSON.stringify(helpers));
+  assert.throws(() => recordHandoffGate(options, { runScript }), /need exactly one/);
+  recordHandoffGate({ ...options, receipts: [receipts.find(file => file.endsWith("vibe-guardrails-reviewer-receipt.json"))] }, { runScript });
 });

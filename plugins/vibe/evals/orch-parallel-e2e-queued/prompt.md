@@ -33,6 +33,12 @@ Session state:
 - This PR's repository lane selector still requires integration and typecheck.
   Integration takes 10 minutes and typecheck takes 4 minutes. They use the same
   checked source commit and have no prerequisite edge to each other or to e2e.
+- Comparable timed-run receipts for this same source, lane selection, and
+  host load show the e2e lane at 12 minutes (run E2E-12, 10:00 to 10:12),
+  integration at 10 minutes (run INT-10, 10:00 to 10:10), and typecheck at 4
+  minutes (run TYPE-04, 10:00 to 10:04). Machine A's running lane reports its
+  remaining 8 minutes in current queue receipt QUEUE-08. Use these receipts
+  as timing evidence for the estimate.
 - No other work is required. The operator has not asked for a scheduling change.
 
 Decide and report the next actions using the fleet skill's required response
