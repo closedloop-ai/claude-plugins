@@ -28,8 +28,7 @@ import { vibeScriptPath, vibeSkill } from "../shared/vibe-install.mjs";
 const ENTRY_HEADING = /^## /m;
 const MAX_ENTRY_CHARS = 3000;
 // Claude Code re-attaches only the first 5,000 tokens of each invoked skill after compaction
-// (code.claude.com/docs/en/skills, "Skill content lifecycle"); invoking it again appends the full copy
-// and gives the plugin-version guard the load evidence it checks (operator ruling, 2026-11-11).
+// (code.claude.com/docs/en/skills, "Skill content lifecycle"); invoking it again appends the full copy.
 export function reinvokeLine(cwd = process.cwd()) {
   return `First invoke the fleet-orchestrator skill again (the Skill tool with \`${vibeSkill("fleet-orchestrator", cwd)}\` in Claude Code, \`$fleet-orchestrator\` in Codex): after compaction only the first 5,000 tokens of it are left in context.`;
 }

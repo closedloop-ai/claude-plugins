@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { acquireLedgerLock, finalMarker, read as readLedger, write as writeLedger } from "../../fleet-orchestrator/scripts/helpers.mjs";
+import { acquireLedgerLock, finalMarker, read as readLedger, readHelperInput, write as writeLedger } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { captureReviewReceipt, reviewReceiptProblems } from "./review-receipts.mjs";
 import { acceptManagedReviewer, readCodexReviewTurn, runManagedReviewer } from "./codex-review-runtime.mjs";
@@ -23,6 +23,68 @@ test("AC 12 refuses an ungrounded review before connecting to a model", async t 
   writeFileSync(input.brief, "Review the list of changes.");
   await assert.rejects(runManagedReviewer(input, async () => { throw new Error("opened client"); }),
     /read.*tracker.*slug.*review-ticket/i);
+});
+
+test("follow-up resumes the finalized reviewer with read-only policy and saves its answer beside the report", async t => {
+  const { input, client } = reviewFixture(t);
+  const threadId = "thread-1";
+  const directory = path.join(input.orchDir, "codex-review-finished");
+  mkdirSync(directory);
+  const report = path.join(directory, "report.json");
+  const deliverable = path.join(directory, "final.txt");
+  const completion = { sessionId: threadId, turnId: "first-turn", status: "completed" };
+  const helper = { name: input.helper, workerId: threadId, kind: "reviewer", worktree: input.worktree,
+    finalToken: "fixture-final-token", requiresFinal: true, startedAt: "2026-12-10T09:00:00Z", finalizedAt: "2026-12-10T09:01:00Z",
+    finalReportPath: report, loadedSkill: { runtime: "codex" }, source: sourceIdentity(input.worktree),
+    capabilities: readHelperInput(input.capabilities).fingerprint, agentDefinition: readHelperInput(input.definitionPath).fingerprint };
+  writeFileSync(deliverable, `Review answer.\n${finalMarker(helper, completion)}\n`);
+  writeFileSync(report, JSON.stringify({ helper: input.helper, token: helper.finalToken, status: "FINAL", workerId: threadId,
+    completion, source: helper.source, deliverable: readHelperInput(deliverable).fingerprint }));
+  helper.finalReport = readHelperInput(report).fingerprint;
+  writeLedger(input.orchDir, { [input.helper]: helper });
+  const oldReport = readFileSync(report, "utf8");
+  const brief = path.join(input.orchDir, "follow-up.md");
+  writeFileSync(brief, "Why did you consider this path safe?\n");
+  const { followUpManagedReviewer } = await import("./codex-review-runtime.mjs");
+  const calls = [];
+  let notify;
+  let status = "active";
+  let sendAnswer = true;
+  const turn = { id: "follow-up-turn", status: "completed" };
+  const final = { type: "agentMessage", phase: "final_answer", text: "The guard rejects it." };
+  const followClient = {
+    ...client,
+    onNotification(handler) { notify = handler; return () => {}; },
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === "thread/resume" || method === "thread/read") return { thread: { id: threadId, cwd: input.worktree, status: { type: status } } };
+      if (method === "thread/turns/list") return { data: [turn] };
+      if (method === "thread/items/list") return { data: [{ item: final }] };
+      if (method !== "turn/start") throw new Error("Unexpected " + method);
+      if (sendAnswer) notify("item/completed", { threadId, turnId: turn.id, item: final });
+      notify("turn/completed", { threadId, turn });
+      return { turn };
+    },
+  };
+  await assert.rejects(followUpManagedReviewer({ ...input, threadId: "writer-thread", brief }, async () => followClient), /finalized managed reviewer/);
+  await assert.rejects(followUpManagedReviewer({ ...input, threadId, brief }, async () => followClient), /idle in its recorded worktree/);
+  assert.deepEqual(calls.map(call => call.method), ["thread/read"]);
+  status = "idle";
+  const result = await followUpManagedReviewer({ ...input, threadId, brief }, async () => followClient);
+  assert.equal(path.dirname(result.record), path.dirname(report));
+  assert.equal(readFileSync(report, "utf8"), oldReport);
+  assert.equal(JSON.parse(readFileSync(result.record, "utf8")).answer, "The guard rejects it.");
+  assert.equal(calls.find(call => call.method === "thread/resume").params.sandbox, "read-only");
+  const started = calls.find(call => call.method === "turn/start").params;
+  assert.equal(started.threadId, threadId);
+  assert.equal(started.approvalPolicy, "never");
+  assert.equal(started.sandboxPolicy.type, "readOnly");
+  assert.match(started.input[0].text, /Why did you consider this path safe/);
+  assert.equal(calls.filter(call => call.method === "turn/start").length, 1);
+  sendAnswer = false;
+  const recovered = await followUpManagedReviewer({ ...input, threadId, brief }, async () => followClient);
+  assert.equal(recovered.answer, final.text);
+  assert.notEqual(result.record, recovered.record);
 });
 
 test("AC-1, AC-2, AC-3, AC-6, AC-7: the named read-only managed reviewer yields an independently accepted native receipt", async t => {

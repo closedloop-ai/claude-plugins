@@ -60,6 +60,11 @@ install -m 755 <vibe plugin>/skills/fleet-orchestrator/scripts/e2e-slot.sh ~/vib
 A run prints this command, with its paths, when the machine's copy differs from
 the newest vibe release installed there, and still runs.
 
+Before launching a run, the slot checks Docker's published host ports 3000,
+3002, and `E2E_POSTGRES_HOST_PORT` (55432 by default). If a kept stack still
+holds a port, the slot reports the container, its Compose project when
+available, and the previous owner when recorded.
+
 ## The main-sync recipe
 
 `data.recipes.mainSync` is the check matrix vibe's main sync runs before every

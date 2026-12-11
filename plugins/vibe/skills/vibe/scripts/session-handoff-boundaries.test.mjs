@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { importWitnessPath, receiptPath } from "../../../lib/vibe/scripts/cloud-worker.mjs";
 import { committedSourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
-import { prCreateGuard } from "../../../hooks/pr-create-guard.mjs";
 import { handoffGateProblem } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
 import { recordHandoffGate } from "../../handoff/scripts/handoff-gate.mjs";
 import { passingReviewReceipts } from "../../handoff/scripts/handoff-review-test-fixture.mjs";
@@ -18,6 +17,62 @@ import { execCommand } from "./ws3-exec.mjs";
 
 const cli = fileURLToPath(new URL("./vibe-sessions.mjs", import.meta.url));
 const flags = fileURLToPath(new URL("./flag-keys.mjs", import.meta.url));
+
+test("a finished fleet writer rebinds to the checked-out branch and next ticket after a proven merge", async t => {
+  const { parseCli, run, loadState, requireResumeSession, saveState } = await import("../../fleet-orchestrator/scripts/codex-session.mjs");
+  const f = fixture(t, "main");
+  const ticket = "ISS-13570";
+  const next = "ISS-13571";
+  const stateDir = join(f.privateDir, "fleet");
+  mkdirSync(stateDir);
+  const saved = { cwd: f.worktree, threadId: "writer-thread", ticket, turns: [] };
+  saveState(stateDir, "writer", saved);
+  const session = { ...f.session, ticket, liveTicket: null, status: "handed-off", pullRequest: null };
+  writeFileSync(join(f.privateDir, "vibe-session.json"), JSON.stringify(session));
+  const writerFile = join(f.privateDir, "vibe-writer.json");
+  const binding = { agentRoot: "/fixture/vibe", agentName: "vibe-change-worker", digest: "a".repeat(64), capabilities: [] };
+  const writer = { version: 1, worktree: f.worktree, branch: f.branch, runtime: "codex", workerId: "delegated-worker",
+    binding, started: true, pending: [], completed: ["old-request"], migrations: [] };
+  writeFileSync(writerFile, JSON.stringify(writer));
+  f.run("commit", "--allow-empty", "-qm", "Complete the first ticket");
+  const previousHead = f.run("rev-parse", "HEAD");
+  f.run("switch", "-q", "--detach", f.baseCommit);
+  f.run("commit", "--allow-empty", "-qm", "Squash merge the first ticket");
+  const newBase = f.run("rev-parse", "HEAD");
+  f.run("push", "-q", "origin", "HEAD:refs/heads/main");
+  f.run("switch", "-qc", "vibe/follow-up");
+  const options = parseCli(["rebind", stateDir, "writer", "--ticket", next, "--merged-pr", "5"]);
+  let prState = "OPEN";
+  const deps = { control: { identityOf: () => "fixture identity" }, rebindReadPr: () => ({ repo: "example/handoff", number: 5,
+    head: previousHead, branch: f.branch, state: prState }) };
+  const client = { request: async (method) => {
+    if (method === "thread/read") return { thread: { id: saved.threadId, status: { type: "idle" }, cwd: f.worktree } };
+    if (method === "thread/turns/list") return { data: [{ id: "old-turn", status: "completed" }] };
+    throw new Error(`unexpected ${method}`);
+  } };
+  await assert.rejects(run(client, options, deps), /merged pull request/);
+  assert.equal(loadState(stateDir, "writer").ticket, ticket);
+  prState = "MERGED";
+  writeFileSync(writerFile, JSON.stringify({ ...writer, pending: [{ id: "queued", input: "Finish the old ticket" }] }));
+  await assert.rejects(run(client, options, deps), /Close the existing writer turn and queue/);
+  assert.equal(loadState(stateDir, "writer").ticket, ticket);
+  writeFileSync(writerFile, JSON.stringify(writer));
+  await run(client, options, deps);
+  assert.equal(loadState(stateDir, "writer").threadId, saved.threadId);
+  assert.equal(loadState(stateDir, "writer").ticket, next);
+  const moved = JSON.parse(readFileSync(join(f.privateDir, "vibe-session.json"), "utf8"));
+  assert.equal(moved.ticket, next);
+  assert.equal(moved.branch, "vibe/follow-up");
+  assert.equal(moved.baseCommit, newBase);
+  assert.deepEqual(moved.branchHistory.at(-1).pullRequest, { repo: "example/handoff", number: 5, head: previousHead });
+  assert.deepEqual(JSON.parse(readFileSync(join(f.privateDir, `vibe-writer-5-${previousHead}.json`), "utf8")), writer);
+  assert.deepEqual(JSON.parse(readFileSync(writerFile, "utf8")), { ...writer, branch: moved.branch, completed: [] });
+  // A retry repairs the fleet ticket even if the session and writer records already moved.
+  saveState(stateDir, "writer", saved);
+  await run(client, options, deps);
+  assert.equal(loadState(stateDir, "writer").ticket, next);
+  assert.equal(requireResumeSession(loadState(stateDir, "writer"), f.worktree, `$vibe ${next}`).branch, moved.branch);
+});
 
 function fixture(t, defaultBranch) {
   const home = makeHome("vibe-session-handoff-");
@@ -68,9 +123,8 @@ function fixture(t, defaultBranch) {
         : { status: 0, stderr: "", stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }) },
     });
   };
-  const guard = () => prCreateGuard({ cwd: worktree, tool_input: { command: `gh pr create --base ${defaultBranch} --body-file ${body}` } });
   const witnessProblem = () => handoffGateProblem(worktree, { base: defaultBranch, bodyFile: body, creatingPullRequest: true });
-  return { worktree, branch, baseCommit, session: created.json.session, privateDir, body, run, handoff, guard, witnessProblem };
+  return { worktree, branch, baseCommit, session: created.json.session, privateDir, body, run, handoff, witnessProblem };
 }
 
 test("a merged cloud-backed session can record a handoff witness for a local follow-up", async t => {
@@ -94,28 +148,24 @@ test("a merged cloud-backed session can record a handoff witness for a local fol
   f.run("add", "follow-up.txt");
   f.run("commit", "-qm", "Continue after merge");
   f.run("push", "-qu", "origin", "vibe/follow-up");
-  assert.equal(f.guard()?.decision, "deny");
   const ticketBody = join(f.privateDir, "ticket.md");
   writeFileSync(ticketBody, "## Acceptance criteria\n\n- [ ] Continue the session on its follow-up branch.\n");
   f.handoff(ticketBody);
   assert.equal(f.witnessProblem(), null);
-  assert.equal(f.guard(), null);
   const suffix = `-${pr.number}-${pr.head}.json`;
   assert.equal(readFileSync(join(f.privateDir, `branch-cloud-worker-iss-13570${suffix}`), "utf8"), receiptBytes);
   assert.deepEqual(JSON.parse(readFileSync(join(f.privateDir, `branch-vibe-cloud-import${suffix}`), "utf8")), witness);
 });
 
-test("a checkout with master as its only base passes handoff and PR admission", t => {
+test("a checkout with master as its only base passes handoff and publishes the PR", t => {
   const f = fixture(t, "master");
   assert.match(f.run("ls-remote", "--heads", "origin"), /^[a-f0-9]+\s+refs\/heads\/master$/);
   writeFileSync(join(f.worktree, "change.txt"), "Changes for master\n");
   f.run("add", "change.txt");
   f.run("commit", "-qm", "Change the fixture");
   f.run("push", "-qu", "origin", f.branch);
-  assert.equal(f.guard()?.decision, "deny");
   f.handoff();
   assert.equal(f.witnessProblem(), null);
-  assert.equal(f.guard(), null);
   const calls = [];
   const url = "https://github.com/example/handoff/pull/42";
   const controller = createEnvCtl({ run(command, args, options) {

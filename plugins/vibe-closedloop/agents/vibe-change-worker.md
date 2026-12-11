@@ -157,7 +157,9 @@ running the session for approval.
 For a replacement, new version or parallel capability, copy the requirements
 worker's flag into `Architecture Fit` and write its `Existing path comparison`
 before code. Use the format in `quality-loop.md`, "Local plan", and run
-`session-plan.mjs check-existing-path` before editing source. If the requirement
+`session-plan.mjs check-existing-path` before editing source. If it reports
+`databaseReview`, return the plan paths and expected finding to the orchestrator
+for the required design review before implementing those changes. If the requirement
 brief missed a predecessor you found in the code, record the same flag and
 comparison. Compare the existing code and all five dimensions with the proposed
 path, with a specific justification for every deviation.

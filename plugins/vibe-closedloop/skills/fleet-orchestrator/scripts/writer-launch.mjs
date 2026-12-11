@@ -29,6 +29,12 @@ function checkoutTop(dir) {
   }
 }
 
+/** Return the checkout under which vibe new can create this worktree. */
+export function worktreeOwnerCheckout(worktree) {
+  const owner = path.dirname(path.dirname(path.dirname(worktree)));
+  return path.dirname(worktree) === path.join(owner, WORKTREES) && existsSync(owner) && checkoutTop(owner) === realpathSync(owner) ? owner : null;
+}
+
 /**
  * The directory a writer's thread runs in. Codex runs hooks with the thread's cwd as their working
  * directory, so a worktree `vibe new` has not created yet runs no hook; such a thread starts in the
@@ -36,8 +42,8 @@ function checkoutTop(dir) {
  */
 export function launchCwd(worktree) {
   if (existsSync(worktree)) return worktree;
-  const owner = path.dirname(path.dirname(path.dirname(worktree)));
-  if (path.dirname(worktree) === path.join(owner, WORKTREES) && existsSync(owner) && checkoutTop(owner) === realpathSync(owner)) return owner;
+  const owner = worktreeOwnerCheckout(worktree);
+  if (owner) return owner;
   throw new Error(`--cwd ${worktree} does not exist and is not <checkout>/.claude/worktrees/<name> under an existing checkout; `
     + "pass the session's worktree path inside the repository's main checkout, where the writer's vibe new creates it");
 }

@@ -1,0 +1,235 @@
+// Classify immutable Git objects and evaluate pre-push database evidence.
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { readEvidence, evidenceObject } from "./handoff-evidence.mjs";
+
+const { posix } = path;
+export const DATABASE_REVIEW_ROLE = "vibe-database-reviewer";
+const OID = /^(?:[\da-f]{40}|[\da-f]{64})$/;
+const SOURCE = /\.(?:[cm]?[jt]sx?|py|go|rb|java|kt|cs|rs)$/i;
+const TEST = /(?:^|\/)(?:__tests__|__mocks__|fixtures|tests?)\/|\b(?:test|spec|fixture|mock)s?[.-][^/]+$/i;
+const DB_PATH = /(?:^|\/)(?:database|db|prisma|migrations?|sql|query-services?|cron)(?:\/|$)|\.(?:sql|prisma)$|(?:^|\/)(?:[^/]+[-_.])?(?:sql|queries|query|cron|schema|migration)\.[cm]?[jt]sx?$/i;
+const WORKFLOW = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
+const DB_CONFIG = /(?:^|\/)(?:vercel\.json|wrangler\.(?:toml|jsonc?)|[^/]*(?:schedule|cron)[^/]*\.(?:ya?ml|json|toml))$/i;
+const DB_CODE = /\b(?:SELECT\s+[\s\S]{0,500}?\s+FROM|INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+[\w."']+\s+SET|(?:ALTER|CREATE|DROP)\s+(?:TABLE|INDEX)|NOT\s+EXISTS\s*\(|PrismaClient|prisma\s*\.\s*(?:sql|raw|join|empty)\b|\$\s*(?:queryRaw(?:Unsafe)?|executeRaw(?:Unsafe)?|transaction)\b)|['"](?:@prisma\/client|drizzle-orm(?:\/[^'"]*)?|sequelize|typeorm|knex|kysely|sqlalchemy|psycopg(?:2)?|pg)['"]|\.\s*(?:findUnique(?:OrThrow)?|findFirst(?:OrThrow)?|findMany|findByPk|createMany(?:AndReturn)?|updateMany(?:AndReturn)?|deleteMany|upsert|groupBy)\s*(?:\?\.)?\s*\(|\b(?:prisma|orm|db|tx|trx|client)\s*(?:\?\.|\.)[\w\s$.?]*(?:\.\s*)?(?:aggregate|count|query|execute|select|insert|update|delete|create)\s*\(/i;
+const SCHEDULE = /\b(?:cron|crons|schedule|scheduled|crontab|CronJob|cronSchedule)\b/i;
+const IMPORT = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"]([^'"\r\n]+)['"]/g;
+
+function localGit(worktree) {
+  return (...args) => execFileSync("git", ["-C", worktree, ...args], {
+    encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function resolveCommit(git, ref, name) {
+  if (typeof ref !== "string" || !ref.trim()) throw new Error(`database gate needs a ${name} commit`);
+  try {
+    const oid = git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
+    if (OID.test(oid)) return oid;
+  } catch { /* A missing ref is a refusal, including on the remote read path. */ }
+  throw new Error(`database gate cannot verify the ${name} commit`);
+}
+
+function changedEntries(git, base, head) {
+  const raw = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", base, head, "--");
+  if (!raw) return [];
+  const parts = raw.split("\0");
+  if (parts.pop() !== "" || parts.length % 2 !== 0) throw new Error("database gate received an incomplete Git diff");
+  const changed = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const row = /^:(\d{6}) (\d{6}) ([\da-f]+) ([\da-f]+) [ADMT]$/.exec(parts[i]);
+    if (!row || !OID.test(row[3]) || !OID.test(row[4]) || !parts[i + 1] || parts[i + 1].includes("\uFFFD")) {
+      throw new Error("database gate received an unsupported Git diff entry");
+    }
+    changed.push({ file: parts[i + 1], before: { mode: row[1], oid: row[3] }, after: { mode: row[2], oid: row[4] } });
+  }
+  return changed;
+}
+
+function version(git, commit) {
+  const blobs = new Map();
+  let tree;
+  const read = oid => {
+    if (!blobs.has(oid)) blobs.set(oid, git("cat-file", "blob", oid));
+    return blobs.get(oid);
+  };
+  const files = () => {
+    if (tree) return tree;
+    tree = new Map(git("ls-tree", "-r", "-z", commit).split("\0").filter(Boolean).map(row => {
+      const match = /^(\d{6}) (blob|commit) ([\da-f]+)\t([\s\S]+)$/.exec(row);
+      if (!match) throw new Error("database gate could not read the Git tree");
+      return [match[4], { mode: match[1], oid: match[3] }];
+    }));
+    return tree;
+  };
+  const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+  function imports(file, source) {
+    const specs = [...source.matchAll(IMPORT)].map(match => match[1]);
+    const resolved = new Set();
+    for (const spec of specs) {
+      const relative = spec.startsWith(".");
+      const alias = /^[@~]\//.test(spec);
+      const scoped = /^@[^/]+\/[^/]+\//.test(spec);
+      if (!relative && !alias && !scoped) continue;
+      const names = [relative ? posix.normalize(posix.join(posix.dirname(file), spec)) : spec.slice(spec.indexOf("/") + 1)];
+      if (scoped) names.push(names[0].replace(/^([^/]+)\//, "$1/src/"));
+      if (/\.[cm]?js$/.test(names[0])) names.push(names[0].replace(/\.[cm]?js$/, ""));
+      const candidates = names.flatMap(name => [name, ...extensions.flatMap(ext => [name + ext, `${name}/index${ext}`])]);
+      const index = files();
+      const destinations = relative ? candidates.filter(name => index.has(name))
+        : [...index.keys()].filter(name => candidates.some(suffix => name === suffix || name.endsWith(`/${suffix}`)));
+      for (const name of destinations) if (SOURCE.test(name) && !TEST.test(name)) resolved.add(name);
+    }
+    return resolved;
+  }
+  function signature(file, entry) {
+    if (!entry || /^0+$/.test(entry.oid)) return null;
+    if (entry.mode === "160000" || entry.mode === "120000") return "linked source requires database impact review";
+    const source = read(entry.oid);
+    if (source.includes("\0") || source.includes("\uFFFD")) throw new Error(`database gate cannot read source ${JSON.stringify(file)}`);
+    return DB_CODE.test(source) ? "SQL or ORM query" : null;
+  }
+  const inspected = new Map();
+  const importCache = new Map();
+  return {
+    read, signature,
+    dependencies(file, entry) {
+      if (inspected.has(file)) return inspected.get(file);
+      const pending = [[file, entry]];
+      const seen = new Set();
+      for (let i = 0; i < pending.length; i += 1) {
+        const [name, object] = pending[i];
+        if (seen.has(name)) continue;
+        seen.add(name);
+        if (name !== file && (DB_PATH.test(name) || signature(name, object))) {
+          inspected.set(file, name);
+          return name;
+        }
+        if (object?.mode?.startsWith("100") && !/^0+$/.test(object.oid)) {
+          if (!importCache.has(name)) importCache.set(name, imports(name, read(object.oid)));
+          for (const target of importCache.get(name)) pending.push([target, files().get(target)]);
+        }
+      }
+      inspected.set(file, null);
+      return null;
+    },
+  };
+}
+
+function scheduleChanged(file, entry, before, after) {
+  const read = (view, object) => /^0+$/.test(object.oid) ? "" : view.read(object.oid);
+  const left = read(before, entry.before);
+  const right = read(after, entry.after);
+  if (posix.basename(file) === "vercel.json") {
+    return JSON.stringify(JSON.parse(left || "{}").crons ?? []) !== JSON.stringify(JSON.parse(right || "{}").crons ?? []);
+  }
+  if (WORKFLOW.test(file)) {
+    const schedule = source => source.split(/\r?\n/).filter(line => /^\s*(?:schedule:|-?\s*cron:)/.test(line)).join("\n");
+    return schedule(left) !== schedule(right);
+  }
+  return SCHEDULE.test(left) || SCHEDULE.test(right);
+}
+
+/** Resolve and classify the committed comparison. Git or source failures are errors, never a clean diff. */
+export function classifyDatabaseChange({ worktree, git = localGit(worktree), base, head }) {
+  const baseOid = resolveCommit(git, base, "base");
+  const headOid = resolveCommit(git, head, "head");
+  const changed = changedEntries(git, baseOid, headOid);
+  const before = version(git, baseOid);
+  const after = version(git, headOid);
+  const changes = [];
+  for (const entry of changed) {
+    const { file } = entry;
+    if (TEST.test(file)) continue;
+    let reason;
+    if ([entry.before.mode, entry.after.mode].includes("160000")) reason = "submodule changed";
+    else if (DB_PATH.test(file)) reason = "database or scheduled job path";
+    else if ((DB_CONFIG.test(file) || WORKFLOW.test(file)) && scheduleChanged(file, entry, before, after)) reason = "schedule changed";
+    else if (SOURCE.test(file)) {
+      reason = after.signature(file, entry.after) ?? before.signature(file, entry.before);
+      if (!reason) {
+        const target = after.dependencies(file, entry.after) ?? before.dependencies(file, entry.before);
+        if (target) reason = `calls or imports database source ${target}`;
+      }
+    }
+    if (reason) changes.push({ file, reason });
+  }
+  return { base: baseOid, head: headOid, changes };
+}
+
+const nonempty = value => typeof value === "string" && Boolean(value.trim());
+const number = value => Number.isFinite(value) && value >= 0;
+const sameRevision = (record, comparison) => record?.base === comparison.base && record.head === comparison.head;
+const duplicates = values => new Set(values).size !== values.length;
+
+function workloadProblems(workload, comparison) {
+  if (!sameRevision(workload, comparison)) return ["workload manifest is missing or does not match the selected base and head"];
+  if (!nonempty(workload.databaseOwner) || !Array.isArray(workload.statements) || !workload.statements.length) {
+    return ["workload manifest needs a named database owner and statement inventory"];
+  }
+  const problems = [];
+  const ids = workload.statements.map(item => item?.id);
+  if (duplicates(ids)) problems.push("workload manifest statement IDs must be unique");
+  for (const file of comparison.changes.map(item => item.file)) {
+    if (!workload.statements.some(item => item?.file === file)) problems.push(`${file}: workload manifest has no statement or affected benchmark`);
+  }
+  for (const statement of workload.statements) {
+    if (!nonempty(statement?.id) || !nonempty(statement?.file) || !nonempty(statement?.benchmark)) {
+      problems.push("workload manifest statements need an ID, source file and benchmark");
+      continue;
+    }
+    const callers = statement.callers;
+    if (!Array.isArray(callers) || !callers.length || duplicates(callers.map(caller => caller?.id))) {
+      problems.push(`${statement.id}: workload manifest needs unique caller entries`);
+      continue;
+    }
+    for (const caller of callers) {
+      if (!nonempty(caller?.id) || !nonempty(caller.entryPoint) || !["hot", "offline"].includes(caller.kind)
+          || !nonempty(caller.owner) || !nonempty(caller.evidence) || !number(caller.executionsPerMinute)
+          || !number(caller.rowsPerExecution) || !number(caller.concurrency)) {
+        problems.push(`${statement.id}: workload manifest caller needs entry point, hot/offline, evidence, owner and workload figures`);
+      }
+    }
+  }
+  return problems;
+}
+
+function costProblems(cost, workload, comparison, requiredFlag) {
+  const valid = sameRevision(cost, comparison) && nonempty(cost.seed) && cost.seedScale === "production"
+    && nonempty(cost.seedEvidence) && nonempty(cost.run) && nonempty(cost.runEvidence) && nonempty(cost.flag)
+    && (!requiredFlag || cost.flag === requiredFlag) && Array.isArray(cost.measurements);
+  const problems = [];
+  for (const { id, benchmark } of workload.statements) {
+    for (const version of ["base", "head"]) {
+      for (const flagState of ["off", "on"]) {
+        const cells = valid ? cost.measurements.filter(item => item?.statement === id && item.version === version && item.flagState === flagState) : [];
+        const cell = cells[0];
+        if (cells.length !== 1 || !sameRevision(cell, comparison) || cell.seed !== cost.seed || cell.run !== cost.run || cell.flag !== cost.flag
+            || cell.benchmark !== benchmark || !number(cell.elapsedMs) || cell.elapsedMs === 0
+            || !Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])) {
+          problems.push(`${id}: missing or stale ${version} flag ${flagState} EXPLAIN and timing`);
+        }
+      }
+    }
+  }
+  return problems;
+}
+
+/** Confirm every changed source and affected statement has a manifest and four reproducible measurement cells. */
+export function checkDatabaseChange({ workload, cost, requiredFlag, comparison = null, ...input }) {
+  comparison ??= classifyDatabaseChange(input);
+  if (!comparison.changes.length) return { ...comparison, problems: [], costProblems: [] };
+  const problems = workloadProblems(workload, comparison);
+  const measurementProblems = problems.length ? [] : costProblems(cost, workload, comparison, requiredFlag);
+  return { ...comparison, problems: [...problems, ...measurementProblems], costProblems: measurementProblems };
+}
+
+/** Read one private database evidence file using the shared bounded, fingerprinting reader. */
+export function readDatabaseEvidence(file) {
+  return evidenceObject(readEvidence(file));
+}
+
+/** Screen local design plans before a query change reaches implementation. */
+export function databaseDesignNeeded(text) {
+  return /\b(?:raw SQL|SQL|Prisma|ORM|PostgreSQL|database|schema migration|migrations?|cron|schedule cadence|query (?:helper|service|plan)|database schema)\b/i.test(text);
+}

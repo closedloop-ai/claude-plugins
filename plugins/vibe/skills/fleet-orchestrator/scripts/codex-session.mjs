@@ -3,8 +3,9 @@
 //   node codex-session.mjs steer <stateDir> <name> --prompt-file <file>
 //   node codex-session.mjs last  <stateDir> <name> [--count <n>]
 //   node codex-session.mjs end   <stateDir> <name> --reason stopped|merged
-//   node codex-session.mjs interrupt <stateDir> <name> --reason <why reload cannot wait>
+//   node codex-session.mjs interrupt <stateDir> <name> --incident <id> --reason <operator-authorized reason>
 //   node codex-session.mjs reload <stateDir> <name> [--retry] (pump actor-acknowledged pages and retained work)
+//   node codex-session.mjs rebind <stateDir> <name> --ticket <next-ticket> [--merged-pr <number>]
 // `turn` starts a thread bound to --cwd when <stateDir>/<name>.json does not exist (a new session also needs
 // --model, --effort and a prompt that starts with `$vibe`, since every writer is a vibe session), otherwise resumes the thread it names, then starts a turn with the prompt file's text. `steer` adds the prompt to the active turn.
 // A missing --cwd must be `<checkout>/.claude/worktrees/<name>`: the thread runs in that checkout until vibe new
@@ -18,10 +19,10 @@
 // `last` prints the thread's status line and its last <n> agent messages (default 1).
 // The state file is the one codex-fleet-monitor reads for a `local|remote <name>` session line.
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
-import { assertRecoveryWorktree } from "../../vibe/scripts/vibe-session-worktrees.mjs";
+import { assertRecoveryWorktree, moveBranch } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import path, { resolve } from 'node:path';
 import os from 'node:os';
@@ -31,9 +32,10 @@ import {
   archiveEndedWorker, assertWorkerNotLive, END_REASONS, endRecord, labelWorkerThread, WORKER_THREAD_SOURCE,
   workerThreadName,
 } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
-import { briefProviderProblem, briefWithProviderLine, launchCwd, recoveryTurnProblem, threadCwd, vibeBriefTicket, VIBE_PROMPT, vibeHookTrustProblem } from './writer-launch.mjs';
+import { briefProviderProblem, briefWithProviderLine, launchCwd, recoveryTurnProblem, threadCwd, vibeBriefTicket, VIBE_PROMPT, vibeHookTrustProblem, worktreeOwnerCheckout } from './writer-launch.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { requireWorkerStop } from "./incident.mjs";
 import { reloadBlockers } from "./codex-session-reload-blockers.mjs";
 export { reloadBlockers };
 import { listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
@@ -43,9 +45,6 @@ const { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } = awai
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
-const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
-const { nativeReplyTranscripts } = await vibeCore("lib/vibe/scripts/native-session-transcript.mjs");
-const { applyHookOverride } = await vibeCore("hooks/hook-override.mjs");
 const { recordWorkerScope } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { parseLeadBinding, providerProbeProblem, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { canonicalWorktree, ensureReloadFence, regularJson, releaseReloadFence, writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
@@ -53,7 +52,7 @@ const { processIdentityStatus, readProcessIdentity, readProcessStart } = await v
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-const COMMANDS = new Set(['turn', 'steer', 'last', 'end', 'interrupt', 'reload', 'fresh']);
+const COMMANDS = new Set(['turn', 'steer', 'last', 'end', 'interrupt', 'reload', 'fresh', 'rebind']);
 const SANDBOXES = new Set(['read-only', 'workspace-write', 'danger-full-access']);
 const SANDBOX_POLICIES = {
   'read-only': { type: 'readOnly' },
@@ -82,7 +81,9 @@ export function parseCli(argv) {
       'prompt-file': { type: 'string' },
       cwd: { type: 'string' },
       ticket: { type: 'string' },
+      'merged-pr': { type: 'string' },
       reason: { type: 'string' },
+      incident: { type: 'string' },
       model: { type: 'string' },
       effort: { type: 'string' },
       sandbox: { type: 'string' },
@@ -102,15 +103,22 @@ export function parseCli(argv) {
   if (['turn', 'steer', 'fresh'].includes(command)) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
   } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
-  if (command !== 'end' && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end only');
+  if (!['end', 'interrupt'].includes(command) && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end or interrupt only');
+  if ((command === 'interrupt') !== Boolean(values.incident)) throw new Error('interrupt requires --incident <id>');
   if (!['turn', 'fresh'].includes(command) && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn and fresh only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
   if (command === 'interrupt' && (!values.reason?.trim() || values.reason.length > 1000)) throw new Error('interrupt needs a nonempty --reason (at most 1000 characters)');
   if (!['end', 'interrupt'].includes(command) && values.reason !== undefined) throw new Error('--reason applies to end only or interrupt');
   if (command !== 'turn') {
-    for (const key of ['cwd', 'ticket', 'model', 'effort', 'sandbox']) {
+    for (const key of ['cwd', 'model', 'effort', 'sandbox']) {
       if (values[key] !== undefined) throw new Error(`--${key} applies to turn only`);
     }
+  }
+  if (command === 'rebind' && !values.ticket?.trim()) throw new Error('rebind needs --ticket for the next ticket');
+  if (!['turn', 'rebind'].includes(command) && values.ticket !== undefined) throw new Error('--ticket applies to turn and rebind only');
+  const mergedPrNumber = values['merged-pr'] === undefined ? undefined : Number(values['merged-pr']);
+  if (mergedPrNumber !== undefined && (command !== 'rebind' || !/^[1-9][0-9]*$/.test(values['merged-pr']) || !Number.isSafeInteger(mergedPrNumber))) {
+    throw new Error('--merged-pr takes a positive PR number and applies to rebind only');
   }
   if (!['turn', 'steer', 'reload', 'fresh'].includes(command) && values['plugin-root'] !== undefined) throw new Error('--plugin-root applies to turn, steer, reload and fresh only');
   if (command !== 'turn' && values['fleet-claim'] !== undefined) throw new Error('--fleet-claim applies to turn only');
@@ -128,7 +136,9 @@ export function parseCli(argv) {
     promptFile: values['prompt-file'],
     cwd: values.cwd === undefined ? undefined : resolve(values.cwd),
     ticket: values.ticket,
+    ...(mergedPrNumber === undefined ? {} : { mergedPrNumber }),
     reason: values.reason,
+    incident: values.incident,
     ...(values['fleet-program'] === undefined ? {} : { fleetProgram: resolve(values['fleet-program']) }),
     ...(values['fleet-context'] === undefined ? {} : { fleetContext: parseFleetContext(values['fleet-context']) }),
     model: values.model,
@@ -396,6 +406,43 @@ export async function deliverReload(options, { client, ...dependencies } = {}) {
   return control(options.stateDir, options.name, () => deliverReloadControlled(client, options, dependencies), dependencies.control);
 }
 
+/** The thread may still report the checkout where it started before vibe new created its worktree. */
+function reloadCwdMatches(thread, saved) {
+  if (typeof thread?.cwd !== 'string' || !path.isAbsolute(thread.cwd)) return false;
+  try {
+    const actual = realpathSync(thread.cwd);
+    if (actual === realpathSync(threadCwd(saved.cwd))) return true;
+    const owner = worktreeOwnerCheckout(saved.cwd);
+    if (!owner || actual !== realpathSync(owner)) return false;
+    const record = assertVibeCreatedWorktree(saved.cwd);
+    return !saved.ticket || saved.ticket === (sessionLiveTicket(record) ?? record.ticket);
+  } catch { return false; }
+}
+
+/** Advance an idle writer after its old branch was merged, preserving its App Server thread. */
+async function rebindWriter(client, options, saved, { rebindReadPr } = {}) {
+  if (!saved || saved.reload) throw new Error('rebind needs a finished writer with no pending reload');
+  const { thread, turn } = await readThreadState(client, saved.threadId);
+  if (thread?.id !== saved.threadId || !['idle', 'notLoaded'].includes(thread.status?.type) || (turn && !['completed', 'failed', 'interrupted'].includes(turn.status))) {
+    throw new Error('rebind needs a verified, finished writer thread');
+  }
+  const record = readSessionRecord(saved.cwd);
+  if (!record) throw new Error('rebind needs the writer’s existing Vibe session record');
+  const ticket = sessionLiveTicket(record) ?? record.ticket;
+  const last = record.branchHistory?.at(-1);
+  // The Vibe session and branch archive are written first. Retry can complete the fleet write after a crash.
+  const moved = last?.nextTicket === options.ticket && last.to === record.branch && ticket === options.ticket
+    && (!saved.ticket || [last.previousTicket, last.nextTicket].includes(saved.ticket))
+    && (options.mergedPrNumber === undefined || options.mergedPrNumber === last.pullRequest?.number);
+  if (moved) assertVibeCreatedWorktree(saved.cwd, record);
+  else {
+    if (saved.ticket && saved.ticket !== ticket) throw new Error('the fleet writer and its Vibe session disagree about the original ticket');
+    await moveBranch(saved.cwd, rebindReadPr, { nextTicket: options.ticket, mergedPrNumber: options.mergedPrNumber });
+  }
+  saveState(options.stateDir, options.name, { ...saved, ticket: options.ticket });
+  return `${options.name} rebound ${saved.threadId} ${options.ticket}`;
+}
+
 async function deliverReloadControlled(client, options, dependencies = {}) {
   const queued = loadState(options.stateDir, options.name);
   if (!queued) throw new Error(`no session ${options.name} in ${options.stateDir}`);
@@ -409,7 +456,7 @@ async function deliverReloadControlled(client, options, dependencies = {}) {
     const { thread, turn } = await readThreadState(client, queued.threadId);
     const idle = thread?.status?.type === 'idle' && (turn ? ['completed', 'interrupted', 'failed'].includes(turn.status) : !queued.turns.length);
     const active = thread?.status?.type === 'active' && turn?.status === 'inProgress';
-    if (thread?.id !== queued.threadId || thread.cwd !== threadCwd(queued.cwd) || (!idle && !active)) {
+    if (thread?.id !== queued.threadId || !reloadCwdMatches(thread, queued) || (!idle && !active)) {
       throw new Error('App Server reload actor or working directory is unverified');
     }
     queued.reload ??= { target: reloadTarget(queued, pluginRoot), cursor: 0, queuedAt: new Date().toISOString() };
@@ -567,12 +614,14 @@ function reloadProgress(delivery) {
 }
 
 /** Interrupt through the owned protocol, persist why before dispatch, and confirm the exact turn stopped. */
-async function interruptSession(client, options, state, { wait = delay, attempts = 20 } = {}) {
+async function interruptSession(client, options, state, { wait = delay, attempts = 20, authorizeStop = requireWorkerStop } = {}) {
   if (!options.reason?.trim() || options.reason.length > 1000) throw new Error('interrupt needs a nonempty --reason');
   if (state.ended) throw new Error('cannot interrupt an ended session');
   const current = await readThreadState(client, state.threadId);
   if (current.turn?.status !== 'inProgress') throw new Error('no active turn to interrupt');
   const turnId = current.turn.id;
+  await authorizeStop({ program: options.fleetProgram ?? path.dirname(options.stateDir), incident: options.incident,
+    worker: options.name, thread: state.threadId, turn: turnId, reason: options.reason });
   const next = { ...state, interrupt: { turnId, reason: options.reason, requestedAt: new Date().toISOString() } };
   saveState(options.stateDir, options.name, next);
   await client.request('turn/interrupt', { threadId: state.threadId, turnId });
@@ -821,26 +870,6 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
   return `${options.name} recovered ${journal.threadId} ${turn.id}`;
 }
 
-/** Challenge this writer's exact stale-skill steer without changing its loaded-skill evidence. */
-function approvedStaleSteer({ saved, options, pluginRoot, prompt, reason, approvalEnv }) {
-  const actor = harnessActor(approvalEnv);
-  if (!actor) return reason;
-  const home = approvalEnv?.HOME ?? os.userInfo().homedir;
-  const current = [...nativeReplyTranscripts({ env: {}, home, chat: actor.id, notBefore: 0 })]
-    .filter(file => file.runtime === actor.runtime)
-    .sort((left, right) => statSync(right.file).mtimeMs - statSync(left.file).mtimeMs || left.file.localeCompare(right.file))[0];
-  if (!current) return reason;
-  const installed = loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged);
-  const event = { session_id: actor.id, tool_use_id: randomUUID(), transcript_path: current.file,
-    tool_name: 'VibeFleetSkillFreshness', cwd: saved.cwd,
-    tool_input: { command: options.command, writer: saved.threadId, installed,
-      promptSha256: createHash('sha256').update(prompt).digest('hex') },
-  };
-  const result = applyHookOverride(event, { hookSpecificOutput: { hookEventName: 'PreToolUse',
-    permissionDecision: 'deny', permissionDecisionReason: reason } }, { runtime: actor.runtime, interactive: false, env: { HOME: home } });
-  return result?.hookSpecificOutput?.permissionDecisionReason ?? null;
-}
-
 async function runControlled(client, options, { warn = (text) => console.error(`codex-session: ${text}`), ...dependencies } = {}) {
   let saved = loadState(options.stateDir, options.name);
   const fresh = options.command === 'fresh';
@@ -862,6 +891,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     if (!saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
     return interruptSession(client, options, saved, dependencies);
   }
+  if (options.command === 'rebind') return rebindWriter(client, options, saved, dependencies);
   let prompt = readFileSync(options.promptFile, 'utf8');
   let mechanicalDispatch = false;
   let beginIdleReload = false;
@@ -903,16 +933,11 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     const stale = loadedSkillEvidenceProblem(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const recoverable = reloadableSkill(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const mechanical = isSkillReload(prompt);
+    if (mechanical && stale && !recoverable) throw new Error(stale);
     const migration = stale && recoverable && options.command === 'turn' && !saved.reload;
     beginIdleReload = Boolean(migration && !mechanical);
-    const deferFreshness = Boolean(stale && recoverable && options.command === 'steer' && !mechanical && !saved.reload);
-    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, deferFreshness });
-    if (problems.length) throw new Error(problems.join('; ') + (stale ? `; use ${recoveryCommand(options.name)}` : ''));
-    if (deferFreshness) {
-      const reason = approvedStaleSteer({ saved, options, pluginRoot, prompt, reason: `${stale}; use ${recoveryCommand(options.name)}`,
-        approvalEnv: dependencies.approvalEnv });
-      if (reason) throw new Error(reason);
-    }
+    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
+    if (problems.length) throw new Error(problems.join('; '));
     if (migration) {
       const originalProblems = promptProblems({ loadedSkill: loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged) },
         prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });

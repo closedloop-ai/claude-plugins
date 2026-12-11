@@ -73,7 +73,9 @@ test("replay uses the configured base even when origin/HEAD resolves", async t =
   const pr = pluginChange(t);
   pr.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   pr.git("config", "vibe.baseRef", "integration");
-  pr.git("update-ref", "refs/remotes/origin/integration", pr.head);
   const { replayTarget } = await import("./refusing-check-replay.mjs");
-  assert.deepEqual(replayTarget(pr.worktree, pr.head, ["refusalReplayProblem"]).refusals, { refusalReplayProblem: [] });
+  const replay = () => replayTarget(pr.worktree, pr.head, ["e2eGateProblems"]);
+  assert.throws(replay, /integration/);
+  pr.git("update-ref", "refs/remotes/origin/integration", pr.head);
+  assert.deepEqual(replay().refusals, { e2eGateProblems: [] });
 });

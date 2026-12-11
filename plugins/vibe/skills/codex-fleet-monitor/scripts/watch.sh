@@ -156,9 +156,9 @@ if [[ -n $prepared_gap && $written_gap == "$prepared_gap" ]]; then base_gap=$wri
 if [ -s $W/last-snapshot.txt ]; then
   base_fleet=$(sed '/^watch-gap /d' "$W/last-snapshot.txt")
 else
-  snapshot; base_fleet=$fleet
+  snapshot; base_fleet=$(printf "%s\n" "$fleet" | sed '/^board INCIDENT /d')
   if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$fleet" "" reset || exit 2; fi
-  acknowledge "$now" || exit 1
+  acknowledge "$(printf "%s\n" "$now" | sed '/^board INCIDENT /d')" || exit 1
 fi
 base_key=$(snapshot_key "$base_fleet")
 for tick_number in $(seq 1 $T); do
@@ -232,7 +232,7 @@ for tick_number in $(seq 1 $T); do
     # Once the gap event starts, finish its output and retirement before a catchable stop can end this arm.
     if (( gap_changed )); then trap '' TERM HUP INT; fi
     echo EVENT || exit 1
-    if (( key_changed )); then diff <(echo "$before_other") <(echo "$now_other") | grep '^[<>]'; fi
+    if (( key_changed )); then diff <(echo "$before_other") <(echo "$now_other") | grep '^[<>]' | sed '/^< board INCIDENT /d'; fi
     if (( fleet_changed )) && [[ -n $usage_events ]]; then print -r -- "$usage_events"; fi
     if (( gap_changed )); then
       # A successful gap write only needs a same-filesystem rename. A failed write leaves the preparation in place.

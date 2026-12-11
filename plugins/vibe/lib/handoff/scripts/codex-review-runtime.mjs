@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { finalBodyLines, finalMarker, read as readHelpers, readHelperInput, registrationFingerprint, resolveHelperBrief } from "../../fleet-orchestrator/scripts/helpers.mjs";
+import { finalBodyLines, finalMarker, read as readHelpers, readHelperInput, registrationFingerprint, resolveHelperBrief, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { assembleProviderText, sessionBinding } from "../../vibe/scripts/provider.mjs";
 import { evidenceArray } from "./handoff-evidence.mjs";
@@ -24,6 +24,11 @@ function connectReviewProxy(discover, connect, resolveCli = findCli) {
   const codex = resolveCli("codex");
   if (!codex) throw new Error("Could not find a Codex executable on PATH or in the ChatGPT app bundle");
   return connect(discover(codex), codex);
+}
+
+/** Admit roles that use the managed source and finding receipt, excluding visual-only critics. */
+function isSupportedReceiptRole(resolveReviewRole, role) {
+  try { return role !== "visual-qa-critic" && resolveReviewRole(role) === role; } catch { return false; }
 }
 
 /** Open the independent receipt reader's proxy connection. */
@@ -145,14 +150,14 @@ export async function launchQaGuide(input, openClient = managedReviewClient, res
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
 export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory } = {}) {
-  const { REVIEW_ROLES, nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
+  const { nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
   const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
     throw new Error(`Unknown reviewer effort: ${input.effort}. Use one of ${REASONING_EFFORTS.join(", ")}`);
   }
   input = { ...input, role: resolveReviewRole(input.role) };
   const critic = input.role === "visual-qa-critic";
-  if (!critic && !REVIEW_ROLES.includes(input.role)) throw new Error("Unknown native review role: " + input.role);
+  if (!critic && !isSupportedReceiptRole(resolveReviewRole, input.role)) throw new Error("Unknown native review role: " + input.role);
   if (critic !== Boolean(input.agentDefinition)) throw new Error("Only visual-qa-critic runs require --agent-definition <repo-agent-file>");
   const { runTurn, parseGenericCallback, EVENT_PREFIX } =
     await import("../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs");
@@ -275,13 +280,13 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
 
 /** Record the coordinator's acceptance and capture the native receipt using its registered report. */
 export async function acceptManagedReviewer(input, runtimeRead = readCodexReviewTurn) {
-  const { captureNativeReviewReceipt, REVIEW_ROLES } = await import("./review-receipts.mjs");
+  const { captureNativeReviewReceipt, resolveReviewRole } = await import("./review-receipts.mjs");
   const orchDir = realpathSync(resolveWorkDir(input.orchDir).dir);
   const helper = readHelpers(orchDir)[input.helper];
   const report = realpathSync(input.report);
   const directory = path.dirname(report);
   if (!helper?.finalizedAt || helper.abandonedAt || helper.loadedSkill?.runtime !== "codex" ||
-      !REVIEW_ROLES.includes(helper.role) || helper.finalReportPath !== report ||
+      !isSupportedReceiptRole(resolveReviewRole, helper.role) || helper.finalReportPath !== report ||
       path.dirname(directory) !== orchDir || !path.basename(directory).startsWith("codex-review-") || path.basename(report) !== "report.json") {
     throw new Error("Use the finalized report returned by this managed reviewer");
   }
@@ -289,4 +294,62 @@ export async function acceptManagedReviewer(input, runtimeRead = readCodexReview
   const receipt = path.join(directory, "receipt.json");
   await captureNativeReviewReceipt({ worktree: helper.worktree, orchDir, helperName: helper.name, outFile: receipt, role: helper.role }, runtimeRead);
   return { threadId: helper.workerId, receipt };
+}
+
+/** Add an answer to a finished managed review without replacing its original deliverable or receipt. */
+export async function followUpManagedReviewer(input, openClient = managedReviewClient) {
+  const orchDir = realpathSync(resolveWorkDir(input.orchDir).dir);
+  const matches = Object.values(readHelpers(orchDir)).filter(helper => helper.workerId === input.threadId && helper.kind === "reviewer"
+    && helper.loadedSkill?.runtime === "codex" && helper.finalizedAt && !helper.abandonedAt);
+  const [helper] = matches;
+  if (matches.length !== 1) throw new Error("Use the session ID of a finalized managed reviewer in this program");
+  const recordFile = realpathSync(helper.finalReportPath);
+  const directory = path.dirname(recordFile);
+  if (path.dirname(directory) !== orchDir || !path.basename(directory).startsWith("codex-review-") || path.basename(recordFile) !== "report.json") {
+    throw new Error("The finalized review report must be in this program's managed review directory");
+  }
+  const { report, capabilities } = verifiedFinalReport(helper, recordFile, undefined, undefined, { stopping: true });
+  const reads = evidenceArray(capabilities);
+  if (reads.some(capability => capability.access !== "read")) throw new Error("Reviewer follow-ups require read-only capabilities");
+  const question = readHelperInput(resolveHelperBrief(orchDir, input.brief)).text.trim();
+  if (!question) throw new Error("Reviewer follow-up prompt is empty");
+  const { createTurnCollector } = await import("../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs");
+  const worktree = realpathSync(helper.worktree);
+  const threadId = helper.workerId;
+  const client = await openClient();
+  let collector;
+  try {
+    const { thread: saved } = await client.request("thread/read", { threadId, includeTurns: false });
+    if (!reviewerThreadMatches(saved, threadId, worktree) || !["idle", "notLoaded"].includes(saved.status?.type)) {
+      throw new Error("The finalized reviewer thread must be idle in its recorded worktree");
+    }
+    const { thread } = await client.request("thread/resume", { threadId, cwd: worktree, sandbox: "read-only", approvalPolicy: "never" });
+    if (!reviewerThreadMatches(thread, threadId, worktree) || thread.status?.type !== "idle") {
+      throw new Error("The finalized reviewer thread must be idle in its recorded worktree");
+    }
+    collector = createTurnCollector(client, threadId, 10 * 60 * 1000);
+    const scope = reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.";
+    const text = `Answer this follow-up to your completed review. Stay read-only and make no changes. ${scope}\n\n${question}`;
+    const { turn } = await client.request("turn/start", { threadId, cwd: worktree, approvalPolicy: "never", sandboxPolicy: { type: "readOnly" },
+      input: [{ type: "text", text, text_elements: [] }] });
+    if (!turn?.id) throw new Error("App Server did not return a reviewer follow-up turn ID");
+    let answer = await collector.wait(turn.id);
+    if (!answer.trim()) {
+      const completed = await readCodexTurnItems(threadId, turn.id, client);
+      if (!reviewerThreadMatches(completed.thread, threadId, worktree)) throw new Error("The follow-up turn belongs to another reviewer checkout");
+      answer = completed.items.findLast(item => item.type === "agentMessage" && item.phase === "final_answer")?.text ?? "";
+    }
+    if (!answer.trim()) throw new Error("Reviewer follow-up returned no final answer");
+    const record = path.join(directory, `follow-up-${randomUUID()}.json`);
+    writeFileSync(record, JSON.stringify({ threadId, turnId: turn.id, reviewTurnId: report.completion.turnId, question, answer }, null, 2) + "\n",
+      { flag: "wx", mode: 0o600 });
+    return { threadId, turnId: turn.id, record, answer };
+  } finally {
+    collector?.close();
+    client.close();
+  }
+}
+
+function reviewerThreadMatches(thread, threadId, worktree) {
+  return thread?.id === threadId && typeof thread.cwd === "string" && path.isAbsolute(thread.cwd) && realpathSync(thread.cwd) === worktree;
 }

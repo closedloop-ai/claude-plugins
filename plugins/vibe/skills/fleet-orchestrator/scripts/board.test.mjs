@@ -361,14 +361,11 @@ test('F05 an active standalone legacy PR needs ticket reconciliation before anot
   assert.match(run([dir, 'writer', 'next', '--tickets', 'ISS-1', '--repo', 'o/r']).stderr, /reconcile the tickets of writer legacy/);
 });
 
-test('scope delivery refuses stale loaded instructions and deleted plugin scripts', (t) => {
+test('scope delivery accepts stale loaded instructions and refuses deleted plugin scripts', (t) => {
   const dir = tempDir(t);
   writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'old', loadedSkill: { ...actorLoad('same'), version: '1.0.85' }, harnesses: [] }));
-  let result = run([dir, 'deliver', 'stale', '--to', 'w1', '--text', 'continue']);
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /loaded 1\.0\.85/);
-  writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'new', loadedSkill: actorLoad('reloaded'), harnesses: [] }));
-  result = run([dir, 'deliver', 'missing', '--to', 'w1', '--text', 'run handoff/scripts/qa-merge-order.mjs']);
+  assert.equal(run([dir, 'deliver', 'stale', '--to', 'w1', '--text', 'continue']).status, 0);
+  const result = run([dir, 'deliver', 'missing', '--to', 'w1', '--text', 'run handoff/scripts/qa-merge-order.mjs']);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
   assert.equal(run([dir, 'deliver', 'valid', '--to', 'w1', '--text', 'run handoff/scripts/handoff-gate.mjs']).status, 0);

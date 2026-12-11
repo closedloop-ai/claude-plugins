@@ -133,6 +133,7 @@ import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
+import { incidentAlerts } from "./incident.mjs";
 import { pushProofLines } from "./push-proof.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
@@ -710,6 +711,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return { usage: usageProblems(rows), missing, signals: [...idle, ...(runtime ? [runtime] : [])] };
   };
   if (action === "watch-lines") {
+    for (const line of incidentAlerts(orchDir)) process.stdout.write(`board ${line}\n`);
     for (const line of missingHandoffs(board, orchDir, now)) process.stdout.write(`board ${line}\n`);
     for (const line of capacity().signals) process.stdout.write(`board ${line}\n`);
     for (const line of unreadyCommits(board, pushedHeads(board, values.pushed ?? []))) process.stdout.write(`board ${line}\n`);
@@ -724,6 +726,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return 0;
   }
   if (action === "status") {
+    for (const line of incidentAlerts(orchDir)) process.stdout.write(`${line}\n`);
     const ticketFindings = trackerBound() ? liveTicketStatusFindings(readStatusSnapshot(path.join(orchDir, "status-audit.json")), board.units, board.writers) : [];
     for (const finding of ticketFindings) process.stdout.write(ticketStatusLine(finding) + "\n");
     const pushed = pushedHeads(board, values.pushed ?? []);

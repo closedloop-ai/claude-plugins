@@ -3,13 +3,13 @@
 // managed Codex App Server thread plus its helper-owned FINAL artifact.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { EVENT_PREFIX, parseGenericCallback } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
 import { absoluteGitDir } from "../../vibe/scripts/session-record.mjs";
-import { sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
@@ -18,22 +18,26 @@ import { reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs
 import { codexGraphSetupProblem, readCodexReviewTurn } from "./codex-review-runtime.mjs";
 import { exitOnProviderBroken } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 
 export const REVIEW_ROLES = Object.freeze([
   "vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker",
 ]);
 
+const SUPPORTED_ROLES = [...REVIEW_ROLES, DATABASE_REVIEW_ROLE];
+
 const ROLE_ALIASES = Object.freeze({
+  database: DATABASE_REVIEW_ROLE,
   verifier: "vibe-verify-worker", guardrails: "vibe-guardrails-reviewer", adversarial: "vibe-adversarial-reviewer",
   storybook: "vibe-storybook-decomposer",
 });
 
 /** The agent a review `--role` names: its agent name, that name without `vibe-`, or a short role such as `verifier`. */
 export function resolveReviewRole(role) {
-  if (role === "visual-qa-critic" || REVIEW_ROLES.includes(role)) return role;
-  const resolved = ROLE_ALIASES[role] ?? REVIEW_ROLES.find((name) => name === `vibe-${role}`);
+  if (role === "visual-qa-critic" || SUPPORTED_ROLES.includes(role)) return role;
+  const resolved = ROLE_ALIASES[role] ?? SUPPORTED_ROLES.find((name) => name === `vibe-${role}`);
   if (resolved) return resolved;
-  const accepted = ["visual-qa-critic", ...REVIEW_ROLES, ...Object.keys(ROLE_ALIASES)];
+  const accepted = ["visual-qa-critic", ...SUPPORTED_ROLES, ...Object.keys(ROLE_ALIASES)];
   throw new Error(`Unknown review role: ${role}. Use one of ${accepted.join(", ")}`
     + (role === "reviewer" ? "; reviewer is ambiguous: name guardrails or adversarial" : ""));
 }
@@ -78,7 +82,7 @@ export function graphCalls(result, trace) {
 
 /** Capture one mandatory reviewer's actual launcher result and graph trace. */
 export function captureReviewReceipt({ worktree, resultFile, outFile, role, takeover: expected }) {
-  if (!REVIEW_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
+  if (!SUPPORTED_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
   const resultEvidence = readEvidence(resultFile);
   const result = evidenceObject(resultEvidence);
   if (result.runtime !== "claude" || result.agentName !== role || result.status !== "DONE" || !result.sessionId || !result.requestId || !result.tracePath) {
@@ -111,6 +115,7 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
     requestId: result.requestId, graphStatus: result.graphToolAliases.length === 0 ? "unavailable" : "used",
     graphCalls: usedGraphCalls, findings: result.data.findings, ...(result.data.questions ? { questions: result.data.questions } : {}), model: facts.model, ...(takeover ? { takeover } : {}) };
   writeFileSync(outFile, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
+  rememberDatabaseReview(worktree, receipt);
   return receipt;
 }
 
@@ -156,7 +161,7 @@ export function nativeReviewResult(bodyLines, helper, completion) {
 
 /** Capture a Codex-native helper's private FINAL artifact through its owning helper ledger. */
 export async function captureNativeReviewReceipt({ worktree, orchDir, helperName, outFile, role }, runtimeRead = readCodexReviewTurn) {
-  if (!REVIEW_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
+  if (!SUPPORTED_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
   const helper = readHelpers(orchDir)[helperName];
   if (!helper?.acceptedAt || helper.name !== helperName || helper.role !== role || helper.workerId === undefined) throw new Error(`${role}: native helper has no accepted owner and canonical role`);
   if (helper.loadedSkill?.runtime !== "codex" || realpathSync(worktree) !== realpathSync(helper.worktree)) throw new Error(`${role}: native helper belongs to another worktree or runtime`);
@@ -207,6 +212,7 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
       current.runtimeEvidence = runtimeEvidence;
       writeHelpers(orchDir, ledger);
     }
+    rememberDatabaseReview(worktree, complete);
     return complete;
   } finally { unlock(); }
 }
@@ -223,17 +229,49 @@ function publishObject(file, value, expected) {
 
 const OWNER_CHANGED = "native FINAL owner or evidence changed";
 
+function databaseReviewDir(worktree) {
+  return path.join(absoluteGitDir(worktree), "vibe-database-reviews");
+}
+
+function rememberDatabaseReview(worktree, receipt) {
+  if (receipt.role !== DATABASE_REVIEW_ROLE) return;
+  const key = createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
+  writeAtomic(path.join(databaseReviewDir(worktree), `${key}.json`), receipt);
+}
+
+/** Recheck recorded blocking findings on ancestors of this exact branch head. */
+export function previousDatabaseFindings(worktree, base, current, git) {
+  const directory = databaseReviewDir(worktree);
+  if (!existsSync(directory)) return [];
+  const findings = new Map();
+  for (const file of readdirSync(directory)) {
+    if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+    const receipt = evidenceObject(readEvidence(path.join(directory, file)));
+    const head = receipt.source?.head;
+    if (!/^[a-f0-9]{40}$/.test(head ?? "") || head === base) continue;
+    if (git("merge-base", head, current).trim() !== head || git("merge-base", base, head).trim() !== base) continue;
+    const verified = reviewReceiptProblems([receipt], receipt.source, { roles: [DATABASE_REVIEW_ROLE], worktree });
+    if (verified.problems.length) throw new Error(verified.problems.join(", "));
+    for (const finding of verified.findings) {
+      if (finding.blocking) findings.set(finding.id, { ...finding, observedHead: head });
+    }
+  }
+  return [...findings.values()];
+}
+
+
 /** Verify every mandatory role and collect its actual findings on the current source. */
-export function reviewReceiptProblems(receipts, source, { reusableRoles = new Set(), worktree } = {}) {
+export function reviewReceiptProblems(receipts, source, { reusableRoles = new Set(), worktree, roles = REVIEW_ROLES } = {}) {
   if (!Array.isArray(receipts)) return { problems: ["review receipts must be a list"], findings: [] };
-  const problems = receipts.some((receipt) => !REVIEW_ROLES.includes(receipt?.role)) ? ["review receipts include an unvalidated role"] : [];
+  const problems = receipts.some((receipt) => !roles.includes(receipt?.role)) ? ["review receipts include an unvalidated role"] : [];
   const findings = [];
-  for (const role of REVIEW_ROLES) {
+  for (const role of roles) {
     const matched = receipts.filter(receipt => receipt?.role === role);
     if (matched.length !== 1) { problems.push(`${role}: need exactly one current launcher receipt`); continue; }
     const receipt = matched[0];
     if (worktree && receipt.worktree !== realpathSync(worktree)) { problems.push(`${role}: receipt belongs to another worktree`); continue; }
     if (!validSourceIdentity(receipt.source)
+      || (role === DATABASE_REVIEW_ROLE && !sameSource(receipt.source, source))
       || (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(role))) problems.push(`${role}: review source differs from current source`);
     problems.push(...unmatchedQuestionProblems(receipt.questions).map(problem => `${role}: ${problem}`));
     if (receipt.kind === "native-final") {

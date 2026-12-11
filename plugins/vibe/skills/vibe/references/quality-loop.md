@@ -377,6 +377,16 @@ Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path
 before coding. Plan publication runs the same structural check. Reviewers verify
 that the comparison matches the code and that the reasons hold.
 
+When that check reports `databaseReview`, dispatch its read-only database
+reviewer on the local plans before implementation. Include the plan files
+and the exact `finding` from the check in the brief. The reviewer returns
+that advisory finding only after reviewing this version without unresolved
+design blockers. Capture its launcher receipt at the reported `receipt`
+path. Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs
+check-database-design --worktree "<wt>"` and report any blocking findings to
+the writer. Repeat after each material plan change and run the database
+review again on the final committed head.
+
 <!-- generic: local-plan -->
 Write the technical plan at the `plan` path
 `node scripts/local-plans.mjs paths --worktree "<wt>" --request-id <request-id>`

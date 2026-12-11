@@ -6,7 +6,6 @@ import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-eviden
 import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { localPlanPaths } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { gatePath } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
-import { prCreateGuard } from "../../../hooks/pr-create-guard.mjs";
 import { bindProviderInProcess, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
 import { overflowSession } from "./visual-qa-overflow-test-fixture.mjs";
 import { criteriaSession, NO_VERDICT, TICKET } from "./visual-qa-overflow-criteria-test-fixture.mjs";
@@ -19,21 +18,12 @@ test("ISS-14883 AC-7 a criterion of the ticket or a member body verifies at the 
   for (const id of ["AC-1", "ISS-1:AC-1"]) {
     const file = session.findings(session.base, `intended: ${id}`);
     assert.equal(await session.gate(file), "", `the gate verifies ${id} from the bodies it was given`);
-    assert.deepEqual(await session.later(file), { merge: "", create: "", board: "", remoteBoard: "" }, id);
+    assert.deepEqual(await session.later(file), { merge: "", board: "", remoteBoard: "" }, id);
     const brief = session.brief(file, "--worktree", session.worktree, ...session.bodies);
     assert.equal(brief.status, 0, `the brief verifies ${id} from the bodies it was given: ${brief.stderr}`);
     const bare = session.brief(file, "--worktree", session.worktree);
     assert.match(bare.stderr, /unintended overflow.*no ticket body given holds that criterion \(--ticket, --member\)/, "with no body the brief refuses, whatever the gate recorded");
   }
-});
-
-test("ISS-14883 AC-7 the PR-create guard takes a gated criterion with the gate's witness and no override", async (t) => {
-  const session = criteriaSession(t);
-  appendFileSync(seedAlignedDecisionTable(session.worktree), "\n| DT-BOARD-2 | The board scrolls |\n");
-  const file = session.findings(session.base, "intended: AC-1");
-  assert.equal(await session.gate(file), "");
-  assert.equal(prCreateGuard({ cwd: session.worktree, session_id: process.env.CLAUDE_CODE_SESSION_ID, transcript_path: null,
-    tool_input: { command: `gh pr create --base main --title "ISS-123: Board" --body-file ${path.join(session.root, "gate-body.md")}` } }), null);
 });
 
 test("ISS-14883 AC-7 a criterion no body holds is refused by every reader", async (t) => {
@@ -63,7 +53,7 @@ test("ISS-14883 AC-7 a gated criterion is refused once the gate record names ano
   rmSync(witness);
   await session.refused(file, NO_VERDICT, "a missing record");
   writeFileSync(witness, saved);
-  assert.deepEqual(await session.later(file), { merge: "", create: "", board: "", remoteBoard: "" }, "the untouched record is accepted again");
+  assert.deepEqual(await session.later(file), { merge: "", board: "", remoteBoard: "" }, "the untouched record is accepted again");
 });
 
 test("ISS-14883 AC-7 with no branch only the recorded verdict is denied; rows, base captures and findings with no disposition still verify", async (t) => {
@@ -76,18 +66,18 @@ test("ISS-14883 AC-7 with no branch only the recorded verdict is denied; rows, b
   for (const round of record.rounds) for (const capture of round.captures) capture.overflow.entries = [];
   writeFileSync(plain, JSON.stringify(record));
   const local = async (file) => {
-    const { create, board } = await session.later(file);
-    return { create, board };
+    const { board } = await session.later(file);
+    return { board };
   };
   session.git("checkout", "-q", "--detach");
   assert.equal(await session.gate(criterion), "", "a detached gate still verifies the criterion itself");
   for (const [reader, refusal] of Object.entries(await local(criterion))) assert.match(refusal, NO_VERDICT, `${reader}: a record with no branch and a caller with none never match`);
-  for (const [why, file] of Object.entries({ row, captured, plain })) assert.deepEqual(await local(file), { create: "", board: "" }, `${why}, detached, with a branchless record`);
+  for (const [why, file] of Object.entries({ row, captured, plain })) assert.deepEqual(await local(file), { board: "" }, `${why}, detached, with a branchless record`);
   session.git("checkout", "-q", "vibe/board");
   for (const branch of ["", null, undefined]) {
     const witness = JSON.parse(readFileSync(gatePath(session.worktree), "utf8"));
     writeFileSync(gatePath(session.worktree), JSON.stringify({ ...witness, branch }));
-    for (const [why, file] of Object.entries({ row, captured, plain })) assert.deepEqual(await local(file), { create: "", board: "" }, `${why} with a record that names no branch`);
+    for (const [why, file] of Object.entries({ row, captured, plain })) assert.deepEqual(await local(file), { board: "" }, `${why} with a record that names no branch`);
   }
 });
 
@@ -121,7 +111,7 @@ test("ISS-14883 AC-7 a criterion id the decision table holds only under Current 
   writeFileSync(table, "## Current Code\n| AC-1 | existing |\n## Intended Change\n| DT-BOARD-2 | designed |\n");
   const refusal = /unintended overflow.*AC-1, which the session decision table does not hold/;
   const later = await session.later(file);
-  for (const reader of ["create", "board"]) assert.match(later[reader], refusal, reader);
+  for (const reader of ["board"]) assert.match(later[reader], refusal, reader);
   assert.match(session.brief(file, "--worktree", session.worktree, ...session.bodies).stderr, refusal);
   assert.match(await session.gate(file), refusal);
 });
@@ -140,17 +130,17 @@ test("ISS-14883 AC-7 the criteria of a member the session did not record verify 
   assert.match(session.brief(recorded, ...session.bodies).stderr, /cannot be verified without the session decision table/, "with no worktree the brief verifies no criterion");
 });
 
-test("ISS-14883 AC-7 the PR-create guard and a local board row never take a recorded verdict for a table row", async (t) => {
+test("ISS-14883 AC-7 a local board row never takes a recorded verdict for a table row", async (t) => {
   const session = criteriaSession(t);
   const file = session.findings(session.base, "intended: DT-BOARD-2");
   assert.equal(await session.gate(file), "");
   const table = localPlanPaths(session.worktree).decisionTable;
   writeFileSync(table, "| DT-BOARD-3 | designed |\n");
   let later = await session.later(file);
-  for (const reader of ["create", "board"]) assert.match(later[reader], /DT-BOARD-2, which the session decision table does not hold/, `${reader}: the row left the table`);
+  for (const reader of ["board"]) assert.match(later[reader], /DT-BOARD-2, which the session decision table does not hold/, `${reader}: the row left the table`);
   rmSync(table);
   later = await session.later(file);
-  for (const reader of ["create", "board"]) assert.match(later[reader], /cannot be verified without the session decision table/, `${reader}: the table is gone`);
+  for (const reader of ["board"]) assert.match(later[reader], /cannot be verified without the session decision table/, `${reader}: the table is gone`);
 });
 
 test("ISS-14883 AC-7 the gate binds the ticket bytes a citation was read from, so a body that changes during the run is refused afterwards", async (t) => {

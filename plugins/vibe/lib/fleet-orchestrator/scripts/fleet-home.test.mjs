@@ -246,7 +246,7 @@ test('resume refuses a stale loaded skill until the current installed release is
   run(['start', 'p1', '--shape', 'one-writer', '--home', home]);
   const program = path.join(home, 'programs', 'p1');
   writeFileSync(path.join(program, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'codex', checkedAt: 'then', loadedSkill: { ...actorLoad('same-chat'), version: '1.0.85' }, harnesses: [] }));
-  assert.match(run(['resume', '--home', home]).stdout, /PLUGIN-RELOAD-REQUIRED: target actor loaded 1\.0\.85/);
+  assert.match(run(['resume', '--home', home]).stdout, /PLUGIN-SKILL-STALE: target actor loaded 1\.0\.85/);
   writeFileSync(path.join(program, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'codex', checkedAt: 'now', loadedSkill: actorLoad('new-chat'), harnesses: [] }));
   assert.match(run(['resume', '--home', home]).stdout, /^PLUGIN-VERSION current at now/m);
 });

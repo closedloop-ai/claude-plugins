@@ -54,6 +54,8 @@ the model its trace shows the CLI ran; a launcher input with `"reviewModel":
 "claude-fable-5-2"` runs a review role on Fable 5.2.
 For a native Codex reviewer or verifier, run `node ../vibe/scripts/dist/codex-reviewer.mjs run --orch-dir <dir> --helper <fresh-name> --worktree <wt> --role <agent> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`. It registers a read-only managed App Server thread and returns its thread ID, deliverable and report. ROOT independently checks the findings, then runs the same entry with `accept --orch-dir <dir> --helper <name> --report <returned-report>` for the native receipt. A raw `codex exec` result cannot provide one.
 
+For a clarification from a finished Codex reviewer, run the same entry with `follow-up --orch-dir <dir> --session-id <thread-id> --brief <file>`. It sends one read-only turn and saves the answer beside the original report.
+
 Use `run --detach` to outlive the launcher. `status --orch-dir <dir> --review-dir <returned directory>` reports the owned process, completed report, or terminal failure reason.
 The receipt gate rechecks
 the owning helper ledger, role definition, source, completion marker,
@@ -67,7 +69,27 @@ after a source change, then capture its new result; an old source receipt
 cannot pass. Pass the four receipts (guardrails, adversarial, Storybook
 decomposer and final verifier), criteria audit and matrix paths, and verifier evidence path to
 the PR worker. A hand-written empty findings list is never a receipt. Any
-current blocking finding prevents the PR, even if someone marks it waived.
+current blocking finding prevents the PR until the applicable reviewer
+verifies the correction.
+
+Before opening a database PR, the orchestrator runs
+`node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>" --body "<pr-body>"`.
+For a database change, dispatch `vibe-database-reviewer` on that exact head
+with the workload manifest, cost receipt and check report. Capture its
+receipt separately from the four handoff receipts. Run the same command
+with `review` in place of `check` and add
+`--receipt "<database-review-receipt>"` to verify the final specialist
+receipt and the dispositions for prior findings. Repeat the review after
+the source, workload or cost evidence changes.
+
+Report missing or stale cost evidence, incomplete workload coverage and
+unresolved findings as blocking review findings. Give the writer each
+finding's fix and exact command. Use the reported status and finding list
+to decide readiness before opening the PR. These checks run as part of
+the review workflow. Add the [Database change PR body section](database-pr-section.md)
+with the actual evidence and dispositions, and follow the
+[database evidence format](../../../lib/handoff/scripts/database-evidence.md).
+
 In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.
 
 After composing the final PR body, the PR worker runs `handoff-gate.mjs`

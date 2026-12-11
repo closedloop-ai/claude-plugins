@@ -9,7 +9,6 @@ import { bindProvider, bindProviderInProcess, PROVIDER_REPO_REMOTE } from '../..
 import { acceptRemoteCritic, fixture, NEEDS_APP } from './writer-placement-test-fixture.mjs';
 import { ciRepository } from '../../../lib/handoff/scripts/full-ci-fixture.mjs';
 import { FULL_CI_GATE_SINCE } from '../../../lib/handoff/scripts/full-ci-check.mjs';
-import { prCreateGuard } from '../../../hooks/pr-create-guard.mjs';
 import { recordHookSkill } from '../../../hooks/hook-session-scope.mjs';
 
 bindProviderInProcess(after);
@@ -206,7 +205,7 @@ test('AC-9 a row refused for an unreadable kind is checked once re-registered wi
   }
 });
 
-test('class B a row with no pull request passes push-check on focused runs, and PR create asks for a CI decision', t => {
+test('class B a row with no pull request passes push-check on focused runs', t => {
   const { dir, run } = program(t, ['ISS-1']);
   const r = ciRepository(t, { worktree: path.join(dir, 'ci-wt') });
   r.git('update-ref', 'refs/remotes/origin/main', r.git('rev-parse', 'main'));
@@ -218,14 +217,9 @@ test('class B a row with no pull request passes push-check on focused runs, and 
   assert.equal(pushed.status, 0, pushed.stdout);
   assert.match(pushed.stdout, /^READY w /m);
   assert.doesNotMatch(pushed.stdout, /CI-NOT-RUN/);
-  const home = hookHome(t, 'fleet-no-pr');
-  const create = () => prCreateGuard({ cwd: r.worktree, session_id: 'fleet-no-pr', transcript_path: null, tool_input: { command: 'gh pr create --base main --fill' } }, home);
-  assert.match(create()?.reason ?? '', /CI decision required for [0-9a-f]{12}\. Missing witnessed checks: plugin-version-bump, node-tests/);
-  r.record(r.lanes.map(({ command }) => command));
-  assert.equal(create(), null);
 });
 
-test('9(b) push-check asks a row for its e2e runs only once its pull request was opened at or after the gate, and PR create asks it before', t => {
+test('9(b) push-check asks a row for its e2e runs only once its pull request was opened at or after the gate', t => {
   const { dir, run } = program(t, ['ISS-1']);
   const wt = path.join(dir, 'e2e-wt');
   mkdirSync(path.join(wt, 'scripts'), { recursive: true });
@@ -257,9 +251,6 @@ test('9(b) push-check asks a row for its e2e runs only once its pull request was
   const noPr = run('push-check', 'w', '--head', head);
   assert.equal(noPr.status, 0, noPr.stdout);
   assert.doesNotMatch(noPr.stdout, /E2E-NOT-RUN/);
-  const home = hookHome(t, 'fleet-e2e');
-  const create = prCreateGuard({ cwd: wt, session_id: 'fleet-e2e', transcript_path: null, tool_input: { command: 'gh pr create --base main --fill' } }, home);
-  assert.match(create?.reason ?? '', /the required web e2e lane, in full, has no local run receipt/, 'PR create asks the row push-check let through');
   opened('2026-12-01T00:00:00Z');
   const registered = run('writer', 'w', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'acme/app');
   assert.equal(registered.status, 0, registered.stderr + registered.stdout);
@@ -303,10 +294,3 @@ test('class B push-check keeps a pull request opened before the full CI gate on 
 });
 
 /** A hook home where conversation `session` runs the fleet orchestrator with the provider bound. */
-function hookHome(t, session) {
-  const home = mkdtempSync(path.join(tmpdir(), 'pr-create-home-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  recordHookSkill(session, 'vibe:fleet-orchestrator', home);
-  bindProvider(home, { conversation: session });
-  return home;
-}

@@ -25,7 +25,6 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 const { decideCloudPlacement } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-placement.mjs");
 const { abandonDispatch, cloudPrProblem, codexStatus, completeFromCommit, followupClaude, generateBrief, hydrateCloudRequest, importFromGit, importResult, pollTask, readyForPr, recordCloudEvidence, refreshImportWitness, remoteTrigger, startClaude, startCodex, validateRequest, verifyAuthor } = await vibeCore("lib/vibe/scripts/cloud-worker.mjs");
 const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { prCreateGuard } = await vibeCore("hooks/pr-create-guard.mjs");
 const { captureReviewReceipt, REVIEW_ROLES } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const PLACEMENT = 'Delivery placement: unrelated: no in-flight unit owns this standalone fixture change.\n';
@@ -641,10 +640,6 @@ test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table h
   gitAt(worktree, 'switch', 'vibe/iss-13804-cloud-dispatch');
   const request = { ...sourcedCloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' };
   const receipt = completedReceipt(request, gitDir, 'run_1', { runId: 'run_1', sessionId: 'session_1' });
-  const preImportBody = path.join(gitDir, 'pre-import-body.md');
-  writeFileSync(preImportBody, 'PR body\n');
-  const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${preImportBody}` } };
-  assert.match(prCreateGuard(event)?.reason ?? '', /no imported source witness/);
   const before = gitAt(worktree, 'rev-parse', 'HEAD');
   const table = seedAlignedDecisionTable(worktree);
   const aligned = readFileSync(table, 'utf8');
@@ -749,7 +744,7 @@ test('ISS-14039: a Claude import accepts a Codex or trace-proven Fable 5.2 revie
 });
 
 test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.log', async (t) => {
-  const { worktree, gitDir, remote } = vibeFixture();
+  const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   const request = sourcedCloudRequest(worktree);
   const receipt = completedReceipt(request, gitDir, 'task_abc');
@@ -784,15 +779,11 @@ test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.
   const reviews = claudeReviewReceipts(worktree, gitDir);
   recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
   refreshImportWitness(worktree, { bodyFile });
-  placementReady(t, worktree, remote);
-  const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
-  assert.equal(prCreateGuard(event), null, 'the actual PR hook admits the imported source after handoff and an independent Claude review');
   writeFileSync(path.join(worktree, 'existing.txt'), 'changed after review\n');
-  assert.match(prCreateGuard(event)?.reason ?? '', /cloud import witness is stale for the current source/);
 });
 
 test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted-tests ruling refreshes and opens its PR without an override', (t) => {
-  const { worktree, gitDir, remote } = vibeFixture();
+  const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   const request = sourcedCloudRequest(worktree);
   const receipt = completedReceipt(request, gitDir, 'task_ruled');
@@ -821,21 +812,17 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
     return { status: 0, stdout: JSON.stringify({ ok: problems.length === 0, blocking: { prBody: true, prEvidence: problems.length === 0 } }), stderr: '' };
   };
   const gate = (rulings) => recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: runsFile, rulings, receipts, ...ticketInputs(gitDir) }, { runScript });
-  const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
   assert.throws(() => gate(undefined), /did not pass body and verifier evidence checks/, 'the cited ruling is unverified without its rulings file');
   assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: handoff gate has not passed/);
   gate(rulingsFile);
   refreshImportWitness(worktree, { bodyFile });
   assert.equal(cloudPrProblem(worktree, { bodyFile }), null);
-  placementReady(t, worktree, remote);
-  assert.equal(prCreateGuard(event), null, 'the PR opens with no gate override in its body');
   writeFileSync(rulingsFile, RULINGS.replace('TARGETED inventory', 'full suites'));
-  assert.match(prCreateGuard(event)?.reason ?? '', /handoff rulings evidence changed/, 'the witness binds the rulings file it was judged with');
   assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: handoff rulings evidence changed/);
 });
 
 test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refreshes and opens its PR when the PR title names them', (t) => {
-  const { worktree, gitDir, remote } = vibeFixture();
+  const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   // What `vibe-sessions.mjs touch --member-ticket` leaves on the session record.
   writeSessionRecord(worktree, { ...readSessionRecord(worktree), memberTickets: ['ISS-13805', 'ISS-13806'] });
@@ -866,10 +853,6 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   assert.equal(readyForPr(request, { bodyFile, title }).ready, true);
   assert.equal(readyForPr(request, { bodyFile, title: oneMember }).ready, true);
 
-  placementReady(t, worktree, remote);
-  const create = (prTitle) => prCreateGuard({ cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --title "${prTitle}" --body-file ${bodyFile}` } });
-  assert.equal(create(title), null, 'the PR hook admits the import with no gate override in its body');
-  assert.equal(create(oneMember), null, 'member tickets fit in the body without consuming the PR title');
 });
 
 /** One clean Claude launcher receipt per handoff review role, captured on the worktree's current source. */
@@ -894,16 +877,3 @@ test("with no provider bound, a file in no known area is unknown and Desktop rel
   assert.equal(kindIn("db/migrations/001.sql"), "backend");
   assert.equal(kindIn("apps/prototypes/a/page.ts"), "other");
 });
-
-/** A GitHub-shaped origin (served by the local bare remote) and an empty fleet home, as the PR hook's placement check reads them. */
-function placementReady(t, worktree, remote) {
-  const url = 'https://github.com/acme/cloud-fixture.git';
-  gitAt(worktree, 'remote', 'set-url', 'origin', url);
-  gitAt(worktree, 'config', `url.${remote}.insteadOf`, url);
-  const previous = process.env.FLEET_HOME;
-  process.env.FLEET_HOME = path.join(mkdtempSync(path.join(tmpdir(), 'vibe-cloud-fleet-')), 'absent');
-  t.after(() => {
-    if (previous === undefined) Reflect.deleteProperty(process.env, 'FLEET_HOME');
-    else process.env.FLEET_HOME = previous;
-  });
-}

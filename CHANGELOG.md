@@ -4,6 +4,44 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.136
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 2462 words longer than v1.1.135. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15821: Ask a finished Codex reviewer a follow-up in its existing read-only thread and save the answer beside its original report.
+- ISS-15821: Rebind a finished fleet writer to the next ticket and branch after verifying the previous PR merged.
+
+#### Added
+
+- ISS-15819: Review database plans and the final committed source with a database specialist. Report gaps in caller coverage, cost measurements and finding dispositions before opening a database pull request.
+- ISS-15819: Record fleet incident observations and authorized worker stops. Add explicit review checks for revert feasibility, production caller containment and hotfix eligibility.
+
+#### Fixed
+
+- ISS-15821: Remove process hooks for worker launches, PR creation, ticket writes and questions. Report the loaded skill version without blocking ordinary steers after an update.
+- ISS-15821: Deliver steers during staggered updates and reload a writer that began in the checkout before its Vibe worktree existed.
+- ISS-15821: Record the ticket worker's tracker read so handoff can verify the live criterion behind an authorized path.
+- ISS-15819: Register the database reviewer with the worker model policy and use the repository comparison branch for incident hotfix checks.
+
+### vibe-closedloop-provider v1.0.17
+
+#### Added
+
+- Require the production-scale cost receipt for session attribution work and identify the attribution engine flag to measure.
+
+#### Changed
+
+- Update ticket-unit handoff guidance after removal of the PR creation hook.
+- ISS-15821: Check published ports before an E2E slot starts and identify containers, Compose projects, and prior owners when a kept stack still holds a port.
+
+### vibe-core v1.0.20
+
+#### Removed
+
+- ISS-15821: Drop the compatibility stubs for the retired process guards. Codex users may need to approve the hooks again.
+
 ### vibe v1.1.135
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 35 words longer than v1.1.134. The count excludes the generated ClosedLoop edition.

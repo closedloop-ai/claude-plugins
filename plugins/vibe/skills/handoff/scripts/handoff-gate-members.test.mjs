@@ -8,7 +8,6 @@ import { parseRunsEvidence, recordHandoffGate } from "./handoff-gate.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { prCreateGuard } = await vibeCore("hooks/pr-create-guard.mjs");
 const { gatePath, handoffGateProblem } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 import { bindProviderInProcess, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
 import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
@@ -217,23 +216,6 @@ test("with member tickets the gate needs a PR title while the body names every m
   writeFileSync(body, "Delivers ISS-123 and ISS-124.\n");
   gate("ISS-123, ISS-124: Group header counts");
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body, title: TITLE }), null);
-});
-
-test("at PR creation the hook accepts a lead-only title but still requires a title", (t) => {
-  const { worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
-  const runScript = (command, args, options) => (args[0].endsWith("criteria-audit.mjs") ? spawnSync(command, args, options)
-    : { status: 0, stdout: JSON.stringify(passingInventory), stderr: "" });
-  const ids = ["AC-1", "ISS-124:AC-1"];
-  recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(ids), matrix: matrix(ids), members: [`ISS-124=${member}`], title: TITLE, review: review(ids) }, { runScript });
-  const create = (titleArgs) => prCreateGuard({ cwd: worktree, transcript_path: null, tool_input: { command: `gh pr create --base main ${titleArgs} --body-file ${body}` } });
-  assert.equal(create(`--title "${TITLE}"`), null);
-  assert.equal(create(`--title="${TITLE}"`), null);
-  assert.equal(create(`-t "${TITLE}"`), null);
-  assert.equal(create(`-t"${TITLE}"`), null, "gh accepts a joined short flag");
-  assert.equal(create('-t"ISS-123: Group header counts"'), null);
-  assert.equal(create('--title "ISS-123: Group header counts"'), null);
-  assert.match(create("--fill")?.reason ?? "", /pass --title so the gate checks the PR names them/);
-  assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body }) === null, false, "without a title the gate is not satisfied");
 });
 
 test("an active session's gate refuses a body without one Delivery placement line before it records anything", (t) => {

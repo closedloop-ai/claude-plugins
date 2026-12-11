@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [codex-session.mjs options]
+# Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|rebind|recover-marker> <name> [codex-session.mjs options]
 #        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
@@ -57,7 +57,7 @@ case "$where" in
   *) usage ;;
 esac
 
-ship=(codex-fleet-monitor/scripts/liveness.mjs fleet-orchestrator/scripts/launch-check.mjs fleet-orchestrator/scripts/turn-end-check.mjs codex-fleet-monitor/scripts/watcher.mjs codex-fleet-monitor/scripts/thread-sidebar.mjs codex-fleet-monitor/scripts/work-dir.mjs fleet-orchestrator/scripts/codex-session.mjs fleet-orchestrator/scripts/fleet-remote-evidence.mjs fleet-orchestrator/scripts/skill-freshness.mjs fleet-orchestrator/scripts/writer-launch.mjs vibe/scripts/owned-state.mjs vibe/scripts/capture-guard.mjs fleet-orchestrator/scripts/slot-lock.sh fleet-orchestrator/scripts/load-check.sh fleet-orchestrator/scripts/request-visual.mjs fleet-orchestrator/scripts/fleet-admission.sh fleet-orchestrator/scripts/fleet-atomic-install.sh fleet-orchestrator/scripts/fleet-plugin-preflight.mjs)
+ship=(codex-fleet-monitor/scripts/liveness.mjs fleet-orchestrator/scripts/launch-check.mjs fleet-orchestrator/scripts/turn-end-check.mjs codex-fleet-monitor/scripts/watcher.mjs codex-fleet-monitor/scripts/thread-sidebar.mjs codex-fleet-monitor/scripts/work-dir.mjs fleet-orchestrator/scripts/codex-session.mjs fleet-orchestrator/scripts/incident.mjs fleet-orchestrator/scripts/incident-preflight.mjs fleet-orchestrator/scripts/fleet-remote-evidence.mjs fleet-orchestrator/scripts/skill-freshness.mjs fleet-orchestrator/scripts/writer-launch.mjs vibe/scripts/owned-state.mjs vibe/scripts/capture-guard.mjs fleet-orchestrator/scripts/slot-lock.sh fleet-orchestrator/scripts/load-check.sh fleet-orchestrator/scripts/request-visual.mjs fleet-orchestrator/scripts/fleet-admission.sh fleet-orchestrator/scripts/fleet-atomic-install.sh fleet-orchestrator/scripts/fleet-plugin-preflight.mjs)
 ship=("${ship[@]/#/skills/}" lib/fleet-orchestrator/scripts/codex-argv.mjs)
 extra=()
 
@@ -172,7 +172,7 @@ session() {
   if [ "${1:-}" = --fleet-remote-locked ]; then locked=1; shift; fi
   # Keep one local decision maker for this name from pending admission through
   # remote result handling. The OS releases this lock even after SIGKILL.
-  if [ "$where" = remote ] && { [ "$command" = turn ] || [ "$command" = fresh ] || [ "$command" = recover-marker ]; } && [ -z "$locked" ]; then
+  if [ "$where" = remote ] && { [ "$command" = turn ] || [ "$command" = fresh ] || [ "$command" = rebind ] || [ "$command" = recover-marker ]; } && [ -z "$locked" ]; then
     mkdir -p "$orch/sessions"
     local lock="$orch/sessions/$name.remote.lock" lock_status
     if command -v lockf >/dev/null 2>&1; then
@@ -230,7 +230,7 @@ session() {
     brief_context=$(jq -nc --arg program "$FLEET_PROGRAM" --arg host "${brief_host##*@}" '{program:$program,remoteHost:$host}')
     args+=(--fleet-context "$brief_context")
   fi
-  if [ "$command" = end ]; then
+  if [ "$command" = end ] || [ "$command" = interrupt ]; then
     if [ "$where" = local ]; then args+=(--fleet-program "$orch")
     else args+=(--fleet-program "$(dirname "$REMOTE_STATE_DIR")")
     fi

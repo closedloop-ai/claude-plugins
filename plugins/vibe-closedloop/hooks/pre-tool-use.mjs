@@ -6,7 +6,6 @@
 //
 // Usage (hook): reads the PreToolUse JSON on stdin; prints one decision or context object, or nothing.
 
-import { agentGuard, fleetLaunchGuard } from "./agent-guard.mjs";
 import { appBinaryGuard } from "./app-binary-guard.mjs";
 import { foregroundGuard } from "./foreground-guard.mjs";
 import { deny, mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
@@ -14,19 +13,13 @@ import { applyHookOverride } from "./hook-override.mjs";
 import { killGuard } from "./kill-guard.mjs";
 import { mergeGuard } from "./merge-guard.mjs";
 import { pauseGuard } from "./pause-guard.mjs";
-import { pluginVersionGuard, pluginVersionSkillStart } from "./plugin-version-guard.mjs";
-import { createsPullRequest, prCreateGuard } from "./pr-create-guard.mjs";
-import { QUESTION_TOOLS, questionGuard } from "./question-guard.mjs";
+import { observeSkillStart } from "./skill-start.mjs";
 import { runsE2eScript, shellSafetyGuard } from "./shell-safety-guard.mjs";
-import { unitStatusGuard } from "./unit-status-guard.mjs";
-import { ticketProjectGuard } from "./ticket-project-guard.mjs";
-import { issuePlacementGuard, writesIssue } from "./delivery-placement-guard.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { commandSegments } from "./command-segments.mjs";
 import path from "node:path";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
-const WRITE_TOOL = /(?:^|[_-])(?:update|set|create|move|transition|edit)(?:[_-]|$)/i;
 
 /**
  * The guards each tool runs, in order. A guard
@@ -38,38 +31,18 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
     { name: "kill-guard", run: killGuard, activated: true },
     { name: "foreground-guard", run: foregroundGuard },
     { name: "merge-guard", run: mergeGuard, activated: true },
-    { name: "pr-create-guard", run: prCreateGuard, guards: (event) => createsPullRequest(event?.tool_input?.command) },
     { name: "shell-safety-guard", run: shellSafetyGuard, activated: true, guards: runsE2eScript },
     { name: "app-binary-guard", run: appBinaryGuard, activated: true },
     { name: "scratch-creation-guard", run: scratchCreationGuard },
-    { name: "fleet-launch-guard", run: fleetLaunchGuard },
-    { name: "plugin-version-guard", run: pluginVersionGuard },
   ]),
-  Agent: Object.freeze([
-    { name: "fleet-launch-guard", run: fleetLaunchGuard },
-    { name: "agent-guard", run: agentGuard, activated: true },
-    { name: "plugin-version-guard", run: pluginVersionGuard },
-  ]),
-  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true },
-    { name: "plugin-version-guard", run: pluginVersionGuard }]),
-  Skill: Object.freeze([{ name: "plugin-version-start", run: pluginVersionSkillStart }]),
-  ...Object.fromEntries(QUESTION_TOOLS.map((tool) => [tool, Object.freeze([{ name: "question-guard", run: questionGuard }])])),
+  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true }]),
+  Skill: Object.freeze([{ name: "skill-start", run: observeSkillStart }]),
 });
-
-/**
- * The guards of an MCP tool call run the bound provider's rules for its tools. With no provider bound they do nothing.
- */
-export const MCP_ROUTE = Object.freeze([
-  { name: "ticket-project-guard", run: ticketProjectGuard },
-  { name: "unit-status-guard", run: unitStatusGuard, activated: true, guards: writesStatus },
-  { name: "issue-placement-guard", run: issuePlacementGuard, guards: writesIssue },
-]);
 
 /** The PreToolUse output for `event`, or null; `report(line)` receives each failing guard's error. */
 export function preToolUse(event, report, _afterOutput, options) {
   const tool = event?.tool_name;
-  const guards = typeof tool !== "string" ? []
-    : Object.hasOwn(PRE_TOOL_USE_ROUTES, tool) ? PRE_TOOL_USE_ROUTES[tool] : tool.startsWith("mcp__") ? MCP_ROUTE : [];
+  const guards = typeof tool === "string" && Object.hasOwn(PRE_TOOL_USE_ROUTES, tool) ? PRE_TOOL_USE_ROUTES[tool] : [];
   return applyHookOverride(event, mergeResults("PreToolUse", runGuards(guards, event, report)), options);
 }
 
@@ -170,7 +143,6 @@ function scratchCreationGuard(event) {
 if (isEntryPoint(import.meta.url)) runHookScript("pre-tool-use", preToolUse);
 
 /**
- * A status write, the action unit-status-guard guards: with its bound provider broken it cannot read which tool is the
  * tracker's, so any MCP tool named for a write that sets a status is refused, and reads that filter by status are not.
  */
 function writesStatus(event) {

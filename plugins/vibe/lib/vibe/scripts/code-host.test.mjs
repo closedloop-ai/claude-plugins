@@ -8,7 +8,6 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { codeHost, isBitbucketRemote, parseGitRemote, parsePullRequestUrl } from "./code-host.mjs";
-import { prCreateGuard } from "../../../hooks/pr-create-guard.mjs";
 import { mergeGuard } from "../../../hooks/merge-guard.mjs";
 import { fullCiProblem } from "../../handoff/scripts/full-ci-check.mjs";
 import { workspaceManifest, workspaceMembers, workspaceSelection } from "./repository-workspace.mjs";
@@ -344,16 +343,13 @@ else process.exit(2);
   }
 });
 
-test("native Bitbucket publication and merge in a session use the guarded entry points", (t) => {
+test("native Bitbucket merges in a session use the guarded entry point", (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "vibe-bkt-guards-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, "service-a");
   checkout(repo, "service-a", "bitbucket.org");
   git(repo, "switch", "--quiet", "-c", "vibe/example");
   const event = command => ({ cwd: repo, tool_input: { command } });
-  for (const command of ["bkt --context example pr create", "bkt pr -c example create", "bkt pr --json create"]) {
-    assert.match(prCreateGuard(event(command)).reason, /env-ctl\.mjs pr/, command);
-  }
   for (const command of ["bkt pr merge 7", "bkt pr -c example merge 7", "bkt pr --json merge 7",
     "bkt --context=example pr --format json merge 7"]) {
     assert.match(mergeGuard(event(command)).reason, /code-host-cli\.mjs merge/, command);
@@ -536,7 +532,7 @@ test("the Bitbucket shepherd inspects repository-scoped checks and stops for a r
   assert.equal(existsSync(f.ghLog), false);
 });
 
-test("env-ctl publishes one Bitbucket PR, finds it on retry, and refreshes the body on the same PR", (t) => {
+test("env-ctl publishes one Bitbucket PR from an active session, finds it on retry, and refreshes its body", (t) => {
   const f = deliveryFixture(t);
   const script = fileURLToPath(new URL("../../../skills/vibe/scripts/env-ctl.mjs", import.meta.url));
   const commit = git(f.repo, "rev-parse", "HEAD");
@@ -550,13 +546,6 @@ test("env-ctl publishes one Bitbucket PR, finds it on retry, and refreshes the b
   const publish = () => f.call(script, ["pr", ...args, "--branch", "feature", "--commit", commit, "--base", "origin/main"]);
   const sessionFile = path.join(f.repo, ".git", "vibe-session.json");
   writeFileSync(sessionFile, JSON.stringify({ branch: "feature", status: "active", provider: { state: "none" } }));
-  f.configure(published, [list, { values: [] }]);
-  const ungated = publish();
-  assert.equal(ungated.status, 1, ungated.stdout);
-  assert.match(JSON.parse(ungated.stdout).error, /handoff gate/i);
-  assert.ok(!f.calls().some(argv => argv[1] === "create"));
-  rmSync(sessionFile);
-
   f.configure(published, [list, { values: [] }], [create, { id: 7, url: BB_WEB }]);
   const result = publish();
   assert.equal(result.status, 0, result.stderr || result.stdout);

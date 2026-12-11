@@ -5337,7 +5337,7 @@ function bindTakeoverWriter(worktree, binding) {
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 var module6 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module6;
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, previousDatabaseFindings, resolveReviewRole, reviewReceiptProblems, reviewTraceFacts, verifiedReviewModel } = module6;
 
 // vibe-core:lib/vibe/scripts/plugin-script-references.mjs
 var module7 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
@@ -5364,6 +5364,7 @@ var VIBE_AGENT_ROLES = Object.freeze({
   "vibe-backend-worker": CodexWorkerRole.Explorer,
   "vibe-change-worker": CodexWorkerRole.Writer,
   "vibe-consolidated-reviewer": CodexWorkerRole.Reviewer,
+  "vibe-database-reviewer": CodexWorkerRole.Reviewer,
   "vibe-environment-worker": CodexWorkerRole.Operational,
   "vibe-guardrails-reviewer": CodexWorkerRole.Reviewer,
   "vibe-handoff-summarizer": CodexWorkerRole.Explorer,
@@ -6108,6 +6109,7 @@ var workerResultJsonSchema = {
 };
 var structuredOutputTool = "StructuredOutput";
 var readerRoles = /* @__PURE__ */ new Set([
+  "vibe-database-reviewer",
   "vibe-adversarial-reviewer",
   "vibe-guardrails-reviewer",
   "vibe-consolidated-reviewer",
@@ -6118,7 +6120,7 @@ var readerRoles = /* @__PURE__ */ new Set([
   "vibe-storybook-decomposer",
   "vibe-verify-worker"
 ]);
-var receiptRoles = /* @__PURE__ */ new Set(["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker"]);
+var receiptRoles = /* @__PURE__ */ new Set(["vibe-database-reviewer", "vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker"]);
 function reviewsSource(agentName) {
   return receiptRoles.has(agentName);
 }

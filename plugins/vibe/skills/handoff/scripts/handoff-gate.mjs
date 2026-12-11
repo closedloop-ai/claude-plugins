@@ -17,7 +17,7 @@
 // for vibe's ticket status guard.
 // A diff under the repository's UI paths also needs `--visual-qa <findings.json>` for this source's tree with
 // every touched-surface finding disposed of (lib/vibe/scripts/required-visual-qa.mjs); the witness records the verdict and the
-// findings fingerprint, which vibe's PR-create hook checks.
+// findings fingerprint used by merge and review checks.
 // Evidence that cites a targeted-tests ruling from the program's rulings file
 // (targeted-tests-ruling.mjs), or a unit review whose `dispositions` cite it,
 // needs that file as `--rulings`; it is bound too.
@@ -203,7 +203,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (ticket && (!audit || !matrix)) throw new Error("criteria audit and matrix are required with a ticket");
   const naming = memberNameProblems(memberTickets, title, bodyText);
   if (naming.length) throw new Error(naming.join("; "));
-  // The PR-create hook refuses an active session's PR without one placement line; checking it here keeps the gated body final.
+  // Check the final PR body for its recorded delivery placement.
   const placement = session?.status === "active" ? placementLineProblem(bodyText) : null;
   if (placement) throw new Error(placement);
   // A head that passed this gate counts; a pushed one does not, since a redeploy push never passed it (proof-scope.mjs).

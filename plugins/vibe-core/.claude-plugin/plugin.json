@@ -1,6 +1,6 @@
 {
   "name": "vibe-core",
   "description": "The hook registrations behind vibe sessions, released apart from vibe so their hook approval lasts",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "author": {"name": "ClosedLoop", "email": "support@closedloop.ai"}
 }

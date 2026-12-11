@@ -903,6 +903,10 @@
       }
     },
     "guards": {
+      "databaseGate": {
+        "flag": "attribution-engine",
+        "receiptRequiredPrograms": ["session-attribution"]
+      },
       "e2eSlot": {
         "script": "e2e-slot.sh",
         "headFlag": "--head",

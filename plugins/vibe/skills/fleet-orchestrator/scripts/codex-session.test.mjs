@@ -39,12 +39,15 @@ test('the fleet CLI refuses a sessionless saved thread before connecting to App 
 test('parseCli reads each command and its options', () => {
   assert.deepEqual(parseCli(['turn', 'state', 'w1', '--prompt-file', 'p.md', '--cwd', 'wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high', '--sandbox', 'workspace-write']), {
     command: 'turn', stateDir: 'state', name: 'w1', promptFile: 'p.md', cwd: resolve('wt'), ticket: 'ISS-1',
-    reason: undefined, model: 'm', effort: 'high', sandbox: 'workspace-write', count: 1,
+    reason: undefined, incident: undefined, model: 'm', effort: 'high', sandbox: 'workspace-write', count: 1,
   });
   assert.equal(parseCli(['end', 'state', 'w1', '--reason', 'merged']).reason, 'merged');
   assert.equal(parseCli(['steer', 'state', 'w1', '--prompt-file', 'p.md']).command, 'steer');
   assert.equal(parseCli(['last', 'state', 'w1', '--count', '3']).count, 3);
   assert.equal(parseCli(['last', 'state', 'w1']).count, 1);
+  const rebind = parseCli(['rebind', 'state', 'w1', '--ticket', 'ISS-2', '--merged-pr', '42']);
+  assert.equal(rebind.ticket, 'ISS-2');
+  assert.equal(rebind.mergedPrNumber, 42);
 });
 
 test('parseCli rejects bad commands, names and option combinations', () => {
@@ -63,7 +66,9 @@ test('parseCli rejects bad commands, names and option combinations', () => {
   rejects(['last', 'state', 'w1', '--count', '0'], /count must be a positive integer/);
   rejects(['last', 'state', 'w1', '--count', '1.5'], /count must be a positive integer/);
   rejects(['last', 'state', 'w1', '--bogus'], /Unknown option/);
-  rejects(['steer', 'state', 'w1', '--prompt-file', 'p', '--ticket', 'ISS-1'], /--ticket applies to turn only/);
+  rejects(['steer', 'state', 'w1', '--prompt-file', 'p', '--ticket', 'ISS-1'], /--ticket applies to turn and rebind only/);
+  rejects(['rebind', 'state', 'w1'], /rebind needs --ticket/);
+  rejects(['rebind', 'state', 'w1', '--ticket', 'ISS-2', '--merged-pr', '0'], /positive PR number/);
   rejects(['end', 'state', 'w1'], /end needs --reason stopped\|merged/);
   rejects(['end', 'state', 'w1', '--reason', 'done'], /end needs --reason/);
   rejects(['end', 'state', 'w1', '--reason', 'merged', '--prompt-file', 'p'], /--prompt-file applies to turn, steer and fresh only/);

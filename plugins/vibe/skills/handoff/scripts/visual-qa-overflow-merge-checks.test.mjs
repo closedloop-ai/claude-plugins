@@ -301,12 +301,3 @@ test("ISS-14883 AC-7 a later gate run that refuses withdraws the earlier verdict
   rmSync(path.join(absoluteGitDir(session.worktree), "vibe-accepted-visual-critic"), { recursive: true, force: true });
   assert.match(await session.gate(file), /cannot be verified without the session decision table/, "the gate never accepts an earlier record in place of the decision table");
 });
-
-test("ISS-14883 AC-7 the PR-create guard's override path verifies an intended disposition against its checkout's decision table", async (t) => {
-  const session = overflowSession(t);
-  session.table("DT-BOARD-2");
-  assert.equal(await session.create(session.findings(session.base, "intended: DT-BOARD-2")), null, "a row the checkout's decision table holds verifies");
-  assert.match((await session.create(session.findings(session.base, "intended: DT-BOARD-9")))?.reason ?? "", /DT-BOARD-9, which the session decision table does not hold/,
-    "an unheld row stays blocked");
-  assert.match((await session.create(session.findings(session.base, null)))?.reason ?? "", OVERFLOW, "no disposition stays blocked");
-});
