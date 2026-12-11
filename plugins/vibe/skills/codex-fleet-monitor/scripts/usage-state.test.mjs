@@ -9,6 +9,7 @@ import {
   formatUsageStatus,
   recordUsageReading,
   readUsageReadings,
+  routeAdvice,
   usageStatuses,
   usageWatchLines,
   USAGE_HISTORY_LIMIT,
@@ -99,4 +100,34 @@ test("the status command prints age and honors the configured stale threshold", 
   const fresh = spawnSync(process.execPath, [SCRIPT, "status", dir, "--now", "2026-11-03T18:00:00.000Z", "--stale-seconds", "3600"], { encoding: "utf8" });
   assert.equal(fresh.status, 0);
   assert.doesNotMatch(fresh.stdout, /STALE/);
+});
+
+test("ISS-15852 route advice never blocks: a failed target reading warns and recommends the best fresh route", () => {
+  const now = Date.parse("2026-12-11T21:00:00.000Z");
+  const at = (seconds) => new Date(now - seconds * 1000).toISOString();
+  const row = (runtime, machine, status, line, seconds = 60) => ({ runtime, machine, source: "snapshot", status, readAt: at(seconds), line });
+  const rows = usageStatuses([
+    row("claude", "remote", "readfail", "claude-usage remote unreadable READFAIL"),
+    row("claude", "local", "ok", "claude-usage local session=HIGH(80%) week=under80%"),
+    row("codex", "remote", "ok", "codex-usage remote under80%", 120),
+    row("codex", "local", "ok", "codex-usage local under80%"),
+  ], { now, staleSeconds: 1800 });
+  const [warning, advice] = routeAdvice(rows, { runtime: "claude", machine: "remote" });
+  assert.match(warning, /^usage-route WARN claude remote READFAIL,STALE read=2026-12-11T20:59:00.000Z source=snapshot last-good=none; the move goes ahead$/);
+  // The same runtime elsewhere is HIGH, so the other runtime on the same machine comes first.
+  assert.equal(advice, "usage-route recommend codex on remote: codex-usage remote under80% read=2026-12-11T20:58:00.000Z source=snapshot");
+  assert.deepEqual(routeAdvice(rows, { runtime: "codex", machine: "local" }), ["usage-route codex local OK read=2026-12-11T20:59:00.000Z source=snapshot"]);
+  assert.deepEqual(routeAdvice([], { runtime: "claude", machine: "local" }), [
+    "usage-route WARN claude local UNREAD no reading recorded; the move goes ahead",
+    "usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading",
+  ]);
+});
+
+test("ISS-15852 the route command prints its advice and exits 0 even when every reading failed", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "usage-route-"));
+  recordUsageReading(dir, { runtime: "claude", machine: "remote", source: "snapshot", status: "readfail",
+    readAt: new Date().toISOString(), line: "claude-usage remote unreadable READFAIL" });
+  const result = spawnSync(process.execPath, [SCRIPT, "route", dir, "--runtime", "claude", "--machine", "remote"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^usage-route WARN claude remote READFAIL,STALE .*the move goes ahead\nusage-route recommend re-reading usage/);
 });

@@ -8,6 +8,10 @@
 //   usage-state.mjs status <workDir> [--stale-seconds <n>] [--now <iso>]
 //   usage-state.mjs watch-lines <workDir> [--stale-seconds <n>] [--now <iso>]
 //   usage-state.mjs record-json <workDir>   # reads one reading, or { reading }, from stdin
+//   usage-state.mjs route <workDir> --runtime codex|claude --machine <label> [--stale-seconds <n>] [--now <iso>]
+// `route` is the advice before a writer goes to that runtime on that machine (fleet.sh prints it before a Claude
+// turn): `usage-route ... OK` for a fresh good reading, else a WARN naming the failed or stale reading and a
+// recommended route among the fresh good ones. It always exits 0: a reading never blocks a move (2026-12-11 ruling).
 
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -142,6 +146,25 @@ export function usageProblems(rows) {
     }
     return problems;
   });
+}
+
+/**
+ * Advice for sending a writer to `runtime` on `machine`. A fresh good reading is OK. Otherwise the lines warn and
+ * recommend the first fresh good reading in this order: the same runtime on another machine, the other runtime on
+ * the same machine, then the other runtime elsewhere, a HIGH or LIMIT band last; with none, a re-read.
+ */
+export function routeAdvice(rows, { runtime, machine }) {
+  const usable = (row) => row.status === "ok" && !row.stale;
+  const target = rows.find((row) => row.runtime === runtime && row.machine === machine);
+  if (target && usable(target)) return [`usage-route ${runtime} ${machine} OK read=${target.readAt} source=${target.source}`];
+  const found = target ? `${[target.status === "readfail" ? "READFAIL" : null, target.stale ? "STALE" : null].filter(Boolean).join(",")} read=${target.readAt} source=${target.source} last-good=${target.lastGoodAt ?? "none"}` : "UNREAD no reading recorded";
+  const rank = (row) => (row.runtime === runtime ? 0 : row.machine === machine ? 1 : 2) + (/\b(?:HIGH|LIMIT)/.test(row.line) ? 3 : 0);
+  const [best] = rows.filter((row) => usable(row) && row !== target)
+    .sort((a, b) => rank(a) - rank(b) || Date.parse(b.readAt) - Date.parse(a.readAt));
+  const advice = best
+    ? `usage-route recommend ${best.runtime} on ${best.machine}: ${best.line.replace(/ read=\S+ source=\S+/, "")} read=${best.readAt} source=${best.source}`
+    : "usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading";
+  return [`usage-route WARN ${runtime} ${machine} ${found}; the move goes ahead`, advice];
 }
 
 /** Resolve the configured threshold. USAGE_STALE_SECONDS belongs in the fleet's config.env; absent means 1800. */
@@ -296,8 +319,8 @@ async function stdinText() {
 
 async function main(argv) {
   const [command, workDir, ...rest] = argv;
-  if (!workDir || !["status", "watch-lines", "record-json"].includes(command)) {
-    throw new Error("Usage: usage-state.mjs status|watch-lines|record-json <workDir> [options]");
+  if (!workDir || !["status", "watch-lines", "record-json", "route"].includes(command)) {
+    throw new Error("Usage: usage-state.mjs status|watch-lines|record-json|route <workDir> [options]");
   }
   if (command === "record-json") {
     const value = JSON.parse(await stdinText());
@@ -306,15 +329,17 @@ async function main(argv) {
   }
   const { values } = parseArgs({
     args: rest,
-    options: { "stale-seconds": { type: "string" }, now: { type: "string" } },
+    options: { "stale-seconds": { type: "string" }, now: { type: "string" }, runtime: { type: "string" }, machine: { type: "string" } },
   });
+  if (command === "route" && (!RUNTIMES.has(values.runtime) || !values.machine)) throw new Error("route needs --runtime codex|claude and --machine <label>");
   const now = values.now === undefined ? Date.now() : Date.parse(values.now);
   if (!Number.isFinite(now)) throw new Error("--now must be an ISO timestamp");
   const staleSeconds = configuredStaleSeconds(workDir, values["stale-seconds"]);
   const interval = Number(readConfig(resolveWorkDir(workDir)).CLAUDE_USAGE_SECONDS ?? process.env.CLAUDE_USAGE_SECONDS);
   const rows = usageStatuses(readUsageReadings(workDir), { now, staleSeconds,
     claudeIntervalSeconds: Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS });
-  const lines = command === "status" ? rows.map(formatUsageStatus) : usageWatchLines(rows);
+  const lines = command === "route" ? routeAdvice(rows, { runtime: values.runtime, machine: values.machine })
+    : command === "status" ? rows.map(formatUsageStatus) : usageWatchLines(rows);
   if (lines.length) process.stdout.write(`${lines.join("\n")}\n`);
   return command === "status" && rows.some((row) => row.stale || row.status === "readfail") ? 1 : 0;
 }

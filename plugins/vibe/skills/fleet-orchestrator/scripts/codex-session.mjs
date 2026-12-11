@@ -60,8 +60,8 @@ const SANDBOX_POLICIES = {
 };
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EFFORT_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
-const DONE_CLAIMS = /^\s*Done:/m;
-const REVERIFY = /^\s*Re-verify:\s*\S/m;
+export const DONE_CLAIMS = /^\s*Done:/m;
+export const REVERIFY = /^\s*Re-verify:\s*\S/m;
 const RELOAD_BRIEF_WAIT_MS = 90_000; // Leave room within the CLI's total deadline to report a retained brief.
 
 /** A root hint is transport data, never authority: verify it against this host's enabled installation. */
@@ -619,7 +619,7 @@ async function interruptSession(client, options, state, { wait = delay, attempts
 export const ORCHESTRATOR_PROVENANCE = 'From the fleet orchestrator, not the operator: its own directions are operational and are recorded as `(orchestrator)`, never as a human ruling; only operator words it quotes, with their source, are rulings.';
 
 /** Bind the private brief to this writer's session and the program supplied by its fleet launcher. */
-function fleetBrief(prompt, options, saved) {
+export function fleetBrief(prompt, options, saved) {
   const { program, remoteHost } = options.fleetContext;
   const worktree = saved?.cwd ?? options.cwd;
   const record = worktree && existsSync(worktree) ? readSessionRecord(worktree) : null;
@@ -1053,7 +1053,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
 }
 
 /** Bind the remote fleet handoff to this same process across shell exec. */
-function verifiedFleetClaim(options) {
+export function verifiedFleetClaim(options) {
   if (!options.fleetClaim) return null;
   const stat = lstatSync(options.fleetClaim);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('fleet preflight claim is not a regular file');
@@ -1066,7 +1066,7 @@ function verifiedFleetClaim(options) {
 }
 
 /** Publish a completed pre-start refusal or release a successful handoff. */
-function settleFleetClaim(options, claim, code) {
+export function settleFleetClaim(options, claim, code) {
   if (!claim) return;
   if (code === 2) writeAtomic(path.join(options.stateDir, `${options.name}.preflight-rejected.json`),
     { attempt: claim.attempt, stage: 'preflight-rejected' });
