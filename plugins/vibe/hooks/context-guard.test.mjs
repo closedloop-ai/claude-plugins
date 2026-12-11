@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { compactionInstructions, contextGuard, latestContextTokens } from "./context-guard.mjs";
-import { recordHookSkill } from "./hook-session-scope.mjs";
+import { readHookSkill, recordHookSkill } from "./hook-session-scope.mjs";
+import { observeSkillPrompt } from "./skill-start.mjs";
 import { POST_TOOL_USE_GUARDS } from "./post-tool-use.mjs";
 import { vibeRoot } from "../shared/vibe-install.mjs";
 
@@ -178,13 +179,16 @@ test("a chat that only mentions, quotes or reads fleet-orchestrator, without loa
   assert.equal(compactionInstructions(event, env), null);
 });
 
-test("a Claude Code chat whose prompt only mentions $fleet-orchestrator stays silent, though the prompt hook recorded the skill", (t) => {
+test("a Codex skill mention in a Claude Code prompt never records a skill load", (t) => {
   const mention = JSON.stringify({ type: "user", message: { content: "$fleet-orchestrator hooks look slow here, can you profile them?" } });
   const { env, event, request, root } = fixture(t, { load: mention });
-  recordHookSkill(event.session_id, "vibe:fleet-orchestrator", root);
+  observeSkillPrompt({ ...event, prompt: "$fleet-orchestrator hooks look slow here" }, root);
+  assert.equal(readHookSkill(event.session_id, root), null);
   request(900_000);
   assert.equal(contextGuard(event, env), null);
   assert.equal(compactionInstructions(event, env), null);
+  observeSkillPrompt({ ...event, session_id: "codex-skill-fixture", turn_id: "turn-1", prompt: "$fleet-orchestrator resume" }, root);
+  assert.equal(readHookSkill("codex-skill-fixture", root), "fleet-orchestrator");
 });
 
 test("a malformed config or transcript is silent", (t) => {

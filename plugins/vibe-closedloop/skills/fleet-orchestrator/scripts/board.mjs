@@ -130,6 +130,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
 
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
+const { prepareExperimentBrief, renderExperimentBrief } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { cloudCapacityLines } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-slot-routing.mjs");
 const { acquireLedgerLock } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
@@ -565,7 +566,12 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
   const outstanding = [...new Set(conflicts)].filter(conflict => !permitted.has(conflict));
   if (!outstanding.length) return repo;
   const reason = values["separate-reason"]?.trim();
-  if (!reason) throw new Error(outstanding.join("; ") + ". To separate, record --separate-reason <operator words>.");
+  if (!reason) {
+    // Preserve the conflict keys used by existing recorded separations.
+    const repositoryProblem = writer && !repo && outstanding.some((conflict) => conflict.includes(" already belongs to "))
+      ? ` Cannot determine the repository for ${target} (pass --repo <owner/repo> or supply a worktree with its origin).` : "";
+    throw new Error(outstanding.join("; ") + "." + repositoryProblem + " To separate, record --separate-reason <operator words>.");
+  }
   const source = boardSeparationRuling(programRulings(orchDir), reason, tickets);
   if (!source) throw new Error("The separate reason must quote an operator ruling in rulings.md for this ticket assignment.");
   (board.separations ??= []).push({ target, unit, writer, ...(repo ? { repo } : {}), tickets, conflicts: outstanding, reason, source, at });
@@ -689,7 +695,7 @@ async function main(argv) {
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
-      "launch-brief": { type: "string" },
+      "launch-brief": { type: "string" }, experiment: { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
@@ -1067,7 +1073,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const reference = path.isAbsolute(values.reference) ? values.reference : path.resolve(orchDir, values.reference);
       if (existsSync(reference)) brief += `\n${readFileSync(reference, "utf8")}`;
     }
-    const promptIssues = promptProblems(versionRecord, brief);
+    const { prompt, evidence, summary } = prepareExperimentBrief(brief, values.experiment, orchDir);
+    const promptIssues = promptProblems(versionRecord, prompt, { experiment: evidence });
     if (promptIssues.length) throw new Error(promptIssues.join("; "));
     const scope = kind === "scope" ? scopeBase(board, to, values, previous) : {};
     board.deliveries[name] = {
@@ -1075,7 +1082,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       to: recipients,
       told: previous?.told ?? {},
       ...(values.reference ? { reference: values.reference } : {}),
-      ...(values.text?.trim() ? { text: values.text.trim() } : {}),
+      ...(summary ? { text: renderExperimentBrief(values.text ?? "", summary).trimEnd(), experiment: evidence }
+        : values.text?.trim() ? { text: values.text.trim() } : {}),
       ...(values.head ? { head: values.head } : {}),
       ...scope,
       at,

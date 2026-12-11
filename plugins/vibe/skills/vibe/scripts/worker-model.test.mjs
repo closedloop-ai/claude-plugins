@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { withModelCatalog } from "../../cl-sweep/scripts/core-client-fixture.mjs";
 import { codexBindingForRole } from "../../cl-sweep/scripts/model-policy.mjs";
-import { MODELS_FILE_ENV, readModelOverrides, resolveWorkerModel, setModelOverride, VIBE_AGENT_ROLES } from "./agent-models.mjs";
+import { defaultClaudeAgentModel, MODELS_FILE_ENV, readModelOverrides, resolveWorkerModel, setModelOverride, VIBE_AGENT_ROLES } from "./agent-models.mjs";
 import { claudeWorkerBinding, codexWorkerBinding } from "./worker-model.mjs";
 
 // The cl-sweep test sandbox (imported above) keeps these tests off this machine's Codex; `worker-model.mjs codex`
@@ -65,6 +65,15 @@ function modelsAt(name, overrides) {
 test("every vibe agent file has exactly one role, and every role names a real agent", () => {
   const names = agentFiles.map((file) => frontmatter(file).name).sort();
   assert.deepEqual(Object.keys(VIBE_AGENT_ROLES).sort(), names);
+});
+
+test("Claude agent frontmatter and launcher defaults agree for every registered role", () => {
+  for (const file of agentFiles) {
+    const { name, model } = frontmatter(file);
+    assert.equal(model, defaultClaudeAgentModel(name), `${name} frontmatter`);
+    assert.equal(claudeWorkerBinding(name).model, model, `${name} launcher`);
+    assert.match(model, /^(?:opus|sonnet)$/);
+  }
 });
 
 test("ISS-14112 AC-1: explorers run on gpt-5.6-terra and every other role defaults to gpt-6.2-sol, all at high effort on Codex", () => {

@@ -10,7 +10,7 @@ import { installedPluginVersion, pluginScriptProblems } from "../../vibe/scripts
 import { providerProbeProblem, sessionBinding } from "../../vibe/scripts/provider.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { experimentBriefProblem } from "./experiment-brief.mjs";
+import { experimentBriefProblem, prepareExperimentBrief } from "./experiment-brief.mjs";
 
 
 function readJson(file) {
@@ -37,7 +37,7 @@ export function promptProblems(record, text, options = {}) {
   });
   const probe = reload ? null : providerProbeProblem(options.provider ?? record?.provider ?? sessionBinding(options.worktree));
   const smoke = smokeProbeProblem(text);
-  const experiment = experimentBriefProblem(text);
+  const experiment = experimentBriefProblem(text, options.experiment);
   return [...(experiment ? [experiment] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
     ...pluginScriptProblems(text, options.pluginRoot ?? vibeRoot(options.worktree ?? process.cwd()), options.worktree, { reviewSource: options.reviewSource })];
 }
@@ -53,7 +53,7 @@ export function smokeProbeProblem(text) {
 
 async function main(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    runtime: { type: "string" }, actor: { type: "string" }, "plugin-root": { type: "string" }, worktree: { type: "string" }, "actor-state": { type: "string" }, bootstrap: { type: "boolean" }, "expected-version": { type: "string" }, command: { type: "string" },
+    runtime: { type: "string" }, actor: { type: "string" }, "plugin-root": { type: "string" }, worktree: { type: "string" }, "actor-state": { type: "string" }, bootstrap: { type: "boolean" }, "expected-version": { type: "string" }, command: { type: "string" }, experiment: { type: "string" },
   } });
   if (positionals[0] === 'watch-lines') {
     const [, stateDir, ...specs] = positionals;
@@ -66,8 +66,8 @@ async function main(argv) {
   const actorState = values["actor-state"] ? readJson(path.resolve(values["actor-state"])) : null;
   const record = values["actor-state"] ? (actorState?.loadedSkill ? { loadedSkill: actorState.loadedSkill } : null)
     : readJson(path.join(program, "plugin-version.json"));
-  const prompt = readFileSync(path.resolve(promptFile), "utf8");
-  const experiment = experimentBriefProblem(prompt);
+  const { prompt, evidence } = prepareExperimentBrief(readFileSync(path.resolve(promptFile), "utf8"), values.experiment, program ?? workDir);
+  const experiment = experimentBriefProblem(prompt, evidence);
   if (experiment) throw new Error(experiment);
   const bootstrap = values.bootstrap && !actorState && /^\s*\$vibe\b/.test(prompt);
   // A thread saved before vibe 1.1.23 has no load evidence and nothing can add it: version-skewed
@@ -90,7 +90,7 @@ async function main(argv) {
     ...(values["expected-version"] && (expectedOrder === null || (expectedOrder < 0 && !oldTargetAllowed))
       ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
     ...(bootstrap || legacyThread ? pluginScriptProblems(prompt, values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree)
-      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree })),
+      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree, experiment: evidence })),
     ...(migration ? pluginScriptProblems(prompt, values['plugin-root'] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree) : []),
   ];
   if (problems.length) throw new Error(problems.join("; "));

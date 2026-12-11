@@ -4,7 +4,7 @@
 // or another skill's session never gets that skill's refusals or reminders.
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { VIBE_NAME_PATTERN, vibeSkillPattern } from "../shared/plugin-roots.mjs";
+import { VIBE_NAME_PATTERN, vibeSkillOf } from "../shared/plugin-roots.mjs";
 import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation.mjs";
 
 /**
@@ -17,20 +17,9 @@ export const TRANSCRIPT_LIMIT_BYTES = 64 * 1024 * 1024;
 const HEAD_BYTES = 16 * 1024 * 1024;
 const TAIL_BYTES = 48 * 1024 * 1024;
 
-/**
- * Each skill's load markers, never a mention of its files: Claude Code's skill base line
- * ("Base directory for this skill: <...>/skills/<name>"), a Skill tool call, and Codex's
- * injected `<skill><name><plugin>:<name></name>` block, under either vibe plugin name. A plain
- * Read or a file listing of skills/vibe/SKILL.md once made any session in the plugin's own
- * repository a vibe session (PR #350 review).
- */
-const SKILL_MARKERS = Object.freeze({
-  vibe: skillMarker("skills\\/vibe", "vibe"),
-  "fleet-orchestrator": skillMarker("skills\\/fleet-orchestrator", "fleet-orchestrator"),
-  // Any skill of the vibe plugin: its base line under the plugin's own folder (a checkout's
-  // plugins/vibe, or <vibe name>/<version> in a harness cache), a Skill call, or a Codex skill block.
-  "vibe-plugin": skillMarker(`(?:plugins\\/vibe|${VIBE_NAME_PATTERN}\\/[^/"\\\\\\n]+)\\/skills\\/[a-z0-9-]+`, "[a-z0-9-]+"),
-});
+const BASE_DIRECTORY = /^Base directory for this skill: (.+)\/skills\/([a-z0-9-]+)$/;
+const VIBE_BASE = new RegExp(`(?:/plugins/vibe|/${VIBE_NAME_PATTERN}/[^/]+)$`);
+const CODEX_SKILL = /^<skill>\s*<name>([^<>]+)<\/name>[\s\S]*<\/skill>$/;
 
 /** The transcript text at `file` (both ends of one past TRANSCRIPT_LIMIT_BYTES), or null when there is none to read. */
 export function readTranscript(file) {
@@ -168,34 +157,65 @@ function readRange(fd, position, length) {
   return buffer.subarray(0, read).toString("utf8");
 }
 
-/** Whether transcript `text` shows the session loaded `skill` (a key of SKILL_MARKERS). */
-export function loadsSkill(text, skill) {
-  return lastLoad(text, skill) >= 0;
+/** Loads from Claude's main-thread Skill calls and injected base directories. Legacy base records are opt-in. */
+export function claudeLoadedSkills(row, { allowLegacyBase = false } = {}) {
+  if (row?.isSidechain === true) return [];
+  const content = row?.message?.content;
+  if (row?.type === "assistant" && Array.isArray(content)) {
+    return content.flatMap(block => {
+      const name = block?.type === "tool_use" && block.name === "Skill" && vibeSkillOf(block.input?.skill);
+      return name ? [{ name, plugin: true }] : [];
+    });
+  }
+  if (row?.type !== "user" || row.toolUseResult !== undefined) return [];
+  // Older records can omit isMeta and store the base line as a flat message or role-user content.
+  if (allowLegacyBase && row.isMeta === undefined) {
+    const text = typeof row.message === "string" ? row.message : row.message?.role === "user" ? content : null;
+    const match = typeof text === "string" ? BASE_DIRECTORY.exec(text) : null;
+    return match && match[0] === text && VIBE_BASE.test(match[1]) ? [{ name: match[2], plugin: true }] : [];
+  }
+  if (row.isMeta !== true) return [];
+  const texts = typeof content === "string" ? [content] : Array.isArray(content)
+    ? content.filter(block => block?.type === "text" && typeof block.text === "string").map(block => block.text) : [];
+  return texts.flatMap(text => {
+    const match = BASE_DIRECTORY.exec(text.split(/\r?\n/, 1)[0]);
+    return match ? [{ name: match[2], plugin: VIBE_BASE.test(match[1]) }] : [];
+  });
 }
 
-/** Of `skills`, the one transcript `text` loaded most recently, or null when it loaded none. */
+/** Codex records injected skills in dedicated input blocks of a role-user response item. */
+function codexLoadedSkills(row) {
+  const item = row?.payload;
+  if (row?.type !== "response_item" || item?.type !== "message" || item.role !== "user" || !Array.isArray(item.content)) return [];
+  const metadata = item.internal_chat_message_metadata_passthrough?.content_item_metadata;
+  return item.content.flatMap((block, index) => {
+    // Older rollouts omit item provenance. They still need a complete, standalone skill envelope.
+    if (metadata?.[index]?.provenance?.type === "user" || block?.type !== "input_text" || typeof block.text !== "string") return [];
+    const name = vibeSkillOf(CODEX_SKILL.exec(block.text.trim())?.[1]);
+    return name ? [{ name, plugin: true }] : [];
+  });
+}
+
+/** Whether transcript `text` contains a trusted load of this skill. */
+export function loadsSkill(text, skill) {
+  return latestSkill(text, [skill]) !== null;
+}
+
+/** The last trusted load among `skills`, in transcript and content block order. */
 export function latestSkill(text, skills) {
+  if (typeof text !== "string") return null;
   let latest = null;
-  let at = -1;
-  for (const skill of skills) {
-    const position = lastLoad(text, skill);
-    if (position > at) {
-      latest = skill;
-      at = position;
+  for (let start = 0; start < text.length;) {
+    const end = text.indexOf("\n", start);
+    const line = text.slice(start, end === -1 ? undefined : end);
+    start = end === -1 ? text.length : end + 1;
+    if (!line.includes("skill") && !line.includes("Skill")) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    for (const { name, plugin } of [...claudeLoadedSkills(row, { allowLegacyBase: true }), ...codexLoadedSkills(row)]) {
+      const found = skills.find(skill => skill === "vibe-plugin" ? plugin : name === skill);
+      if (found) latest = found;
     }
   }
   return latest;
-}
-
-function lastLoad(text, skill) {
-  if (typeof text !== "string") return -1;
-  let position = -1;
-  for (const match of text.matchAll(SKILL_MARKERS[skill])) position = match.index;
-  return position;
-}
-
-/** The load markers of a skill whose base directory ends in `base` and whose id is `<either vibe name>:<skill>`. */
-function skillMarker(base, skill) {
-  const id = vibeSkillPattern(skill);
-  return new RegExp(`Base directory for this skill: [^"\\\\\\n]*\\/${base}(?=\\\\n|\\n|"|$)|"skill":\\s*"${id}"|<name>${id}<\\/name>`, "gm");
 }

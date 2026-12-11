@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -71,6 +72,7 @@ test("repository skill scripts and other plugins' scripts are never vibe plugin 
   const root = fixture(t);
   const worktree = path.join(root, "repo");
   mkdirSync(path.join(worktree, ".claude", "skills", "control", "scripts"), { recursive: true });
+  execFileSync("git", ["init", "-q", worktree]);
   writeFileSync(path.join(worktree, ".claude", "skills", "control", "scripts", "app.mjs"), "export {};\n");
   mkdirSync(path.join(worktree, "skills", "handoff", "scripts"), { recursive: true });
   writeFileSync(path.join(worktree, "skills", "handoff", "scripts", "repo-only.mjs"), "export {};\n");

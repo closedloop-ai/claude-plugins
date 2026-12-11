@@ -67,6 +67,8 @@ Set the desk with `fleet-home.mjs start … --questions-desk <address>` or `flee
 
 Use `board.mjs <program> unit <name> --closed <owner/repo#number>` or `retire <writer> --pr <owner/repo#number>` to reconcile live DONE tickets named by a merged PR when old board records are missing.
 
+For a ruling that directs skill use, put `<!-- vibe-skill-ids: ["plugin:skill"] -->` on the next line with only approved IDs. Compaction uses those IDs. `node lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs <rulings.md>` prints a migrated copy of a legacy rulings file with its wording preserved.
+
 ## Lessons ledger
 
 `lessons.md`, one line per finding routed to a writer, added when you route it:

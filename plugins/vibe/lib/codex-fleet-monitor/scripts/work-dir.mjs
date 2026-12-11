@@ -30,7 +30,7 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { ambiguousHome, canonicalHome, chatBinding, commandChat, takenOver, worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { ambiguousHome, bindingHome, bindingInHome, canonicalProgram, chatBinding, commandChat, takenOver, worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export const PER_PROGRAM_KEYS = ["LOCAL_STATE_DIR", "REQUESTS_DIR", "REMOTE_STATE_DIR", "REMOTE_REQUESTS_DIR"];
@@ -44,11 +44,12 @@ export function resolveWorkDir(dir, { env = process.env, chat } = {}) {
   if (isDir(path.join(abs, "programs"))) {
     const caller = chat === undefined ? commandChat(env) : chat;
     const binding = chatBinding(caller, env);
-    if (binding && canonicalHome(binding.home) === canonicalHome(abs) && isDir(path.join(abs, "programs", binding.program))) {
-      return { home: abs, program: binding.program, dir: path.join(abs, "programs", binding.program) };
+    if (bindingInHome(binding, abs) && isDir(path.join(abs, "programs", binding.program))) {
+      const program = canonicalProgram(abs, binding.program);
+      return { home: abs, program, dir: path.join(abs, "programs", program) };
     }
     const taken = takenOver(caller, env);
-    if (taken && canonicalHome(taken.home) === canonicalHome(abs)) {
+    if (bindingInHome(taken, abs)) {
       throw new Error(`TAKEN-OVER ${taken.program}: chat ${taken.takenBy} took this chat's program over at ${taken.at}; this chat has no program in ${abs}. Run fleet-home.mjs start <slug>, or fleet-home.mjs resume ${taken.program} --takeover if that chat has finished`);
     }
     const ambiguous = ambiguousHome(abs, env);
@@ -107,7 +108,8 @@ export const HEAVY_BAR_MESSAGE = "LOCAL_HEAVY_BARRED=1 in config.env bars heavy 
  * single program throws, as fleet.sh stops there (`work-dir.mjs sh` exits 2).
  */
 export function fleetHeavyPolicy(env = process.env, fleetDir = env.FLEET_HOME, worktree = null) {
-  fleetDir ??= chatBinding(commandChat(env), env)?.home;
+  const binding = chatBinding(commandChat(env), env);
+  fleetDir ??= binding && bindingHome(binding);
   const dirs = fleetDir ? [fleetDir] : worktree ? worktreePrograms(worktree, env) : [];
   const configs = dirs.map((dir) => readConfig(resolveWorkDir(dir, { env })));
   const config = configs.find((found) => found.LOCAL_HEAVY_BARRED === "1") ?? configs[0] ?? {};

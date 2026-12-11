@@ -444,7 +444,7 @@ describe("production Claude CLI adapter", () => {
     expect(proof[1]?.args).toContain("--resume");
     expect(proof[1]?.args).not.toContain("--session-id");
     expect(proof.every((item) => item.args[item.args.indexOf("--agent") + 1] === "vibe:vibe-change-worker")).toBe(true);
-    expect(proof[0]?.definition["vibe:vibe-change-worker"]?.model).toBe("sonnet");
+    expect(proof[0]?.definition["vibe:vibe-change-worker"]?.model).toBe("opus");
     expect(proof[0]?.definition["vibe:vibe-change-worker"]?.tools).toContain(graph[0]?.name);
     expect(proof[0]?.definition["vibe:vibe-change-worker"]?.tools).toEqual(expect.arrayContaining(["SendMessage", "Agent"]));
     expect(proof[0]?.args[proof[0].args.indexOf("--disallowedTools") + 1]?.split(",")).not.toContain("Agent");

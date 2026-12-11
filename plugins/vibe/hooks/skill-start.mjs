@@ -4,13 +4,14 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { eventCwd } from "./hook-dispatch.mjs";
 import { hookRuntime, recordHookSkill } from "./hook-session-scope.mjs";
-import { VIBE_NAME_PATTERN, vibeSkillPattern } from "../shared/plugin-roots.mjs";
+import { VIBE_NAME_PATTERN } from "../shared/plugin-roots.mjs";
 import { vibeRootOrNull, vibeSkill } from "../shared/vibe-install.mjs";
 
-const STARTS_SKILL = new RegExp(`^\\s*\\/(${vibeSkillPattern("(?:vibe|fleet-orchestrator)")})(?:\\s|$)`);
-const CODEX_SKILL_START = new RegExp(`^\\s*\\$(?:${VIBE_NAME_PATTERN}:)?(vibe|fleet-orchestrator)(?:\\s|$)`);
 // Any vibe-plugin skill started from a prompt: `/<vibe>:<name>` in Claude Code, `$<name>` or `$<vibe>:<name>` in Codex.
-const ANY_SKILL_START = new RegExp(`^\\s*(?:\\/${VIBE_NAME_PATTERN}:|\\$(?:${VIBE_NAME_PATTERN}:)?)([a-z0-9-]+)(?:\\s|$)`);
+const PROMPT_SKILL = {
+  claude: new RegExp(`^\\s*\\/${VIBE_NAME_PATTERN}:([a-z0-9-]+)(?:\\s|$)`),
+  codex: new RegExp(`^\\s*\\$(?:${VIBE_NAME_PATTERN}:)?([a-z0-9-]+)(?:\\s|$)`),
+};
 const CONVERSATION = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** Record a Skill tool launch without gating subsequent work. */
@@ -23,15 +24,13 @@ export function observeSkillStart(event, home) {
 export function observeSkillPrompt(event, home) {
   if (!CONVERSATION.test(event?.session_id ?? "")) return null;
   const prompt = String(event?.prompt ?? "");
-  const codex = CODEX_SKILL_START.exec(prompt)?.[1];
-  const skill = (codex ? vibeSkill(codex, eventCwd(event)) : STARTS_SKILL.exec(prompt)?.[1]) ?? shippedSkillStart(prompt, eventCwd(event));
-  if (skill) recordHookSkill(event.session_id, skill, home, new Date(), hookRuntime(event), eventCwd(event));
+  const runtime = hookRuntime(event);
+  const cwd = eventCwd(event);
+  const name = PROMPT_SKILL[runtime].exec(prompt)?.[1];
+  if (!name) return null;
+  const root = vibeRootOrNull(cwd);
+  if (name === "vibe" || name === "fleet-orchestrator" || (root && existsSync(path.join(root, "skills", name, "SKILL.md")))) {
+    recordHookSkill(event.session_id, vibeSkill(name, cwd), home, new Date(), runtime, cwd);
+  }
   return null;
-}
-
-/** `<vibe>:<name>` for a prompt that starts a skill the installed vibe ships, else null. */
-function shippedSkillStart(prompt, cwd) {
-  const name = ANY_SKILL_START.exec(prompt)?.[1];
-  const root = name ? vibeRootOrNull(cwd) : null;
-  return root && existsSync(path.join(root, "skills", name, "SKILL.md")) ? vibeSkill(name, cwd) : null;
 }

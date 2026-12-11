@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { markdownTextBlocks } from "../../vibe/scripts/markdown-blocks.mjs";
 
 const ITEM_MARKER = /^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)?(?:\[[ xX]\]\s+)?/;
@@ -36,9 +38,9 @@ const NUMBERED_OBJECT = new RegExp(NUMBERED_TASK, "g");
 const VIBE_ROUTE = /^\$vibe\b(?:[ \t]+(?:resume|[A-Z][A-Z0-9]*-\d+|#\d+))?[ \t]*[.:]?[ \t]*/i;
 // Punctuation inside an inline numbered list separates items without ending the governing action.
 const CLAUSE_BOUNDARY = new RegExp(String.raw`(?:[;!?]|\.(?=\s|$))(?!\s*${NUMBERED_MARKER})`, "g");
-const SEARCH = /^Rulings and ledger searched\s*:\s*(.*)$/i;
-const RESULTS = /^rulings(?:\.md)?\s+completed:\s*([^;]+);\s*ledger\s+completed:\s*([^;]+)$/i;
-const MATCH_COUNT = /^(?:0|[1-9][0-9]*)\s+match(?:es)?$/i;
+const SEARCH = /^\s*(?:[-+*]\s+)?Rulings and ledger searched\s*:/i;
+const SEARCH_SOURCES = Object.freeze({ rulings: "rulings.md", ledger: "experiments.md" });
+const checkedSearches = new WeakSet();
 
 function changeGroupDepth(depth, delimiter) {
   return "([{".includes(delimiter) ? depth + 1 : Math.max(0, depth - 1);
@@ -285,8 +287,9 @@ function markdownLaunchesExperiment(blocks, sourceLines) {
   return false;
 }
 
-/** An experiment dispatch records what was found in each of the two search sources. */
-export function experimentBriefProblem(text) {
+/** Prose detects older experiment requests; only a search performed by the dispatcher authorizes one. */
+export function experimentBriefProblem(text, evidence) {
+  if (checkedSearches.has(evidence)) return null;
   const source = String(text ?? "");
   const blocks = markdownTextBlocks(source, { includeListContext: true }).map(block => {
     const lines = block.text.split("\n").map(line => line.replace(ITEM_MARKER, "").trim());
@@ -294,8 +297,32 @@ export function experimentBriefProblem(text) {
     return { ...block, lines, directive: directiveLines.join("\n") };
   });
   if (!markdownLaunchesExperiment(blocks, source.split(/\r?\n/))) return null;
-  const searches = blocks.flatMap(({ lines }) => lines.flatMap(line => SEARCH.exec(line)?.[1]?.trim() ?? []));
-  const results = searches.length === 1 ? RESULTS.exec(searches[0]) : null;
-  if (results && results.slice(1).every(result => MATCH_COUNT.test(result.trim()))) return null;
-  return 'An experiment brief needs one completed search for each source before launch. Use "Rulings and ledger searched: rulings completed: 0 matches; ledger completed: 2 matches".';
+  return "An experiment brief needs one completed search for each source before launch. Use the explicit --experiment <search phrase> dispatch option.";
+}
+
+/** Search the current program's actual records and render the only search summary delivered to the writer. */
+export function prepareExperimentBrief(text, query, programDir) {
+  if (query === undefined) return { prompt: text };
+  const keyword = query.trim().toLowerCase();
+  if (!keyword || /[\r\n]/.test(query)) throw new Error("--experiment needs a nonempty search phrase on one line");
+  if (!programDir) throw new Error("Experiment dispatch needs its fleet program directory");
+  const counts = Object.fromEntries(Object.entries(SEARCH_SOURCES).map(([source, filename]) => {
+    let data;
+    try { data = readFileSync(path.join(programDir, filename), "utf8"); }
+    catch (error) { throw new Error(`Experiment search could not read ${filename} (${error.code ?? "read failed"})`, { cause: error }); }
+    const matches = markdownTextBlocks(data).flatMap(({ text }) => text.split("\n"))
+      .filter(line => line.toLowerCase().includes(keyword)).length;
+    return [source, matches];
+  }));
+  const evidence = Object.freeze({ query: query.trim(), ...counts });
+  checkedSearches.add(evidence);
+  const format = (count) => `${count} ${count === 1 ? "match" : "matches"}`;
+  const summary = `Rulings and ledger searched: rulings completed: ${format(evidence.rulings)}; ledger completed: ${format(evidence.ledger)}`;
+  return { prompt: renderExperimentBrief(text, summary), evidence, summary };
+}
+
+/** Replace any handwritten count line with the dispatcher's computed summary. */
+export function renderExperimentBrief(text, summary) {
+  const brief = text.split(/\r?\n/).filter(line => !SEARCH.test(line)).join("\n").trimEnd();
+  return [brief, summary].filter(Boolean).join("\n\n") + "\n";
 }

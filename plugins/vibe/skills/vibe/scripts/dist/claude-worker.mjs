@@ -5374,6 +5374,17 @@ var VIBE_AGENT_ROLES = Object.freeze({
   "vibe-ticket-worker": CodexWorkerRole.Operational,
   "vibe-verify-worker": CodexWorkerRole.Verifier
 });
+var CLAUDE_ROLE_MODELS = Object.freeze({
+  [CodexWorkerRole.Writer]: "opus",
+  [CodexWorkerRole.Operational]: "sonnet",
+  [CodexWorkerRole.Reviewer]: "opus",
+  [CodexWorkerRole.Verifier]: "sonnet",
+  [CodexWorkerRole.Explorer]: "sonnet"
+});
+function defaultClaudeAgentModel(agentName) {
+  const { agent, role } = agentRole(agentName);
+  return CLAUDE_ROLE_MODELS[agent === "vibe-guardrails-reviewer" ? CodexWorkerRole.Explorer : role];
+}
 var LAUNCHED_AGENT_ENV = "VIBE_LAUNCHED_AGENT";
 var READ_ONLY_RECORD_ROLES = /* @__PURE__ */ new Set([CodexWorkerRole.Reviewer, CodexWorkerRole.Verifier]);
 var ModelRuntime = Object.freeze({ Claude: "claude", Codex: "codex" });
@@ -5914,6 +5925,10 @@ function mustStopForUsage(rateLimit, allowCredits) {
 var module11 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module11;
 
+// vibe-core:lib/fleet-orchestrator/scripts/experiment-brief.mjs
+var module12 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+var { experimentBriefProblem, prepareExperimentBrief, renderExperimentBrief } = module12;
+
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync8, writeFileSync as writeFileSync4 } from "node:fs";
@@ -6046,8 +6061,8 @@ function signalFailure(pid, error) {
 }
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
-var module12 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module12;
+var module13 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module13;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6069,7 +6084,9 @@ var launchSchema = recordContextSchema.extend({
   /** This launch's model for any role, in place of the person's override and the definition's default. */
   model: external_exports.string().refine(isModelName).optional(),
   /** The earlier name of `model`, still accepted; a review receipt proves the model from the trace. */
-  reviewModel: external_exports.string().refine(isModelName).optional()
+  reviewModel: external_exports.string().refine(isModelName).optional(),
+  /** Explicit experiment dispatch searches the caller's bound fleet program before starting. */
+  experiment: external_exports.string().min(1).optional()
 }).strict().refine((data) => !(data.input && data.continuation), "Supply input or continuation, not both");
 var resultSchema2 = external_exports.object({
   type: external_exports.literal("result"),
@@ -6329,7 +6346,7 @@ function boundDefinition(definition, input) {
   const { model } = resolveWorkerModel(
     ModelRuntime.Claude,
     input.agentName,
-    definition.metadata.model,
+    defaultClaudeAgentModel(input.agentName),
     { launchModel: input.model ?? input.reviewModel }
   );
   const prototypeAdvice = input.agentName === "vibe-prototype-worker" && input.mode !== "record";
@@ -6428,13 +6445,27 @@ function checkFleetLaunchRulings(input) {
 }
 async function runWorker(rawInput) {
   const input = launchSchema.parse(rawInput);
+  const experimentProgram = input.experiment !== void 0 || input.agentName === "vibe-change-worker" ? boundProgramDir() : null;
+  const work = input.input ?? input.continuation;
+  if (input.experiment !== void 0 || experimentProgram && work) {
+    try {
+      if (!work) throw new Error("Experiment dispatch needs fresh input or a continuation");
+      const { prompt, evidence } = prepareExperimentBrief(work, input.experiment, experimentProgram ?? void 0);
+      const problem = experimentBriefProblem(prompt, evidence);
+      if (problem) throw new Error(problem);
+      if (input.input) input.input = prompt;
+      else input.continuation = prompt;
+    } catch (error) {
+      throw new WorkerRefusal("EXPERIMENT_DISPATCH_INVALID", error instanceof Error ? error.message : String(error));
+    }
+  }
   checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== void 0) {
     throw new WorkerRefusal(
       "VALIDATION_TIMEOUT_OVERRIDE",
-      "Canonical validation derives its own envelope; caller timeout overrides are not allowed."
+      "Canonical validation derives its own time budget, so caller timeout overrides are not allowed. Continue the same request with mainSyncValidation and omit timeoutMs."
     );
   }
   if (process.platform === "win32") throw new Error("Owned descendant cleanup requires a supported POSIX process-group harness");
