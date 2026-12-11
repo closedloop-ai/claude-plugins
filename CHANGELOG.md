@@ -16,7 +16,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Added
 - `pixel-parity` skill: exact PNG comparison that shares the frozen-render comparator (ISS-13172).
-- Advisory Storybook-over-E2E guidance and E2E timing findings (ISS-14079, ISS-15186).
+- Advisory Storybook-over-E2E guidance and E2E timing findings (ISS-14079, ISS-15186). Timing findings come from a `fixedTestWaits` scan in the bundled QA-impact parser.
 
 ### vibe-closedloop-provider v1.0.19
 
