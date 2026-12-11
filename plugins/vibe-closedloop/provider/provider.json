@@ -796,6 +796,26 @@
       "keyPattern": "[A-Z]+-\\d+",
       "documentPrefix": "^(?:ISS|FEA|PRD|PLN|DOC|PRO)-",
       "issueKey": "(?:ISS|FEA)-\\d+",
+      "rulingScopes": {
+        "prefixes": {
+          "issue": [
+            "ISS"
+          ],
+          "plan": [
+            "PLN"
+          ],
+          "requirements": [
+            "PRD"
+          ],
+          "alias": [
+            "FEA"
+          ]
+        },
+        "terminalStatuses": [
+          "DONE",
+          "CANCELED"
+        ]
+      },
       "issueCreateTool": "mcp__closedloop__create-document",
       "requirementsKey": "PRD-\\d+",
       "statusLookup": {

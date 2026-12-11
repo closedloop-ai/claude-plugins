@@ -4,9 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.144
+### vibe v1.1.146
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 360 words shorter than v1.1.143. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 360 words shorter than v1.1.145. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 
@@ -20,11 +20,31 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-15838: Replay the changed tests with their CI runners for test-only and Storybook play-only changes. Require visual QA for rendered changes and when the merge guard cannot verify the story comparison.
 - ISS-15839: Run one advisory review pass before opening a PR and warn if review evidence is incomplete. Include the database specialist when needed, require operator approval for each additional pass, and record helper registration and follow-up evidence.
 
-### vibe-closedloop-provider v1.0.21
+### vibe-closedloop-provider v1.0.23
 
 #### Changed
 
 - ISS-15838: Declare provider-owned changed-test routes and the Desktop tracer preload module.
+
+### vibe v1.1.145
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 349 words longer than v1.1.143. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15840: Look up scoped fleet rulings by ticket and provider lineage, refresh issue status before retirement, and retain ruling history.
+
+#### Fixed
+
+- ISS-14165: Keep an owned Claude result ref for lease-protected cleanup and retries. Preserve the single-commit instruction in both cloud briefs and return Codex results through the task diff.
+- ISS-14355: Include hash-pinned Linux Pillow wheels for Claude cloud evals.
+- ISS-14225: Verify that a remote main-sync validation receipt can prepare an environment request after canonical publication.
+
+### vibe-closedloop-provider v1.0.22
+
+#### Changed
+
+- Document ruling scope and retirement lookups through ClosedLoop ticket lineage (ISS-15840).
 
 ### vibe v1.1.143
 

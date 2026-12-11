@@ -5931,7 +5931,7 @@ var { REVIEW_ROLES: REVIEW_ROLES2, isCodeReviewRole } = module12;
 
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
 var module13 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module13;
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, RULING_LINE, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingSources, saveReceipt, uncheckedLaunches } = module13;
 
 // vibe-core:lib/fleet-orchestrator/scripts/experiment-brief.mjs
 var module14 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");

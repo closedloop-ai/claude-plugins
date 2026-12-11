@@ -141,7 +141,7 @@ function isModelName(value) {
 
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
 var module3 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, uncheckedLaunches } = module3;
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, RULING_LINE, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingSources, saveReceipt, uncheckedLaunches } = module3;
 
 // src/codex-reviewer.ts
 import { basename } from "node:path";
