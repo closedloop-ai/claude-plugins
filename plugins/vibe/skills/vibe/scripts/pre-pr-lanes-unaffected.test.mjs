@@ -101,6 +101,44 @@ test("lanesTouchedSince: outcome None touches nothing, a changed file without a 
   assert.equal(lanesTouchedSince({ laneSelections: { "a.ts": [] } }, { outcome: "Visual QA", changedFiles: ["a.ts"] }), null);
 });
 
+test("ISS-15232 an unaffected lane carries its known failure only while the verified main commit stays the same", t => {
+  const { root, home, worktree, commit, report, run, request } = fixture(t);
+  writeFileSync(report, `IN THE TURBO GRAPH: 1 lane\n    ${UNIT}\n`);
+  const main = commit("main", { "README.md": "original docs\n", "apps/api/a.ts": "export const a = 1;\n" });
+  const tracking = "refs/remotes/origin/trunk";
+  git(worktree, ["update-ref", tracking, main], home);
+  git(worktree, ["symbolic-ref", "refs/remotes/origin/HEAD", tracking], home);
+  const first = commit("reviewed source", { "apps/api/a.ts": "export const a = 2;\n" });
+  git(worktree, ["update-ref", "refs/remotes/origin/stack-parent", first], home);
+  git(worktree, ["config", "vibe.baseRef", "stack-parent"], home);
+  const failure = { id: "existing failure", assertion: "expected 2 to equal 1" };
+  const failures = path.join(root, "failures.json");
+  writeFileSync(failures, JSON.stringify({ branch: [failure], main: [failure] }));
+  const mark = run("record", "--worktree", worktree, "--head", first, "--command", UNIT,
+    "--result", "main-preexisting", "--report", report, "--main-sha", main, "--failures", failures);
+  assert.equal(mark.status, 0, mark.stdout + mark.stderr);
+
+  const current = commit("docs only", { "README.md": "new docs\n" });
+  const reuse = request(first, { "apps/api/a.ts": [UNIT] });
+  const check = () => run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", reuse);
+  let result = check();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /MAIN-PREEXISTING-LANE .*reused from .*captured main/);
+
+  git(worktree, ["update-ref", tracking, first], home);
+  assert.match(check().stdout, /^MISSING-LANE /m, "a new main SHA needs fresh evidence");
+  git(worktree, ["update-ref", tracking, main], home);
+  commit("changed lane", { "apps/api/a.ts": "export const a = 3;\n" });
+  assert.match(check().stdout, /^MISSING-LANE /m, "a delta reaching this lane needs fresh evidence");
+  git(worktree, ["reset", "--hard", current], home);
+  const latest = run("record", "--worktree", worktree, "--head", current, "--command", UNIT,
+    "--result", "fail", "--report", report);
+  assert.match(latest.stdout, /recorded fail/);
+  result = check();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^MISSING-LANE /m, "a current failure takes priority over an older known failure");
+});
+
 test("an amend keeps the lanes the amended delta does not reach, and a dirty tree keeps none", (t) => {
   const { home, worktree, commit, report, run, pass, request } = fixture(t);
   const first = commit("base", { "CHANGELOG.md": "- one\n", "apps/api/a.ts": "export const a = 1;\n", "apps/web/b.ts": "export const b = 1;\n" });

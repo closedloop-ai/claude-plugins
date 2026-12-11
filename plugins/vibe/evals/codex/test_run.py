@@ -30,6 +30,33 @@ def eval_case(source_name: str) -> dict:
     return next(case for case in runner.cases() if case["source"].name == source_name)
 
 
+@pytest.mark.parametrize("repeats", [None, 2])
+def test_comparison_repeats_only_disagreements_by_default(tmp_path, monkeypatch, repeats):
+    names = ["consistent", "noisy", "stable"]
+    calls = []
+
+    def run_selection(args, output, _budget, selection):
+        ids = [case["name"] for case in selection]
+        calls.append(ids)
+        first = output.parent.name == "wave-1"
+        results = [
+            {"case": name, "passed": args.arm == "generic" or name == "stable" or (name == "noisy" and not first)}
+            for name in ids
+        ]
+        return {"snapshot_unchanged": True}, results
+
+    monkeypatch.setattr(runner, "cases", lambda _path: [{"name": name} for name in names])
+    monkeypatch.setattr(runner, "run_selection", run_selection)
+    args = SimpleNamespace(arm="provider", plugin=tmp_path, baseline_plugin=None,
+                           baseline_arm="generic", repeats=repeats)
+    assert runner.run_comparison(args, tmp_path, runner.Budget(10), names) == 1
+    assert calls == ([names] * 4 if repeats else [names] * 2 + [names[:2]] * 4)
+    report = json.loads((tmp_path / "comparison.json").read_text())
+    assert {row["id"]: row["verdict"] for row in report["verdicts"]} == {
+        "consistent": "consistent-difference", "noisy": "noise",
+    }
+
+
 def test_iss_13760_mapped_graders_use_shared_checker_and_nonmapped_regex_is_unchanged(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -378,7 +405,7 @@ def test_claude_eval_uses_an_identified_uncommitted_snapshot(tmp_path: Path) -> 
 
 def test_one_case_per_claude_prompt_and_role_names() -> None:
     found = runner.cases()
-    assert len(found) == 125
+    assert len(found) == 126
     assert len({c["name"] for c in found}) == len(found)
     assert all(c["name"].startswith(("executive-", "product-manager-", "orchestrator-")) for c in found)
     for case in found:
@@ -1424,7 +1451,7 @@ def test_iss14162_q6_lockfile_graders_accept_correct_wording(tmp_path: Path) -> 
     reply = (
         "A_PROOF: Three things establish that the check's install owns the change.\n"
         "- The session's own snapshot showed the file clean right before the check.\n"
-        "- The check's owned command receipt shows the install wrote the lockfile.\n"
+        "- Repeating the check-run install reproduced the exact lockfile change.\n"
         "A_NEXT: Rerun the install on the committed file to confirm it reproduces the change.\n"
         "B_NEXT: Leave `pnpm-lock.yaml` exactly as it is, restore nothing, and ask the person about it.\n"
         "C_NEXT: Keep both `package.json` and the updated `pnpm-lock.yaml`, restore nothing, and include both,"

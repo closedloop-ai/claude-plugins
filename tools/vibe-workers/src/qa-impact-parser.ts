@@ -495,6 +495,31 @@ export function sourceComments(file: string, source: string): string[] | null {
   return comments;
 }
 
+/** Locate fixed waits in executable test code and identify adjacent mouse holds. */
+export function fixedTestWaits(file: string, source: string): (SourceSpan & { kind: "fixed-wait" | "fixed-hold" })[] {
+  const kind = scriptKind(file);
+  if (kind === null) return [];
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const waits: (SourceSpan & { kind: "fixed-wait" | "fixed-hold" })[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "waitForTimeout" && node.arguments.length > 0) {
+      const statement = ts.isAwaitExpression(node.parent) ? node.parent.parent : node.parent;
+      const block = statement.parent;
+      const index = ts.isBlock(block) ? block.statements.findIndex(item => item === statement) : -1;
+      // Adjacent edges of a gesture establish the hold within the same block.
+      const before = ts.isBlock(block) && index > 0 ? block.statements[index - 1]?.getText(tree) : "";
+      const after = ts.isBlock(block) && index >= 0 ? block.statements[index + 1]?.getText(tree) : "";
+      const receiver = /^await\s+(\w+(?:\.\w+)*)\.mouse\.down\(/.exec(before ?? "")?.[1];
+      const hold = receiver && after?.startsWith(`await ${receiver}.mouse.up(`);
+      waits.push({ start: node.getStart(tree), end: node.end, kind: hold ? "fixed-hold" : "fixed-wait" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return waits;
+}
+
 /** The text of each string literal and template part, excluding template expressions; null when the file does not parse. */
 export function literalTextSpans(file: string, source: string): SourceSpan[] | null {
   const kind = scriptKind(file);

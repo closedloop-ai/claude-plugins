@@ -5,6 +5,7 @@ import { privateTextProblem } from "./private-artifact.ts";
 const PRIVATE_REPLY_REDACTION = "[private reply redacted]";
 const PRIVATE_TEXT_REDACTION = "[private text redacted]";
 const FIXED_DIAGNOSTIC = /^Bash denied: Write unavailable$/i;
+const INSTALL_DIAGNOSTIC = /^(eval-stateful-(?:version-(?:record-(?:invalid|collision)|check-failed|choice-(?:invalid|failed)|status-invalid)|(?:legacy-)?load-contract-invalid))(?::|$)/;
 const STRUCTURED_DIAGNOSTIC = /^(?:credentials?(?:\s+(?:are|is))?\s+unavailable(?:[.;]\s*sign[- ]in\s+(?:is\s+)?required|\s+for\s+this\s+worker)?|permission denied(?:\s+(?:for|while invoking)\s+(?:Bash|Write)|\s+cleaning\s+owned\s+record)?)[.!]?$/i;
 const METADATA_VALUES: Record<string, ReadonlySet<string>> = {
   type: new Set(["system", "assistant", "result"]),
@@ -14,6 +15,8 @@ const METADATA_VALUES: Record<string, ReadonlySet<string>> = {
 
 function retainedResult(value: string, structuredError: boolean,
   classifyFailure: (value: unknown) => string): string {
+  const install = structuredError && INSTALL_DIAGNOSTIC.exec(value.trim());
+  if (install) return `INSTALL_INVALID ${install[1]}`;
   if (privateTextProblem(value)) return PRIVATE_TEXT_REDACTION;
   if (FIXED_DIAGNOSTIC.test(value.trim()) ||
       structuredError && STRUCTURED_DIAGNOSTIC.test(value.trim())) return value;

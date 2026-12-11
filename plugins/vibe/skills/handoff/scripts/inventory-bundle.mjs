@@ -15,10 +15,12 @@ import { execCommand } from "../../vibe/scripts/ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
-import { isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { fixedTestWaits } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { parseUnifiedDiff, storyId } from "./diff-rules.mjs";
 import { renameLines } from "./guardrails-gate.mjs";
 import { storyExportNames, storyMetaTitle } from "./storybook-taxonomy.mjs";
+import { lineIndex } from "./line-index.mjs";
 
 const SOURCE = /\.(?:tsx?|jsx?|mjs|cjs)$/;
 const STORY = /\.stories\.[jt]sx?$/;
@@ -91,15 +93,19 @@ export function flagKeys(files, record, readHead = () => undefined, lookup = () 
   const sources = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path));
   const texts = sources.map((entry) => readHead(entry.path)).filter((text) => typeof text === "string");
   for (const file of sources) {
-    const added = new Set(file.added.map((entry) => entry.line));
+    const added = file.added.map((entry) => entry.line).sort((a, b) => a - b);
     const head = readHead(file.path);
     const scanned = typeof head === "string" ? head : file.added.map((entry) => entry.text).join("\n");
-    const lineOf = typeof head === "string" ? (index) => head.slice(0, index).split("\n").length : (index) => file.added[scanned.slice(0, index).split("\n").length - 1]?.line ?? 0;
+    const offsetToLine = lineIndex(scanned);
+    const lineOf = typeof head === "string" ? offsetToLine : (index) => file.added[offsetToLine(index) - 1]?.line ?? 0;
+    let changed = 0;
     for (const match of scanned.matchAll(FLAG_CALL)) {
       const line = lineOf(match.index);
+      while (added[changed] < line) changed++;
+      if (changed === added.length) break;
       const close = scanned.indexOf(match[0].startsWith("<") ? ">" : ")", match.index + match[0].length);
       const endLine = close === -1 ? line : lineOf(close);
-      if (![...added].some((at) => at >= line && at <= Math.max(line, endLine))) continue;
+      if (added[changed] > Math.max(line, endLine)) continue;
       const literal = match[1] ?? match[3] ?? match[4];
       const constant = match[2] ?? match[5];
       if (literal) { reads.push({ key: literal, file: file.path, line }); continue; }
@@ -136,6 +142,27 @@ export function storybookLinks(files, record, readHead) {
   return { base, source: record?.vercel?.storybookUrl ? "verified Vercel storybookUrl" : record?.stack?.storybookUrl ? "local storybookUrl on the stack" : null, stories: stories.slice(0, MAX_ITEMS * 2), total: stories.length };
 }
 
+/** Advisory findings on added lines in E2E specs, helpers and Storybook files. */
+export function testTimingAdvice(files, readHead) {
+  const findings = [];
+  for (const file of files) {
+    if (file.status === "D" || !file.added.length || !SOURCE.test(file.path)
+      || (!isE2ePath(file.path) && !STORY.test(file.path))) continue;
+    const text = readHead(file.path);
+    if (typeof text !== "string" || !text.includes("waitForTimeout")) continue;
+    const lineOf = lineIndex(text);
+    for (const wait of fixedTestWaits(file.path, text)) {
+      const line = lineOf(wait.start);
+      const end = lineOf(wait.end);
+      if (!file.added.some(entry => entry.line >= line && entry.line <= end)) continue;
+      findings.push({ file: file.path, line, kind: wait.kind, advice: wait.kind === "fixed-hold"
+        ? "Use the repository's gesture helper and wait for the expected state before releasing."
+        : "Wait for the visible element, settled request or stable value the next step needs." });
+    }
+  }
+  return findings;
+}
+
 /** Owner, importing hosts, tests, stories and feature map ids for each changed source file, from the worktree. */
 export function blastBundle(worktree, files, pack = createGraphPack()) {
   const paths = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path) && !STORY.test(entry.path)).map((entry) => entry.path);
@@ -157,6 +184,7 @@ export function buildInventoryBundle({ worktree, diffText, backendFiles, record,
       guards: guardPredicates(files, readHead),
       flagKeys: flagKeys(files, record, readHead, lookup ?? flagModuleLookup(worktree)),
       storybookLinks: storybookLinks(files, record, readHead),
+      testTimingAdvice: testTimingAdvice(files, readHead),
       blastBundle: blastBundle(worktree, files, pack),
     };
   } catch (error) {

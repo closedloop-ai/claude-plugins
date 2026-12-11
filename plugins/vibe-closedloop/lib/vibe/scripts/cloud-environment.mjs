@@ -85,7 +85,7 @@ export const CloudSetupError = Object.freeze({
   ResultTooLarge: "CLOUD_RESULT_TOO_LARGE",
 });
 
-import { checkOrganizationPin, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
+import { checkOrganizationPin, CLOUD_ACCOUNT_PIN_MISMATCH, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 
 const ENV_ID = /^env_[A-Za-z0-9]+$/;
 const REFUSED = new Set([401, 403]);
@@ -129,31 +129,66 @@ function statusOf(error) {
  * A refused create, named: an account whose routine list still answers refused
  * this environment, otherwise the sign-in itself was refused.
  */
-export function createRefusal(error, environment, remote) {
+export function createRefusal(error, environment, remote, { home, identity } = {}) {
   if (error?.code === CloudSetupError.GitHubTokenMissing) return error;
   if (error?.apiCode === "environment_archived") {
     return cloudSetupError(CloudSetupError.EnvArchived, `The routine API reports that the environment is archived. ${REPIN_CLAUDE_ENV}`);
   }
-  if (error?.apiCode === "environment_not_found") {
-    return cloudSetupError(CloudSetupError.EnvUnknown, `The routine API refused this Claude environment (HTTP ${statusOf(error)} environment_not_found). ${REPIN_CLAUDE_ENV}`);
-  }
   const status = statusOf(error);
-  if (status === 404 || (REFUSED.has(status) && accountAnswers(remote))) {
-    return cloudSetupError(CloudSetupError.EnvUnknown, `RemoteTrigger create was refused (HTTP ${status}) for Claude environment ${environment.id} (${environment.source}) while this account's routine list answers, so the id is not one this account can use. Fix: ${SET_IT}.`);
+  const named = error?.apiCode === "environment_not_found";
+  if (named || status === 404 || REFUSED.has(status)) {
+    const { answered, routines } = readRoutineAlternatives(remote);
+    if (named || status === 404 || answered) {
+      const reason = named
+        ? `The routine API refused this Claude environment (HTTP ${status} environment_not_found).`
+        : `RemoteTrigger create was refused (HTTP ${status}) for Claude environment ${environment.id} (${environment.source})${answered ? " while this account's routine list answers" : ""}.`;
+      return cloudSetupError(CloudSetupError.EnvUnknown,
+        `${reason} ${environmentGuidance(routines, environment.id, { home, identity })}`);
+    }
   }
   if (REFUSED.has(status)) return cloudSetupError(CloudSetupError.AuthRefused, `the Claude cloud API refused this account (HTTP ${status}). Fix: ${SIGN_IN}.`);
   return error;
 }
 
-function accountAnswers(remote) {
+function readRoutineAlternatives(remote) {
   try {
-    remote("list", {});
-    return true;
+    return { answered: true, routines: remote("list", {}, { singleTurn: true, retryTimeouts: false })?.data ?? [] };
   } catch (error) {
     // A reply too large to read here is still the account answering.
-    return error?.code === CloudSetupError.ResultTooLarge;
+    return { answered: error?.code === CloudSetupError.ResultTooLarge, routines: null };
   }
 }
+
+function routineEnvironmentIds(routines) {
+  return [...new Set(routines.map((routine) => routine?.job_config?.ccr?.environment_id)
+    .filter((id) => typeof id === "string" && ENV_ID.test(id)))];
+}
+
+/** Report in-use alternatives with measurements scoped to the signed-in account and organization. */
+function environmentGuidance(routines, selected, { home, identity } = {}) {
+  const ids = routineEnvironmentIds(routines ?? []).filter((id) => id !== selected);
+  if (!ids.length) return `${REPIN_CLAUDE_ENV} Fix: ${SET_IT}.`;
+  const accountUuid = identity?.accountUuid;
+  const organizationUuid = identity?.organizationUuid;
+  const setup = cloudSetupScript();
+  const verified = [];
+  const command = shellQuote(fileURLToPath(new URL("cloud-worker.mjs", import.meta.url)));
+  const candidates = ids.map((id) => {
+    const measurement = accountUuid && organizationUuid
+      ? lastSetupMeasurement(home, { environmentId: id, accountUuid, organizationUuid }, accountUuid, id)
+      : null;
+    const ready = measurement?.fresh && setup.checks.every((key) => measurement.checks[key] === true);
+    if (ready) verified.push(id);
+    const status = ready ? "current lane-tool measurements verified"
+      : !measurement ? "no lane-tool measurements for the signed-in account and organization"
+      : measurement.fresh ? "current lane-tool measurements incomplete or failed" : "lane-tool measurements expired";
+    return `${id} (${status}). Pin with: ${CLAUDE_ENV_VAR}=${id} node ${command} pin`;
+  });
+  const recommendation = verified.length === 1 ? ` Recommended pin: ${verified[0]}.` : "";
+  return `Re-pin the environment for this account with one of the commands below. Environments in use by this account:\n${candidates.join("\n")}${recommendation}\nUse that ID in the request or fleet config for subsequent commands, then rerun check.`;
+}
+
+function shellQuote(value) { return "'" + value.replaceAll("'", "'\"'\"'") + "'"; }
 
 /** A started run that list_runs never shows: the API leaves no run when a fire fails its pre-creation checks. */
 export function runNotCreated(routineId, environment, repository, remote) {
@@ -246,6 +281,9 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
   else if (account !== undefined && environment && environmentPin) checks.push({ check: "account-pin", ok: true,
     detail: "the exact environment and current account and organization match the recorded pin" });
   let routines = null;
+  // A stale request on the pinned account can still use its read-only routine inventory.
+  const staleSelection = accountProblem?.code === CLOUD_ACCOUNT_PIN_MISMATCH &&
+    environmentPin?.accountUuid === account?.uuid && environmentPin?.organizationUuid === account?.organizationUuid;
   const refusedAt = typeof githubTokenMissingAt === "string" && Number.isFinite(Date.parse(githubTokenMissingAt))
     ? new Date(githubTokenMissingAt).toISOString() : null;
   let githubRefused = Boolean(refusedAt);
@@ -253,7 +291,7 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     // An unreadable ledger is its own failure, never "nothing recorded".
     if (ledgerProblem) checks.push({ check: "ledger", ok: false, detail: ledgerProblem });
     const recorded = !accountProblem && standing?.id ? standingRoutine(remote, standing) : null;
-    if (ledgerProblem || accountProblem || (account !== undefined && !environment)) { /* keep the local refusal */ } else if (!standing?.id && account === undefined) {
+    if (ledgerProblem || (accountProblem && !staleSelection) || (account !== undefined && !environment)) { /* keep the local refusal */ } else if (!standing?.id && account === undefined) {
       checks.push({ check: "api", ok: null, detail: NOTHING_RECORDED });
     } else if (recorded && (account === undefined || recorded.job_config?.ccr?.environment_id === environment?.id)) {
       routines = [recorded];
@@ -272,13 +310,15 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
   }
   if (probe && !checks.some(row => row.check === "environment-setup")) checks.push({ check: "environment-setup", ...probe });
   if (environment && routines) {
-    const used = [...new Set(routines.map((routine) => routine?.job_config?.ccr?.environment_id).filter(Boolean))];
+    const used = routineEnvironmentIds(routines);
     const owner = routines.find((routine) => routine?.job_config?.ccr?.environment_id === environment.id);
     checks.push(owner
       ? { check: "environment-use", ok: true, detail: `routine ${owner.id} on this account runs in ${environment.id}` }
       : account !== undefined && used.length > 0
         ? { check: "environment-use", ok: false, code: CloudSetupError.EnvUnknown,
-          detail: `No routine on this account uses the pinned environment. Other environments are in use. ${REPIN_CLAUDE_ENV}` }
+          detail: `No routine on this account uses the pinned environment ${environment.id}. ${environmentGuidance(routines, environment.id, {
+            home, identity: { accountUuid: account.uuid, organizationUuid: account.organizationUuid },
+          })}` }
         : { check: "environment-use", ok: null, detail: `no routine on this account uses ${environment.id} yet${used.length ? `; this account's routines use ${used.join(", ")}` : ""}` });
   }
   checks.push(githubRefused ? { check: "github", ok: false, code: CloudSetupError.GitHubTokenMissing,
@@ -287,7 +327,9 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
   const ownsEnvironment = checks.some((row) => row.check === "environment-use" && row.ok === true);
   const measured = ownsEnvironment && !accountProblem && account?.uuid && environment
     ? lastSetupMeasurement(home, environmentPin, account.uuid, environment.id) : null;
-  checks.push(laneToolsCheck(measured, cloudSetupScript(), env));
+  checks.push(checks.some((row) => row.check === "environment-use" && row.code === CloudSetupError.EnvUnknown)
+    ? { check: "lane-tools", ok: null, detail: "See environment-use for the lane-tool measurements of the in-use environments." }
+    : laneToolsCheck(measured, cloudSetupScript(), env));
   checks.push({ check: "chrome-account", ok: null, detail: CHROME_ACCOUNT });
   if (environment) checks.push(probe?.code === CloudSetupError.EnvArchived
     ? { check: "environment-lifecycle", ...probe }

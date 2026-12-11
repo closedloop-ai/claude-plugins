@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { ciCheckProblems, evidenceProblems, pullRequestFacts, requiredLanes, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
+import { ciCheckProblems, evidenceProblems, pullRequestFacts, readDiff, requiredLanes, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
 import { NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { git, makeHome, PROVIDER_BINDING, bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { repositoryAreas } from "../../vibe/scripts/area-paths.mjs";
@@ -17,6 +17,36 @@ const AREAS = repositoryAreas(PROVIDER_BINDING);
 const { sourceIdentity, committedSourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const sessionRecords = await vibeCore("lib/vibe/scripts/session-record.mjs");
 bindProviderInProcess(after);
+
+test("ISS-13828 the PR facts reader retains a Git diff larger than the default subprocess buffer", t => {
+  const f = siblingCarry(t);
+  const payload = `// ${"x".repeat(1_100_000)}\nexport const ending = true;\n`;
+  writeFileSync(path.join(f.wt, "service.mjs"), payload);
+  const file = readDiff(f.wt, f.published).find(entry => entry.path === "service.mjs");
+  assert.deepEqual(file.hunks.flatMap(hunk => hunk.added.map(line => line.text)), payload.trimEnd().split("\n"));
+});
+
+test("ISS-14225 remote tree carry validates with no local proof commit object", t => {
+  const f = siblingCarry(t);
+  const carry = f.evidence.treeEquivalentCarry;
+  const proofCommit = "d".repeat(40);
+  assert.throws(() => f.g("cat-file", "-e", `${proofCommit}^{commit}`));
+  const source = { ...carry.proof.source, head: proofCommit };
+  const run = { ...carry.runs[0].result, commit: proofCommit };
+  carry.proof = { kind: "tree", host: "fixture-runner", command: run.command,
+    proofCommit, gitTree: carry.proof.gitTree, treeSha256: source.treeSha256 };
+  const boundaryRef = "refs/heads/proof/qa-boundary";
+  f.g("update-ref", boundaryRef, f.boundary);
+  carry.proofs = [{ ref: boundaryRef, commit: f.boundary, gitTree: f.g("rev-parse", `${f.boundary}^{tree}`),
+    source: committedSourceIdentity(f.wt, f.boundary) }];
+  carry.runs[0].result = f.evidence.testRuns[0] = run;
+  const bytes = JSON.stringify({ version: 1, source, result: run, coveredFiles: carry.runs[0].coveredFiles });
+  writeFileSync(f.receiptFile, bytes);
+  carry.runs[0].receipt.sha256 = createHash("sha256").update(bytes).digest("hex");
+  assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);
+  carry.proof.treeSha256 = "0".repeat(64);
+  assert.match(targetedEvidenceProblems(f.evidence, f.published, f.wt).join(), /tree hash differs from the publication/);
+});
 
 test('dirty precommit evidence cannot bind unchanged HEAD and binds only after the candidate is committed', t => {
   const { root, home, cleanup } = makeHome('precommit-evidence-binding-');
