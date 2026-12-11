@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { canonicalCloudArgv, literalArgv } from "./cloud-validation-host.mjs";
+import { readGitInventory } from "./git-inventory.mjs";
 import { workflowServiceJobs } from "./workflow-lane-definitions.mjs";
 
 export const CLOUD_CI_SERVICES_UNAVAILABLE = "CLOUD_CI_SERVICES_UNAVAILABLE";
@@ -18,10 +18,11 @@ function commandKey(command) {
 /** Find service-backed jobs in the pinned CI tree before launching an ordinary direct command. */
 export function committedServiceJobs({ worktree, commit }, readCommitted) {
   if (!worktree || !existsSync(worktree) || !/^[a-f0-9]{40}$/.test(commit ?? "")) return [];
-  const tree = spawnSync("git", ["-C", worktree, "ls-tree", "-rz", "--name-only", commit, "--", ".github/workflows"],
-    { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] });
-  if (tree.status !== 0) return []; // No committed workflow tree is available for this lane.
-  const files = tree.stdout.split("\0")
+  let tree;
+  try {
+    tree = readGitInventory(worktree, ["ls-tree", "-rz", "--name-only", commit, "--", ".github/workflows"]);
+  } catch { return []; } // No committed workflow tree is available for this lane.
+  const files = tree.split("\0")
     .filter(file => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file));
   return files.flatMap(file => {
     try {
@@ -37,12 +38,12 @@ export function admitDirectCiLane({ name, command }, serviceJobs) {
       (words.some(word => !word.startsWith("-") && /[*?{}]/.test(word)) ||
        !words.slice(1).some(word => !word.startsWith("-") && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(word)))) {
     throw Object.assign(new Error(CLOUD_NODE_SUITE_ROUTED + ": lane " + name +
-      " uses broad Node test discovery, including broad shards. Run it on L2 (remote slot heavy) or select explicit test files."), { code: CLOUD_NODE_SUITE_ROUTED });
+      " uses broad Node test discovery, including broad shards. Run it on a heavy host (fleet.sh remote slot heavy) or select explicit test files."), { code: CLOUD_NODE_SUITE_ROUTED });
   }
   const key = commandKey(command);
   const job = key && serviceJobs().find(({ keys }) => keys.includes(key));
   if (job) {
     throw Object.assign(new Error(CLOUD_CI_SERVICES_UNAVAILABLE + ": lane " + name + " matches " + job.file + " job " + job.name +
-      ", which declares CI services and their environment. Run it on L2 (remote slot heavy) with that job's service setup."), { code: CLOUD_CI_SERVICES_UNAVAILABLE });
+      ", which declares CI services and their environment. Run it on a heavy host (fleet.sh remote slot heavy) with that job's service setup."), { code: CLOUD_CI_SERVICES_UNAVAILABLE });
   }
 }

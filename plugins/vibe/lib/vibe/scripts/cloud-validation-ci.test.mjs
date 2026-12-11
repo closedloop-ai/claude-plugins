@@ -36,7 +36,11 @@ test("ISS-15845 a service-backed CI job routes before dispatch through either la
     } },
   ]) {
     assert.throws(() => validationLanes(request), error => {
-      assert.match(error.message, /CLOUD_CI_SERVICES_UNAVAILABLE.*run it on L2/i);
+      assert.match(error.message, /CLOUD_CI_SERVICES_UNAVAILABLE.*remote slot heavy/);
+      if (!request.laneSource) {
+        assert.match(error.message, /Run it on a heavy host \(fleet\.sh remote slot heavy\)/);
+        assert.doesNotMatch(error.message, /\bL2\b/);
+      }
       assert.doesNotMatch(error.message, /private-fixture-password/);
       return true;
     });
@@ -52,6 +56,7 @@ test("ISS-15845 broad direct Node suites route before dispatch even when sharded
   ]) {
     assert.throws(() => validationLanes({ lanes: [{ name: "node-suite", command }] }), {
       code: "CLOUD_NODE_SUITE_ROUTED",
+      message: /Run it on a heavy host \(fleet\.sh remote slot heavy\)/,
     });
   }
 });
