@@ -10,7 +10,7 @@ import { runDiffRules, storyId } from "./diff-rules.mjs";
 import { frozenHeavySlots, frozenInputs, frozenRenders, frozenStoryFiles, rebuildStatics, selectFrozenStoryFiles } from "./frozen-render.mjs";
 import { acceptRemoteResult, frozenComparisonBase, frozenGate, GateExit } from "./frozen-render-gate.mjs";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
-import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot } from "./frozen-render-test-fixture.mjs";
+import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot, throws } from "./frozen-render-test-fixture.mjs";
 import { isFrozenStory, run } from "./diff-rules-test-fixture.mjs";
 import { bindProviderInProcess, git, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 
@@ -86,6 +86,29 @@ test("the gate prints one BLOCK line naming results.json and writes no change-lo
   assert.deepEqual(result, { exitCode: GateExit.Block, line: `FROZEN BLOCK 1 stories: ${path.join(out, "results.json")}` });
   assert.throws(() => readFileSync(changeLog, "utf8"), /ENOENT/);
 });
+
+for (const [name, headMessage, exit, reason] of [
+  ["clears color-only play differences", "\x1b[2mExpected\x1b[0m \x1b[31ma dialog\x1b[39m", GateExit.Pass,
+    "fails the same way on the base: storyThrewException fired: Expected a dialog"],
+  ["blocks genuine play differences after removing color", "\x1b[2mExpected\x1b[0m \x1b[31ma menu\x1b[39m", GateExit.Block,
+    "the failure changed: base storyThrewException fired: Expected a dialog, branch storyThrewException fired: Expected a menu"],
+]) {
+  test(`ISS-15797: the gate ${name}`, async (t) => {
+    const { out } = sandbox(t);
+    mkdirSync(out, { recursive: true });
+    const screenshot = shot(GREY);
+    const summary = await summaryFor(t, {
+      [BASE]: { "first--default": throws("Expected a dialog", screenshot) },
+      [HEAD]: { "first--default": throws(headMessage, screenshot) },
+    });
+    const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog: path.join(out, "changes.md") }, {
+      record: () => null, select: () => [FIRST], launch: () => "launcher", compare: async () => summary,
+    });
+    assert.equal(result.exitCode, exit, summary.lines.join("\n"));
+    assert.ok(summary.lines.some((line) => line.endsWith(reason)), summary.lines.join("\n"));
+    if (exit === GateExit.Block) assert.equal(summary.blocking[0].evidence.head.play.error, "Expected a menu");
+  });
+}
 
 test("without --base-dir the gate prepares, bootstraps and always removes its own base worktree (ISS-14395)", async (t) => {
   const { out } = sandbox(t);

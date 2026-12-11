@@ -545,6 +545,69 @@ function resolvedKeys(lock, ref) {
   ];
 }
 
+/** Split a pnpm peer context into whole suffix groups, preserving nested peer variants. */
+function peerVariant(version) {
+  const start = version.indexOf("(");
+  if (start < 0) return { version, groups: new Set() };
+  if (start === 0) return null;
+  const groups = new Set();
+  let depth = 0;
+  let groupStart = start;
+  for (let index = start; index < version.length; index += 1) {
+    const character = version[index];
+    if (depth === 0 && character !== "(") return null;
+    if (character === "(") depth += 1;
+    if (character === ")") depth -= 1;
+    if (depth === 0) {
+      const group = version.slice(groupStart + 1, index);
+      if (!group || groups.has(group)) return null;
+      groups.add(group);
+      groupStart = index + 1;
+    }
+  }
+  return depth === 0 ? { version: version.slice(0, start), groups } : null;
+}
+
+function declaredPeers(lock, packageKey) {
+  const block = lock.packages.get(packageKey);
+  if (!supportedMappingHeader(block)) return null;
+  try {
+    const declared = nested(block, 4).get("peerDependencies");
+    const peers = declared && mappingEntries(declared, 6);
+    return peers && [...peers.values()].every((peer) => entryScalar(peer) !== null) ? peers : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An unchanged importer specifier can re-key only the peer resolutions proven by direct manifest changes. */
+function explainedPeerVariant(oldLock, newLock, oldRoot, newRoot, directChanges) {
+  if (oldRoot.name !== newRoot.name || oldRoot.version === newRoot.version) return false;
+  const before = peerVariant(oldRoot.version);
+  const after = peerVariant(newRoot.version);
+  if (!before || !after || before.version !== after.version ||
+      !oldLock.snapshots.has(`${oldRoot.name}@${oldRoot.version}`) ||
+      !newLock.snapshots.has(`${newRoot.name}@${newRoot.version}`)) return false;
+  const packageKey = `${oldRoot.name}@${before.version}`;
+  const oldPeers = declaredPeers(oldLock, packageKey);
+  const newPeers = declaredPeers(newLock, packageKey);
+  if (!oldPeers || !newPeers) return false;
+  const removed = new Set([...before.groups].filter((group) => !after.groups.has(group)));
+  const added = new Set([...after.groups].filter((group) => !before.groups.has(group)));
+  if (removed.size + added.size === 0) return false;
+  for (const [oldPeer, newPeer] of directChanges) {
+    const name = oldPeer?.name ?? newPeer.name;
+    if (!oldPeers.has(name) || !newPeers.has(name) || (newPeer && newPeer.name !== name)) continue;
+    const oldKey = oldPeer && `${name}@${oldPeer.version}`;
+    const newKey = newPeer && `${name}@${newPeer.version}`;
+    if ((oldKey && !removed.has(oldKey)) || (newKey && !added.has(newKey))) continue;
+    if (oldKey) removed.delete(oldKey);
+    if (newKey) added.delete(newKey);
+  }
+  return removed.size + added.size === 0;
+}
+
+/** Walk each lockfile's own graph, including dependencies that disappeared from the new graph. */
 function reachable(lock, roots) {
   const seen = new Set();
   const queue = [...roots];
@@ -612,6 +675,8 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
     const oldImporter = oldLock.importers.get(importer);
     const newImporter = newLock.importers.get(importer);
     const importerAddedOrRemoved = oldLock.importers.has(importer) !== newLock.importers.has(importer);
+    const directChanges = [];
+    const peerCandidates = [];
     let matchedDependencyChange = false;
     let oldCategories;
     let newCategories;
@@ -655,6 +720,11 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
         const newDependency = importerDependency(newEntry);
         const oldRoot = rootReference(name, oldDependency);
         const newRoot = rootReference(name, newDependency);
+        if (!change && IMPORTER_RESOLVED_FIELDS.has(field) && oldRoot && newRoot &&
+            oldDependency.specifier === newDependency.specifier) {
+          peerCandidates.push({ field, name, oldRoot, newRoot });
+          continue;
+        }
         if (!change || (oldDependency?.specifier ?? null) !== change.before ||
             (newDependency?.specifier ?? null) !== change.after ||
             (oldEntry && !oldRoot) || (newEntry && !newRoot)) {
@@ -662,10 +732,19 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
           continue;
         }
         matchedDependencyChange = true;
+        if (IMPORTER_RESOLVED_FIELDS.has(field) && (oldRoot || newRoot)) directChanges.push([oldRoot, newRoot]);
         if (oldRoot) oldRoots.push(oldRoot);
         if (newRoot) newRoots.push(newRoot);
       }
       if (changedEntries.length === 0) unexplained.push(`importers/${importer}/${field}`);
+    }
+    for (const { field, name, oldRoot, newRoot } of peerCandidates) {
+      if (directChanges.length > 0 && explainedPeerVariant(oldLock, newLock, oldRoot, newRoot, directChanges)) {
+        oldRoots.push(oldRoot);
+        newRoots.push(newRoot);
+      } else {
+        unexplained.push(`importers/${importer}/${field}/${name}`);
+      }
     }
     if (importerAddedOrRemoved && !matchedDependencyChange) unexplained.push(`importers/${importer}`);
     if (!supportedMappingHeader(oldImporter) || !supportedMappingHeader(newImporter) ||
