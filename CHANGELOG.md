@@ -13,6 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-13900: Complete the Codex skill reload before starting the retained writer brief, and recognize skill loads from harness records.
 - ISS-13887: Show missed release capabilities and fixes before the plugin update decision, regardless of the tracker that supplied each changelog reference.
 - ISS-14064: Preserve fleet program claims when a bound home moves or its original alias is retargeted.
+- ISS-13887: Keep the approved update-or-proceed question in the fleet orchestrator setup alongside the shown release changes.
 - ISS-14154: Share Claude agent model defaults between the worker launcher and model command, with a contract for native agent definitions.
 - ISS-14227: Have verify workers report a failed Git hook as unready and explicitly forbid bypassing the hook.
 - ISS-15236: Run both experiment searches at dispatch and restore recorded skill IDs on compaction.
