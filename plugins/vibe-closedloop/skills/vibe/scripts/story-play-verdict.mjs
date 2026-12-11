@@ -31,7 +31,7 @@ export const PLAY_EVENT_RECORDER = `(() => {
     if (!channel) return setTimeout(attach, 50);
     for (const type of events) {
       channel.on(type, (payload) => window.__vibePlayEvents.push({ type, storyId: payload?.storyId ?? payload?.id ?? null, status: payload?.status ?? null,
-        message: typeof payload?.message === "string" ? payload.message.slice(0, 500) : null }));
+        message: typeof payload?.message === "string" ? payload.message : null }));
     }
   };
   attach();

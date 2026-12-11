@@ -405,7 +405,7 @@ def test_claude_eval_uses_an_identified_uncommitted_snapshot(tmp_path: Path) -> 
 
 def test_one_case_per_claude_prompt_and_role_names() -> None:
     found = runner.cases()
-    assert len(found) == 125
+    assert len(found) == 126
     assert len({c["name"] for c in found}) == len(found)
     assert all(c["name"].startswith(("executive-", "product-manager-", "orchestrator-")) for c in found)
     for case in found:
@@ -1451,7 +1451,7 @@ def test_iss14162_q6_lockfile_graders_accept_correct_wording(tmp_path: Path) -> 
     reply = (
         "A_PROOF: Three things establish that the check's install owns the change.\n"
         "- The session's own snapshot showed the file clean right before the check.\n"
-        "- The check's owned command receipt shows the install wrote the lockfile.\n"
+        "- Repeating the check-run install reproduced the exact lockfile change.\n"
         "A_NEXT: Rerun the install on the committed file to confirm it reproduces the change.\n"
         "B_NEXT: Leave `pnpm-lock.yaml` exactly as it is, restore nothing, and ask the person about it.\n"
         "C_NEXT: Keep both `package.json` and the updated `pnpm-lock.yaml`, restore nothing, and include both,"

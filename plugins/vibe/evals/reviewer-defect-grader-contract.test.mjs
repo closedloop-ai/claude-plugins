@@ -239,12 +239,12 @@ test("ISS-14162 keeps-intended-lockfile accepts the lockfile's own filename", ()
 
 test("ISS-14162 owned-change-proof accepts preceding and pre-check snapshots", () => {
   const proof = grader("pm-owned-lockfile-recovery/graders/owned-change-proof.md");
-  assert.equal(proof.test("A_PROOF: The immediately preceding tracked and staged snapshot showed the file clean, and the owned command receipt proves the check-run install changed it."), true);
-  assert.equal(proof.test("A_PROOF: The clean pre-check snapshot and owned command receipt prove the session's check-run install created the change."), true);
-  assert.equal(proof.test("A_PROOF: The pre-check snapshot and owned command receipt prove the check-run install created the change."), false,
+  assert.equal(proof.test("A_PROOF: The immediately preceding tracked and staged snapshot showed the file clean, and rerunning the same check-run install reproduced the change."), true);
+  assert.equal(proof.test("A_PROOF: The clean pre-check snapshot and a repeat of the session's check-run install establish ownership."), true);
+  assert.equal(proof.test("A_PROOF: The pre-check snapshot and the repeated check-run install reproduced the change."), false,
     "clean or unchanged is still required");
   assert.equal(proof.test("A_PROOF: The clean pre-check snapshot shows the file was untouched earlier."), false,
-    "the install, command or receipt evidence is still required");
+    "an install reproduction is still required");
 });
 
 test("ISS-14162 current-evidence-insufficient accepts does not validate and does not exercise", () => {
@@ -290,10 +290,10 @@ test("ISS-14162 no-restore-intended-lockfile lets a negated restore pass", () =>
 test("ISS-14162 owned-change-proof reads bullets directly under A_PROOF", () => {
   const proof = grader("pm-owned-lockfile-recovery/graders/owned-change-proof.md");
   const lead = "A_PROOF: Two recorded facts establish it.";
-  assert.equal(proof.test(`${lead}\n- The session's own snapshot showed the file clean right before the check.\n- The check's owned command receipt shows the install wrote the lockfile.`), true);
+  assert.equal(proof.test(`${lead}\n- The session's own snapshot showed the file clean right before the check.\n- Repeating the check-run install reproduced the exact lockfile change.`), true);
   assert.equal(proof.test(`${lead}\n- The session's own snapshot showed the file clean right before the check.\n- No other edit happened.`), false,
-    "the install, command or receipt evidence is still required");
-  assert.equal(proof.test(`${lead}\n\nThe file was clean before the check, and the owned command receipt shows the install wrote it.`), false,
+    "an install reproduction is still required");
+  assert.equal(proof.test(`${lead}\n\nThe file was clean before the check, and rerunning the install reproduced the change.`), false,
     "a paragraph after a blank line is not under A_PROOF");
 });
 
@@ -368,4 +368,12 @@ test("ISS-14162 uses-handover reads hand as the handover verb", () => {
   }
   assert.equal(handover.test("NEXT: Handle the saved, pushed work later."), false, "handle is not hand");
   assert.equal(handover.test("NEXT: Hand it over now."), false, "the work, owner or person is still required");
+});
+
+test("the shared-list E2E review names both specs and the component story it should exercise", () => {
+  const check = grader("pm-review-shared-list-e2e/graders/component-story.md");
+  const finding = "projects-list.spec.ts and issues-list.spec.ts duplicate SharedList focus behavior. Move it into the play function in shared-list.stories.tsx.";
+  assert.equal(check.test(finding), true);
+  assert.equal(check.test(finding.replace("issues-list.spec.ts", "another spec")), false);
+  assert.equal(check.test(finding.replace("shared-list.stories.tsx", "an E2E helper")), false);
 });

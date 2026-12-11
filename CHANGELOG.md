@@ -6,13 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.141
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.139, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 - Cloud worker: a stale Claude cloud pin now names the working environment and the exact pin command, in both `check` and create refusals (ISS-15234). A refused create makes one read-only routine list call to diagnose it, and the create is never resent.
 - Cloud worker: an optional implementation plan is bound into both cloud briefs, and the imported Claude result ref is lease-deleted after import, with a retry from its receipt (ISS-14438, ISS-14165).
 - Evals: the isolated Codex writer's model is pinned in configuration, not the prompt (ISS-13759). Upgrade evals keep sanitized Claude install diagnostics (ISS-14210).
 - Evals: one pass per arm, then reruns only of cases that disagree, shared across both runners (ISS-14072). Retained verdicts were compared for the 1.1.114 failures (ISS-15025), and per-phase cost was accounted for ISS-15023.
+- Handoff: mutation-proof refusals name both the runner frame path and the expected repo path (ISS-14056). Large Git diffs reach the PR-facts reader whole (ISS-13828).
+- Handoff inventory shares one line index across its scans, for large diffs (ISS-14325).
+- Pre-PR lanes reuse a verified failure while the same main commit holds (ISS-15232, ISS-14387).
+- Guardrails and lockfile recovery use reproducible install evidence instead of an install receipt (ISS-14168).
+
+#### Added
+- `pixel-parity` skill: exact PNG comparison that shares the frozen-render comparator (ISS-13172).
+- Advisory Storybook-over-E2E guidance and E2E timing findings (ISS-14079, ISS-15186). Timing findings come from a `fixedTestWaits` scan in the bundled QA-impact parser.
+
+### vibe-closedloop-provider v1.0.19
+
+#### Changed
+- Handoff UI reference: Desktop inspection in a worktree launches through `pnpm control up desktop --mode e2e` with a throwaway profile, never the developer's own profile (ISS-13910).
+
 
 ### vibe v1.1.139
 

@@ -281,6 +281,14 @@ path merely because another rule describes how its content should look.
      renumbered criterion or test name that drops the recorded source
      provenance is blocking; preserve the source's existing identifier instead
      of creating one for the test.
+   - In the review's advisory findings, identify new E2E specs that repeat
+     behavior a shared component owns. Cite the component and its Storybook
+     story or the story to extend, and check each new spec's explanation of
+     the routing, data flow or host integration it exercises.
+   - Review changed E2E specs, helpers and story plays for timing dependence.
+     Start with the inventory bundle's `testTimingAdvice`, then check gestures,
+     animations, paging or refetch races, and plays that approach the sweep
+     timeout. Name the observable state each flagged step should wait for.
 10. Storybook taxonomy (`guardrails-ui.md`, "Storybook taxonomy"): read the
 <!-- generic: taxonomy -->
     repo's Storybook taxonomy document as the session's base has it; the

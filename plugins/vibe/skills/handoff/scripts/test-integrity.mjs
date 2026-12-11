@@ -530,7 +530,7 @@ function instrumentedStoryAssertion(failure, proof, source, receipt) {
   return Boolean(story) && storyHeader(story).test(failure);
 }
 
-/** `{ bound }` for the runner's failure frame on the proof's assertion, with `unlistedRoot` when only its root failed to resolve. */
+/** Bind the runner's failure frame to the proof, retaining both paths for a reported mismatch. */
 function exactAssertionFailure(proof, source, receipt = {}, readSource) {
   const failure = typeof proof?.mutationRun?.assertionFailure === "string"
     ? stripAnsi(proof.mutationRun.assertionFailure) : null;
@@ -546,7 +546,7 @@ function exactAssertionFailure(proof, source, receipt = {}, readSource) {
   const [, actualPath, actualLine, actualColumn] = firstLocation;
   const [, expectedPath, expectedLine, expectedColumn] = expected;
   const pathMatch = diagnosticPathMatches(actualPath, expectedPath, readSource);
-  if (!pathMatch.bound) return pathMatch;
+  if (!pathMatch.bound) return { ...pathMatch, actualPath, expectedPath };
   // Only the runner's own failure frame binds the assertion; authored text that
   // merely names the coordinate is not proof.
   return { bound: runner && (runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source)
@@ -686,7 +686,9 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
         }, proofSource, receipt, readSource);
         if (!failure.bound) {
           const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a listed diagnosticRoots entry nor a package root with a package.json` : "";
-          problems.push(`${label} assertion proof needs the exact assertion failure at the primary assertion location, not a setup or runtime error${root}`);
+          problems.push(failure.actualPath
+            ? `${label} primary assertion location: frame path "${failure.actualPath}" does not match expected path "${failure.expectedPath}"${root}`
+            : `${label} assertion proof needs the exact assertion failure at the primary assertion location, not a setup or runtime error`);
         }
       }
       if (proof?.class === "responsive" && !receipt.problems.length && !verifiedDesktopWidthMutation(receipt, proof)) {

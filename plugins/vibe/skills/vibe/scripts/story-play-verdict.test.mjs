@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { PLAY_EVENT_RECORDER, playVerdictProblems, playVerdicts } from "./story-play-verdict.mjs";
 import { makeHome } from "./test-fixtures.mjs";
+import { playOutcome } from "../../handoff/scripts/frozen-parallel-confirmation.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "story-play-verdict.mjs");
 
@@ -20,8 +21,8 @@ function storybookRun(plays) {
   for (const [storyId, play] of Object.entries(plays)) {
     try {
       play();
-    } catch {
-      emit("playFunctionThrewException", { storyId });
+    } catch (error) {
+      emit("playFunctionThrewException", { storyId, message: error.message });
     }
     emit("storyFinished", { storyId, status: "success" });
   }
@@ -40,6 +41,15 @@ test("a play that throws is FAIL even though storyFinished reports success", () 
     ["board--drag", "FAIL"],
     ["board--default", "PASS"],
   ]);
+});
+
+test("ISS-15825 the recorded play compares the entire plain or ANSI-colored failure", () => {
+  const message = "a".repeat(500) + " expected a menu";
+  const recorded = text => storybookRun({ "menu--open": () => { throw new Error(text); } })[0];
+  const outcome = failure => playOutcome({ verdict: "FAIL", reason: "playFunctionThrewException fired", failure });
+  assert.equal(recorded(message).message, message);
+  assert.equal(outcome(recorded(message)), outcome(recorded(`\x1b[31m${message}\x1b[0m`)));
+  assert.notEqual(outcome(recorded(message)), outcome(recorded(message + " on the toolbar")));
 });
 
 test("a story with no observed completion is FAIL, and an unjudged or failing storybook-plays run blocks the evidence", () => {
