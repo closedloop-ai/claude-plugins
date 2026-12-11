@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.145
 
+Across all plugin Markdown, including eval prompts and graders, this release is about 349 words longer than v1.1.143. The count excludes the generated ClosedLoop edition.
+
 #### Added
 
 - ISS-15840: Look up scoped fleet rulings by ticket and provider lineage, refresh issue status before retirement, and retain ruling history.
