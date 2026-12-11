@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.140
 
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+
 #### Fixed
 
 - ISS-15825: Attribute a reachable pnpm snapshot's `optional: true` change to the dependency upgrade, including when its dependency edges also change.
