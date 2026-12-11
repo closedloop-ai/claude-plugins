@@ -485,8 +485,10 @@ session() {
       local remote_evidence=
       if remote_evidence=$(remote_writer_evidence "$name" "$attempt") && { [ "$remote_evidence" = rejected ] || [ "$remote_evidence" = prepared ] || [ "$remote_evidence" = preflight-dead ]; }; then
         rm "$pending"
-      else
+      elif [ -f "$pending" ] && [ ! -L "$pending" ]; then
         echo "fleet: remote result is unconfirmed; prepared marker retained; run remote session recover-marker $name" >&2
+      else
+        echo "fleet: remote result is unconfirmed and no prepared marker remains; read the writer with session last $name" >&2
       fi
     fi
     return "$status"

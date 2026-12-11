@@ -161,6 +161,7 @@ def test_current_version_and_prior_release_notes() -> None:
     assert f"Version `{version}`" in skill_split.read(PLUGIN_ROOT / "README.md")
     changelog = skill_split.read(PLUGIN_ROOT.parents[1] / "CHANGELOG.md")
     assert f"### vibe v{version}" in changelog
+    assert "### vibe v1.1.148" in changelog
     assert "### vibe v1.1.145" in changelog
     assert "### vibe v1.1.146" in changelog
     assert "### vibe v1.1.143" in changelog

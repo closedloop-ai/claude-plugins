@@ -36,6 +36,22 @@ def test_every_gating_family_has_a_sample_and_catches_it() -> None:
         assert family in scan.families(line, semantic=False), family
 
 
+@pytest.mark.parametrize("name", ["L1", "L2", "laptop 1", "laptop 2", "second laptop", "100.64.0.12", "fixture-host.local"])
+def test_operator_machine_routing_fails_the_gate(tmp_path: Path, name: str) -> None:
+    relative = "plugins/vibe/lib/example.mjs"
+    write(tmp_path, relative, f'const route = "run on {name}";\n')
+    assert [hit.split(" ")[0] for hit in scan.findings(tmp_path)] == [f"{relative}:1"]
+    assert "machine" in scan.findings(tmp_path)[0]
+
+
+def test_machine_routing_ignores_local_properties_config_files_and_minified_lines(tmp_path: Path) -> None:
+    relative = "plugins/vibe/lib/example.mjs"
+    write(tmp_path, relative, 'const mode = opts.local;\nconst settings = "settings.local.json";\n'
+          + 'const envFile = "config/.env.local";\nconst cache = "l1";\n'
+          + 'const bundled="' + 'x' * 1200 + '";const host="fixture-host.local";\n')
+    assert scan.findings(tmp_path) == []
+
+
 @pytest.mark.parametrize("line", [
     "claude plugin install vibe-core@closedloop-ai",
     "https://github.com/closedloop-ai/claude-plugins",

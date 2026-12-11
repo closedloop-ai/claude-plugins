@@ -19,6 +19,7 @@ import { hostPayloadLaunch } from "./displayless-electron.mjs";
 import { RUNNER_HOST } from "../../handoff/scripts/e2e-tier.mjs";
 import { parseTargetedSpecs, targetedCommand, targetedEnvironmentProblem } from "./lane-targeted-command.mjs";
 import { cloudStepAlias } from "./lane-cloud-receipt.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 export const E2E_SELECTION_KEYS = Object.freeze([
   "E2E_CHANGED_SPECS", "E2E_SMOKE_TAG", "E2E_SHARD",
@@ -231,7 +232,9 @@ function witnessSlotLane([action, head, tree, nonce, encoded]) {
   if (action !== "slot-run" || !COMMIT.test(head ?? "") || !/^[a-f0-9]{64}$/.test(tree ?? "")
     || !/^[a-f0-9-]{36}$/.test(nonce ?? "") || !encoded) throw new Error("invalid fleet lane witness request");
   const worktree = process.cwd();
-  if (!hasAdmittedHeavySlot(worktree)) throw new Error("fleet lane worker requires verified heavy-slot admission");
+  // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
+  if (!hasAdmittedHeavySlot(worktree)) policyAdvisory({ code: "FLEET_LANE_UNADMITTED", worktree: worktree,
+    found: "the fleet lane worker runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
   const source = sourceIdentity(worktree, head);
   if (source.head !== head || source.treeSha256 !== tree) throw new Error("fleet lane source differs from the requested tree");
   const command = Buffer.from(encoded, "base64url").toString("utf8");

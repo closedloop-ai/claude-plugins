@@ -307,6 +307,28 @@ process.stderr.write('unexpected '+args.join(' '));process.exit(9);
   assert.equal(JSON.parse(readFileSync(path.join(gitDir, 'vibe-e2e-results', receipts[0]), 'utf8')).exitCode, 0);
 });
 
+test('a run with no ticket label warns, records the advisory and still runs its command', () => {
+  const dir = path.join(root, 'unticketed-run');
+  const repo = path.join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const head = commitAt(repo);
+  const docker = path.join(dir, 'docker');
+  writeFileSync(docker, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const marker = path.join(dir, 'ran');
+  // The shared CLI fixture adds a ticket, so call the CLI directly with the same private machine slot it uses.
+  const args = ['run', '--head', head, '--lock-dir', path.join(dir, 'lock'),
+    process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`];
+  const direct = `import { e2eLockCli } from ${JSON.stringify(SCRIPT)}; await e2eLockCli(${JSON.stringify(args)}, ${JSON.stringify(path.join(dir, 'lock.machine-slot'))});`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', direct],
+    { cwd: repo, encoding: 'utf8', env: { ...process.env, VIBE_E2E_DOCKER: docker } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(marker, 'utf8'), 'ran');
+  assert.match(result.stderr, /Warning \[E2E_SLOT_UNTICKETED\]: E2E slot .* has no ticket label/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"E2E_SLOT_UNTICKETED"/m);
+  const gitDir = spawnSync('git', ['-C', repo, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(JSON.parse(readFileSync(path.join(gitDir, 'vibe-policy-advisories.jsonl'), 'utf8')).code, 'E2E_SLOT_UNTICKETED');
+});
+
 test('SIGHUP reaches the detached command and the lock stays held until its group exits', async () => {
   const dir = path.join(root, 'sighup-forwarding');
   const repo = path.join(dir, 'repo');

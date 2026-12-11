@@ -858,7 +858,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if (command === "pnpm" && program === "typecheck") env.TURBO_TYPECHECK_CONCURRENCY = "1";
       let laneEnv = env;
       try { if (lane.apiTest === true) laneEnv = apiTestEnvironment(env, contract?.data?.recipes?.cloudValidation); }
-      catch (error) { return skipped(lane.name, `${error.message}; run on L2 (remote slot heavy)`); }
+      catch (error) { return skipped(lane.name, `${error.message}; run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`); }
       // A setup lane runs the repository's own bootstrap, which tells a Claude cloud session from a local checkout by
       // this marker; without it the bootstrap wrote local stub settings that the API lanes refuse.
       if (lane.prerequisite === true && environment.CLAUDE_CODE_REMOTE === "true") laneEnv = { ...laneEnv, CLAUDE_CODE_REMOTE: "true" };
@@ -887,7 +887,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       }
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {
-        includingBrowser.diagnosis = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2";
+        includingBrowser.diagnosis = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; use the remote heavy slot";
       }
       if (rootSetup) { provision(root, actor); provision(home, actor); }
       if (lane.prerequisite && includingBrowser.exitCode !== 0) prerequisiteFailure = lane.name;

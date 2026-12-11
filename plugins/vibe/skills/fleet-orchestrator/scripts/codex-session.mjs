@@ -35,6 +35,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { requireWorkerStop } from "./incident.mjs";
 import { reloadBlockers } from "./codex-session-reload-blockers.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 export { reloadBlockers };
 import { listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 
@@ -409,11 +410,17 @@ async function deliverReloadControlled(client, options, dependencies = {}) {
     const problem = loadedSkillEvidenceProblem(queued.loadedSkill, binding);
     if (!problem && !queued.reload) return { complete: true, threadId: queued.threadId };
     if (!reloadableSkill(queued.loadedSkill, binding)) throw new Error(`${problem}; use ${recoveryCommand(options.name)}`);
-    const { thread, turn } = await readThreadState(client, queued.threadId);
+    let { thread, turn } = await readThreadState(client, queued.threadId);
+    if (thread?.id === queued.threadId && thread?.status?.type === 'notLoaded') {
+      // An App Server restart (a vibe update) unloads the thread; load it before checking it.
+      await client.request('thread/resume', { threadId: queued.threadId,
+        ...defined({ cwd: threadCwd(queued.cwd), model: queued.model, sandbox: queued.sandbox, approvalPolicy: 'never' }) });
+      ({ thread, turn } = await readThreadState(client, queued.threadId));
+    }
     const idle = thread?.status?.type === 'idle' && (turn ? ['completed', 'interrupted', 'failed'].includes(turn.status) : !queued.turns.length);
     const active = thread?.status?.type === 'active' && turn?.status === 'inProgress';
     if (thread?.id !== queued.threadId || !reloadCwdMatches(thread, queued) || (!idle && !active)) {
-      throw new Error('App Server reload actor or working directory is unverified');
+      return skipUnverifiedReload(options, queued, { thread, turn }, dependencies);
     }
     queued.reload ??= { target: reloadTarget(queued, pluginRoot), cursor: 0, queuedAt: new Date().toISOString() };
     queued.reload.turnId = turn?.id ?? null;
@@ -440,6 +447,28 @@ async function deliverReloadControlled(client, options, dependencies = {}) {
       }
     }
   }
+}
+
+/**
+ * Operator ruling (2026-12-11): vibe never blocks work. An unverified reload actor skips the reload, records
+ * why, and lets the brief go out; the writer may keep running the older skill until a later reload lands.
+ */
+function skipUnverifiedReload(options, queued, { thread, turn }, dependencies) {
+  const seen = `thread ${thread?.id ?? 'none'} (saved ${queued.threadId}), cwd ${thread?.cwd ?? 'none'} (saved ${queued.cwd}), `
+    + `status ${thread?.status?.type ?? 'none'}/${turn?.status ?? 'no turn'}`;
+  const retained = queued.reload?.pendingPrompt
+    ? { prompt: queued.reload.pendingPrompt, promptFile: queued.reload.pendingPromptFile, ticket: queued.reload.pendingTicket } : null;
+  (dependencies.advisory ?? policyAdvisory)({ code: 'RELOAD_ACTOR_UNVERIFIED', directory: options.stateDir,
+    found: `App Server reload actor or working directory is unverified for ${options.name} (${seen}); the skill reload was skipped, `
+      + 'so the writer may run the older skill',
+    suggest: retained && options.command !== 'turn'
+      ? `send the retained brief with session turn ${options.name} --prompt-file ${retained.promptFile ?? '<brief>'}; reload later with session reload ${options.name}`
+      : `reload later with session reload ${options.name}; if the writer is on the wrong thread, use ${recoveryCommand(options.name)}` });
+  // A fence from an earlier attempt that never started delivery would otherwise hold later reloads and E2E admission.
+  if (queued.reload?.fence && !queued.reload.fence.started) releaseReloadFence(queued.reload.fence);
+  delete queued.reload;
+  saveState(options.stateDir, options.name, queued);
+  return { complete: true, skipped: true, threadId: queued.threadId, ...(retained ? { retained } : {}) };
 }
 
 async function deliverReloadFenced(client, options, dependencies) {
@@ -911,6 +940,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   let prompt = prepared;
   let mechanicalDispatch = false;
   let beginIdleReload = false;
+  let reloadSkipped = false;
   const experiment = experimentBriefProblem(prompt, evidence);
   if (experiment) throw new Error(experiment);
   if (options.command === 'turn' && !saved && !VIBE_PROMPT.test(prompt)) {
@@ -946,7 +976,10 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     const reload = dependencies.dispatchBriefAfterReload ? await reloadBeforeBrief(client, options, dependencies)
       : await deliverReloadControlled(client, options, dependencies);
     if (!reload.complete) throw new Error(`skill reload is waiting for ${reload.waitingFor}; the new brief was not sent`);
-    if (reload.replayed) {
+    if (reload.skipped) {
+      reloadSkipped = true;
+      if (retained && retained !== prompt) warn(`an earlier brief was retained for the skipped reload (${reload.retained?.promptFile ?? 'no file'}); send it again after this one`);
+    } else if (reload.replayed) {
       if (retained !== prompt) throw new Error('the previously queued brief resumed; send the new brief after that turn ends');
       return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
     }
@@ -960,7 +993,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     const recoverable = reloadableSkill(saved.loadedSkill, { actorId: saved.threadId, pluginRoot });
     const mechanical = isSkillReload(prompt);
     if (mechanical && stale && !recoverable) throw new Error(stale);
-    const migration = stale && recoverable && options.command === 'turn' && !saved.reload;
+    const migration = stale && recoverable && options.command === 'turn' && !saved.reload && !reloadSkipped;
     beginIdleReload = Boolean(migration && !mechanical);
     const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt,
       { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
@@ -989,10 +1022,14 @@ async function runControlled(client, options, { warn = (text) => console.error(`
       saveState(options.stateDir, options.name, saved);
       if (dispatchBrief && !saved.ended) {
         const reload = await reloadBeforeBrief(client, options, dependencies);
-        return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
+        if (!reload.skipped) return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
+        reloadSkipped = true;
+        beginIdleReload = false;
+        saved = loadState(options.stateDir, options.name);
+      } else {
+        prompt = SKILL_RELOAD;
+        mechanicalDispatch = true;
       }
-      prompt = SKILL_RELOAD;
-      mechanicalDispatch = true;
     }
     if (saved.reload && isSkillReload(prompt)) mechanicalDispatch = true;
   }

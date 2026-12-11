@@ -1079,7 +1079,7 @@ export function validationLanes(request) {
     }
     // A lane the cloud cannot finish is routed before dispatch with its reason, never learned at the end.
     const limit = workflowLaneLimit(matches[0].command);
-    if (limit.routed) throw new Error(`${CLOUD_LANE_ROUTED}: workflow lane ${name}: ${limit.routed}; run it on L2 (remote slot heavy)`);
+    if (limit.routed) throw new Error(`${CLOUD_LANE_ROUTED}: workflow lane ${name}: ${limit.routed}; run it in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
     const { command, job } = matches[0];
     const warning = serviceJobs.some(entry => entry.name === job) ? { warning: serviceWarning(source.path, job) } : {};
     return { name, command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 }, ...warning };

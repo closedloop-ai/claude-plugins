@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -11,6 +11,7 @@ import { writeRemoteCodexStub } from './fleet-test-support.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 import { endClient, isolateSessionTests, stubClient, workDir } from "./codex-session-test-support.mjs";
+import { POLICY_ADVISORIES_FILE, policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const { LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 const { readProcessIdentity } = await vibeCore("shared/process-identity.mjs");
@@ -148,7 +149,14 @@ test('reload reaches an active writer that started in the checkout before vibe n
     'thread/items/list': { data: [] }, 'turn/steer': () => ({ turnId: 'U1' }),
   });
   const options = { ...parseCli(['reload', f.dir, 'w1']), pluginRoot: f.pluginRoot };
-  await assert.rejects(sessions.deliverReload(options, { client: response(tmpdir()), control, ...f.lockDirs }), /working directory is unverified/);
+  // Deliberate expectation change (operator ruling 2026-12-11, vibe never blocks work): an unverified working
+  // directory now skips the reload with a recorded warning instead of refusing.
+  const lines = [];
+  const skipped = await sessions.deliverReload(options, { client: response(tmpdir()), control, ...f.lockDirs,
+    advisory: (event) => policyAdvisory(event, { emit: line => lines.push(line) }) });
+  assert.equal(skipped.skipped, true);
+  assert.match(lines[0], /Warning \[RELOAD_ACTOR_UNVERIFIED\]: .*working directory is unverified/);
+  assert.equal(JSON.parse(readFileSync(join(f.dir, POLICY_ADVISORIES_FILE), 'utf8').trim()).code, 'RELOAD_ACTOR_UNVERIFIED');
   const client = response(realpathSync(f.dir));
   await sessions.deliverReload(options, { client, control, identityOf: control.identityOf, ...f.lockDirs });
   assert.equal(client.calls.find(call => call.method === 'turn/steer')?.params.expectedTurnId, 'U1');
@@ -324,6 +332,77 @@ test('one writer launch waits for the reload-only turn to end and starts the bri
     assert.equal(saved.loadedSkill.basis, 'reload-acknowledged');
     assert.equal(saved.turns.at(-1).promptFile, f.promptFile);
   }
+});
+
+/** Rewrite the App Server's thread/read answer while every other method reaches the strict fixture. */
+function threadReadAs(server, rewrite) {
+  const calls = [];
+  return { calls, async request(method, params) {
+    calls.push(method);
+    const result = await server.client.request(method, params);
+    return method === 'thread/read' ? { ...result, thread: rewrite(result.thread, calls) } : result;
+  } };
+}
+
+test('a writer launch on an unverified reload actor skips the reload, records a warning and still sends the brief', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(f.promptFile, 'Write the requested change');
+  const lines = [];
+  const client = threadReadAs(server, thread => ({ ...thread, cwd: tmpdir() }));
+  const result = await sessions.launchWriter(client, f.options('turn'), { ...f.lockDirs, control, identityOf: control.identityOf,
+    advisory: (event) => policyAdvisory(event, { emit: line => lines.push(line) }) });
+  assert.match(result, /^w1 turn T1 /);
+  assert.doesNotMatch(server.sent().join('\n'), /VIBE_SKILL_RELOAD/);
+  assert.match(server.sent().at(-1), /^Write the requested change/);
+  assert.match(lines[0], /Warning \[RELOAD_ACTOR_UNVERIFIED\]: .*skill reload was skipped.*older skill/);
+  assert.ok(lines.some(line => line.startsWith('VIBE_POLICY_ADVISORY ')));
+  const recorded = readFileSync(join(f.dir, POLICY_ADVISORIES_FILE), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(recorded.map(event => event.code), ['RELOAD_ACTOR_UNVERIFIED']);
+  const saved = loadState(f.dir, 'w1');
+  assert.equal(saved.reload, undefined);
+  assert.equal(saved.loadedSkill.version, '1.1.38', 'the skipped reload leaves the older skill recorded');
+});
+
+test('a skipped reload releases an unstarted fence left by an earlier attempt', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  const fence = ownership.ensureReloadFence({ token: 'fixture-token', reloadId: 'fixture-reload', worktree: realpathSync(f.dir),
+    stateFile: realpathSync(join(f.dir, 'w1.json')), threadId: 'T1', started: false }, { ...f.lockDirs, identityOf: () => 'fixture identity' });
+  saveState(f.dir, 'w1', { ...f.saved, reload: { target: {}, cursor: 0, queuedAt: '2026-12-11T00:00:00Z', fence } });
+  assert.equal(existsSync(fence.file), true);
+  const client = threadReadAs(server, thread => ({ ...thread, cwd: tmpdir() }));
+  const result = await sessions.deliverReload({ stateDir: f.dir, name: 'w1', pluginRoot: f.pluginRoot },
+    { client, ...f.lockDirs, advisory: () => {} });
+  assert.equal(result.skipped, true);
+  assert.equal(existsSync(fence.file), false, 'the fence no longer holds later reloads or E2E admission');
+  assert.equal(loadState(f.dir, 'w1').reload, undefined);
+});
+
+test('a not-loaded writer thread is resumed before its reload, which then proceeds', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'updated definition\n');
+  const client = threadReadAs(server, (thread, calls) => calls.includes('thread/resume') ? thread : { ...thread, status: { type: 'notLoaded' } });
+  let warned = 0;
+  const result = await sessions.deliverReload({ stateDir: f.dir, name: 'w1', pluginRoot: f.pluginRoot },
+    { client, ...f.lockDirs, advisory: () => { warned += 1; } });
+  assert.equal(warned, 0);
+  assert.equal(result.waitingFor, 'actor acknowledgement');
+  assert.ok(client.calls.indexOf('thread/resume') < client.calls.indexOf('turn/start'));
+  assert.match(server.sent()[0], /updated definition/);
+});
+
+test('a writer thread reporting its working directory through a symlink still reloads', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'updated definition\n');
+  const link = join(mkdtempSync(join(tmpdir(), 'reload-link-')), 'checkout');
+  t.after(() => rmSync(dirname(link), { recursive: true, force: true }));
+  symlinkSync(f.dir, link);
+  const client = threadReadAs(server, thread => ({ ...thread, cwd: link }));
+  let warned = 0;
+  const result = await sessions.deliverReload({ stateDir: f.dir, name: 'w1', pluginRoot: f.pluginRoot },
+    { client, ...f.lockDirs, advisory: () => { warned += 1; } });
+  assert.equal(warned, 0);
+  assert.equal(result.waitingFor, 'actor acknowledgement');
+  assert.match(server.sent()[0], /updated definition/);
 });
 
 test('an ACK-less reload reports a retry and keeps the whole brief for the same writer', async (t) => {

@@ -1,0 +1,45 @@
+// Operator ruling (2026-12-11): vibe never blocks work. A lane started outside a verified heavy slot warns,
+// records the advisory and keeps going; the next failure it reaches is its own, not the admission's.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function repository(t) {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "heavy-admission-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  const head = git("rev-parse", "HEAD").stdout.trim();
+  const gitDir = git("rev-parse", "--absolute-git-dir").stdout.trim();
+  return { dir, head, gitDir };
+}
+
+const recorded = (gitDir) => readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+
+test("a fleet lane worker outside a heavy slot warns, records and continues to its own source check", (t) => {
+  const repo = repository(t);
+  const result = spawnSync(process.execPath, [path.join(HERE, "lane-run-witness.mjs"), "slot-run", repo.head, "f".repeat(64),
+    "00000000-0000-4000-8000-000000000000", Buffer.from("true").toString("base64url")], { cwd: repo.dir, encoding: "utf8" });
+  assert.match(result.stderr, /Warning \[FLEET_LANE_UNADMITTED\]: the fleet lane worker runs without a verified heavy-slot admission/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"FLEET_LANE_UNADMITTED"/m);
+  assert.match(result.stderr, /fleet lane source differs from the requested tree/, "the work went past the admission check");
+  assert.deepEqual(recorded(repo.gitDir).map((event) => event.code), ["FLEET_LANE_UNADMITTED"]);
+});
+
+test("a native lane worker outside a heavy slot warns, records and continues to its own recipe check", (t) => {
+  const repo = repository(t);
+  const request = Buffer.from(JSON.stringify({ recipe: "native:test-lanes", repository: "example/repo", head: repo.head,
+    tree: "f".repeat(64), base: repo.head, selection: "planned", nonce: "00000000-0000-4000-8000-000000000000" })).toString("base64url");
+  const result = spawnSync(process.execPath, [path.join(HERE, "native-fleet-witness.mjs"), request], { cwd: repo.dir, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Warning \[NATIVE_LANE_UNADMITTED\]: the native worker runs without a verified heavy-slot admission/);
+  assert.match(result.stderr, /fleet native lane: the fleet native recipe, base or repository differs/, "the work went past the admission check");
+  assert.deepEqual(recorded(repo.gitDir).map((event) => event.code), ["NATIVE_LANE_UNADMITTED"]);
+});

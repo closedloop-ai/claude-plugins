@@ -358,6 +358,6 @@ test("ISS-14874 AC-8 a workflow lane whose job allows more than the cloud's per-
     laneSource:{kind:"github-workflow",path:workflowPath,sha256:checksum(workflow),commit}});
   assert.deepEqual(validationLanes(request("fits")).lanes.map((lane)=>lane.name),["fits"],"a job within the limit is admitted");
   assert.throws(()=>validationLanes(request("long")),
-    /^Error: CLOUD_LANE_ROUTED: workflow lane long: its job allows 40 min, over the cloud host's per-lane limit of 25 min.*; run it on L2 \(remote slot heavy\)$/);
+    /^Error: CLOUD_LANE_ROUTED: workflow lane long: its job allows 40 min, over the cloud host's per-lane limit of 25 min.*; run it in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)$/);
   assert.throws(()=>validationBrief(request("long")),/CLOUD_LANE_ROUTED: workflow lane long/,"no brief is written for a routed lane");
 });

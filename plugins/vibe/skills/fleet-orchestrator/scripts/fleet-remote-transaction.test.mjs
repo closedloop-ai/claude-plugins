@@ -398,3 +398,28 @@ test('post-death reread catches a journal appearing after the shell absence chec
   assert.ok(existsSync(pending));
   assert.equal(JSON.parse(readFileSync(journal, 'utf8')).phase, 'may-have-started');
 });
+
+test('a failed remote turn names recover-marker only while its prepared marker exists', TIMEOUT, () => {
+  for (const markerRemains of [true, false]) {
+    const f = fixture();
+    const worktree = successfulRemoteWriter(f, 1);
+    const pending = join(f.orch, 'sessions', 'writer.remote.pending.json');
+    if (!markerRemains) {
+      const stub = readFileSync(join(f.root, 'bin', 'node'), 'utf8')
+        .replace('exit 1;;', `rm -f ${JSON.stringify(pending)}; exit 1;;`);
+      writeFileSync(join(f.root, 'bin', 'node'), stub);
+    }
+    const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
+      '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.equal(existsSync(pending), markerRemains);
+    if (markerRemains) {
+      assert.match(result.stderr, /prepared marker retained; run remote session recover-marker writer/);
+      const recovered = f.run(['remote', 'session', 'recover-marker', 'writer']);
+      assert.doesNotMatch(recovered.stderr, /no prepared remote marker/);
+    } else {
+      assert.match(result.stderr, /no prepared marker remains; read the writer with session last writer/);
+      assert.doesNotMatch(result.stderr, /recover-marker/);
+    }
+  }
+});

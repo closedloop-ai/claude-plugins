@@ -104,8 +104,8 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     ...inputs, completed: true, sessionId: "session-exact",
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` }, ...fields,
   });
-  const refuses = /desktop-tests.*gardener.*run on L2 \(remote slot heavy\)/;
-  assert.throws(check, /CLOUD_LANES_UNAVAILABLE: desktop-tests \(workspace, ports, chromium, chromium1254\); gardener \(gitUtc\) have no current exact environment, account and tooling proof.*same pinned account and environment, or run on L2 \(remote slot heavy\)/);
+  const refuses = /desktop-tests.*gardener.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/;
+  assert.throws(check, /CLOUD_LANES_UNAVAILABLE: desktop-tests \(workspace, ports, chromium, chromium1254\); gardener \(gitUtc\) have no current exact environment, account and tooling proof.*same pinned account and environment, or run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
   assert.equal(record(CHECKS), true);
   const ready = check();
   assert.deepEqual(ready.affected.map(({ name }) => name), ["desktop-tests", "gardener"]);
@@ -189,7 +189,7 @@ test("ISS-15068 refuses only dependent lanes and carries the measured namespace 
   const docker = { name: "docker", command: "pnpm docker:ensure", containerPnpm: true };
   const unit = { name: "unit", command: "node --test simple.test.mjs" };
   const check = (overrides) => admitCloudEnvironment([control, docker, unit], { ...inputs, ...overrides });
-  const refusal = /CLOUD_PORT_RANGE_UNAVAILABLE.*run on L2.*control.*no successful fixed-range/;
+  const refusal = /CLOUD_PORT_RANGE_UNAVAILABLE.*run in the remote heavy slot.*control.*no successful fixed-range/;
   assert.throws(check, refusal);
   assert.throws(() => check({ tool: undefined }), refusal);
   const runtime = (controlNamespace) => `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit,
@@ -202,7 +202,7 @@ test("ISS-15068 refuses only dependent lanes and carries the measured namespace 
     exitCode: 1, reason: "unshare --user --map-current-user --net", tail: ["unshare: Operation not permitted", "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123"],
   } })), true);
   assert.throws(check, (error) => {
-    assert.match(error.message, /run on L2.*control: controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted/);
+    assert.match(error.message, /run in the remote heavy slot.*control: controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted/);
     assert.doesNotMatch(error.message, /ghp_|docker|unit/);
     return true;
   });
@@ -234,7 +234,7 @@ test("ISS-15803 validate refuses control-test before provider I/O when the probe
   const calls = [];
   await assert.rejects(() => validateCommit(request, { home: f.home, currentAccount: () => pin,
     proofGit: () => assert.fail("proof push"), remote: action => { calls.push(action); } }),
-    /CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2 \(remote slot heavy\).*control-test/);
+    /CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\).*control-test/);
   assert.deepEqual(calls, []);
   assert.equal(record({ ...CHECKS, controlNamespace: true, controlPortPairs: true }), true);
   assert.equal(admitCloudEnvironment(validationLanes(request).lanes, {
@@ -253,11 +253,11 @@ test("ISS-14476 validate names unsupported lanes before any cloud create, update
     repository, claudeEnvironment: ENV, lanes: LANES, runtimeTool: TOOL };
   const calls = [];
   await assert.rejects(() => validateCommit(request, { home: f.home, remote: (action) => { calls.push(action); } }),
-    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*gardener.*run on L2 \(remote slot heavy\)/);
+    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*gardener.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
   const { runtimeTool: _tool, ...untooled } = request;
   const clients = { home: f.home, remote: (action) => { calls.push(action); } };
   await assert.rejects(() => validateCommit(untooled, clients),
-    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*The request names no runtimeTool.*validate --request cloud-capabilities-request\.json.*run on L2 \(remote slot heavy\)/);
+    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*The request names no runtimeTool.*validate --request cloud-capabilities-request\.json.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
   await assert.rejects(() => validateCommit(request, clients), (error) => !/runtimeTool/.test(error.message),
     "a request that names its tool is told about the proof it lacks");
   assert.deepEqual(calls, []);
