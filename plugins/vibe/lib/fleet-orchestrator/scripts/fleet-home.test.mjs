@@ -382,6 +382,8 @@ test('a chat with no binding is told how to bind, never handed the program anoth
   const taken = run(['resume', 'prog-a', '--takeover'], { ...chatEnv('chat-c'), FLEET_HOME: home });
   assert.equal(taken.status, 0, taken.stderr);
   assert.match(taken.stdout, /^TAKEOVER chat-a: that chat ran prog-a/m, 'an explicit takeover moves the program and says from whom');
+  const takeovers = readFileSync(path.join(home, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(takeovers.some((event) => event.code === 'PROGRAM_TAKEOVER' && /prog-a was taken over from chat chat-a/.test(event.found)), 'the takeover is recorded');
   assert.match(taken.stdout, /^BOUND prog-a chat-c$/m);
   assert.match(taken.stdout, new RegExp(`^ACTIVE prog-a ${programA}$`, 'm'));
   assert.match(run(['resume'], { ...chatEnv('chat-a'), FLEET_HOME: home }).stdout, /^UNBOUND: .*is bound to chat chat-c /m, 'the chat it was taken from is told, not left writing it');

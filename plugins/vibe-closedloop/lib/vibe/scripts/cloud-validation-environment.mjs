@@ -219,7 +219,7 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     const detail = failures.controlPortPairs ? capabilityRefusal("controlPortPairs", failures)
       : failures.controlNamespace ? capabilityRefusal("controlNamespace", failures)
       : "the exact host probe has no successful fixed-range dual-stack pair measurement";
-    throw new Error(`CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2 (remote slot heavy). ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}.`);
+    throw new Error(`CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy). ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}.`);
   }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
@@ -233,7 +233,7 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     return missing.length ? [`${name} (${missing.join(", ")})`] : [];
   });
   if (problems.length && tool === undefined) {
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. ${probeRecovery(tool)}, then set runtimeTool.commit and runtimeTool.ref to the recorded commit and ref, or run on L2 (remote slot heavy)`);
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. ${probeRecovery(tool)}, then set runtimeTool.commit and runtimeTool.ref to the recorded commit and ref, or run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
   }
   if (problems.length && !proof) {
     if (exact) {
@@ -245,11 +245,11 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
       missingProof(home, { environmentId, currentAccount, pin, now });
     const reason = detail ? `: ${detail}` : " have no current exact environment, account and tooling proof";
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${reason}. ${probeRecovery(tool)}, or run on L2 (remote slot heavy)`);
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${reason}. ${probeRecovery(tool)}, or run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
   }
   if (problems.length) {
     const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. ${probeRecovery(tool)} to collect them` : "";
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${detail}; run on L2 (remote slot heavy)`);
+    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${detail}; run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
   }
   // The host owns the container lifecycle. Desktop keeps its separate committed workflow and displayless pre-suite steps.
   const container = (lane) => lane.containerPnpm || Boolean(lane.cloudE2E);

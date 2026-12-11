@@ -1,0 +1,1514 @@
+{
+ "schema": 1,
+ "entries": [
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/chat-binding.mjs:07796c0c8045",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "ownership check (orchestrator ruling 2026-12-11): names the holding chat and offers one explicit --takeover, which is recorded; never a silent overwrite"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:1c51a8fd0f3d",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check command exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:1f234bc844e1",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "propagates the fleet-migrate collision refusal"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:cd604351451f",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check command exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs:56ef87b96501",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "launch stops when the rulings source or repo memory cannot be read"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs:ae73058328c2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "launch stops when the rulings source or repo memory cannot be read"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:071060564858",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "scratch start verifies a carried lease so two machines do not own one scratch area"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:1bb14f2266b8",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "scratch start verifies a carried lease so two machines do not own one scratch area"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:851e015d1a1d",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "scratch start verifies a carried lease so two machines do not own one scratch area"
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:a6f7b993fd91",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "scratch start verifies a carried lease so two machines do not own one scratch area"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/codex-review-runtime.mjs:724e2859b9ed",
+   "class": "ERROR",
+   "reason": "reports that Codex's approval policy refused a tool; names the failed step"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/full-ci-check.mjs:0ca163fc4499",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "report exits nonzero while CI lanes are unrun"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/full-ci-check.mjs:d19d0295f6f4",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "report exits nonzero while CI lanes are unrun"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/proof-acceptance.mjs:cf5e0cf93752",
+   "class": "USAGE",
+   "reason": "argument shape of --ruling"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/refusing-check-replay.mjs:0a6f9e0b0c34",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "replay result refuses PR create when a check refused accepted work"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/refusing-check-replay.mjs:efae12dd0208",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "replay result refuses PR create when a check refused accepted work"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/review-context.mjs:a3c0e3e787ab",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a contradiction finding without quoted evidence is rejected"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-account-pin.mjs:5b17c3b1a35d",
+   "class": "ERROR",
+   "reason": "the child `claude auth status` failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-import.mjs:45e2252577e0",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "PR import requires a matching completed cloud receipt; converting would publish unvalidated work as validated"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-import.mjs:76e4005a44d6",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "PR import requires a matching completed cloud receipt; converting would publish unvalidated work as validated"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-import.mjs:8df43737a698",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "retiring an uncreated dispatch requires a keep-local ruling"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:18a9159a4ca1",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "connector allow-list verification keeps unapproved connectors away from a cloud run (security)"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:42b047d4ff93",
+   "class": "ERROR",
+   "reason": "rethrow"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:5b366484663e",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "connector allow-list verification keeps unapproved connectors away from a cloud run (security)"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:93391907704b",
+   "class": "ERROR",
+   "reason": "routine pool busy: resource unavailable, retried by the caller"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:c839b9fed044",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "connector allow-list verification keeps unapproved connectors away from a cloud run (security)"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-admission.mjs:abfe0dcfdaf0",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "admission record belongs to another request; continuing would bind results to the wrong request"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-admission.mjs:abfe0dcfdaf0#2",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "admission record belongs to another request; continuing would bind results to the wrong request"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:2247d777046d",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:31740031f72c",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:8a60b1e4289e",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:e22eb4fd3b44",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-host.mjs:06ecc8dba85f",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-host.mjs:06ecc8dba85f#2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-prerequisites.mjs:f974bdd29c23",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: a lane ran after its prerequisite failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:2ec6b01c22bc",
+   "class": "ERROR",
+   "reason": "the cloud result payload cannot be parsed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:7f580478c04d",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: a result that does not cover the request is not recorded as a pass"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:b079e15b9c86",
+   "class": "ERROR",
+   "reason": "the cloud result payload cannot be parsed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:c256170feb84",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: a result that does not cover the request is not recorded as a pass"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:c256170feb84#2",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: a result that does not cover the request is not recorded as a pass"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:e98890a08c79",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: a result that does not cover the request is not recorded as a pass"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:f3b36aa5c1dd",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: a result that does not cover the request is not recorded as a pass"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:f7e63768f7eb",
+   "class": "ERROR",
+   "reason": "the cloud result payload cannot be parsed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:0fd998d11964",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:1739cb5baa6e",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:2067bcc0884a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:243c07158121",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:461c63ae57ba",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:67ef6be76669",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:69e3e7cdcf1a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:6f2f69cb2fab",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:7180de1f0db7",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:73139462070e",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:9e76a0928620",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:b356dc2e1bf6",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:bf8c69741d83",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:da0693b4180d",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:e82ddaca3488",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "in a file freed when the cloud change merged; not converted yet"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-brief.mjs:17a8ada1638f",
+   "class": "ERROR",
+   "reason": "the commit lacks the runner files or carries a different copy; the cloud run cannot start"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-brief.mjs:94f69d5a029b",
+   "class": "ERROR",
+   "reason": "the commit lacks the runner files or carries a different copy; the cloud run cannot start"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-brief.mjs:ddb28355894d",
+   "class": "ERROR",
+   "reason": "the commit lacks the runner files or carries a different copy; the cloud run cannot start"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:00c3de79c6b0",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:07988d62aad7",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:19aa6c4d16ef",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:34bd137abd60",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a lane routed to another machine by load policy"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:3a3182862379",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:5a9c269cd663",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:612c07a1aa36",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:6b3a2bf6dfd0",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:6ec993095645",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:80d0830228bf",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:84220a986b38",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:876550389e74",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:95ac2de86836",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:9cdfe2ab73fd",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:a733b75ba9d2",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:a77a8d245603",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:b52948cbb992",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:cc5489aba584",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:cea1c6a2444b",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:d3f5bdff70fc",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:e4f3b3fb0422",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:e6b70cd757d8",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:f731aed9464e",
+   "class": "ERROR",
+   "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloudcheck-proof.mjs:853177fefe4d",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "evidence integrity: the dispatched commit did not verify at the requested SHA"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/docker-disk-admission.mjs:1b99fdf4b8c5",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "Docker build stops below a free-disk floor"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/docker-disk-admission.mjs:9586e8c1a409",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "Docker build stops below a free-disk floor"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/e2e-lock.mjs:83abdf5df590",
+   "class": "USAGE",
+   "reason": "unknown action"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/owned-docker.mjs:9b757520faa9",
+   "class": "ALLOWED-SAFETY",
+   "reason": "cleanup removes only Docker resources this session recorded (safety)"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/owned-state.mjs:1ea8ebb81f0e",
+   "class": "ERROR",
+   "reason": "misconfigured lock root"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/owned-state.mjs:6f05dfc2a0dd",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "job admission ownership: a second owner would share one slot"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/session-record.mjs:1789d3434661",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "a proof session would overwrite another session's record"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:048510bf00ae",
+   "class": "ERROR",
+   "reason": "malformed callback or artifact kind"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:749e19287c8d",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "callback correction budget exhausted stops the worker"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:a1e175ae9753",
+   "class": "ERROR",
+   "reason": "malformed callback or artifact kind"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/checkpoint-worktree.mjs:45c96ce65139",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "would overwrite a checkpoint or target path"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/checkpoint-worktree.mjs:b21e4039b31c",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "would overwrite a checkpoint or target path"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worker-session.mjs:85eb375b701d",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "callback correction budget exhausted stops the worker"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worker-session.mjs:de52d1a061b6",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "would overwrite a session file"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worktree.mjs:83a739fc4e53",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "would reuse an existing worktree path or branch"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worktree.mjs:e2bb00109368",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "would reuse an existing worktree path or branch"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:09cd9b654e2f",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "keeps raw secrets out of persisted state (security)"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:6bfad807afd8",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "keeps raw secrets out of persisted state (security)"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:73542f4197be",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "an ambiguous retry could start a remote operation twice"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:86a0ea7eddb4",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "an ambiguous retry could start a remote operation twice"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:bb7f57ae6663",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "an ambiguous retry could start a remote operation twice"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/sweep-root-state.mjs:cccbc6a97bc6",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "root adoption requires a verified Desktop fence so two roots do not own one sweep"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:3f2693fd17f6",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "board bookkeeping refuses without a verified PR state or quoted ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:5119525b8ec9",
+   "class": "USAGE",
+   "reason": "missing arguments"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:60563ee92718",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "board bookkeeping refuses without a verified PR state or quoted ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:d434a5f9cf01",
+   "class": "USAGE",
+   "reason": "missing arguments"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "replacement thread ownership is unconfirmed; continuing could drive another chat's thread"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758#2",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "replacement thread ownership is unconfirmed; continuing could drive another chat's thread"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758#3",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "replacement thread ownership is unconfirmed; continuing could drive another chat's thread"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758#4",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "replacement thread ownership is unconfirmed; continuing could drive another chat's thread"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/finding-brief.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/lessons-pr.mjs:ebb46f3916c8",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero while lessons PRs are open"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/mock-gap.mjs:086251f049aa",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on gaps"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/qa-plan-check.mjs:25dd68873cf2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "QA plan rows refused for routing"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/qa-plan-check.mjs:ac3fdbae019f",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "QA plan rows refused for routing"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/qa-plan-check.mjs:c9981bb3b8f6",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "QA plan rows refused for routing"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/qa-plan-check.mjs:e37bae65f543",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "QA plan rows refused for routing"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/review-page-check.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/status-audit.mjs:b5d40572698a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/ticket-units.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "pr-check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.mjs:02ec6ebc9e51",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "placement requires a quoted keep-local ruling or a cloud import"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.mjs:05f045d4ebab",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "placement requires a quoted keep-local ruling or a cloud import"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/writer-scope-lock.mjs:3bd088f22103",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "scope lock requires quoted words and refuses delivery outside scope"
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/writer-scope-lock.mjs:e4b73b4c9d2a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "scope lock requires quoted words and refuses delivery outside scope"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/criteria-audit.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "audit exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/executed-check.mjs:a23f13959b4a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-render.mjs:bc56b19561b7",
+   "class": "ERROR",
+   "reason": "source moved during the build; the measurement is void"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-render.mjs:e7e205269b2a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen rendering refused on a host the fleet config bars"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:69a38b6485f0",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused until its criterion record matches"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:a6033121b1a7",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused until its criterion record matches"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:ae522078c271",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused until its criterion record matches"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:bea52cd3b588",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused until its criterion record matches"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:c45b6ad394ab",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused until its criterion record matches"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:f7c2dab02f04",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused until its criterion record matches"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/pr-evidence-comment.mjs:2bfc81bf0d74",
+   "class": "USAGE",
+   "reason": "missing arguments"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/pr-facts.mjs:c130f4e36bd2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "tree carry must cover the workflow definition"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "gate exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:39e671337dbc",
+   "class": "USAGE",
+   "reason": "argument combination"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:9289b409eed8",
+   "class": "USAGE",
+   "reason": "argument combination"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "rulings check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:b6247d15487a#2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "rulings check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:f473762b8935",
+   "class": "USAGE",
+   "reason": "argument combination"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:0302551af784",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:20974041ed76",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:259b33c6b187",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:46c621380998",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:492e2061a675",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:52f279f24f3b",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:77763ac96b91",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:e1cc3db317d9",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "a cited targeted-tests ruling is refused"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:2ba58e5892de",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:2c6bce88e3c9",
+   "class": "USAGE",
+   "reason": "invalid override argument"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:49da409d7441",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:5f07415feeca",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:653dbdc053a6",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:7afe82f77dd6",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:ca5965170255",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:0c4752f1866f",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "capture refused without a matching recorded ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:253b0534ecf2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "capture refused without a matching recorded ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:3b9d8860b16b",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "capture refused without a matching recorded ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:68e5e8e40f0d",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "capture refused without a matching recorded ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:cd8865f636dc",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "capture refused without a matching recorded ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:dc54e1cb03c3",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "capture refused without a matching recorded ruling"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:e434ad11d655",
+   "class": "ERROR",
+   "reason": "malformed capture spec"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/code-host-cli.mjs:86c54b97c655",
+   "class": "ALLOWED-SAFETY",
+   "reason": "merge check on a Bitbucket pull request (merge safety)"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:238822532efa",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "amending a commit already published would rewrite pushed history"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:5a01b628b587",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "amending a commit already published would rewrite pushed history"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:5b158305efe0",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "amending a commit already published would rewrite pushed history"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:bd0bb276d04f",
+   "class": "ERROR",
+   "reason": "the commit hook failed; names the failed step"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:e392a00e21ca",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "amending a commit already published would rewrite pushed history"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/control-evidence.mjs:93b174cb8f9f",
+   "class": "ALLOWED-SAFETY",
+   "reason": "would overwrite private control evidence"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:01798800bdc2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:19d25d6b8835",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:19dc6cf34dd8",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:2c62a8ceef5c",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:3e9d1844afa9",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:48cf7bcb20a9",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:49e6c45d4ff8",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:4fdd75e158e6",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5187872cca8f",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5b371df04c53",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5f470654996e",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5f9b0ede146e",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:62038dbd745b",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:66080f235da4",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:6c65d0b4d1ff",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:6cfdbf6944a3",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:7719fccc3558",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:81c14aa310c2",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:a17cbf8da989",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:a305c9569f66",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:ab21ac632b75",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:b81dea48a2f4",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:b92183e7200d",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:be24c5f800bf",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:c5419070e7d1",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:ce43fd6e9c87",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:cfac531960bb",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d39d9f06fad4",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d39d9f06fad4#2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "PR publication blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d439e4b12ef0",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:dfe804ae3597",
+   "class": "USAGE",
+   "reason": "missing argument"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:e0ee5d52d9f6",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:e201c83f4561",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:f083502ad149",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/flag-keys.mjs:2ce5b25b7979",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "flag keys not recorded"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/lane-record-store.mjs:23b9e6209147",
+   "class": "ERROR",
+   "reason": "lock wait timed out"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/migration-order.mjs:ea68a9107245",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/migration-publish.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/native-fleet-witness.mjs:86c54b97c655",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "native lane stops without heavy-slot admission or over a lane write refusal"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:b6247d15487a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "preflight exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:4c87902d7858",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:86c54b97c655",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:98c17d74e085",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:ab07cd4a3006",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:bed8edcbb7b8",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:c98a20c98a97",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e15dc5d743ac",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e2a7776b4910",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e562954ccf25",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e7c352e7f23e",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "lane recording refused over evidence or ruling requirements"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:01798800bdc2",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "prototype share blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:29ac68ef4b5a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "prototype share blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:4ad7504c6618",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:62038dbd745b",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "prototype share blocked over a process condition"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:8efea2a205ab",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:acb40db7b006",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:ad363a4061af",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:fc00f53de6c9",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/req-gather.mjs:e0487e22726b",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "requirements gathering exits nonzero while queries are missing"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:04d4c5b72345",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:0a5fe2b7d422",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:0e5737390c0a",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:17622b316fcd",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:424749bc6183",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:675bd31f6fff",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:872f63f39884",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:8c85f217dedb",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:900a40d8c14e",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:a047a2860121",
+   "class": "ALLOWED-SAFETY",
+   "reason": "destructive discard needs confirmation and a checkout outside the target"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:b572a5621c6c",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:c450a6cdcafd",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:c7064767ce88",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:d62ad30feabc",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:df585db199e2",
+   "class": "ALLOWED-SAFETY",
+   "reason": "destructive discard needs confirmation and a checkout outside the target"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:eb96868a706a",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:fc5d7cbc5a83",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/spec-card.mjs:5bd47cb63e3e",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "spec card check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:1d4e4edda95a",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:20ae1da7735c",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:287c85d2611b",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:3ef81e7eb3b3",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:3ef81e7eb3b3#2",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:5eff14eebc52",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:92ebfb811fc1",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:dcb8d240f475",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/ticket-ctl.mjs:d25796ec4220",
+   "class": "ERROR",
+   "reason": "no transport configured"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/ticket-write-check.mjs:a23f13959b4a",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "check exits nonzero on findings"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:1b2d07298c1b",
+   "class": "ERROR",
+   "reason": "the check did not run; reported as neither pass nor failure"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:2d2bd14de34a",
+   "class": "ERROR",
+   "reason": "the check did not run; reported as neither pass nor failure"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:da17efca2cee",
+   "class": "ERROR",
+   "reason": "the check did not run; reported as neither pass nor failure"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:faa52991a135",
+   "class": "ERROR",
+   "reason": "the check did not run; reported as neither pass nor failure"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-storybook-process.mjs:7998388c832b",
+   "class": "ALLOWED-SAFETY",
+   "reason": "signals only a Storybook process this session owns (kill safety)"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/vibe-session-worktrees.mjs:91462f6f5825",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "body-stale mark requires the ruling that changed scope"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/vibe-sessions.mjs:6183ef745761",
+   "class": "POLICY",
+   "status": "pending",
+   "reason": "frozen story move refused"
+  }
+ ]
+}

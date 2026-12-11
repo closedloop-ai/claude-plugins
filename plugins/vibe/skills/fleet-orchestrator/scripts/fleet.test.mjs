@@ -959,6 +959,19 @@ test('heavy preflight checks a quoted command before it can launch', (t) => {
   assert.match(result.stderr, /This payload could start Electron: it runs electron/);
 });
 
+test('a heavy payload without a verified slot admission warns, records and still runs', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [join(SCRIPTS, 'heavy-payload.mjs'), 'echo ran'], {
+    cwd: f.root, encoding: 'utf8', env: { ...process.env, HOME: f.root },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^ran$/m);
+  assert.match(result.stderr, /Warning \[HEAVY_SLOT_UNADMITTED\]/);
+  const record = readFileSync(join(f.root, '.local', 'state', 'vibe', 'vibe-policy-advisories.jsonl'), 'utf8');
+  assert.equal(JSON.parse(record).code, 'HEAVY_SLOT_UNADMITTED');
+});
+
 test('remote session last explains a failed or timed-out SSH transport', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));

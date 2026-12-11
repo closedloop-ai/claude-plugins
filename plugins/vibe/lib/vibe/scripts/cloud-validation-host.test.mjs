@@ -988,7 +988,7 @@ test("ISS-15038 the API test environment comes from the shipped recipe, and a re
     const [lane] = runCloudHostPlan({ checkout: path.join(root, "c"), directory: path.join(root, "w"), contract, uid: 1000, gid: 1000, provision: () => {},
       lanes: [{ name: "api", command: "pnpm --filter api test", apiTest: true }], environment: { PATH: "/bin" }, run: (...call) => { ran.push(call); return { exitCode: 0 }; } });
     assert.equal(lane.exitCode, null);
-    assert.match(lane.notRun, /declares no API test environment; run on L2/);
+    assert.match(lane.notRun, /declares no API test environment; run in the remote heavy slot/);
     assert.deepEqual(ran, []);
   } finally { cleanup(); }
 });

@@ -74,6 +74,7 @@ import { e2eWaitersDir, readE2eWaiters, waitForReloadFence, writeAtomic } from '
 import { failScript } from "./provider.mjs";
 import { fleetHeavyPolicy, HEAVY_BAR_EXIT, HEAVY_BAR_MESSAGE } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { policyAdvisory } from "./policy-advisory.mjs";
 import { fileURLToPath } from "node:url";
 
 export { isContainerizedBuild, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
@@ -351,8 +352,13 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   const name = (values.owner ?? path.basename(worktree)).trim();
   const label = (values.label ?? name).trim();
   if (!name || !label) throw new Error('E2E slot owner and label must be nonempty');
-  const ticket = values.ticket ?? originatingStackTicket(worktree);
-  if (!ticket?.trim()) throw new Error("E2E admission needs --ticket, a recorded ticket or a ticket-bearing branch");
+  let ticket = values.ticket ?? originatingStackTicket(worktree);
+  if (!ticket?.trim()) {
+    // Operator ruling (2026-12-11): vibe never blocks work; an unlabeled slot is recorded and still admitted.
+    policyAdvisory({ code: "E2E_SLOT_UNTICKETED", worktree, found: `E2E slot ${label} has no ticket label`,
+      suggest: "pass --ticket <slug> or record the session's ticket so the shared stack names its owner" });
+    ticket = "unticketed";
+  }
   const helper = runHelper(values, explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME);
   const selectedProject = helper?.project ?? explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME;
   const composeProject = composeProjectFor({COMPOSE_PROJECT_NAME:selectedProject}, token);

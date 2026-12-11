@@ -36,6 +36,7 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, 
 import os from "node:os";
 import path from "node:path";
 import { harnessActor } from "../../vibe/scripts/harness-identity.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 
 const CHAT = /^[A-Za-z0-9_.:-]{1,128}$/;
 const BINDING_DIR = path.join(".vibe-hook-scope", "fleet-binding");
@@ -731,7 +732,13 @@ function heldAgainst(chat, location, env, { now, takeover }) {
   const holder = claimForRecord(location, env);
   const others = holder && holder.chat !== chat ? [holder.chat] : [];
   const { program } = location;
-  if (others.length > 0 && !takeover) throw new Error(`HELD ${program} is bound to ${describeHolders(others, env, now)}. Pass --takeover only if that chat has finished; it is then told it has no program, and its scripts given the home path are refused`);
+  if (others.length === 0) return others;
+  const holders = describeHolders(others, env, now);
+  // Ownership check (orchestrator ruling 2026-12-11): name the holder and offer one explicit takeover, which is recorded.
+  if (takeover) {
+    policyAdvisory({ code: "PROGRAM_TAKEOVER", directory: location.home, found: `${program} was taken over from ${holders}`,
+      suggest: "the earlier chat is told it has no program" });
+  } else throw new Error(`HELD ${program} is bound to ${holders}. Pass --takeover only if that chat has finished; it is then told it has no program, and its scripts given the home path are refused`);
   return others;
 }
 
