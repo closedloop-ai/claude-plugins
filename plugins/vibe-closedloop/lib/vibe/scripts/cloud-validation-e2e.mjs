@@ -46,7 +46,7 @@ export const LANE_INDEX = "__VIBE_LANE_INDEX__";
 
 /** Resolve a repo-owned pnpm command. One invocation runs the whole spec selection on one Compose stack. */
 export function pnpmContainerLane(command, readCommitted) {
-  const argv = webContainerArgv(command, readCommitted);
+  const argv = webContainerArgv(command, readCommitted, cloudRecipe);
   if (!argv || argv.find(word => word !== "env" && !/^[A-Z][A-Z0-9_]*=/.test(word)) !== "pnpm") return null;
   // validationLanes replaces LANE_INDEX with the lane's final position. When the brief's private stream directory $d
   // exists, the wrapper writes its two summary lines into $d/<index>.stdout itself, so the machine record does not
@@ -87,7 +87,7 @@ export function resolveCloudE2ELane(command, readCommitted) {
     catch { throw new Error(`CLOUD_E2E_UNAVAILABLE: required committed file ${file} is missing from the exact checkout`); }
   };
   if (isManagedWebLane({ command })) {
-    const argv = webContainerArgv(command, readCommitted);
+    const argv = webContainerArgv(command, readCommitted, cloudRecipe);
     if (argv) return `((${dockerStartCommand()}) && ${argv.map(quoted).join(" ")})`;
   }
   const directory = cloudRecipe.desktopRoot;

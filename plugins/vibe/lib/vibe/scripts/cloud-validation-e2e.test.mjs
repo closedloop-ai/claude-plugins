@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { parseValidationResult, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
+import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
 import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
@@ -264,7 +265,9 @@ test("ISS-14476 requires the committed cloud E2E harnesses", (t) => {
   ]) {
     assert.throws(() => validateValidationRequest(f.request(argv)), /Cloud E2E lanes|committed file/);
   }
-  assert.match(validationBrief(f.request(desktop)), /\(cd 'apps\/desktop' && bash -eo pipefail -c .*xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
+  const brief = validationBrief(f.request(desktop));
+  assert.match(brief, /\(cd 'apps\/desktop' && bash -eo pipefail -c .*xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
+  assert.ok(brief.includes("fails and creates apps/desktop/playwright-report-e2e/results.json"));
 });
 
 test("ISS-14476 refuses missing cloud Docker or displayless capability before invoking the harmless runners", (t) => {
@@ -770,8 +773,8 @@ test("web lanes consume the exact committed workflow's selection variables and P
     ["pnpm e2e:containerized -- --project=web --project app --grep='@smoke|@critical' --shard=2/3",
       ["pnpm", "e2e:containerized", "--", "--project=web", "--project", "app", "--grep=@smoke|@critical", "--shard=2/3"]],
   ]) {
-    assert.deepEqual(webContainerArgv(command, read), argv);
-    assert.deepEqual(managedWebContainerCommand(command, read)[1].slice(3), argv);
+    assert.deepEqual(webContainerArgv(command, read, cloudRecipe), argv);
+    assert.deepEqual(managedWebContainerCommand(command, read, cloudRecipe)[1].slice(3), argv);
     const resolved = f.request(command);
     resolved.commit = git(worktree, ["rev-parse", "HEAD"], f.home);
     assert.ok(validationLanes(resolved).lanes[0].prerequisites.capabilities.includes("dockerBootstrap"));
@@ -779,7 +782,9 @@ test("web lanes consume the exact committed workflow's selection variables and P
   assert.equal(webContainerArgv("E2E_SHARD=1/3 e2e/run-containerized.sh", file => {
     if (file.includes("nightly")) throw new Error("missing workflow");
     return read(file);
-  }), null);
+  }, cloudRecipe), null);
+  assert.equal(webContainerArgv(nightly, read), null);
+  assert.deepEqual(webContainerArgv(rerun, read), rerun.split(" "));
 });
 
 test("the container wrapper writes its own summary into the lane's stream file, so an unredirected backgrounded lane still yields its record", async (t) => {

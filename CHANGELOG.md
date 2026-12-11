@@ -25,6 +25,7 @@ Plugin Markdown is about 1,340 words shorter than v1.1.141, excluding the genera
 - ISS-15827: Identify occupied, cooling-down and unresolved Claude routine slots separately when validation must wait for capacity.
 - ISS-15827: Preserve an early batch-tooling exit 78 as `CLOUD_HOST_BATCH_UNAVAILABLE` with the reported host SHA and every lane marked unrun, even when Claude reports success without a result branch.
 - ISS-15827: Accept committed CI web smoke, changed-spec, quarantine, shard and direct spec selections, plus grouped Desktop specs through the displayless workflow.
+- ISS-15827: Use provider-configured workflow files for cloud web test selection and a provider-configured path for Desktop Playwright reports.
 
 ### vibe-closedloop-provider v1.0.20
 

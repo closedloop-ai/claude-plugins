@@ -3,7 +3,6 @@ import { DOCKER_DRIVERS, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
 export const WEB_LIST = "e2e/run-containerized.sh -- --list";
 const WEB_RUNNER = "e2e/run-containerized.sh";
 const WEB_ENTRY = /^(?:pnpm (?:e2e:containerized|docker:ensure)|e2e\/run-containerized\.sh)(?:\s|$)/;
-const WEB_WORKFLOWS = [".github/workflows/e2e-test.yml", ".github/workflows/e2e-nightly.yml"];
 const CONTAINER_SPEC = /^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.spec\.[cm]?[jt]sx?$/;
 const ASSIGNMENT = /^([A-Z][A-Z0-9_]*)=(?:'([A-Za-z0-9,._+:@%/ -]*)'|"([A-Za-z0-9,._+:@%/ -]*)"|([A-Za-z0-9,._+:@%/-]*))[ \t]+/;
 const SELECTION = /^(?:DESKTOP_)?E2E_(?:.*_)?(?:SMOKE_TAG|CHANGED_SPECS|SHARD|QUARANTINE_TAG|QUARANTINE_SIGNAL_PASS|QUARANTINE_ON_GATE_FAILURE|QUARANTINE_ONLY|WORKERS)$/;
@@ -104,10 +103,10 @@ function containerSpecPaths(args) {
   return args.length ? specs : null;
 }
 
-/** Resolve a web lane to checked argv. The managed host repeats the checks before launching it. */
-export function webContainerArgv(command, readCommitted) {
+/** Resolve a web lane to checked argv using the provider's workflow list for selection assignments. */
+export function webContainerArgv(command, readCommitted, recipe) {
   const { command: entry, env } = e2eSelection(command, readCommitted, {
-    workflows: WEB_WORKFLOWS, laneReport: "scripts/lint/browser-e2e-lane.ts", prefix: "E2E_",
+    workflows: recipe?.webWorkflows ?? [], laneReport: "scripts/lint/browser-e2e-lane.ts", prefix: "E2E_",
   });
   if (!WEB_ENTRY.test(entry)) return null;
   const words = selectionWords(entry);
@@ -131,7 +130,7 @@ export function webContainerArgv(command, readCommitted) {
 
 /** The supervisor runs the checked web command once, with Docker started by the same code as the legacy wrapper. */
 export function managedWebContainerCommand(command, readCommitted, recipe) {
-  const argv = webContainerArgv(command, readCommitted);
+  const argv = webContainerArgv(command, readCommitted, recipe);
   if (!argv) throw new Error("CLOUD_E2E_UNAVAILABLE: the managed runner requires a documented web container command");
   return ["bash", ["-c", `(${dockerStartCommand(recipe)}) && exec "$@"`, "vibe-web-container", ...argv]];
 }

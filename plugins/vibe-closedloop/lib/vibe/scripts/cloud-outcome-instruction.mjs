@@ -7,7 +7,7 @@ import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 import { cloudHostCommands, hostToolUnavailable, supportsHostBatches, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
-import { toolingRoot } from "./cloud-validation-recipes.mjs";
+import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 
@@ -208,8 +208,9 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
     "For each direct lane, redirect stdout and stderr into $d/<zero-based-index>.stdout and .stderr. Record the actual foreground exit in $d/<index>.json as JSON with the exact lane name and numeric exitCode (or null and notRun when it never executed). The managed host already writes these. A preflight that ran no lane can have empty channel files only alongside its recorded nonzero preflight or notRun outcome.",
   ];
-  const desktopReports = lanes.flatMap((lane, index) => lane.cloudE2E && !lane.containerPnpm && /\btest:e2e\b/.test(lane.command)
-    ? [`If lane ${index} fails and creates apps/desktop/playwright-report-e2e/results.json, copy that report immediately into "$d/${index}.playwright-0.json" using cp. Keep it private. The reporter publishes only bounded test names, first errors and counts.`] : []);
+  const reportPath = cloudRecipe.desktopPlaywrightReport;
+  const desktopReports = lanes.flatMap((lane, index) => reportPath && lane.cloudE2E && !lane.containerPnpm && /\btest:e2e\b/.test(lane.command)
+    ? [`If lane ${index} fails and creates ${reportPath}, copy that report immediately into "$d/${index}.playwright-0.json" using cp. Keep it private. The reporter publishes only bounded test names, first errors and counts.`] : []);
   return [
     ...records,
     ...desktopReports,

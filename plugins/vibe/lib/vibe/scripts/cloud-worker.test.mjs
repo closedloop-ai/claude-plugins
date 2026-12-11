@@ -855,7 +855,7 @@ test('dispatch rules come from the session provider: its tracker key, connectors
 
 test('without a provider no ticket dispatches, and a request may omit graph research and attach no connector', () => {
   const request = {
-    worktree: '/tmp/vibe-example', ticket: 'ISS-13804', provider: 'claude', model: 'claude-sonnet-5-5', reservedVersion: '1.0.3', branch: 'cloud/widget-fix',
+    worktree: '/tmp/vibe-example', ticket: 'ISS-13804', provider: 'claude', model: 'claude-sonnet-5-5', reservedVersion: '1.0.3', branch: 'cloud/iss-13804-cloud',
     placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] },
     criteria: [{ id: 'AC-1', source: 'the request', text: 'Fix the widget.' }],
     validationCommands: ['node --test x.test.mjs'], connectorAllowlist: [], repository: 'acme/widgets',
