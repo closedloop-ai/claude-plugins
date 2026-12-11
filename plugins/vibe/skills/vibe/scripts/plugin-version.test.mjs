@@ -65,7 +65,7 @@ test("the update decision shows missed changelog capabilities before fixes, incl
 - An unrelated capability.
 ### vibe v1.1.61
 #### Added
-- Fleet cloud dispatch starts Claude workers. Further details stay in the release notes.
+- OPS-17: Fleet cloud dispatch starts Claude workers. Further details stay in the release notes.
 ### vibe v1.1.60
 #### Added
 - An installed capability.
@@ -80,7 +80,7 @@ test("the update decision shows missed changelog capabilities before fixes, incl
   });
   const result = await check();
   assert.deepEqual(result.missingChanges.map(({ version, summary }) => [version, summary]), [
-    ["1.1.61", "Fleet cloud dispatch starts Claude workers."],
+    ["1.1.61", "OPS-17: Fleet cloud dispatch starts Claude workers."],
     ["1.1.62", "Fix a reload race."],
   ]);
   assert.match(result.updateQuestion, /Fleet cloud dispatch starts Claude workers\.\n- vibe 1\.1\.62 — Fix a reload race\.\nI recommend updating.*\nUpdate now/);

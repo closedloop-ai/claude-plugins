@@ -243,7 +243,7 @@ export function missingReleaseChanges(changelog, outdated) {
       const subject = line.slice(2).split(/(?<=[.!?])\s+(?=[A-Z])/u, 1)[0];
       const summary = subject.length <= 160 ? subject : `${subject.slice(0, 161).replace(/\s+\S*$/, "")}…`;
       const capability = category === "Added";
-      const fleet = capability && /^\s*(?:ISS-\d+:\s*)?(?:`?fleet\b|`?cloud (?:worker|dispatch))/i.test(summary);
+      const fleet = capability && /^\s*(?:(?:[a-z][a-z0-9-]*-\d+|#\d+):\s*)?(?:`?fleet\b|`?cloud (?:worker|dispatch))/i.test(summary);
       changes.push({ plugin, version, summary, capability, fleet });
     }
   }
