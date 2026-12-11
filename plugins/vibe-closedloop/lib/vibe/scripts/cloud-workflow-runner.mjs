@@ -240,14 +240,15 @@ function workflowCheckoutHistory(checkout, definition, base, commit) {
 
 /**
  * The cloud limit for one workflow job, decided before dispatch: `minutes` is the limit the lane runs
- * under, and `routed` names why the lane goes to another machine instead, when its job's own budget is already over
- * the cloud's per-lane cap, so no writer waits for a lane the cloud cannot finish.
+ * under, and `routed` names why the lane belongs on another machine, when its job's own budget is already over the
+ * cloud's per-lane cap. Such a lane still runs under the cap with a warning (operator ruling 2026-12-11: vibe never
+ * blocks work), so its result shows whether it finished.
  */
 export function cloudLaneLimit(job) {
   const budget = job?.["timeout-minutes"];
   if (budget === undefined) return { minutes: JOB_MINUTES, routed: null };
   if (budget > CLOUD_LANE_MAX_MINUTES) {
-    return { minutes: null, routed: `its job allows ${budget} min, over the cloud host's per-lane limit of ${CLOUD_LANE_MAX_MINUTES} min` };
+    return { minutes: CLOUD_LANE_MAX_MINUTES, routed: `its job allows ${budget} min, over the cloud host's per-lane limit of ${CLOUD_LANE_MAX_MINUTES} min` };
   }
   return { minutes: Math.min(CLOUD_LANE_MAX_MINUTES, Math.max(JOB_MINUTES, budget * CLOUD_SLOWDOWN)), routed: null };
 }
@@ -306,7 +307,7 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   run = runLaneGroup, provision = ownTree, sudo = grantActorSudo, stdio = ["ignore", "inherit", "inherit"], log = (line) => process.stdout.write(line + "\n"), now = Date.now }) {
   const { workflow = {}, job } = definition;
   const plan = workflowLanePlan(definition);
-  if (limit.routed) refuse(`${CLOUD_LANE_ROUTED}: ${limit.routed}; run it on another machine`);
+  if (limit.routed) log(`Warning [${CLOUD_LANE_ROUTED}]: ${limit.routed}. Suggested route: run it on another machine; this lane stops at ${limit.minutes} min`);
   if (!conditionHolds(job.if, false)) refuse(`the job condition ${job.if} is false for a pull request`);
   if (!base && plan.some(({ step }) => step.run?.includes(BASE_REF))) refuse("a step names the pull request base branch, which the cloud checkout does not record");
   const actor = validationHostActor({ uid, gid });

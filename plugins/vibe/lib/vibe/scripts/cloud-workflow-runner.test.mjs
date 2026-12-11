@@ -670,7 +670,7 @@ test("ISS-14874 AC-7 the lane clone's origin is the checkout's only when it can 
   assert.equal(origin(null), f.checkout, "no origin: the checkout itself");
 });
 
-test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed before any step when its job's budget is over the cap", (t) => {
+test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or runs under the cap with a warning when its job's budget is over it", (t) => {
   assert.deepEqual(cloudLaneLimit({}), { minutes: 15, routed: null }, "a job with no budget keeps the host default");
   assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 10 }), { minutes: 20, routed: null }, "node-tests (10 min on GitHub) gets twice its budget");
   assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 3 }), { minutes: 15, routed: null });
@@ -685,7 +685,13 @@ test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed b
   assert.equal(result.exitCode, 0);
   assert.deepEqual(timeouts, [20 * 60_000], "the step runs under the lane's cloud limit, not the GitHub budget");
   assert.match(lines.at(-1), /"limitMinutes":20/, "the lane report names the limit it ran under");
-  assert.throws(() => runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 40 }),
-    work: mkdtempSync(path.join(f.root, "lane-")), uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => assert.fail("no step runs") }),
-  /CLOUD_LANE_ROUTED: its job allows 40 min/);
+  timeouts.length = 0;
+  lines.length = 0;
+  const over = runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 40 }),
+    work: mkdtempSync(path.join(f.root, "lane-")), uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run,
+    log: (line) => lines.push(line), now: () => 0 });
+  assert.equal(over.exitCode, 0, "a lane over the cloud cap still runs");
+  assert.match(lines[0], /^Warning \[CLOUD_LANE_ROUTED\]: its job allows 40 min, over the cloud host's per-lane limit of 25 min\. Suggested route: run it on another machine/);
+  assert.deepEqual(timeouts, [CLOUD_LANE_MAX_MINUTES * 60_000], "it runs under the cloud cap");
+  assert.match(lines.at(-1), new RegExp(`"limitMinutes":${CLOUD_LANE_MAX_MINUTES}`));
 });

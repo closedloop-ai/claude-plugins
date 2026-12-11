@@ -1153,3 +1153,48 @@ test("reconciles a replacement whose first turn was accepted before the state wr
   assert.equal(existsSync(journal), false);
   assert.deepEqual(client.calls.map(({ method }) => method), ['thread/read', 'thread/turns/list']);
 });
+
+test("a fresh thread with a brief problem while a heavy slot is held warns, records each finding and still starts", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  mkdirSync(join(f.lockDirs.slotRoot, 'heavy-1.lock'), { recursive: true });
+  writeFileSync(join(f.lockDirs.slotRoot, 'heavy-1.lock/cwd'), f.dir);
+  let text;
+  const client = { request: async (method, params) => {
+    if (method === 'thread/start') return { thread: { id: 'T2' } };
+    if (method === 'thread/name/set') return {};
+    if (method === 'turn/start') {
+      text = params.input[0].text;
+      return { turn: { id: 'U2' } };
+    }
+    return server.client.request(method, params);
+  } };
+  writeFileSync(f.promptFile, 'Resume the smoke check: run kill $(cat fixture-daemon.pid), then report.');
+  await run(client, { ...f.options('turn'), command: 'fresh' }, f.lockDirs);
+  assert.match(text, /^Resume the smoke check/, 'the brief is sent as written');
+  assert.equal(loadState(f.dir, 'w1').threadId, 'T2');
+  const records = readFileSync(join(f.dir, POLICY_ADVISORIES_FILE), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(records.map(({ code }) => code), ['BRIEF_PROBLEMS', 'FRESH_NOT_AT_SAFE_POINT']);
+  assert.match(records[0].found, /^w1: Smoke probes must remain harmless/);
+  assert.equal(records[1].found, 'w1: a fresh thread starts while heavy slot heavy-1.lock is held');
+  assert.match(records[1].suggest, /release heavy slot heavy-1\.lock/);
+});
+
+test("a turn to a saved writer on the current skill with a brief problem warns, records and is still sent", async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  const loadedSkill = loadedSkillEvidence('T1', 'codex', f.pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn);
+  saveState(f.dir, 'w1', { ...f.saved, loadedSkill });
+  let text;
+  const client = { request: async (method, params) => {
+    if (method === 'turn/start') {
+      text = params.input[0].text;
+      return { turn: { id: 'U2' } };
+    }
+    return server.client.request(method, params);
+  } };
+  writeFileSync(f.promptFile, 'Run the smoke check: run kill $(cat fixture-daemon.pid), then report.');
+  await run(client, f.options('turn'), f.lockDirs);
+  assert.match(text, /^Run the smoke check/, 'the brief is sent as written');
+  const records = readFileSync(join(f.dir, POLICY_ADVISORIES_FILE), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(records.map(({ code }) => code), ['BRIEF_PROBLEMS']);
+  assert.match(records[0].found, /^w1: Smoke probes must remain harmless/);
+});

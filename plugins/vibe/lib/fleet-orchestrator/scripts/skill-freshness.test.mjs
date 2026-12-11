@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -120,4 +120,25 @@ test("a smoke or guard-probe brief that proposes a kill-family probe is refused 
   }
   const problems = promptProblems(null, `Smoke test: run \`${PKILL} -f node\`.`, { worktree: process.cwd(), provider: { state: "none" } });
   assert.ok(problems.some((problem) => /Smoke probes must remain harmless/.test(problem)), "the preflight problem list carries the refusal");
+});
+
+test("the preflight CLI warns, records and still passes a brief with a version or brief problem", (t) => {
+  const root = fixture(t);
+  const program = mkdtempSync(path.join(os.tmpdir(), "skill-freshness-program-"));
+  t.after(() => rmSync(program, { recursive: true, force: true }));
+  const prompt = path.join(program, "brief.md");
+  writeFileSync(prompt, "Run plugins/vibe/skills/handoff/scripts/no-such-script.mjs, then report.\n");
+  const state = path.join(program, "writer.json");
+  writeFileSync(state, JSON.stringify({ threadId: "actor-1", loadedSkill: record(root).loadedSkill }));
+  const cli = path.join(import.meta.dirname, "skill-freshness.mjs");
+  const run = spawnSync(process.execPath, [cli, program, prompt, "--runtime", "codex", "--actor-state", state,
+    "--plugin-root", root, "--expected-version", "9.9.9", "--worktree", program], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.ok, true);
+  assert.ok(result.advisories.some((problem) => /target host has vibe 1\.1\.21, expected at least 9\.9\.9/.test(problem)));
+  assert.match(run.stderr, /^Warning \[SKILL_FRESHNESS\]: .*expected at least 9\.9\.9.*Suggested route: /m);
+  assert.match(run.stderr, /^VIBE_POLICY_ADVISORY .*"code":"SKILL_FRESHNESS"/m);
+  const [recorded] = readFileSync(path.join(program, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(recorded.code, "SKILL_FRESHNESS");
 });

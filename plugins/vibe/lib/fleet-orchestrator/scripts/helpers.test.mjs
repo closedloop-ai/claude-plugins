@@ -480,7 +480,7 @@ test('expired scratch PostgreSQL/perf/seed stacks reconcile only exact owner-lab
 });
 
 for (const [created, accepted] of [['2026-12-11T18:49:26Z', true], ['2026-12-11T18:49:25Z', false]]) {
-  test(`scratch resource CreatedAt ${accepted ? 'in the registration second is accepted' : 'one second earlier is refused'}`, t => {
+  test(`scratch resource CreatedAt ${accepted ? 'in the registration second is accepted' : 'one second earlier is skipped with a warning and never claimed'}`, t => {
     const dir = tempDir(t);
     const ledger = path.join(dir, 'helpers.json');
     const project = 'scratch-one';
@@ -497,16 +497,44 @@ if [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume]
     writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
     const result = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'resources', 'scratch', '--volume', 'data'],
       { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
-    assert.equal(result.status, accepted ? 0 : 2, result.stderr);
+    assert.equal(result.status, 0, result.stderr);
     const captured = JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources;
     if (accepted) {
       assert.equal(captured.volumes[0].created, created);
     } else {
-      assert.match(result.stderr, /predates this helper/);
-      assert.equal(captured, undefined);
+      assert.match(result.stderr, /^Warning \[DOCKER_RESOURCE_PREDATES_HELPER\]: Docker volume data was created 2026-12-11T18:49:25Z, before helper scratch started .*; it was not started here and is not recorded\. Suggested route: /m);
+      assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"DOCKER_RESOURCE_PREDATES_HELPER"/m);
+      assert.deepEqual(captured.volumes, [], "the older resource is never claimed, so cleanup never removes it");
+      const [record] = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      assert.equal(record.code, 'DOCKER_RESOURCE_PREDATES_HELPER');
     }
   });
 }
+
+test('resources skips only the resource that predates the helper and records the rest', t => {
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  const project = 'scratch-one';
+  const ownerToken = 'owner-one';
+  writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',
+    project, ownerToken, startedAt: '2026-12-11T18:49:26.209Z' } }));
+  const volume = (name, created) => ({ Name: name, CreatedAt: created, Labels: {
+    'com.docker.compose.project': project, 'vibe.owner-token': ownerToken,
+  } });
+  const docker = path.join(dir, 'docker');
+  writeFileSync(docker, `#!/bin/sh
+if [ "$1 $2 $3" = 'volume inspect old' ]; then printf '%s\n' '${JSON.stringify([volume('old', '2026-12-11T18:00:00Z')])}'
+elif [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume('fresh', '2026-12-11T18:50:00Z')])}'; else exit 0; fi
+`, { mode: 0o755 });
+  writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+  const result = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'resources', 'scratch', '--volume', 'old', '--volume', 'fresh'],
+    { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr.match(/^Warning \[DOCKER_RESOURCE_PREDATES_HELPER\]: Docker volume old /gm)?.length, 1);
+  assert.doesNotMatch(result.stderr, /volume fresh/);
+  const captured = JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources;
+  assert.deepEqual(captured.volumes.map(({ id }) => id), ['fresh']);
+});
 
 test('first scratch resource capture still requires the recorded owner token label', () => {
   const ledger = { scratch: { kind: 'scratch', owner: 'writer', ticket: 'ticket-one', ownerToken: 'owner-one',

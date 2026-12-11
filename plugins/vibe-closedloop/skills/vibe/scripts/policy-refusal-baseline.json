@@ -26,18 +26,6 @@
    "reason": "check command exits nonzero on findings"
   },
   {
-   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs:56ef87b96501",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "launch stops when the rulings source or repo memory cannot be read"
-  },
-  {
-   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs:ae73058328c2",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "launch stops when the rulings source or repo memory cannot be read"
-  },
-  {
    "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:071060564858",
    "class": "POLICY",
    "status": "held",
@@ -94,12 +82,6 @@
    "class": "POLICY",
    "status": "pending",
    "reason": "replay result refuses PR create when a check refused accepted work"
-  },
-  {
-   "key": "plugins/vibe/lib/handoff/scripts/review-context.mjs:a3c0e3e787ab",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a contradiction finding without quoted evidence is rejected"
   },
   {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-account-pin.mjs:5b17c3b1a35d",
@@ -370,12 +352,6 @@
    "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:19aa6c4d16ef",
    "class": "ERROR",
    "reason": "the cloud runner cannot provide what the step needs, or a step it ran failed"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:34bd137abd60",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a lane routed to another machine by load policy"
   },
   {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:3a3182862379",

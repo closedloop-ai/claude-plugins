@@ -19,6 +19,20 @@ const PIN = { environmentId: ENV, accountUuid: "a0a01111-1111-4111-a111-11111111
 const NOW = Date.parse("2026-11-19T22:16:00Z");
 const CHECKS = { workspace: true, nonRoot: true, ports: true, chromium: true, chromium1254:true, gitUtc: true };
 const LANES = [{ name: "desktop-tests", command: "pnpm --dir apps/desktop test" }, { name: "gardener", command: "pnpm test:gardener" }];
+const warningLine = ({ code, found, suggest }) => `Warning [${code}]: ${found}. Suggested route: ${suggest}`;
+
+/** Admit with an advisory collector: the warnings it raised, and the host the validation continues with. */
+function admitted(lanes, options) {
+  const seen = [];
+  let host;
+  let error;
+  try { host = admitCloudEnvironment(lanes, { ...options, advise: (advisory) => seen.push(advisory) }); }
+  catch (thrown) { error = thrown; }
+  return { host, error, codes: seen.map(({ code }) => code), text: seen.map(warningLine).join("\n") };
+}
+
+const advisoryRecords = (worktree) => readFileSync(path.join(worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8")
+  .trim().split("\n").map((line) => JSON.parse(line));
 
 test("declared host protocols admit current tooling and each missing marker has a specific fallback or reason", () => {
   const host = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
@@ -104,8 +118,11 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     ...inputs, completed: true, sessionId: "session-exact",
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` }, ...fields,
   });
+  const warned = (overrides = {}) => admitted(LANES, { ...inputs, currentAccount: PIN.accountUuid, ...overrides });
   const refuses = /desktop-tests.*gardener.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/;
-  assert.throws(check, /CLOUD_LANES_UNAVAILABLE: desktop-tests \(workspace, ports, chromium, chromium1254\); gardener \(gitUtc\) have no current exact environment, account and tooling proof.*same pinned account and environment, or run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
+  const missing = warned();
+  assert.match(missing.text, /^Warning \[CLOUD_LANES_UNAVAILABLE\]: desktop-tests \(workspace, ports, chromium, chromium1254\); gardener \(gitUtc\) have no current exact environment, account and tooling proof\. Suggested route: .*same pinned account and environment, or run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)$/);
+  assert.deepEqual(missing.host.affected.map(({ name }) => name), ["desktop-tests", "gardener"], "the lanes still go to the managed host");
   assert.equal(record(CHECKS), true);
   const ready = check();
   assert.deepEqual(ready.affected.map(({ name }) => name), ["desktop-tests", "gardener"]);
@@ -133,24 +150,22 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
   });
   assert.ok(check({ now: expiresAt }), "the proof is still valid at the exact boundary");
-  assert.throws(() => check({ now: expiresAt + 1 }), (error) => {
-    assert.ok(error.message.includes(`capability proof expired at ${localTime}; rerun the cloud-capabilities lane, then resubmit`));
-    assert.doesNotMatch(error.message, /no current exact/);
-    return true;
-  });
-  assert.throws(() => check({ environmentId: "env_01Other" }), /the requested environment differs from the pinned environment/);
-  assert.throws(() => check({ currentAccount: "other-actor" }), /the signed-in account differs from the pinned account/);
-  assert.throws(() => check({ tool: { ...TOOL, ref: "refs/heads/other" } }), /the recorded capability proof is for different tooling.*commit and ref/);
-  assert.throws(() => check({ tool: { ...TOOL, commit: "b".repeat(40) } }), /the recorded capability proof is for different tooling/);
-  assert.throws(() => check({ tool: { commit: "b".repeat(40), ref: "refs/heads/new-release" } }), (error) => {
-    assert.match(error.message, /https:\/\/github\.com\/closedloop-ai\/claude-plugins\.git/);
-    assert.match(error.message, /refs\/heads\/new-release/);
-    assert.match(error.message, /b{40}/);
-    assert.match(error.message, /node plugins\/vibe-closedloop\/lib\/vibe\/scripts\/cloud-worker\.mjs validate --request cloud-capabilities-request\.json/);
-    return true;
-  });
-  assert.throws(() => check({ environmentId: "env_01Other", pin: { ...PIN, environmentId: "env_01Other" } }), /no capability proof for the requested environment/);
-  assert.throws(() => check({ currentAccount: "other-actor", pin: { ...PIN, accountUuid: "other-actor" } }), /no capability proof for the signed-in account/);
+  const expired = warned({ now: expiresAt + 1 });
+  assert.ok(expired.text.includes(`capability proof expired at ${localTime}. Suggested route: rerun the cloud-capabilities lane`));
+  assert.doesNotMatch(expired.text, /no current exact/);
+  assert.ok(expired.host, "the validation continues past an expired proof");
+  assert.match(warned({ environmentId: "env_01Other" }).text, /the requested environment differs from the pinned environment/);
+  assert.match(warned({ currentAccount: "other-actor" }).text, /the signed-in account differs from the pinned account/);
+  assert.match(warned({ tool: { ...TOOL, ref: "refs/heads/other" } }).text, /the recorded capability proof is for different tooling.*commit and ref/);
+  assert.match(warned({ tool: { ...TOOL, commit: "b".repeat(40) } }).text, /the recorded capability proof is for different tooling/);
+  const released = warned({ tool: { commit: "b".repeat(40), ref: "refs/heads/new-release" } });
+  assert.ok(released.host, "the validation continues on the new tooling");
+  assert.match(released.text, /https:\/\/github\.com\/closedloop-ai\/claude-plugins\.git/);
+  assert.match(released.text, /refs\/heads\/new-release/);
+  assert.match(released.text, /b{40}/);
+  assert.match(released.text, /node plugins\/vibe-closedloop\/lib\/vibe\/scripts\/cloud-worker\.mjs validate --request cloud-capabilities-request\.json/);
+  assert.match(warned({ environmentId: "env_01Other", pin: { ...PIN, environmentId: "env_01Other" } }).text, /no capability proof for the requested environment/);
+  assert.match(warned({ currentAccount: "other-actor", pin: { ...PIN, accountUuid: "other-actor" } }).text, /no capability proof for the signed-in account/);
   assert.equal(record({ ...CHECKS, chromium: false }), true);
   record({...CHECKS,chromium:false,dockerBootstrap:true});
   assert.equal(admitCloudEnvironment([{name:"docker-setup",command:"pnpm docker:ensure",containerPnpm:true}],
@@ -158,10 +173,10 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   // ISS-14874 AC-9: no daemon runs at lane start (docker false), but the measured bootstrap starts one.
   assert.deepEqual(admitCloudEnvironment([{ name: "web-container", command: "e2e/run-containerized.sh -- --list", cloudE2E: "(preflight)" }],
     { ...inputs, currentAccount: PIN.accountUuid }).affected.map(({ name }) => name), ["web-container"]);
-  assert.throws(check, /desktop-tests.*chromium/, "a partial new measurement supersedes a passing measurement");
+  assert.match(warned().text, /desktop-tests.*chromium/, "a partial new measurement supersedes a passing measurement");
   assert.equal(record(CHECKS), true);
   assert.equal(record(CHECKS, { outcome: { name: "cloud-capabilities", exitCode: 1, stdoutTail: "" } }), false);
-  assert.throws(check, refuses, "a failed replacement also invalidates positive evidence");
+  assert.match(warned().text, refuses, "a failed replacement also invalidates positive evidence");
   assert.equal(admitCloudEnvironment([{ name: "unit", command: "node --test simple.test.mjs" }], {}), null);
 });
 
@@ -181,39 +196,44 @@ test("ISS-14874 AC-4 a Desktop E2E lane stays off the managed host so its commit
   assert.throws(() => admitCloudEnvironment([desktop, LANES[0]], inputs), /separately from non-root application lanes/);
 });
 
-test("ISS-15068 refuses only dependent lanes and carries the measured namespace failure", (t) => {
+test("ISS-15068 warns only for dependent lanes and carries the measured namespace failure", (t) => {
   const f = makeHome("vibe-runtime-namespace-");
   t.after(f.cleanup);
   const inputs = { home: f.home, pin: PIN, tool: TOOL, environmentId: ENV, now: NOW, currentAccount: PIN.accountUuid };
   const control = { name: "control", command: "pnpm --filter @repo/control test" };
   const docker = { name: "docker", command: "pnpm docker:ensure", containerPnpm: true };
   const unit = { name: "unit", command: "node --test simple.test.mjs" };
-  const check = (overrides) => admitCloudEnvironment([control, docker, unit], { ...inputs, ...overrides });
-  const refusal = /CLOUD_PORT_RANGE_UNAVAILABLE.*run in the remote heavy slot.*control.*no successful fixed-range/;
-  assert.throws(check, refusal);
-  assert.throws(() => check({ tool: undefined }), refusal);
+  const check = (overrides) => admitted([control, docker, unit], { ...inputs, ...overrides });
+  const portRange = (overrides) => check(overrides).text.split("\n").filter((line) => line.startsWith("Warning [CLOUD_PORT_RANGE_UNAVAILABLE]")).join("\n");
+  const refusal = /^Warning \[CLOUD_PORT_RANGE_UNAVAILABLE\]: isolated control port pairs unavailable\. control: .*no successful fixed-range.*Suggested route: run in the remote heavy slot/;
+  const unproven = check();
+  assert.match(unproven.text, refusal);
+  assert.match(unproven.error.message, /separately from non-root application lanes/, "past the advisory the mixed request reaches its shape check");
+  assert.deepEqual(admitted([control, unit], inputs).host.affected.map(({ name }) => name), ["control"], "the control lane still runs on the managed host");
+  const untooled = check({ tool: undefined });
+  assert.match(untooled.text, refusal);
+  assert.ok(untooled.codes.includes("CLOUD_LANES_UNAVAILABLE"));
+  assert.equal(untooled.host, null, "with no runtimeTool the lanes run without the managed host");
   const runtime = (controlNamespace) => `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit,
     checks: { ...CHECKS, controlNamespace, controlPortPairs: controlNamespace, docker: false, dockerBootstrap: true } })}`;
   const record = (stdoutTail) => confirmCloudEnvironment({ ...inputs, completed: true, sessionId: "session-probe",
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail } });
   assert.equal(record(runtime(false) + '\nCLOUD_CAPABILITY_FAILURES {"controlNamespace":{"reason":"future shape"}}'), true);
-  assert.throws(check, refusal);
+  assert.match(check().text, refusal);
   assert.equal(record(runtime(false) + '\nCLOUD_CAPABILITY_FAILURES ' + JSON.stringify({ controlNamespace: {
     exitCode: 1, reason: "unshare --user --map-current-user --net", tail: ["unshare: Operation not permitted", "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123"],
   } })), true);
-  assert.throws(check, (error) => {
-    assert.match(error.message, /run in the remote heavy slot.*control: controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted/);
-    assert.doesNotMatch(error.message, /ghp_|docker|unit/);
-    return true;
-  });
-  assert.throws(() => check({ now: NOW + 9 * 60 * 60_000 }), refusal);
+  const measured = portRange();
+  assert.match(measured, /control: controlNamespace: unshare --user --map-current-user --net \(exit 1\).*Operation not permitted.*Suggested route: run in the remote heavy slot/);
+  assert.doesNotMatch(measured, /ghp_|docker|unit/);
+  assert.match(check({ now: NOW + 9 * 60 * 60_000 }).text, refusal);
   assert.equal(admitCloudEnvironment([docker], inputs), null);
   assert.equal(admitCloudEnvironment([unit], inputs), null);
   assert.equal(record(runtime(true)), true);
   assert.equal(admitCloudEnvironment([control, unit], inputs).affected[0].name, "control");
 });
 
-test("ISS-15803 validate refuses control-test before provider I/O when the probe could only bind an arbitrary port", async (t) => {
+test("ISS-15803 validate warns, records and continues for control-test when the probe could only bind an arbitrary port", async (t) => {
   const f = makeHome("vibe-control-pair-admission-");
   t.after(f.cleanup);
   const worktree = path.join(f.root, "checkout");
@@ -232,9 +252,15 @@ test("ISS-15803 validate refuses control-test before provider I/O when the probe
     model: "claude-sonnet-5-5", provider: "claude", repository, claudeEnvironment: ENV, runtimeTool: TOOL,
     lanes: [{ name: "control-test", command: "pnpm --filter @repo/control test" }] };
   const calls = [];
-  await assert.rejects(() => validateCommit(request, { home: f.home, currentAccount: () => pin,
+  const lines = [];
+  await assert.rejects(() => validateCommit(request, { home: f.home, currentAccount: () => pin, stderr: (line) => lines.push(line),
     proofGit: () => assert.fail("proof push"), remote: action => { calls.push(action); } }),
-    /CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\).*control-test/);
+    /CLOUD_HOST_TOOL_UNAVAILABLE/, "past the port-range advisory the validation goes on to read its pinned tooling");
+  const warnings = lines.filter((line) => line.startsWith("Warning [CLOUD_PORT_RANGE_UNAVAILABLE]"));
+  assert.equal(warnings.length, 1, "one warning per validation, though admission runs again before dispatch");
+  assert.match(warnings[0], /^Warning \[CLOUD_PORT_RANGE_UNAVAILABLE\]: isolated control port pairs unavailable\. control-test: .*Suggested route: run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
+  assert.ok(lines.some((line) => line.startsWith("VIBE_POLICY_ADVISORY ") && line.includes('"code":"CLOUD_PORT_RANGE_UNAVAILABLE"')));
+  assert.deepEqual(advisoryRecords(worktree).map(({ code }) => code), ["CLOUD_PORT_RANGE_UNAVAILABLE", "CLOUD_LANES_UNAVAILABLE"]);
   assert.deepEqual(calls, []);
   assert.equal(record({ ...CHECKS, controlNamespace: true, controlPortPairs: true }), true);
   assert.equal(admitCloudEnvironment(validationLanes(request).lanes, {
@@ -242,7 +268,7 @@ test("ISS-15803 validate refuses control-test before provider I/O when the probe
   }).affected[0].name, "control-test");
 });
 
-test("ISS-14476 validate names unsupported lanes before any cloud create, update, run or test command", async (t) => {
+test("ISS-14476 validate names unsupported lanes in a warning before any cloud create, then continues", async (t) => {
   const f = makeHome("vibe-runtime-pre-mutation-");
   t.after(f.cleanup);
   const worktree = path.join(f.root, "checkout");
@@ -252,15 +278,21 @@ test("ISS-14476 validate names unsupported lanes before any cloud create, update
   const request = { worktree, commit, branch: "proof", model: "claude-sonnet-5-5", provider: "claude",
     repository, claudeEnvironment: ENV, lanes: LANES, runtimeTool: TOOL };
   const calls = [];
-  await assert.rejects(() => validateCommit(request, { home: f.home, remote: (action) => { calls.push(action); } }),
-    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*gardener.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
+  let lines = [];
+  const clients = { home: f.home, stderr: (line) => lines.push(line), remote: (action) => { calls.push(action); } };
+  const warned = () => lines.filter((line) => line.startsWith("Warning [CLOUD_LANES_UNAVAILABLE]")).join("\n");
+  await assert.rejects(() => validateCommit(request, clients), /CLOUD_HOST_TOOL_UNAVAILABLE/,
+    "past the advisory a tooled request goes on to read its pinned tooling");
+  assert.match(warned(), /CLOUD_LANES_UNAVAILABLE\]: desktop-tests.*gardener.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
+  assert.ok(!/runtimeTool/.test(warned().split("Suggested route:")[0]), "a request that names its tool is told about the proof it lacks");
+  assert.deepEqual(calls, [], "nothing reached the provider before the tooling check");
+  lines = [];
   const { runtimeTool: _tool, ...untooled } = request;
-  const clients = { home: f.home, remote: (action) => { calls.push(action); } };
-  await assert.rejects(() => validateCommit(untooled, clients),
-    /CLOUD_LANES_UNAVAILABLE: desktop-tests.*The request names no runtimeTool.*validate --request cloud-capabilities-request\.json.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
-  await assert.rejects(() => validateCommit(request, clients), (error) => !/runtimeTool/.test(error.message),
-    "a request that names its tool is told about the proof it lacks");
-  assert.deepEqual(calls, []);
+  await assert.rejects(() => validateCommit(untooled, clients), /RemoteTrigger create returned no routine id/,
+    "with no runtimeTool the validation continues to the provider without the managed host");
+  assert.match(warned(), /CLOUD_LANES_UNAVAILABLE\]: desktop-tests.*The request names no runtimeTool.*validate --request cloud-capabilities-request\.json.*run in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\)/);
+  assert.deepEqual(calls, ["create"]);
+  assert.ok(advisoryRecords(worktree).every(({ code }) => code === "CLOUD_LANES_UNAVAILABLE"));
 });
 
 const API_COMMAND = "pnpm --filter api test";
@@ -287,8 +319,9 @@ test("ISS-15038 an API test lane needs no committed fixture and is admitted on t
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks: CHECKS })}` } }), true);
   assert.equal(admitCloudEnvironment(lanes, { home: f.home, pin: PIN, tool: TOOL, environmentId: ENV,
     currentAccount: PIN.accountUuid, now: NOW }).affected[0].name, "api-unit");
-  assert.throws(() => admitCloudEnvironment(lanes, { home: "/nonexistent", pin: PIN, tool: TOOL, environmentId: ENV, currentAccount: PIN.accountUuid, now: NOW }),
-    (error) => /api-unit \(nonRoot/.test(error.message) && !/fixture/.test(error.message), "without the proof only the measured capability is missing");
+  const unproven = admitted(lanes, { home: "/nonexistent", pin: PIN, tool: TOOL, environmentId: ENV, currentAccount: PIN.accountUuid, now: NOW });
+  assert.ok(/api-unit \(nonRoot/.test(unproven.text) && !/fixture/.test(unproven.text), "without the proof only the measured capability is missing");
+  assert.equal(unproven.host.affected[0].name, "api-unit", "the lane still runs");
 });
 
 test("ISS-14476 classifies each lane, and a committed fixture file never changes an API test lane", () => {

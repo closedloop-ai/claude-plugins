@@ -856,17 +856,29 @@ function clearDeadPreparedLaunch(journalPath, savedPath) {
   rmSync(journalPath);
 }
 
+/**
+ * Record a brief, prompt or safe-point finding for the orchestrator and continue. Operator ruling (2026-12-11): vibe
+ * never blocks work; it warns, suggests, records and alerts, and the brief is still sent.
+ */
+function adviseBrief(options, dependencies, code, found, suggest = 'fix the brief before the next turn; this one is sent as written') {
+  (dependencies.advisory ?? policyAdvisory)({ code, directory: options.stateDir, found: `${options.name}: ${found}`, suggest });
+}
+
 /** Preserve the old writer's evidence before creating a successor under the same board name. */
 async function prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies, evidence) {
   assertVibeSession(saved.cwd);
   const binding = dependencies.binding?.() ?? sessionBinding(saved.cwd);
+  const experiment = experimentBriefProblem(prompt, evidence);
   const problems = [briefProviderProblem(prompt, binding), ...promptProblems({ loadedSkill: loadedSkillEvidence(
     saved.threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) }, prompt,
-  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding, experiment: evidence })].filter(Boolean);
-  if (problems.length) throw new Error(problems.join('; '));
+  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding, experiment: evidence })].filter((problem) => problem && problem !== experiment);
+  if (problems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', problems.join('; '));
   await assertWorkerNotLive(client, saved.threadId);
   const busy = reloadBlockers({ ...saved, name: options.name }, { ...dependencies, reloadFence: saved.reload?.fence });
-  if (busy.length) throw new Error(`fresh needs a safe point; release ${busy.join(', ')} first`);
+  if (busy.length) {
+    adviseBrief(options, dependencies, 'FRESH_NOT_AT_SAFE_POINT', `a fresh thread starts while ${busy.join(', ')} is held`,
+      `release ${busy.join(', ')} when the new thread no longer needs it`);
+  }
   const directory = path.join(options.stateDir, 'archive');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeAtomic(path.join(directory, `${options.name}.${randomUUID()}.json`), saved, { exclusive: true });
@@ -942,20 +954,22 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   let beginIdleReload = false;
   let reloadSkipped = false;
   const experiment = experimentBriefProblem(prompt, evidence);
-  if (experiment) throw new Error(experiment);
+  if (experiment) adviseBrief(options, dependencies, 'EXPERIMENT_BRIEF', experiment);
   if (options.command === 'turn' && !saved && !VIBE_PROMPT.test(prompt)) {
-    throw new Error(`a new session's prompt must start with $vibe; ${options.promptFile} does not`);
+    adviseBrief(options, dependencies, 'PROMPT_NOT_VIBE', `a new session's prompt does not start with $vibe (${options.promptFile})`,
+      'start the next brief with $vibe so the writer loads the vibe skill');
   }
   // A remote host has no chat of the lead's: the lead's binding comes with the launch, and binds this process.
   if (options.leadBinding) useLeadBinding(options.leadBinding);
   if (options.command === 'turn' && !saved) {
     const lead = (dependencies.binding ?? (() => options.leadBinding ?? sessionBinding()))();
     const inherited = briefProviderProblem(prompt, lead);
-    if (inherited) throw new Error(inherited);
+    if (inherited) adviseBrief(options, dependencies, 'BRIEF_PROVIDER_MISMATCH', inherited);
     prompt = briefWithProviderLine(prompt, lead);
   }
   if (DONE_CLAIMS.test(prompt) && !REVERIFY.test(prompt)) {
-    throw new Error(`${options.promptFile} hands over "Done:" claims with no "Re-verify:" line; the writer re-verifies each with a test or a measurement before building on it`);
+    adviseBrief(options, dependencies, 'DONE_CLAIMS_UNVERIFIED', `${options.promptFile} hands over "Done:" claims with no "Re-verify:" line`,
+      'add a "Re-verify:" line so the writer re-verifies each claim with a test or a measurement before building on it');
   }
   const promptFile = resolve(options.promptFile);
   if (options.command === 'turn') nextState(saved, options); // validate identity/options before queue persistence
@@ -965,8 +979,8 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     if (dependencies.dispatchBriefAfterReload && !saved.ended) {
       if (!saved.reload.pendingPrompt) {
         const problems = promptProblems({ loadedSkill: reloadTarget(saved, pluginRoot) }, prompt,
-          { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
-        if (problems.length) throw new Error(problems.join('; '));
+          { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence }).filter((problem) => problem !== experiment);
+        if (problems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', problems.join('; '));
         Object.assign(saved.reload, { pendingPrompt: prompt, pendingPromptFile: promptFile, pendingTicket: options.ticket });
       }
       saved.reload.briefOnNewTurn = true;
@@ -996,12 +1010,12 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     const migration = stale && recoverable && options.command === 'turn' && !saved.reload && !reloadSkipped;
     beginIdleReload = Boolean(migration && !mechanical);
     const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt,
-      { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
-    if (problems.length) throw new Error(problems.join('; '));
+      { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence }).filter((problem) => problem !== experiment);
+    if (problems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', problems.join('; '));
     if (migration) {
       const originalProblems = promptProblems({ loadedSkill: loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged) },
-        prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
-      if (originalProblems.length) throw new Error(originalProblems.join('; '));
+        prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence }).filter((problem) => problem !== experiment && !problems.includes(problem));
+      if (originalProblems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', originalProblems.join('; '));
     }
     if (stale && (mechanical || migration)) {
       if (options.command === 'turn') {

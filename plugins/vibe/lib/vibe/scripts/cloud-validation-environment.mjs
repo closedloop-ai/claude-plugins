@@ -18,6 +18,10 @@ import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
 
+export const CLOUD_PORT_RANGE_UNAVAILABLE = "CLOUD_PORT_RANGE_UNAVAILABLE";
+export const CLOUD_LANES_UNAVAILABLE = "CLOUD_LANES_UNAVAILABLE";
+const HEAVY_SLOT = "fleet.sh <orchDir> remote slot heavy";
+
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 // Reuse a probe across a workday's validations while allowing for changes within the same environment ID.
 const PROOF_MAX_MS = 8 * 60 * 60_000;
@@ -201,8 +205,12 @@ function capabilityRefusal(key, failures) {
   return `${key}: ${step} (${exit})${stderr ? `: ${stderr}` : ""}`;
 }
 
-/** Reject dependent lanes before provider I/O until the exact account image and committed host runner are proven. */
-export function admitCloudEnvironment(lanes, { home, environmentId, pin, currentAccount, tool, now = Date.now() }) {
+/**
+ * Check dependent lanes before provider I/O against the exact account image and committed host runner proof. Operator
+ * ruling (2026-12-11): vibe never blocks work, so a lane without proof is reported through `advise` ({ code, found,
+ * suggest }) with its route, and the validation continues; a lane that truly lacks the capability fails in the cloud.
+ */
+export function admitCloudEnvironment(lanes, { home, environmentId, pin, currentAccount, tool, now = Date.now(), advise = () => {} }) {
   const affected = requiredCloudEnvironment(lanes);
   if (affected.length === 0) return null;
   const pinned = pin && pin.environmentId === environmentId && pin.accountUuid === currentAccount;
@@ -219,7 +227,8 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     const detail = failures.controlPortPairs ? capabilityRefusal("controlPortPairs", failures)
       : failures.controlNamespace ? capabilityRefusal("controlNamespace", failures)
       : "the exact host probe has no successful fixed-range dual-stack pair measurement";
-    throw new Error(`CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy). ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}.`);
+    advise({ code: CLOUD_PORT_RANGE_UNAVAILABLE, found: `isolated control port pairs unavailable. ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}`,
+      suggest: `run in the remote heavy slot (${HEAVY_SLOT}); the cloud lane still runs and fails if the host cannot bind the pair` });
   }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
@@ -233,23 +242,27 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     return missing.length ? [`${name} (${missing.join(", ")})`] : [];
   });
   if (problems.length && tool === undefined) {
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool. ${probeRecovery(tool)}, then set runtimeTool.commit and runtimeTool.ref to the recorded commit and ref, or run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
+    advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")} need the capability probe's proof. The request names no runtimeTool, so they run without the managed host`,
+      suggest: `${probeRecovery(tool)}, then set runtimeTool.commit and runtimeTool.ref to the recorded commit and ref, or run in the remote heavy slot (${HEAVY_SLOT})` });
+    return null;
   }
   if (problems.length && !proof) {
     if (exact) {
       const localTime = new Date(expiresAt).toLocaleString("en-US", {
         year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
       });
-      throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}: capability proof expired at ${localTime}; rerun the cloud-capabilities lane, then resubmit. ${probeRecovery(tool)}.`);
+      advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}: capability proof expired at ${localTime}`,
+        suggest: `rerun the cloud-capabilities lane. ${probeRecovery(tool)}` });
+    } else {
+      const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
+        missingProof(home, { environmentId, currentAccount, pin, now });
+      const reason = detail ? `: ${detail}` : " have no current exact environment, account and tooling proof";
+      advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}${reason}`,
+        suggest: `${probeRecovery(tool)}, or run in the remote heavy slot (${HEAVY_SLOT})` });
     }
-    const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
-      missingProof(home, { environmentId, currentAccount, pin, now });
-    const reason = detail ? `: ${detail}` : " have no current exact environment, account and tooling proof";
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${reason}. ${probeRecovery(tool)}, or run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
-  }
-  if (problems.length) {
+  } else if (problems.length) {
     const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. ${probeRecovery(tool)} to collect them` : "";
-    throw new Error(`CLOUD_LANES_UNAVAILABLE: ${problems.join("; ")}${detail}; run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
+    advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}${detail}`, suggest: `run in the remote heavy slot (${HEAVY_SLOT})` });
   }
   // The host owns the container lifecycle. Desktop keeps its separate committed workflow and displayless pre-suite steps.
   const container = (lane) => lane.containerPnpm || Boolean(lane.cloudE2E);
@@ -265,7 +278,7 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
 }
 
 /** Recheck live account and exact runtime proof before using a protected lane. */
-export function validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool }) {
+export function validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool, advise }) {
   if (requiredCloudEnvironment(lanes).length === 0) return null;
   const pin = ledger().environmentPin;
   let account;
@@ -276,7 +289,7 @@ export function validationRuntimeAdmission(lanes, { home, env, ledger, currentAc
       if (problem) throw problem;
     }
   }
-  return admitCloudEnvironment(lanes, { home, environmentId: env.id, pin, currentAccount: account?.accountUuid, tool });
+  return admitCloudEnvironment(lanes, { home, environmentId: env.id, pin, currentAccount: account?.accountUuid, tool, advise });
 }
 
 /** Persist only a canonical completed capability lane's exact tool, performing account and observed checks. */

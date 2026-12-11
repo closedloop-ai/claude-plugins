@@ -152,13 +152,17 @@ test('a failed turn/start leaves the state file unchanged', async () => {
   assert.equal(loadState(dir, 'w1'), null);
 });
 
-test("a new writer whose brief names another binding is refused before any request", async () => {
+test("a new writer whose brief names another binding is warned, recorded and still started", async () => {
   const { dir } = workDir();
   const brief = join(dir, 'brief.md');
-  const client = stubClient({});
+  const client = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T1' } }, 'turn/start': {} });
   writeFileSync(brief, '$vibe ISS-1 build it\nProvider: example-provider\n');
-  await assert.rejects(run(client, parseCli(['turn', dir, 'w1', '--prompt-file', brief, '--cwd', '/wt', '--ticket', 'ISS-1'])), /this lead is bound as "Provider: none"/);
-  assert.deepEqual(client.calls, []);
+  await assert.rejects(run(client, parseCli(['turn', dir, 'w1', '--prompt-file', brief, '--cwd', '/wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'])),
+    /no turn id/, 'the turn is requested');
+  const advised = readFileSync(join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(advised.map(({ code }) => code), ['BRIEF_PROVIDER_MISMATCH'], 'the finding is recorded in the session state directory');
+  assert.match(advised[0].found, /^w1: .*this lead is bound as "Provider: none"/);
+  assert.ok(client.calls.some(({ method }) => method === 'turn/start'));
 });
 
 test("a new writer whose brief has no Provider line is started under the lead's binding, the line added for it", async () => {
@@ -183,7 +187,11 @@ test("a writer started on another host takes the lead's binding from --lead-prov
   const turn = (...extra) => parseCli(['turn', dir, 'w1', '--prompt-file', brief, '--cwd', '/wt', '--ticket', '#1', '--model', 'm', '--effort', 'high', ...extra]);
   const noChat = { binding: () => null };
   try {
-    await assert.rejects(run(stubClient({}), turn(), noChat), /this lead is bound as "Provider: none"/);
+    const advised = [];
+    const unbound = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T1' } }, 'turn/start': {} });
+    await assert.rejects(run(unbound, turn(), { ...noChat, advisory: (advisory) => advised.push(advisory) }), /no turn id/, 'with no binding the turn is still requested');
+    assert.match(advised.map(({ found }) => found).join('\n'), /this lead is bound as "Provider: none"/);
+    rmSync(join(dir, 'w1.launch.json'), { force: true });
     const client = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T1' } }, 'turn/start': {} });
     await assert.rejects(run(client, turn('--lead-provider', lead)), /no turn id/, 'the brief passes the binding check and the turn is requested');
   } finally {
@@ -194,7 +202,7 @@ test("a writer started on another host takes the lead's binding from --lead-prov
   assert.throws(() => parseCli(['last', dir, 'w1', '--lead-provider', '{"state":"none"}']), /applies to turn only/);
 });
 
-test('an incomplete experiment search is refused before any request', async (t) => {
+test('an incomplete experiment search is warned, recorded and still dispatched', async (t) => {
   const { dir: stateDir, promptFile } = workDir();
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const client = stubClient({});
@@ -312,23 +320,30 @@ test('an incomplete experiment search is refused before any request', async (t) 
     "$vibe resume. Run the retention experiment.",
     "\n- [ ] Run the retention experiment.",
   ];
-  for (const brief of briefs) {
+  for (const [index, brief] of briefs.entries()) {
     const input = brief.startsWith("$vibe ") ? brief : `$vibe resume.\n${brief}`;
     writeFileSync(promptFile, `${input}\nRulings and ledger searched: rulings haven't been searched; ledger hasn’t been checked.\n`);
-    await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
-      '--model', 'fixture-model', '--effort', 'medium'])), /--experiment/, brief);
+    const advised = [];
+    const previous = client.calls.length;
+    await assert.rejects(run(client, parseCli(['turn', stateDir, `experiment-${index}`, '--prompt-file', promptFile, '--cwd', '/wt',
+      '--model', 'fixture-model', '--effort', 'medium']), { advisory: (advisory) => advised.push(advisory) }), /unexpected /, brief);
+    assert.deepEqual(advised.map(({ code }) => code), ['EXPERIMENT_BRIEF'], brief);
+    assert.match(advised[0].found, /--experiment/, brief);
+    assert.ok(client.calls.length > previous, `the dispatch reached the App Server: ${brief}`);
   }
-  assert.deepEqual(client.calls, []);
 });
 
-test('an explicit noncompletion is refused even with both completed search labels', async (t) => {
+test('an explicit noncompletion is warned and recorded even with both completed search labels', async (t) => {
   const { dir: stateDir, promptFile } = workDir();
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   writeFileSync(promptFile, "$vibe resume.\nExperiment: rerun the sample\nRulings and ledger searched: rulings completed: no search was performed; ledger completed: no search was performed\n");
   const client = stubClient({});
+  const advised = [];
   await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
-    '--model', 'fixture-model', '--effort', 'medium'])), /--experiment/);
-  assert.deepEqual(client.calls, []);
+    '--model', 'fixture-model', '--effort', 'medium']), { advisory: (advisory) => advised.push(advisory) }), /unexpected /);
+  assert.deepEqual(advised.map(({ code }) => code), ['EXPERIMENT_BRIEF']);
+  assert.match(advised[0].found, /--experiment/);
+  assert.notDeepEqual(client.calls, [], 'the dispatch reached the App Server');
 });
 
 test("an explicit experiment reaches the runner with real search results, including Markdown lists", async (t) => {
@@ -351,11 +366,15 @@ test("an explicit experiment reaches the runner with real search results, includ
   const opts = { control: { identityOf: () => 'fixture process' } };
   for (const [index, brief] of briefs.entries()) {
     writeFileSync(promptFile, `${brief}${results}\n`);
-    const previous = client.calls.length;
     const name = `experiment-${index}`;
     saveState(dir, name, { threadId: 'T1', cwd: '/wt', turns: [] });
     const args = ['turn', dir, name, '--prompt-file', promptFile, '--ticket', '#1'];
-    await assert.rejects(() => run(client, parseCli(args), opts), /--experiment/);
+    const advised = [];
+    await run(client, parseCli(args), { ...opts, advisory: (advisory) => advised.push(advisory) });
+    assert.deepEqual(advised.map(({ code }) => code), ['EXPERIMENT_BRIEF'], brief);
+    assert.match(advised[0].found, /--experiment/, brief);
+    saveState(dir, name, { threadId: 'T1', cwd: '/wt', turns: [] });
+    const previous = client.calls.length;
     await run(client, parseCli([...args, '--experiment', 'retention', '--fleet-program', dir]), opts);
     const delivered = client.calls.slice(previous).find(({ method }) => method === 'turn/start');
     assert.match(delivered.params.input[0].text, /rulings completed: 0 matches; ledger completed: 0 matches/, brief);
@@ -522,24 +541,32 @@ test('last reads an unloaded completed turn without loading the full thread', as
   assert.match(result, /^w1 completed I2 - LAST "final answer"\n--- turn U1 completed\nold answer\n--- turn U2 completed\nfinal answer$/);
 });
 
-test('a new session refuses a prompt that does not start with $vibe; a saved one takes any prompt', async () => {
+test('a new session warns on a prompt that does not start with $vibe and still starts; a saved one takes any prompt', async () => {
   const { dir } = workDir();
   const plain = join(dir, 'plain.md');
   writeFileSync(plain, 'Fix the failing check.\n');
+  const fresh = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T0' } }, 'turn/start': { turn: { id: 'U0' } } });
+  const advised = [];
+  assert.equal(await run(fresh, parseCli(['turn', dir, 'w0', '--prompt-file', plain, '--cwd', '/wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']),
+    { advisory: (advisory) => advised.push(advisory) }), 'w0 turn T0 U0');
+  assert.deepEqual(advised.map(({ code }) => code), ['PROMPT_NOT_VIBE']);
+  assert.match(advised[0].found, /does not start with \$vibe/);
   const client = stubClient({ 'thread/resume': {}, 'turn/start': { turn: { id: 'U1' } } });
-  await assert.rejects(run(client, parseCli(['turn', dir, 'w1', '--prompt-file', plain, '--cwd', '/wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'])), /must start with \$vibe/);
-  assert.deepEqual(client.calls, []);
   saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', effort: 'high', turns: [] });
   assert.equal(await run(client, parseCli(['turn', dir, 'w1', '--prompt-file', plain])), 'w1 turn T1 U1');
 });
 
-test('a prompt carrying another writer\'s Done: claims needs a Re-verify: line (takeover claims)', async () => {
+test('a prompt carrying another writer\'s Done: claims with no Re-verify: line is warned, recorded and still sent (takeover claims)', async () => {
   const { dir } = workDir();
   const handover = join(dir, 'resume.md');
   writeFileSync(handover, '$vibe resume the vibe session for ISS-1.\nProvider: none\nDone: threads fixed, migration ready\nLeft: QA\n');
+  const unverified = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T0' } }, 'turn/start': { turn: { id: 'U0' } } });
+  const advised = [];
+  assert.equal(await run(unverified, parseCli(['turn', dir, 'w0', '--prompt-file', handover, '--cwd', '/wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']),
+    { advisory: (advisory) => advised.push(advisory) }), 'w0 turn T0 U0');
+  assert.deepEqual(advised.map(({ code }) => code), ['DONE_CLAIMS_UNVERIFIED']);
+  assert.match(advised[0].found, /no "Re-verify:" line/);
   const client = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T1' } }, 'turn/start': { turn: { id: 'U1' } } });
-  await assert.rejects(run(client, parseCli(['turn', dir, 'w1', '--prompt-file', handover, '--cwd', '/wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'])), /no "Re-verify:" line/);
-  assert.deepEqual(client.calls, []);
   writeFileSync(handover, '$vibe resume the vibe session for ISS-1.\nProvider: none\nDone: threads fixed, migration ready\nRe-verify: each Done claim with a test or a measurement before building on it\nLeft: QA\n');
   assert.equal(await run(client, parseCli(['turn', dir, 'w1', '--prompt-file', handover, '--cwd', '/wt', '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'])), 'w1 turn T1 U1');
 });
