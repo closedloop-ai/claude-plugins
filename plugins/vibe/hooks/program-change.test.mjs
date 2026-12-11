@@ -17,7 +17,7 @@ function transcript(t, content) {
   const dir = mkdtempSync(path.join(tmpdir(), "vibe-program-change-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, "transcript.jsonl");
-  writeFileSync(file, `${JSON.stringify({ type: "user", message: { content } })}\n`);
+  writeFileSync(file, `${JSON.stringify({ type: "user", isMeta: true, message: { content } })}\n`);
   return file;
 }
 

@@ -223,6 +223,42 @@ export function versionsText(outdated) {
   return parts.join("; ");
 }
 
+/** Summarize published release bullets in each installed-to-latest gap, with Added capabilities first. */
+export function missingReleaseChanges(changelog, outdated) {
+  const pluginKey = (name) => isVibePlugin(name) ? "vibe" : name;
+  const changes = [];
+  let release, category;
+  for (const line of changelog.split(/\r?\n/)) {
+    if (line.startsWith("### ")) {
+      const heading = /^### ([\w-]+) v(\d+\.\d+\.\d+)\s*$/.exec(line);
+      release = heading?.slice(1);
+      category = null;
+    } else if (line.startsWith("#### ")) {
+      category = line.slice(5).trim();
+    } else if (release && category && line.startsWith("- ")) {
+      const [plugin, version] = release;
+      if (!outdated.some((row) => pluginKey(row.plugin) === pluginKey(plugin)
+        && (row.installed ? compareVersions(version, row.installed) === 1 : version === row.latest)
+        && [0, -1].includes(compareVersions(version, row.latest)))) continue;
+      const subject = line.slice(2).split(/(?<=[.!?])\s+(?=[A-Z])/u, 1)[0];
+      const summary = subject.length <= 160 ? subject : `${subject.slice(0, 161).replace(/\s+\S*$/, "")}…`;
+      const capability = category === "Added";
+      const fleet = capability && /^\s*(?:ISS-\d+:\s*)?(?:`?fleet\b|`?cloud (?:worker|dispatch))/i.test(summary);
+      changes.push({ plugin, version, summary, capability, fleet });
+    }
+  }
+  return changes.sort((a, b) => Number(b.capability) - Number(a.capability));
+}
+
+function updateQuestion({ versions, missingChanges = [] }) {
+  const available = `A newer version of the plugins is available (${versions}).`;
+  const question = "Update now, or proceed on this version?";
+  if (!missingChanges.length) return `${available} ${question} Proceeding on an outdated plugin could give worse results.`;
+  const entries = missingChanges.map(({ plugin, version, summary }) => `- ${plugin} ${version} — ${summary}`);
+  const recommendation = missingChanges.some(({ fleet }) => fleet) ? ["I recommend updating to get the fleet capabilities listed above."] : [];
+  return [available, ...entries, ...recommendation, question].join("\n");
+}
+
 /** The commands that bring one harness's outdated plugins to the latest version, as argv arrays. */
 export function updateCommands(harness, cli, outdated) {
   if (outdated.length === 0) {
@@ -248,7 +284,11 @@ export async function checkVersions({ clis = {}, latestBase = LATEST_BASE, timeo
   for (const harness of [Harness.Claude, Harness.Codex]) {
     harnesses.push(await withHookApproval(await checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText)));
   }
-  return summarize(harnesses);
+  const result = summarize(harnesses);
+  if (result.status !== VersionStatus.Outdated) return result;
+  const changelog = await fetchText(`${latestBase}/CHANGELOG.md`);
+  const missingChanges = changelog.text ? missingReleaseChanges(changelog.text, result.outdated) : [];
+  return { ...result, missingChanges, updateQuestion: updateQuestion({ ...result, missingChanges }) };
 }
 
 /**

@@ -47,7 +47,9 @@ the writer only repairs existing tests its change broke
 in the build loop, whose only checks are the writer's quick hook checks and
 its acceptance criterion checks (`quality-loop.md`, "Lean build loop" and
 "Acceptance criteria before ready"). Never commit, push or create a
-worktree/branch.
+worktree/branch. Never bypass Git hooks with `--no-verify` or `git commit -n`.
+A failing hook ends the proof attempt. Report the candidate as not ready and
+include the hook failure.
 
 ## Inputs and references
 

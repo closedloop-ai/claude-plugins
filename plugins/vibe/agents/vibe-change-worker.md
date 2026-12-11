@@ -510,7 +510,11 @@ the changed files, the affected typecheck and the source gates
 (`quality-loop.md`, "Lean build loop"). When local heavy checks are barred
 (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected typecheck
 runs through `fleet.sh <orchDir> remote slot heavy` after each writer fix and
-before each review round; it is never skipped and never run locally. When the
+before each review round; it is never skipped and never run locally. Add
+`--detach` after the worktree so a busy load gate waits outside the turn.
+Record the run ID and end the turn while it queues. On continuation, use
+`fleet.sh <orchDir> remote slot-status <run-id>` to collect that same run.
+When the
 quick checks fail on an existing test or fixture your change broke, repair it
 under "Tests: repair, don't author" below. Fix your implementation, never suppress or weaken a check. Browser E2E,
 visual QA, logical QA, product-contract QA, existing test suites, Storybook footprint

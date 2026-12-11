@@ -19,7 +19,7 @@ import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-to
 import { pluginScriptProblems } from "../../../plugins/vibe/lib/vibe/scripts/plugin-script-references.mjs";
 import { assembleProviderText, boundWith, connectionLabel, ProviderBroken, providerProbeProblem, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { briefProviderProblem } from "../../../plugins/vibe/lib/vibe/scripts/provider-brief.mjs";
-import { isModelName, LAUNCHED_AGENT_ENV, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
+import { defaultClaudeAgentModel, isModelName, LAUNCHED_AGENT_ENV, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
 import { recordWorkerScope } from "../../../plugins/vibe/lib/vibe/scripts/worker-scope.mjs";
 import { isHandoverContext, isPublisherContext, MissingSessionError, recordContextSchema, recordModes, resolveRecordContext } from "./record-context.js";
 import { CLAUDE_OPERATION_OWNER } from "./main-sync-state.js";
@@ -31,6 +31,7 @@ import { asksForUsage, claudeWorkerUsage } from "./usage.js";
 import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./claude-usage.js";
 import { WorkerRefusal } from "./worker-refusal.js";
 import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
 import { checkSharedHostGuards } from "./shared-host-guards.js";
 import { escalateOwnedStop, finishOwnedGroup, OwnedCleanupError, OwnedSignalRefusal, signalOwnedChild } from "./owned-process.js";
@@ -55,6 +56,8 @@ const launchSchema = recordContextSchema.extend({
   model: z.string().refine(isModelName).optional(),
   /** The earlier name of `model`, still accepted; a review receipt proves the model from the trace. */
   reviewModel: z.string().refine(isModelName).optional(),
+  /** Explicit experiment dispatch searches the caller's bound fleet program before starting. */
+  experiment: z.string().min(1).optional(),
 }).strict().refine((data) => !(data.input && data.continuation), "Supply input or continuation, not both");
 type LaunchInput = z.infer<typeof launchSchema>;
 type Definition = ReturnType<typeof readDefinition>;
@@ -285,7 +288,7 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
   if (!readerRoles.has(input.agentName) && !Object.hasOwn(modes, input.agentName)) {
     throw new WorkerRefusal("ROLE_NOT_OWNED", `The role ${input.agentName} is outside the vibe and handoff owned launcher.`);
   }
-  const { model } = resolveWorkerModel(ModelRuntime.Claude, input.agentName, definition.metadata.model,
+  const { model } = resolveWorkerModel(ModelRuntime.Claude, input.agentName, defaultClaudeAgentModel(input.agentName),
     { launchModel: input.model ?? input.reviewModel });
   const prototypeAdvice = input.agentName === "vibe-prototype-worker" && input.mode !== "record";
   const reader = readerRoles.has(input.agentName) || prototypeAdvice;
@@ -406,12 +409,26 @@ function checkFleetLaunchRulings(input: LaunchInput) {
 /** Launches the canonical scoped agent directly; the registered writer resumes its original context. */
 export async function runWorker(rawInput: unknown) {
   const input = launchSchema.parse(rawInput);
+  const experimentProgram = input.experiment !== undefined || input.agentName === "vibe-change-worker" ? boundProgramDir() : null;
+  const work = input.input ?? input.continuation;
+  if (input.experiment !== undefined || (experimentProgram && work)) {
+    try {
+      if (!work) throw new Error("Experiment dispatch needs fresh input or a continuation");
+      const { prompt, evidence } = prepareExperimentBrief(work, input.experiment, experimentProgram ?? undefined);
+      const problem = experimentBriefProblem(prompt, evidence);
+      if (problem) throw new Error(problem);
+      if (input.input) input.input = prompt;
+      else input.continuation = prompt;
+    } catch (error) {
+      throw new WorkerRefusal("EXPERIMENT_DISPATCH_INVALID", error instanceof Error ? error.message : String(error));
+    }
+  }
   checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== undefined) {
     throw new WorkerRefusal("VALIDATION_TIMEOUT_OVERRIDE",
-      "Canonical validation derives its own envelope; caller timeout overrides are not allowed.");
+      "Canonical validation derives its own time budget, so caller timeout overrides are not allowed. Continue the same request with mainSyncValidation and omit timeoutMs.");
   }
   if (process.platform === "win32") throw new Error("Owned descendant cleanup requires a supported POSIX process-group harness");
   const recorded = input.agentName === "vibe-change-worker" && (!input.sessionless || input.sessionless.kind === "takeover")

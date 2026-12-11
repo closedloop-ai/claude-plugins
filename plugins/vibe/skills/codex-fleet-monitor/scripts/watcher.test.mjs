@@ -250,7 +250,7 @@ for (const accepted of [false, true]) {
       attachment: {type: 'hook_additional_context', hookEvent, content: [text]}});
     const ended = {type: 'assistant', message: {role: 'assistant', stop_reason: 'end_turn'}};
     const notice = 'Heads up: this computer was asleep for 16h17m (slept 17:09 CST, woke 09:26 CST).';
-    append({type: 'user', message: {role: 'user', content: 'Base directory for this skill: /plugins/vibe/skills/fleet-orchestrator'}},
+    append({type: 'user', isMeta: true, message: {role: 'user', content: 'Base directory for this skill: /plugins/vibe/skills/fleet-orchestrator'}},
       attached(notice), ended);
     const first = prompt({preload: interruptOffer(home, accepted)});
     if (accepted) {

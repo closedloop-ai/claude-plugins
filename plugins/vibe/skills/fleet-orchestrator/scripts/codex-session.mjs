@@ -42,7 +42,7 @@ const { connectViaProxy, daemonSocket, exitAfterTotalTimeout, newestTurnItems, n
   await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
 const { assertVibeCreatedWorktree, git, readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
-const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+const { experimentBriefProblem, prepareExperimentBrief } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
 const { recordWorkerScope } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { parseLeadBinding, providerProbeProblem, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -62,6 +62,7 @@ const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EFFORT_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 const DONE_CLAIMS = /^\s*Done:/m;
 const REVERIFY = /^\s*Re-verify:\s*\S/m;
+const RELOAD_BRIEF_WAIT_MS = 90_000; // Leave room within the CLI's total deadline to report a retained brief.
 
 /** A root hint is transport data, never authority: verify it against this host's enabled installation. */
 export function verifiedPluginRoot(requested, { list = () => capturedJson(listPlugins('codex', { retryTimeout: true })) } = {}) {
@@ -92,6 +93,7 @@ export function parseCli(argv) {
       retry: { type: 'boolean' },
       'fleet-program': { type: 'string' },
       'fleet-context': { type: 'string' },
+      experiment: { type: 'string' },
     },
   });
   const [command, stateDir, name, ...extra] = positionals;
@@ -101,7 +103,10 @@ export function parseCli(argv) {
   if (['turn', 'steer', 'fresh'].includes(command)) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
   } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
-  if (!['end', 'interrupt'].includes(command) && values['fleet-program'] !== undefined) throw new Error('--fleet-program applies to end or interrupt only');
+  if (values.experiment !== undefined && !['turn', 'steer', 'fresh'].includes(command)) throw new Error('--experiment needs a writer brief');
+  if (!['end', 'interrupt'].includes(command) && values['fleet-program'] !== undefined && values.experiment === undefined) {
+    throw new Error('--fleet-program applies to end, interrupt or experiment dispatch only');
+  }
   if ((command === 'interrupt') !== Boolean(values.incident)) throw new Error('interrupt requires --incident <id>');
   if (!['turn', 'fresh'].includes(command) && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn and fresh only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
@@ -133,6 +138,7 @@ export function parseCli(argv) {
     incident: values.incident,
     ...(values['fleet-program'] === undefined ? {} : { fleetProgram: resolve(values['fleet-program']) }),
     ...(values['fleet-context'] === undefined ? {} : { fleetContext: parseFleetContext(values['fleet-context']) }),
+    ...(values.experiment === undefined ? {} : { experiment: values.experiment }),
     model: values.model,
     effort: values.effort,
     sandbox: values.sandbox,
@@ -365,6 +371,22 @@ export async function deliverReload(options, { client, ...dependencies } = {}) {
   return control(options.stateDir, options.name, () => deliverReloadControlled(client, options, dependencies), dependencies.control);
 }
 
+/** Drive the same durable reload protocol until the requested brief has reached the writer. */
+async function reloadBeforeBrief(client, options, dependencies) {
+  const end = performance.now() + RELOAD_BRIEF_WAIT_MS;
+  for (;;) {
+    const result = await deliverReloadControlled(client, options, dependencies);
+    if (result.complete) return result;
+    if (result.waitingFor === 'manual retry') {
+      throw new Error(`reload turn ended without acknowledgement; the brief is retained, retry with session reload ${options.name} --retry`);
+    }
+    if (performance.now() >= end) {
+      throw new Error(`skill reload is waiting for ${result.waitingFor}; the brief is retained in writer state`);
+    }
+    await (dependencies.wait ?? delay)(500);
+  }
+}
+
 /** The thread may still report the checkout where it started before vibe new created its worktree. */
 function reloadCwdMatches(thread, saved) {
   if (typeof thread?.cwd !== 'string' || !path.isAbsolute(thread.cwd)) return false;
@@ -474,6 +496,9 @@ async function deliverReloadFenced(client, options, dependencies) {
     }
     if (receipt.more) return { complete: false, waitingFor: 'receipt scan', threadId: state.threadId, turnId };
     if (pending.kind === 'page' && acknowledged) {
+      if (state.reload.briefOnNewTurn && live.turn?.status === 'inProgress') {
+        return { complete: false, waitingFor: 'reload turn to finish', threadId: state.threadId, turnId };
+      }
       state.reload.cursor = pending.end;
       state.reload.turnId = ackTurn;
       delete state.reload.delivery;
@@ -486,7 +511,8 @@ async function deliverReloadFenced(client, options, dependencies) {
       if (liveTurnId !== (pending.turnId ?? pending.baselineTurnId)
         && !(options.retry && liveTurnId === state.reload.turnId)) throw new Error('reload delivery turn changed without acknowledgement; retained for reconciliation');
       if (pending.sent && !options.retry) {
-        return { complete: false, waitingFor: pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', threadId: state.threadId, turnId, ...reloadProgress(pending) };
+        const stoppedWithoutAck = state.reload.briefOnNewTurn && pending.kind === 'page' && live.turn?.status !== 'inProgress';
+        return { complete: false, waitingFor: stoppedWithoutAck ? 'manual retry' : pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', threadId: state.threadId, turnId, ...reloadProgress(pending) };
       }
     }
   }
@@ -508,6 +534,9 @@ async function deliverReloadFenced(client, options, dependencies) {
     } else {
       state.loadedSkill = target; // every page has a causal assistant acknowledgement on its recorded App Server turn
       if (!state.reload.pendingPrompt) { delete state.reload; persist(); return { complete: true, threadId: state.threadId }; }
+      if (state.reload.briefOnNewTurn && live.turn?.status === 'inProgress') {
+        return { complete: false, waitingFor: 'reload turn to finish', threadId: state.threadId, turnId: liveTurnId };
+      }
       const probe = providerProbeProblem(sessionBinding(state.cwd));
       if (probe) { persist(); throw new Error(probe); }
       state.reload.delivery = { kind: 'brief', nonce, baselineTurnId: liveTurnId,
@@ -517,6 +546,9 @@ async function deliverReloadFenced(client, options, dependencies) {
   }
   const delivery = state.reload.delivery;
   const mechanical = delivery.kind === 'page';
+  if (!mechanical && state.reload.briefOnNewTurn && live.turn?.status === 'inProgress') {
+    return { complete: false, waitingFor: 'reload turn to finish', threadId: state.threadId, turnId: liveTurnId };
+  }
   if (JSON.stringify(reloadTarget(state, options.pluginRoot ?? PLUGIN_ROOT)) !== JSON.stringify(target)) throw new Error('reload target changed during delivery');
   const lateBlockers = reloadBlockers({ ...state, name: options.name }, dependencies);
   if (lateBlockers.length) throw new Error(`reload queued until safe point: release ${lateBlockers.join(', ')} first`);
@@ -527,7 +559,7 @@ async function deliverReloadFenced(client, options, dependencies) {
     if (response.turnId !== liveTurnId) throw new Error('App Server acknowledged a different reload turn');
     delivery.turnId = response.turnId;
   } else if (idleWithoutTurn || ['completed', 'interrupted', 'failed'].includes(live.turn?.status)) {
-    const next = await startTurn(client, state, delivery.text, '[retained reload]', {
+    const next = await startTurn(client, state, delivery.text, mechanical ? '[skill reload]' : state.reload.pendingPromptFile ?? '[retained reload]', {
       name: options.name, mechanical, page: delivery.page, target: mechanical ? undefined : state.reload.pendingTicket,
     });
     delivery.turnId = next.turns.at(-1).turnId;
@@ -765,7 +797,7 @@ export async function launchWriter(client, options, dependencies = {}) {
     // A refusal before any thread or turn starts settles like the pre-connection checks (exit 2).
     if (problem) throw Object.assign(new Error(problem), { preStart: true });
   }
-  return run(client, options, dependencies);
+  return run(client, options, { ...dependencies, dispatchBriefAfterReload: true });
 }
 
 export function run(client, options, dependencies = {}) {
@@ -796,12 +828,12 @@ function clearDeadPreparedLaunch(journalPath, savedPath) {
 }
 
 /** Preserve the old writer's evidence before creating a successor under the same board name. */
-async function prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies) {
+async function prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies, evidence) {
   assertVibeSession(saved.cwd);
   const binding = dependencies.binding?.() ?? sessionBinding(saved.cwd);
   const problems = [briefProviderProblem(prompt, binding), ...promptProblems({ loadedSkill: loadedSkillEvidence(
     saved.threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) }, prompt,
-  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding })].filter(Boolean);
+  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding, experiment: evidence })].filter(Boolean);
   if (problems.length) throw new Error(problems.join('; '));
   await assertWorkerNotLive(client, saved.threadId);
   const busy = reloadBlockers({ ...saved, name: options.name }, { ...dependencies, reloadFence: saved.reload?.fence });
@@ -873,11 +905,13 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     if (!saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
     return interruptSession(client, options, saved, dependencies);
   }
-  let prompt = readFileSync(options.promptFile, 'utf8');
+  const original = readFileSync(options.promptFile, 'utf8');
+  if (!original.trim()) throw new Error(`${options.promptFile} is empty`);
+  const { prompt: prepared, evidence } = prepareExperimentBrief(original, options.experiment, options.fleetProgram);
+  let prompt = prepared;
   let mechanicalDispatch = false;
   let beginIdleReload = false;
-  if (!prompt.trim()) throw new Error(`${options.promptFile} is empty`);
-  const experiment = experimentBriefProblem(prompt);
+  const experiment = experimentBriefProblem(prompt, evidence);
   if (experiment) throw new Error(experiment);
   if (options.command === 'turn' && !saved && !VIBE_PROMPT.test(prompt)) {
     throw new Error(`a new session's prompt must start with $vibe; ${options.promptFile} does not`);
@@ -898,8 +932,19 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (options.fleetContext && (options.command === 'turn' || fresh) && !isSkillReload(prompt)) prompt = fleetBrief(prompt, options, saved);
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
   if (options.command === 'turn' && saved?.reload && !isSkillReload(prompt)) {
+    if (dependencies.dispatchBriefAfterReload && !saved.ended) {
+      if (!saved.reload.pendingPrompt) {
+        const problems = promptProblems({ loadedSkill: reloadTarget(saved, pluginRoot) }, prompt,
+          { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
+        if (problems.length) throw new Error(problems.join('; '));
+        Object.assign(saved.reload, { pendingPrompt: prompt, pendingPromptFile: promptFile, pendingTicket: options.ticket });
+      }
+      saved.reload.briefOnNewTurn = true;
+      saveState(options.stateDir, options.name, saved);
+    }
     const retained = saved.reload.pendingPrompt;
-    const reload = await deliverReloadControlled(client, options, dependencies);
+    const reload = dependencies.dispatchBriefAfterReload ? await reloadBeforeBrief(client, options, dependencies)
+      : await deliverReloadControlled(client, options, dependencies);
     if (!reload.complete) throw new Error(`skill reload is waiting for ${reload.waitingFor}; the new brief was not sent`);
     if (reload.replayed) {
       if (retained !== prompt) throw new Error('the previously queued brief resumed; send the new brief after that turn ends');
@@ -917,11 +962,12 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     if (mechanical && stale && !recoverable) throw new Error(stale);
     const migration = stale && recoverable && options.command === 'turn' && !saved.reload;
     beginIdleReload = Boolean(migration && !mechanical);
-    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
+    const problems = promptProblems({ loadedSkill: saved.loadedSkill }, migration ? SKILL_RELOAD : prompt,
+      { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
     if (problems.length) throw new Error(problems.join('; '));
     if (migration) {
       const originalProblems = promptProblems({ loadedSkill: loadedSkillEvidence(saved.threadId, 'codex', pluginRoot, saved.loadedSkill.skill, LoadBasis.ReloadAcknowledged) },
-        prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd });
+        prompt, { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence });
       if (originalProblems.length) throw new Error(originalProblems.join('; '));
     }
     if (stale && (mechanical || migration)) {
@@ -934,16 +980,23 @@ async function runControlled(client, options, { warn = (text) => console.error(`
       saved = { ...saved, reload: sameTarget ? saved.reload : { target, cursor: 0, queuedAt: new Date().toISOString(),
         ...(saved.reload?.id ? { id: saved.reload.id } : {}),
         ...(saved.reload?.fence ? { fence: saved.reload.fence } : {}),
+        ...(saved.reload?.briefOnNewTurn ? { briefOnNewTurn: true } : {}),
         ...(migration && !mechanical
           ? { pendingPrompt: prompt, pendingPromptFile: promptFile, pendingTicket: options.ticket }
           : saved.reload?.pendingPrompt ? { pendingPrompt: saved.reload.pendingPrompt, pendingPromptFile: saved.reload.pendingPromptFile, pendingTicket: saved.reload.pendingTicket } : {}) } };
+      const dispatchBrief = beginIdleReload && dependencies.dispatchBriefAfterReload;
+      if (dispatchBrief) saved.reload.briefOnNewTurn = true;
       saveState(options.stateDir, options.name, saved);
+      if (dispatchBrief && !saved.ended) {
+        const reload = await reloadBeforeBrief(client, options, dependencies);
+        return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
+      }
       prompt = SKILL_RELOAD;
       mechanicalDispatch = true;
     }
     if (saved.reload && isSkillReload(prompt)) mechanicalDispatch = true;
   }
-  const freshState = fresh ? await prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies) : null;
+  const freshState = fresh ? await prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies, evidence) : null;
   const journalPath = fresh || (options.command === 'turn' && !saved) ? path.join(options.stateDir, `${options.name}.launch.json`) : null;
   if (journalPath && !fresh) clearDeadPreparedLaunch(journalPath, statePath(options.stateDir, options.name));
   const launcherIdentity = journalPath ? readProcessIdentity(process.pid) : null;
@@ -988,6 +1041,10 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (fresh && saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);
   if (journalPath) rmSync(journalPath);
   const { turnId, kind } = state.turns.at(-1);
+  if (beginIdleReload && dependencies.dispatchBriefAfterReload) {
+    const reload = await reloadBeforeBrief(client, options, dependencies);
+    return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
+  }
   // The next idle turn starts loading immediately; held jobs leave the same durable queue for a milestone pump.
   if (beginIdleReload && !reloadBlockers({ ...state, name: options.name }, dependencies).length) {
     await deliverReloadControlled(client, options, dependencies);

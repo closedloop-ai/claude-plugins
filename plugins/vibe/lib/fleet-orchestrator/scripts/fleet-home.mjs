@@ -87,7 +87,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { PER_PROGRAM_KEYS, parseConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
-import { bindChat, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, pruneChatBindings, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
+import { bindChat, bindingInHome, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, pruneChatBindings, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
 import { completeHandoff, HANDOVER_FILE, handoffProblems, recordCronDeleted, recordTold, startHandoff, stopRecordedWatcher, stopWatcher } from "./fleet-handoff.mjs";
 import { migrate } from "./fleet-migrate.mjs";
 import { skillFreshnessProblem } from "./skill-freshness.mjs";
@@ -364,7 +364,7 @@ export function startProgram(home, slug, shape, { env = process.env, chat = comm
 /** The program `chat` is bound to in `home` when its dir still exists, else null. */
 function boundProgram(home, chat, env) {
   const binding = chatBinding(chat, env);
-  return binding && canonicalHome(binding.home) === canonicalHome(home) && existsSync(path.join(home, "programs", binding.program)) ? canonicalProgram(home, binding.program) : null;
+  return bindingInHome(binding, home) && existsSync(path.join(home, "programs", binding.program)) ? canonicalProgram(home, binding.program) : null;
 }
 
 /** Unbinds `chat` from its program in `home` and clears `current` when it named that program; returns a line. */

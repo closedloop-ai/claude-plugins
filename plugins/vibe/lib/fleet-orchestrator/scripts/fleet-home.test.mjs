@@ -18,6 +18,13 @@ import { bindProviderInProcess, writeActiveTicketSnapshot } from '../../../../vi
 bindProviderInProcess(after);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Fixtures can seed a pre-upgrade namespace before the home has recorded its stable key.
+function homeClaimKey(home) {
+  try { return readFileSync(path.join(home, '.fleet-binding-id'), 'utf8').trim(); }
+  catch { return createHash('sha256').update(realpathSync.native(home)).digest('hex').slice(0, 16); }
+}
+
 // Whether the temp volume ignores case (macOS by default; Linux CI does not), for the cases that need it.
 const CASE_INSENSITIVE_TMP = (() => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-home-case-'));
@@ -781,7 +788,7 @@ test("several chats meeting a dead owner's lock at once: exactly one wins every 
   const userHome = path.join(root, 'user');
   const claims = path.join(userHome, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const claimer = `import { bindChat } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'chat-binding.mjs')).href)};
 const [chat, home, program, at] = process.argv.slice(1);
 while (Date.now() < Number(at)) {}
@@ -811,7 +818,7 @@ test("a bind that cannot get the lock of the program it leaves still succeeds, a
   mkdirSync(path.join(home, 'programs', 'p1'), { recursive: true });
   const env = { HOME: path.join(root, 'user') };
   bindChat('chat-leaving', home, 'p0', env);
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const lock = path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims', `${key}.p0.json.lock`);
   writeFileSync(lock, `${process.pid} held-by-test\n`);
   assert.deepEqual(bindChat('chat-leaving', home, 'p1', env), [], 'the busy lock on the program left behind does not fail the bind');
@@ -875,7 +882,7 @@ test("a paused live reclaimer's tombstone is never cleared, however old: the loc
   const env = { HOME: path.join(root, 'user') };
   const claims = path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const lock = path.join(claims, `${key}.paused.json.lock`);
   const stale = '2147483646 dead-owner\n';
   writeFileSync(lock, stale);
@@ -912,7 +919,7 @@ test("takers meeting a dead owner's lock and a dead reclaimer's tombstone at onc
   const userHome = path.join(root, 'user');
   const claims = path.join(userHome, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const claimer = `import { bindChat } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'chat-binding.mjs')).href)};
 const [chat, home, program, at] = process.argv.slice(1);
 while (Date.now() < Number(at)) {}
@@ -985,7 +992,7 @@ test('a migrate undo that races a takeover of the migrated program leaves it wit
 });
 
 const readBindingFileForTest = (env, home, program) => {
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   try {
     return JSON.parse(readFileSync(path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims', `${key}.${program}.json`), 'utf8'));
   } catch {
@@ -1000,7 +1007,7 @@ test('a claim whose chat is bound to nothing holds nothing', (t) => {
   const env = { HOME: path.join(root, 'user') };
   const claims = path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   writeFileSync(path.join(claims, `${key}.ghost-prog.json`), `${JSON.stringify({ chat: 'ghost', home, program: 'ghost-prog', boundAt: '2026-11-11T00:00:00.000Z' })}\n`);
   assert.deepEqual(programChats(home, 'ghost-prog', env), [], 'a claim left by a chat that unbound, or died before writing its binding, is stale');
   assert.deepEqual(bindChat('chat-real', home, 'ghost-prog', env), [], 'and another chat binds the program without --takeover');
@@ -1072,7 +1079,7 @@ test("a rollback never restores a previous program whose captured claim was anot
   bindChat('chat-c', home, 'q', env);
   const capturedBinding = readFileSync(path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'chat-c.json'), 'utf8');
   bindChat('chat-z', home, 'q', env, { takeover: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const zClaim = readFileSync(path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims', `${key}.q.json`), 'utf8');
   // The takeover lands inside captureBinding: it read chat-c's binding on q, then z's claim on q.
   const snapshot = { chat: 'chat-c', home: path.resolve(home), program: 'p', binding: capturedBinding, taken: null, claim: null,
@@ -1202,6 +1209,28 @@ test('two spellings of one home, a path and a symlink to it, share one claim', (
   const env = { HOME: path.join(root, 'user') };
   bindChat('chat-e', home, 'p', env);
   assert.throws(() => bindChat('chat-y', path.join(root, 'fleet-alias'), 'p', env), /^Error: HELD p /);
+});
+
+test('a live claim follows its moved home even when the original alias is retargeted', (t) => {
+  const root = tempRoot(t);
+  const home = path.join(root, 'fleet');
+  const moved = path.join(root, 'moved');
+  const other = path.join(root, 'other');
+  const env = { HOME: path.join(root, 'user') };
+  for (const dir of [home, other]) mkdirSync(path.join(dir, 'programs', 'p'), { recursive: true });
+  bindChat('chat-owner', home, 'p', env);
+  renameSync(home, moved);
+  symlinkSync(moved, home);
+  assert.throws(() => bindChat('chat-second', moved, 'p', env), /^Error: HELD p /);
+  assert.throws(() => bindChat('chat-second', home, 'p', env), /^Error: HELD p /);
+  rmSync(home);
+  symlinkSync(other, home);
+  assert.deepEqual(bindChat('chat-second', home, 'p', env), []);
+  assert.throws(() => bindChat('chat-third', moved, 'p', env), /^Error: HELD p /);
+  assert.deepEqual(programFor(moved, 'chat-owner', env), { program: 'p', source: 'bound' });
+  unbindChat('chat-owner', env);
+  assert.deepEqual(programChats(moved, 'p', env), []);
+  assert.deepEqual(programChats(other, 'p', env), ['chat-second']);
 });
 
 test('two case spellings of one home share one claim', { skip: !CASE_INSENSITIVE_TMP && 'needs a case-insensitive volume' }, (t) => {

@@ -39,6 +39,8 @@ import { harnessActor } from "../../vibe/scripts/harness-identity.mjs";
 
 const CHAT = /^[A-Za-z0-9_.:-]{1,128}$/;
 const BINDING_DIR = path.join(".vibe-hook-scope", "fleet-binding");
+const HOME_ID_FILE = ".fleet-binding-id";
+const HOME_ID = /^(?:[a-f\d]{16}|[a-f\d]{32})$/;
 const MAX_BINDING_BYTES = 4096;
 const STALE_TRANSCRIPT_MS = 60 * 60 * 1000;
 const LOCK_WAIT_MS = 5000;
@@ -71,7 +73,8 @@ function readBindingFile(file) {
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size > MAX_BINDING_BYTES) return null;
     const record = JSON.parse(readFileSync(file, "utf8"));
-    return typeof record?.home === "string" && typeof record.program === "string" && validChat(record.chat) ? record : null;
+    return typeof record?.home === "string" && typeof record.program === "string" && validChat(record.chat)
+      && (!Object.hasOwn(record, "homeId") || HOME_ID.test(record.homeId)) ? record : null;
   } catch {
     return null;
   }
@@ -87,9 +90,10 @@ export function chatBinding(chat, env = process.env) {
 /** The writer worktrees on the board of the program `chat` is bound to. */
 export function programWorktrees(chat, env = process.env) {
   const binding = chatBinding(chat, env);
-  if (!binding) return [];
+  const home = binding && bindingHome(binding);
+  if (!home) return [];
   try {
-    const board = JSON.parse(readFileSync(path.join(binding.home, "programs", binding.program, "board.json"), "utf8"));
+    const board = JSON.parse(readFileSync(path.join(home, "programs", binding.program, "board.json"), "utf8"));
     return Object.values(board.writers ?? {}).map((writer) => writer?.worktree).filter((worktree) => typeof worktree === "string");
   } catch {
     return [];
@@ -112,7 +116,8 @@ function knownFleetPrograms(env) {
     try {
       const binding = JSON.parse(readFileSync(path.join(bindingDir(env), name), "utf8"));
       if (typeof binding?.home === "string" && typeof binding.program === "string") {
-        programs.add(path.join(canonicalHome(binding.home), "programs", binding.program));
+        const home = bindingHome(binding);
+        if (home) programs.add(path.join(canonicalHome(home), "programs", binding.program));
       }
     } catch { /* A broken file is not a fleet binding. */ }
   }
@@ -225,8 +230,9 @@ export function takenOver(chat, env = process.env) {
   } catch {
     return null;
   }
-  if (record?.chat !== chat || typeof record.home !== "string" || typeof record.program !== "string") return null;
-  return claimHolder(record.home, record.program, env)?.chat === record.takenBy ? record : null;
+  if (record?.chat !== chat || typeof record.home !== "string" || typeof record.program !== "string"
+    || (Object.hasOwn(record, "homeId") && !HOME_ID.test(record.homeId))) return null;
+  return claimForRecord(record, env)?.chat === record.takenBy ? record : null;
 }
 
 function claimsDir(env) {
@@ -263,17 +269,80 @@ export function canonicalProgram(home, program) {
   }
 }
 
-function homeKey(home) {
+function legacyHomeKey(home) {
   return createHash("sha256").update(canonicalHome(home)).digest("hex").slice(0, 16);
 }
 
-function claimFile(home, program, env) {
-  return path.join(claimsDir(env), `${homeKey(home)}.${canonicalProgram(canonicalHome(home), program)}.json`);
+function readHomeKey(home) {
+  try {
+    const file = path.join(home, HOME_ID_FILE);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 40) return null;
+    const key = readFileSync(file, "utf8").trim();
+    return HOME_ID.test(key) ? key : null;
+  } catch { return null; }
+}
+
+/** Legacy claim files can still identify a home reached through its original alias after a move. */
+function recordedLegacyKey(home, env, entries = listDir(claimsDir(env))) {
+  const resolved = canonicalHome(home);
+  const moved = entries.find((name) => {
+    if (!/^[a-f\d]{16}\..+\.json$/.test(name)) return false;
+    const claim = readBindingFile(path.join(claimsDir(env), name));
+    return claim && !claim.homeId && canonicalHome(claim.home) === resolved;
+  });
+  return moved?.slice(0, 16) ?? null;
+}
+
+/** Establish an identity in the physical home before any program lock uses it. Publication is exclusive. */
+function ensureHomeKey(home, env) {
+  const resolved = canonicalHome(home);
+  const existing = readHomeKey(resolved);
+  if (existing) return existing;
+  mkdirSync(claimsDir(env), { recursive: true, mode: 0o700 });
+  // Reuse the original namespace for an upgraded home with legacy claims or locks, including a moved
+  // home that is still reachable from the old binding's path through a symlink.
+  const legacy = legacyHomeKey(resolved);
+  const entries = listDir(claimsDir(env));
+  const key = recordedLegacyKey(resolved, env, entries) ?? (entries.some((name) => name.startsWith(`${legacy}.`) && /\.json\.lock$/.test(name))
+    ? legacy : randomUUID().replaceAll("-", ""));
+  const file = path.join(resolved, HOME_ID_FILE);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  writeFileSync(temp, `${key}\n`, { flag: "wx", mode: 0o600 });
+  try {
+    linkSync(temp, file);
+    return key;
+  } catch (error) {
+    const winner = error.code === "EEXIST" && readHomeKey(resolved);
+    if (winner) return winner;
+    throw error;
+  } finally { unlinkSync(temp); }
+}
+
+function claimFile(home, program, env, homeId = readHomeKey(home) ?? recordedLegacyKey(home, env) ?? legacyHomeKey(home)) {
+  return path.join(claimsDir(env), `${homeId}.${canonicalProgram(home, program)}.json`);
+}
+
+/** Resolve the address of a recorded home without following a retargeted alias into an unrelated fleet. */
+export function bindingHome(record) {
+  if (!record.homeId) return record.home;
+  return [record.home, record.realHome].find((home) => home && readHomeKey(home) === record.homeId) ?? null;
+}
+
+/** Whether this home is the one the chat selected, regardless of its current path spelling. */
+export function bindingInHome(record, home) {
+  return Boolean(record) && (record.homeId ? readHomeKey(home) === record.homeId : canonicalHome(record.home) === canonicalHome(home));
+}
+
+function recordedClaim(record, env) {
+  const home = bindingHome(record);
+  return home ? claimFile(home, record.program, env, record.homeId)
+    : path.join(claimsDir(env), `${record.homeId}.${record.program}.json`);
 }
 
 /** Whether two `{ home, program }` records name one program: they share its claim file, whatever their spelling. */
 function sameProgram(a, b, env) {
-  return Boolean(a && b) && claimFile(a.home, a.program, env) === claimFile(b.home, b.program, env);
+  return Boolean(a && b) && recordedClaim(a, env) === recordedClaim(b, env);
 }
 
 /**
@@ -282,7 +351,11 @@ function sameProgram(a, b, env) {
  * bind checks again under that lock, so a reader outside it never needs the moment between the two writes.
  */
 function claimHolder(home, program, env) {
-  const claim = readBindingFile(claimFile(home, program, env));
+  return claimForRecord({ home, program }, env);
+}
+
+function claimForRecord(record, env) {
+  const claim = readBindingFile(recordedClaim(record, env));
   if (!claim) return null;
   const binding = readBindingFile(bindingFile(claim.chat, env));
   if (!sameProgram(binding, claim, env)) return null;
@@ -303,7 +376,7 @@ function programHolders(home, program, chat, env) {
 
 /** The programs of `home` that some chat holds. */
 export function boundPrograms(home, env = process.env) {
-  const prefix = `${homeKey(home)}.`;
+  const prefix = `${readHomeKey(home) ?? recordedLegacyKey(home, env) ?? legacyHomeKey(home)}.`;
   let names = [];
   try { names = readdirSync(claimsDir(env)); } catch {}
   return names.filter((name) => name.startsWith(prefix) && name.endsWith(".json")).map((name) => name.slice(prefix.length, -".json".length))
@@ -311,8 +384,7 @@ export function boundPrograms(home, env = process.env) {
 }
 
 /** Removes the claim on `program` in `home` when `chat` holds it. */
-function releaseClaim(home, program, chat, env) {
-  const file = claimFile(home, program, env);
+function releaseClaim(file, chat) {
   if (readBindingFile(file)?.chat === chat) unlinkSync(file);
 }
 
@@ -325,19 +397,22 @@ export function bindChat(chat, home, program, env = process.env, { now = new Dat
   const file = bindingFile(chat, env);
   if (!file) return [];
   const resolved = path.resolve(home);
-  program = canonicalProgram(resolved, program);
-  const bound = withProgramLock(resolved, program, env, () => {
-    const others = refuseHeld(chat, resolved, program, env, { now, takeover });
+  const realHome = canonicalHome(resolved);
+  program = canonicalProgram(realHome, program);
+  const homeId = ensureHomeKey(realHome, env);
+  const location = { home: resolved, realHome, program, homeId };
+  const bound = withProgramLock(location, env, () => {
+    const others = heldAgainst(chat, location, env, { now, takeover });
     // Order matters if this process dies between writes: each chat taken over loses its binding (and gets its note)
     // before the claim changes hands, and the claim is written before this chat's binding, so a crash leaves at
     // worst a program nobody holds, never a binding beside another chat's claim.
     for (const other of others) {
       const record = chatBinding(other, env);
-      if (sameProgram(record, { home: resolved, program }, env)) unlinkSync(bindingFile(other, env));
-      writeAtomic(takenFile(other, env), `${JSON.stringify({ chat: other, home: resolved, program, takenBy: chat, at: now.toISOString() })}\n`);
+      if (sameProgram(record, location, env)) unlinkSync(bindingFile(other, env));
+      writeAtomic(takenFile(other, env), `${JSON.stringify({ chat: other, ...location, takenBy: chat, at: now.toISOString() })}\n`);
     }
-    const record = `${JSON.stringify({ chat, home: resolved, program, boundAt: now.toISOString() })}\n`;
-    writeAtomic(claimFile(resolved, program, env), record);
+    const record = `${JSON.stringify({ chat, ...location, boundAt: now.toISOString() })}\n`;
+    writeAtomic(recordedClaim(location, env), record);
     writeAtomic(file, record);
     try { unlinkSync(takenFile(chat, env)); } catch {}
     return { others };
@@ -345,7 +420,7 @@ export function bindChat(chat, home, program, env = process.env, { now = new Dat
   // Released after this lock is let go, so two chats swapping programs never wait on each other's lock. Best effort, after the bind committed, each under its own program's lock: the claims this chat held
   // elsewhere, and any the chats it took over still hold. One left behind on a busy lock is released by the
   // chat's next bind or unbind, and reads as stale meanwhile, since that chat is bound elsewhere or not at all.
-  releaseLeftoverClaims(chat, env, { home: resolved, program });
+  releaseLeftoverClaims(chat, env, location);
   for (const other of bound.others) releaseLeftoverClaims(other, env, null);
   return bound.others;
 }
@@ -357,8 +432,9 @@ export function bindChat(chat, home, program, env = process.env, { now = new Dat
  * after which every waiter goes back through the exclusive link, which one wins. The lock is removed at the end
  * only while it still holds this call's token.
  */
-function withProgramLock(home, program, env, fn) {
-  const lock = `${claimFile(home, program, env)}.lock`;
+function withProgramLock(location, env, fn) {
+  const { program } = location;
+  const lock = `${recordedClaim(location, env)}.lock`;
   mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
   const token = `${process.pid} ${randomUUID()}`;
   const temp = `${lock}.${randomUUID()}.tmp`;
@@ -491,13 +567,13 @@ function writeAtomic(file, text) {
 /** Removes `chat`'s binding and its claim; returns the binding it had, or null. */
 export function unbindChat(chat, env = process.env, record = chatBinding(chat, env)) {
   if (!record) return null;
-  const removed = withProgramLock(record.home, record.program, env, () => {
+  const removed = withProgramLock(record, env, () => {
     // Read again under the lock, since a takeover may have removed the binding. The binding goes before the claim,
     // so a crash between them leaves a stale claim, never an unclaimed binding.
     const current = chatBinding(chat, env);
     if (!sameProgram(current, record, env) || current.boundAt !== record.boundAt) return null;
     unlinkSync(bindingFile(chat, env));
-    releaseClaim(record.home, record.program, chat, env);
+    releaseClaim(recordedClaim(record, env), chat);
     return record;
   });
   releaseLeftoverClaims(chat, env, null);
@@ -517,9 +593,9 @@ export function pruneChatBindings(endedChats, env = process.env) {
     if (!name.endsWith(".json")) continue;
     const file = path.join(claimsDir(env), name);
     const claim = readBindingFile(file);
-    if (!claim || claimFile(claim.home, claim.program, env) !== file) continue;
+    if (!claim || recordedClaim(claim, env) !== file) continue;
     if (sameProgram(chatBinding(claim.chat, env), claim, env)) continue;
-    withProgramLock(claim.home, claim.program, env, () => {
+    withProgramLock(claim, env, () => {
       const current = readBindingFile(file);
       if (!current || current.chat !== claim.chat || sameProgram(chatBinding(current.chat, env), current, env)) return;
       unlinkSync(file);
@@ -541,10 +617,10 @@ export function releaseLeftoverClaims(chat, env, keep) {
     const claim = readBindingFile(path.join(claimsDir(env), name));
     if (claim?.chat !== chat || sameProgram(claim, keep, env)) continue;
     try {
-      withProgramLock(claim.home, claim.program, env, () => {
+      withProgramLock(claim, env, () => {
         const bound = chatBinding(chat, env);
         if (sameProgram(bound, claim, env)) return;
-        releaseClaim(claim.home, claim.program, chat, env);
+        releaseClaim(recordedClaim(claim, env), chat);
       });
     } catch {}
   }
@@ -558,11 +634,9 @@ export function captureBinding(chat, home, program, env = process.env) {
   const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : null);
   const resolved = path.resolve(home);
   const previous = chatBinding(chat, env);
-  return {
-    chat, home: resolved, program: canonicalProgram(resolved, program),
-    binding: read(bindingFile(chat, env)), taken: read(takenFile(chat, env)), claim: read(claimFile(resolved, program, env)),
-    previous: previous && { home: path.resolve(previous.home), program: previous.program, claim: read(claimFile(previous.home, previous.program, env)) },
-  };
+  const location = { home: resolved, program: canonicalProgram(resolved, program), homeId: ensureHomeKey(resolved, env) };
+  return { chat, ...location, binding: read(bindingFile(chat, env)), taken: read(takenFile(chat, env)),
+    claim: read(recordedClaim(location, env)), previous: previous && { ...previous, claim: read(recordedClaim(previous, env)) } };
 }
 
 /**
@@ -578,34 +652,37 @@ export function captureBinding(chat, home, program, env = process.env) {
  * A bind to the program the chat already held is left as it is.
  */
 export function restoreBinding(snapshot, env = process.env) {
-  const { chat, home, program, previous } = snapshot;
+  const { chat, home, program, homeId, previous } = snapshot;
   if (!validChat(chat)) return;
+  const location = { home, program, homeId };
+  const claim = recordedClaim(location, env);
   const samePlace = (record, at) => sameProgram(record, at, env);
-  if (samePlace(previous, { home, program })) return;
+  if (samePlace(previous, location)) return;
   // A bind that failed before writing anything left nothing to undo.
   const now = (file) => (existsSync(file) ? readFileSync(file, "utf8") : null);
-  if (now(claimFile(home, program, env)) === snapshot.claim && now(bindingFile(chat, env)) === snapshot.binding
-    && (!previous || now(claimFile(previous.home, previous.program, env)) === previous.claim)) return;
+  if (now(claim) === snapshot.claim && now(bindingFile(chat, env)) === snapshot.binding
+    && (!previous || now(recordedClaim(previous, env)) === previous.claim)) return;
   const parse = (text) => {
     try { return text === null ? null : JSON.parse(text); } catch { return null; }
   };
-  withProgramLock(home, program, env, () => {
+  withProgramLock(location, env, () => {
     // The binding goes before the claim, so a crash between them leaves a stale claim, never an unclaimed binding.
-    if (samePlace(chatBinding(chat, env), { home, program })) unlinkSync(bindingFile(chat, env));
-    if (readBindingFile(claimFile(home, program, env))?.chat === chat) unlinkSync(claimFile(home, program, env));
+    if (samePlace(chatBinding(chat, env), location)) unlinkSync(bindingFile(chat, env));
+    releaseClaim(claim, chat);
     const earlier = parse(snapshot.claim);
-    if (!existsSync(claimFile(home, program, env)) && validChat(earlier?.chat) && earlier.chat !== chat
-      && samePlace(chatBinding(earlier.chat, env), { home, program })) {
-      writeAtomic(claimFile(home, program, env), snapshot.claim);
+    if (!existsSync(claim) && validChat(earlier?.chat) && earlier.chat !== chat
+      && samePlace(chatBinding(earlier.chat, env), location)) {
+      writeAtomic(claim, snapshot.claim);
     }
     if (snapshot.taken !== null && !existsSync(takenFile(chat, env))) writeAtomic(takenFile(chat, env), snapshot.taken);
   });
   if (!previous || parse(previous.claim)?.chat !== chat || !samePlace(parse(snapshot.binding), previous)) return;
-  withProgramLock(previous.home, previous.program, env, () => {
-    const holder = readBindingFile(claimFile(previous.home, previous.program, env));
+  const previousClaim = recordedClaim(previous, env);
+  withProgramLock(previous, env, () => {
+    const holder = readBindingFile(previousClaim);
     if (holder && holder.chat !== chat) return;
     if (existsSync(bindingFile(chat, env))) return;
-    writeAtomic(claimFile(previous.home, previous.program, env), previous.claim);
+    writeAtomic(previousClaim, previous.claim);
     writeAtomic(bindingFile(chat, env), snapshot.binding);
   });
 }
@@ -614,7 +691,8 @@ export function restoreBinding(snapshot, env = process.env) {
 export function chatHome(chat, env = process.env) {
   if (env.FLEET_HOME) return path.resolve(env.FLEET_HOME);
   const binding = chatBinding(chat, env);
-  if (binding && isDir(path.join(binding.home, "programs"))) return path.resolve(binding.home);
+  const home = binding && bindingHome(binding);
+  if (home && isDir(path.join(home, "programs"))) return path.resolve(home);
   return path.join(env.HOME || os.homedir(), "fleet-orchestrator");
 }
 
@@ -626,11 +704,11 @@ export function chatHome(chat, env = process.env) {
 export function programFor(home, chat, env = process.env) {
   const resolved = path.resolve(home);
   const binding = chatBinding(chat, env);
-  if (binding && canonicalHome(binding.home) === canonicalHome(resolved) && isDir(path.join(resolved, "programs", binding.program))) {
+  if (bindingInHome(binding, resolved) && isDir(path.join(resolved, "programs", binding.program))) {
     return { program: canonicalProgram(resolved, binding.program), source: "bound" };
   }
   const taken = takenOver(chat, env);
-  if (taken && canonicalHome(taken.home) === canonicalHome(resolved)) return { program: null, current: taken.program, owners: [taken.takenBy] };
+  if (bindingInHome(taken, resolved)) return { program: null, current: taken.program, owners: [taken.takenBy] };
   const current = currentProgram(resolved);
   if (!current) return { program: null, current: null };
   const owners = programHolders(resolved, current, chat, env);
@@ -646,7 +724,13 @@ export function currentProgram(home) {
 
 /** The other chats holding `program` in `home`; throws `HELD ...` when there are any and `takeover` is not set. */
 export function refuseHeld(chat, home, program, env = process.env, { now = new Date(), takeover = false } = {}) {
-  const others = programHolders(home, program, chat, env);
+  return heldAgainst(chat, { home, program }, env, { now, takeover });
+}
+
+function heldAgainst(chat, location, env, { now, takeover }) {
+  const holder = claimForRecord(location, env);
+  const others = holder && holder.chat !== chat ? [holder.chat] : [];
+  const { program } = location;
   if (others.length > 0 && !takeover) throw new Error(`HELD ${program} is bound to ${describeHolders(others, env, now)}. Pass --takeover only if that chat has finished; it is then told it has no program, and its scripts given the home path are refused`);
   return others;
 }

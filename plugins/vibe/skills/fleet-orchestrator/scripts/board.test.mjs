@@ -197,6 +197,9 @@ test('legacy writer admission uses one established program repository and refuse
 
   const initial = run([dir, 'writer', 'legacy', '--tickets', 'ISS-1']);
   assert.equal(initial.status, 0, initial.stderr);
+  const unidentified = run([dir, 'writer', 'unidentified', '--tickets', 'ISS-1']);
+  assert.equal(unidentified.status, 2);
+  assert.match(unidentified.stderr, /ISS-1 already belongs to writer legacy.*cannot determine the repository for writer unidentified.*--repo/i);
   const duplicate = run([dir, 'writer', 'duplicate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
   assert.match(duplicate.stderr, /ISS-1 already belongs to writer legacy/);
 

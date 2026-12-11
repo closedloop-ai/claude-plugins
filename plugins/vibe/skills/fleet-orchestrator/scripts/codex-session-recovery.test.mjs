@@ -53,6 +53,8 @@ function reloadServer(f, { hasTurn = true } = {}) {
     if (failure === 'after') { failure = null; throw new Error('response lost'); }
   };
   const client = stubClient({
+    'hooks/list': { data: [{ hooks: [{ key: 'vibe-core@fixture:hooks/hooks.json:user_prompt_submit:0:0',
+      pluginId: 'vibe-core@fixture', trustStatus: 'trusted', enabled: true }] }] },
     'thread/read': () => ({ thread: { id: 'T1', cwd: f.saved?.cwd ?? f.dir,
       status: { type: status === 'inProgress' ? 'active' : 'idle' }, turns: turnId ? [{ id: turnId, status }] : [] } }),
     'thread/turns/list': () => ({ data: turnId ? [{ id: turnId, status }] : [] }),
@@ -281,6 +283,62 @@ test('one ACK for the installed definition lets the next normal turn finish relo
   assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.129');
   assert.equal(loadState(f.dir, 'w1').reload, undefined);
   assert.equal(server.sent().filter(text => text.startsWith('retained original request')).length, 1);
+});
+
+test('one writer launch waits for the reload-only turn to end and starts the brief on the same thread', async (t) => {
+  for (const alreadyPending of [false, true]) {
+    const f = reloadFixture(t); const server = reloadServer(f);
+    writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'Current installed guidance');
+    writeFileSync(f.promptFile, 'Write the requested change');
+    const dependencies = { ...f.lockDirs, control, identityOf: control.identityOf };
+    if (alreadyPending) await sessions.deliverReload({ stateDir: f.dir, name: 'w1', pluginRoot: f.pluginRoot },
+      { ...dependencies, client: server.client });
+    let polls = 0; let reloadTurn;
+    const wait = () => {
+      assert.equal(server.sent().length, 1, 'only the installed page belongs in the reload turn');
+      assert.match(server.sent()[0], /Current installed guidance/);
+      if (++polls === 1) {
+        reloadTurn = server.turn();
+        server.ack(); // The ACK is visible before App Server marks the turn complete.
+      } else server.finish();
+    };
+    const appServer = realShapedReload(server);
+    const deliver = {
+      async request(method, params) {
+        const result = await appServer.request(method, params);
+        if (method === 'turn/start' && params.input[0].text.startsWith('Write the requested change\n')) {
+          writeFileSync(join(f.dir, 'brief-work'), result.turn.id);
+        }
+        return result;
+      },
+    };
+    const result = await sessions.launchWriter(deliver, f.options('turn'), { ...dependencies, wait });
+    assert.equal(polls, 2);
+    assert.equal(result, `w1 turn T1 ${server.turn()}`);
+    assert.notEqual(server.turn(), reloadTurn);
+    assert.equal(readFileSync(join(f.dir, 'brief-work'), 'utf8'), server.turn());
+    assert.equal(server.client.calls.filter(({ method }) => method === 'turn/steer').length, 0);
+    assert.match(server.sent().at(-1), /^Write the requested change\n/);
+    const saved = loadState(f.dir, 'w1');
+    assert.equal(saved.reload, undefined);
+    assert.equal(saved.loadedSkill.basis, 'reload-acknowledged');
+    assert.equal(saved.turns.at(-1).promptFile, f.promptFile);
+  }
+});
+
+test('an ACK-less reload reports a retry and keeps the whole brief for the same writer', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'Current installed guidance');
+  writeFileSync(f.promptFile, 'Make the retained change');
+  const deps = { ...f.lockDirs, control, identityOf: control.identityOf, wait: server.finish };
+  await assert.rejects(sessions.launchWriter(server.client, f.options('turn'), deps), /ended without acknowledgement.*brief is retained/);
+  assert.equal(server.sent().length, 1);
+  assert.equal(loadState(f.dir, 'w1').reload.pendingPrompt, 'Make the retained change');
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.38');
+  await sessions.deliverReload({ stateDir: f.dir, name: 'w1', pluginRoot: f.pluginRoot, retry: true }, { ...deps, client: server.client });
+  server.ack(); server.finish();
+  assert.equal(await sessions.launchWriter(server.client, f.options('turn'), deps), `w1 turn T1 ${server.turn()}`);
+  assert.equal(server.sent().filter(text => text.startsWith('Make the retained change')).length, 1);
 });
 
 test('retry after a lost page reply keeps the nonce and binds a whitespace-padded ACK without resending', async (t) => {
