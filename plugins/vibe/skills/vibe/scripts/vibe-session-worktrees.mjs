@@ -358,7 +358,7 @@ function repairMode(worktree, mode) {
   return { worktree, ...updated };
 }
 
-/** Advance the owned worktree after its recorded PR merged, retaining the previous branch and exact PR head. */
+/** Advance the owned worktree after its previous PR merged, preserving scope for the same ticket. */
 export async function moveBranch(worktree, readPr = currentPr, { nextTicket, mergedPrNumber } = {}) {
   const record = requireRecord(worktree);
   const branch = git(worktree, ["branch", "--show-current"]);
@@ -367,8 +367,8 @@ export async function moveBranch(worktree, readPr = currentPr, { nextTicket, mer
   requireOwnedSession(worktree, { ...record, branch }, "Branch move");
   if (!isSessionFollowUpBranch(branch)) throw new Error("The follow-up does not match canonical Vibe branch history.");
   const previousTicket = sessionLiveTicket(record) ?? record.ticket;
-  if (nextTicket !== undefined && (!recordedTicketOk(worktree, nextTicket) || nextTicket === previousTicket)) {
-    throw new Error("Rebind needs a valid next ticket different from the previous ticket.");
+  if (nextTicket !== undefined && !recordedTicketOk(worktree, nextTicket)) {
+    throw new Error("Rebind needs a valid ticket.");
   }
   const recordedPr = record.pullRequest;
   const number = recordedPr?.number ?? (nextTicket ? mergedPrNumber : null);
@@ -410,7 +410,7 @@ export async function moveBranch(worktree, readPr = currentPr, { nextTicket, mer
     lastActiveAt: now, vercel: record.mode ? vercelDefaults(branch, environmentRecipe(worktree)) : null,
     branchHistory: [...(record.branchHistory ?? []), { from: record.branch, to: branch, pullRequest: oldPr, movedAt: now,
       ...(nextTicket ? { previousTicket: previousTicket ?? null, nextTicket } : {}) }] };
-  if (nextTicket) {
+  if (nextTicket && nextTicket !== previousTicket) {
     Object.assign(updated, { ticket: nextTicket, liveTicket: trackerPattern(worktree, "tickets", "slugPattern") ? nextTicket : null,
       liveTicketCreatedBySession: false, livePlan: null, livePlanStatus: null, memberTickets: [] });
   }

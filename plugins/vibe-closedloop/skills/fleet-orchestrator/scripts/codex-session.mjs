@@ -5,7 +5,7 @@
 //   node codex-session.mjs end   <stateDir> <name> --reason stopped|merged
 //   node codex-session.mjs interrupt <stateDir> <name> --incident <id> --reason <operator-authorized reason>
 //   node codex-session.mjs reload <stateDir> <name> [--retry] (pump actor-acknowledged pages and retained work)
-//   node codex-session.mjs rebind <stateDir> <name> --ticket <next-ticket> [--merged-pr <number>]
+//   node codex-session.mjs rebind <stateDir> <name> --ticket <ticket> [--merged-pr <number>]
 // `turn` starts a thread bound to --cwd when <stateDir>/<name>.json does not exist (a new session also needs
 // --model, --effort and a prompt that starts with `$vibe`, since every writer is a vibe session), otherwise resumes the thread it names, then starts a turn with the prompt file's text. `steer` adds the prompt to the active turn.
 // A missing --cwd must be `<checkout>/.claude/worktrees/<name>`: the thread runs in that checkout until vibe new
@@ -41,7 +41,7 @@ export { reloadBlockers };
 import { listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 
 const { connectViaProxy, daemonSocket, exitAfterTotalTimeout, readThreadState, summarize } = await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
-const { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { assertVibeCreatedWorktree, git, readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
@@ -430,10 +430,11 @@ async function rebindWriter(client, options, saved, { rebindReadPr } = {}) {
   if (!record) throw new Error('rebind needs the writer’s existing Vibe session record');
   const ticket = sessionLiveTicket(record) ?? record.ticket;
   const last = record.branchHistory?.at(-1);
-  // The Vibe session and branch archive are written first. Retry can complete the fleet write after a crash.
-  const moved = last?.nextTicket === options.ticket && last.to === record.branch && ticket === options.ticket
+  // Retry can complete the fleet write after a crash. A new checkout or PR needs its own merge proof.
+  const moved = !record.pullRequest && last?.nextTicket === options.ticket && last.to === record.branch && ticket === options.ticket
     && (!saved.ticket || [last.previousTicket, last.nextTicket].includes(saved.ticket))
-    && (options.mergedPrNumber === undefined || options.mergedPrNumber === last.pullRequest?.number);
+    && (options.mergedPrNumber === undefined || options.mergedPrNumber === last.pullRequest?.number)
+    && git(saved.cwd, ["branch", "--show-current"]) === record.branch;
   if (moved) assertVibeCreatedWorktree(saved.cwd, record);
   else {
     if (saved.ticket && saved.ticket !== ticket) throw new Error('the fleet writer and its Vibe session disagree about the original ticket');

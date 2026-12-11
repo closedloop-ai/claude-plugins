@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ISS-15022: Verify capture runtime and give screenshots exclusive access to a host's existing heavy slots. Compare frozen renders with the merge base by default.
 - ISS-15022: Retain checked work and the requested PR path when stopping a flagged writer. Require operator quotes for privilege flags and cited timing evidence for ETAs.
 - ISS-15022: Refresh the loaded Vibe skill in the existing conversation after an update.
+- ISS-15022: Rebind a finished fleet writer to a same-ticket follow-up branch after verifying the previous pull request merged.
 - ISS-15819: Recognize tagged Prisma database calls and cover both attribution changes in classifier tests.
 
 ### vibe v1.1.136
