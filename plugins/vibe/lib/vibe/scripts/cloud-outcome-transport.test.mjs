@@ -232,6 +232,74 @@ test("the requested result ref supplies the same verified outcomes when its log 
   );
 });
 
+test("a published outcome named by the full request key imports only the single verified result file", async (t) => {
+  const { chmodSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { dirname, join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { encodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const { seedArchivedValidation } = await import("./cloud-outcome-test-fixture.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { validateCommit } = await import("./cloud-worker.mjs");
+  const fixture = makeHome("outcome-key-path-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const run = (...args) => git(worktree, args, fixture.home);
+  const origin = join(fixture.root, "result.git");
+  run("init", "--quiet", "--bare", origin);
+  run("remote", "set-url", "origin", origin);
+  const base = run("rev-parse", "HEAD");
+  // Capacity routing adds resultArtifact after hashing the original request.
+  const original = { ...subject, worktree, commit: base, claudeEnvironment: "env_01Fixture" };
+  const requestKey = createHash("sha256").update(JSON.stringify(original)).digest("hex");
+  const branch = `vibe-validation-results/${base.slice(0, 12)}-${requestKey.slice(0, 12)}`;
+  const request = { ...original, resultArtifact: { kind: "validation-outcomes", branch, path: `.vibe-validation-outcomes-${requestKey.slice(0, 16)}.json` } };
+  const file = `${requestKey}.json`;
+  const stream = { bytes: 0, sha256: "b".repeat(64) };
+  const body = (key) => JSON.stringify({ version: 1, encoded: encodeOutcomes({ key, commit: base, repository: request.repository,
+    host: "fixture", directory: "/tmp/vibe-lane-results-abc123", lanes: request.lanes.map(() => ({ exitCode: 0,
+      privateStreams: { stdout: stream, stderr: stream } })) }) }) + "\n";
+  const report = (contents, { matchesChecksum = true, executable = false } = {}) => {
+    run("checkout", "--quiet", "--detach", base);
+    for (const [name, bytes] of Object.entries(contents)) {
+      const filename = join(worktree, name);
+      mkdirSync(dirname(filename), { recursive: true });
+      writeFileSync(filename, bytes);
+    }
+    if (executable) chmodSync(join(worktree, file), 0o755);
+    run("add", "--all");
+    if (executable) run("update-index", "--chmod=+x", "--", file);
+    run("commit", "--quiet", "-m", "archived outcome");
+    const child = run("rev-parse", "HEAD");
+    run("push", "--quiet", "--force", "origin", `${child}:refs/heads/${branch}`);
+    run("checkout", "--quiet", "--detach", base);
+    const hash = matchesChecksum ? createHash("sha256").update(Object.values(contents)[0]).digest("hex") : "0".repeat(64);
+    return { child, hash, log: `VIBE_OUTCOME_ARTIFACT ${child}:${hash}` };
+  };
+  const parse = (log) => parseValidationResult(log, request, { requestKey });
+  const valid = report({ [file]: body(requestKey) });
+  for (const log of [valid.log, "assistant: published result"]) {
+    const result = parse(log);
+    assert.equal(result.passed, true);
+    assert.deepEqual(result.artifact, { path: file, branch, commit: valid.child, sha256: valid.hash });
+  }
+  seedArchivedValidation(original, "fixture-session", "fixture-routine");
+  const resumed = await validateCommit(original, { home: fixture.home, executor: NO_EXECUTOR, remote: (action) => {
+    assert.equal(action, "get_run_log", "the completed session is imported without dispatching a new run");
+    return { log: valid.log };
+  } });
+  assert.equal(resumed.passed, true);
+  assert.equal(resumed.artifact.path, file);
+  assert.deepEqual(resumed.artifact.result, JSON.parse(body(requestKey)));
+  const wrongKey = "f".repeat(64);
+  assert.throws(() => parse(report({ [`${wrongKey}.json`]: body(requestKey) }).log), /outside the requested artifact/);
+  assert.throws(() => parse(report({ [file]: body(wrongKey) }).log), /belongs to a different request/);
+  assert.throws(() => parse(report({ [file]: body(requestKey) }, { matchesChecksum: false }).log), /SHA-256 differs/);
+  assert.throws(() => parse(report({ [file]: body(requestKey), "extra.json": "{}\n" }).log), /outside the requested artifact/);
+  assert.throws(() => parse(report({ [`nested/${file}`]: body(requestKey) }).log), /outside the requested artifact/);
+  assert.throws(() => parse(report({ [file]: body(requestKey) }, { executable: true }).log), /regular JSON file/);
+});
+
 // Team-lead ruling (b), 8:55 PM CST: an outcomes artifact publishes from a repository with no hooks installed; the
 // checkout's hooks are never skipped. This replaced "the push still runs the repository's push hook" (8:24 PM CST).
 test("ISS-14874 AC-9 the reporter publishes its exact outcome tree from a hook-free repository when the checkout's pre-commit hook rewrites files and its pre-push hook refuses, shallow checkouts included", async (t) => {
