@@ -18,6 +18,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-15823: Reuse cloud capability proof for eight hours with the same pinned account, environment, and tooling commit and ref.
 - Accept the Desktop lane selector's environment assignments and fall back to the committed displayless job in the main E2E workflow (ISS-15823).
 - Keep polling through quiet cloud validation lanes and allow an explicit retry after a completed run publishes no result (ISS-15823).
+- Bound cloud validation routine updates to one attempt and save a retryable failure receipt when the local Claude CLI times out before dispatch (ISS-15823).
 
 #### Removed
 

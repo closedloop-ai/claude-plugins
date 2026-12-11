@@ -70,7 +70,7 @@ import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githu
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { dispatchReceiptName, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
-import { regularJson } from "./owned-state.mjs";
+import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, validationRuntimeAdmission } from "./cloud-validation-environment.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary } from "./cloud-validation-report.mjs";
@@ -102,7 +102,8 @@ export const COMMAND_MS = 90 * 1000;
 const RETRIED_ACTIONS = new Set(["list_runs", "get_run_log", "update"]);
 const RETRIED_MS = 180 * 1000;
 const RETRY_PAUSES_MS = [5_000, 15_000];
-export const CloudCallError = Object.freeze({ Timeout: "CLOUD_CALL_TIMEOUT", PollTimeout: "CLOUD_POLL_TIMEOUT", PollReadFailed: "CLOUD_POLL_READ_FAILED" });
+export const CloudCallError = Object.freeze({ Timeout: "CLOUD_CALL_TIMEOUT", UpdateTimeout: "CLOUD_VALIDATION_UPDATE_TIMEOUT",
+  PollTimeout: "CLOUD_POLL_TIMEOUT", PollReadFailed: "CLOUD_POLL_READ_FAILED" });
 const GRAPH_FIELDS = ["ownership", "collisions", "blastRadius"];
 const PERSISTED_BYTES = 64 * 1024 * 1024;
 const TOO_LARGE = "the routine service answered, but the reply was too large to read here";
@@ -1291,6 +1292,28 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
   }
 }
 
+/** Bound the update while it holds the shared routine lock and save failures separately from accepted runs. */
+function validationLaunchTransport(remote, { file, requestDigest, commit, environmentId, timeout, retryCommand }) {
+  return (action, payload, options) => {
+    if (action !== "update") return remote(action, payload, options);
+    try { return remote(action, payload, { ...options, timeout, retryTimeouts: false }); }
+    catch (error) {
+      if (error?.code !== CloudCallError.Timeout) throw error;
+      const receipt = path.join(path.dirname(file), path.basename(file).replace(/^cloud-validate-/, "cloud-submit-"));
+      const detail = redactedLine(redactSecrets(error.message)).slice(0, 4000);
+      const code = CloudCallError.UpdateTimeout;
+      const context = `${code}: ${detail}. No cloud session was launched. Retry with ${retryCommand} when the local Claude CLI responds.`;
+      try {
+        writeAtomic(receipt, { provider: "claude", status: "failed-before-run", phase: "update", code, detail, requestDigest,
+          commit, environmentId, routineId: payload.trigger_id, failedAt: new Date().toISOString() });
+      } catch (writeError) {
+        throw Object.assign(new Error(`${context} Could not save the failure receipt ${receipt}: ${writeError.message}`, { cause: error }), { code });
+      }
+      throw Object.assign(new Error(`${context} Failure receipt: ${receipt}`, { cause: error }), { code });
+    }
+  };
+}
+
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
 export async function validateCommit(request, { remote = cliRemote(request.worktree), sleep, now, home = os.homedir(), executor = chromeRemoval(), stderr, artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity, freshProbe = false, rerun = false, accountIdentity } = {}) {
   validateValidationRequest(request);
@@ -1310,6 +1333,9 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
   const admission = () => validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
   const selected = boundProbeReceipt(file, lanes, ledger(), env);
   if (!existsSync(selected)) validationBrief(routed, admission(), null, digest); // Before the hold and proof push: a refused brief takes no slot.
+  const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
+    environmentId: env.id, timeout: Math.min(COMMAND_MS, request.maxWallMs ?? DEFAULT_WALL_MS),
+    retryCommand: `cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request <same request file>` });
   const resume = `run the same cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request again; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt) => validationPollReader(receipt, routed, { remote, resume, sleep, now });
   return executeCloudValidation({ file, digest, request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, freshProbe, timeoutMs: DEFAULT_WALL_MS,
@@ -1327,7 +1353,7 @@ export async function validateCommit(request, { remote = cliRemote(request.workt
       const started = await retryValidationLaunch(async () => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, ...(stderr ? { stderr } : {}) });
-        return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote, home,
+        return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home,
           account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });

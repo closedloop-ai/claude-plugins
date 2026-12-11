@@ -9,6 +9,7 @@ import { abandonValidation, CloudCallError, cloudRules, generateBrief, importAnd
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
+import { validationReceiptName } from './cloud-receipts.mjs';
 import { git, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -1191,6 +1192,110 @@ test('ISS-14116 a RemoteTrigger read that times out locally is retried with a lo
   assert.throws(() => remoteTrigger('get_run_log', { session_id: 'session_v' }, { run: () => { always += 1; return timedOut(); }, pause: () => {} }),
     (error) => error.code === CloudCallError.Timeout);
   assert.equal(always, 3, 'the retry is bounded');
+});
+
+test('a slow routine update records its failed submit while two peer validations keep their sessions', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const identity = { accountUuid: 'a0a01111-1111-4111-a111-111111111111', email: 'fixture@example.invalid' };
+  const poolSize = 'VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE';
+  const oldSize = process.env[poolSize];
+  process.env[poolSize] = '3';
+  t.after(() => { if (oldSize === undefined) delete process.env[poolSize]; else process.env[poolSize] = oldSize; });
+  const base = validationRequest(worktree);
+  const request = (branch) => ({ ...base, branch, lanes: base.lanes.slice(0, 1) });
+  const peers = ['peer-a', 'peer-b'].map(request);
+  const third = request('slow-update');
+  const key = createHash('sha256').update(JSON.stringify(third)).digest('hex');
+  const name = validationReceiptName(third.commit, key);
+  const runReceipt = path.join(worktree, '.git', name);
+  const failureReceipt = path.join(worktree, '.git', name.replace(/^cloud-validate-/, 'cloud-submit-'));
+  const providerRuns = new Map();
+  const updated = new Map();
+  const calls = [];
+  let created = 0, slow = true, slowCalls = 0;
+  const peerDone = Promise.withResolvers();
+  const live = peers.map(() => Promise.withResolvers());
+
+  function submit(subject, arrival) {
+    return validateCommit(subject, { home, executor: NO_EXECUTOR, accountIdentity: () => identity,
+      currentAccount: () => identity,
+      async sleep() { arrival?.resolve(); await peerDone.promise; },
+      remote(action, payload, options) {
+        const id = payload.trigger_id;
+        calls.push({ branch: subject.branch, action, id });
+        if (action === 'create') {
+          assert.equal(options?.home, home);
+          assert.ok(readLedger(home).intents.some(({ token }) => token === options?.intent));
+          return { trigger: { id: 'routine-' + ++created, mcp_connections: [] } };
+        }
+        if (action === 'update') {
+          assert.ok(existsSync(routineLockDir(home)), 'updates use the shared routine lock even with the pool');
+          if (subject === third && slow) {
+            assert.equal(options?.timeout, 90_000);
+            assert.equal(options?.retryTimeouts, false);
+            return remoteTrigger(action, payload, { ...options, pause: () => assert.fail('update retried under the routine lock'),
+              run() {
+                slowCalls++;
+                const result = spawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeout: 100, encoding: 'utf8' });
+                assert.equal(result.error?.code, 'ETIMEDOUT');
+                return result;
+              } });
+          }
+          updated.set(id, subject.branch);
+          return { trigger: { id, mcp_connections: [] } };
+        }
+        if (action === 'run') {
+          assert.equal(updated.get(id), subject.branch, 'the routine still carries this request at dispatch');
+          const run = { id: 'run-' + subject.branch, session_id: 'session-' + subject.branch, status: arrival ? 'running' : 'completed' };
+          providerRuns.set(id, run);
+          return { run_id: run.id, session_id: run.session_id };
+        }
+        if (action === 'list_runs') return { data: providerRuns.has(id) ? [providerRuns.get(id)] : [] };
+        if (action === 'get_run_log') return { log: machineTestReport(subject, [0]) };
+        assert.fail(action);
+      } });
+  }
+  const inFlight = peers.map((subject, index) => submit(subject, live[index]).catch((error) => {
+    live[index].reject(error);
+    throw error;
+  }));
+  const peerResults = Promise.allSettled(inFlight);
+  try {
+    await Promise.all(live.map(({ promise }) => promise));
+    await assert.rejects(submit(third), (error) => {
+      assert.equal(error.code, CloudCallError.UpdateTimeout);
+      assert.match(error.message, /RemoteTrigger update timed out on this machine after 90 s .*ETIMEDOUT/);
+      assert.match(error.message, /No cloud session was launched.*Retry.*validate --request/);
+      assert.ok(error.message.includes(failureReceipt));
+      return true;
+    });
+    assert.equal(slowCalls, 1);
+    assert.equal(existsSync(runReceipt), false);
+    const failure = JSON.parse(readFileSync(failureReceipt, 'utf8'));
+    assert.equal(failure.requestDigest, key);
+    assert.equal(failure.status, 'failed-before-run');
+    assert.equal(failure.phase, 'update');
+    assert.match(failure.detail, /ETIMEDOUT/);
+    const active = readLedger(home).runs;
+    assert.deepEqual(active.map(({ status }) => status), ['started', 'started']);
+    assert.equal(new Set(active.map(({ routineId }) => routineId)).size, 2);
+    assert.ok(active.every(({ routineId }) => routineId !== failure.routineId));
+    assert.ok(!calls.some(({ branch, action }) => branch === third.branch && action === 'run'));
+
+    slow = false;
+    const retried = await submit(third);
+    assert.equal(retried.sessionId, 'session-slow-update');
+    assert.equal(readLedger(home).runs.find(({ sessionId }) => sessionId === retried.sessionId).routineId, failure.routineId);
+    assert.equal((await submit(third)).sessionId, 'session-slow-update');
+    assert.equal(calls.filter(({ branch, action }) => branch === third.branch && action === 'run').length, 1);
+    assert.equal(JSON.parse(readFileSync(failureReceipt, 'utf8')).requestDigest, key);
+  } finally {
+    for (const run of providerRuns.values()) run.status = 'completed';
+    peerDone.resolve();
+    await peerResults;
+  }
+  assert.deepEqual((await Promise.all(inFlight)).map(({ sessionId }) => sessionId), peers.map(({ branch }) => 'session-' + branch));
 });
 
 test('validate retries network failures during polling on the same run', async (t) => {
