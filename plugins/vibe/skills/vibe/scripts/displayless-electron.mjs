@@ -13,17 +13,22 @@ xvfb-run -a --server-args="-screen 0 1920x1080x24" "$@"`;
 export const DESKTOP_RUN_ELSEWHERE = "in cloud validation, which runs the whole Desktop suite, or on the heavy host with pre-pr-lanes.mjs run --fleet-where remote";
 export const NOT_RUN_NO_DESKTOP_HARNESS = `no displayless Linux Electron harness on this machine and vibe never launches Electron natively; recorded not-run here, which satisfies nothing: run it ${DESKTOP_RUN_ELSEWHERE}`;
 export const NATIVE_DESKTOP_SLOT = "a macOS host that runs native Desktop e2e takes it only through the provider's native Desktop e2e slot, never a fleet heavy slot";
-const DESKTOP_WORD = /(?:^|[/@=:])desktop(?:$|[/:])/;
+const PACKAGE_MANAGERS = new Set(["pnpm", "npm", "yarn"]);
+const WORKSPACE_SELECTOR = /^(-C|-F|--dir|--filter(?:-prod)?|--workspace|--prefix)(?:=(.*))?$/;
+const DESKTOP_WORKSPACE = /^(?:@[^/]+\/)?desktop(?:\.\.\.)?$/;
 const ELECTRON_BIN = /^electron(?:\.exe)?$/;
-const E2E_SCRIPT = /^test:(?:e2e(?::\S+)?|web-smoke)$/;
-const RECURSIVE_RUN = new Set(["-r", "--recursive", "turbo", "--workspaces", "-ws", "run-many", "lerna"]);
+const DESKTOP_LAUNCH = /^(?:start|dev(?::(?:browser|static))?|preview|test:electron(?::\S+)?|test:e2e(?::\S+)?|test:web-smoke)$/;
+const DESKTOP_ALIAS = /^desktop:(?:start|dev|preview|prod-origins|test:e2e(?::\S+)?)$/;
+const RECURSIVE_FLAGS = new Set(["-r", "--recursive", "--workspaces", "-ws"]);
+const COMMAND_LAUNCHERS = new Set(["npx", "bunx", "timeout", "gtimeout", "nice", "setsid", "caffeinate", "xargs"]);
+const SHELLS = new Set(["bash", "sh", "zsh"]);
 const WITNESS_ENTRY = /(?:^|\/)lane-run-witness\.mjs$/;
 
 // Only an actual package-manager E2E script in one unambiguous workspace can earn evidence.
 function e2eTestInvocation(lane) {
   if (typeof lane !== "string") return null;
   const [segment, ...other] = commandSegments(lane);
-  if (!segment || other.length || !["pnpm", "npm", "yarn"].includes(path.basename(segment.words[0] ?? ""))) return null;
+  if (!segment || other.length || !PACKAGE_MANAGERS.has(path.basename(segment.words[0] ?? ""))) return null;
   const { words } = segment;
   let index = 1;
   let scope;
@@ -80,55 +85,123 @@ export function requireDisplaylessElectronHarness() {
 
 /** Parse the command actually selected by a fleet lane witness or a direct slot launch. */
 function payloadSegments(argv) {
-  const quoted = argv.map(word => `'${String(word).replaceAll("'", "'\\''")}'`).join(" ");
+  const quote = (words) => words.map(word => `'${String(word).replaceAll("'", "'\\''")}'`).join(" ");
   const witness = argv.findIndex(word => WITNESS_ENTRY.test(word));
   const command = witness >= 0 && witness === 1 && path.basename(argv[0]) === "node" &&
     argv[witness + 1] === "slot-run" && argv.length === witness + 6
-    ? Buffer.from(argv[witness + 5], "base64url").toString("utf8") : quoted;
-  return commandSegments(command, { expandShellPayloads: true, trackArguments: true });
+    ? Buffer.from(argv[witness + 5], "base64url").toString("utf8") : quote(argv);
+  const [outer, ...others] = commandSegments(command);
+  const [shell, flags, payload, , ...forwarded] = outer?.words ?? [];
+  // The slot's literal argv can be forwarded through a shell without spelling the command in its body.
+  if (!others.length && SHELLS.has(path.basename(shell ?? "")) && /^-[a-z]*c[a-z]*$/.test(flags ?? "") &&
+      /^(?:exec\s+(?:--\s+)?)?"\$@"$/.test(payload?.trim() ?? "") && forwarded.length) {
+    return commandSegments(quote(forwarded), { expandShellPayloads: true })
+      .map(segment => ({ ...segment, chdir: segment.chdir ?? outer.chdir }));
+  }
+  return commandSegments(command, { expandShellPayloads: true });
 }
 
-function vitestArgs(words) {
-  const [program, ...args] = words;
-  if (path.basename(program ?? "") === "vitest") return args;
-  if (["pnpm", "npm", "yarn"].includes(path.basename(program ?? "")) && args[0] === "exec" && args[1] === "vitest") {
-    return args.slice(2);
+/** Read the selected command and workspace from pnpm, npm, Yarn or Turbo argv. */
+function packagePayload(program, words) {
+  const targets = [];
+  let index = 1;
+  let recursive = false;
+  const readOptions = () => {
+    while (words[index]?.startsWith("-")) {
+      const flag = words[index++];
+      if (flag === "--") break;
+      const selector = WORKSPACE_SELECTOR.exec(flag) ?? (program === "npm" ? /^(-w)(?:=(.*))?$/.exec(flag) : null);
+      if (selector) {
+        const target = selector[2] ?? words[index++];
+        if (target) targets.push(target);
+      } else if (/^-[CF][^-]/.test(flag)) targets.push(flag.slice(2));
+      else if (RECURSIVE_FLAGS.has(flag)) recursive = true;
+    }
+  };
+  readOptions();
+  if (program === "yarn" && words[index] === "workspace") {
+    if (words[index + 1]) targets.push(words[index + 1]);
+    index += 2;
+  }
+  if (["exec", "dlx", "x", "run"].includes(words[index])) { index++; readOptions(); }
+  if (program !== "turbo" && words[index] !== "turbo") return { args: words.slice(index), targets, recursive };
+  if (program !== "turbo") index++;
+  if (words[index] === "run") index++;
+  const args = [];
+  while (index < words.length && words[index] !== "--") {
+    if (words[index].startsWith("-")) readOptions();
+    else args.push(words[index++]);
+  }
+  return { args, targets, recursive: true, turbo: true };
+}
+
+/** Match the explicit config path supplied to a test runner. */
+function selectsConfig(args, matches) {
+  return args.some((word, index) => {
+    const config = /^(?:--config|-c)=(.*)$/.exec(word)?.[1] ??
+      (["--config", "-c"].includes(word) ? args[index + 1] : /^-c[^-]/.test(word) ? word.slice(2) : undefined);
+    return config !== undefined && matches(config);
+  });
+}
+
+const desktopTarget = (target) => DESKTOP_WORKSPACE.test(target) || path.basename(target.replaceAll("\\", "/")) === "desktop";
+
+function directLaunchRisk(program, args, desktop) {
+  if (ELECTRON_BIN.test(program)) return `it runs ${program}`;
+  if (program === "electron-vite" && ["dev", "preview"].includes(args[0])) return `electron-vite ${args[0]} starts Electron`;
+  if (program === "vitest" && selectsConfig(args, config => /electron/i.test(config))) return "it selects an Electron Vitest configuration";
+  if (program === "playwright" && args[0] === "test" && (desktop || selectsConfig(args, config => desktopTarget(path.dirname(config))))) {
+    return "it selects Desktop Playwright tests";
+  }
+  if (COMMAND_LAUNCHERS.has(program)) {
+    const electron = args.find(word => ELECTRON_BIN.test(path.basename(word)));
+    if (electron) return `it runs ${electron}`;
+    if (["npx", "bunx"].includes(program)) {
+      const index = args.findIndex(word => !word.startsWith("-"));
+      if (index >= 0) return directLaunchRisk(path.basename(args[index]), args.slice(index + 1), desktop);
+    }
   }
   return null;
 }
 
-function electronVitestConfig(args) {
-  return args?.some((word, index) => {
-    const config = /^(?:--config|-c)=(.*)$/.exec(word)?.[1] ??
-      (["--config", "-c"].includes(word) ? args[index + 1] : /^-c[^-]/.test(word) ? word.slice(2) : "");
-    return /electron/i.test(config ?? "");
-  });
-}
-
-/** Only one Vitest invocation and an optional directory change qualify for the Desktop node lane. */
-function isNodeVitest(segments) {
-  if (segments.length < 1 || segments.length > 2) return false;
-  if (segments.some(segment => segment.hasSubstitution || segment.controls.length ||
-    segment.argumentInfo?.some(argument => argument.expandable))) return false;
-  const last = segments.at(-1);
-  const args = vitestArgs(last.words);
-  return args?.[0] === "run" && !electronVitestConfig(args) &&
-    (segments.length === 1 || (segments[0].words.length === 2 && segments[0].words[0] === "cd"));
-}
-
-/** Why `argv` run in `cwd` could start Electron, or null; it judges words only, so an opaque script it runs is not read. */
+/** Why a recognized command could start Electron. The workspace scopes launch entry points, not compile or Node work. */
 export function electronLaunchRisk(argv, cwd = process.cwd()) {
-  const segments = payloadSegments(argv);
-  const words = [...argv, ...segments.flatMap(segment => segment.words)];
-  const electron = words.find(word => ELECTRON_BIN.test(path.basename(word)));
-  if (electron) return `it runs ${electron}`;
-  if (segments.some(segment => electronVitestConfig(vitestArgs(segment.words)))) return "it selects an Electron Vitest configuration";
-  if (isNodeVitest(segments)) return null;
-  if (path.basename(cwd) === "desktop") return `it runs in the Desktop directory ${cwd}`;
-  const desktop = words.find(word => DESKTOP_WORD.test(word));
-  if (desktop) return `it names the Desktop workspace (${desktop})`;
-  const lanes = words.filter(word => E2E_SCRIPT.test(word));
-  if (lanes.length && words.some(word => RECURSIVE_RUN.has(word))) return `it runs ${lanes[0]} across workspaces, the Desktop one included`;
+  const root = [path.resolve(cwd)];
+  const directories = new Map([["root", root]]);
+  for (const segment of payloadSegments(argv)) {
+    if (segment.unreachable) continue;
+    let scope = segment.scope;
+    while (scope.includes("/") && !directories.has(scope)) scope = scope.slice(0, scope.lastIndexOf("/"));
+    const inherited = directories.get(scope) ?? root;
+    const locations = segment.chdir ? inherited.map(directory => path.resolve(directory, segment.chdir)) : inherited;
+    if (segment.scopeEntry) directories.set(segment.scope, locations);
+    const [command, ...operands] = segment.words;
+    const program = path.basename(command ?? "");
+    if (["cd", "pushd"].includes(program) && !segment.background) {
+      const target = operands.at(-1);
+      if (target && !target.startsWith("-")) {
+        const next = locations.map(directory => path.resolve(directory, target));
+        directories.set(segment.scope, segment.conditional ? [...new Set([...locations, ...next])] : next);
+      }
+      continue;
+    }
+    const desktop = locations.some(desktopTarget);
+    const direct = directLaunchRisk(program, operands, desktop);
+    if (direct) return direct;
+    if (!PACKAGE_MANAGERS.has(program) && program !== "turbo") continue;
+    const { args, targets, recursive, turbo } = packagePayload(program, segment.words);
+    const [task = "", ...parameters] = args;
+    const selectedDesktop = targets.length ? targets.some(desktopTarget) : desktop;
+    const acrossWorkspaces = recursive && (!targets.length || targets.some(target => /[*?]/.test(target) && !target.startsWith("!")));
+    if (!turbo) {
+      const nested = directLaunchRisk(path.basename(task), parameters, selectedDesktop);
+      if (nested) return nested;
+    }
+    const tasks = turbo ? args : [task];
+    const launch = tasks.find(word => DESKTOP_ALIAS.test(word) || word === "test:e2e:desktop" ||
+      ((selectedDesktop || acrossWorkspaces) && DESKTOP_LAUNCH.test(word)));
+    if (launch) return `it runs the Desktop launch task ${launch}`;
+  }
   return null;
 }
 
