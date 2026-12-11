@@ -21,7 +21,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 ### vibe-closedloop-provider v1.0.19
 
 #### Changed
-- Handoff UI reference: advisory E2E timing findings and Storybook-over-E2E guidance, matching vibe v1.1.142 (ISS-15186, ISS-14079).
+- Handoff UI reference: Desktop inspection in a worktree launches through `pnpm control up desktop --mode e2e` with a throwaway profile, never the developer's own profile (ISS-13910).
 
 ### vibe v1.1.139
 
