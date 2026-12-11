@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { workflowLaneDefinitions } from "../../handoff/scripts/ci-job-shape.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { readOperatorRuling, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
 import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
@@ -25,28 +24,6 @@ export function ghHead(row) { return ghOid(row, 'headRefOid'); }
 /** Read Git from an exact recorded worktree; callers never rely on the coordinator cwd. */
 export function repositoryGit(worktree, args) {
   return execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }).trim();
-}
-
-/** Check a publisher release against full commands from the head's declared workflow and exact-head run rows. */
-export function releaseSuiteProblem(git, base, head, report) {
-  const manifests = git("diff", "--name-only", "--diff-filter=AM", base, head, "--",
-    ":(glob)**/.claude-plugin/plugin.json", ".claude-plugin/plugin.json").split("\n").filter(Boolean);
-  const release = manifests.some(file => {
-    const after = JSON.parse(git("show", `${head}:${file}`)).version;
-    let before;
-    try { before = JSON.parse(git("show", `${base}:${file}`)).version; } catch { /* New plugin manifest. */ }
-    return typeof after === "string" && after !== before;
-  });
-  if (!release) return null;
-  const inventory = report?.targetedInventory;
-  if (inventory?.commit !== head || !Array.isArray(report.testRuns)) return "plugin version bump needs the exact-head release-contract suite report";
-  const policy = JSON.parse(git("show", `${head}:vibe-handoff-paths.json`));
-  const source = policy.laneSource;
-  if (source?.kind !== "github-workflow" || !/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(source.path)) return "release workflow declaration missing";
-  const expected = workflowLaneDefinitions(git("show", `${head}:${source.path}`));
-  const missing = expected.filter(({ name, command }) => !inventory.laneReport?.matches?.some(lane => lane.name === name && lane.command === command)
-    || !report.testRuns.some(run => run.lane === name && run.command === command && run.status === "passed" && run.commit === head));
-  return missing.length ? `missing full release-contract suite evidence: ${missing.map(lane => lane.name).join(", ")}` : null;
 }
 
 /** Use the live PR target, an orchestrator-pinned base, or the repository default before PR creation. */
@@ -130,19 +107,14 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, 
 }
 
 /** Why a writer's declared ready head lacks current visual QA, or null. */
-export function readyVisualQaProblem(row, currentEvidence) {
+export function readyVisualQaProblem(row) {
   if (!row?.ready || row.retiredAt) return null;
   const verdict = row.visualQa;
   if (!verdict?.head || !(verdict.head.startsWith(row.ready) || row.ready.startsWith(verdict.head))) {
     return `no visual QA verdict for ready head ${row.ready}; declare it again with writer --ready <sha> [--visual-qa <findings.json>]`;
   }
   if (!verdict.required) return null;
-  if (verdict.override) {
-    if (currentEvidence && readyVisualOverride(currentEvidence.body, currentEvidence.rulings, row, verdict.head) !== verdict.override) {
-      return "the final PR body and program rulings must still disclose the recorded visual QA exception";
-    }
-    return null;
-  }
+  if (verdict.override) return null;
   try {
     if (JSON.stringify(evidenceFingerprint(verdict.findings.path)) !== JSON.stringify(verdict.findings)) return `visual QA findings ${verdict.findings.path} changed since the ready declaration`;
   } catch { return `visual QA findings for ready head ${row.ready} cannot be read: ${VISUAL_QA_STEP}`; }
@@ -174,7 +146,7 @@ export function unreadyCommits(board, pushed = {}, pullState = (row) => ghOid(ro
         if (!declared.has(sha)) problems.push(`UNREADY-COMMIT ${name} ${sha}: local commit ahead of ${base} was not declared push-ready`);
       }
     } catch {
-      problems.push(`PUSH-READY-UNKNOWN ${name}: cannot inspect local history or resolve its pushed base; restore the worktree/base before pushing`);
+      problems.push(`PUSH-READY-UNKNOWN ${name}: cannot inspect local history or resolve its pushed base`);
     }
   }
   return problems;

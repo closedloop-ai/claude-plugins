@@ -51,6 +51,11 @@ cannot clear the final review.
    executions per minute, rows per execution and peak concurrency. Cite the
    basis for each value. Account for web routes, desktop sync, cron and
    background jobs, per-row loops, offline backfills and repair commands.
+   Verify every recorded offline caller against that graph, including its
+   committed entry point and registration. A route, cron, job, Desktop or
+   service boundary recorded as offline is a blocking finding. Record the
+   Git-relative CLI entry point and its source path to the statement for a
+   genuine offline caller.
    Record batch sizes, retry amplification, schedule overlap and flag state
    where they change load. An on-demand repair can contend with live writers.
    Identify every production caller an incident stop would have to contain
@@ -77,6 +82,8 @@ cannot clear the final review.
    once you have inspected this workload and evidence. A changed manifest
    or cost receipt needs a new review. Carry any authorization or safety
    concern as its own blocking finding.
+   For an offline-only statement, verify each N/A cell's reason under
+   `baseApplicability` or `flagApplicability` against the traced callers.
    [PostgreSQL execution and side effects](https://www.postgresql.org/docs/current/sql-explain.html)
 3. **Read the plans.** Find the node that dominates work. Compare estimated
    and actual rows, rows removed by filters, loops and join strategy at that
@@ -133,4 +140,7 @@ disposition history alongside it.
 
 When rechecking a prior finding, retain its ID and include the exact
 `recheckedCommit` on an advisory finding only when the correction is present
-and verified on the final head.
+and verified on the final head. For private-evidence repairs on the same head,
+describe the verified repair in that finding's `evidence` so the operator can
+review it in the acceptance prompt. The operator can accept a named group of
+rechecked findings in one reply. The advisory recheck alone clears none.

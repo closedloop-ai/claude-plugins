@@ -31,6 +31,9 @@ export function stubClient(replies) {
     request: async (method, params) => {
       calls.push({ method, params });
       const reply = replies[method];
+      if (reply === undefined && (method === 'thread/turns/list' || method === 'thread/items/list')) {
+        throw new Error(`method not found: ${method}`);
+      }
       if (reply === undefined) throw new Error(`unexpected ${method}`);
       return typeof reply === 'function' ? reply(params) : reply;
     },

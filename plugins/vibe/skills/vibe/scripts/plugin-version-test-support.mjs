@@ -91,7 +91,7 @@ if (a[0] === "app-server") {
     if (message.id === "initialize") reply({ result: {} });
     else if (message.id && message.method === "hooks/list") {
       if (s.noHooksList) return reply({ error: { message: "unknown variant \`hooks/list\`" } });
-      const core = s.installed.some((p) => p.name === "vibe-core");
+      const core = !s.noHooksListed && s.installed.some((p) => p.name === "vibe-core");
       reply({ result: { data: [{ cwd: process.cwd(), hooks: core ? [{ key: "vibe-core@closedloop-ai:hooks/hooks.json:pre_tool_use:0:0",
         pluginId: "vibe-core@closedloop-ai", trustStatus: s.hookTrust ?? "trusted", enabled: true }] : [] }] } });
     }

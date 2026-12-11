@@ -30,10 +30,13 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     outcome: { name: "cloud-capabilities", exitCode: 0, stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks })}` }, ...fields,
   });
   const refuses = /desktop-tests.*gardener.*run on L2 \(remote slot heavy\)/;
-  assert.throws(check, { message: "CLOUD_LANES_UNAVAILABLE: desktop-tests (workspace, ports, chromium, chromium1254); gardener (gitUtc) have no current exact environment, account and tooling proof. Run `node plugins/vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json` with `lanes: [{\"name\":\"cloud-capabilities\"}]` on the exact tooling checkout and the same pinned account and environment, or run on L2 (remote slot heavy)" });
+  assert.throws(check, /CLOUD_LANES_UNAVAILABLE: desktop-tests \(workspace, ports, chromium, chromium1254\); gardener \(gitUtc\) have no current exact environment, account and tooling proof.*same pinned account and environment, or run on L2 \(remote slot heavy\)/);
   assert.equal(record(CHECKS), true);
   const ready = check();
   assert.deepEqual(ready.affected.map(({ name }) => name), ["desktop-tests", "gardener"]);
+  for (const age of [32 * 60_000, 6 * 60 * 60_000]) {
+    assert.deepEqual(check({ now: NOW + age }), ready, "the same probe supports later validations without another measurement");
+  }
   const instructions = cloudHostInstruction(ready, { lanes: LANES, commit: "c".repeat(40) });
   assert.match(instructions, /git merge-base --is-ancestor a{40} FETCH_HEAD/);
   // The runner outlasts the Bash tool's 10-minute wait, so it leaves files to poll and the agent may not give up early.
@@ -42,16 +45,15 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(runnerLine, /^node \.git\/vibe-validation-host-a{40}\.mjs '[^\n]+'$/);
   assert.doesNotMatch(runnerLine.slice(runnerLine.lastIndexOf("'") + 1), /[>|&;]/, "nothing follows the plan: no redirect, pipe or chained command");
   assert.doesNotMatch(instructions, />\s*\.git\/vibe-validation-host-[^\s]*\.(?:out|exit)/, "the agent never redirects the runner into its own files");
-  // Setup and the requested lanes are two runner calls, each under the cloud's 30-minute limit for one background task.
-  assert.ok(instructions.split("\n").includes("node .git/vibe-validation-host-" + "a".repeat(40) + ".mjs lanes"), "the second call runs the saved plan's lanes");
-  assert.ok(instructions.indexOf(runnerLine) < instructions.indexOf(".mjs lanes"), "setup comes first");
-  assert.match(instructions, /writes \.git\/vibe-validation-host-a{40}\.mjs\.setup\.out, then its exit code to \.git\/vibe-validation-host-a{40}\.mjs\.setup\.exit; the second runs the requested lanes from the saved plan and writes \.git\/vibe-validation-host-a{40}\.mjs\.out, then \.git\/vibe-validation-host-a{40}\.mjs\.exit/);
-  assert.match(instructions, /Start the second call only after \.git\/vibe-validation-host-a{40}\.mjs\.setup\.exit exists/);
-  assert.match(instructions, /read \.git\/vibe-validation-host-a{40}\.mjs\.progress, which holds each finished step's wall time/);
-  assert.match(instructions, /poll that call's exit file with a foreground `until` loop.*Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing/);
+  const host = `node .git/vibe-validation-host-${"a".repeat(40)}.mjs`;
+  assert.deepEqual(instructions.split("\n").filter(line => line.startsWith(host)), [runnerLine, host + " lanes-0", host + " lanes-1", host + " report"]);
+  assert.match(instructions, /each lanes-N call writes .*\.lanes-N\.exit/);
+  assert.match(instructions, /wait for its exit file with a foreground `until` loop before starting the next call/);
+  assert.match(instructions, /CLOUD_HOST_LANE_FINISHED lines from its .out file/);
+  assert.match(instructions, /report-interrupted` once instead of the remaining phases/);
   assert.match(instructions, /"browser":true/);
   assert.match(instructions, /\"commit\":\"c{40}\"/);
-  const expiresAt = NOW + 30 * 60_000;
+  const expiresAt = NOW + 8 * 60 * 60_000;
   const localTime = new Date(expiresAt).toLocaleString("en-US", {
     year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
   });
@@ -65,6 +67,13 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.throws(() => check({ currentAccount: "other-actor" }), /the signed-in account differs from the pinned account/);
   assert.throws(() => check({ tool: { ...TOOL, ref: "refs/heads/other" } }), /the recorded capability proof is for different tooling.*commit and ref/);
   assert.throws(() => check({ tool: { ...TOOL, commit: "b".repeat(40) } }), /the recorded capability proof is for different tooling/);
+  assert.throws(() => check({ tool: { commit: "b".repeat(40), ref: "refs/heads/new-release" } }), (error) => {
+    assert.match(error.message, /https:\/\/github\.com\/closedloop-ai\/claude-plugins\.git/);
+    assert.match(error.message, /refs\/heads\/new-release/);
+    assert.match(error.message, /b{40}/);
+    assert.match(error.message, /node plugins\/vibe-closedloop\/lib\/vibe\/scripts\/cloud-worker\.mjs validate --request cloud-capabilities-request\.json/);
+    return true;
+  });
   assert.throws(() => check({ environmentId: "env_01Other", pin: { ...PIN, environmentId: "env_01Other" } }), /no capability proof for the requested environment/);
   assert.throws(() => check({ currentAccount: "other-actor", pin: { ...PIN, accountUuid: "other-actor" } }), /no capability proof for the signed-in account/);
   assert.equal(record({ ...CHECKS, chromium: false }), true);
@@ -122,7 +131,7 @@ test("ISS-15068 refuses only dependent lanes and carries the measured namespace 
     assert.doesNotMatch(error.message, /ghp_|docker|unit/);
     return true;
   });
-  assert.throws(() => check({ now: NOW + 31 * 60_000 }), refusal);
+  assert.throws(() => check({ now: NOW + 9 * 60 * 60_000 }), refusal);
   assert.equal(admitCloudEnvironment([docker], inputs), null);
   assert.equal(admitCloudEnvironment([unit], inputs), null);
   assert.equal(record(runtime(true)), true);

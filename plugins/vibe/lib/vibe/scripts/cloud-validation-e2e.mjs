@@ -1,6 +1,6 @@
 import path from "node:path";
 import { WEB_LIST, dockerStartCommand as startDocker, webContainerArgv } from "./cloud-validation-container.mjs";
-import { cloudRecipe } from "./cloud-validation-recipes.mjs";
+import { cloudRecipe, e2eWorkflow } from "./cloud-validation-recipes.mjs";
 import { workflowSuiteSteps } from "./workflow-lane-definitions.mjs";
 const SPEC = /^test\/e2e\/[A-Za-z0-9/_.-]+\.spec\.[cm]?[jt]sx?$/;
 const E2E_INTENT = /(?:\b(?:docker:ensure|e2e:containerized)\b|run-containerized\.sh|(?:^|\s|:)test:e2e\b|\bplaywright\s+test\b|(?:^|[\s"'])e2e\/|\/test\/e2e\/)/i;
@@ -8,6 +8,7 @@ const E2E_INTENT = /(?:\b(?:docker:ensure|e2e:containerized)\b|run-containerized
 const unavailable = (detail) => `{ printf '%s\\n' 'CLOUD_E2E_UNAVAILABLE: ${detail}' >&2; exit 78; }`;
 const DESKTOP_WORKFLOW = ".github/workflows/desktop-e2e-validation.yml";
 const DESKTOP_SUITE = 'xvfb-run -a --server-args="-screen 0 1920x1080x24" pnpm test:e2e';
+const LITERAL_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(?:'([A-Za-z0-9,._+:@%/ -]*)'|"([A-Za-z0-9,._+:@%/ -]*)"|([A-Za-z0-9,._+:@%/-]*))[ \t]+/;
 const quoted = (value) => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
 const note = (line) => `printf '%s\\n' ${quoted(line)} >&2`;
 
@@ -20,7 +21,7 @@ export const dockerStartCommand = (recipe = cloudRecipe) => startDocker(recipe);
  * so a D-Bus session and an unlocked keyring the suite step sets up are kept. A step the cloud cannot run as committed
  * is named on stderr and skipped. Nothing here is hard-coded from one repository: it all comes from the exact commit.
  */
-export function desktopSuiteCommand(workflow, directory, spec) {
+export function desktopSuiteCommand(workflow, directory, spec, selection = {}) {
   let plan;
   try { plan = workflowSuiteSteps(workflow, DESKTOP_SUITE); }
   catch (error) { throw new Error(`CLOUD_E2E_UNAVAILABLE: the exact commit's Desktop workflow cannot be read as CI runs it: ${error.message}`); }
@@ -39,7 +40,7 @@ export function desktopSuiteCommand(workflow, directory, spec) {
     return `${note(`CLOUD_E2E_STEP ${name}`)}; (cd ${quoted(where(dir))} && ${exports.length ? `env ${exports.join(" ")} ` : ""}bash -eo pipefail -c ${quoted(run)}) || exit $?`;
   };
   const parts = plan.before.map((entry) => entry.skip ? note(`CLOUD_E2E_SKIPPED_STEP ${entry.name}: ${entry.skip}`) : step(entry));
-  return [...parts, step({ ...plan.suite, run: suite })].join("; ");
+  return [...parts, step({ ...plan.suite, run: suite, env: { ...plan.suite.env, ...selection } })].join("; ");
 }
 
 export const LANE_INDEX = "__VIBE_LANE_INDEX__";
@@ -63,6 +64,31 @@ export function looksLikeCloudE2E(command) {
   return typeof command === "string" && E2E_INTENT.test(command);
 }
 
+/** Read literal selection variables emitted by the Desktop lane selector. */
+function desktopSelection(command) {
+  const env = {};
+  for (let match; (match = LITERAL_ASSIGNMENT.exec(command));) {
+    const [prefix, key, single, double, bare] = match;
+    if (!cloudRecipe.desktopSelectionEnv?.includes(key)) break;
+    env[key] = single ?? double ?? bare;
+    command = command.slice(prefix.length);
+  }
+  return { command, env };
+}
+
+/** Prefer the dedicated workflow and fall back to the Desktop job in the main E2E workflow. */
+function committedDesktopSuite(readCommitted, directory, spec, selection) {
+  const problems = [];
+  for (const file of [DESKTOP_WORKFLOW, e2eWorkflow].filter(Boolean)) {
+    let workflow;
+    try { workflow = readCommitted(file).toString("utf8"); }
+    catch { problems.push(`${file} is missing`); continue; }
+    try { return desktopSuiteCommand(workflow, directory, spec, selection); }
+    catch (error) { problems.push(`${file}: ${error.message.replace(/^CLOUD_E2E_UNAVAILABLE: /, "")}`); }
+  }
+  throw new Error(`CLOUD_E2E_UNAVAILABLE: no supported Desktop suite in the exact checkout (${problems.join("; ")}). Commit a Desktop job in ${e2eWorkflow ?? DESKTOP_WORKFLOW} with its setup steps and a run step in ${directory} using ${DESKTOP_SUITE} inside the repository's D-Bus and keyring wrapper, then submit that commit.`);
+}
+
 /**
  * Verify a documented E2E lane against exact committed files. Its generated command
  * probes the current cloud VM before any runner starts and never opens a display.
@@ -77,18 +103,16 @@ export function resolveCloudE2ELane(command, readCommitted) {
     return `((${dockerStartCommand()}) && ${WEB_LIST})`;
   }
   const directory = cloudRecipe.desktopRoot;
+  if (!directory || typeof command !== "string") return null;
   const suite = `pnpm --dir ${directory} test:e2e`;
   const prefix = `${suite} `;
-  if (!directory || typeof command !== "string" || (command !== suite && !command.startsWith(prefix))) return null;
+  const { command: entryPoint, env } = desktopSelection(command);
+  if (entryPoint !== suite && !entryPoint.startsWith(prefix)) return null;
   // The bare command is CI's whole suite step, run as committed; any argument must name one spec.
-  const spec = command === suite ? null : specArgument(command.slice(prefix.length), directory);
+  const spec = entryPoint === suite ? null : specArgument(entryPoint.slice(prefix.length), directory);
   if (spec === undefined) return null;
   if (spec) committed(`${directory}/${spec}`);
-  const workflow = committed(DESKTOP_WORKFLOW).toString("utf8");
-  if (!workflow.includes(DESKTOP_SUITE)) {
-    throw new Error("CLOUD_E2E_UNAVAILABLE: the exact commit does not name the supported displayless Desktop workflow");
-  }
-  return `(test "$(uname -s)" = Linux && command -v Xvfb >/dev/null && command -v xvfb-run >/dev/null && command -v xauth >/dev/null || ${unavailable("Desktop E2E requires the repository-supported Linux Xvfb and xauth harness.")}; ${desktopSuiteCommand(workflow, directory, spec)})`;
+  return `(test "$(uname -s)" = Linux && command -v Xvfb >/dev/null && command -v xvfb-run >/dev/null && command -v xauth >/dev/null || ${unavailable("Desktop E2E requires the repository-supported Linux Xvfb and xauth harness.")}; ${committedDesktopSuite(readCommitted, directory, spec, env)})`;
 }
 
 /** The one spec a Desktop lane argument names, relative to the Desktop root, or undefined when it names none. */

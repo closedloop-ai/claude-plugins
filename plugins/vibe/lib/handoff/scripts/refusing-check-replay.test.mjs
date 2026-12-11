@@ -38,7 +38,7 @@ function pluginChange(t) {
 test("class A: a change to a replayed check is refused until a replay against real work on its tree refuses nothing accepted", (t) => {
   const pr = pluginChange(t);
   const check = (bodyText = "") => refusalReplayProblem(pr.worktree, { base: pr.base, head: pr.head, bodyText });
-  assert.match(check() ?? "", /changes refusing checks \(proofGateProblems, pushReadyProofProblems\) that have not been replayed against real work on this head/);
+  assert.match(check() ?? "", /changes refusing checks \(proofGateProblems\) that have not been replayed against real work on this head/);
   const target = longLivedBranch(t);
   target.git("update-ref", "refs/remotes/origin/main", target.main);
   target.git("branch", "pushed", target.pushed);
@@ -46,7 +46,6 @@ test("class A: a change to a replayed check is refused until a replay against re
   recordLanes(target.worktree, target.pushed, CI_LANES.map(({ command }) => command));
   const run = spawnSync(process.execPath, [SCRIPT, "--worktree", pr.worktree, "--target", target.worktree], { encoding: "utf8", env: { ...process.env, CLAUDE_CODE_SESSION_ID: "" } });
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.match(run.stdout, new RegExp(`${target.pushed.slice(0, 12)} .+ pushReadyProofProblems: 0`));
   assert.equal(check(), null);
   const receipt = JSON.parse(readFileSync(pr.receipt, "utf8"));
   writeFileSync(pr.receipt, JSON.stringify({ ...receipt, targets: [{ ...receipt.targets[0], refusals: { ...receipt.targets[0].refusals, proofGateProblems: 551 } }] }));

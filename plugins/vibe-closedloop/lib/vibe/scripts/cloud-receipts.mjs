@@ -8,6 +8,17 @@ import { createHash } from "node:crypto";
 /** A run in one of these states never runs again; its routine may be removed. */
 export const TERMINAL = new Set(["completed", "failed", "canceled", "cancelled", "archived", "abandoned"]);
 
+/** Claude's routine status can say completed while the session worker is still active. */
+export function claudeRunState(run) {
+  const remoteStatus = String(run?.status ?? "").toLowerCase();
+  const workerStatus = String(run?.worker_status ?? "").toLowerCase();
+  const status = remoteStatus === "active" || remoteStatus === "completed" && workerStatus
+    ? workerStatus === "idle" ? "completed" : "running"
+    : remoteStatus;
+  const eventTime = Date.parse(run?.last_event_at);
+  return { status, remoteStatus, ...(Number.isFinite(eventTime) ? { lastEventAt: new Date(eventTime).toISOString() } : {}) };
+}
+
 /** A dispatch receipt's file name for one ticket. */
 export function dispatchReceiptName(ticket) { return `cloud-worker-${ticket.toLowerCase()}.json`; }
 

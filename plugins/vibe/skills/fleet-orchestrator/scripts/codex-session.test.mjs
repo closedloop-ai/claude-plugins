@@ -473,7 +473,7 @@ test('steer targets the active turn and refuses when no turn is running', async 
   await assert.rejects(run(idle, parseCli(['steer', dir, 'none', '--prompt-file', promptFile])), /no session none/);
 });
 
-test('last prints the monitor status line and the newest agent messages across turns', async () => {
+test('last prints the monitor status line and the newest agent messages across turns', async (t) => {
   const thread = {
     turns: [
       { id: 'U1', status: 'completed', items: [{ type: 'agentMessage', text: 'one' }, { type: 'userMessage' }] },
@@ -484,10 +484,38 @@ test('last prints the monitor status line and the newest agent messages across t
   assert.equal(lastMessages('w1', thread, 9).split('\n--- ').length, 4);
   assert.equal(lastMessages('w1', { turns: [] }, 1), 'w1 none 0 -');
   const { dir } = workDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', turns: [] });
   const client = stubClient({ 'thread/read': { thread } });
-  assert.equal(await run(client, parseCli(['last', dir, 'w1'])), 'w1 failed 2 LIMIT\n--- turn U2 failed\nthree');
-  assert.deepEqual(client.calls[0].params, { threadId: 'T1', includeTurns: true });
+  assert.equal(await run(client, parseCli(['last', dir, 'w1']), { control: { identityOf: () => 'test process' } }),
+    'w1 failed 2 LIMIT\n--- turn U2 failed\nthree');
+  assert.deepEqual(client.calls.at(-1).params, { threadId: 'T1', includeTurns: true });
+});
+
+test('last reads an unloaded completed turn without loading the full thread', async (t) => {
+  const { dir } = workDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', turns: [] });
+  const client = stubClient({
+    'thread/read': ({ includeTurns }) => {
+      assert.equal(includeTurns, false);
+      return { thread: { status: { type: 'notLoaded' } } };
+    },
+    'thread/turns/list': ({ itemsView, cursor }) => {
+      assert.equal(itemsView, 'notLoaded');
+      return cursor
+        ? { data: [{ id: 'U1', status: 'completed' }] }
+        : { data: [{ id: 'U2', status: 'completed' }], nextCursor: 'older-turn' };
+    },
+    'thread/items/list': ({ turnId, cursor }) => {
+      if (turnId === 'U1') return { data: [{ item: { type: 'agentMessage', text: 'old answer' } }] };
+      return cursor
+        ? { data: [{ item: { type: 'agentMessage', text: 'final answer' } }] }
+        : { data: [{ item: { id: 'I2', type: 'userMessage' } }], nextCursor: 'older-item' };
+    },
+  });
+  const result = await run(client, parseCli(['last', dir, 'w1', '--count', '2']), { control: { identityOf: () => 'test process' } });
+  assert.match(result, /^w1 completed I2 - LAST "final answer"\n--- turn U1 completed\nold answer\n--- turn U2 completed\nfinal answer$/);
 });
 
 test('a new session refuses a prompt that does not start with $vibe; a saved one takes any prompt', async () => {

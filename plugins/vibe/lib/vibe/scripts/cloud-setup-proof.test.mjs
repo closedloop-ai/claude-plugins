@@ -11,6 +11,8 @@ import { confirmCloudEnvironment, recordRuntimeFromValidation, lastSetupMeasurem
 import { PACKAGE_REPAIR, repairHostPackages } from "./cloud-validation-host.mjs";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
+const STALE_PROOF_AGE_MS = 9 * 60 * 60_000;
+
 test("AC-102 check requires current measured account, environment and every check its setup script installs", (t) => {
   const f = makeHome("vibe-cloud-setup-");
   t.after(f.cleanup);
@@ -53,11 +55,11 @@ test("AC-102 check requires current measured account, environment and every chec
   assert.equal(providerCheck().ok, false, "a previous browser revision cannot satisfy the canonical setup");
   // ISS-15030 AC-1 (operator ruling): a stale proof whose tools were all measured present no longer fails lane-tools or
   // asks for the setup script; it asks only for a fresh capability run. A stale proof with a tool measured false still refuses.
-  record(checks, Date.now() - 31 * 60_000);
+  record(checks, Date.now() - STALE_PROOF_AGE_MS);
   const stale = check().checks.find((entry) => entry.check === "lane-tools");
   assert.equal(stale.ok, null);
   assert.match(stale.detail, /needs a fresh capability run before capability lanes/);
-  record({ ...checks, [setup.checks[0]]: false }, Date.now() - 31 * 60_000);
+  record({ ...checks, [setup.checks[0]]: false }, Date.now() - STALE_PROOF_AGE_MS);
   refused(check());
 });
 
@@ -211,7 +213,7 @@ test("AC-102 completion cannot rebind an unpinned, repinned or old run", (t) => 
   assert.equal(measured(), undefined);
   capture({ accountUuid: "other", environmentId: pin.environmentId });
   assert.equal(measured(), undefined);
-  capture({ ...pin, startedAt: new Date(Date.now() - 31 * 60_000).toISOString() });
+  capture({ ...pin, startedAt: new Date(Date.now() - STALE_PROOF_AGE_MS).toISOString() });
   assert.equal(measured(), undefined);
   capture(pin,[{name:outcome.name,command:"workflow step",workflow:{}}]);
   assert.equal(measured(),undefined);

@@ -40,7 +40,8 @@ import { reloadBlockers } from "./codex-session-reload-blockers.mjs";
 export { reloadBlockers };
 import { listPlugins, OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 
-const { connectViaProxy, daemonSocket, exitAfterTotalTimeout, readThreadState, summarize } = await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
+const { connectViaProxy, daemonSocket, exitAfterTotalTimeout, newestTurnItems, newestTurns, readThreadState, summarize, UNKNOWN_THREAD_METHOD } =
+  await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
 const { assertVibeCreatedWorktree, git, readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 const { experimentBriefProblem } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
@@ -742,10 +743,46 @@ export function lastMessages(name, thread, count) {
   const messages = (thread?.turns ?? [])
     .flatMap((turn) => (turn.items ?? []).filter((item) => item.type === 'agentMessage').map((item) => ({ turn, item })))
     .slice(-count);
-  return [
-    summarize(name, thread),
-    ...messages.map(({ turn, item }) => `--- turn ${turn.id} ${turn.status}\n${item.text ?? ''}`),
-  ].join('\n');
+  return formatLast(summarize(name, thread), messages);
+}
+
+function formatLast(status, messages) {
+  return [status, ...messages.map(({ turn, item }) => `--- turn ${turn.id} ${turn.status}\n${item.text ?? ''}`)].join('\n');
+}
+
+/** Load only enough recent items to answer last. Old servers have only the full-thread read. */
+async function readLast(client, name, threadId, count) {
+  const { thread } = await client.request('thread/read', { threadId, includeTurns: false });
+  const messages = [];
+  let latestTurn, latestMessage, progress = '-';
+  let turnCursor;
+  try {
+    do {
+      const turns = await newestTurns(client, threadId, 10, turnCursor);
+      turnCursor = turns.nextCursor;
+      for (const turn of turns.data) {
+        latestTurn ??= turn;
+        let itemCursor;
+        do {
+          const items = await newestTurnItems(client, threadId, turn.id, itemCursor);
+          if (turn === latestTurn && !itemCursor) progress = items.data[0]?.item?.id ?? '-';
+          for (const { item } of items.data) {
+            if (item?.type !== 'agentMessage') continue;
+            if (turn === latestTurn) latestMessage ??= item;
+            messages.push({ turn, item });
+            if (messages.length === count) {
+              return formatLast(summarize(name, thread, latestTurn, progress, latestMessage), messages.reverse());
+            }
+          }
+          itemCursor = items.nextCursor;
+        } while (itemCursor);
+      }
+    } while (turnCursor);
+  } catch (error) {
+    if (!UNKNOWN_THREAD_METHOD.test(error.message)) throw error;
+    return lastMessages(name, await readThread(client, threadId), count);
+  }
+  return formatLast(summarize(name, thread, latestTurn, progress, latestMessage), messages.reverse());
 }
 
 /** Records the writer stopped or merged, then archives its thread; a running turn is refused before either. */
@@ -882,7 +919,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (options.command === 'reload') return JSON.stringify(await deliverReloadControlled(client, options, dependencies));
   if (options.command === 'last') {
     if (!saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
-    return lastMessages(options.name, await readThread(client, saved.threadId), options.count);
+    return readLast(client, options.name, saved.threadId, options.count);
   }
   if (options.command === 'end') {
     if (!saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);

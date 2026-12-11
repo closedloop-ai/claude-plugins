@@ -4,6 +4,42 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.138
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 210 words longer than v1.1.137. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15823: Accept quoted shell commands and explicit arguments in heavy slots.
+- ISS-15823: Read recent Codex turns without loading the full thread, and report why a remote status read failed.
+- ISS-15823: Name the exact tooling checkout and probe command when cloud capability proof needs refreshing.
+- ISS-15823: Record fleet units with ticket slugs when the helper has no tracker binding.
+- ISS-15823: Report current Codex hook trust after plugin updates, including when Codex cannot verify it.
+- ISS-15823: Reuse cloud capability proof for eight hours with the same pinned account, environment, and tooling commit and ref.
+- Accept the Desktop lane selector's environment assignments and fall back to the committed displayless job in the main E2E workflow (ISS-15823).
+- Keep polling through quiet cloud validation lanes and allow an explicit retry after a completed run publishes no result (ISS-15823).
+- Bound cloud validation routine updates to one attempt and save a retryable failure receipt when the local Claude CLI times out before dispatch (ISS-15823).
+- Split multi-lane cloud validation into bounded batches, checkpoint completed lanes, and require a final publication for success (ISS-15823).
+- Allow Desktop builds, typechecks, and Node-only tests in fleet heavy slots while requiring the displayless harness for Desktop app launches and E2E (ISS-15823).
+- Accept documented, per-statement database measurement omissions for offline-only callers and show the reasons in the check results (ISS-15823).
+- Wait for cloud workers to settle, save a resumable watch when polling stops, and retain partial lane outcomes and live output after an interruption (ISS-15823).
+- Allow one operator reply to accept named same-head database evidence repairs after specialist rechecks, and verify that offline caller entries match the committed source (ISS-15823).
+- Publish bounded lists of cloud lane test failures with counts, error messages and explicit partial or truncation status (ISS-15823).
+
+#### Removed
+
+- ISS-15823: Remove the fleet push check and the evidence records it used. Board readiness warnings are advisory.
+
+### vibe-closedloop-provider v1.0.18
+
+#### Fixed
+
+- Declare the test selection variables accepted by the Desktop cloud lane (ISS-15823).
+
+#### Removed
+
+- ISS-15823: Remove fleet push-check instructions from ClosedLoop worker guidance.
+
 ### vibe v1.1.137
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 507 words longer than v1.1.136. The count excludes the generated ClosedLoop edition.

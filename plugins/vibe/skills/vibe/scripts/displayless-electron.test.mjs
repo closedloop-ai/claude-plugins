@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { electronLaunchRisk, hostPayloadLaunch, NATIVE_DESKTOP_SLOT, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
+import { makeHome } from "./test-fixtures.mjs";
 
 // Shrink-only: the native recipe runs the repository's whole lane runner, whose Desktop legs its plan names (ISS-15294 follow-up).
 const DIRECT_HARNESS_CALLERS = ["skills/vibe/scripts/native-fleet-witness.mjs"];
@@ -13,7 +16,7 @@ const witness = (command) => ["node", "/plugin/skills/vibe/scripts/lane-run-witn
 test("ISS-15294 a payload that could start Electron is named by its words, shell payloads, witness command or directory", () => {
   const desktop = [
     [["pnpm", "--filter", "desktop", "test:e2e"]],
-    [["pnpm", "--filter=@scope/desktop", "test"]],
+    [["pnpm", "--filter=@scope/desktop", "start"]],
     [["pnpm", "--dir", "apps/desktop", "test:e2e"]],
     [["pnpm", "test:e2e:desktop"]],
     [["sh", "-lc", "pnpm --filter desktop test:e2e"]],
@@ -22,19 +25,55 @@ test("ISS-15294 a payload that could start Electron is named by its words, shell
     [["npx", "electron", "."]],
     [["pnpm", "-r", "test:e2e"]],
     [["pnpm", "turbo", "run", "test:e2e"]],
-    [witness("pnpm turbo run test --filter=desktop --force")],
+    [witness("pnpm turbo run test:e2e --filter=desktop --force")],
     [["pnpm", "test:e2e"], "/repo/apps/desktop"],
+    [["pnpm", "desktop:dev"]],
+    [["pnpm", "-C", "apps/desktop", "dev:static"]],
+    [["pnpm", "--filter", "desktop", "exec", "playwright", "test"]],
+    [["pnpm", "exec", "playwright", "test", "--config=apps/desktop/playwright.config.ts"]],
+    [["pnpm", "exec", "electron-vite", "preview"]],
+    [["env", "-C", "apps/desktop", "pnpm", "test:e2e"]],
   ];
   for (const [argv, cwd = "/repo"] of desktop) assert.ok(electronLaunchRisk(argv, cwd), JSON.stringify(argv));
   const plain = [
     ["pnpm", "--filter", "api", "test"],
     ["sh", "-lc", "pnpm --filter api test"],
     ["pnpm", "test:e2e"],
+    ["pnpm", "exec", "playwright", "test", "--config=playwright.config.ts"],
     ["node", "-e", "process.exit(0)"],
     ["bash", "-c", "node /Users/someone/Desktop/project/run.mjs"],
     witness("pnpm turbo run test --filter=api --force"),
+    ["pnpm", "--filter", "desktop", "run", "build"],
+    ["pnpm", "--filter=@scope/desktop", "typecheck"],
+    ["pnpm", "--filter", "desktop", "test:node"],
+    ["pnpm", "--filter", "desktop", "dev:prepare"],
+    ["pnpm", "--filter", "desktop", "exec", "vitest", "run", "--config", "vitest.node.config.ts"],
+    ["pnpm", "--dir", "apps/desktop", "test"],
+    ["pnpm", "exec", "electron-vite", "build"],
+    ["sh", "-c", "cd apps/desktop && pnpm run build && pnpm typecheck"],
+    ["sh", "-c", "echo electron apps/desktop && pnpm test:e2e"],
   ];
   for (const argv of plain) assert.equal(electronLaunchRisk(argv, "/repo"), null, JSON.stringify(argv));
+});
+
+test("heavy-slot preflight allows the Desktop build and node Vitest but refuses Desktop E2E before launch", (t) => {
+  const fixture = makeHome("vibe-desktop-preflight-");
+  t.after(fixture.cleanup);
+  const preload = path.join(fixture.root, "without-harness.cjs");
+  writeFileSync(preload, 'Object.defineProperty(process, "platform", { value: "darwin" });\n');
+  const script = fileURLToPath(new URL("../../fleet-orchestrator/scripts/heavy-payload.mjs", import.meta.url));
+  const preflight = (...argv) => spawnSync(process.execPath,
+    ["--require", preload, script, "--preflight", "--cwd", fixture.root, ...argv], { encoding: "utf8" });
+  for (const argv of [
+    ["pnpm", "--filter", "desktop", "run", "build"],
+    ["pnpm", "--filter", "desktop", "exec", "vitest", "run", "--config", "vitest.node.config.ts"],
+  ]) {
+    const result = preflight(...argv);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const refused = preflight("pnpm", "--filter", "desktop", "run", "test:e2e");
+  assert.equal(refused.status, 78, refused.stderr);
+  assert.match(refused.stderr, /no displayless Linux Electron harness/);
 });
 
 test("ISS-15294 without the harness a plain payload runs directly with its own environment", () => {

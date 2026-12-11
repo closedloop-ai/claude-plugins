@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
@@ -15,10 +16,17 @@ if "$@"; then status=0; else status=$?; fi
 printf '%s\\n' "$status" > "$status_file"
 exit "$status"`;
 
+/** Resolve the single-string shell form on the execution host. An exact executable name takes precedence. */
+function payloadArgv(argv, cwd) {
+  if (argv.length !== 1) return argv;
+  const executable = spawnSync("/bin/sh", ["-c", 'command -v "$1"', "vibe-heavy", argv[0]], { cwd, stdio: "ignore" });
+  return executable.status === 0 ? argv : ["bash", "-c", argv[0]];
+}
+
 /** `--preflight --cwd <dir> <argv...>`: exit 78 before any slot is taken when this host would refuse the payload. */
 function preflight([flag, directory, ...argv]) {
   if (flag !== "--cwd" || !directory || !argv.length) throw new Error("heavy payload preflight needs --cwd <dir> <command...>");
-  const risk = hasDisplaylessElectronHarness() ? null : electronLaunchRisk(argv, directory);
+  const risk = hasDisplaylessElectronHarness() ? null : electronLaunchRisk(payloadArgv(argv, directory), directory);
   if (risk) throw new Error(nativeElectronRefusal(risk));
 }
 
@@ -42,7 +50,7 @@ async function run(argv) {
 try {
   const argv = process.argv.slice(2);
   if (argv[0] === "--preflight") preflight(argv.slice(1));
-  else await run(argv);
+  else await run(payloadArgv(argv, process.cwd()));
 } catch (error) {
   process.stderr.write(`fleet: ${error.message}\n`);
   process.exitCode = 78;

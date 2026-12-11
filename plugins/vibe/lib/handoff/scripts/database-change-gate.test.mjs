@@ -102,6 +102,138 @@ test("requires complete workload and base/head by OFF/ON cost evidence for the s
   assert.match(checkDatabaseChange({ ...input, ...incomplete }).problems.join("\n"), /account-read.*head.*on/i);
 });
 
+const baseApplicability = "No changed direct SQL to compare. Existing delegated queries retain their text and production callers.";
+const flagApplicability = "No production feature flag controls this statement. --scale is a local command argument.";
+
+function offlineEvidence(t) {
+  const input = history(t, { "README.md": "fixture" }, {
+    "scripts/local-report.ts": "export const report = () => client.account.findMany({ take: 2 });",
+  });
+  const { workload, cost } = evidence(input);
+  const statement = workload.statements[0];
+  const [hotCaller] = statement.callers;
+  Object.assign(statement, { file: "scripts/local-report.ts", baseApplicability, flagApplicability,
+    callers: [{ ...hotCaller, id: "cli", entryPoint: "scripts/local-report.ts:main", kind: "offline", evidence: "manual CLI invocation" }] });
+  return { input, workload, cost: { base: cost.base, head: cost.head, measurements: [], applicability: "Local reporting command" }, hotCaller };
+}
+
+test("reports offline base and flag cells as N/A with the statement's reasons", async t => {
+  const { input, workload, cost } = offlineEvidence(t);
+  const result = checkDatabaseChange({ ...input, workload, cost, requiredFlag: "query-switch" });
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.costApplicability, cost.applicability);
+  assert.deepEqual(result.notApplicable, ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
+    statement: "account-read", version, flagState, status: "N/A",
+    reason: version === "base" ? baseApplicability : flagApplicability,
+  }))));
+
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const publication = databasePublicationProblems({ ...input, worktree, binding: null,
+    read: () => ({ workload, cost }), policy: { flag: "query-switch" } });
+  assert.deepEqual(publication.problems, []);
+  assert.deepEqual(publication.notApplicable, result.notApplicable);
+  assert.equal(publication.costApplicability, cost.applicability);
+});
+
+test("an offline caller alongside a hot caller still requires the full measurement matrix", t => {
+  const { input, workload, cost, hotCaller } = offlineEvidence(t);
+  workload.statements[0].callers.push(hotCaller);
+  const result = checkDatabaseChange({ ...input, workload, cost });
+  assert.equal(result.problems.length, 4);
+  assert.deepEqual(result.notApplicable, []);
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: evidence(input).cost }).problems, []);
+});
+
+test("an offline statement needs a non-empty reason on each omitted dimension, and submitted cells still need plans", t => {
+  const { input, workload, cost } = offlineEvidence(t);
+  for (const [field, version] of [["baseApplicability", "base"], ["flagApplicability", "head"]]) {
+    const incomplete = structuredClone(workload);
+    incomplete.statements[0][field] = " \t";
+    const result = checkDatabaseChange({ ...input, workload: incomplete, cost });
+    assert.equal(result.problems.length, 2);
+    assert.ok(result.problems.every(problem => problem.includes(`${version} flag`) && problem.includes(field)));
+  }
+  assert.deepEqual(checkDatabaseChange({ ...input, workload }).problems, []);
+  const invalid = { ...cost, measurements: [{ statement: "account-read", version: "head", flagState: "on" }] };
+  assert.match(checkDatabaseChange({ ...input, workload, cost: invalid }).problems[0], /head flag on/i);
+});
+
+test("schema, live paths and a changed schedule still need full measurements even when called offline", t => {
+  const { workload, cost } = offlineEvidence(t);
+  const sql = "export const report = () => client.account.findMany({ take: 2 });";
+  for (const [file, before, after] of [
+    ["db/schema.prisma", "model Account { id Int @id }", "model Account { id Int @id email String }"],
+    ["src/route.ts", "export const old = 1;", sql],
+    ["src/cron/daily.ts", "export const old = 1;", sql],
+    ["src/jobs/invoices.ts", "export const old = 1;", sql],
+    ["db/migrations/add-index.sql", "SELECT id FROM accounts", "SELECT email FROM accounts"],
+    ["apps/desktop/src/sync.ts", "export const old = 1;", sql],
+    ["vercel.json", '{"crons":[]}', '{"crons":[{"path":"/tick","schedule":"* * * * *"}]}'],
+  ]) {
+    const input = history(t, { [file]: before, "scripts/local-report.ts": `import '../${file}';` }, { [file]: after });
+    Object.assign(workload, { base: input.base, head: input.head });
+    workload.statements[0].file = file;
+    const result = checkDatabaseChange({ ...input, workload, cost });
+    assert.equal(result.costProblems.length, 4, `${file}: ${result.problems.join(", ")}`);
+    assert.deepEqual(result.notApplicable, []);
+  }
+});
+
+test("blocks a production entry point mislabeled as offline even with a complete cost receipt", t => {
+  const { workload } = offlineEvidence(t);
+  for (const [entry, source] of [
+    ["src/http/route.ts", "import { report } from '../../scripts/local-report'; export const GET = report;"],
+    ["apps/service/api.ts", "import { report } from '../../scripts/local-report'; export const serve = report;"],
+    ["src/api.ts", "import { report } from '../scripts/local-report'; router.get('/report', report);"],
+  ]) {
+    const input = history(t, { [entry]: source }, {
+      "scripts/local-report.ts": "export const report = () => client.account.findMany({ take: 2 });",
+    });
+    Object.assign(workload, { base: input.base, head: input.head });
+    workload.statements[0].callers[0].entryPoint = `${entry}:entry`;
+    const result = checkDatabaseChange({ ...input, workload, cost: evidence(input).cost });
+    assert.match(result.problems.join("\n"), /records .* as offline, but it is a live entry point/);
+    assert.deepEqual(result.notApplicable, []);
+  }
+});
+
+test("one exact operator reply clears only the named same-head database rechecks", async t => {
+  const { databaseFindingProblems, databasePublicationProblems } = await import("./database-publication.mjs");
+  const { captureReviewReceipt } = await import("./review-receipts.mjs");
+  const { committedSourceIdentity } = await import("../../vibe/scripts/tested-head.mjs");
+  const input = history(t, { "src/read.ts": "export const limit = 1;" },
+    { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const source = committedSourceIdentity(worktree, input.head);
+  const gitDir = input.git("rev-parse", "--absolute-git-dir").trim();
+  const resultFile = path.join(gitDir, "database-result.json");
+  const tracePath = path.join(gitDir, "database-trace.jsonl");
+  const role = "vibe-database-reviewer", sessionId = "database-review-fixture";
+  const ids = ["first", "second", "unlisted"];
+  writeFileSync(tracePath, JSON.stringify({ type: "result", session_id: sessionId }) + "\n");
+  writeFileSync(resultFile, JSON.stringify({ runtime: "claude", agentName: role, status: "DONE", source, worktree, sessionId,
+    requestId: "fixture-request", tracePath, graphToolAliases: [], data: { findings: ids.map(id => ({ id, blocking: true,
+      evidence: `Missing private evidence for ${id}`, premises: [{ claim: "a measurement is missing",
+        evidence: { kind: "command", command: "database check", result: "measurement missing" } }] })) } }));
+  captureReviewReceipt({ worktree, resultFile, role, outFile: path.join(gitDir, "database-receipt.json") });
+  const data = { ...evidence(input), dispositions: [{ kind: "accepted", ids: ["second", "first"], reason: "private evidence repaired" }] };
+  const publication = databasePublicationProblems({ ...input, worktree, binding: null, read: () => data, policy: {} });
+  const findings = [{ role, id: publication.reviewFinding, blocking: false }, ...ids.map(id => ({ role, id, blocking: false,
+    recheckedCommit: input.head, evidence: `Rechecked the repaired ${id} measurement` }))];
+  const prompt = databaseFindingProblems(worktree, { source, findings }, publication, { verifyReply: () => null });
+  assert.ok(ids.every(id => prompt.some(problem => problem.includes(`blocking database finding ${id}`))));
+  assert.match(prompt.join("\n"), /first — Rechecked the repaired first measurement/);
+  assert.match(prompt.join("\n"), /second — Rechecked the repaired second measurement/);
+  const reply = `Accept database findings ${input.head} [first, second] ${publication.reviewFinding}: private evidence repaired`;
+  const cleared = databaseFindingProblems(worktree, { source, findings }, publication, { verifyReply: (_program, text) => text === reply });
+  assert.equal(cleared.filter(problem => /blocking database finding/.test(problem)).length, 1);
+  assert.match(cleared.join("\n"), /blocking database finding unlisted/);
+  const unchecked = databaseFindingProblems(worktree, { source, findings: findings.filter(item => item.id !== "second") }, publication,
+    { verifyReply: () => assert.fail("an unverified recheck cannot authorize a group") });
+  assert.match(unchecked.join("\n"), /blocking database finding second/);
+});
+
 test("the database check reads private evidence and an exact operator reply before accepting a recorded cost exception", async t => {
   const { databasePublicationProblems, databaseEvidencePath, databaseFindingProblems } = await import("./database-publication.mjs");
   const input = history(t, { "src/read.ts": "export const limit = 1;" },

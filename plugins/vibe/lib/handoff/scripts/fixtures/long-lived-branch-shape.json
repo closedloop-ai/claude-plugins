@@ -1,5 +1,5 @@
 {
-  "about": "A three-week branch the push-check refused on 2026-12-02, reduced to its shape: counts, and days relative to the 2026-12-01 mutation-proof ruling. Its tests were pushed before the check existed.",
+  "about": "A three-week branch reduced to counts and days relative to the 2026-12-01 mutation-proof ruling. Its older tests predate the ruling.",
   "inherited": {
     "caseFiles": 225,
     "cases": 495,

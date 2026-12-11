@@ -1,6 +1,6 @@
 // Surface the whole lanes owed for a pull request head containing the fetched default branch.
 // Workflow repositories declare their jobs in vibe-handoff-paths.json. pnpm/Turbo workspaces declare package tests
-// and compatibility scripts in their manifests. Focused tests remain useful for development and push checks warn.
+// and compatibility scripts in their manifests. Focused tests remain useful for development.
 //
 // Usage: full-ci-check.mjs report --worktree <path> writes the reports pre-pr-lanes.mjs takes with --report and prints
 //        one UNRUN line per missing lane. Run package lanes on an allowed host with pre-pr-lanes.mjs run, or use
@@ -25,15 +25,6 @@ import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mj
 import { nativeReceiptCoversPackage, verifiedNativeReceipts, workflowReceiptPasses } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-
-// The operator's 2026-12-02 9:10 PM CST ruling requires adequate testing before PR create.
-// The 11:58 PM CST ruling makes full CI and e2e checks advisory on existing PRs.
-export const FULL_CI_GATE_SINCE = "2026-12-03T03:10:00Z";
-
-/** Whether push-check asks the pre-PR checks of a row whose pull request was created at `createdAt` (null: none yet). */
-export function pushCheckAsksPrePrChecks(createdAt) {
-  return createdAt !== null && Date.parse(createdAt) >= Date.parse(FULL_CI_GATE_SINCE);
-}
 
 /** The override check name: `Vibe gate override: <ticket>: ci lanes: <reason quoting the ruling>`. */
 export const CI_LANES_OVERRIDE = "ci lanes";
@@ -230,7 +221,7 @@ export function prCiLaneStatus(worktree, head, options) {
   };
 }
 
-/** The push-check advisory. It only reads bodyText when CI evidence is missing. */
+/** Describe missing CI evidence for a pull request head. Read bodyText only when evidence is missing. */
 export function fullCiProblem(worktree, head, { bodyText = "", binding = null, branch } = {}) {
   const { problem, missing: unrun } = workflowLaneStatus(worktree, head, { bodyText, binding, branch });
   if (problem) return problem;

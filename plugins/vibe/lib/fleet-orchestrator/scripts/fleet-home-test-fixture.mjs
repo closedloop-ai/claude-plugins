@@ -2,9 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FLEET_HOME_ENTRY = new URL('./fleet-home.mjs', import.meta.url).href;
+// Binding and command tests exercise the real CLI main. Scheduling has its own tests, so do not
+// start worker-check.mjs loop here: it would keep writing the program heartbeat during teardown.
+const CLI = `import { main } from ${JSON.stringify(FLEET_HOME_ENTRY)};
+try { process.exit(main(process.argv.slice(1), process.env, { spawnLoop: () => process.pid })); }
+catch (error) { process.stderr.write(error.message + '\\n'); process.exit(2); }`;
 // Cases run outside any chat (no harness ids) with a private HOME, so the chat bindings fleet-home.mjs writes
 // never reach the real ~/.vibe-hook-scope; a case that tests a chat passes its id in `env`.
 export const TEST_HOME = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'fleet-home-user-')));
@@ -16,11 +19,11 @@ export const outsideChat = (env) => {
   Reflect.deleteProperty(base, 'FLEET_HOME');
   return { ...base, ...env };
 };
-export const run = (args, env = {}) => spawnSync(process.execPath, [path.join(HERE, 'fleet-home.mjs'), ...args], { encoding: 'utf8', env: outsideChat(env) });
+export const run = (args, env = {}) => spawnSync(process.execPath, ['--input-type=module', '-e', CLI, '--', ...args],
+  { encoding: 'utf8', env: outsideChat(env) });
 export const tempRoot = (t) => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'fleet-home-')));
-  // A start or resume run in a chat starts the program's worker-check loop, which may be writing its heartbeat here.
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
 

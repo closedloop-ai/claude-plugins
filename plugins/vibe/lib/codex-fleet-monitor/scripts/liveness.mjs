@@ -263,7 +263,7 @@ export function parseSession(spec, dir) {
 }
 
 /**
- * The default turn and progress read a full thread (`includeTurns`), as fleet-orchestrator's `last` does.
+ * When a caller has a full thread (`includeTurns`), the defaults derive the turn and progress from it.
  * A completed turn reads the same whether the App Server still holds the thread (`idle`) or has unloaded
  * it (`notLoaded`), so a finished writer is IDLE with its final message either way.
  */
@@ -308,7 +308,17 @@ export function needsReply(text) {
 
 const ASKING = /\b(?:permission|authori[sz](?:e|ation)|approval|approve|may i|shall i|should i|do you want)\b/i;
 
-const UNKNOWN_METHOD = /unknown variant|method not found/i;
+export const UNKNOWN_THREAD_METHOD = /unknown variant|method not found/i;
+
+/** Read a page of the newest turn metadata without loading any items. */
+export function newestTurns(client, threadId, limit, cursor) {
+  return client.request('thread/turns/list', { threadId, limit, ...(cursor ? { cursor } : {}), sortDirection: 'desc', itemsView: 'notLoaded' });
+}
+
+/** Read one page of turn items in newest-first order. */
+export function newestTurnItems(client, threadId, turnId, cursor) {
+  return client.request('thread/items/list', { threadId, turnId, limit: 20, ...(cursor ? { cursor } : {}), sortDirection: 'desc' });
+}
 
 /**
  * A thread's status and last turn without its history: `thread/read` without turns, then `thread/turns/list`
@@ -319,16 +329,16 @@ export async function readThreadState(client, threadId, { progress = false } = {
   const { thread } = await client.request('thread/read', { threadId, includeTurns: false });
   let turns;
   try {
-    turns = await client.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+    turns = await newestTurns(client, threadId, 1);
   } catch (error) {
-    if (!UNKNOWN_METHOD.test(error.message)) throw error;
+    if (!UNKNOWN_THREAD_METHOD.test(error.message)) throw error;
     const full = (await client.request('thread/read', { threadId, includeTurns: true })).thread;
     const turn = (full?.turns ?? []).at(-1) ?? null;
     return { thread, turn, progress: String((turn?.items ?? []).length), lastItem: [...(turn?.items ?? [])].reverse().find((item) => item?.type === 'agentMessage') };
   }
   const turn = turns?.data?.[0] ?? null;
   if (!progress || !turn) return { thread, turn, progress: '-', lastItem: null };
-  const items = await client.request('thread/items/list', { threadId, turnId: turn.id, limit: 20, sortDirection: 'desc' });
+  const items = await newestTurnItems(client, threadId, turn.id);
   const loaded = (items?.data ?? []).map((entry) => entry.item);
   return { thread, turn, progress: loaded[0]?.id ?? '-', lastItem: loaded.find((item) => item?.type === 'agentMessage') };
 }

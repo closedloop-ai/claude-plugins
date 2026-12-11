@@ -26,7 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { acquire, release } from "./e2e-lock.mjs";
-import { legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
+import { claudeRunState, legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
 import { checkEnvironmentPin, claudeIdentity, currentClaudeIdentity } from "./cloud-account-pin.mjs";
@@ -254,15 +254,9 @@ function sameSlot(left, right) {
   return left.accountUuid === right.accountUuid && left.environmentId === right.environmentId && left.slot === right.slot;
 }
 
-/** A provider run can remain visible as active after its worker has finished. */
-function terminalRoutineRun(run) {
-  return ["completed", "failed", "canceled", "cancelled", "archived"].includes(run?.status)
-    || run?.status === "active" && run.worker_status === "idle";
-}
-
 function providerRoutineIdle(remote, id) {
   try {
-    for (const run of routineRuns(remote, id, { complete: true })) if (!terminalRoutineRun(run)) return false;
+    for (const run of routineRuns(remote, id, { complete: true })) if (!TERMINAL.has(claudeRunState(run).status)) return false;
     return true;
   } catch (error) { return error?.httpStatus === 404; }
 }
@@ -281,7 +275,8 @@ function routineBusy(ledger, id, { home, remote }) {
   for (const run of ledger.runs.filter(row => row.routineId === id && row.status === "started")) {
     let observed;
     try { observed = findRun(remote, id, run.runId); } catch { return true; }
-    if (terminalRoutineRun(observed)) run.status = observed.status === "active" ? "completed" : observed.status;
+    const { status } = claudeRunState(observed);
+    if (TERMINAL.has(status)) run.status = status;
     else return true;
   }
   return false;

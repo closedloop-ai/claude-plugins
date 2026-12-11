@@ -7,7 +7,7 @@ import test from "node:test";
 import { E2E_LANE_OVERRIDE, e2eGateProblems, notRunE2eProblems, notRunE2eSurfaces } from "./e2e-gate-check.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
 import { NOT_RUN_NO_DESKTOP_HARNESS } from "../../../skills/vibe/scripts/pre-pr-lanes.mjs";
-import { bindProviderInProcess, PROVIDER_BINDING, SYMPHONY_REMOTE } from "../../../skills/vibe/scripts/test-fixtures.mjs";
+import { PROVIDER_BINDING, SYMPHONY_REMOTE } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 
 // The not-run line of a pull request that opened with its required browser lane unrun and turned main red.
 const NOT_RUN_LINE = "- Not run locally: the rest of the turbo packages the selector names, full web and Desktop e2e, api integration and compatibility, and test:ci (named by mention only).";
@@ -80,19 +80,6 @@ test("9(b) through the real requirement: a change that owes both whole e2e lanes
   writeFileSync(path.join(other.gitDir, LANE_RECORDS_FILE), JSON.stringify({ schema: 1, lanes: [] }));
   assert.deepEqual(e2eGateProblems(other.worktree, { base: other.base, head: other.head, binding: PROVIDER_BINDING }), [],
     "a repository no provider declares owes nothing, and its lane records, here an older runs file, are never read");
-});
-
-test("push-check lets a post-cutoff PR head through with a warning when e2e receipts are absent", async (t) => {
-  bindProviderInProcess((clean) => t.after(clean));
-  const { pushProofLines } = await import("../../../skills/fleet-orchestrator/scripts/push-proof.mjs");
-  const { pushCheckAsksPrePrChecks } = await import("./full-ci-check.mjs");
-  const { worktree, base, head, gitDir } = unnarrowable(t);
-  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ status: "active", flagKeys: { surfaces: [] } }));
-  const outcome = pushProofLines("writer", { worktree, branch: "feature", pr: 7 }, {
-    head, trustedBase: () => base, published: () => head, prePrChecks: pushCheckAsksPrePrChecks("2026-12-03T03:11:00Z"),
-  });
-  assert.deepEqual(outcome.refuse, []);
-  assert.match(outcome.notes.join("\n"), /^E2E-NOT-RUN writer .*required web e2e lane/m);
 });
 
 test("9(b) a Desktop lane this machine recorded not-run satisfies nothing, and the refusal says where it runs", (t) => {

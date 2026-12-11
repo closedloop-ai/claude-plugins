@@ -182,7 +182,7 @@ jobs:
 `;
 
 /** Use only a synthetic committed runner and stub capability commands. A lane cannot open a browser or Docker. */
-function fixture(t) {
+function fixture(t, workflowFile = ".github/workflows/desktop-e2e-validation.yml") {
   const f = makeHome("vibe-cloud-e2e-");
   t.after(f.cleanup);
   const worktree = path.join(f.root, "repo");
@@ -191,7 +191,7 @@ function fixture(t) {
     "e2e/small.spec.ts": "export {};\n",
     "e2e/checks/other.spec.ts": "export {};\n",
     [desktopPath]: "export {};\n",
-    ".github/workflows/desktop-e2e-validation.yml": DESKTOP_WORKFLOW,
+    ...(workflowFile ? { [workflowFile]: DESKTOP_WORKFLOW } : {}),
     "e2e/run-containerized.sh": "#!/bin/sh\nprintf '%s\\n' SAFE-WEB-RUNNER\n",
   } });
   chmodSync(path.join(worktree, "e2e/run-containerized.sh"), 0o755);
@@ -328,6 +328,39 @@ test("ISS-15038 the bare Desktop suite command runs CI's whole suite step, unnar
   for (const argv of ["pnpm --dir apps/desktop test:e2e ", "pnpm --dir apps/desktop test:e2e --workers=4"]) {
     assert.throws(() => validateValidationRequest(f.request(argv)), /Cloud E2E lanes/);
   }
+});
+
+test("the Desktop lane selector command runs the main E2E workflow's committed displayless job", (t) => {
+  const f = fixture(t, ".github/workflows/e2e-test.yml");
+  for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
+  f.command("uname", "printf '%s\\n' Linux");
+  f.command("pnpm", "printf '%s [%s] [%s]\\n' \"$*\" \"${DESKTOP_E2E_SMOKE_TAG-unset}\" \"${DESKTOP_E2E_CHANGED_SPECS-unset}\"");
+  for (const [prefix, expected] of [
+    ["DESKTOP_E2E_SMOKE_TAG='' DESKTOP_E2E_CHANGED_SPECS=''", "[] []"],
+    ['DESKTOP_E2E_SMOKE_TAG=@smoke DESKTOP_E2E_CHANGED_SPECS="one.spec.ts two.spec.ts"', "[@smoke] [one.spec.ts two.spec.ts]"],
+  ]) {
+    const lane = validationLanes(f.request(prefix + " pnpm --dir apps/desktop test:e2e")).lanes[0];
+    assert.ok(lane.prerequisites.capabilities.includes("display"));
+    const run = f.run(lane.cloudE2E);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.stdout.trim().split("\n"), [
+      "electron-check [unset] [unset]", "build [unset] [unset]", "DBUS-SESSION", "KEYRING-UNLOCKED",
+      "SAFE-DISPLAYLESS-RUNNER", "test:e2e " + expected,
+    ]);
+  }
+  for (const prefix of ["BASH_ENV=/tmp/example", "DESKTOP_E2E_SMOKE_TAG='$(example)'"]) {
+    assert.throws(() => validateValidationRequest(f.request(prefix + " pnpm --dir apps/desktop test:e2e")), /Cloud E2E lanes/);
+  }
+});
+
+test("submit names the missing committed Desktop harness and how to supply it", (t) => {
+  const f = fixture(t, null);
+  assert.throws(() => validateValidationRequest(f.request("pnpm --dir apps/desktop test:e2e")), (error) => {
+    assert.match(error.message, /CLOUD_E2E_UNAVAILABLE.*\.github\/workflows\/desktop-e2e-validation\.yml is missing/);
+    assert.match(error.message, /\.github\/workflows\/e2e-test\.yml is missing/);
+    assert.match(error.message, /Commit a Desktop job.*apps\/desktop.*xvfb-run.*then submit that commit/);
+    return true;
+  });
 });
 
 test("ISS-14874 AC-4 a Desktop lane from the real workflow layout skips its runner-file and multi-line apt steps and reaches the suite", (t) => {

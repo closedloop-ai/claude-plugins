@@ -41,8 +41,7 @@ uncommitted work until push-ready: selected checks, independent review and
 verification accept the complete diff before ROOT commits. Grader/review fixes
 never need checkpoint commits. Report HEAD plus diff/tree hashes from
 `tested-head.mjs source <worktree>`; fleet writers declare `--ready <sha>`
-through the existing board rule (fleet-orchestrator, Monitoring), where the
-operator's push-ready ruling is cited once. Freeze that final tested head: after
+through the existing board rule (fleet-orchestrator, Monitoring). Freeze that final tested head: after
 its checks pass, change nothing, an amend or recommit included, except a fix that
 reruns the checks it affects; earlier lane evidence carries to the new tree only
 through the verified unaffected-input carry.
@@ -480,7 +479,7 @@ Throughout:
   not safe preview publication with its explicit preparation evidence. The
   Desktop Electron lane never runs on a vibe machine: the executor returns it
   under `e2eLeftForCi`, and it does not hold `requiredE2eComplete`. That
-  not-run record satisfies nothing at handoff, push-check or PR create: the
+  not-run record satisfies nothing at handoff or PR create: the
   lane runs in cloud validation or on the heavy host first.
 
 Compare actual source and behavior against the same session decision table's

@@ -395,7 +395,7 @@ export const ALWAYS_LOADED_RULES = Object.freeze([
   { id: "writer-acceptance-gate", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /A writer starts only once its plan holds a numbered acceptance-criteria list/ },
   { id: "running-app-check", file: "plugins/vibe/skills/handoff/SKILL.md", pattern: /^### Running app verification$/m },
   { id: "never-force-push", file: "plugins/vibe/skills/vibe/SKILL.md", pattern: /Never force-push; this covers every remote/ },
-  { id: "push-ready-protocol", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /Push only a declared push-ready head/ },
+  { id: "fleet-ready-head-reporting", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /`writer --ready <sha>`[^\n]*`UNREADY-COMMIT`[^\n]*`PUSH-READY-UNKNOWN`/ },
   { id: "kill-guard", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /kill-guard\.mjs` refuses the rest/ },
   { id: "heavy-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /Run heavy checks .* slot heavy/s },
   { id: "e2e-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /shared e2e stack .* machine-wide e2e lock/s },
