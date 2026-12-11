@@ -112,3 +112,10 @@ export async function withValidationReportLock(file, action) {
   try { return await action(); }
   finally { release(lock, owner); }
 }
+/** A compact machine result can arrive without the supplemental record that describes a failed test. */
+export function withFailureDiagnosticStatus(lane, sessionId) {
+  if (!Number.isInteger(lane.exitCode) || lane.exitCode === 0 ||
+      (lane.firstFailure?.test && lane.firstFailure.error && (lane.stdoutTail?.trim() || lane.stderrTail?.trim() || lane.tail?.trim()))) return lane;
+  const privateStreams = lane.privateStreams ?? (lane.combinedOutput ? { combined: lane.combinedOutput } : {});
+  return { ...lane, diagnosticUnavailable: { status: "unavailable", sessionId: sessionId ?? null, privateStreams } };
+}

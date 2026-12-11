@@ -382,7 +382,8 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   const fixture = makeHome("outcome-writer-");
   t.after(fixture.cleanup);
   const worktree = join(fixture.root, "checkout");
-  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git",
+    files: { "package.json": JSON.stringify({ scripts: { "e2e:containerized": "e2e/run-containerized.sh" } }) } });
   const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
   git(worktree, ["config", "--unset", rewrite], fixture.home);
   const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
@@ -469,21 +470,26 @@ test("standalone reporter hashes both real streams and emits only the canonical 
 
   const artifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json",
     branch: "vibe-validation-results/failed-lane" };
+  const webLane = { name: "web-smoke", command: "pnpm e2e:containerized -- --grep @smoke" };
+  const webRequest = { ...request, lanes: [webLane], resultArtifact: artifact };
+  writeFileSync(join(dir, "0.stdout"), "container log output\n".repeat(130_000) + "1 failed\n");
+  writeFileSync(join(dir, "0.stderr"), "container warnings\n".repeat(1200) + `API_TOKEN=${secret}\n`);
+  writeFileSync(join(dir, "0.json"), JSON.stringify({ name: webLane.name, exitCode: 1 }));
   writeFileSync(join(dir, "0.playwright-0.json"), JSON.stringify({
     stats: { expected: 4, unexpected: 1, flaky: 0, skipped: 0 },
     config: { authorization: secret },
     suites: [{ title: "Checkout", specs: [{ file: "e2e/checkout.spec.ts", title: "rejects a stale checkout",
       tests: [{ status: "unexpected", projectName: "chromium", results: [{ status: "failed",
-        errors: [{ message: "AssertionError: expected checkout to be fresh" }],
+        errors: [{ message: `AssertionError: expected checkout to be fresh (${secret})` }],
         attachments: [{ path: "/private/screenshot.png" }] }] }] }] }],
   }));
   const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
   const invoke = (source, args) => execFileSync(process.execPath, ["--input-type=module", "-e", source, ...args], {
-    cwd: worktree, encoding: "utf8", env: { ...env, CLAUDE_CODE_REMOTE: "true" }, stdio: ["ignore", "pipe", "pipe"],
+    cwd: worktree, encoding: "utf8", env: { ...env, CLAUDE_CODE_REMOTE: "true", API_TOKEN: secret }, stdio: ["ignore", "pipe", "pipe"],
   });
   const report = invoke(`import { machineOutcomes } from ${JSON.stringify(writer)};
     console.log(JSON.stringify(machineOutcomes(JSON.parse(process.argv[1]), process.argv[2])))`,
-    [JSON.stringify({ ...spec, artifact }), dir]);
+    [JSON.stringify({ ...spec, names: [webLane.name], artifact }), dir]);
   const origin = join(fixture.root, "results.git");
   const gitAt = (...args) => git(worktree, args, fixture.home);
   gitAt("init", "--bare", origin);
@@ -495,15 +501,32 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   const artifactContents = gitAt("--git-dir", origin, "show", `${artifact.branch}:${artifact.path}`);
   assert.doesNotMatch(artifactContents, new RegExp(secret));
   assert.doesNotMatch(artifactContents, /screenshot\.png|authorization/);
-  const imported = parseValidationResult("", { ...request, resultArtifact: artifact }, { requestKey: key }).lanes[0];
-  assert.match(imported.stdoutTail, /refuses a stale turn/);
-  assert.match(imported.stdoutTail, /preserves the live turn/);
+  const sessionId = "cse_playwright_fixture";
+  const imported = parseValidationResult("", webRequest,
+    { requestKey: key, managedHost: true, sessionId }).lanes[0];
+  assert.equal(imported.name, webLane.name);
+  assert.match(imported.stdoutTail, /1 failed/);
   assert.match(imported.stderrTail, /redacted/);
   assert.equal(imported.playwrightReports.gate.failed, 1);
   assert.deepEqual(imported.playwrightReports.gate.failures, [{
     test: "[chromium] › e2e/checkout.spec.ts › Checkout › rejects a stale checkout",
-    error: "AssertionError: expected checkout to be fresh",
+    error: "AssertionError: expected checkout to be fresh (<redacted>)",
   }]);
+  assert.deepEqual(imported.firstFailure, imported.playwrightReports.gate.failures[0]);
+  assert.equal(imported.firstError, imported.firstFailure.error);
+  assert.ok(imported.privateStreams.stdout.bytes > 2_680_000);
+  assert.equal(imported.diagnosticUnavailable, undefined);
+  const clipped = { ...artifact, branch: "vibe-validation-results/clipped-playwright" };
+  invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
+    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], JSON.parse(process.argv[3]).encoded, {}, {}, {})`,
+    [JSON.stringify(clipped), commit, report]);
+  const unavailable = parseValidationResult("", { ...webRequest, resultArtifact: clipped },
+    { requestKey: key, managedHost: true, sessionId }).lanes[0];
+  assert.equal(unavailable.exitCode, 1);
+  assert.deepEqual(unavailable.diagnosticUnavailable, {
+    status: "unavailable", sessionId, privateStreams: imported.privateStreams,
+  });
+  assert.doesNotMatch(JSON.stringify(unavailable), new RegExp(secret));
 
   gitAt("remote", "set-url", "origin", "https://github.com/example/widgets.git");
   writeFileSync(join(worktree, "uncommitted.txt"), "fixture");
@@ -567,7 +590,7 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   t.after(fixture.cleanup);
   const worktree = join(fixture.root, "checkout");
   const path = ".github/workflows/ci.yml";
-  const names = ["test", "vibe-eval-t0"];
+  const names = ["test-ci", "vibe-eval-t0"];
   const workflow = "on: pull_request\njobs:\n" + names.map((name) =>
     `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv run pytest\n`).join("");
   makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git", files: { [path]: workflow } });
@@ -583,10 +606,10 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   const secret = "fixture-value-that-must-stay-private";
   // JSON escaping makes the two rows too wide for the inline budget even though each private channel fits its cap.
   const escaped = "\\".repeat(550);
-  const postamble = "private post-run output\n".repeat(2_000);
+  const postamble = "private post-run output\n".repeat(25_000);
   const summary = "=== 1 failed, 1 error in 0.12s ===";
   const stdout = [
-    `${postamble}\x1b[31mFAILED tests/test_workflow.py::test_checkout - AssertionError\x1b[0m\n`
+    `${postamble}\x1b[31mFAILED tests/test_workflow.py::test_checkout - AssertionError: ${secret}\x1b[0m\n`
       + `ERROR tests/test_workflow.py::test_collect - RuntimeError: ${secret}\n${summary}\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
     `${postamble}FAILED tests/test_parallel.py::test_second_lane - AssertionError\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
   ];
@@ -604,6 +627,9 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   assert.match(supplemental, /^VIBE_TEST_FAILURES [a-f\d]{64} /);
   const condensed = `tool_result: ${required.slice(0, 400)}\ntool_result: ${supplemental}\nassistant: ${required}`;
   const [pytest, fallback] = parseValidationResult(condensed, request).lanes;
+  assert.deepEqual(pytest.firstFailure, { test: "tests/test_workflow.py::test_checkout", error: "AssertionError: <redacted>" });
+  assert.ok(pytest.privateStreams.stdout.bytes > 1_000_000);
+  assert.equal(pytest.diagnosticUnavailable, undefined);
   assert.deepEqual([pytest.testFailures.failed, pytest.testFailures.total], [2, 2]);
   assert.equal(pytest.testFailures.failures.length, 2);
   assert.deepEqual([
@@ -619,6 +645,12 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   const [marker, encoded, label, packed] = required.split(" ");
   const legacy = `${marker} ${encoded}\n${label} ${Buffer.from(packed, "base64url").toString("utf8")}`;
   assert.equal(parseValidationResult(legacy, request).lanes[0].stdoutTail, pytest.stdoutTail, "saved supplemental results still import");
+  const sessionId = "cse_workflow_fixture";
+  const clipped = parseValidationResult(`${marker} ${encoded}`, request, { sessionId }).lanes[0];
+  assert.equal(clipped.name, "test-ci");
+  assert.equal(clipped.exitCode, 1);
+  assert.deepEqual(clipped.diagnosticUnavailable, { status: "unavailable", sessionId, privateStreams: pytest.privateStreams });
+  assert.doesNotMatch(JSON.stringify([pytest, clipped]), new RegExp(secret));
 });
 
 test("fixed records preserve allowed frozen facts and reject a successful gate without its verdict", async () => {
@@ -829,11 +861,11 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
   git(worktree, ["config", "--unset", rewrite], fixture.home);
   let commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
-  // The tooling repository at the pinned commit holds the installed reporter bytes; insteadOf keeps the network out.
+  // Use a local tooling repository for the pinned runner and reporter fetches.
   const tools = path.join(fixture.root, "tools");
   git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
   git(tools, ["config", "uploadpack.allowAnySHA1InWant", "true"], fixture.home);
-  for (const name of reporterFiles) {
+  for (const name of [...new Set([...reporterFiles, "cloud-validation-host.mjs"])]) {
     const file = path.join(tools, toolingRoot, "lib/vibe/scripts", name);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, readFileSync(new URL(name, import.meta.url)));
@@ -842,6 +874,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   git(tools, ["commit", "--quiet", "-m", "tools"], fixture.home);
   const toolCommit = git(tools, ["rev-parse", "HEAD"], fixture.home);
   git(worktree, ["config", `url.${tools}.insteadOf`, TOOL_REPO], fixture.home);
+  git(worktree, ["fetch", TOOL_REPO, "refs/heads/main"], fixture.home);
   // Validating the tooling repository itself: the commit under test is the one that holds the reporter.
   if (underTest) {
     [repository, worktree, commit] = ["closedloop-ai/claude-plugins", tools, toolCommit];
@@ -869,6 +902,14 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   // The agent copies each command verbatim, as Sonnet did every short one in that session.
   const bash = (script, env = {}) => execFileSync("bash", ["-c", script], { cwd: worktree, encoding: "utf8",
     env: { ...process.env, HOME: fixture.home, CLAUDE_CODE_REMOTE: "true", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  if (pinned) {
+    const installHost = paragraphs.flatMap(paragraph => paragraph.split("\n"))
+      .find(line => line.startsWith("(umask") && line.includes("cloud-validation-host.mjs"));
+    assert.match(installHost, /git merge-base --is-ancestor/);
+    bash(installHost);
+    assert.deepEqual(readFileSync(path.join(worktree, ".git", `vibe-validation-host-${toolCommit}.mjs`)),
+      readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url)));
+  }
   bash(install);
   // The brief's `mktemp -d /tmp/vibe-lane-results-XXXXXX`, in this machine's real temporary folder.
   const d = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-"));

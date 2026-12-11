@@ -1,5 +1,7 @@
 import { redactSecrets } from "./cloud-redaction.mjs";
 
+export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
+
 /** Every string in a run log, whatever its shape, so the worker's final message can be found. */
 export function logText(value) {
   if (typeof value === "string") return value;
@@ -12,10 +14,22 @@ const MEASURED_FAILURE = /(?:^|\s)((?:CLOUD_[A-Z0-9_]*(?:UNAVAILABLE|FAILED|REFU
 const EXIT = /\b(?:exit(?:ed)? (?:with (?:exit )?)?(?:code |status )?[1-9]\d*|(?:failed|refused|denied|timed out|command not found|no such file or directory|killed by signal)\b|(?:fatal|[A-Za-z]*Error):)/i;
 const STATUS_ONLY = /^(?:(?:status|state)\s*[:=]\s*)?\[?(?:failed|error|cancell?ed)\]?$/i;
 
+/** Identify the emitted batch guard or a legacy tooling-check summary, ignoring commands that quote the guard. */
+export function batchToolingFailure(text) {
+  const output = String(text ?? "").split(/\r?\n/).filter(line => !/^(?:\[[^\]\n]+\]\s+)?tool_use\b/.test(line));
+  const refusal = output.filter(line => line.includes(HOST_BATCH_UNAVAILABLE) ||
+    /\btooling check\b[^\n]{0,60}\bexit(?:ed)?\s+(?:with\s+)?(?:code\s+)?78\b/i.test(line));
+  if (!refusal.length) return null;
+  const sha = refusal.flatMap(line => [
+    ...line.matchAll(/\b(?:hostSha=|(?:host|tooling)(?: commit| sha)?\s*[:=]?\s+|cloud-validation-host\.mjs[` ]+at\s+[\w.-]+\s+)[` ]*([a-f0-9]{7,40})\b/gi),
+  ])[0]?.[1];
+  return { exitCode: 78, hostSha: sha ?? null };
+}
+
 /** Recover the earliest actionable tool failure ahead of assistant summaries and result-event headers. */
 export function cloudFailureDetail(text) {
   const lines = String(text ?? "").split(/\r?\n/).filter(Boolean);
-  const output = lines.filter(line => !/^(?:\[[^\]\n]+\]\s+)?(?:tool_use|assistant|result):/.test(line));
+  const output = lines.filter(line => !/^(?:\[[^\]\n]+\]\s+)?(?:tool_use\b|(?:assistant|result):)/.test(line));
   const measured = output.map(line => MEASURED_FAILURE.exec(line.replace(EVENT, ""))?.[1]).find(Boolean);
   const failedTool = output.findIndex(line => {
     const detail = line.replace(EVENT, "");

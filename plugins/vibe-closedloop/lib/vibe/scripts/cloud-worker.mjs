@@ -43,14 +43,14 @@
  * the fleet home's config.env) and is refused with a named error without one.
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
-import { cloudFailureDetail, logText } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
-import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
+import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
@@ -75,7 +75,7 @@ import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
-import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withValidationReportLock } from "./cloud-validation-report.mjs";
+import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
@@ -1094,8 +1094,12 @@ export function validateValidationRequest(request) {
   return request;
 }
 
+const ordinaryLane = lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync;
+const usesPortableHost = (request, lanes, managedHost) => !request.laneSource && !managedHost &&
+  lanes.some(lane => ordinaryLane(lane) && !syntaxOnlyLane(lane.command));
+
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
-export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds, { portableHostCommit, portableReporterCommit } = {}) {
+export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds, { portableHost, portableReporterCommit } = {}) {
   validateValidationRequest(raw);
   const request = withRepository(raw);
   const resolved = validationLanes(request);
@@ -1110,13 +1114,18 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const subject = {...request,repository:requireRepository(request)};
   const compact = resolved.laneSource && !managedHost ? compactWorkflowBrief(subject,resolved.lanes,requestKey,file=>committedFile(request.worktree,request.commit,file),legacyArtifact) : null;
   const mainSync = resolved.lanes.find(lane => lane.mainSync);
-  const ordinary = resolved.lanes.filter(lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync);
-  const portable = !compact && !managedHost && ordinary.some(lane => !syntaxOnlyLane(lane.command));
-  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinary.includes(lane))) {
+  const portable = usesPortableHost(request, resolved.lanes, managedHost);
+  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
   }
+  const host = portable && (portableHost ?? verifyPortableHost(subject, resolved.lanes,
+    portableToolSources(subject, resolved.lanes).host, (tool, inspect) => inspectPinnedTool(request.worktree, tool, inspect)));
+  if (host?.batch === false && resolved.lanes.filter(lane => !lane.prerequisite).length > 1) {
+    throw Object.assign(new Error(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host.commit} lacks HOST_BATCH_PROTOCOL = 1. Submit one requested lane per session.`),
+      { code: HOST_BATCH_UNAVAILABLE });
+  }
   const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, validationInstallOverride(request) ?? installScript(),
-    legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds, verifiedCommit: portableHostCommit }) : null;
+    legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds, host }) : null;
   const finish = legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
@@ -1155,7 +1164,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
 }
 
 /** Bind the worker's last result line to the requested commit and lanes; refuse any changed file. */
-export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact} = {}) {
+export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact, sessionId, hostSha = null} = {}) {
   const resolved = validationLanes(request);
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
@@ -1188,8 +1197,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     if (failures && !result.passed) result.testFailures = failures;
     const playwright = machine?.playwrightReports?.["lane" + index];
     if (playwright && !result.passed) result.playwrightReports = { gate: playwright[0], quarantine: playwright[1] };
-    const first = result.passed ? null : failures?.failures.find(item => item.error) ?? failures?.failures[0] ??
-      firstFailure(diagnostic?.[0], diagnostic?.[1], result.stdoutTail, result.stderrTail);
+    const named = result.passed ? null : playwright?.find(report => report?.failures.length)?.failures[0] ?? failures?.failures[0];
+    const fromTail = result.passed || named?.error ? null : firstFailure(result.stdoutTail, result.stderrTail, result.tail);
+    const first = named && named.test !== fromTail?.test ? named : fromTail ?? named;
     if (first) result.firstFailure = first;
     if (!result.passed) {
       const output = [result.stderrTail, result.stdoutTail, result.tail].filter(Boolean).join("\n");
@@ -1221,9 +1231,12 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   return { commit: request.commit, branch: request.branch, repository: request.repository,
-    provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) }, lanes,
+    provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) },
+    lanes: machine ? lanes.map(lane => withFailureDiagnosticStatus(lane, sessionId)) : lanes,
     ...(lanes.some(lane => [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)) ? { partial: true } : {}),
-    ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), passed: lanes.every((lane) => lane.passed), ...(artifact ? { artifact } : {}) };
+    ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), hostSha,
+    passed: lanes.every((lane) => lane.passed),
+    ...(artifact ? { artifact } : {}) };
 }
 
 /**
@@ -1417,12 +1430,13 @@ async function runSplitValidation(request, options) {
             readLedger(options.home ?? os.homedir()), resolveClaudeEnvironment(member));
           attempt = current.receipt ? current : current.previous;
         } catch { /* A preflight failure may have no receipt. */ }
-        attempts.push({ passed: false, lanes: [lane], ...(error.code ? { code: error.code } : {}),
+        attempts.push({ passed: false, lanes: [lane], hostSha: error.hostSha ?? attempt?.receipt?.hostSha ?? null, ...(error.code ? { code: error.code } : {}),
           ...(attempt?.receipt ? { receipt: attempt.selected, sessionId: attempt.receipt.sessionId, taskId: attempt.receipt.taskId } : {}) });
         lanes.push(lane);
       }
     }
-    return { provider: request.provider, commit: request.commit, branch: request.branch, repository: verifyRepository(request.worktree, request.repository),
+    const hostSha = attempts.every(attempt => attempt.hostSha === attempts[0]?.hostSha) ? attempts[0]?.hostSha ?? null : null;
+    return { provider: request.provider, commit: request.commit, branch: request.branch, repository: verifyRepository(request.worktree, request.repository), hostSha,
       passed: attempts.every(attempt => attempt.passed), lanes, attempts };
   });
 }
@@ -1510,7 +1524,7 @@ function readCompletedWorkflow(request, remote) {
   const routed = validationArtifactAttempt({ ...request, repository }, lanes.length, key, key !== sha256(JSON.stringify(request)));
   const log = remote("get_run_log", { session_id: saved.sessionId });
   if (log?.session_id && log.session_id !== saved.sessionId) throw new Error("workflow outcome belongs to another Claude session");
-  return parseValidationResult(logText(log), routed, { outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
+  return parseValidationResult(logText(log), routed, { outcomeTransport: MACHINE_OUTCOMES, requestKey: key, sessionId: saved.sessionId, hostSha: saved.hostSha });
 }
 
 /** Publish through the local GitHub CLI only after the complete workflow is independently read back. */
@@ -1629,9 +1643,10 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
       const observed = now();
       const time = new Date(observed).toISOString();
       const message = redactedLine(redactSecrets(error.validationLaunchRefusal)).slice(0, 400);
-      refusals.push({ time, message });
+      refusals.push({ time, message, ...(error.slots ? { slots: error.slots } : {}) });
       const waitMs = Math.min(backoffMs, deadline - observed);
-      report(`CLOUD_VALIDATION_LAUNCH_LIMIT ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
+      const code = error.code === "CLOUD_ROUTINE_POOL_BUSY" ? error.code : "CLOUD_VALIDATION_LAUNCH_LIMIT";
+      report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
       await launchRefused?.();
       if (waitMs <= 0) throw error;
       await sleep(waitMs);
@@ -1714,21 +1729,22 @@ export async function validateCommit(request, options = {}) {
         catch { return false; }
       })) ? candidate.commit : null;
     };
-    const portableHost = !host && lanes.some(lane => !lane.prerequisite && !lane.capabilityProbe && !lane.cloudFrozen &&
-      !lane.cloudE2E && !lane.mainSync && !syntaxOnlyLane(lane.command));
     portableRevisions = {
-      portableHostCommit: portableHost ? verify(candidates.host) : null,
+      portableHost: usesPortableHost(routed, lanes, host) ? verifyPortableHost(routed, lanes, candidates.host,
+        (tool, inspect) => toolInspector(request.worktree, tool, inspect)) : null,
       portableReporterCommit: routed.resultArtifact && !outcomeArtifact(routed) ? null : verify(candidates.reporter),
     };
     return portableRevisions;
   };
   if (!existsSync(selected)) {
     const host = admission();
-    if (host?.batch === false && request.lanes.length > 1) {
-      report(`CLOUD_HOST_BATCH_UNAVAILABLE: runtimeTool ${host.tool.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
+    const revisions = verifyPortable(host);
+    const runner = host ?? revisions.portableHost;
+    if (runner?.batch === false && request.lanes.length > 1) {
+      report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
       return runSplitValidation(request, options);
     }
-    validationBrief(routed, host, null, digest, undefined, verifyPortable(host)); // Before the hold and proof push.
+    validationBrief(routed, host, null, digest, undefined, revisions); // Before the hold and proof push.
   }
   const command = `cloud-worker.mjs validate${rerun ? " --rerun" : ""} --request`;
   const shellArg = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
@@ -1749,19 +1765,22 @@ export async function validateCommit(request, options = {}) {
         throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
       }
       const managedHost = admission();
+      const revisions = verifyPortable(managedHost);
+      const hostSha = managedHost?.tool.commit ?? revisions.portableHost?.commit ?? null;
+      const hostIdentity = { hostSha, ...(revisions.portableHost && !hostSha ? { hostSourceSha256: revisions.portableHost.sha256 } : {}) };
       const outcomeTransport=routed.resultArtifact && !outcomeArtifact(routed) ? "eval-artifact" : MACHINE_OUTCOMES;
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;
       const subject = proof ? { ...routed, branch: proof.branch } : routed;
       const seconds = recordedLaneSeconds(file, env, ledger().environmentPin?.accountUuid ?? pool?.accountUuid, lanes, laneKeys);
-      const brief = validationBrief(routed, managedHost, proof?.branch, digest, seconds, verifyPortable(managedHost));
+      const brief = validationBrief(routed, managedHost, proof?.branch, digest, seconds, revisions);
       const started = await retryValidationLaunch(async () => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, ...(stderr ? { stderr } : {}) });
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home,
-          account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
+          account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
-      return { ...started, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
+      return { ...started, ...hostIdentity, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
     },
     async poll(started, noteSession) {
       for (const checkpoint of started.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
@@ -1794,9 +1813,20 @@ export async function validateCommit(request, options = {}) {
       const checkpoints = observeProgress(text);
       if (checkpoints.length) finished.laneProgress = checkpoints;
       try {
-        return parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader});
+        return parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader, sessionId: finished.sessionId, hostSha: finished.hostSha});
       } catch (error) {
         const absent = error.code === MISSING_RESULT_BRANCH || /requires machine outcome evidence|returned no result line/.test(error.message);
+        const preflight = absent && checkpoints.length === 0 && batchToolingFailure(text);
+        if (preflight) {
+          const hostSha = preflight.hostSha ?? finished.hostSha ?? null;
+          const reason = `Tooling check exited 78 on host ${hostSha ?? "(SHA unavailable)"} because it lacks HOST_BATCH_PROTOCOL = 1`;
+          const unrun = lanes.map(({ name, command }) => ({ name, command, exitCode: null, passed: false, notRun: reason }));
+          const failure = { code: HOST_BATCH_UNAVAILABLE, ...preflight, hostSha, sessionId: finished.sessionId, lanes: unrun };
+          finished.hostSha = hostSha;
+          finished.preflightFailure = failure;
+          throw Object.assign(new Error(`${HOST_BATCH_UNAVAILABLE}: ${reason}. Unrun lanes: ${lanes.map(lane => lane.name).join(", ")}. Session ${finished.sessionId}. Retry with cloud-worker.mjs validate --request <same request file>.`),
+            { ...failure, missingPublication: true });
+        }
         if (absent && (error.missingPublication || !hasResultRecord(text, lanes.length))) {
           error.missingPublication = true;
           if (finished.sessionId) error.message += ` Session ${finished.sessionId}.`;
@@ -1815,7 +1845,7 @@ export async function validateCommit(request, options = {}) {
   return result.catch(error => {
     // Older receipts could record completion but drop the missing-publication flag. Read that log once to
     // establish absence, then continue to the replacement through the same admission path.
-    if (error.missingPublication && receipt?.status === "completed" && !receipt.validationReport &&
+    if (error.code !== HOST_BATCH_UNAVAILABLE && error.missingPublication && receipt?.status === "completed" && !receipt.validationReport &&
         regularJson(selected)?.missingPublication) {
       return validateCommit(request, options);
     }
@@ -1835,6 +1865,10 @@ if (isEntryPoint(import.meta.url)) {
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result?.confirmRequired) process.exitCode = 1;
   }).catch((error) => {
+    if (error.code === HOST_BATCH_UNAVAILABLE && error.lanes) {
+      const { code, exitCode, hostSha, sessionId, lanes } = error;
+      process.stdout.write(`${JSON.stringify({ passed: false, code, exitCode, hostSha, sessionId, lanes })}\n`);
+    }
     process.exitCode = failScript(error, 2);
   });
 }

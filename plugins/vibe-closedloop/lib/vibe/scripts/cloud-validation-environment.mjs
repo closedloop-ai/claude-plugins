@@ -1,12 +1,12 @@
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
-import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
-import { withValidationReportLock } from "./cloud-validation-report.mjs";
+import { withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { TERMINAL } from "./cloud-receipts.mjs";
 import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
@@ -16,6 +16,7 @@ import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
+import { HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
 
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 // Reuse a probe across a workday's validations while allowing for changes within the same environment ID.
@@ -26,6 +27,7 @@ const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium12
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
+const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
 const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
 const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
@@ -301,20 +303,30 @@ function canonicalProbe(lanes) {
     lane.name === CLOUD_CAPABILITIES_LANE && lane.command === CLOUD_CAPABILITIES_COMMAND);
 }
 
+/** Test the declaration shared with the in-session batch guard. */
+export function supportsHostBatches(source) {
+  return new RegExp(BATCH_PROTOCOL, "m").test(source);
+}
+
+/** A missing or unreadable pinned host must be replaced at the source of its capability proof. */
+export function hostToolUnavailable(tool, detail) {
+  const code = "CLOUD_HOST_TOOL_UNAVAILABLE";
+  const commit = SHA.test(tool?.commit ?? "") ? tool.commit : "(invalid commit)";
+  throw Object.assign(new Error(`${code}: runtimeTool ${commit} cannot run this plan: ${detail}. ${probeRecovery()} at an updated tooling commit, then set runtimeTool.commit and runtimeTool.ref to that proof's commit and ref.`), { code });
+}
+
 /** Check the immutable files that the managed plan will load before sending it to the provider. */
 export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   const web = lanes.some(isManagedWebLane);
   const root = `${toolingRoot}/lib/vibe/scripts/`;
-  const fail = (detail, code = "CLOUD_HOST_TOOL_UNAVAILABLE") => {
-    throw Object.assign(new Error(`${code}: runtimeTool ${tool.commit} cannot run this plan: ${detail}. ${probeRecovery()} at an updated tooling commit, then set runtimeTool.commit and runtimeTool.ref to that proof's commit and ref.`), { code });
-  };
+  const fail = detail => hostToolUnavailable(tool, detail);
   const source = file => {
     try { return read(root + file); }
     catch (error) { fail(`${file} could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
   };
   const host = source("cloud-validation-host.mjs");
   const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
-  const batch = protocol("HOST_BATCH_PROTOCOL");
+  const batch = supportsHostBatches(host);
   const managedReporter = protocol("HOST_MACHINE_OUTCOME_PROTOCOL");
   if (batch || managedReporter || web) source("cloud-redaction.mjs");
   if (recipeProvider) {
@@ -379,24 +391,24 @@ export function cloudHostInstruction({ tool, affected }, { lanes, commit, report
     `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
   ];
-  return cloudHostCommands(target, plan, prepare, { managedWeb });
+  return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit });
 }
 
 /** Run the phases of the same non-root host plan regardless of how the runner was installed. */
-export function cloudHostCommands(target, plan, prepare, { managedWeb = false } = {}) {
+export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null } = {}) {
   const batches = plan.batches?.map((_, index) => `lanes-${index}`);
   const phases = batches ? [...batches, "report"] : ["lanes"];
   return [
     managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
       : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
     ...prepare,
-    ...(batches ? [`grep -q '^export const HOST_BATCH_PROTOCOL = 1;' ${target} || { printf '%s\\n' 'CLOUD_HOST_BATCH_UNAVAILABLE: the pinned tool lacks bounded lane batches. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
+    ...(batches ? [`grep -q '${BATCH_PROTOCOL}' ${target} || { printf '%s\\n' '${HOST_BATCH_UNAVAILABLE}: hostSha=${hostSha ?? "unknown"} exit=78; the tool lacks HOST_BATCH_PROTOCOL = 1. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     `node ${target} ${quoted(JSON.stringify(plan))}`,
     ...phases.map(phase => `node ${target} ${phase}`),
     ...(batches ? [
-      `Run each command above as its own Bash call, in order. Stop if the tooling check fails. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
+      `Run each command above as its own Bash call, in order. If the tooling check fails, stop and preserve its exact stderr and exit code in your final message. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
       `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, read the ${HOST_LANE_PROGRESS} lines from ${target}.progress, then run \`node ${target} report-interrupted\` once instead of the remaining phases. The checkpoints and the recovered report are partial results. Keep them in the run log, and keep raw lane output private. Do not kill, restart or replace any runner call.`,
     ] : [`Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
       ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. Do not cancel the Bash task or start a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
@@ -553,8 +565,12 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       throw error;
     }
     // Each lane report says where it ran; a lane routed elsewhere was refused before dispatch.
-    const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map((lane) => ({ ...lane, ranOn: "claude-cloud" })) } : {};
+    const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map(lane => ({
+      ...(finished.outcomeTransport === MACHINE_OUTCOMES ? withFailureDiagnosticStatus(lane, finished.sessionId) : lane), ranOn: "claude-cloud",
+    })) } : {};
     return { ...result, ...lanesWhere, ...(artifact ? { artifact } : {}), provider: "claude", taskId: finished.taskId,
+      hostSha: finished.hostSha ?? result.hostSha ?? null,
+      ...(finished.hostSourceSha256 ? { hostSourceSha256: finished.hostSourceSha256 } : {}),
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
       ...(warnings.length ? { warnings } : {}), ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));

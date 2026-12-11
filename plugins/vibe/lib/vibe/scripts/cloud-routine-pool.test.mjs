@@ -6,6 +6,7 @@ import test from "node:test";
 import * as routines from "./cloud-routines.mjs";
 import * as environmentConfig from "./cloud-environment.mjs";
 import { findRun, recoverValidationReservation, releaseValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
+import { retryValidationLaunch } from "./cloud-worker.mjs";
 
 const identity = { accountUuid: "8df1cce1-cdf0-4055-a4a3-6bf28f9ba361", email: "operator@example.invalid" };
 const environment = { id: "env_Test" };
@@ -186,6 +187,36 @@ test("an account-wide hourly refusal does not rotate routines", async (t) => {
   f.refusals.set(a.routineId, Object.assign(new Error("account API fires hourly rate limit exceeded"), { httpStatus: 429 }));
   await assert.rejects(f.start("next"), /account API fires/);
   assert.equal(f.remoteRoutines.size, 1);
+});
+
+test("a mixed pool reports each blocked slot and launches once after a run ends", async (t) => {
+  const f = await fixture(t, 3);
+  const [occupied, cooling, unresolved] = [await f.start("occupied"), await f.start("cooling"), await f.start("unresolved")];
+  const ledger = routines.readLedger(f.home);
+  const retryAt = Date.now() + 60_000;
+  ledger.pool.find(row => row.id === cooling.routineId).retryAfter = retryAt;
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const remote = (action, input) => {
+    if (action === "list_runs" && input.trigger_id === unresolved.routineId) return { data: [] };
+    return f.remote(action, input);
+  };
+  const slots = [
+    { slot: 1, status: "occupied" },
+    { slot: 2, status: "cooling-down", retryAt: new Date(retryAt).toISOString() },
+    { slot: 3, status: "unresolved" },
+  ];
+  const reports = [];
+  const next = await retryValidationLaunch(() => f.start("next", { remote }), {
+    timeoutMs: 60_000, report: line => reports.push(line), sleep: async () => {
+      assert.equal(f.launches.length, 3, "the refusal launched no new run");
+      f.providerRun(occupied).worker_status = "idle";
+    },
+  });
+  assert.equal(next.routineId, occupied.routineId);
+  assert.deepEqual(f.launches, [occupied.routineId, cooling.routineId, unresolved.routineId, occupied.routineId]);
+  assert.equal(next.launchRefusals.length, 1);
+  assert.deepEqual(next.launchRefusals[0].slots, slots);
+  assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied, slot 2 cooling-down until .*slot 3 unresolved/);
 });
 
 test("an incomplete provider list holds the lost create slot until cleanup can reconcile it", async (t) => {

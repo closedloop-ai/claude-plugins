@@ -9,10 +9,12 @@ import { abandonValidation, CloudCallError, cloudRules, codexStatus, dispatchRes
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
+import { MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { cleanImportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
+import { pluginInstall, pluginMarketplace } from '../../../shared/plugin-roots.mjs';
 import { git, makeCheckout, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -337,6 +339,106 @@ test('a final provider success without publication fails validation and saves it
   assert.deepEqual(receipt.partialValidation, { status: 'partial', passed: false, lanes: receipt.laneProgress });
 });
 
+for (const batch of [true, false]) {
+  test(`portable validation honors the ${batch ? "batch-capable" : "legacy"} runtime pin over the installation SHA`, async (t) => {
+    const worktree = checkout(t);
+    const home = homeOf(worktree);
+    const self = pluginInstall(import.meta.url);
+    const installed = '738cf305'.padEnd(40, '0');
+    const current = 'ca0ba503'.padEnd(40, '0');
+    const tool = { commit: batch ? current : installed, ref: 'refs/heads/tooling' };
+    const registry = path.join(home, '.claude', 'plugins', 'installed_plugins.json');
+    mkdirSync(path.dirname(registry), { recursive: true });
+    writeFileSync(registry, JSON.stringify({
+      plugins: { [`${self.name}@${pluginMarketplace(self)}`]: [{ version: self.version, gitCommitSha: batch ? installed : current }] },
+    }));
+    const request = { ...validationRequest(worktree), runtimeTool: tool };
+    const hostFile = readFileSync(new URL('./cloud-validation-host.mjs', import.meta.url), 'utf8');
+    const suppliedHost = (batch ? hostFile : hostFile.replace('export const HOST_BATCH_PROTOCOL = 1;', '')) + '\n// Pinned fixture bytes\n';
+    const toolInspector = (_worktree, candidate, inspect) => {
+      assert.deepEqual(candidate, tool);
+      return inspect(file => file.endsWith('/cloud-validation-host.mjs') ? suppliedHost
+        : readFileSync(new URL(path.basename(file), import.meta.url), 'utf8'));
+    };
+    const { remote: standing } = fakeRemote('');
+    const briefs = [];
+    let started = 0;
+    const remote = (action, payload) => {
+      if (action === 'update') briefs.push(payload.body.job_config.ccr.events[0].data.message.content);
+      if (action === 'run') {
+        started += 1;
+        return { run_id: `run-${started}`, session_id: `session-${started}` };
+      }
+      if (action === 'list_runs') {
+        return { data: [{ id: `run-${started}`, status: 'completed', session_id: `session-${started}` }] };
+      }
+      if (action === 'get_run_log') {
+        const member = batch ? request : { ...request, lanes: [request.lanes[started - 1]] };
+        return { log: machineTestReport(member, member.lanes.map(() => 0)) };
+      }
+      return standing(action, payload);
+    };
+    const result = await validateCommit(request, { home, remote, toolInspector, executor: NO_EXECUTOR, stderr() {} });
+    assert.equal(result.passed, true);
+    assert.equal(result.hostSha, tool.commit);
+    assert.equal(started, batch ? 1 : 2);
+    for (const brief of briefs) {
+      const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
+      assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
+      assert.ok(install.includes(`git show ${tool.commit}:`));
+      const modules = ['cloud-redaction.mjs', ...(batch ? ['cloud-host-lifecycle.mjs'] : [])];
+      const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
+      assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
+      assert.equal(brief.includes('"batches":'), batch);
+      if (batch) assert.match(brief, new RegExp(`CLOUD_HOST_BATCH_UNAVAILABLE: hostSha=${tool.commit} exit=78`));
+    }
+    for (const attempt of result.attempts ?? [result]) {
+      assert.equal(JSON.parse(readFileSync(attempt.receipt, 'utf8')).hostSha, tool.commit);
+    }
+    if (batch) {
+      await assert.rejects(validateCommit({ ...request, branch: 'unreadable-pin' }, {
+        home, remote: () => assert.fail('an unreadable runtime pin never launches'), toolInspector: (_worktree, _candidate, inspect) =>
+          inspect(() => { throw new Error('the pinned host is unavailable'); }),
+      }), { code: 'CLOUD_HOST_TOOL_UNAVAILABLE', message: /pinned host is unavailable.*validate --request cloud-capabilities-request.json/ });
+    }
+  });
+}
+
+for (const status of ['running', 'completed']) test(`a tooling exit 78 before the first checkpoint records the actual host and every lane unrun from a ${status} receipt`, async (t) => {
+  const worktree = checkout(t);
+  const request = { ...validationRequest(worktree), resultArtifact: { kind: 'validation-outcomes',
+    branch: 'vibe-validation-results/no-batch', path: '.vibe-validation-outcomes-feedbeef.json' } };
+  const key = sha256(JSON.stringify(request));
+  const file = path.join(gitDir(worktree), validationReceiptName(request.commit, key));
+  const plannedHost = 'ca0ba503'.padEnd(40, '0');
+  writeFileSync(file, JSON.stringify({ status, provider: 'claude', outcomeTransport: 'machine-v2',
+    ...(status === 'completed' ? { completionConfirmed: true, logFetched: true } : {}),
+    commit: request.commit, requestDigest: key, hostSha: plannedHost, taskId: 'run_v', runId: 'run_v', routineId: 'routine_v',
+    environment: { id: request.claudeEnvironment },
+    sessionId: 'session_v', startedAt: new Date().toISOString() }));
+  const { calls, remote } = fakeRemote([
+    '[2026-12-11T15:55:46Z] tool_result: CLOUD_HOST_BATCH_UNAVAILABLE: the pinned tool lacks bounded lane batches.',
+    '[2026-12-11T15:55:47Z] result: success is_error=false turns=7 duration=48s — The tooling check exited 78 with CLOUD_HOST_BATCH_UNAVAILABLE: the pinned cloud-validation-host.mjs at claude-plugins `738cf305`.',
+  ].join('\n'));
+  await assert.rejects(validateCommit(request, { home: homeOf(worktree), remote, executor: NO_EXECUTOR,
+    artifactReader: () => { throw Object.assign(new Error('the result ref does not exist'), { code: MISSING_RESULT_BRANCH }); },
+    sleep: async () => assert.fail('the final provider event should settle the poll') }), error => {
+    assert.equal(error.code, 'CLOUD_HOST_BATCH_UNAVAILABLE', error.message);
+    assert.equal(error.hostSha, '738cf305');
+    assert.equal(error.exitCode, 78);
+    assert.deepEqual(error.lanes.map(({ name, exitCode, passed }) => [name, exitCode, passed]), [['node', null, false], ['pytest', null, false]]);
+    assert.match(error.message, /Unrun lanes: node, pytest/);
+    return true;
+  });
+  const receipt = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(receipt.missingPublication, true);
+  assert.equal(receipt.laneProgress, undefined);
+  assert.equal(receipt.preflightFailure.code, 'CLOUD_HOST_BATCH_UNAVAILABLE');
+  assert.equal(receipt.preflightFailure.hostSha, '738cf305');
+  assert.ok(receipt.preflightFailure.lanes.every(lane => lane.notRun.includes('HOST_BATCH_PROTOCOL')));
+  assert.ok(calls.every(({ action }) => action !== 'run'));
+});
+
 test('unpublished validations name the actual tooling or host failure before the final provider summary', async (t) => {
   for (const [line, detail] of [
     ['Exit code 78 control-lane: python3 not found for loopback fallback', 'python3 not found for loopback fallback'],
@@ -349,10 +451,14 @@ test('unpublished validations name the actual tooling or host failure before the
     await t.test(detail, async (t) => {
       const worktree = checkout(t);
       const request = validationRequest(worktree);
-      const { remote } = fakeRemote(`[2026-12-11T12:00:00Z] tool_result: ${line}\n[2026-12-11T12:00:01Z] result: success is_error=false turns=2: Stopped.`);
+      const { remote } = fakeRemote([
+        '[2026-12-11T11:59:59Z] tool_use Bash: {"command":"grep protocol.mjs || echo CLOUD_HOST_BATCH_UNAVAILABLE"}',
+        `[2026-12-11T12:00:00Z] tool_result: ${line}`,
+        '[2026-12-11T12:00:01Z] result: success is_error=false turns=2: Stopped.',
+      ].join('\n'));
       await assert.rejects(validateCommit(request, { home: homeOf(worktree), remote, executor: NO_EXECUTOR,
         sleep: async () => assert.fail('terminal transcript should settle the poll') }),
-      (error) => error.missingPublication === true && error.message.includes(detail));
+      (error) => error.missingPublication === true && error.code !== 'CLOUD_HOST_BATCH_UNAVAILABLE' && error.message.includes(detail));
     });
   }
 });

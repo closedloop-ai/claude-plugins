@@ -6,9 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
-import { cloudHostCommands, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudHostCommands, hostToolUnavailable, supportsHostBatches, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
+import { redactSecrets } from "./cloud-redaction.mjs";
 
 const SHA = /^[a-f0-9]{40}$/;
 
@@ -69,9 +70,39 @@ const portableHostFiles = batched => ["cloud-validation-host.mjs", "cloud-redact
 /** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
 export function portableToolSources(request, lanes, { home, legacyHost = false } = {}) {
   const files = portableHostFiles(lanes.filter(lane => !lane.prerequisite).length > 1);
-  const host = commitUnderTest(request, files) ?? recordedCommit(home);
+  const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
+  const host = request.runtimeTool ?? (commit && { commit, ref: commit });
   const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
-  return { host: { files, commit: host }, reporter: { files: reporterFiles, commit: reporter } };
+  return { host, reporter: { files: reporterFiles, commit: reporter } };
+}
+
+const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
+const sourceHash = sources => createHash("sha256").update(sources.join("")).digest("hex");
+
+/** Bind the planned files and batch protocol to the same revision the portable runner will fetch. */
+export function verifyPortableHost(request, lanes, candidate, inspect) {
+  const files = portableHostFiles(lanes.filter(lane => !lane.prerequisite).length > 1);
+  const pinned = request.runtimeTool !== undefined;
+  if (pinned && !validTool(candidate)) hostToolUnavailable(candidate, "a full commit and a refs/heads/ or refs/tags/ ref are required");
+  if (candidate) {
+    try {
+      const verified = inspect(candidate, read => {
+        const source = name => read(`${toolingRoot}/lib/vibe/scripts/${name}`);
+        const runner = source(files[0]);
+        const batch = supportsHostBatches(runner);
+        // A split request verifies its own single-lane files before launching.
+        if (pinned && files.length > 2 && !batch) return { ...candidate, batch };
+        const sources = [runner, ...files.slice(1).map(source)];
+        if (!pinned && !files.every((name, index) => sources[index] === installedSource(name))) return null;
+        return { ...candidate, batch, sha256: sourceHash(sources) };
+      });
+      if (verified) return verified;
+    } catch (error) {
+      if (pinned) hostToolUnavailable(candidate, `the portable host files could not be read (${redactSecrets(error.message).slice(0, 220)})`);
+    }
+  }
+  const sources = files.map(installedSource);
+  return { commit: null, batch: supportsHostBatches(sources[0]), sha256: sourceHash(sources) };
 }
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
@@ -120,24 +151,23 @@ function packedTools(files, prefix) {
 }
 
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */
-export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, verifiedCommit } = {}) {
+export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
   const batched = batches.length > 1 || batches[0]?.length > 1;
   const files = portableHostFiles(batched);
-  const commit = verifiedCommit === undefined ? commitUnderTest(request, files) ?? recordedCommit() : verifiedCommit;
+  const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
-  const sha = createHash("sha256").update(Buffer.concat(files.map(name => readFileSync(new URL(name, import.meta.url))))).digest("hex");
-  const target = ".git/vibe-validation-host-" + sha.slice(0, 16) + ".mjs";
+  const target = commit ? ".git/vibe-validation-host-" + commit + ".mjs" : null;
   const modules = files.slice(1);
   const reads = modules.map(name => `git show ${commit}:${root}/${name} > .git/${name}`).join(" && ");
   const prepare = commit
-    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${commit} && git show ${commit}:${root}/${files[0]} > ${target} && ${reads} && test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${sha})`
+    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads} && test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath,
     ...(batched ? { batches, batchKey: key } : {}) };
   const inventory = "The runner executes these commands. Do not run them separately:\n" +
     lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
-  if (prepare) return inventory + "\n\n" + cloudHostCommands(target, plan, [prepare]);
+  if (prepare) return inventory + "\n\n" + cloudHostCommands(target, plan, [prepare], { hostSha: commit });
   const packed = packedTools(files, "vibe-validation-host");
   return inventory + "\n\n" + cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }

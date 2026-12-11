@@ -160,6 +160,10 @@ export async function withCloudValidationAdmission({ home, key, receipt, metadat
       if (launch) state.active.launch = launch;
       if (requirements?.outcomeTransport) state.active.metadata={...state.active.metadata,outcomeTransport:requirements.outcomeTransport};
       if (requirements?.managedHost === true) state.active.metadata = {...state.active.metadata,managedHost:true};
+      if (requirements && "hostSha" in requirements) {
+        const { hostSha, hostSourceSha256 } = requirements;
+        state.active.metadata = { ...state.active.metadata, hostSha, ...(hostSourceSha256 ? { hostSourceSha256 } : {}) };
+      }
     });
     // An explicit provider refusal proves this attempt did not start a run. Drop its nonce before waiting to retry.
     const launchRefused = () => update((state) => {
@@ -274,6 +278,11 @@ export function findRun(remote,routineId,runId,sessionId) {
   for (const run of routineRuns(remote,routineId)) if (run.id === runId || (sessionId && run.session_id === sessionId)) return run;
 }
 
+/** Only recognized provider states prove a routine has work in flight. */
+export function routineRunActive(status) {
+  return ["running", "queued", "pending", "started", "in_progress"].includes(status);
+}
+
 /** Retry an incomplete bounded inventory until the original deadline. An unseen run may still be active. */
 export async function visibleRun(remote, receipt, {waitForVisibility, deadline, now, sleep, pollMs}) {
   for (;;) {
@@ -330,7 +339,8 @@ export function recoverValidationReservation(entry, { ledger, remote }) {
   try {
     const observed = findRun(remote, run.routineId, run.runId);
     if (!observed) return "unknown";
-    if (TERMINAL.has(claudeRunState(observed).status)) return "terminal";
-    return "active";
+    const { status } = claudeRunState(observed);
+    if (TERMINAL.has(status)) return "terminal";
+    return routineRunActive(status) ? "active" : "unreadable";
   } catch (error) { return unproven(error); }
 }
