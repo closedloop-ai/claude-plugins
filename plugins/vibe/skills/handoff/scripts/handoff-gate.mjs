@@ -22,10 +22,12 @@
 // (targeted-tests-ruling.mjs), or a unit review whose `dispositions` cite it,
 // needs that file as `--rulings`; it is bound too.
 
+import { acceptedCriticFindings } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { read as readHelpers } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -44,7 +46,7 @@ const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { passedGateHeads, proofGateProblems, proofTicketText, recordGatePass } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
 const { e2eGateProblems } = await vibeCore("lib/handoff/scripts/e2e-gate-check.mjs");
-const { OVERRIDE_CHECKS, overriddenChecks, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const { OVERRIDE_CHECKS, overriddenChecks, quotedGateOverride, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
 /** Refresh the checkout's default comparison branch before recording a publication witness. */
 function fetchDefaultBranch(worktree) {
@@ -159,6 +161,9 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   if (!verdict.required) return { ...verdict, problems: [] };
   const open = visualQaRequired(binding, uncommitted).paths;
   const problems = open.length ? [`uncommitted UI changes (${open.join(", ")}) have no visual QA: commit them, then run visual QA on that head`] : [];
+  // A disclosed exception covers the missing capture only. Supplied findings and dirty UI still need verification.
+  const override = !open.length && !findings && quotedGateOverride(body, binding, OVERRIDE_CHECKS.VisualQa);
+  if (override) return { ...verdict, problems, override: override.quote };
   const checked = readVisualQaFindings(findings, head, git, binding, { paths: verdict.paths, body, base: baseOid, criteria }, worktree);
   // Later checks without the repository or the decision table read this gate's verdict on the dispositions, bound
   // into the witness (recordHandoffGate); a run that does not pass withdraws it.
@@ -166,8 +171,31 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   return { ...verdict, fingerprint: checked.fingerprint, dispositions, problems: [...problems, ...checked.problems] };
 }
 
+/** Only accepted exact-source fleet records provide defaults for omitted handoff evidence. */
+function fleetHandoffReceipts(fleet, worktree, source, suppliedRoles) {
+  const root = realpathSync(worktree);
+  const selected = new Map();
+  for (const helper of Object.values(readHelpers(fleet))) {
+    if (!helper.acceptedAt || helper.worktree !== root || !sameSource(helper.source ?? {}, source)
+        || !helper.role || suppliedRoles.has(helper.role)) continue;
+    // Older native helpers saved the runtime sidecar next to the canonical receipt.
+    const sidecar = helper.runtimeEvidence?.path;
+    const receipt = helper.reviewReceipt ?? (sidecar?.endsWith(".runtime.json")
+      ? sidecar.slice(0, -".runtime.json".length) : null);
+    if (!receipt) continue;
+    const current = selected.get(helper.role);
+    if (!current || current.at < helper.acceptedAt) {
+      selected.set(helper.role, { at: helper.acceptedAt, receipts: [receipt] });
+    } else if (current.at === helper.acceptedAt
+        && !current.receipts.some(file => (file.path ?? file) === (receipt.path ?? receipt))) {
+      current.receipts.push(receipt); // The receipt validator reports two equally current reviews.
+    }
+  }
+  return [...selected.values()].flatMap(entry => entry.receipts);
+}
+
 /** Run the canonical inventory with PR body and verifier evidence before recording readiness. */
-export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa }, { runScript = spawnSync, warn = (line) => process.stderr.write(`${line}\n`) } = {}) {
+export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa, fleet }, { runScript = spawnSync, warn = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const witness = gatePath(worktree);
   if (existsSync(witness)) unlinkSync(witness);
   fetchDefaultBranch(worktree);
@@ -181,7 +209,12 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const bodyText = bodyEvidence.text;
   const binding = sessionBinding(worktree);
   const allowDiffRuleOverride = overriddenChecks(bodyText, binding).has(OVERRIDE_CHECKS.HandoffGate);
-  const receiptEvidence = readReviewEvidence(receipts);
+  const receiptEvidence = readReviewEvidence(receipts ?? []);
+  if (fleet) {
+    const suppliedRoles = new Set(receiptEvidence.map(({ receipt }) => receipt.role));
+    receiptEvidence.push(...readReviewEvidence(fleetHandoffReceipts(fleet, worktree, source, suppliedRoles)));
+    visualQa ??= acceptedCriticFindings(worktree, source.head)?.path;
+  }
   const parsedReceipts = receiptEvidence.map((entry) => entry.receipt);
   const checkedRuns = readEvidence(runs);
   const runsEvidence = parseRunsEvidence(runs, checkedRuns.text);
@@ -290,7 +323,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
-    visualQa: { required: visual.required, reason: visual.reason, findings: visual.required ? visual.fingerprint : null, ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
+    visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
     prBodyPassed: true, prEvidencePassed: true, reviewPassed: true, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
   if (!proofs.length) recordGatePass(worktree, source);
   return { branch, source };
@@ -298,10 +331,11 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
 
 if (isEntryPoint(import.meta.url)) {
   exitOnProviderBroken();
-  const { values } = parseArgs({ options: { worktree: { type: "string" }, body: { type: "string" }, runs: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" }, base: { type: "string" }, receipt: { type: "string", multiple: true }, audit: { type: "string" }, matrix: { type: "string" }, member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, review: { type: "string" }, title: { type: "string" }, "visual-qa": { type: "string" } } });
-  if (!values.worktree || !values.body || !values.runs || !values.base || !values.receipt?.length) throw new Error("Usage: handoff-gate.mjs --worktree <wt> --base <current base ref> --body <file> --runs <file> --receipt <reviewer.json> (repeat for each role) [--ticket <file> --audit <file> --matrix <file> [--member <slug>=<file> ...] [--prd <slug>=<file> ...] [--plan <slug>=<file> ...] [--review <review.json>] [--title <PR title>]] [--rulings <program rulings file>] [--visual-qa <findings.json for this head>]");
+  const { values } = parseArgs({ options: { worktree: { type: "string" }, body: { type: "string" }, runs: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" }, base: { type: "string" }, receipt: { type: "string", multiple: true }, audit: { type: "string" }, matrix: { type: "string" }, member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, review: { type: "string" }, "fleet-dir": { type: "string" }, title: { type: "string" }, "visual-qa": { type: "string" } } });
+  if (!values.worktree || !values.body || !values.runs || !values.base || (!values.receipt?.length && !values["fleet-dir"])) throw new Error("Usage: handoff-gate.mjs --worktree <wt> --base <current base ref> --body <file> --runs <file> --receipt <reviewer.json> (repeat for each role) [--ticket <file> --audit <file> --matrix <file> [--member <slug>=<file> ...] [--prd <slug>=<file> ...] [--plan <slug>=<file> ...] [--review <review.json>] [--title <PR title>]] [--rulings <program rulings file>] [--visual-qa <findings.json for this head>]");
   values.receipts = values.receipt;
   values.visualQa = values["visual-qa"];
+  values.fleet = values["fleet-dir"];
   values.members = values.member ?? [];
   values.prds = values.prd ?? [];
   values.plans = values.plan ?? [];

@@ -207,9 +207,10 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     }
     const runtimeEvidence = publishObject(runtimeFile, runtime, current.runtimeEvidence);
     const complete = { ...receipt, runtimeEvidence };
-    publishObject(outFile, complete);
-    if (!current.runtimeEvidence) {
+    const reviewReceipt = publishObject(outFile, complete);
+    if (!current.runtimeEvidence || !current.reviewReceipt) {
       current.runtimeEvidence = runtimeEvidence;
+      current.reviewReceipt = reviewReceipt;
       writeHelpers(orchDir, ledger);
     }
     rememberDatabaseReview(worktree, complete);

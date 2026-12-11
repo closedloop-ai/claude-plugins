@@ -367,16 +367,13 @@ for a plugin script the installed release no longer has.
   migration runs, preserve the original recorded binding and actual writer ID until the supported command replaces them.
   output has `hookApproval`, tell the person that line in plain words (it
   appears only when Codex says a vibe-core hook needs approval).
-  Whatever its status, tell the person, for each harness in its `restart`,
-  in Codex: "vibe is updated. Quit the ChatGPT app completely (press Cmd and
-  Q), open it again, start a new chat and type $vibe." In Claude Code: "vibe
-  is updated. Close this Claude Code session, start a new one and type
-  /vibe-generic:vibe." When `"status":"failed"`, also tell them in one plain line
-  that the update could not finish and state the exact restart action, if
-  available; never retry it another way. Then stop when the harness you run
-  in is in
-  `restart`: the update is used only from a new session. Otherwise carry on
-  with the version they have.
+  If Claude Code appears in `restart`, run `/reload-plugins` in the same Claude Code session
+  and reload the vibe skill in this conversation before continuing.
+  In Codex, reload the vibe skill in this conversation and run the loaded-release
+  check. If the thread still exposes the old plugin, refresh the Codex client and
+  reopen the same Codex thread. In CLI use `codex resume <thread-id>` from the
+  updated client. If the update failed, report which plugin did not update.
+
 
 ### Setup check
 

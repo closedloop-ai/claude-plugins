@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readyVisualQa, readyVisualQaProblem } from "./board-release.mjs";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
@@ -70,4 +71,42 @@ test("W-02 W-04 W-05: a remote ready head needs the fleet ledger's accepted visu
   assert.match(changed.stderr, /handoff visual QA findings changed since the gate/, "the existing refusal for bytes that differ from a bound fingerprint");
   const accepted = run(...args, "--visual-qa", remoteFindings(dir, "/fixture/remote", head, body));
   assert.equal(accepted.status, 0, "W-02: the fleet ledger's matching accepted critic passes: " + accepted.stderr);
+});
+
+test("ready and push check honor a recorded operator exception for the named visual gap and head", (t) => {
+  const { dir, run, evidence } = fixture(t);
+  const head = "a".repeat(40);
+  const args = ["writer", "visual-gap", "--tickets", "ISS-7", "--where", "remote", "--worktree", "/fixture/remote", "--branch", "feat/visual-gap",
+    "--head", head, "--ready", head, "--base", "b".repeat(40)];
+  const body = path.join(dir, "body.md");
+  const quote = "Open PR, disclose missing desktop capture.";
+  writeFileSync(body, `Vibe gate override: ISS-7: visual QA: "${quote}"\n`);
+  assert.equal(run("placement", "ISS-7", "--evidence", evidence("app", NEEDS_APP)).status, 0);
+  assert.match(run(...args, "--body", body).stderr, /no visual QA findings file/);
+  const rulings = path.join(dir, "rulings.md");
+  writeFileSync(rulings, `- Ruling 2026-12-10 (operator message): "${quote}" ISS-7 visual QA override: ${head}\n`);
+  const ready = run(...args, "--body", body);
+  assert.equal(ready.status, 0, ready.stderr);
+  const check = run("push-check", "visual-gap", "--head", head, "--body", body);
+  assert.equal(check.status, 0, check.stderr + check.stdout);
+  writeFileSync(body, "No visual exception disclosed.\n");
+  assert.notEqual(run("push-check", "visual-gap", "--head", head, "--body", body).status, 0);
+});
+
+test("a recorded visual gap is scoped to its ticket, exact head and disclosed operator words", () => {
+  const head = "a".repeat(40);
+  const row = { ready: head, where: "remote", tickets: ["ISS-7"] };
+  const body = 'Vibe gate override: ISS-7: visual QA: "Disclose the missing Desktop capture."';
+  const ruling = '- Ruling 2026-12-10 (operator message): "Disclose the missing Desktop capture." ISS-7 visual QA override: ' + head;
+  const ready = (rulings, draft = body, reviewedHead = head) => readyVisualQa(row, reviewedHead, undefined, {}, { body: draft, rulings });
+  for (const unverified of ["", ruling.replace("operator message", "orchestrator message"), ruling.replace("ISS-7", "ISS-70")]) {
+    assert.throws(() => ready(unverified), /no visual QA findings file/);
+  }
+  assert.throws(() => ready(ruling, body, "b".repeat(40)), /no visual QA findings file/);
+  const visualQa = ready(ruling);
+  assert.equal(visualQa.required, true);
+  assert.equal(visualQa.findings, null);
+  assert.equal(readyVisualQaProblem({ ...row, visualQa }, { body, rulings: ruling }), null);
+  assert.match(readyVisualQaProblem({ ...row, visualQa }, { body: "", rulings: ruling }), /still disclose/);
+  assert.throws(() => readyVisualQa(row, head, "/missing/findings.json", {}, { body, rulings: ruling }), /findings.*cannot be read/);
 });

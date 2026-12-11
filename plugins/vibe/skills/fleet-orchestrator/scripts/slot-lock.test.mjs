@@ -237,3 +237,21 @@ test("closes inherited stdin for a Codex exec with a positional prompt", (t) => 
     assert.equal(result.stdout, readsInput ? "open input\n" : "", JSON.stringify(args));
   }
 });
+
+test("capture waits for an existing heavy lane and prevents another starting on the same host", TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const held = holdSlot(root, 'heavy', 2);
+  const capture = start(root, ['--exclusive', '--slots', '2', 'heavy', 'screenshots', 'sh', '-c', 'echo capturing; read -r line']);
+  t.after(() => capture.child.stdin.end());
+  await capture.waitFor('stderr', 'busy');
+  assert.doesNotMatch(capture.seen.stdout, /capturing/);
+  rmSync(held, { recursive: true });
+  await capture.waitFor('stdout', 'capturing');
+  const heavy = runSync(root, ['--wait-seconds', '1', '--slots', '2', 'heavy', 'tests', 'printf', 'overlap']);
+  assert.equal(heavy.status, 75, heavy.stderr);
+  assert.equal(heavy.stdout, '');
+  capture.child.stdin.end('done\n');
+  assert.equal((await capture.exited).code, 0);
+  assert.equal(runSync(root, ['heavy', 'tests', 'true']).status, 0);
+});

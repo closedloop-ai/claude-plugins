@@ -663,6 +663,8 @@ slot() {
     fi
     local slot_args=(--slots "$slots")
     if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
+    local slot_name=$name
+    if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
     if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
@@ -676,7 +678,7 @@ slot() {
     if [ -z "$capture" ]; then exec bash "$here/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${command_args[@]}"; fi
     slot_args+=(--drain-command)
     # Kept as a child so a signal to this script stops slot-lock (which stops the command and frees the slot) before the entry is recorded failed.
-    bash "$here/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${command_args[@]}" <&0 &
+    bash "$here/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${command_args[@]}" <&0 &
     local slot_pid=$!
     trap 'kill -TERM "$slot_pid" 2>/dev/null; wait "$slot_pid"; exit 143' TERM
     trap 'kill -TERM "$slot_pid" 2>/dev/null; wait "$slot_pid"; exit 130' INT
@@ -709,7 +711,9 @@ slot() {
   done
   local slot_args=(--slots "$slots")
   if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
-    if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
+  local slot_name=$name
+  if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
+  if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
   if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
   if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
   local remote_command_args=("${command_args[@]}")
@@ -748,12 +752,12 @@ slot() {
     expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
     remote_root=$remote_vibe_root
     remote_gate="command -v codex >/dev/null 2>&1 && remote_root=$remote_root && test -n \"\$remote_root\" && test \"\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\")\" = $(printf %q "$expected_version") || { printf 'fleet: remote vibe plugin is missing or not version %s; heavy build not started\\n' $(printf %q "$expected_version") >&2; exit 78; }; "
-    remote_line="${remote_pid_first}${present}${remote_gate}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}")$lock_option \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" $(printf '%q ' "$name" "$owner" "${remote_command_args[@]}")"
+    remote_line="${remote_pid_first}${present}${remote_gate}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}")$lock_option \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" $(printf '%q ' "$slot_name" "$owner" "${remote_command_args[@]}")"
   else
     if [ -n "$cloud_route" ]; then
-      remote_line="${cloud_prepare}${present}cd $(printf %q "$dir") || exit \$?; $gate$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${remote_command_args[@]}")"
+      remote_line="${cloud_prepare}${present}cd $(printf %q "$dir") || exit \$?; $gate$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${remote_command_args[@]}")"
     else
-      remote_line="${remote_pid_first}${present}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${remote_command_args[@]}")"
+      remote_line="${remote_pid_first}${present}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${remote_command_args[@]}")"
     fi
   fi
   if [ -z "$capture" ]; then

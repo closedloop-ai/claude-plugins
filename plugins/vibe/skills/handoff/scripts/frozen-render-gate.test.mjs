@@ -8,7 +8,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDiffRules, storyId } from "./diff-rules.mjs";
 import { frozenHeavySlots, frozenInputs, frozenRenders, frozenStoryFiles, rebuildStatics, selectFrozenStoryFiles } from "./frozen-render.mjs";
-import { acceptRemoteResult, frozenGate, GateExit } from "./frozen-render-gate.mjs";
+import { acceptRemoteResult, frozenComparisonBase, frozenGate, GateExit } from "./frozen-render-gate.mjs";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot } from "./frozen-render-test-fixture.mjs";
 import { isFrozenStory, run } from "./diff-rules-test-fixture.mjs";
@@ -353,4 +353,17 @@ test("ISS-14682 AC1: the gate records an authorized frozen story move with its t
   assert.deepEqual(compared, [[SECOND]]);
   // The move is recorded once however often the gate runs.
   assert.equal(readFileSync(changeLog, "utf8").split("\n").filter((entry) => entry === line).length, 1);
+});
+
+test("frozen comparisons pin the merge base by default even when verified main has moved", (t) => {
+  const { checkout, baseSha } = run(t, { base: BASE_FILES, commit: true, head: { [COMPONENT]: "export const First = 2;\n" } });
+  const command = (...args) => git(checkout, args, fixture.home).trim();
+  const candidate = command("rev-parse", "HEAD");
+  command("checkout", "--detach", baseSha);
+  command("commit", "--allow-empty", "-m", "main moved");
+  const main = command("rev-parse", "HEAD");
+  command("checkout", "--detach", candidate);
+  const read = () => ({ ok: true, fetched: true, originMain: main });
+  assert.equal(frozenComparisonBase(checkout, undefined, read), baseSha);
+  assert.equal(frozenComparisonBase(checkout, main, read), main);
 });

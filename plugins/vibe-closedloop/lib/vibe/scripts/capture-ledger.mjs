@@ -1,3 +1,4 @@
+import { evidenceFingerprint, readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fleetWriterRegistrations, worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
@@ -54,4 +55,33 @@ export function recordedMainBaseline(worktree) {
   const { captures } = mergedCaptureLedger([fleetLedgerFor(worktree), defaultLedgerDir(worktree)], ticket);
   const baseline = captures.find((entry) => entry.main === true && entry.status === "ok");
   return baseline ? { id: baseline.id, sha: baseline.sha } : null;
+}
+
+/** Resolve runtime from the capture producer's evidence, paired with the screenshot bytes. */
+export function capturedRuntime(png, target) {
+  try {
+    const { runtime, sha256 } = JSON.parse(readEvidence(png + ".runtime.json", undefined, 64 * 1024).text);
+    if (!["electron", "web", "storybook"].includes(runtime)
+        || evidenceFingerprint(png, 64 * 1024 * 1024).sha256 !== sha256) {
+      throw new Error("runtime record does not identify this screenshot");
+    }
+    return { runtime, witnessed: true };
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  // Some repository capture tools keep a named capture.json instead of the viewport probe's sidecar.
+  const file = path.join(path.dirname(png), "capture.json");
+  let text;
+  try { ({ text } = readEvidence(file, undefined, 64 * 1024)); }
+  catch (error) {
+    if (error.code === "ENOENT") return { runtime: target.startsWith("/") ? "web" : "storybook", witnessed: false };
+    throw error;
+  }
+  const record = JSON.parse(text);
+  const runtime = record.surface === "desktop" ? "electron" : record.surface === "web" ? "web" : null;
+  if (!runtime || !Number.isFinite(Date.parse(record.capturedAt))
+      || typeof record.screenshot !== "string" || path.resolve(path.dirname(file), record.screenshot) !== path.resolve(png)) {
+    throw new Error("runtime record does not identify this screenshot");
+  }
+  return { runtime, witnessed: true };
 }

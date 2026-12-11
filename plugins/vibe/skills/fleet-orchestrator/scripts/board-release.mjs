@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { workflowLaneDefinitions } from "../../handoff/scripts/ci-job-shape.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { readOperatorRuling, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
 import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 
 const { fleetCriticFindings, remoteCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
 const { sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+const { OVERRIDE_CHECKS, quotedGateOverride } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 const { gatePath } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { changedPaths, declaresUiPaths, VISUAL_QA_STEP, readVisualQaFindings, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 
@@ -73,13 +75,26 @@ export function branchComparisonBase(git, trusted, head) {
   } catch { return trusted; }
 }
 
-/** Unresolved review threads a human opened, or null when gh cannot answer. */
+/** Read an exact-head visual exception from the body and the program's operator rulings. */
+function readyVisualOverride(body, rulings, row, head) {
+  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return null;
+  const binding = sessionBinding(row.worktree && row.where !== "remote" ? row.worktree : null);
+  const entry = quotedGateOverride(body, binding, OVERRIDE_CHECKS.VisualQa);
+  const tickets = entry?.tickets.filter(ticket => row.tickets?.includes(ticket)) ?? [];
+  if (!tickets.length) return null;
+  for (const line of rulings.split(/\r?\n/)) {
+    const ruling = readOperatorRuling(line).ruling;
+    if (ruling?.quote === entry.quote && ruling.decision.endsWith(`visual QA override: ${head}`)
+        && rulingNamesScope(ruling.decision.slice(ruling.quote.length + 2), tickets, { exact: true })) return line;
+  }
+  return null;
+}
 /**
  * The visual QA verdict for a writer's ready head ({ head, required, reason, findings }), or a thrown refusal
  * naming the visual QA step. The diff is the ready head against the row's trusted base in its local worktree. A
  * remote or worktree-less row has no repository binding to read UI paths from, so an undeclared set counts as UI.
  */
-export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote } = {}) {
+export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, body = "", rulings = "" } = {}) {
   const local = row.worktree && row.where !== "remote";
   const binding = sessionBinding(local ? row.worktree : null);
   if (local && !declaresUiPaths(binding)) return { head: ready, ...visualQaRequired(binding, []), findings: null };
@@ -97,6 +112,8 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote }
   }
   verdict ??= { required: true, reason: "no local tree to diff, so the ready head is treated as user-visible", paths: [] };
   if (!verdict.required) return { head: ready, required: false, reason: verdict.reason, findings: null };
+  const override = !findings && readyVisualOverride(body, rulings, row, ready);
+  if (override) return { head: ready, required: true, reason: verdict.reason, findings: null, override };
   const coverage = local ? { paths: verdict.paths.length ? verdict.paths : null, base, criteriaOnly: true, gateWitness: gatePath(row.worktree), gateBranch: git("branch", "--show-current") }
     : { paths: [], remoteHeadOnly: true };
   let remoteAcceptance;
@@ -113,13 +130,19 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote }
 }
 
 /** Why a writer's declared ready head lacks current visual QA, or null. */
-export function readyVisualQaProblem(row) {
+export function readyVisualQaProblem(row, currentEvidence) {
   if (!row?.ready || row.retiredAt) return null;
   const verdict = row.visualQa;
   if (!verdict?.head || !(verdict.head.startsWith(row.ready) || row.ready.startsWith(verdict.head))) {
     return `no visual QA verdict for ready head ${row.ready}; declare it again with writer --ready <sha> [--visual-qa <findings.json>]`;
   }
   if (!verdict.required) return null;
+  if (verdict.override) {
+    if (currentEvidence && readyVisualOverride(currentEvidence.body, currentEvidence.rulings, row, verdict.head) !== verdict.override) {
+      return "the final PR body and program rulings must still disclose the recorded visual QA exception";
+    }
+    return null;
+  }
   try {
     if (JSON.stringify(evidenceFingerprint(verdict.findings.path)) !== JSON.stringify(verdict.findings)) return `visual QA findings ${verdict.findings.path} changed since the ready declaration`;
   } catch { return `visual QA findings for ready head ${row.ready} cannot be read: ${VISUAL_QA_STEP}`; }
