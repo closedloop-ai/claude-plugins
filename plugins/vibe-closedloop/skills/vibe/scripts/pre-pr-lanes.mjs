@@ -120,6 +120,7 @@ import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admis
 import { parseTargetedSpecs } from "./lane-targeted-command.mjs";
 import { ownedCloudLaneReceipt } from "./lane-cloud-receipt.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -341,7 +342,7 @@ function reuseUnaffectedLanes(values, lanes, records, selected, already) {
   const covered = [];
   const mainFailures = [];
   const currentMain = touched && records.some(record => record.result === "main-preexisting")
-    ? spawnSync("git", ["-C", values.worktree, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], { encoding: "utf8" }).stdout?.trim()
+    ? fetchedDefaultBranch((...args) => git(values.worktree, args), { useConfigured: false })?.oid
     : null;
   const includesMain = currentMain && spawnSync("git", ["-C", values.worktree, "merge-base", "--is-ancestor", currentMain, selected.source.head]).status === 0;
   const written = [];
@@ -971,11 +972,12 @@ function unaffectedImpact(worktree, request, boundary) {
   return qaImpactDirectCommitScope(worktree, { ...request, lastQa: { ...request.lastQa, boundary } }, head);
 }
 
-/** `sha` when it exactly matches this clone's fetched origin/main; otherwise an error. */
+/** `sha` when it exactly matches this clone's fetched remote default, even in a stack. */
 export function verifiedMainCommit(worktree, sha) {
   if (!COMMIT.test(sha ?? "")) throw new Error("--main-sha must be a full 40-character commit SHA");
-  const main = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
-  if (sha !== main) throw new Error(`--main-sha ${sha} is not this clone's exact fetched origin/main ${main}; compare runs on current main`);
+  const main = fetchedDefaultBranch((...args) => git(worktree, args), { useConfigured: false });
+  if (!main) throw new Error("Could not resolve this clone's fetched default branch");
+  if (sha !== main.oid) throw new Error(`--main-sha ${sha} is not this clone's exact fetched ${main.ref.replace(/^refs\/remotes\//, "")} ${main.oid}; compare runs on that commit`);
   return sha;
 }
 
