@@ -61,7 +61,8 @@ test("ISS-14476 imports all eleven lane outcomes and multibyte evidence beyond t
   assert.ok(text.split("\n").every((line) => line.length < 1_800));
   const result = parseValidationResult(text, req);
   assert.equal(result.passed, false);
-  assert.deepEqual(result.lanes, outcomes.map((lane, index) => ({ ...lane, command: SPECS[index].command, passed: lane.exitCode === 0 })));
+  assert.deepEqual(result.lanes, outcomes.map((lane, index) => ({ ...lane, command: SPECS[index].command, passed: lane.exitCode === 0,
+    ...(lane.exitCode !== 0 ? { firstError: lane.notRun ?? "command failed" } : {}) })));
 });
 
 test("ISS-14476 refuses missing, partial, duplicate, wrong-identity and wrong-order evidence", () => {
@@ -86,7 +87,7 @@ test("ISS-14476 a partial report retries import and caches the complete result w
   const req = {...request(git(worktree, ["rev-parse", "HEAD"], fixture.home), worktree),
     resultArtifact:{path:"eval/result.json",branch:"vibe-eval-results/fixture"}};
   const artifact={...req.resultArtifact,commit:"b".repeat(40),sha256:"c".repeat(64)};
-  const complete = transcript(req);
+  const complete = transcript(req, outcomes.map(lane => ({ ...lane, exitCode: 0, notRun: undefined })));
   complete.summary.artifact=artifact;
   let report = log({ ...complete, parts: complete.parts.slice(1) });
   const calls = [];

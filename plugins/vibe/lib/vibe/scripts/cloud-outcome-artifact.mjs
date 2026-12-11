@@ -319,6 +319,20 @@ export function boundedTestFailures(value, maxBytes = FAILURE_REPORT_BYTES) {
   return reports;
 }
 
+/** Keep only numeric counts and bounded names/errors from the Playwright JSON report. */
+export function boundedPlaywrightReports(value) {
+  const slots = Object.entries(value ?? {}).filter(([key]) => /^lane\d{1,5}$/.test(key));
+  const reports = {};
+  for (const position of [0, 1]) {
+    const selected = Object.fromEntries(slots.flatMap(([key, entries]) => entries?.[position] ? [[key, entries[position]]] : []));
+    for (const [key, report] of Object.entries(boundedTestFailures(selected))) {
+      reports[key] ??= [null, null];
+      reports[key][position] = report;
+    }
+  }
+  return reports;
+}
+
 /** Bind a bounded supplementary log line to the exact inline machine record. */
 export function inlineTestFailureLine(reports, encoded, budget = 900) {
   const prefix = `${TEST_FAILURES_LABEL} ${createHash("sha256").update(encoded).digest("hex")} `;
@@ -677,11 +691,11 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       commit: fetched?.commit ?? artifact.commit,
       sha256: fetched?.sha256 ?? artifact.sha256,
     };
-    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "testFailures", "version"].includes(key)) || stored.version !== 1)
+    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "playwrightReports", "testFailures", "version"].includes(key)) || stored.version !== 1)
       fail("artifact is not an allowlisted versioned report");
     encoded = stored.encoded;
     return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics),
-      testFailures: boundedTestFailures(stored.testFailures), artifact };
+      testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), artifact };
   } else {
     encoded = inlineOutcome(log, context);
     if (!encoded) return null;

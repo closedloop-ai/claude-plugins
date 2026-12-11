@@ -768,13 +768,25 @@ test("ISS-14476 DT-163R abandon with a terminal receipt keeps its end state, rel
   assert.deepEqual([regularJson(receipt).status, readLedger(f.home).runs[0].status], ["completed", "started"], "a run that ended is not marked abandoned");
 });
 
-test("ISS-14476 DT-165R abandon, then an identical rerun, leaves the queue active at null", async (t) => {
+test("ISS-14476 DT-165R abandon, then an identical rerun, launches a different provider session", async (t) => {
   const { f, receipt, next, abandon } = await recoveredLostRun(t);
+  const originalQueue = queueFile(f.home);
   await abandon(true);
   assert.equal(queueState(f.home).active, null);
-  const remote = (action) => action === "list_runs" ? { data: [] } : assert.fail(`the identical rerun called ${action}`);
-  await assert.rejects(validateCommit(f.request, { remote, home: f.home, executor: NO_EXECUTOR, sleep: async () => {} }), /cloud validation already ended: abandoned/);
-  assert.equal(queueState(f.home).active, null, "the identical rerun refused as already ended and released its own reservation");
+  let launches = 0;
+  const remote = (action) => {
+    if (action === "update" || action === "create") return { trigger: { id: "standing", mcp_connections: [] } };
+    if (action === "run") { launches++; return { run_id: "fresh-run", session_id: "fresh-session" }; }
+    if (action === "list_runs") return { data: [{ id: "fresh-run", session_id: "fresh-session", status: "failed" }] };
+    if (action === "get_run_log") return { log: "tool_result: CLOUD_HOST_UNAVAILABLE: fixture failure" };
+    assert.fail(action);
+  };
+  await assert.rejects(validateCommit(f.request, { remote, home: f.home, executor: NO_EXECUTOR, sleep: async () => {} }), /fresh-session.*fixture failure/);
+  assert.equal(launches, 1);
+  const queues = path.dirname(path.dirname(originalQueue));
+  assert.equal(readdirSync(queues).length, 2, "the new attempt has a separate reservation");
+  assert.ok(readdirSync(queues).every(dir => regularJson(path.join(queues, dir, "queue.json")).active === null),
+    "the new terminal run released its reservation");
   assert.equal(regularJson(receipt).status, "abandoned");
   assert.equal(await next(() => "admitted"), "admitted", "the same request reservation can be reacquired after the rerun while the provider still lists nothing");
 });

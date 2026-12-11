@@ -459,6 +459,7 @@ function followupCli(request, gitDir, sessionId) {
 test('DT-19: pre-import Claude follow-up continues the recorded cloud session', () => {
   const { worktree, gitDir } = vibeFixture();
   const request = { ...sourcedCloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' };
+  pushedCloudCommit(worktree);
   completedReceipt(request, gitDir, 'run_1', { runId: 'run_1', sessionId: 'session_1' });
   const { result, marker } = followupCli(request, gitDir, 'session_1');
   assert.equal(result.status, 0, result.stderr);
@@ -466,7 +467,7 @@ test('DT-19: pre-import Claude follow-up continues the recorded cloud session', 
   assert.equal(JSON.parse(readFileSync(path.join(gitDir, 'cloud-worker-iss-13804.json'), 'utf8')).followups, 1);
 });
 
-test('ISS-13998 AC-5: abandon ends a dispatch for good and removes the routine its receipt names once get answers not found', async (t) => {
+test('ISS-13998 AC-5: abandon ends the old attempt and its routine, and redispatch uses the fresh-launch setup', async (t) => {
   const { worktree, gitDir } = vibeFixture();
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-ledger-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -495,9 +496,10 @@ test('ISS-13998 AC-5: abandon ends a dispatch for good and removes the routine i
   assert.deepEqual([ledger.removal, ledger.removed.map((entry) => entry.id)], [[], ['trig_old_dispatch']]);
   const file = path.join(gitDir, 'cloud-request.json');
   writeFileSync(file, JSON.stringify(request));
-  const again = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs'), 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8', env: { ...process.env, HOME: home, ...bindProvider(home) } });
+  const again = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs'), 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8', env: { ...process.env, HOME: home, VIBE_CLOUD_CLAUDE_ENV: '', ...bindProvider(home) } });
   assert.equal(again.status, 2);
-  assert.match(again.stderr, /cloud task already ended: abandoned/, 'an abandoned dispatch is never resumed');
+  assert.match(again.stderr, /CLOUD_ENV_MISSING/, 'a replacement requires a fresh provider launch');
+  assert.equal(JSON.parse(readFileSync(receiptFile, 'utf8')).status, 'abandoned', 'an unacknowledged replacement preserves the old receipt');
 });
 
 /** A pushed cloud branch with one operator commit; returns its SHA with the session branch checked out again. */

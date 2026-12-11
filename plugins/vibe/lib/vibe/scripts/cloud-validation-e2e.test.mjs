@@ -10,7 +10,7 @@ import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/l
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
 import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
-import { managedWebContainerCommand } from "./cloud-validation-container.mjs";
+import { managedWebContainerCommand, webContainerArgv } from "./cloud-validation-container.mjs";
 import { claimInterruptedReport, claimManagedPhase, containerLaneResult, interruptedManagedLanes, recordManagedLaneEnd, recordManagedLaneStart } from "./cloud-host-lifecycle.mjs";
 import { encodeOutcomes, MACHINE_OUTCOMES, outcomeLine } from "./cloud-outcome-artifact.mjs";
 
@@ -191,6 +191,7 @@ function fixture(t, workflowFile = ".github/workflows/desktop-e2e-validation.yml
     "e2e/small.spec.ts": "export {};\n",
     "e2e/checks/other.spec.ts": "export {};\n",
     [desktopPath]: "export {};\n",
+    "apps/desktop/test/e2e/second.spec.ts": "export {};\n",
     ...(workflowFile ? { [workflowFile]: DESKTOP_WORKFLOW } : {}),
     "e2e/run-containerized.sh": "#!/bin/sh\nprintf '%s\\n' SAFE-WEB-RUNNER\n",
   } });
@@ -211,7 +212,7 @@ function fixture(t, workflowFile = ".github/workflows/desktop-e2e-validation.yml
   const run = (shell, timeout = 8_000) => spawnSync("/bin/bash", ["-c", shell], {
     cwd: worktree, encoding: "utf8", env: { ...process.env, PATH: bin + ":" + process.env.PATH }, timeout,
   });
-  return { request, command, run, root: f.root };
+  return { request, command, run, root: f.root, home: f.home };
 }
 
 /**
@@ -250,7 +251,7 @@ fakeDocker.runs = 0;
 // The lane start waits in whole seconds per daemon (up to about 4 s when both drivers fail), so its runs get more room.
 const DOCKER_RUN_MS = 30_000;
 
-test("ISS-14476 allows only the two documented cloud E2E argv shapes at the exact commit", (t) => {
+test("ISS-14476 requires the committed cloud E2E harnesses", (t) => {
   const f = fixture(t);
   for (const argv of [web, desktop, "pnpm --dir apps/desktop test:e2e " + desktopPath]) {
     assert.doesNotThrow(() => validateValidationRequest(f.request(argv)));
@@ -310,6 +311,18 @@ test("ISS-14874 AC-4 a Desktop lane runs the committed workflow's pre-suite step
   assert.doesNotMatch(failed.stdout, /test:e2e/);
 });
 
+test("Desktop passes a CI-style group of committed specs through one displayless invocation", (t) => {
+  const f = fixture(t);
+  for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
+  f.command("uname", "printf '%s\\n' Linux");
+  const command = desktop + " apps/desktop/test/e2e/second.spec.ts";
+  const run = f.run(validationLanes(f.request(command)).lanes[0].cloudE2E);
+  assert.equal(run.status, 0, run.stderr);
+  const testInvocations = run.stdout.split("\n").filter(line => line.includes("test:e2e"));
+  assert.deepEqual(testInvocations, ["SAFE-DESKTOP-RUNNER test:e2e test/e2e/approved.spec.ts test/e2e/second.spec.ts BUILD_MODE= DIR=desktop"]);
+  assert.throws(() => validationLanes(f.request(command.replace("second", "missing"))), /committed file.*missing/);
+});
+
 test("ISS-15038 the bare Desktop suite command runs CI's whole suite step, unnarrowed, after the same pre-suite steps", (t) => {
   const f = fixture(t);
   for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
@@ -351,6 +364,24 @@ test("the Desktop lane selector command runs the main E2E workflow's committed d
   for (const prefix of ["BASH_ENV=/tmp/example", "DESKTOP_E2E_SMOKE_TAG='$(example)'"]) {
     assert.throws(() => validateValidationRequest(f.request(prefix + " pnpm --dir apps/desktop test:e2e")), /Cloud E2E lanes/);
   }
+});
+
+test("Desktop accepts the committed nightly shard and worker count through the displayless harness", (t) => {
+  const f = fixture(t);
+  const { worktree } = f.request(desktop);
+  const workflow = ".github/workflows/desktop-e2e-validation.yml";
+  writeFileSync(path.join(worktree, workflow), DESKTOP_WORKFLOW +
+    "        env:\n          DESKTOP_E2E_SHARD: ${{ matrix.shard }}/${{ matrix.total }}\n          DESKTOP_E2E_WORKERS: '4'\n");
+  git(worktree, ["add", workflow], f.home);
+  git(worktree, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Desktop CI selection"], f.home);
+  for (const name of ["Xvfb", "xauth"]) f.command(name, "exit 0");
+  f.command("uname", "printf '%s\\n' Linux");
+  f.command("pnpm", "printf '%s [%s/%s]\\n' \"$*\" \"${DESKTOP_E2E_SHARD-unset}\" \"${DESKTOP_E2E_WORKERS-unset}\"");
+  const request = f.request("DESKTOP_E2E_SHARD=2/3 DESKTOP_E2E_WORKERS=2 pnpm --dir apps/desktop test:e2e");
+  request.commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const run = f.run(validationLanes(request).lanes[0].cloudE2E);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /SAFE-DISPLAYLESS-RUNNER\ntest:e2e \[2\/3\/2\]/);
 });
 
 test("submit names the missing committed Desktop harness and how to supply it", (t) => {
@@ -613,7 +644,7 @@ test("AC-101 the documented single-project spec form is admitted and a long lane
   assert.match(validationBrief(f.request(argv), webHost), /poll that call's exit file with a foreground `until` loop/);
   assert.doesNotMatch(validationBrief(f.request(argv), webHost), /with stdout and stderr redirected into \$d/);
   for (const bad of ["pnpm e2e:containerized -- --project=a;b e2e/small.spec.ts", "pnpm e2e:containerized -- --project= e2e/small.spec.ts",
-    "pnpm e2e:containerized -- --project=web --project=app e2e/small.spec.ts", "pnpm e2e:containerized -- --project=web --list",
+    "pnpm e2e:containerized -- --project=web --list",
     "pnpm docker:ensure -- --project=web e2e/small.spec.ts"]) {
     assert.throws(() => validationLanes(f.request(bad)), bad);
   }
@@ -705,10 +736,8 @@ test("the containerized group refuses unsafe arguments and checks every spec aga
   for (const selection of [
     "e2e/small.spec.ts ../other.spec.ts",
     "e2e/small.spec.ts --headed",
-    "e2e/small.spec.ts --grep-invert @other",
     "e2e/small.spec.ts --grep-invert",
     "e2e/small.spec.ts --grep-invert @quarantine --grep-invert @quarantine",
-    "--grep-invert @quarantine",
     "e2e/small.spec.ts --list",
     "e2e/small.spec.ts e2e/checks/other.spec.ts; pwd",
   ]) {
@@ -716,6 +745,41 @@ test("the containerized group refuses unsafe arguments and checks every spec aga
   }
   assert.throws(() => validationLanes(f.request(`${prefix} e2e/small.spec.ts e2e/missing.spec.ts --grep-invert @quarantine`)),
     /required pnpm script or spec missing from the exact commit/);
+});
+
+test("web lanes consume the exact committed workflow's selection variables and Playwright selection arguments", (t) => {
+  const f = fixture(t);
+  const { worktree } = f.request(web);
+  const workflow = path.join(worktree, ".github/workflows/e2e-test.yml");
+  writeFileSync(workflow, [
+    "jobs:", "  e2e:", "    env:", "      E2E_SMOKE_TAG: '@smoke'", "      E2E_CHANGED_SPECS: ''",
+    "      E2E_QUARANTINE_TAG: '@quarantine'", "      E2E_QUARANTINE_SIGNAL_PASS: '0'", "",
+  ].join("\n"));
+  writeFileSync(path.join(worktree, ".github/workflows/e2e-nightly.yml"),
+    "jobs:\n  nightly:\n    env:\n      E2E_SHARD: 1/3\n      E2E_QUARANTINE_ON_GATE_FAILURE: '1'\n");
+  git(worktree, ["add", ".github"], f.home);
+  git(worktree, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "CI lane selection"], f.home);
+  const read = file => readFileSync(path.join(worktree, file), "utf8");
+  const smoke = "E2E_SMOKE_TAG='@smoke' E2E_CHANGED_SPECS='e2e/small.spec.ts' E2E_QUARANTINE_TAG='@quarantine' E2E_QUARANTINE_SIGNAL_PASS=0 e2e/run-containerized.sh";
+  const nightly = "E2E_SHARD=2/3 E2E_QUARANTINE_ON_GATE_FAILURE=1 e2e/run-containerized.sh --no-build";
+  const rerun = "e2e/run-containerized.sh -- e2e/small.spec.ts --grep-invert @quarantine";
+  for (const [command, argv] of [
+    [smoke, ["env", "E2E_SMOKE_TAG=@smoke", "E2E_CHANGED_SPECS=e2e/small.spec.ts", "E2E_QUARANTINE_TAG=@quarantine", "E2E_QUARANTINE_SIGNAL_PASS=0", "e2e/run-containerized.sh"]],
+    [nightly, ["env", "E2E_SHARD=2/3", "E2E_QUARANTINE_ON_GATE_FAILURE=1", "e2e/run-containerized.sh", "--no-build"]],
+    [rerun, rerun.split(" ")],
+    ["pnpm e2e:containerized -- --project=web --project app --grep='@smoke|@critical' --shard=2/3",
+      ["pnpm", "e2e:containerized", "--", "--project=web", "--project", "app", "--grep=@smoke|@critical", "--shard=2/3"]],
+  ]) {
+    assert.deepEqual(webContainerArgv(command, read), argv);
+    assert.deepEqual(managedWebContainerCommand(command, read)[1].slice(3), argv);
+    const resolved = f.request(command);
+    resolved.commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+    assert.ok(validationLanes(resolved).lanes[0].prerequisites.capabilities.includes("dockerBootstrap"));
+  }
+  assert.equal(webContainerArgv("E2E_SHARD=1/3 e2e/run-containerized.sh", file => {
+    if (file.includes("nightly")) throw new Error("missing workflow");
+    return read(file);
+  }), null);
 });
 
 test("the container wrapper writes its own summary into the lane's stream file, so an unredirected backgrounded lane still yields its record", async (t) => {

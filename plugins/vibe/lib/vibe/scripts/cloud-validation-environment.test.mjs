@@ -1,14 +1,15 @@
 import { installedProviders } from "../../../../vibe-closedloop/lib/vibe/scripts/provider.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { admitCloudEnvironment, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
+import { admitCloudEnvironment, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { ledgerPath, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
+import { encodeOutcomes, outcomeLine } from "./cloud-outcome-artifact.mjs";
 
 installPnpmHelpFixture();
 
@@ -18,6 +19,70 @@ const PIN = { environmentId: ENV, accountUuid: "a0a01111-1111-4111-a111-11111111
 const NOW = Date.parse("2026-11-19T22:16:00Z");
 const CHECKS = { workspace: true, nonRoot: true, ports: true, chromium: true, chromium1254:true, gitUtc: true };
 const LANES = [{ name: "desktop-tests", command: "pnpm --dir apps/desktop test" }, { name: "gardener", command: "pnpm test:gardener" }];
+
+test("declared host protocols admit current tooling and each missing marker has a specific fallback or reason", () => {
+  const host = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
+  const web = [{ name: "smoke", command: "pnpm e2e:containerized -- --grep @smoke" }];
+  const inspect = (lanes, absent) => verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
+    read: file => file.endsWith("/cloud-validation-host.mjs") && absent ? host.replace(`export const ${absent} = 1;`, "") : host });
+  assert.deepEqual(inspect(web), { batch: true, reporter: true });
+  assert.deepEqual(inspect(LANES, "HOST_BATCH_PROTOCOL"), { batch: false, reporter: true });
+  assert.deepEqual(inspect(LANES, "HOST_MACHINE_OUTCOME_PROTOCOL"), { batch: true, reporter: false });
+  for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_CI_SELECTION_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
+    assert.throws(() => inspect(web, name), { code: "CLOUD_HOST_TOOL_UNAVAILABLE",
+      message: new RegExp(name + ".*validate --request cloud-capabilities-request[.]json") });
+  }
+});
+
+test("a legacy managed host launches one lane per request and uses the local machine reporter", async (t) => {
+  const f = makeHome("vibe-legacy-host-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  const repository = "closedloop-ai/claude-plugins";
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git` });
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  mkdirSync(path.dirname(ledgerPath(f.home)), { recursive: true });
+  writeFileSync(ledgerPath(f.home), JSON.stringify({ ...readLedger(f.home), environmentPin: PIN }));
+  assert.ok(confirmCloudEnvironment({ home: f.home, pin: PIN, tool: TOOL, environmentId: ENV, now: Date.now(),
+    completed: true, sessionId: "probe-session", outcome: { name: "cloud-capabilities", exitCode: 0,
+      stdoutTail: `CLOUD_HOST_RUNTIME ${JSON.stringify({ commit: TOOL.commit, checks: CHECKS })}` } }));
+  const request = { worktree, commit, repository, branch: "main", provider: "claude", model: "model", lanes: LANES,
+    runtimeTool: TOOL, claudeEnvironment: ENV };
+  let run = 0;
+  const briefs = [];
+  const reports = new Map();
+  const remote = (action, payload) => {
+    if (action === "create" || action === "update") {
+      if (action === "update") briefs.push(payload.body.job_config.ccr.events[0].data.message.content);
+      return { trigger: { id: "standing", mcp_connections: [] } };
+    }
+    if (action === "run") {
+      const brief = briefs.at(-1);
+      const packed = /cloud-outcome-writer\.mjs ([\w-]+) "\$d"/.exec(brief)?.[1];
+      assert.ok(packed, "legacy host uses a portable reporter");
+      const { key, names } = JSON.parse(Buffer.from(packed, "base64url").toString("utf8"));
+      assert.equal(names.length, 1);
+      assert.doesNotMatch(brief, /"batches":/);
+      assert.match(brief, /vibe-outcomes-[a-f0-9]{16}\/cloud-outcome-writer\.mjs/);
+      const stream = { bytes: 0, sha256: "a".repeat(64) };
+      reports.set(`session-${++run}`, outcomeLine(encodeOutcomes({ key, commit, repository, host: "vm",
+        directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] })));
+      return { run_id: `run-${run}`, session_id: `session-${run}` };
+    }
+    if (action === "list_runs") return { data: [{ id: `run-${run}`, session_id: `session-${run}`, status: "completed" }] };
+    if (action === "get_run_log") return { log: reports.get(payload.session_id) };
+    assert.fail(action);
+  };
+  const options = { home: f.home, currentAccount: () => PIN.accountUuid, remote, stderr: () => {},
+    sleep: async () => {}, toolInspector: (_worktree, _tool, check) => check(() => "// legacy host") };
+  for (let i = 0; i < 2; i++) {
+    const result = await validateCommit(request, options);
+    assert.deepEqual(result.lanes.map(lane => [lane.name, lane.exitCode]), LANES.map(lane => [lane.name, 0]));
+    assert.equal(result.passed, true);
+    assert.equal(result.attempts.length, 2);
+  }
+  assert.equal(run, 2, "the two successful member receipts are reused");
+});
 
 test("ISS-14476 admits only current exact full env/account/tool proof and preserves both affected lane names", (t) => {
   const f = makeHome("vibe-runtime-admission-");

@@ -1,14 +1,57 @@
 import { DOCKER_DRIVERS, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
 
 export const WEB_LIST = "e2e/run-containerized.sh -- --list";
-export const isManagedWebLane = ({ command }) => command === WEB_LIST || /^pnpm e2e:containerized(?:\s|$)/.test(command);
+const WEB_RUNNER = "e2e/run-containerized.sh";
+const WEB_ENTRY = /^(?:pnpm (?:e2e:containerized|docker:ensure)|e2e\/run-containerized\.sh)(?:\s|$)/;
+const WEB_WORKFLOWS = [".github/workflows/e2e-test.yml", ".github/workflows/e2e-nightly.yml"];
 const CONTAINER_SPEC = /^(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.spec\.[cm]?[jt]sx?$/;
-const CONTAINER_PROJECT = /^--project=[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const ASSIGNMENT = /^([A-Z][A-Z0-9_]*)=(?:'([A-Za-z0-9,._+:@%/ -]*)'|"([A-Za-z0-9,._+:@%/ -]*)"|([A-Za-z0-9,._+:@%/-]*))[ \t]+/;
+const SELECTION = /^(?:DESKTOP_)?E2E_(?:.*_)?(?:SMOKE_TAG|CHANGED_SPECS|SHARD|QUARANTINE_TAG|QUARANTINE_SIGNAL_PASS|QUARANTINE_ON_GATE_FAILURE|QUARANTINE_ONLY|WORKERS)$/;
 const unavailable = (detail) => `{ printf '%s\\n' 'CLOUD_E2E_UNAVAILABLE: ${detail}' >&2; exit 78; }`;
 const DOCKER_READY_SECONDS = 60;
 const DOCKER_HELLO_SECONDS = 120;
 const DOCKER_STOP_SECONDS = 30;
 const quoted = (value) => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
+
+/** A managed web lane launches the committed browser runner on a single managed Compose stack. */
+export function isManagedWebLane({ command }) {
+  let entry = command;
+  for (let match; (match = ASSIGNMENT.exec(entry));) entry = entry.slice(match[0].length);
+  return WEB_ENTRY.test(entry) && !entry.startsWith("pnpm docker:ensure");
+}
+
+/** Read literal selection assignments and admit only the runner inputs declared by the committed CI workflows. */
+export function e2eSelection(command, readCommitted, { workflows, laneReport, prefix, legacy = [] }) {
+  const env = {};
+  if (typeof command !== "string" || !ASSIGNMENT.test(command)) return { command, env };
+  const declared = new Set(legacy);
+  let report = "";
+  try { report = String(readCommitted(laneReport)); } catch { /* Older checkouts only have workflow declarations. */ }
+  // The repository's lane report enumerates which environment values its emitted command sets.
+  const reportSelection = /\bSELECTION_ENV\s*=\s*\[([^\]]*)\]/.exec(report)?.[1] ?? "";
+  const reported = new Set([...reportSelection.matchAll(/["']([A-Z][A-Z0-9_]*)["']/g)].map(([, key]) => key));
+  for (const file of new Set(workflows.filter(Boolean))) {
+    let yaml;
+    try { yaml = String(readCommitted(file)); } catch { continue; }
+    for (const [, key] of yaml.matchAll(/^\s*([A-Z][A-Z0-9_]*):[^\r\n]*$/gm)) {
+      if (key.startsWith(prefix) && (reported.has(key) || SELECTION.test(key))) declared.add(key);
+    }
+  }
+  for (let match; (match = ASSIGNMENT.exec(command));) {
+    const [input, key, single, double, bare] = match;
+    if (!declared.has(key)) break;
+    env[key] = single ?? double ?? bare;
+    command = command.slice(input.length);
+  }
+  return { command, env };
+}
+
+/** Parse selection words as literal argv. Shell expansion is never evaluated. */
+function selectionWords(input) {
+  const words = input.match(/(?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s'"]+)+/g) ?? [];
+  if (words.join(" ") !== input) return null;
+  return words.map(word => word.replace(/'([^']*)'|"([^"]*)"/g, (_, single, double) => single ?? double));
+}
 
 /**
  * Start Docker the way the capability probe's `dockerBootstrap` measurement does when no daemon answers yet: a plain
@@ -38,43 +81,52 @@ export function dockerStartCommand(recipe) {
     `printf '%s\\n' "CLOUD_E2E_DOCKER dockerd runs with the $up storage driver" >&2; fi`;
 }
 
-/** Collect committed spec paths while allowing only one project and the CI quarantine exclusion. */
+/** Collect committed spec paths and forward Playwright selection values unchanged. */
 function containerSpecPaths(args) {
   if (args.length === 1 && args[0] === "--list") return [];
   const specs = [];
-  let project = false;
-  let excludeQuarantine = false;
+  const options = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (!arg.startsWith("-") && CONTAINER_SPEC.test(arg)) specs.push(arg.startsWith("e2e/") ? arg : `e2e/${arg}`);
-    else if (!project && CONTAINER_PROJECT.test(arg)) project = true;
-    else if (!excludeQuarantine && arg === "--grep-invert" && args[index + 1] === "@quarantine") {
-      excludeQuarantine = true;
-      index += 1;
-    } else return null;
+    else {
+      const option = /^(--project|--grep(?:-invert)?|--shard|-g)(?:=(.*))?$/.exec(arg);
+      if (!option) return null;
+      const [, flag, assigned] = option;
+      const key = flag === "-g" ? "--grep" : flag;
+      const value = assigned ?? args[++index];
+      if ((options.has(key) && key !== "--project") || !value || value.startsWith("-") || /[\x00-\x1f]/.test(value)) return null;
+      if (key === "--project" && !/^[\w*-]+$/.test(value)) return null;
+      if (key === "--shard" && !/^[1-9]\d*\/[1-9]\d*$/.test(value)) return null;
+      options.add(key);
+    }
   }
-  return specs.length ? specs : null;
+  return args.length ? specs : null;
 }
 
 /** Resolve a web lane to checked argv. The managed host repeats the checks before launching it. */
 export function webContainerArgv(command, readCommitted) {
-  if (command === WEB_LIST) {
-    try { readCommitted("e2e/run-containerized.sh"); }
-    catch { throw new Error("CLOUD_E2E_UNAVAILABLE: required committed file e2e/run-containerized.sh is missing from the exact checkout"); }
-    return command.split(" ");
-  }
-  if (!/^pnpm (?:docker:ensure|e2e:containerized)(?:\s|$)/.test(command)) return null;
-  const words = command.split(" ");
-  const [, script, separator, ...rest] = words;
-  const specPaths = words.length === 2 ? []
-    : script === "e2e:containerized" && separator === "--" ? containerSpecPaths(rest) : null;
-  if (!specPaths) throw new Error("Cloud E2E lanes require the exact pnpm entry point and a documented container argument");
+  const { command: entry, env } = e2eSelection(command, readCommitted, {
+    workflows: WEB_WORKFLOWS, laneReport: "scripts/lint/browser-e2e-lane.ts", prefix: "E2E_",
+  });
+  if (!WEB_ENTRY.test(entry)) return null;
+  const words = selectionWords(entry);
+  const pnpm = words?.[0] === "pnpm";
+  const [script, ...args] = words?.slice(pnpm ? 1 : 0) ?? [];
+  // Nightly CI can reuse its prebuilt images. That switch belongs to the runner, before its Playwright separator.
+  const selection = args[0] === "--no-build" && script !== "docker:ensure" ? args.slice(1) : args;
+  const specPaths = !words ? null : selection.length === 0 ? []
+    : script !== "docker:ensure" && selection[0] === "--" ? containerSpecPaths(selection.slice(1)) : null;
+  if (!specPaths) throw new Error("Cloud E2E lanes require the committed web runner and a documented container argument");
   try {
-    const scripts = JSON.parse(readCommitted("package.json")).scripts;
-    if (typeof scripts?.[script] !== "string" || !scripts[script].trim()) throw new Error("missing script");
+    if (pnpm) {
+      const scripts = JSON.parse(readCommitted("package.json")).scripts;
+      if (typeof scripts?.[script] !== "string" || !scripts[script].trim()) throw new Error("missing script");
+    } else readCommitted(WEB_RUNNER);
     for (const file of specPaths) readCommitted(file);
-  } catch { throw new Error("CLOUD_E2E_UNAVAILABLE: required pnpm script or spec missing from the exact commit"); }
-  return words;
+  } catch { throw new Error(`CLOUD_E2E_UNAVAILABLE: required ${pnpm ? "pnpm script or spec" : WEB_RUNNER + " or spec"} missing from the exact commit`); }
+  const assignments = Object.entries(env).map(([key, value]) => key + "=" + value);
+  return assignments.length ? ["env", ...assignments, ...words] : words;
 }
 
 /** The supervisor runs the checked web command once, with Docker started by the same code as the legacy wrapper. */

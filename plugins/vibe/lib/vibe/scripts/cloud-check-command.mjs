@@ -42,12 +42,12 @@ export function directValidationLanes(request, { readCommitted, currentHead }) {
     }
     const cloudFrozen = resolveCloudFrozenLane(lane.command, request, { readCommitted, currentHead });
     if (cloudFrozen) return { name: lane.name, command: lane.command, cloudFrozen };
-    const container = isCheckCommand(lane.command) && pnpmContainerLane(lane.command, readCommitted);
+    const container = pnpmContainerLane(lane.command, readCommitted);
     if (container) return { name: lane.name, command: lane.command, cloudE2E: container, containerPnpm: true };
     const cloudE2E = resolveCloudE2ELane(lane.command, readCommitted);
     if (cloudE2E) return { name: lane.name, command: lane.command, cloudE2E };
     if (looksLikeCloudE2E(lane.command)) {
-      throw new Error("Cloud E2E lanes need e2e/run-containerized.sh -- --list or the provider’s displayless Desktop spec command; run other E2E through the repository's hardware/CI route.");
+      throw new Error("Cloud E2E lanes need the repository's containerized web runner or its displayless Desktop suite. Run other E2E through the repository's hardware/CI route.");
     }
     if (!isCheckCommand(lane.command)) throw new Error("each lane needs a name and a documented check entry point without shell control");
     return { name: lane.name, command: lane.command };

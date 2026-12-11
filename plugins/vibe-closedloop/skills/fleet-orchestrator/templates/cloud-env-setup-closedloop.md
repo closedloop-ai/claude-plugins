@@ -17,9 +17,44 @@ start a session in the configured environment. Use the canonical `cloud-capabili
 when a standing-routine validation is appropriate.
 
 For an interrupted local poll, repeat `cloud-worker.mjs validate --request <original request>`. When the provider
-confirms that the exact remote session was canceled and its log contains no permission denial, use
-`cloud-worker.mjs validate --rerun --request <original request>`. This retains the original receipt and submits a
-separate run through the ordinary provider review. An ambiguous run or a permission denial requires review.
+has ended the attempt and it failed, ran no lanes or produced no publication, the next identical request starts
+a fresh session. Confirmed `abandon` has the same effect. Validation retains the earlier receipt and uses a
+fresh result branch on each replacement. An active or uncertain attempt is still reconciled by its saved receipt.
+Provider permission checks apply to every attempt. The explicit `validate --rerun` form still checks the original
+provider-confirmed canceled or unpublished receipt.
+
+For a cloud write, `dispatch` and `poll` replace a failed, abandoned or empty attempt. `followup` continues a
+completed session with a result, or sends the original brief and the follow-up message to a fresh session if the
+matching attempt failed. Use the returned `resultBranch` when inspecting a replacement's output.
+
+For evidence from a finished validation, pass its original validation request to
+`cloud-worker.mjs followup --request <original request> --session-id <session id> --message <question>`.
+The receipt supplies the session's account, environment, repository, and commit binding.
+
+Before dispatch, validation reads the pinned tooling commit's declared host protocols. A host without
+`HOST_BATCH_PROTOCOL` runs each requested lane in its own session and returns each member's receipt and result
+in `attempts`. If a web runner lacks a required protocol, run the canonical `cloud-capabilities` request on the
+updated tooling checkout and set `runtimeTool.commit` and `runtimeTool.ref` to the measured revision.
+
+## E2E selection
+
+Use the web command emitted by the repository's test lane report, including its literal selection variables.
+For smoke and changed specs, pass
+`E2E_SMOKE_TAG='@smoke' E2E_CHANGED_SPECS='e2e/changed.spec.ts' E2E_QUARANTINE_TAG='@quarantine' E2E_QUARANTINE_SIGNAL_PASS=0 e2e/run-containerized.sh`.
+Use empty selection values when the lane report emits them. The runner applies its CI smoke union, sharding and
+quarantine policy. To replay a spec selection as the CI rerun job does, pass
+`e2e/run-containerized.sh -- e2e/changed.spec.ts --grep-invert @quarantine`.
+The `pnpm e2e:containerized --` entry point also accepts committed spec paths, projects, grep and shard selections.
+Use `E2E_SMOKE_TAG` with the bare runner to include the same suite setup and quarantine behavior as CI.
+
+Desktop accepts the lane report's literal selection variables before `pnpm --dir apps/desktop test:e2e`.
+Nightly shard and worker selections come from the committed Desktop workflows. The runner uses the committed
+displayless suite wrapper and its setup steps. Append committed Desktop spec paths to run the selected group
+in one invocation.
+
+A failing Playwright lane publishes the available JSON report's bounded counts, test names and first errors
+alongside its outcome and redacted output tails. Screenshots, traces and other report attachments stay in
+the session.
 
 It holds vibe's generic setup (package repair, the virtual display, GTK 3, D-Bus and Chromium's system dependencies;
 the block between `BEGIN display stack` and `END display stack` is vibe's template verbatim) and the ClosedLoop

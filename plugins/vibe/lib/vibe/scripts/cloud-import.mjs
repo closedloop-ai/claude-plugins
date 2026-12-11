@@ -21,7 +21,7 @@ import { findRun } from "./cloud-validation-admission.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
-import { COMMAND_MS, MAX_WALL_MS, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
+import { COMMAND_MS, MAX_WALL_MS, dispatchResultBranch, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
   runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
 
 function requireClean(worktree) {
@@ -81,8 +81,9 @@ function importedResult(request, gitRead) {
  * the binary diff from `base` to it.
  */
 function verifiedCloudBranch(request, receipt, record, { run, gitRead, base = null, baseFrom = "HEAD" }) {
-  const ref = `refs/remotes/origin/${request.branch}`;
-  const fetched = run("git", ["-C", request.worktree, "fetch", "origin", `refs/heads/${request.branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
+  const branch = receipt.resultBranch ?? request.branch;
+  const ref = `refs/remotes/origin/${branch}`;
+  const fetched = run("git", ["-C", request.worktree, "fetch", "origin", `refs/heads/${branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
   if (fetched.status !== 0) throw new Error(`cloud branch fetch failed: ${firstLine(fetched.stderr || fetched.error?.message)}`);
   const from = base ?? gitRead(request.worktree, ["merge-base", baseFrom, ref]);
   const commits = gitRead(request.worktree, ["rev-list", "--reverse", `${from}..${ref}`]).split("\n").filter(Boolean);
@@ -90,7 +91,7 @@ function verifiedCloudBranch(request, receipt, record, { run, gitRead, base = nu
   for (const commit of commits) verifyAuthor(request.worktree, commit, record.operator, { gitRead });
   const patch = run("git", ["-C", request.worktree, "diff", "--binary", from, ref], { cwd: request.worktree, timeout: COMMAND_MS });
   if (patch.status !== 0 || !patch.stdout) throw new Error("Claude cloud branch has no readable diff");
-  return { base: from, tip: gitRead(request.worktree, ["rev-parse", ref]), patch: patch.stdout };
+  return { branch, base: from, tip: gitRead(request.worktree, ["rev-parse", ref]), patch: patch.stdout };
 }
 
 /** The local HEAD recorded with the request's cloud evidence, before dispatch: a merge base taken with it stays put when the result is brought in. */
@@ -122,9 +123,12 @@ export function completeFromCommit(request, { commit, confirm = false, run = run
   if (!COMPLETABLE.has(receipt.status)) throw new Error(`cloud receipt is ${receipt.status}; only a running, overdue or abandoned receipt completes from its commit`);
   if (existsSync(importWitnessPath(request.worktree))) throw new Error("cloud result was already imported into this Vibe session");
   const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead, baseFrom: dispatchHead(request) });
-  if (branch.tip !== commit) throw new Error(`cloud branch ${request.branch} is at ${branch.tip}, not ${commit}; complete from the commit the branch holds`);
+  if (branch.tip !== commit) throw new Error(`cloud branch ${branch.branch} is at ${branch.tip}, not ${commit}; complete from the commit the branch holds`);
   const completed = { ...receipt, status: "completed", finishedAt: new Date(now()).toISOString(),
-    completedFrom: { commit, branch: request.branch, base: branch.base, priorStatus: receipt.status ?? null } };
+    completedFrom: { commit, branch: branch.branch, base: branch.base, priorStatus: receipt.status ?? null } };
+  delete completed.abandonedAt;
+  delete completed.missingResult;
+  delete completed.followupFailed;
   if (!confirm) return unconfirmed("complete-from-commit", { receipt: receiptPath(request.worktree, request.ticket), from: receipt.status ?? null, to: "completed", completedFrom: completed.completedFrom });
   saveReceipt(request.worktree, request.ticket, completed);
   return completed;
@@ -147,7 +151,7 @@ export function importFromGit(request, receipt, { commit, confirm = false, run =
   // dispatch-time HEAD, which bringing the commit in by git does not move.
   const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead, base: receipt.completedFrom?.base ?? null, baseFrom: dispatchHead(request) });
   const base = branch.base;
-  if (branch.tip !== commit) throw new Error(`cloud branch ${request.branch} is at ${branch.tip}, not ${commit}`);
+  if (branch.tip !== commit) throw new Error(`cloud branch ${branch.branch} is at ${branch.tip}, not ${commit}`);
   const local = run("git", ["-C", request.worktree, "diff", "--binary", base], { cwd: request.worktree, timeout: COMMAND_MS });
   if (local.status !== 0) throw new Error(`worktree diff failed: ${firstLine(local.stderr || local.error?.message)}`);
   if (sha256(local.stdout) !== sha256(branch.patch)) throw new Error(`the worktree's diff from ${base} is not ${commit}'s diff; bring in exactly that commit (staged or committed) and nothing else`);
@@ -204,7 +208,8 @@ function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
 export function cleanImportedResultBranch(request, receipt, { run = runCommand, repository = verifyRepository } = {}) {
   if (receipt?.provider !== "claude" || !existsSync(importWitnessPath(request.worktree))) return null;
   const branch = receipt.resultBranch;
-  if (branch !== request.branch || !/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch)) return null;
+  if (branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun) ||
+      !/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch)) return null;
   const dispatchRepository = receipt.resultRepository ?? request.repository;
   if (!dispatchRepository) return { branch, status: "pending", reason: "the dispatch did not record its repository" };
   let commit;

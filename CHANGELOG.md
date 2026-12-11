@@ -19,6 +19,16 @@ Plugin Markdown is about 1,340 words shorter than v1.1.141, excluding the genera
 - Fleet: the watcher's Claude usage read survives a slow /usage (ISS-13821). A same-owner run holding a heavy slot no longer deadlocks on frozen-render's own slot request (ISS-13773).
 - Fleet: a Claude worker's whole report is kept when its structured result fails (ISS-14035). A restored Claude writer keeps its granted graph tools (ISS-13802).
 - Fleet: partial fixes for WRITER_BUSY and launcher setup (ISS-14116), the turn cap while checks wait on load (ISS-14106), default-branch resolution (ISS-14022) and stale chat bindings (ISS-14036).
+- ISS-15827: Check declared cloud host protocols before dispatch. Run one lane per session on hosts that predate batching and give the capability re-pin command when a required protocol has no fallback.
+- ISS-15827: Start fresh cloud attempts after failure, absent results or abandonment. Keep each attempt's receipt and result ref, and support evidence follow-up on finished validation sessions.
+- ISS-15827: Surface cloud tooling, setup and publication failures with redacted output, failed test names and the first error. Publish bounded Playwright report evidence alongside the outcome.
+- ISS-15827: Accept committed CI web smoke, changed-spec, quarantine, shard and direct spec selections, plus grouped Desktop specs through the displayless workflow.
+
+### vibe-closedloop-provider v1.0.20
+
+#### Changed
+
+- Document cloud validation retries, host protocol compatibility, evidence follow-up and CI E2E selectors (ISS-15827).
 
 ### vibe v1.1.141
 

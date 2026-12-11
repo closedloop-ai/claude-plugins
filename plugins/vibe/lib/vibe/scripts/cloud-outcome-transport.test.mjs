@@ -469,6 +469,14 @@ test("standalone reporter hashes both real streams and emits only the canonical 
 
   const artifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json",
     branch: "vibe-validation-results/failed-lane" };
+  writeFileSync(join(dir, "0.playwright-0.json"), JSON.stringify({
+    stats: { expected: 4, unexpected: 1, flaky: 0, skipped: 0 },
+    config: { authorization: secret },
+    suites: [{ title: "Checkout", specs: [{ file: "e2e/checkout.spec.ts", title: "rejects a stale checkout",
+      tests: [{ status: "unexpected", projectName: "chromium", results: [{ status: "failed",
+        errors: [{ message: "AssertionError: expected checkout to be fresh" }],
+        attachments: [{ path: "/private/screenshot.png" }] }] }] }] }],
+  }));
   const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
   const invoke = (source, args) => execFileSync(process.execPath, ["--input-type=module", "-e", source, ...args], {
     cwd: worktree, encoding: "utf8", env: { ...env, CLAUDE_CODE_REMOTE: "true" }, stdio: ["ignore", "pipe", "pipe"],
@@ -481,15 +489,21 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   gitAt("init", "--bare", origin);
   gitAt("remote", "set-url", "origin", origin);
   invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
-    const { encoded, diagnostics } = JSON.parse(process.argv[3]);
-    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], encoded, diagnostics)`,
+    const { encoded, diagnostics, testFailures, playwrightReports } = JSON.parse(process.argv[3]);
+    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], encoded, diagnostics, testFailures, playwrightReports)`,
     [JSON.stringify(artifact), commit, report]);
   const artifactContents = gitAt("--git-dir", origin, "show", `${artifact.branch}:${artifact.path}`);
   assert.doesNotMatch(artifactContents, new RegExp(secret));
+  assert.doesNotMatch(artifactContents, /screenshot\.png|authorization/);
   const imported = parseValidationResult("", { ...request, resultArtifact: artifact }, { requestKey: key }).lanes[0];
   assert.match(imported.stdoutTail, /refuses a stale turn/);
   assert.match(imported.stdoutTail, /preserves the live turn/);
   assert.match(imported.stderrTail, /redacted/);
+  assert.equal(imported.playwrightReports.gate.failed, 1);
+  assert.deepEqual(imported.playwrightReports.gate.failures, [{
+    test: "[chromium] › e2e/checkout.spec.ts › Checkout › rejects a stale checkout",
+    error: "AssertionError: expected checkout to be fresh",
+  }]);
 
   gitAt("remote", "set-url", "origin", "https://github.com/example/widgets.git");
   writeFileSync(join(worktree, "uncommitted.txt"), "fixture");
@@ -707,7 +721,7 @@ test("validation waits through a quiet cloud lane and can rerun a finished unpub
   const started = Date.now();
   let elapsed = 0, runs = 0, artifactReads = 0, rerunKey, oldStatus, oldLog;
   const final = 'tool_result: CLOUD_HOST_LANES {"directory":"/tmp/vibe-lane-results-abc123","count":1}';
-  const inFlight = 'tool_result: CLOUD_HOST_SETUP_DONE\ntool_use: Bash node .git/vibe-validation-host-test.mjs lanes (timeout=600000)';
+  const inFlight = 'tool_result: CLOUD_E2E_UNAVAILABLE: first preflight returned an error\ntool_use: Bash node .git/vibe-validation-host-test.mjs lanes (timeout=600000)';
   const remote = (action, payload) => {
     if (action === "create" || action === "update") return { trigger: { id: "fixture-routine", mcp_connections: [] } };
     if (action === "run") {
@@ -731,7 +745,7 @@ test("validation waits through a quiet cloud lane and can rerun a finished unpub
     sleep: async (ms) => { assert.equal(artifactReads, 0, "no import during the long lane"); elapsed += ms; },
     proofGit: () => "",
     artifactReader: () => { artifactReads++; throw Object.assign(new Error("missing ref"), { code: MISSING_RESULT_BRANCH }); } };
-  await assert.rejects(validateCommit(request, options), /Retry with cloud-worker.mjs validate --rerun --request/);
+  await assert.rejects(validateCommit(request, options), /Retry with cloud-worker.mjs validate --request/);
   assert.equal(elapsed, 600_000);
   assert.equal(runs, 1);
   const receipt = readFileSync(oldReceipt, "utf8");
@@ -744,7 +758,7 @@ test("validation waits through a quiet cloud lane and can rerun a finished unpub
   await assert.rejects(key, /no publication record/);
   oldLog = undefined;
   rerunKey = await key();
-  const result = await validateCommit(request, { ...options, rerun: true, now: Date.now });
+  const result = await validateCommit(request, { ...options, now: Date.now });
   assert.equal(result.passed, true);
   assert.equal(result.sessionId, "session-2");
   assert.equal((await validateCommit(request, { ...options, rerun: true, now: Date.now })).sessionId, "session-2");

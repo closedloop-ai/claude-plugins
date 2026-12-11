@@ -49,19 +49,29 @@ export function hostReporter(request, lanes, key) {
  * recorded when it installed this plugin's name and version (a Codex install of the same version has the same files).
  * Null when neither exists; the in-cloud hash check refuses a commit whose reporter bytes differ.
  */
-function reporterCommit(request) {
+function reporterCommit(request, home) {
   if (validTool(request.runtimeTool)) return request.runtimeTool.commit;
-  return commitUnderTest(request) ?? recordedCommit();
+  return commitUnderTest(request) ?? recordedCommit(home);
 }
 
-function recordedCommit() {
+function recordedCommit(home = os.homedir()) {
   let self;
   try { self = pluginInstall(import.meta.url); } catch { return null; }
   let registry;
-  try { registry = JSON.parse(readFileSync(path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json"), "utf8")); } catch { return null; }
+  try { registry = JSON.parse(readFileSync(path.join(home, ".claude", "plugins", "installed_plugins.json"), "utf8")); } catch { return null; }
   const records = registry?.plugins?.[`${self.name}@${pluginMarketplace(self)}`];
   const record = Array.isArray(records) ? records.find((entry) => entry?.version === self.version && SHA.test(entry?.gitCommitSha ?? "")) : null;
   return record?.gitCommitSha ?? null;
+}
+
+const portableHostFiles = batched => ["cloud-validation-host.mjs", "cloud-redaction.mjs", ...(batched ? ["cloud-host-lifecycle.mjs"] : [])];
+
+/** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
+export function portableToolSources(request, lanes, { home, legacyHost = false } = {}) {
+  const files = portableHostFiles(lanes.filter(lane => !lane.prerequisite).length > 1);
+  const host = commitUnderTest(request, files) ?? recordedCommit(home);
+  const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
+  return { host: { files, commit: host }, reporter: { files: reporterFiles, commit: reporter } };
 }
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
@@ -110,11 +120,11 @@ function packedTools(files, prefix) {
 }
 
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */
-export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds } = {}) {
+export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, verifiedCommit } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
   const batched = batches.length > 1 || batches[0]?.length > 1;
-  const files = ["cloud-validation-host.mjs", "cloud-redaction.mjs", ...(batched ? ["cloud-host-lifecycle.mjs"] : [])];
-  const commit = commitUnderTest(request, files) ?? recordedCommit();
+  const files = portableHostFiles(batched);
+  const commit = verifiedCommit === undefined ? commitUnderTest(request, files) ?? recordedCommit() : verifiedCommit;
   const root = toolingRoot + "/lib/vibe/scripts";
   const sha = createHash("sha256").update(Buffer.concat(files.map(name => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const target = ".git/vibe-validation-host-" + sha.slice(0, 16) + ".mjs";
@@ -136,7 +146,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
 const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, directly after the complete result line. It counts toward the 1,800 characters.`;
 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
-export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false) {
+export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
   const failures = [
@@ -154,7 +164,7 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     ...failures,
   ].join("\n\n");
   const spec = () => outcomeSpec(request,lanes,key,managedHost);
-  const commit = compact ? null : reporterCommit(request);
+  const commit = compact ? null : verifiedCommit === undefined ? reporterCommit(request) : verifiedCommit;
   const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
   // A workflow brief's runner writes every lane record itself (cloud-workflow-brief.mjs), so the agent is told to write none.
   const records = compact ? [
@@ -168,8 +178,11 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
     "For each direct lane, redirect stdout and stderr into $d/<zero-based-index>.stdout and .stderr. Record the actual foreground exit in $d/<index>.json as JSON with the exact lane name and numeric exitCode (or null and notRun when it never executed). The managed host already writes these. A preflight that ran no lane can have empty channel files only alongside its recorded nonzero preflight or notRun outcome.",
   ];
+  const desktopReports = lanes.flatMap((lane, index) => lane.cloudE2E && !lane.containerPnpm && /\btest:e2e\b/.test(lane.command)
+    ? [`If lane ${index} fails and creates apps/desktop/playwright-report-e2e/results.json, copy that report immediately into "$d/${index}.playwright-0.json" using cp. Keep it private. The reporter publishes only bounded test names, first errors and counts.`] : []);
   return [
     ...records,
+    ...desktopReports,
     ...(reporter.install ? ["Install the shipped machine reporter:", reporter.install] : []),
     "After all foreground commands settle, invoke the reporter exactly once as its own Bash tool call. It checks the actual Git provenance and streams the private files. It emits one bounded machine record or writes the expressly authorized outcomes JSON.",
     reporter.reporter,
