@@ -86,6 +86,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { PER_PROGRAM_KEYS, parseConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { bindChat, bindingInHome, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, pruneChatBindings, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
 import { completeHandoff, HANDOVER_FILE, handoffProblems, recordCronDeleted, recordTold, startHandoff, stopRecordedWatcher, stopWatcher } from "./fleet-handoff.mjs";
@@ -301,7 +302,7 @@ function fleetopsLines(dir, env, chat) {
   let agents;
   if (existsSync(launchDir)) {
     try {
-      agents = JSON.parse(execFileSync("python3", [setup, "inspect-launchagents", fleetops, launchDir],
+      agents = capturedJson(execFileSync("python3", [setup, "inspect-launchagents", fleetops, launchDir],
         { env, encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "ignore"] }));
     } catch { /* Setup advice still works if LaunchAgents cannot be inspected. */ }
   }
