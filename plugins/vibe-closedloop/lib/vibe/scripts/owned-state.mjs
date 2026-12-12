@@ -18,6 +18,23 @@ export function machineSlotLockDir() {
   return root;
 }
 
+export const EXCLUSIVE_RESERVATION = 'heavy-capture.fence';
+
+/** The live machine-wide exclusive heavy reservation slot-lock.sh publishes, or null. A command started inside it
+ * carries SLOT_LOCK_EXCLUSIVE_PID; a reservation still being published (no pid yet) counts as live. */
+export function exclusiveReservation(root = machineSlotLockDir(), env = process.env) {
+  const dir = path.join(root, EXCLUSIVE_RESERVATION);
+  let text;
+  try { text = readFileSync(path.join(dir, 'pid'), 'utf8'); }
+  catch (error) { return error.code === 'ENOENT' && !existsSync(dir) ? null : { pid: null }; }
+  const pid = Number(text.trim());
+  if (!Number.isSafeInteger(pid) || pid <= 1) return { pid: null };
+  if (String(pid) === env.SLOT_LOCK_EXCLUSIVE_PID) return null;
+  try { process.kill(pid, 0); }
+  catch (error) { if (error.code !== 'EPERM') return null; }
+  return { pid };
+}
+
 /** Physical Git worktree root (including .git files), or the physical directory for a non-Git job. */
 export function canonicalWorktree(cwd) {
   const physical = realpathSync(cwd);

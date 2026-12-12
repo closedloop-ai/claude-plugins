@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readAssembled } from './skill-split.mjs';
+import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
 
 const read = relative => readAssembled(fileURLToPath(new URL(relative, import.meta.url)));
 

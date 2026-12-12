@@ -7,6 +7,7 @@ import { remoteWriterRead } from "../../../skills/fleet-orchestrator/scripts/wri
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { isCheckCommand } from "../../vibe/scripts/cloud-check-command.mjs";
+import { cloudRecipe } from "../../vibe/scripts/cloud-validation-recipes.mjs";
 import { TERMINAL, validationCommandKey, validationReceiptName } from "../../vibe/scripts/cloud-receipts.mjs";
 
 const LEDGER = "cloud-heavy-refusals.jsonl";
@@ -122,6 +123,7 @@ function readReceiptKeys(worktree, head, host) {
       || !DIGEST.test(data.requestDigest ?? "") || validationReceiptName(head, data.requestDigest) !== name
       || (TERMINAL.has(data.status) && data.status !== "completed") || !Array.isArray(data.laneKeys)) continue;
     for (const key of data.laneKeys) if (DIGEST.test(key)) keys.add(key);
+    for (const key of aliasStepKeys(data.laneKeys)) keys.add(key);
     // Only a completed, successful committed recipe can attest to a shell step.
     const report = data.validationReport;
     if (data.status !== "completed" || !report?.passed || report.commit !== head || report.laneSource?.kind !== "github-workflow"
@@ -196,4 +198,11 @@ if (isEntryPoint(import.meta.url)) {
     process.stderr.write(`fleet cloud routing could not record the refusal (${error?.code ?? "read failure"})\n`);
     process.exitCode = 1;
   }
+}
+
+/** A receipt for a provider-declared cloud equivalent also answers a refusal of the committed CI step it runs for. */
+export function aliasStepKeys(laneKeys, aliases = cloudRecipe.laneAliases) {
+  if (!Array.isArray(laneKeys) || !Array.isArray(aliases)) return [];
+  return aliases.filter(alias => typeof alias?.step === "string" && typeof alias.cloudCommand === "string"
+    && laneKeys.includes(validationCommandKey(alias.cloudCommand))).map(alias => validationCommandKey(alias.step));
 }

@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { commitAt, isolatedArgs } from "./fixtures/e2e-lock-args.mjs";
+import "./test-slot-isolation.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./e2e-lock.mjs",import.meta.url));
 const spawnSync = (cmd,args,opts) => spawn(cmd,isolatedArgs(cmd,args),opts);

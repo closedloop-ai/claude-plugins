@@ -12,6 +12,7 @@ import { TASKSTOP_REMINDER } from "./pause-guard.mjs";
 import { PRE_TOOL_USE_ROUTES, preToolUse, scratchCreationProblem } from "./pre-tool-use.mjs";
 import { forcePushProblem } from "./shell-safety-guard.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
+import "../lib/vibe/scripts/test-slot-isolation.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRE_TOOL_USE = path.join(HERE, "pre-tool-use.mjs");

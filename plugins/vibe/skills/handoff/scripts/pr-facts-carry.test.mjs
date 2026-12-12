@@ -417,6 +417,20 @@ test("current-head workflow lanes cannot fall back to pnpm or an unverified work
   assert.match(targetedEvidenceProblems(evidence, f.published).join(), /verified repository/);
 });
 
+test("a tree carry that omits the workflow definition warns and is still verified", t => {
+  const f = siblingCarry(t);
+  const record = f.evidence.treeEquivalentCarry.runs[0];
+  record.coveredFiles = record.coveredFiles.filter(file => file.path !== ".github/workflows/ci.yml");
+  const receipt = JSON.parse(readFileSync(f.receiptFile, "utf8"));
+  receipt.coveredFiles = record.coveredFiles;
+  const text = JSON.stringify(receipt);
+  writeFileSync(f.receiptFile, text);
+  record.receipt.sha256 = createHash("sha256").update(text).digest("hex");
+  assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);
+  const advisories = readFileSync(path.join(f.g("rev-parse", "--absolute-git-dir"), "vibe-policy-advisories.jsonl"), "utf8");
+  assert.match(advisories, /"code":"CARRY_WORKFLOW_UNCOVERED"/);
+});
+
 test("a tree carry never accepts an old passing result for a lane changed after its QA boundary", t => {
   const f = siblingCarry(t); const e = f.evidence;
   assert.deepEqual(targetedEvidenceProblems(e, f.published, f.wt), []);

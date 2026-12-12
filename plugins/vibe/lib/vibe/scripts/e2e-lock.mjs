@@ -70,7 +70,7 @@ import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetir
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
 import { captureOwnedDockerResources, plannedLocalTags, reconcileGeneratedE2E, recordE2EChild,
   removeOwnedDockerResources, reserveGeneratedE2E } from './owned-docker.mjs';
-import { e2eWaitersDir, readE2eWaiters, waitForReloadFence, writeAtomic } from './owned-state.mjs';
+import { e2eWaitersDir, exclusiveReservation, readE2eWaiters, reloadFenceStatus, waitForReloadFence, writeAtomic } from './owned-state.mjs';
 import { failScript } from "./provider.mjs";
 import { fleetHeavyPolicy, HEAVY_BAR_EXIT, HEAVY_BAR_MESSAGE } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -394,6 +394,14 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
     mkdirSync(e2eWaitersDir(lockDir), { recursive: true });
     writeFileSync(waiter, JSON.stringify(owner), { mode: 0o600 });
     for (;;) {
+      // A machine-wide exclusive heavy reservation (a capture or timing run) is waited out before the stack is taken.
+      const reserved = exclusiveReservation();
+      if (reserved) {
+        attempt = { acquired: false, holder: { exclusiveReservation: reserved.pid ?? "publishing" } };
+        if (Date.now() >= deadline) break;
+        await pause(Math.min(POLL_MS, Math.max(1, deadline - Date.now())), undefined, { signal: abort.signal });
+        continue;
+      }
       const admission = await waitForReloadFence(worktree, { recordFile: waiter, owner, deadline, signal: abort.signal });
       if (!admission.ready) { attempt = { acquired: false, holder: { reloadFence: admission.fence } }; break; }
       attempt = await acquire(lockDir, owner, { waitSeconds: Math.max(0, (deadline - Date.now()) / 1000), signal: abort.signal });
@@ -402,11 +410,13 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
       }
       const machineHolder = claimMachineSlot(machineSlot, lockDir, owner, lease => isAlive(lease.pid) || pendingChildGroupAlive(lockDir, lease));
       const busyProject = machineHolder ? null : runningForeignCompose(foreign);
-      if (!machineHolder && !busyProject) {
+      // Checked again after taking the stack, so a reservation published meanwhile is never crossed.
+      const reservedNow = machineHolder || busyProject ? null : exclusiveReservation();
+      if (!machineHolder && !busyProject && !reservedNow) {
         break;
       }
       releaseRun();
-      attempt = { acquired: false, holder: machineHolder ?? { composeProject: busyProject } };
+      attempt = { acquired: false, holder: machineHolder ?? (busyProject ? { composeProject: busyProject } : { exclusiveReservation: reservedNow.pid ?? "publishing" }) };
       if (Date.now() >= deadline) {
         break;
       }
@@ -655,7 +665,9 @@ async function diskCommand([action, command, ...args]) {
 
 /** Shared CLI result, failure reporting and exit status for the shipped entry and isolated fixture. */
 export function e2eLockCli(argv, machineSlot = MACHINE_SLOT) {
-  const task = argv[0] === 'child-gate'
+  const task = argv[0] === 'heavy-wait'
+    ? Promise.resolve(heavyWait(argv.slice(1), machineSlot))
+    : argv[0] === 'child-gate'
     ? runChildGate(argv.slice(1))
     : argv[0] === 'cleanup-sweep'
       ? runCleanupSweep(argv.slice(1))
@@ -671,6 +683,21 @@ export function e2eLockCli(argv, machineSlot = MACHINE_SLOT) {
       process.exit(failScript(error, 2));
     }
   );
+}
+
+/** `heavy-wait [--stack]` prints `BUSY <reason>` when a heavy slot taken now would sit waiting inside it, else `FREE`.
+ * slot-lock.sh asks before taking a slot, so the waiter queues outside every slot. */
+function heavyWait(argv, machineSlot) {
+  let reason = reloadFenceStatus(process.cwd()).held ? "the skill reload fence for this checkout is held" : null;
+  if (!reason && argv.includes("--stack")) {
+    const lockDir = defaultLockDir();
+    const holder = readHolder(lockDir);
+    const machine = machineSlotHolder(machineSlot);
+    if (holder && (isAlive(holder.pid) || pendingChildGroupAlive(lockDir, holder))) reason = `the e2e stack is held by ${holder.label ?? holder.pid}`;
+    else if (machine) reason = `the machine e2e slot is held by ${machine.label ?? machine.ticket}`;
+  }
+  process.stdout.write(reason ? `BUSY ${reason}\n` : "FREE\n");
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) await e2eLockCli(process.argv.slice(2));

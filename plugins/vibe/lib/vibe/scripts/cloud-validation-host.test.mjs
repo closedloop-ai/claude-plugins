@@ -466,8 +466,8 @@ test("the nested control test gets its own loopback namespace and reports produc
 for (const scenario of [
   { name: "ip works", ipMode: 0o755, pythonExit: 1, exitCode: 0, trace: ["ip", "drop", "lane"] },
   { name: "ip cannot execute and python3 succeeds", ipMode: 0o644, pythonExit: 0, exitCode: 0, trace: ["python3", "drop", "lane"] },
-  { name: "ip cannot execute and the ioctl fails", ipMode: 0o644, pythonExit: 1, exitCode: 78, trace: ["python3"], error: /python3 loopback fallback failed/ },
-  { name: "ip cannot execute and python3 is missing", ipMode: 0o644, exitCode: 78, trace: [], error: /python3 not found/ },
+  { name: "ip cannot execute and the ioctl fails", ipMode: 0o644, pythonExit: 1, exitCode: 78, trace: ["python3"], error: /^control-lane: python3 loopback fallback failed: ioctl: Operation not permitted \(ip link set lo up failed: .*ip: Permission denied\)$/m },
+  { name: "ip cannot execute and python3 is missing", ipMode: 0o644, exitCode: 78, trace: [], error: /^control-lane: python3 not found for loopback fallback \(ip link set lo up failed: .*ip: Permission denied\)$/m },
 ]) {
   test(`ISS-15068 control namespace setup when ${scenario.name}`, t => {
     const f = fixture(t);

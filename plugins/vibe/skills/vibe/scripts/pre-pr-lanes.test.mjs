@@ -10,6 +10,7 @@ import { desktopHarnessFixture, git, makeHome, passingPnpmPath, targetedWitnessF
 import { graphSelectionFromItem } from "./lane-graph.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
 
 const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 // A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.

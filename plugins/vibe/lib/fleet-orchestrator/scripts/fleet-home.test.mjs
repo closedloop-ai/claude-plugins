@@ -79,7 +79,8 @@ test('check reports state written outside the home or the program, and passes on
   writeFileSync(path.join(program, 'sessions.txt'), 'remote prd723-vibe\nlocal w1\nlocal audit tid-1\n');
   writeFileSync(path.join(program, 'w9-local.json'), JSON.stringify({ threadId: 't9', cwd: '/x' }));
   const out = run(['check', '--home', home]);
-  assert.equal(out.status, 1);
+  assert.equal(out.status, 0, 'vibe never blocks work: check warns and exits 0');
+  assert.match(out.stderr, /^Warning \[FLEET_HOME_PROBLEMS\]: fleet-home check found \d+ problem\(s\)/m);
   const lines = out.stdout.split('\n').filter(Boolean).map((line) => line.split(':')[0]);
   assert.deepEqual(lines.sort(), [
     'CONFIG LOCAL_STATE_DIR',
@@ -109,7 +110,8 @@ test('check reports a pending remote marker as recoverable rather than unmanaged
   const pending = path.join(program, 'sessions', 'writer.remote.pending.json');
   writeFileSync(pending, '{"host":"box","stateDir":"/remote/sessions","owner":{"pid":99,"started":"prior","attempt":"one"}}\n');
   const checked = run(['check', '--home', home]);
-  assert.equal(checked.status, 1);
+  assert.equal(checked.status, 0, 'vibe never blocks work: check warns and exits 0');
+  assert.match(checked.stderr, /^Warning \[FLEET_HOME_PROBLEMS\]/m);
   assert.match(checked.stdout, /^PENDING-REMOTE remote writer:/m);
   assert.doesNotMatch(checked.stdout, /^UNMANAGED remote writer:/m);
   rmSync(path.join(program, 'sessions.txt'));

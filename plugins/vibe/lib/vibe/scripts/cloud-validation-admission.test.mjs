@@ -13,6 +13,7 @@ import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
 import { abandonValidation, pollTask, remoteTrigger, retryValidationLaunch, sha256, validateCommit } from "./cloud-worker.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { markerlessProvider, queueFile, queueState, unreadableProvider } from "./cloud-validation-queue-test-fixture.mjs";
+import "./test-slot-isolation.mjs";
 
 function fixture(t) {
   const f = makeHome("vibe-cloud-validation-admission-");

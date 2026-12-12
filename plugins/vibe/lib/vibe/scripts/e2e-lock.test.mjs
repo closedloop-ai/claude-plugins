@@ -12,6 +12,7 @@ import { captureOwnedDockerResources, plannedLocalTags, removeOwnedDockerResourc
   reserveGeneratedE2E } from "./owned-docker.mjs";
 import { sourceIdentity } from './tested-head.mjs';
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
+import "./test-slot-isolation.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "e2e-lock.mjs");
 const CHILD_TIMEOUT_MS = 60_000;

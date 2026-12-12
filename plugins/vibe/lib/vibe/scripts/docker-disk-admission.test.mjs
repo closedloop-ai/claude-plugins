@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isContainerizedBuild, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
+import "./test-slot-isolation.mjs";
 
 const HOME = '/fixture/home';
 const ROOT = '/docker/native-root';

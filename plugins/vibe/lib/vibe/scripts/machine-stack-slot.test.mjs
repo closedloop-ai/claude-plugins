@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BUSY_EXIT } from './e2e-lock.mjs';
+import "./test-slot-isolation.mjs";
 
 const SCRIPT = fileURLToPath(new URL('./e2e-lock.mjs', import.meta.url));
 const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'machine-slot-')));

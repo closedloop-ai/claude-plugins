@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { canonicalCloudArgv, literalArgv } from "./cloud-validation-host.mjs";
 import { readGitInventory } from "./git-inventory.mjs";
-import { workflowServiceJobs } from "./workflow-lane-definitions.mjs";
+import { workflowServiceJobs, workflowSuiteSteps } from "./workflow-lane-definitions.mjs";
 
 export const CLOUD_CI_SERVICES_UNAVAILABLE = "CLOUD_CI_SERVICES_UNAVAILABLE";
 export const CLOUD_NODE_SUITE_ROUTED = "CLOUD_NODE_SUITE_ROUTED";
@@ -54,4 +54,19 @@ export function serviceWarning(file, job) {
   return { code: CLOUD_CI_SERVICES_UNAVAILABLE,
     reason: "A step in " + file + " job " + job + " uses declared services. Use that job's service setup if retrying.",
     command: heavyHostCommand };
+}
+
+/** The provider-declared cloud equivalent of an exact committed CI step, which brings up the services that step's job
+ * declares, or null when no alias names this command or its committed workflow no longer runs that exact step. */
+export function serviceLaneAlias(command, readCommitted, aliases) {
+  const key = commandKey(command);
+  if (!key || !Array.isArray(aliases)) return null;
+  for (const alias of aliases) {
+    if (typeof alias?.step !== "string" || typeof alias.cloudCommand !== "string" || commandKey(alias.step) !== key) continue;
+    try {
+      const { suite } = workflowSuiteSteps(String(readCommitted(alias.workflow)), alias.step);
+      if (suite.run.trim() === alias.step && suite.directory === ".") return alias.cloudCommand;
+    } catch { /* The pinned commit does not run this step as the alias records; the lane runs as requested. */ }
+  }
+  return null;
 }

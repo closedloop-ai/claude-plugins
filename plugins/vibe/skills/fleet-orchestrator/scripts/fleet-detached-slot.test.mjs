@@ -72,6 +72,7 @@ test('local heavy admission waits outside the calling turn and runs after the lo
   try {
     await waitFor(() => poll(f, 'local', id).logTail.includes('hard ceiling'), 5000);
     assert.equal(poll(f, 'local', id).status, 'running');
+    assert.equal(poll(f, 'local', id).payload, undefined, 'no payload has started while admission waits');
     assert.equal(existsSync(f.lock), false);
   } finally {
     writeFileSync(load, '0');
@@ -80,6 +81,8 @@ test('local heavy admission waits outside the calling turn and runs after the lo
   const finished = poll(f, 'local', id);
   assert.equal(finished.exitCode, 0, finished.logTail);
   assert.match(finished.logTail, /admitted/);
+  assert.equal(finished.payload.exitCode, 0);
+  assert.ok(Date.parse(finished.payload.startedAt) <= Date.parse(finished.payload.endedAt), JSON.stringify(finished.payload));
   assert.equal(existsSync(f.lock), false);
 });
 
