@@ -65,7 +65,7 @@ Storybook and design-system `AGENTS.md` files and any Storybook skill it ships.
    `pnpm --filter storybook exec vitest run <the new story files>` (those
    files only, never the whole Storybook suite), and Biome on your files,
    until all pass.
-5. Append to the session change log (`$(git -C <wt> rev-parse --absolute-git-dir)/vibe-changes.md`).
+5. Append to the session change log (`local-plans.mjs append --worktree <wt> --from <file>`).
 6. Add a Progress line to the live ticket per `ticket-template.md` naming the
    new building block and its story.
 

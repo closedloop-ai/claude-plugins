@@ -112,6 +112,33 @@ test("AC-3 AC-4: the write command stores exactly the session's own table and pl
   assert.doesNotMatch(readFileSync(path.join(root, ".git", "config"), "utf8"), /plan v2/);
 });
 
+test("the append command adds a section for the session to its change log and refuses a worktree with no session", (t) => {
+  const { root } = repo(t);
+  const session = path.join(root, ".claude", "worktrees", "vibe-one");
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", "-b", "vibe/one", session]);
+  const gitDir = execFileSync("git", ["-C", session, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
+  const changeLog = path.join(gitDir, "vibe-changes.md");
+  const source = path.join(root, "entry.md");
+  writeFileSync(source, "Control: first\n");
+  const append = () => spawnSync(process.execPath, [SCRIPT, "append", "--worktree", session, "--from", source],
+    { cwd: session, encoding: "utf8", env: isolatedVibeEnvironment(root) });
+  const missing = append();
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(JSON.parse(missing.stdout).error, /has no vibe session/);
+  assert.equal(existsSync(changeLog), false, "nothing is written for a worktree with no session");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ worktree: session, branch: "vibe/one", slug: "vibe-one" }));
+  writeFileSync(changeLog, "Earlier line");
+  const first = append();
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout), { ok: true, written: changeLog });
+  writeFileSync(source, "Feature map: none\n");
+  assert.equal(append().status, 0);
+  assert.match(readFileSync(changeLog, "utf8"),
+    /^Earlier line\n\n## vibe-one \d{4}-\d\d-\d\dT[\d:.]+Z\n\nControl: first\n\n## vibe-one \d{4}-\d\d-\d\dT[\d:.]+Z\n\nFeature map: none\n$/);
+  const foreign = spawnSync(process.execPath, [SCRIPT, "append", "--worktree", session, "--from", source], { cwd: root, encoding: "utf8" });
+  assert.match(JSON.parse(foreign.stdout).error, /local-plans.mjs append must name this session's own worktree/);
+});
+
 test("AC-4: the write command refuses a recorded conversation of another session, however the script is reached", (t) => {
   const { root } = repo(t);
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), "vibe-local-plans-home-")));

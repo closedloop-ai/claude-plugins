@@ -57,6 +57,19 @@ class IncidentLogs(unittest.TestCase):
         v = ci_verdict.judge(log("final-proof-passed"), head="0000000000")
         self.assertEqual(v["verdict"], "WRONG_HEAD")
 
+    def test_pull_request_merge_checkout_of_the_expected_head_passes(self):
+        v = ci_verdict.judge(log("pull-request-merge-checkout"), head="b2170f7b2dc042593b6c1f8f37d2b4621fafce37", check_only=True)
+        self.assertEqual(v["verdict"], "LANE_PASSED", v)
+        self.assertEqual(v["head"], "b2170f7b2dc042593b6c1f8f37d2b4621fafce37")
+        for also in ("b2170f7b", "12db8620826116a38e4fb259e44b85cf3eccbb84"):
+            self.assertEqual(ci_verdict.judge(log("pull-request-merge-checkout"), head=also, check_only=True)["verdict"], "LANE_PASSED", also)
+
+    def test_pull_request_merge_checkout_of_another_head_is_wrong_head(self):
+        for other in ("0000000000000000000000000000000000000000", "a8d103f687e8a22044c10c0ecb26bd478b03b213"):
+            v = ci_verdict.judge(log("pull-request-merge-checkout"), head=other, check_only=True)
+            self.assertEqual(v["verdict"], "WRONG_HEAD", other)
+            self.assertEqual(v["reasons"], [f"checked out merge commit 12db862 of b2170f7b2dc042593b6c1f8f37d2b4621fafce37, expected {other}"])
+
     def test_checkout_failure_is_missing_evidence(self):
         v = ci_verdict.judge(log("checkout-failed"))
         self.assertEqual(v["verdict"], "EVIDENCE_MISSING")

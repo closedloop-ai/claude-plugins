@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.160
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 9 words shorter than v1.1.159. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- `local-plans.mjs append --worktree <wt> --from <file>` appends a slug-headed section to the session change log the gates read, under the same own-worktree admission as `write`. The protected-write guard checks `append` as it checks `write` and refuses a foreign worktree. The change, backend and primitive worker agents name the command instead of the raw change-log path, which a harness guarding the git directory refuses to edit.
+
+#### Fixed
+
+- The fleetops CI judge reads the checkout step's merge line, so a pull_request run that checked out GitHub's merge commit of the expected head is no longer flagged WRONG_HEAD on every lane. Any other expected head is still WRONG_HEAD, and its reason names both the merge commit and its head.
+
 ### vibe v1.1.159
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 6 words shorter than v1.1.158. The count excludes the generated ClosedLoop edition.

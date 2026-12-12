@@ -1,0 +1,13 @@
+Lint	Set up job	﻿2026-12-12T16:48:35.0549385Z Current runner version: '2.338.2'
+Lint	Set up job	2026-12-12T16:48:35.0586932Z ##[group]Runner Image Provisioner
+Lint	Run actions/checkout@v4	2026-12-12T16:48:36.2575889Z Syncing repository: closedloop-ai/claude-plugins
+Lint	Run actions/checkout@v4	2026-12-12T16:48:37.6905741Z  * [new ref]         12db8620826116a38e4fb259e44b85cf3eccbb84 -> pull/502/merge
+Lint	Run actions/checkout@v4	2026-12-12T16:48:37.7030888Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/502/merge
+Lint	Run actions/checkout@v4	2026-12-12T16:48:38.0799838Z Note: switching to 'refs/remotes/pull/502/merge'.
+Lint	Run actions/checkout@v4	2026-12-12T16:48:38.0816531Z HEAD is now at 12db862 Merge b2170f7b2dc042593b6c1f8f37d2b4621fafce37 into a8d103f687e8a22044c10c0ecb26bd478b03b213
+Lint	Run actions/checkout@v4	2026-12-12T16:48:38.0822644Z ##[endgroup]
+Lint	Run actions/checkout@v4	2026-12-12T16:48:38.0879363Z [command]/usr/bin/git log -1 --format=%H
+Lint	Run actions/checkout@v4	2026-12-12T16:48:38.0908614Z 12db8620826116a38e4fb259e44b85cf3eccbb84
+Lint	Run uv run ruff check .	﻿2026-12-12T16:48:41.3081162Z ##[group]Run uv run ruff check .
+Lint	Run uv run ruff check .	2026-12-12T16:48:41.5789603Z All checks passed!
+Lint	Complete job	﻿2026-12-12T16:48:41.9644839Z Cleaning up orphan processes

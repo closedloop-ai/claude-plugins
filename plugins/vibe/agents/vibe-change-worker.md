@@ -222,13 +222,13 @@ is never an engineering escalation or a question for the person. Any other
 unverifiable binding remains BLOCKED internally.
 
 The canonical change log is
-`$(git -C "<wt>" rev-parse --absolute-git-dir)/vibe-changes.md`.
+`$(git -C "<wt>" rev-parse --absolute-git-dir)/vibe-changes.md`; add to it with
+`node ../skills/vibe/scripts/local-plans.mjs append --worktree "<wt>" --from <file>`.
 Keep required `Control:`, `Comparator:`, `Engineering needed`, `Feature map:`,
 compile-only repair, and other exact guardrail lines there as you make the decision.
-`diff-rules.mjs` and handoff inventory read that private file. A line only
+A line only
 in the decision table, plan, ticket or chat does not clear the guardrail.
-The decision table records behavior and provenance; this log records the
-specific machine-checked disposition. For frozen renders, copy only the
+For frozen renders, copy only the
 renderer line for the named story states and inputs.
 
 <!-- generic: precedent -->
