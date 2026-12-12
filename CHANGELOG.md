@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.151
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.150. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: Count a numbered answer naming its own, separate or small PR as a separation ruling; warn and record an unmatched separate or fold reason instead of refusing; warn and record a lane pass without a witness or a skip without a ruling (round 3).
+
+
 ### vibe v1.1.150
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.149. The count excludes the generated ClosedLoop edition.

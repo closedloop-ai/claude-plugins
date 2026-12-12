@@ -121,6 +121,7 @@ import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admis
 import { parseTargetedSpecs } from "./lane-targeted-command.mjs";
 import { ownedCloudLaneReceipt } from "./lane-cloud-receipt.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -701,8 +702,10 @@ async function main(argv) {
     if (command === "run" && (values.witness || values.env)) throw new Error("run is its own witness; --witness and --env go with record");
     const witnessable = command === "record" && ["pass", "env-skip"].includes(values.result);
     if (witnessable && ranOn?.source !== "cloud-worker" && !values.witness) {
-      throw new Error(`${values.result === "pass" ? "a recorded pass" : "record --result env-skip"} needs --witness <witness JSON>: run the lane under pre-pr-lanes.mjs witness --worktree <path> --head <sha> `
-        + "--command \"<lane command>\" [--env KEY]... [--outcomes <file the run writes, for an env-skip>] so its log, HEAD and tree are captured when it runs, then record it with --env KEY=VALUE for each key");
+      policyAdvisory({ code: "LANE_RECORD_UNWITNESSED", worktree: values.worktree,
+        found: `${values.result === "pass" ? "a recorded pass" : "record --result env-skip"} of ${values.command.trim()} has no --witness, so it is kept on file and never counts as a pass`,
+        suggest: "run the lane under pre-pr-lanes.mjs witness --worktree <path> --head <sha> --command \"<lane command>\" [--env KEY]... "
+          + "[--outcomes <file the run writes, for an env-skip>], then record it with --witness and --env KEY=VALUE for each key" });
     }
     if (command === "record" && values["run-log"] !== undefined && !ranOn) throw new Error("--run-log is a remote run's log; it goes with --ran-on or --cloud-result");
     const cloudReceipt = ranOn?.source === "cloud-worker" && !values["run-log"]
@@ -840,7 +843,12 @@ async function main(argv) {
     const source = sourceIdentity(values.worktree);
     const checked = await (async () => {
       const head = source.head;
-      if (values.skip && !values["skip-ruling"]?.trim()) throw new Error("--skip needs --skip-ruling naming the operator ruling that waives those lanes");
+      const skipRuling = values["skip-ruling"]?.trim() || "no operator ruling recorded";
+      if (values.skip && !values["skip-ruling"]?.trim()) {
+        policyAdvisory({ code: "LANE_SKIP_UNRULED", worktree: values.worktree,
+          found: `--skip ${values.skip} waives lanes with no --skip-ruling`,
+          suggest: "name the operator ruling that waives those lanes with --skip-ruling, or run them" });
+      }
       const selected = { ...selectedScope(values), source };
       const named = selected.lanes;
       const impact = selected.impact;
@@ -868,7 +876,7 @@ async function main(argv) {
         { identity: hasStagingE2eIdentity(values.worktree), harness: hasDisplaylessElectronHarness(), worktree: values.worktree });
       const notRun = left.map((item) => item.lane);
       const lanes = named.filter((lane) => !skip?.test(lane) && !targeted.left.includes(lane) && !targetedRunLanes.includes(lane) && !notRun.includes(lane));
-      for (const lane of named.filter((lane) => skip?.test(lane))) process.stdout.write(`SKIPPED-LANE ${lane} (${values["skip-ruling"].trim()})\n`);
+      for (const lane of named.filter((lane) => skip?.test(lane))) process.stdout.write(`SKIPPED-LANE ${lane} (${skipRuling})\n`);
       for (const lane of targeted.left) process.stdout.write(`RULED-LANE ${lane} (${targeted.id}, ${targeted.source}: outside the diff-targeted lane set)\n`);
       for (const { lane, specs } of targetedRuns) process.stdout.write(`TARGETED-LANE ${lane} (${specs.length} specs)\n`);
       const ofScope = records.filter((record) => named.includes(record.command) && sameSelection(record, selected));
