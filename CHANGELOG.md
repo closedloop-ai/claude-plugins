@@ -10,6 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
+- ISS-15850: Fleet preflight tests expect the stale-skill warning in place of the old refusal.
 - ISS-15850: Warn, record and continue instead of refusing for cloud lanes the runner cannot reproduce, Docker resources that predate a helper, rulings lookup failures, stale skills, brief and prompt stops in Codex sessions, and review questions that lack quoted criteria (round 2).
 
 
