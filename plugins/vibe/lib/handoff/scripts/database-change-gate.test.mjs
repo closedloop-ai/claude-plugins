@@ -239,6 +239,59 @@ test("a new flag-gated statement takes the base reason for base cells and the fl
     [["base", "off", baseApplicability], ["base", "on", baseApplicability], ["head", "off", flagApplicability]]);
 });
 
+const unreachedReason = "Base never calls the probe; this change adds its only caller.";
+
+function unreachedEvidence(t, route, statement = {}) {
+  const initial = { "src/read.ts": `${READ}\n// ${PROBE}`, "src/route.ts": route };
+  return anchoredEvidence(t, { initial, statement: { baseReachable: false, baseApplicability: unreachedReason, ...statement } });
+}
+
+test("a base statement no declared caller reaches at base records its base cells as N/A; head cells stay required", t => {
+  const { input, workload, cost } = unreachedEvidence(t, "export const GET = () => null;");
+  const base = cell => cell.version === "base";
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, base) });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["off", "on"].map(flagState => ({ statement: "account-read", version: "base", flagState, status: "N/A", reason: unreachedReason })));
+  const head = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => base(cell) || (cell.version === "head" && cell.flagState === "on")) });
+  assert.deepEqual(head.costProblems, ["account-read: missing or stale head flag on EXPLAIN and timing"]);
+});
+
+test("base cells stay required when a declared caller reaches the statement at base, or without a reason or a traceable entry point", t => {
+  const base = cell => cell.version === "base";
+  for (const [label, route, statement, hint] of [
+    ["caller reaches at base", "import { accounts } from './read'; export const GET = accounts;", {}, false],
+    ["blank reason", "export const GET = () => null;", { baseApplicability: " " }, true],
+    ["baseReachable not false", "export const GET = () => null;", { baseReachable: "false" }, false],
+  ]) {
+    const { input, workload, cost } = unreachedEvidence(t, route, statement);
+    const result = checkDatabaseChange({ ...input, workload, cost: without(cost, base) });
+    assert.equal(result.costProblems.length, 2, label);
+    assert.ok(result.costProblems.every(problem => /base flag (?:off|on) EXPLAIN/.test(problem) && problem.includes("baseApplicability") === hint), label);
+    assert.deepEqual(result.notApplicable, [], label);
+  }
+  const { input, workload, cost } = unreachedEvidence(t, "export const GET = () => null;");
+  workload.statements[0].callers[0].entryPoint = "GET /api/accounts";
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: without(cost, base) }).costProblems.length, 2);
+});
+
+test("a flag-off-only statement records its flag-on cells as N/A; flag-off cells stay required", t => {
+  const flagApplicability = "With the flag on the policy is decided first and the probe is skipped.";
+  const initial = { "src/old.ts": `export const probe = sql\`${PROBE}\`;` };
+  const { input, workload, cost } = anchoredEvidence(t, { initial, statement: { flagOffOnly: true, flagApplicability } });
+  const on = cell => cell.flagState === "on";
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, on) });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["base", "head"].map(version => ({ statement: "account-read", version, flagState: "on", status: "N/A", reason: flagApplicability })));
+  const off = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.flagState === "off") });
+  assert.equal(off.costProblems.length, 2);
+  assert.ok(off.costProblems.every(problem => /flag off EXPLAIN and timing$/.test(problem)));
+  assert.deepEqual(off.notApplicable, []);
+  const both = structuredClone(workload);
+  both.statements[0].flagGated = true;
+  assert.deepEqual(checkDatabaseChange({ ...input, workload: both, cost }).problems,
+    ["account-read: workload manifest statement cannot set both flagGated and flagOffOnly"]);
+});
+
 test("a utility statement needs valid timing cells but no EXPLAIN plan", t => {
   const noPlan = cost => ({ ...cost, measurements: cost.measurements.map(({ explain, ...cell }) => cell) });
   const initial = { "src/old.ts": `export const timeout = sql\`${TIMEOUT}\`;` };
