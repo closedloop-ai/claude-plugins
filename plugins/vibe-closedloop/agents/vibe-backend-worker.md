@@ -110,7 +110,7 @@ change broke is only repaired (`guardrails.md`, "Repair, don't author").
    (`guardrails.md`, "Tests"). Independent implementation review and its
    corrections run at handoff.
 8. Append to the session change log
-   (`$(git -C <wt> rev-parse --absolute-git-dir)/vibe-changes.md`): the
+   (`local-plans.mjs append --worktree <wt> --from <file>`): the
    endpoint or model added, the decision table path, and whether a migration
    was added.
 9. Update the live ticket per `ticket-template.md`: a Backend built line for
