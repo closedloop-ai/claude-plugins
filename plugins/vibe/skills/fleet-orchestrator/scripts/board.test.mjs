@@ -1317,7 +1317,7 @@ test('a live writer moves to a same-ticket follow-up after GitHub verifies the o
     record(response);
     const unverified = run(followUp, { BOARD_GH: gh });
     assert.equal(unverified.status, 0, unverified.stderr);
-    assert.match(unverified.stderr, new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example/widgets#41 is ${response.state}, not verified closed or merged, and its hold \\(waiting for QA\\) is released`, 'm'));
+    assert.match(unverified.stderr, new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example\\/widgets#41 is ${response.state}, not verified closed or merged, and its hold \\(waiting for QA\\) is released`, 'm'));
     assertAdvised(dir, unverified, 'HELD_PR_NOT_TERMINAL', index + 1);
     const row = read().writers.live;
     assert.deepEqual([row.pr, row.mergeHold, row.mergedPulls], ['42', undefined, undefined], 'the writer moves on and an unverified pull is never archived as merged');
@@ -1387,7 +1387,7 @@ test("retiring a held writer warns and records unless GitHub verifies the origin
     assert.deepEqual([Boolean(row.retiredAt),row.mergeHold],[true,undefined]);
     if(verified) assert.doesNotMatch(result.stderr,/HELD_PR_NOT_TERMINAL/);
     else {
-      assert.match(result.stderr,new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example/widgets#41 is ${state}, not verified closed or merged, and its hold \\(QA\\) is released`,"m"));
+      assert.match(result.stderr,new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example\\/widgets#41 is ${state}, not verified closed or merged, and its hold \\(QA\\) is released`,"m"));
       assertAdvised(dir,result,"HELD_PR_NOT_TERMINAL",++warned);
     }
   }
