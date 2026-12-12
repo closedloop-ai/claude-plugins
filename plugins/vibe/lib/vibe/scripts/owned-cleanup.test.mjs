@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { fixture, git } from './owned-cleanup-test-fixture.mjs';
 import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetirements,
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
+import "./test-slot-isolation.mjs";
 
 test('stale ownerless sweep lock is reclaimed after its grace period', (t) => {
   const f = fixture(t);

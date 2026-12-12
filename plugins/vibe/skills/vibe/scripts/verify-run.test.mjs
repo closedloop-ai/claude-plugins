@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createVerifyRun, strictlySerial, evidenceOk, parseLaneCheck, Status, summarize, TIME_LIMITS, turboReplay, uncoveredPaths } from "./verify-run.mjs";
+import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
 
 // The ClosedLoop provider's verify recipe, as a session in the repository it serves reads it.
 const RECIPE = JSON.parse(readFileSync(new URL("../../../../vibe-closedloop-provider/provider.json", import.meta.url), "utf8")).data.recipes.verify;

@@ -322,7 +322,7 @@ test("ordinary fleet slot refuses a provider stack harness when the machine hold
   writeFileSync(join(f.wt,runner),"#!/bin/sh\ntouch payload-ran\n",{mode:0o755});
   const entry=pathToFileURL(join(copyVibe(join(f.root,"built"),{provider:true}),"lib","vibe","scripts","e2e-lock.mjs")).href;
   const adapter=join(f.root,"slot-fixture.mjs");
-  writeFileSync(adapter,`import {e2eLockCli} from ${JSON.stringify(entry)};const [action,...args]=process.argv.slice(2);await e2eLockCli(action==="run"?[action,"--wait-seconds","0",...args]:[action,...args],${JSON.stringify(slot)});`);
+  writeFileSync(adapter,`import {e2eLockCli} from ${JSON.stringify(entry)};const [action,...args]=process.argv.slice(2);if(action==="heavy-wait")process.exit(0);await e2eLockCli(action==="run"?[action,"--wait-seconds","0",...args]:[action,...args],${JSON.stringify(slot)});`);
   const node=join(f.root,"bin","node");
   writeFileSync(node,readFileSync(node,"utf8").replace("case \"$1\" in",`if [[ "$1" == *e2e-lock.mjs ]]; then shift; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(adapter)} "$@"; fi\ncase "$1" in`));
   const result=f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--stack-ticket","fixture-ticket",runner]);

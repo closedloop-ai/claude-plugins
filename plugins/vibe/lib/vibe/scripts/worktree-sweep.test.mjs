@@ -8,6 +8,7 @@ import { fixture, git } from './owned-cleanup-test-fixture.mjs';
 import { registerFleetWriterRetirements, sweepOwnedCleanups } from './owned-cleanup.mjs';
 import { CreationKind, createdWorktrees, discoverWorktreeRetirements, primaryVerdicts, recordCreatedWorktree,
   VERDICT_MAX_AGE_MS, verdictReaders } from './worktree-sweep.mjs';
+import "./test-slot-isolation.mjs";
 
 const E2E_LOCK = fileURLToPath(new URL('./e2e-lock.mjs', import.meta.url));
 const SLUG = 'closedloop-ai/symphony-alpha';

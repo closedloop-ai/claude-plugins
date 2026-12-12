@@ -16,6 +16,7 @@ import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
 import { pluginInstall, pluginMarketplace } from '../../../shared/plugin-roots.mjs';
 import { git, makeCheckout, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
