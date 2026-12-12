@@ -26,7 +26,8 @@
 // captured main), `no-op` (the check has nothing to check on this diff, with
 // the reason), `skipped` and `not-run` (not executed here, with the reason and
 // who runs it). A skipped, no-op, cached or not-run entry is never a pass, and
-// `ok` is true only when every required check is `passed` or `cached`. The
+// `ok` is true only when every required check is `passed` or `cached` on the clean
+// commit named by --head; a run on another commit or a dirty tree says why in `unverified`. The
 // evidence lists what is left to the verify worker under `leftToWorker`:
 // E2E specs, story plays, touch flows and the control sweep run in a browser.
 //
@@ -45,7 +46,7 @@
 // Background (verify-background.mjs): `--background` starts the same run detached and prints a
 // run id at once; `--status <id>` and `--wait <id>` (both need --worktree) read its record under
 // `<gitdir>/vibe-verify-runs/`. A run whose process is gone without a result is `orphaned`, a run
-// whose result is for another head than the worktree's (or `--head`) is `head-moved`; only `passed`
+// whose result is for another head than the worktree's (or `--head`), or is `unverified`, is `head-moved`; only `passed`
 // exits 0 (failed 1, unknown 2, orphaned 3, running 4, head-moved 5). Without these flags nothing changes.
 //
 // Exits 0 only when `ok`. Prints the evidence; with --out writes it too (by
@@ -54,6 +55,8 @@
 import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
+import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,6 +170,8 @@ export function createVerifyRun({
   env = process.env,
   onProgress = () => {},
   recipeFor = (worktree) => providerDataOr(sessionBinding(worktree), "recipes", "verify", null),
+  advise = deferredPolicyAdvisory,
+  identify = sourceIdentity,
 } = {}) {
   const label = (command) => command.join(" ");
   /** One bounded command through run-bounded.mjs: its exit code, a time out as 124, and the output tail on failure. */
@@ -357,7 +362,7 @@ export function createVerifyRun({
     });
   }
 
-  /** Everything before the lanes. `done` is the finished evidence when the worktree is not at the intended head or is dirty. */
+  /** Everything before the lanes. `done` is the finished evidence when no recipe or no commit SHA was given. */
   function begin({ worktree, head, base, useCache = true }) {
     const gitDir = stdoutOf(run("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"]), "git rev-parse --absolute-git-dir").trim();
     const actual = stdoutOf(run("git", ["-C", worktree, "rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
@@ -371,10 +376,21 @@ export function createVerifyRun({
     }
     const checkNames = [...(recipe.formatter ? [recipe.formatter.name] : []), ...(recipe.checks ?? []).map((check) => check.name), "lanes"];
     const intended = (head ?? "").toLowerCase();
-    if (!/^[0-9a-f]{7,40}$/.test(intended) || !actual.startsWith(intended) || dirty) {
-      const reason = !actual.startsWith(intended) ? `HEAD-MISMATCH the worktree is at ${actual.slice(0, 12)}, not ${head}` : `DIRTY-WORKTREE modified tracked files: ${dirty.split("\n").map((line) => line.replace(/^\s*\S+\s+/, "")).join(", ")}`;
-      evidence.checks = checkNames.map((name) => required(name, null, Status.Blocked, { reason }));
+    if (!/^[0-9a-f]{7,40}$/.test(intended)) {
+      evidence.checks = checkNames.map((name) => required(name, null, Status.Blocked, { reason: `name the commit to verify as a SHA (--head <sha>), not ${head}` }));
       return { done: finish(evidence) };
+    }
+    if (!actual.startsWith(intended) || dirty) {
+      useCache = false;
+      const uncommittedPaths = dirty ? dirty.split("\n").map((line) => line.replace(/^\s*\S+\s+/, "")) : [];
+      const source = identify(worktree, actual);
+      evidence.requestedHead = head;
+      evidence.source = { ...source, uncommittedPaths };
+      const verified = `head ${source.head}, tree ${source.treeSha256}, diff ${source.diffSha256}, ${uncommittedPaths.length ? `uncommitted paths ${uncommittedPaths.join(", ")}` : "no uncommitted paths"}`;
+      evidence.unverified = `this run verified ${verified}, so it does not verify commit ${head}`;
+      advise({ code: actual.startsWith(intended) ? "DIRTY_WORKTREE" : "HEAD_MISMATCH", worktree,
+        found: `asked to verify ${head}; what is verified and recorded: ${verified}`,
+        suggest: "check out the commit to verify with no modified tracked files and run it again for that commit" });
     }
     const cacheFile = path.join(gitDir, "vibe-verify-cache.json");
     const cache = useCache ? loadCache(cacheFile) : {};
@@ -436,7 +452,7 @@ export function createVerifyRun({
   }
 
   function finish(evidence) {
-    return { ...evidence, ok: evidenceOk(evidence.checks), summary: summarize(evidence.checks) };
+    return { ...evidence, ok: evidenceOk(evidence.checks) && !evidence.unverified, summary: summarize(evidence.checks) };
   }
 
   return { verify, verifyPooled };
@@ -509,7 +525,8 @@ async function main(argv) {
   const out = values.out ?? path.join(gitDir, "vibe-verify-evidence.json");
   mkdirSync(path.dirname(out), { recursive: true });
   writeFileSync(out, `${JSON.stringify(evidence, null, 2)}\n`);
-  record({ state: "finished", ok: evidence.ok, summary: evidence.summary, evidenceHead: evidence.head, evidenceFile: out, finishedAt: new Date().toISOString() });
+  record({ state: "finished", ok: evidence.ok, summary: evidence.summary, evidenceHead: evidence.head, ...(evidence.unverified ? { unverified: evidence.unverified } : {}),
+    evidenceFile: out, finishedAt: new Date().toISOString() });
   process.stdout.write(`${JSON.stringify({ ...evidence, evidenceFile: out }, null, 2)}\n`);
   return evidence.ok ? 0 : 1;
 }

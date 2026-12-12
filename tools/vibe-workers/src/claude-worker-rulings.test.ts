@@ -42,6 +42,16 @@ describe("claude-worker rulings gate (ISS-15268 AC-2)", () => {
     expect(records.map((record) => record.code)).toEqual(["RULINGS_SOURCE_UNAVAILABLE"]);
   });
 
+  it("warns, records and continues a bound fleet launch when the rulings lookup itself fails", () => {
+    const home = boundProgram("lead-chat");
+    writeFileSync(join(home, "programs", "p1", "rulings-lookups"), "not a directory\n");
+    const result = launch(home, "lead-chat");
+    expect(result.json.code).not.toMatch(/^RULINGS_/);
+    expect(result.stderr).toMatch(/^Warning \[RULINGS_LOOKUP_FAILED\]: The launch rulings lookup failed \(.+\); the worker starts without its admission record/m);
+    const records = readFileSync(join(home, "programs", "p1", "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(records.map((record) => record.code)).toEqual(["RULINGS_LOOKUP_FAILED"]);
+  });
+
   it("leaves a chat bound to no fleet program to its other launch checks", () => {
     const home = boundProgram("lead-chat");
     const result = launch(home, "writer-chat");
