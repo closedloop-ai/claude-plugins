@@ -39,8 +39,8 @@ while [ "$n" -le "$S" ]; do
   n=$((n+1))
 done
 if [ -n "$E" ]; then echo "E2E $(pgrep -f "$E" | wc -l | tr -d ' ')"; fi
-# machine-stack-slot.mjs and e2e-slot.sh share this lock. The old shell
-# publishes a pid; a structured Vibe lease can outlive its launcher.
+# The machine stack slot publishes a PID for shell holders. A Vibe
+# lease can outlive its launcher.
 if [ -d /tmp/cl-e2e.lock ]; then
   p=$(cat /tmp/cl-e2e.lock/pid 2>/dev/null)
   case "$p" in
