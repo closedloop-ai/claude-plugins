@@ -299,7 +299,7 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
       // Operator ruling (2026-12-11): vibe never blocks work. The carried command still matches the declared lane exactly.
       if (laneSource?.kind === "github-workflow" && !coveredPaths.has(laneSource.path)) {
         deferredPolicyAdvisory({ code: "CARRY_WORKFLOW_UNCOVERED", worktree, found: `the tree carry for lane ${result.lane} does not cover ${laneSource.path}`,
-          suggest: "add the workflow file to the carry's coveredFiles, or rerun the lane on the published commit" });
+          suggest: "add the workflow file to the carry's coveredFiles" });
       }
       const selected = runsFile.qaImpactRequest?.laneSelections?.files ?? runsFile.qaImpactRequest?.laneSelections ?? {};
       if (impact.changedFiles.some(file => selected[file]?.includes(result.lane) && !coveredPaths.has(file))) throw new Error("tree carry omits a changed covered file");

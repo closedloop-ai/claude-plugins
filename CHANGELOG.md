@@ -16,7 +16,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-15850: fleet-home checks, the fleet handoff check, rulings-check plan checks and the pr-facts tree carry warn, record and continue instead of refusing (round 7).
 - ISS-15845: cloud validation runs the API integration lane through the provider's cloud integration script with its own Postgres, reruns an exec-format failure under strace to name the rejected file, and exit 78 names both control-lane causes.
-- Heavy and exclusive timing runs queue outside every slot; e2e-lock honors the machine-wide exclusive reservation; slot-status shows payload start and end apart from slot admission.
+- Heavy and exclusive timing runs queue outside every slot; e2e-lock honors the machine-wide exclusive reservation; slot-status shows payload start and end apart from slot admission. The tree-carry warning no longer suggests rerunning on the published commit.
 
 
 ### vibe v1.1.157
