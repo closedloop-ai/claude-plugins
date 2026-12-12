@@ -418,8 +418,17 @@ test('generic stopped and pr-terminal paths cannot bypass scratch TTL and writer
   assert.notEqual(wrong.status, 0);
   assert.match(wrong.stderr, /owner differs/);
   const wrongToken = explicit('writer', 'other-token');
-  assert.notEqual(wrongToken.status, 0);
-  assert.match(wrongToken.stderr, /recorded owner token/);
+  assert.equal(wrongToken.status, 0, wrongToken.stderr);
+  assert.match(wrongToken.stderr, /Warning \[SCRATCH_OWNER_TOKEN_MISMATCH\]: .*differs from its recorded owner token; nothing was stopped/);
+  assert.match(wrongToken.stdout, /^KEPT scratch: /);
+  assert.equal(JSON.parse(readFileSync(ledgerFile, 'utf8')).scratch.stoppedAt, undefined, 'a mismatched token retires nothing');
+  assert.doesNotThrow(() => process.kill(child.pid, 0), 'a mismatched token stops no recorded process');
+  const missingToken = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'stopped', 'scratch', '--owner', 'writer'],
+    { encoding: 'utf8', env: { ...process.env, VIBE_E2E_DOCKER: docker } });
+  assert.equal(missingToken.status, 0, missingToken.stderr);
+  assert.match(missingToken.stderr, /no owner token, not its recorded owner token/);
+  assert.equal(JSON.parse(readFileSync(ledgerFile, 'utf8')).scratch.stoppedAt, undefined, 'a missing token retires nothing');
+  assert.doesNotThrow(() => process.kill(child.pid, 0), 'a missing token stops no recorded process');
   const owned = explicit('writer');
   assert.equal(owned.status, 0, owned.stderr);
   assert.ok(JSON.parse(readFileSync(ledgerFile, 'utf8')).scratch.stoppedAt, 'recorded owner can retire before TTL');

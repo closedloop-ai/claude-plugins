@@ -886,7 +886,11 @@ async function main(argv) {
       if (values.owner) {
         if (values.owner !== entry.owner) throw new Error('scratch stop owner differs from its recorded owner');
         if (!values["owner-token"] || values["owner-token"] !== entry.ownerToken) {
-          throw new Error('scratch stop needs its recorded owner token');
+          await deferredPolicyAdvisory({ code: "SCRATCH_OWNER_TOKEN_MISMATCH", directory: orchDir,
+            found: `scratch stack ${name} was asked to retire with ${values["owner-token"] ? "an owner token that differs from" : "no owner token, not"} its recorded owner token; nothing was stopped or removed`,
+            suggest: "retire it with its recorded owner token, or let its TTL and terminal writer lease retire it" });
+          process.stdout.write(`KEPT ${name}: owner token does not match its record; nothing stopped\n`);
+          return 0;
         }
         const grace = values["grace-seconds"] === undefined ? DEFAULT_GRACE_SECONDS : Number(values["grace-seconds"]);
         const groups = new Set(entry.groups ?? []);

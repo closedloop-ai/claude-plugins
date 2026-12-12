@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { fixture, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
+
+const SLOT_RUN = fileURLToPath(new URL('./slot-run.mjs', import.meta.url));
 
 function setup(t) {
   const f = fixture();
@@ -76,4 +81,69 @@ test('local heavy admission waits outside the calling turn and runs after the lo
   assert.equal(finished.exitCode, 0, finished.logTail);
   assert.match(finished.logTail, /admitted/);
   assert.equal(existsSync(f.lock), false);
+});
+
+test('an exclusive heavy run fences the host, and slot-status takes a short run-id prefix', TIMEOUT, async (t) => {
+  const f = setup(t);
+  const release = join(f.root, 'release');
+  const fence = join(f.root, 'locks', 'heavy-capture.fence');
+  const id = start(f, 'local', '--exclusive', 'sh', '-c', 'echo timing; for n in $(seq 1 150); do [ ! -e "$1" ] || break; sleep 0.1; done', 'run', release);
+  try {
+    await waitFor(() => /^timing$/m.test(poll(f, 'local', id.slice(0, 8)).logTail), 5000);
+    assert.equal(existsSync(fence), true, 'the exclusive run publishes the capture fence');
+    assert.equal(poll(f, 'local', id.slice(0, 8)).id, id);
+  } finally {
+    writeFileSync(release, '');
+  }
+  await waitFor(() => poll(f, 'local', id).status === 'finished', 5000);
+  assert.equal(existsSync(fence), false, 'the fence is lifted when the run ends');
+  assert.equal(f.run(['local', 'slot', 'printing', 'writer', f.work, '--exclusive', 'true']).status, 2, '--exclusive is heavy only');
+});
+
+test('slot-status records the other heavy holders seen while the run holds its slot', TIMEOUT, async (t) => {
+  const f = setup(t);
+  writeFileSync(join(f.orch, 'config.env'), 'HEAVY_SLOTS=2\n');
+  const release = join(f.root, 'release');
+  const id = start(f, 'local', 'sh', '-c', 'echo running; for n in $(seq 1 150); do [ ! -e "$1" ] || break; sleep 0.1; done', 'run', release);
+  const other = join(f.root, 'locks', 'heavy-2.lock');
+  try {
+    await waitFor(() => /^running$/m.test(poll(f, 'local', id).logTail), 5000);
+    assert.deepEqual(poll(f, 'local', id).coTenants, []);
+    mkdirSync(other);
+    writeFileSync(join(other, 'pid'), `${process.pid}\n`);
+    writeFileSync(join(other, 'owner'), `reviewer pid ${process.pid} since 2026-12-11 10:00\n`);
+    const seen = poll(f, 'local', id);
+    assert.deepEqual(seen.coTenants.map(({ holder }) => holder), [`reviewer pid ${process.pid} since 2026-12-11 10:00`]);
+    assert.match(seen.holder, /writer pid /);
+    rmSync(other, { recursive: true });
+    assert.equal(poll(f, 'local', id).coTenants.length, 1, 'a holder seen once stays recorded');
+  } finally {
+    writeFileSync(release, '');
+    rmSync(other, { recursive: true, force: true });
+  }
+  await waitFor(() => poll(f, 'local', id).status === 'finished', 5000);
+  assert.equal(poll(f, 'local', id).coTenants.length, 1);
+});
+
+test('an ambiguous run-id prefix lists every candidate and resolves none', () => {
+  const root = mkdtempSync(join(tmpdir(), 'slot-runs-'));
+  try {
+    for (const id of ['abcd1234-0000-4000-8000-000000000001', 'abcd1234-0000-4000-8000-000000000002']) {
+      mkdirSync(join(root, id));
+      writeFileSync(join(root, id, 'result.json'), JSON.stringify({ status: 'finished', exitCode: 0 }));
+      writeFileSync(join(root, id, 'run.log'), 'done\n');
+    }
+    const status = (value) => spawnSync(process.execPath, [SLOT_RUN, 'status', root, value], { encoding: 'utf8' });
+    const ambiguous = status('abcd1234');
+    assert.equal(ambiguous.status, 1);
+    assert.match(ambiguous.stderr, /matches 2 runs: abcd1234-0000-4000-8000-000000000001 abcd1234-0000-4000-8000-000000000002/);
+    assert.equal(status('abcd1234-0000-4000-8000-0000000000').status, 1, 'a longer prefix that still matches both is ambiguous');
+    const one = status('abcd1234-0000-4000-8000-000000000002');
+    assert.equal(one.status, 0, one.stderr);
+    assert.equal(JSON.parse(one.stdout).id, 'abcd1234-0000-4000-8000-000000000002');
+    assert.match(status('ffff').stderr, /not found/);
+    assert.match(status('ab').stderr, /at least 4 characters/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

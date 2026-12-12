@@ -681,7 +681,8 @@ async function main(argv) {
       process.stdout.write(`${remote ? "LANE-QUEUED" : "LANE-STARTED"} ${values.command.trim()} pid=${started.pid} log=${started.log}: it records its own result\n`);
       return 0;
     }
-    const source = testedSource(values.worktree, values.head);
+    // A run proceeds at the actual HEAD and records it; a result recorded from elsewhere names its commit exactly.
+    const source = testedSource(values.worktree, values.head, { strictHead: command === "record" });
     const tested = source.head;
     const cloudEvidence = command === "record" && values["cloud-result"] !== undefined
       ? evidenceFingerprint(values["cloud-result"]) : null;
@@ -738,10 +739,16 @@ async function main(argv) {
     }
     if (values["main-worktree"] && values["fleet-where"]) throw new Error("a fleet lane run cannot also rerun captured main");
     let mainTested = null;
+    const uncleanMain = (detail) => {
+      policyAdvisory({ code: "CAPTURED_MAIN_DIRTY", worktree: values.worktree,
+        found: `captured main ${values["main-sha"]} is not clean, so it cannot establish a main-preexisting failure (${detail}); the lane runs without the main comparison`,
+        suggest: "reset the captured main checkout to the commit and run the lane again to compare with main" });
+      mainTested = null;
+    };
     try { mainTested = values["main-worktree"] ? testedHead(values["main-worktree"], values["main-sha"]) : null; }
     catch (error) {
       if (!error.message.startsWith('DIRTY-WORKTREE')) throw error;
-      throw new Error('captured main must be clean to establish a main-preexisting failure');
+      uncleanMain(error.message);
     }
     let result = values.result;
     let mainSha;
@@ -756,7 +763,11 @@ async function main(argv) {
       mainFailures = compared.main.map(({ id, assertion }) => ({ id, assertion }));
       mainSource = committedSourceIdentity(values.worktree, mainSha);
     }
-    if (mainSource && mainSource.diffSha256 !== createHash('sha256').digest('hex')) throw new Error('captured main must be clean to establish a main-preexisting failure');
+    if (mainSource && mainSource.diffSha256 !== createHash('sha256').digest('hex')) {
+      if (recordedMain) throw new Error('captured main must be clean to establish a main-preexisting failure');
+      uncleanMain(`uncommitted inputs, diff ${mainSource.diffSha256}`);
+      mainSource = undefined;
+    }
     if (command === "run") {
       const ticket = containerizedIntent("sh", ["-c", values.command],values.worktree) ? originatingStackTicket(values.worktree) : null;
       const wholePackage = fullPackageLaneCommand(values.command.trim());
