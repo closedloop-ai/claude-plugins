@@ -55,18 +55,6 @@
    "reason": "reports that Codex's approval policy refused a tool; names the failed step"
   },
   {
-   "key": "plugins/vibe/lib/handoff/scripts/full-ci-check.mjs:0ca163fc4499",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "report exits nonzero while CI lanes are unrun"
-  },
-  {
-   "key": "plugins/vibe/lib/handoff/scripts/full-ci-check.mjs:d19d0295f6f4",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "report exits nonzero while CI lanes are unrun"
-  },
-  {
    "key": "plugins/vibe/lib/handoff/scripts/proof-acceptance.mjs:cf5e0cf93752",
    "class": "USAGE",
    "reason": "argument shape of --ruling"

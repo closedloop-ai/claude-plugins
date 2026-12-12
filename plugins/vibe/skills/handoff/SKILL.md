@@ -345,7 +345,7 @@ the lighter versus backend validation and review weights below.
 ### Start the lane run in the background
 
 When `../vibe/scripts/verify-run.mjs` exists and the worktree is clean at its
-head (a dirty run never counts for the commit), start the CPU-bound checks now, before steps 2
+head (a dirty run never counts), start the CPU-bound checks now, before steps 2
 to 6, and keep working while they run:
 `node ../vibe/scripts/verify-run.mjs --background --worktree "<wt>" --head "<full SHA>"`
 prints a run id at once. Record it. The summary, the guardrail and adversarial

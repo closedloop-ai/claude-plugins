@@ -25,6 +25,7 @@ import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mj
 import { nativeReceiptCoversPackage, verifiedNativeReceipts, workflowReceiptPasses } from "./native-lane-evidence.mjs";
 import { quotedRulingOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 import { changedTestLanes } from "./changed-test-lanes.mjs";
 
 /** The override check name: `Vibe gate override: <ticket>: ci lanes: <reason quoting the ruling>`. */
@@ -253,26 +254,36 @@ function main(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { worktree: { type: "string" } } });
   if (positionals[0] !== "report" || !values.worktree) throw new Error("usage: full-ci-check.mjs report --worktree <path>");
   const head = git(values.worktree, ["rev-parse", "HEAD"]).trim();
+  const warn = (found) => deferredPolicyAdvisory({ code: "CI_LANES_UNPROVEN", worktree: values.worktree, found: `${found} for ${head}`,
+    suggest: "run each UNRUN lane on this exact head or record its witnessed run, then report again" });
   if (checkoutBitbucket(values.worktree)) {
     const problem = fullCiProblem(values.worktree, head);
-    if (problem) process.stdout.write(`UNRUN ${problem}\n`);
-    else process.stdout.write(`PASS Bitbucket CI for ${head}\n`);
-    return problem ? 1 : 0;
+    if (problem) {
+      process.stdout.write(`UNRUN ${problem}\n`);
+      warn(problem);
+    } else process.stdout.write(`PASS Bitbucket CI for ${head}\n`);
+    return 0;
   }
   const packages = packageLaneStatus(values.worktree, head);
-  if (packages?.problem) throw new Error(packages.problem);
   const { declared, problem, missing: unrun } = workflowLaneStatus(values.worktree, head);
-  if (problem) throw new Error(problem);
+  for (const found of new Set([packages?.problem, problem].filter(Boolean))) {
+    process.stdout.write(`UNRUN ${found}\n`);
+    warn(found);
+  }
   if (packages?.lanes.length) {
     const file = path.join(git(values.worktree, ["rev-parse", "--absolute-git-dir"]).trim(), "vibe-package-lane-report.txt");
     writeFileSync(file, packages.lanes.map(({ command }) => `    ${command}\n`).join(""));
     process.stdout.write(`REPORT ${file}\n`);
     for (const { name, command } of packages.missing) process.stdout.write(`UNRUN ${name}: ${command}\n`);
   }
-  if ((!declared || packages?.targeted) && packages) return packages.missing.length ? 1 : 0;
-  process.stdout.write(`REPORT ${writeWorkflowLaneReport(values.worktree, head)}\n`);
-  for (const { name } of unrun) process.stdout.write(`UNRUN ${name}\n`);
-  return unrun.length || packages?.missing.length ? 1 : 0;
+  const workflow = !((!declared || packages?.targeted) && packages);
+  if (workflow) {
+    process.stdout.write(`REPORT ${writeWorkflowLaneReport(values.worktree, head)}\n`);
+    for (const { name } of unrun) process.stdout.write(`UNRUN ${name}\n`);
+  }
+  const owed = [...(packages?.missing ?? []), ...(workflow ? unrun : [])].map(({ name }) => name);
+  if (owed.length) warn(`${owed.length} CI lanes have no witnessed passing run: ${owed.join(", ")}`);
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {
