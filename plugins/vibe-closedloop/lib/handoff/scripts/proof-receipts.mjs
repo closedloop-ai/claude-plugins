@@ -41,13 +41,13 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { absoluteGitDir, readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
+import { absoluteGitDir, git, readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { acceptanceProblem, acceptanceRecord } from "./proof-acceptance.mjs";
 import { committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
-import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { isCollectedTestFile, isSnapshot, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -348,6 +348,14 @@ function editHashes({ find, replace, findSha256, replaceSha256 }) {
   return [typeof find === "string" ? sha256(find) : findSha256, typeof replace === "string" ? sha256(replace) : replaceSha256];
 }
 
+/** Test support can be the code under test when it is part of the session's own diff. */
+function changedTestSupport(worktree, target) {
+  const recordedBase = readSessionRecord(worktree)?.baseCommit;
+  if (!recordedBase) return false;
+  const base = git(worktree, ["merge-base", "--", "HEAD", recordedBase]);
+  return changedFiles(worktree, base, null, target).files.includes(target);
+}
+
 /**
  * Run one named mutation of the code under test and restore it, appending the run to the mutation log with its outcome
  * (killed, survived, unattributed, or restore-failed when the test does not pass once restored) and everything needed to replay it. Returns the outcome and the proof entry it
@@ -357,7 +365,10 @@ function runMutant(worktree, { path: testPath, case: caseName, target, mutation,
   const file = repoPath(testPath, "path");
   const code = repoPath(target, "target");
   if (!isTestFile(file) && !isCollectedTestFile(file)) throw new Error(`${file} is not a test file`);
-  if (code === file || isTestFile(code) || isCollectedTestFile(code)) throw new Error("mutate the code under test, not the test");
+  if (code === file || isCollectedTestFile(code) || isSnapshot(code)
+      || (isTestFile(code) && !changedTestSupport(worktree, code))) {
+    throw new Error("mutate the code under test, not the test; test support is eligible only when changed in this session");
+  }
   const named = { case: required(caseName, "case"), mutation: required(mutation, "mutation"), command: required(command, "command") };
   if (typeof find !== "string" || !find || typeof replace !== "string" || find === replace) throw new Error("find and replace must be different, non-empty text");
   const authoring = authoringRecord(worktree, { request, grant, authoring: saved });
@@ -496,13 +507,14 @@ function sourceBytes(worktree, head, file) {
 }
 
 /** Files changed against `base` (at `head`, or in the worktree with its untracked files), deletions left out, with a reader for each. */
-function changedFiles(worktree, base, head) {
+function changedFiles(worktree, base, head, file) {
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const range = head ? [base, head] : [base];
-  const entries = git("diff", "--name-status", "-z", "--no-renames", ...range).split("\0").filter(Boolean);
+  const scope = file ? ["--", `:(literal)${file}`] : [];
+  const entries = git("diff", "--name-status", "-z", "--no-renames", ...range, ...scope).split("\0").filter(Boolean);
   const tracked = [];
   for (let index = 0; index < entries.length; index += 2) if (entries[index] !== "D") tracked.push(entries[index + 1]);
-  const untracked = head ? [] : git("ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
+  const untracked = head ? [] : git("ls-files", "--others", "--exclude-standard", "-z", ...scope).split("\0").filter(Boolean);
   return { git, range, files: [...tracked, ...untracked], untracked, read: (file) => sourceBytes(worktree, head, file).toString("utf8") };
 }
 

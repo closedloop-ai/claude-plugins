@@ -10,6 +10,7 @@ The repository is CI_REPO (owner/repo) from assignment.md, else the origin remot
 poll raises PROBE_FAILED instead of guessing.
 assignment.md CI_AUTO_WATCH: workflow[,workflow] | branch   optional; runs that exist when first seen are a baseline
 and never alert; later runs alert RUN_FAILED only on failure (success is silent).
+assignment.md CI_CHECK_ONLY: job name | job name   optional; exact names whose logs need no test summary.
 
 Verdicts: LANE_PASSED, LANE_FAILED, WRONG_HEAD, EVIDENCE_MISSING. Alerts go to the fleetops inbox: LANE_FAILED and
 WRONG_HEAD are urgent, EVIDENCE_MISSING is a warning, and each finished run gets one RUN_VERDICT summary.
@@ -165,6 +166,7 @@ def poll(cfg, found=None, budget_s=40):
         found.append(("PROBE_FAILED", "ci repo", "warn", why))
         return st, found
     auto_watch(cfg, st, repo, found)
+    check_only_jobs = {name for row in cfg.all("CI_CHECK_ONLY") for name in cfg.parts(row)}
     t0 = time.time()
     for rid, r in st["runs"].items():
         if r.get("done"):
@@ -193,8 +195,8 @@ def poll(cfg, found=None, budget_s=40):
             if rc != 0 and "still in progress" in err:
                 continue
             exp = r.get("expect_node_test_files") if re.search(r.get("node_test_jobs") or ".*", jname) else None
-            chk = bool(r.get("check_jobs") and re.search(r["check_jobs"], jname))
-            v = judge(logtxt, r.get("head"), exp, chk) if rc == 0 else \
+            chk = jname in check_only_jobs or bool(r.get("check_jobs") and re.search(r["check_jobs"], jname))
+            v = judge(logtxt, r.get("head"), exp, check_only=chk) if rc == 0 else \
                 {"verdict": "EVIDENCE_MISSING", "head": None, "reasons": [f"log fetch rc={rc} {err.strip()[:120]}"]}
             v.update(name=jname, judged_at=now_iso())
             r["jobs"][jid] = v

@@ -33,7 +33,7 @@ function fixture(t, { flagKeys = { surfaces: [] }, summary = "Sessions list show
   git("-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "base");
   const parent = git("rev-parse", "HEAD");
   const gitDir = git("rev-parse", "--absolute-git-dir");
-  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ status: "active", ...(liveTicket ? { liveTicket } : {}), summary, ...(flagKeys ? { flagKeys } : {}) }));
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ status: "active", baseCommit: parent, ...(liveTicket ? { liveTicket } : {}), summary, ...(flagKeys ? { flagKeys } : {}) }));
   writeFileSync(path.join(worktree, "src", "add.mjs"), "export const add = (a, b) => a + b;\n");
   writeFileSync(path.join(worktree, "src", "add.test.mjs"), ADD_TEST);
   const evidence = (name, text) => { const file = path.join(root, name); writeFileSync(file, text); return file; };
@@ -692,6 +692,40 @@ test("AC-6 a mutant is credited only to the case that failed, never to a passing
   assert.throws(() => recordMutationProof(f.worktree, { ...sibling, command: "node --test src/add.test.mjs" }), /the failing run does not name the case "label is a string"/);
   assert.deepEqual(readProofReceipt(f.worktree).mutationLog.map((run) => run.outcome), ["unattributed"]);
   assert.equal(recordMutationProof(f.worktree, { ...sibling, case: "adds two numbers", command: "node --test src/add.test.mjs" }).mutatedExit, 1);
+});
+
+test("ISS-15864 a changed test harness can supply its spec's mutation proof", (t) => {
+  const f = fixture(t);
+  const target = "src/__tests__/support/harness.mjs";
+  mkdirSync(path.join(f.worktree, path.dirname(target)), { recursive: true });
+  const harness = "export const add = (a, b) => a + b;\n";
+  writeFileSync(path.join(f.worktree, target), harness);
+  writeFileSync(path.join(f.worktree, "src/add.test.mjs"), ADD_TEST.replace("./add.mjs", "./__tests__/support/harness.mjs"));
+  const mutant = { path: "src/add.test.mjs", case: "adds two numbers", target,
+    mutation: "harness subtracts", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs", ...AUTHORING };
+  for (const committed of [false, true]) {
+    if (committed) f.commit();
+    assert.equal(recordMutationProof(f.worktree, mutant).restoredPass, true);
+    assert.equal(readFileSync(path.join(f.worktree, target), "utf8"), harness);
+    assert.deepEqual(gate(f, { ticketText: "" }), []);
+  }
+});
+
+test("ISS-15864 unchanged test support and changed snapshots remain ineligible targets", (t) => {
+  const f = fixture(t);
+  const support = "src/__tests__/support/harness.mjs";
+  const snapshot = "src/__tests__/support/harness.snap";
+  mkdirSync(path.join(f.worktree, path.dirname(support)), { recursive: true });
+  writeFileSync(path.join(f.worktree, support), "export const add = (a, b) => a + b;\n");
+  const baseCommit = f.commit();
+  const sessionFile = path.join(f.gitDir, "vibe-session.json");
+  writeFileSync(sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(sessionFile, "utf8")), baseCommit }));
+  writeFileSync(path.join(f.worktree, snapshot), "a + b\n");
+  for (const target of [support, snapshot]) {
+    assert.throws(() => recordMutationProof(f.worktree, { path: "src/add.test.mjs", case: "adds two numbers", target,
+      mutation: "break support", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs", ...AUTHORING }),
+    /mutate the code under test/);
+  }
 });
 
 const CARD_TEST = "import { expect, test } from 'vitest';\nimport { screen } from '@testing-library/react';\ntest('renders one summary card', () => {\n  const cards = screen.queryAllByRole('article');\n  expect(cards).toHaveLength(1);\n});\n";
