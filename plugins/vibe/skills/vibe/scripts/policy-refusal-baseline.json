@@ -499,12 +499,6 @@
    "reason": "malformed callback or artifact kind"
   },
   {
-   "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:749e19287c8d",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "callback correction budget exhausted stops the worker"
-  },
-  {
    "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:a1e175ae9753",
    "class": "ERROR",
    "reason": "malformed callback or artifact kind"
@@ -520,12 +514,6 @@
    "class": "POLICY",
    "status": "held",
    "reason": "would overwrite a checkpoint or target path"
-  },
-  {
-   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worker-session.mjs:85eb375b701d",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "callback correction budget exhausted stops the worker"
   },
   {
    "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worker-session.mjs:de52d1a061b6",
