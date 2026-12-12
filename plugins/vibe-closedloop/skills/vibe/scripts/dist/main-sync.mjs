@@ -14733,7 +14733,7 @@ import { dirname as dirname4, isAbsolute as isAbsolute2, join as join7, normaliz
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // ../../plugins/vibe/skills/vibe/scripts/local-plans.mjs
-import { existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, realpathSync as realpathSync6, renameSync as renameSync3, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, realpathSync as realpathSync6, renameSync as renameSync3, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
 
@@ -14801,6 +14801,25 @@ function writeLocalPlanFile(worktree, { kind, requestId = null, content }) {
   }
   return target;
 }
+function appendChangeLog(worktree, { content }) {
+  const record = readSessionRecord3(worktree);
+  if (!record) throw new Error(`${worktree} has no vibe session.`);
+  const { file } = sessionChangeLog(worktree);
+  let existing = "";
+  try {
+    if (!lstatSync2(file).isFile()) throw new Error(`${file} is not a regular file.`);
+    existing = readFileSync7(file, "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const gap = existing && (existing.endsWith("\n") ? "\n" : "\n\n");
+  const slug = record.slug ?? path3.basename(path3.resolve(worktree));
+  appendFileSync(file, `${gap}## ${slug} ${(/* @__PURE__ */ new Date()).toISOString()}
+
+${content.trimEnd()}
+`, { mode: 384 });
+  return file;
+}
 function isLocalPlanPath(filePath, prefix) {
   return Boolean(prefix) && (filePath === prefix.slice(0, -1) || filePath.startsWith(prefix));
 }
@@ -14814,21 +14833,18 @@ if (isEntryPoint(import.meta.url)) {
   try {
     const { values, positionals, tokens } = localPlanArguments(process.argv.slice(2));
     if (!values.worktree) throw new Error("--worktree is required.");
-    if (positionals[0] === "write") {
+    if (positionals[0] === "write" || positionals[0] === "append") {
       const worktreeOptions = tokens.filter((token) => token.kind === "option" && token.name === "worktree");
       if (worktreeOptions.length !== 1 || realpathSync6(values.worktree) !== realpathSync6(git4(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
-        throw new Error("local-plans.mjs write must name this session's own worktree.");
+        throw new Error(`local-plans.mjs ${positionals[0]} must name this session's own worktree.`);
       }
       const conversation = harnessActor()?.id;
       if (conversation && belongsToAnotherSession(values.worktree, conversation)) {
-        throw new Error(`conversation ${conversation} belongs to another session; local-plans.mjs write is for this session's own.`);
+        throw new Error(`conversation ${conversation} belongs to another session; local-plans.mjs ${positionals[0]} is for this session's own.`);
       }
       if (!values.from) throw new Error("--from <file> is required.");
-      const written = writeLocalPlanFile(values.worktree, {
-        kind: values.kind,
-        requestId: values["request-id"] ?? null,
-        content: readFileSync7(values.from, "utf8")
-      });
+      const content = readFileSync7(values.from, "utf8");
+      const written = positionals[0] === "append" ? appendChangeLog(values.worktree, { content }) : writeLocalPlanFile(values.worktree, { kind: values.kind, requestId: values["request-id"] ?? null, content });
       process.stdout.write(`${JSON.stringify({ ok: true, written })}
 `);
     } else if (positionals[0] === "paths") {
