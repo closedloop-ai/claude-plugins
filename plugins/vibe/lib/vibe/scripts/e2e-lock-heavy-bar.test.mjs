@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindChat } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { commitAt } from "./fixtures/e2e-lock-args.mjs";
+import "./test-slot-isolation.mjs";
 
 // The isolated CLI entry reserves a private machine slot beside the fixture's own lock dir.
 const CLI = fileURLToPath(new URL("./fixtures/e2e-lock-cli.mjs", import.meta.url));

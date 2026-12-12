@@ -63,7 +63,7 @@
 // `WORKER-CHECK-SCHEDULED <pid>` or `WORKER-CHECK-LIVE <pid>`; the reading list prints
 // `WORKER-CHECK-MISSING(<why>)` while its heartbeat is missing or older than two intervals,
 // and `WORKER-CHECK-FAILING(<reason>)` while its last pass failed.
-// `check` prints, and exits 1 on, state outside the home or the program:
+// `check` prints, and records a warning for, state outside the home or the program:
 // `FLAT <name>` (program state at the home's top), `OUTSIDE <link> -> <target>`
 // (a symlink in the home resolving outside it), `CONFIG <key>` (a per-program
 // key in the home's config.env), `SHARED-REMOTE` (REMOTE_STATE_DIR without
@@ -599,7 +599,9 @@ export function main(argv, env = process.env, { spawnLoop, onTakeover = recordPr
     }
     const problems = homeProblems(dir);
     print(problems.length > 0 ? problems : [`fleet-home: ok ${resolveWorkDir(dir, { env, chat }).dir}`]);
-    return problems.length > 0 ? 1 : 0;
+    if (problems.length > 0) policyAdvisory({ code: "FLEET_HOME_PROBLEMS", directory: dir === home ? undefined : dir,
+      found: `fleet-home check found ${problems.length} problem(s) in ${dir}`, suggest: "fix each printed line, then run fleet-home.mjs check again" });
+    return 0;
   }
   if (command === "migrate") {
     if (!values.from || !values.program) throw new Error("Usage: fleet-home.mjs migrate --from <flat work dir> --program <slug> [--home <fleetHome>] [--dry-run]");
@@ -637,7 +639,9 @@ function handoffCommand(dir, values, print, outgoingChat) {
   const problems = handoffProblems(dir);
   if (problems.length === 0) completeHandoff(dir);
   print(problems.length > 0 ? problems : ["HANDOFF-COMPLETE"]);
-  return values.check && problems.length > 0 ? 1 : 0;
+  if (values.check && problems.length > 0) policyAdvisory({ code: "HANDOFF_INCOMPLETE", directory: dir,
+    found: `the handoff has ${problems.length} item(s) left`, suggest: "finish each printed item, then run fleet-home.mjs handoff --check again" });
+  return 0;
 }
 
 /** For a plain `resume`: binds `chat` to the home's current program when no other chat holds it. */

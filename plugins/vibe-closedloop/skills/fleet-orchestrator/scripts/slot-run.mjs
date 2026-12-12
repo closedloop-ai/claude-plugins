@@ -40,7 +40,7 @@ async function start(root, command, args, label) {
 /** Wait on the same admission and payload as the attached run and publish their exit status. */
 async function run(dir, command, args) {
   try {
-    const child = spawn(command, args, { stdio: 'inherit' });
+    const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, FLEET_SLOT_RUN_DIR: dir } });
     const [exitCode, signal] = await once(child, 'exit');
     writeAtomic(statusFile(dir, 'result'), { status: 'finished', exitCode, signal });
   } catch (error) {
@@ -108,7 +108,8 @@ function status(root, value, holders) {
   const state = result ?? readStatus(dir, 'result')
     ?? { status: { live: 'running', dead: 'orphaned', unknown: 'unknown' }[live] };
   const coTenants = recordCoTenants(dir, owner, holders, state.status === 'running');
-  console.log(JSON.stringify({ id, ...state, coTenants, logTail: tail(join(dir, 'run.log')) }));
+  const payload = readStatus(dir, 'payload');
+  console.log(JSON.stringify({ id, ...state, ...(payload ? { payload } : {}), coTenants, logTail: tail(join(dir, 'run.log')) }));
 }
 
 const [action, root, ...rest] = process.argv.slice(2);

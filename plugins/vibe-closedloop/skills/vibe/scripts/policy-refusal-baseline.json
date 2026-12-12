@@ -8,22 +8,10 @@
    "reason": "ownership check (orchestrator ruling 2026-12-11): names the holding chat and offers one explicit --takeover, which is recorded; never a silent overwrite"
   },
   {
-   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:1c51a8fd0f3d",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "check command exits nonzero on findings"
-  },
-  {
    "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:1f234bc844e1",
    "class": "POLICY",
    "status": "held",
    "reason": "propagates the fleet-migrate collision refusal"
-  },
-  {
-   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:cd604351451f",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "check command exits nonzero on findings"
   },
   {
    "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:071060564858",
@@ -746,12 +734,6 @@
    "reason": "missing arguments"
   },
   {
-   "key": "plugins/vibe/skills/handoff/scripts/pr-facts.mjs:c130f4e36bd2",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "tree carry must cover the workflow definition"
-  },
-  {
    "key": "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:b6247d15487a",
    "class": "POLICY",
    "status": "pending",
@@ -766,18 +748,6 @@
    "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:9289b409eed8",
    "class": "USAGE",
    "reason": "argument combination"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:b6247d15487a",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "rulings check exits nonzero on findings"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:b6247d15487a#2",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "rulings check exits nonzero on findings"
   },
   {
    "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:f473762b8935",

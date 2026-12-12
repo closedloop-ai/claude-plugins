@@ -232,6 +232,19 @@ lock=
 wait_dir=
 exclusive_dir="$lock_root/heavy-capture.fence"
 exclusive_held=
+e2e_lock="$(cd "$(dirname "$0")" && pwd)/../../../lib/vibe/scripts/e2e-lock.mjs"
+wait_reason=
+
+# A heavy waiter queues outside every slot: it takes none while the checkout's reload fence, or for a stack lane or an
+# exclusive run the shared e2e stack, would keep the run waiting inside it. An unreadable answer never holds a run back.
+heavy_wait_busy() {
+  local verdict=
+  wait_reason=
+  [ -f "$e2e_lock" ] || return 1
+  verdict=$(node "$e2e_lock" heavy-wait "$@" </dev/null 2>/dev/null) || true
+  case "$verdict" in "BUSY "*) wait_reason=${verdict#BUSY }; return 0 ;; esac
+  return 1
+}
 
 # A published capture fence drains every numeric heavy slot before admitting a capture.
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
@@ -274,6 +287,9 @@ acquire() {
       done
     elif [ -d "$exclusive_dir" ]; then
       return 1
+    fi
+    if [ -n "$stack_node$exclusive" ]; then heavy_wait_busy --stack && return 1
+    else heavy_wait_busy && return 1
     fi
   fi
   for n in $(seq 1 "$slots"); do
@@ -342,10 +358,12 @@ until acquire; do
     mv "$wait_dir" "$wait_dir.wait" || exit 2
     wait_dir=$wait_dir.wait
   fi
-  echo "slot-lock: $name busy ($(holders "$name")); waiting ${poll}s" >&2
+  echo "slot-lock: $name busy ($(holders "$name")${wait_reason:+; $wait_reason}); waiting ${poll}s" >&2
   sleep "$sleep_for"
 done
 clear_waiter
+# The admitted command and its children are inside this machine-wide reservation (e2e-lock.mjs honors it otherwise).
+if [ -n "$exclusive_held" ]; then export SLOT_LOCK_EXCLUSIVE_PID=$$; fi
 
 if [ "$name" = heavy ] && [ -n "$lock" ]; then
   here=$(cd "$(dirname "$0")" && pwd)

@@ -15,6 +15,7 @@ import { completionEventProblem, endProcesses, finalMarker, isAlive, orphans, pa
   reconcileTerminalHelpers, stopCandidates } from './helpers.mjs';
 import { captureScratchLease, reconcileExpiredScratchHelpers, sweepScratchHelpers } from './scratch-cleanup.mjs';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
+import "../../vibe/scripts/test-slot-isolation.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = vibeRoot();

@@ -889,6 +889,8 @@ async function lateAdmission(t, kind) {
       exited = new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', (code, signal) => resolve({ code, signal })); });
       await admissionBarrier(() => {
         if (existsSync(f.marker)) return true; // pre-fix path: reproduce the actual overlap before dispatch
+        // A heavy waiter queues outside every slot while the reload fence is held, so it holds no heavy-1.lock.
+        if (kind === 'heavy' && /reload fence for this checkout is held/.test(stderr)) return !existsSync(join(f.lockDirs.slotRoot, 'heavy-1.lock'));
         const records = kind === 'e2e' ? ownership.readE2eWaiters(f.lockDirs.e2eLockDir)
           : [{ owner: (() => { try { return ownership.regularJson(join(f.lockDirs.slotRoot, 'heavy-1.lock/admission.json')); } catch { return null; } })() }];
         return records.some(({ owner }) => owner?.admission === 'reload-wait');

@@ -489,13 +489,18 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     struct.pack_into("H", request, 16, flags | IFF_UP)
     fcntl.ioctl(sock, SIOCSIFFLAGS, request)`;
 
-const CONTROL_LAUNCH = `if ! ip link set lo up; then
+// Each exit 78 prints one line naming both causes: why ip could not bring loopback up and why the fallback could not.
+const CONTROL_LAUNCH = `oneline() (IFS='
+'; set -f; set -- $1; IFS=' '; printf '%s' "$*")
+if ! { ip_error=$(ip link set lo up 2>&1 >&3 3>&-); } 3>&1; then
+  [ -z "$ip_error" ] || printf '%s\n' "$ip_error" >&2
+  ip_cause="ip link set lo up failed: $(oneline "$ip_error")"
   if ! command -v python3 >/dev/null 2>&1; then
-    echo '${CONTROL_PYTHON_MISSING}' >&2
+    echo "${CONTROL_PYTHON_MISSING} ($ip_cause)" >&2
     exit 78
   fi
-  if ! python3 -IS -c '${CONTROL_LOOPBACK_IOCTL}'; then
-    echo '${CONTROL_PYTHON_FAILED}' >&2
+  if ! { python_error=$(python3 -IS -c '${CONTROL_LOOPBACK_IOCTL}' 2>&1 >&3 3>&-); } 3>&1; then
+    echo "${CONTROL_PYTHON_FAILED}: $(oneline "$python_error") ($ip_cause)" >&2
     exit 78
   fi
 fi
@@ -1045,8 +1050,8 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
       server.listen(0, '127.0.0.1', () => server.close());`]);
     const namespace = measure("controlNamespace", [binary, ...argv.slice(0, argv.indexOf("--"))].join(" "), binary, argv, options);
     const namespaceError = (namespace.stderrTail ?? "").trimEnd();
-    if (namespaceError.endsWith(CONTROL_PYTHON_MISSING)) namespace.step = "command -v python3 (inside unshare)";
-    else if (namespaceError.endsWith(CONTROL_PYTHON_FAILED)) namespace.step = "python3 loopback fallback (inside unshare)";
+    if (namespaceError.includes(CONTROL_PYTHON_MISSING)) namespace.step = "command -v python3 (inside unshare)";
+    else if (namespaceError.includes(CONTROL_PYTHON_FAILED)) namespace.step = "python3 loopback fallback (inside unshare)";
     else if (/^setpriv:/m.test(namespaceError)) namespace.step = "setpriv (inside unshare)";
     else if (namespaceError.includes(CONTROL_BIND_FAILED)) namespace.step = "node bind to 127.0.0.1 (inside unshare)";
     runtime.controlNamespace = runtime.nonRoot && details.controlNamespace.exitCode === 0;

@@ -1,7 +1,7 @@
-import { toolingRoot } from "./cloud-validation-recipes.mjs";
+import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { looksLikeCloudE2E, pnpmContainerLane, resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { resolveCloudFrozenLane } from "./cloud-validation-frozen.mjs";
-import { directCiWarning, committedServiceJobs } from "./cloud-validation-ci.mjs";
+import { directCiWarning, committedServiceJobs, serviceLaneAlias } from "./cloud-validation-ci.mjs";
 
 const CHECK_ENTRY_POINT = /^(?:uv run |node |pnpm |ruff |pyright|pytest )/;
 const SHELL_CONTROL = /[;&|`$<>\n]/;
@@ -34,7 +34,7 @@ function capabilityProbe(lane, request, readCommitted, currentHead) {
 }
 
 /** Resolve the direct validation lane allowlist and exact-commit prerequisites before routine creation. */
-export function directValidationLanes(request, { readCommitted, currentHead }) {
+export function directValidationLanes(request, { readCommitted, currentHead, aliases = cloudRecipe.laneAliases }) {
   let jobs;
   return request.lanes.map((lane) => {
     const probe = lane && capabilityProbe(lane, request, readCommitted, currentHead);
@@ -52,6 +52,9 @@ export function directValidationLanes(request, { readCommitted, currentHead }) {
       throw new Error("Cloud E2E lanes need the repository's containerized web runner or its displayless Desktop suite. Run other E2E through the repository's hardware/CI route.");
     }
     if (!isCheckCommand(lane.command)) throw new Error("each lane needs a name and a documented check entry point without shell control");
+    // A CI step whose job declares services (a database) runs as the provider's cloud equivalent, which starts them.
+    const cloudCommand = serviceLaneAlias(lane.command, readCommitted, aliases);
+    if (cloudCommand && isCheckCommand(cloudCommand)) return { name: lane.name, command: cloudCommand };
     let warning;
     try { warning = directCiWarning(lane.command, () => jobs ??= committedServiceJobs(request, readCommitted)); }
     catch { /* An uncertain CI match leaves the lane eligible. */ }
