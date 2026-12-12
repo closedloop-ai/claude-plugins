@@ -418,7 +418,14 @@ test("AC-5 an environmental skip is bound to the witnessed run that wrote its ou
     assert.match(result.stderr, why);
     assert.deepEqual(repo.records(), []);
   };
-  refused(skipArgs(repo, lane, ["a"], file), /env-skip needs --witness/);
+  const unwitnessed = repo.cli(skipArgs(repo, lane, ["a"], file));
+  assert.equal(unwitnessed.status, 0, unwitnessed.stdout + unwitnessed.stderr);
+  assert.match(unwitnessed.stderr, /^Warning \[LANE_RECORD_UNWITNESSED\]: record --result env-skip of pnpm test:e2e has no --witness, so it is kept on file and never counts as a pass\./m);
+  assert.match(unwitnessed.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"LANE_RECORD_UNWITNESSED".*"recorded":true/m);
+  assert.deepEqual(repo.records().map(({ result, witness }) => ({ result, witness })), [{ result: "env-skip", witness: undefined }]);
+  assert.match(repo.check().stdout, /^WITNESS-MISMATCH-LANE pnpm test:e2e \(it has no run witness\)$/m, "an unwitnessed env-skip never counts");
+  assert.equal(readFileSync(path.join(repo.worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").length, 1);
+  rmSync(path.join(repo.worktree, ".git", "vibe-lane-results.json"));
   const mine = path.join(repo.root, "mine.json");
   writeFileSync(mine, JSON.stringify([...good, { id: "c", status: "pass" }]));
   refused(skipArgs(repo, lane, ["a"], mine, witness), /outcomes differ from its witness/);

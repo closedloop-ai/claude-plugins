@@ -131,7 +131,15 @@ test('recorded answers admit a separation and a fold into the named existing own
     record('Should ISS-2 be separate?');
     record('Should we fold ISS-2 into writer other?');
     record(`Should we fold ${"ISS-2"}0 into ${destination} ${target}?`);
-    assert.match(run(args).stderr, /fold reason must quote an operator answer/i);
+    const boardFile = path.join(dir, 'board.json');
+    const before = readFileSync(boardFile, 'utf8');
+    const unmatchedFold = run(args);
+    assert.equal(unmatchedFold.status, 0, unmatchedFold.stderr);
+    assert.match(unmatchedFold.stderr, /^Warning \[FOLD_REASON_UNMATCHED\]: the fold reason for ISS-2 into (?:writer primary|unit sessions) matches no operator answer in rulings\.md: yes\./m);
+    assert.match(unmatchedFold.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"FOLD_REASON_UNMATCHED".*"recorded":true/m);
+    const unverifiedFold = JSON.parse(readFileSync(boardFile, 'utf8')).folds.at(-1);
+    assert.deepEqual([unverifiedFold.tickets, unverifiedFold.source, unverifiedFold.unverified], [['ISS-2'], null, true]);
+    writeFileSync(boardFile, before);
     const answer = destination === 'unit' ? 'Fold it into unit sessions.' : 'yes';
     record(`Should we put ISS-2 on the existing ${destination} ${target}?`, answer);
     const folded = run([...args.slice(0, -1), answer]);
@@ -141,10 +149,17 @@ test('recorded answers admit a separation and a fold into the named existing own
     assert.equal(board.folds.at(-1).source.source, 'chat');
     assert.doesNotMatch(workerCheck('run', dir).stdout, /UNWORKED ISS-2/);
     const separate = [dir, 'writer', 'other', '--tickets', 'ISS-3', '--separate-reason', 'yes'];
-    assert.equal(run(separate).status, 2);
+    const beforeSeparate = readFileSync(boardFile, 'utf8');
+    const unmatchedSeparate = run(separate);
+    assert.equal(unmatchedSeparate.status, 0, unmatchedSeparate.stderr);
+    assert.match(unmatchedSeparate.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer other \(ISS-3\)/m);
+    assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1).unverified, true);
+    writeFileSync(boardFile, beforeSeparate);
     record('Should ISS-3 ship in a separate pull request?');
     const separated = run(separate);
     assert.equal(separated.status, 0, separated.stderr);
+    assert.doesNotMatch(separated.stderr, /SEPARATE_REASON_UNMATCHED/);
+    assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1).source.source, 'chat');
   }
 });
 
@@ -240,26 +255,55 @@ test('writer assignment uses the selected option in the recorded operator answer
   const unit = run([dir, 'unit', 'primary-unit', '--tickets', 'ISS-1', '--writer', 'primary']);
   assert.equal(unit.status, 0, unit.stderr);
   const args = [dir, 'writer', 'engine', '--tickets', 'ISS-1,ISS-2', '--repo', 'o/r', '--separate-reason'];
+  const advisories = path.join(dir, 'vibe-policy-advisories.jsonl');
   const question = "PRD-8 Q121c: The M17 writer (ISS-1, then ISS-2) keeps working in parallel on its own branch, and the ISS-7 writer merges it into the one ISS-8 PR, so tests still run once. OK? 1) Yes: fastest; M17 is engine work in its own files, nothing extra runs in CI (recommended). 2) No: the one writer does M17 after the rest (serial, much slower).";
   const program = path.join(dir, 'rulings.md');
   const record = (answer, words = question, source = "chat 11:27") => writeFileSync(program,
     `- Ruling 2026-12-10 (operator message: ${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(words)}\n`);
-  for (const [answer, text, source] of [
+  for (const [index, [answer, text, source]] of [
     ["2", question], ["3", question], ["1", question.replace('ISS-2', 'ISS-3')],
     ["1", "Are ISS-1 and ISS-2 ready for review? 1) Yes. 2) No."],
     ["1", "Should ISS-1 and ISS-2 stay under one writer? 1) Yes. 2) Separate the writers."],
     ["1", "Should we separate ISS-1 and ISS-2? 1) Yes, keep the tickets together under one writer. 2) Split them."],
     ["1", question, "orchestrator"],
-  ]) {
+  ].entries()) {
     record(answer, text, source);
-    assert.match(run([...args, answer]).stderr, /must quote an operator ruling/);
+    const unmatched = run([...args.slice(0, 2), `engine-${index}`, ...args.slice(3), answer]);
+    assert.equal(unmatched.status, 0, unmatched.stderr);
+    assert.match(unmatched.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer engine-\d+ \(ISS-1, ISS-2\) matches no operator ruling in rulings\.md/m);
+    assert.match(unmatched.stderr, /^VIBE_POLICY_ADVISORY \{.*"recorded":true/m);
+    const separation = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1);
+    assert.deepEqual([separation.writer, separation.reason, separation.source, separation.unverified], [`engine-${index}`, answer, null, true]);
+    assert.equal(readFileSync(advisories, 'utf8').trim().split('\n').length, index + 1);
   }
   record("1");
   const accepted = run([...args, "1"]);
   assert.equal(accepted.status, 0, accepted.stderr);
+  assert.doesNotMatch(accepted.stderr, /SEPARATE_REASON_UNMATCHED/);
   const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
   assert.equal(saved.separations.at(-1).reason, "1");
   assert.equal(saved.separations.at(-1).source.source, "chat 11:27");
+  assert.equal(saved.separations.at(-1).unverified, undefined);
+});
+
+test('a numbered answer choosing its own small PR is a separation ruling', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  assert.equal(run([dir, 'writer', 'primary', '--tickets', 'ISS-1,ISS-2', '--repo', 'o/r']).status, 0);
+  const question = "ISS-2 is a follow-up to ISS-1. Ship it as its own small PR now, or fold it into the combined PR? 1 its own small PR now (recommended); 2 fold it into the combined PR.";
+  const record = (answer) => writeFileSync(path.join(dir, 'rulings.md'),
+    `- Ruling 2026-12-11 (operator message: chat 09:14): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}\n`);
+  record("1");
+  const own = run([dir, 'writer', 'follow-up', '--tickets', 'ISS-2', '--repo', 'o/r', '--separate-reason', '1']);
+  assert.equal(own.status, 0, own.stderr);
+  assert.doesNotMatch(own.stderr, /SEPARATE_REASON_UNMATCHED/);
+  const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1);
+  assert.deepEqual([saved.writer, saved.source.source, saved.unverified], ['follow-up', 'chat 09:14', undefined]);
+  record("2");
+  const folded = run([dir, 'writer', 'follow-up-2', '--tickets', 'ISS-2', '--repo', 'o/r', '--separate-reason', '2']);
+  assert.equal(folded.status, 0, folded.stderr);
+  assert.match(folded.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]/m, 'choosing the fold option is not a separation ruling');
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1).unverified, true);
 });
 
 test('a separate writer can cite a complete operator ruling line for its ticket', (t) => {
@@ -268,14 +312,21 @@ test('a separate writer can cite a complete operator ruling line for its ticket'
   const ruling = '- Ruling 2026-12-10 (operator message: chat): "Ship the follow-up separately" for ISS-1';
   const log = path.join(dir, 'rulings.md');
   const assign = (reason, writer = 'follow-up') => run([dir, 'writer', writer, '--tickets', 'ISS-1', `--separate-reason=${reason}`]);
-  for (const line of [ruling.replace('ISS-1', ticket => `${ticket}0`), ruling.replace(': chat', ': orchestrator')]) {
+  const unmatched = (reason, writer) => {
+    const result = assign(reason, writer);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer \S+ \(ISS-1\) matches no operator ruling in rulings\.md/m);
+    const separation = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1);
+    assert.deepEqual([separation.writer, separation.source, separation.unverified], [writer, null, true]);
+  };
+  for (const [index, line] of [ruling.replace('ISS-1', ticket => `${ticket}0`), ruling.replace(': chat', ': orchestrator')].entries()) {
     writeFileSync(log, line + '\n');
-    assert.match(assign(line).stderr, /must quote an operator ruling/);
+    unmatched(line, `unmatched-${index}`);
   }
   writeFileSync(log, '```md\n' + ruling + '\n```\n');
-  assert.match(assign(ruling).stderr, /must quote an operator ruling/);
+  unmatched(ruling, 'fenced');
   writeFileSync(log, ruling + '\n');
-  assert.match(assign(ruling.replace('Ship', 'Land')).stderr, /must quote an operator ruling/);
+  unmatched(ruling.replace('Ship', 'Land'), 'altered');
   const admitted = assign(ruling);
   assert.equal(admitted.status, 0, admitted.stderr);
   const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
@@ -316,13 +367,26 @@ test('DT 08 AC-8 refuses overlapping board admission, records a separate reason,
       assert.equal(existsSync(path.join(dir, 'sessions', 'other.json')), false);
     }
     assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-2', '--candidates', candidates]).status, 0, 'folding is allowed');
-    assert.equal(run([...second, '--separate-reason', 'Separate release date']).status, 2);
+    const boardFile = path.join(dir, 'board.json');
+    const unmatched = () => {
+      const before = readFileSync(boardFile, 'utf8');
+      const result = run([...second, '--separate-reason', 'Separate release date']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer other \(ISS-2\) matches no operator ruling/m);
+      const separation = JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1);
+      assert.deepEqual([separation.reason, separation.source, separation.unverified], ['Separate release date', null, true]);
+      writeFileSync(boardFile, before);
+    };
+    unmatched();
     const rulings = path.join(dir, 'rulings.md');
     writeFileSync(rulings, '- Ruling 2026-11-23 (operator message: chat): "Separate release date" for ISS-9\n');
-    assert.equal(run([...second, '--separate-reason', 'Separate release date']).status, 2);
+    unmatched();
     writeFileSync(rulings, '- Ruling 2026-11-23 (operator message: chat): "Separate release date" for ISS-2\n');
-    assert.equal(run([...second, '--separate-reason', 'Separate release date']).status, 0);
-    assert.match(readFileSync(path.join(dir, 'board.json'), 'utf8'), /Separate release date/);
+    const verified = run([...second, '--separate-reason', 'Separate release date']);
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.doesNotMatch(verified.stderr, /SEPARATE_REASON_UNMATCHED/);
+    const saved = JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1);
+    assert.deepEqual([saved.reason, saved.source.source, saved.unverified], ['Separate release date', 'chat', undefined]);
   }
 });
 

@@ -103,6 +103,7 @@
 import { ghHead, unreadyCommits, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem } from "./board-release.mjs";
 export { unreadyCommits, readyVisualQaProblem };
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { checkoutCodeHost } from "../../../lib/vibe/scripts/code-host-remote.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
@@ -573,8 +574,13 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
     throw new Error(outstanding.join("; ") + "." + repositoryProblem + " To separate, record --separate-reason <operator words>.");
   }
   const source = boardSeparationRuling(programRulings(orchDir), reason, tickets);
-  if (!source) throw new Error("The separate reason must quote an operator ruling in rulings.md for this ticket assignment.");
-  (board.separations ??= []).push({ target, unit, writer, ...(repo ? { repo } : {}), tickets, conflicts: outstanding, reason, source, at });
+  if (!source) {
+    policyAdvisory({ code: "SEPARATE_REASON_UNMATCHED", directory: orchDir,
+      found: `the separate reason for ${target} (${tickets.join(", ")}) matches no operator ruling in rulings.md: ${reason}`,
+      suggest: "record the operator's words in rulings.md; the separation is saved as unverified" });
+  }
+  (board.separations ??= []).push({ target, unit, writer, ...(repo ? { repo } : {}), tickets, conflicts: outstanding, reason,
+    source: source ?? null, ...(source ? {} : { unverified: true }), at });
   return repo;
 }
 
@@ -612,10 +618,14 @@ function recordFold(orchDir, board, { writer, unit, tickets }, values, at) {
   if (values["separate-reason"] !== undefined) throw new Error("record a fold and a separate assignment in distinct board commands");
   const reason = values["fold-reason"].trim();
   const source = foldRuling(programRulings(orchDir), reason, tickets, { writer, unit });
-  if (!source) throw new Error("The fold reason must quote an operator answer in rulings.md naming the added tickets and fold destination.");
+  if (!source) {
+    policyAdvisory({ code: "FOLD_REASON_UNMATCHED", directory: orchDir,
+      found: `the fold reason for ${tickets.join(", ")} into ${unit ? "unit " + unit : "writer " + writer} matches no operator answer in rulings.md: ${reason}`,
+      suggest: "record the operator's answer naming the added tickets and destination in rulings.md; the fold is saved as unverified" });
+  }
   const problem = unitFoldProblem(orchDir, board, writer, tickets);
   if (problem) throw new Error(problem);
-  const fold = { writer, ...(unit ? { unit } : {}), tickets, reason, source, at };
+  const fold = { writer, ...(unit ? { unit } : {}), tickets, reason, source: source ?? null, ...(source ? {} : { unverified: true }), at };
   (board.folds ??= []).push(fold);
   return fold;
 }

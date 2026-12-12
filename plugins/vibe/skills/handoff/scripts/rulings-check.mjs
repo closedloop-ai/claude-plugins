@@ -250,8 +250,10 @@ const SEPARATION = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
 /** Return the question lead and selected option from an unambiguous, sequential numbered exchange. */
 export function readNumberedRulingOption(question, answer) {
   if (!/^[1-9]\d*$/.test(answer)) return null;
-  const options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
-  if (options.length < 2 || options.some((option, index) => Number(option[1]) !== index + 1)) return null;
+  const sequential = (found) => found.length >= 2 && found.every((option, index) => Number(option[1]) === index + 1);
+  let options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
+  if (!sequential(options)) options = [...question.matchAll(/(?:^|[?:;.]\s+)([1-9]\d*)\s+(?=[A-Za-z])/g)];
+  if (!sequential(options)) return null;
   const index = Number(answer) - 1;
   const option = options[index];
   if (!option) return null;
@@ -267,12 +269,13 @@ function numberedSeparationScope(question, answer) {
   if (!choice) return null;
   const { prompt, selected } = choice;
   const describesSeparation = (text) => SEPARATION.test(text) || (/\bin parallel\b/i.test(text) && /\b(?:own|different) branch\b/i.test(text));
+  const ownDelivery = /\b(?:own|separate|small)\s+(?:(?:small|own)\s+)?(?:PR|pull request|branch)\b/i.test(selected);
   if (/^(?:no|never|reject|decline)\b/i.test(selected) ||
       /\b(?:serial|sequential(?:ly)?|together|(?:one|single|same) writer|same branch|not|never|don['’]t)\b/i.test(selected)) return null;
   const agrees = /^(?:yes|approved)\b/i.test(selected);
   const directs = /^(?:please\s+)?(?:separate|split|run in parallel|keep .+? in parallel)\b/i.test(selected);
   const approves = (agrees && describesSeparation(prompt) && !/\b(?:not|never|without)\b/i.test(prompt)) ||
-    ((agrees || directs) && describesSeparation(selected));
+    ((agrees || directs) && describesSeparation(selected)) || ownDelivery;
   return approves ? `${prompt}\n${selected}` : null;
 }
 
