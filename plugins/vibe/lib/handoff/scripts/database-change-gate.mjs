@@ -109,13 +109,17 @@ function version(git, commit) {
     }
     return null;
   }
+  const reaches = (file, statement) => {
+    const entry = files().get(file);
+    return Boolean(entry?.mode.startsWith("100") && reachable(file, entry, name => name === statement));
+  };
   return {
-    read, signature,
+    read, signature, reaches,
     entryPoint(file, statement) {
       const entry = files().get(file);
       if (!entry?.mode.startsWith("100")) return null;
       if (LIVE_REGISTRATION.test(read(entry.oid))) return "live";
-      return reachable(file, entry, name => name === statement) ? "offline" : null;
+      return reaches(file, statement) ? "offline" : null;
     },
     dependencies(file, entry) {
       if (!inspected.has(file)) inspected.set(file, reachable(file, entry,
@@ -170,6 +174,8 @@ const nonempty = value => typeof value === "string" && Boolean(value.trim());
 const number = value => Number.isFinite(value) && value >= 0;
 const sameRevision = (record, comparison) => record?.base === comparison.base && record.head === comparison.head;
 const duplicates = values => new Set(values).size !== values.length;
+const entryFile = caller => posix.normalize(caller.entryPoint.trim().split(/[:#]/, 1)[0]);
+const traceable = file => SOURCE.test(file) && !TEST.test(file);
 
 function workloadProblems(workload, comparison, git) {
   if (!sameRevision(workload, comparison)) return ["workload manifest is missing or does not match the selected base and head"];
@@ -189,6 +195,9 @@ function workloadProblems(workload, comparison, git) {
       problems.push("workload manifest statements need an ID, source file and benchmark");
       continue;
     }
+    if (statement.flagGated === true && statement.flagOffOnly === true) {
+      problems.push(`${statement.id}: workload manifest statement cannot set both flagGated and flagOffOnly`);
+    }
     const callers = statement.callers;
     if (!Array.isArray(callers) || !callers.length || duplicates(callers.map(caller => caller?.id))) {
       problems.push(`${statement.id}: workload manifest needs unique caller entries`);
@@ -202,8 +211,8 @@ function workloadProblems(workload, comparison, git) {
         continue;
       }
       if (caller.kind !== "offline") continue;
-      const entryPoint = posix.normalize(caller.entryPoint.trim().split(/[:#]/, 1)[0]);
-      const outcomes = SOURCE.test(entryPoint) && !TEST.test(entryPoint)
+      const entryPoint = entryFile(caller);
+      const outcomes = traceable(entryPoint)
         ? revisions.map(revision => revision.entryPoint(entryPoint, statement.file)) : [];
       if (LIVE_DB_PATH.test(entryPoint) || SERVICE_PATH.test(entryPoint) || scheduled.has(entryPoint) || outcomes.includes("live")) {
         problems.push(`${statement.id}: workload manifest caller ${caller.id} records ${caller.entryPoint} as offline, but it is a live entry point`);
@@ -241,16 +250,23 @@ function costEvidence(cost, workload, comparison, requiredFlag, git) {
   const problems = [];
   const notApplicable = [];
   const scheduledFiles = new Set(comparison.changes.filter(change => change.reason === "schedule changed").map(change => change.file));
+  let baseRevision;
   for (const statement of workload.statements) {
     const { id, benchmark, file, callers } = statement;
     const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
     const { utility = false, onBase = true } = anchor(git, comparison, statement);
+    const unreachedOnBase = statement.baseReachable === false && callers.every(caller => {
+      const entryPoint = entryFile(caller);
+      baseRevision ??= version(git, comparison.base);
+      return traceable(entryPoint) && !baseRevision.reaches(entryPoint, file);
+    });
     for (const version of ["base", "head"]) {
       const field = version === "base" ? "baseApplicability" : "flagApplicability";
       for (const flagState of ["off", "on"]) {
         const cells = measurements.filter(item => item?.statement === id && item.version === version && item.flagState === flagState);
-        const exempt = version === "base" && !onBase ? "baseApplicability"
+        const exempt = version === "base" && (!onBase || unreachedOnBase) ? "baseApplicability"
           : flagState === "off" && statement.flagGated === true ? "flagApplicability"
+          : flagState === "on" && statement.flagOffOnly === true ? "flagApplicability"
           : offline ? field : null;
         if (!cells.length && exempt && nonempty(statement[exempt])) {
           notApplicable.push({ statement: id, version, flagState, status: "N/A", reason: statement[exempt] });
