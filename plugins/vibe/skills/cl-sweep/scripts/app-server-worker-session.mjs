@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { createHash, randomUUID } from 'node:crypto';
 import { recordSessionDisplayEvent, callbackDisplayDetail } from './display-event.mjs';
 import { execFileSync, spawn } from 'node:child_process';
@@ -738,7 +739,7 @@ function validateCallbackFile(args) {
 /** Fence a completed turn whose final callback was rejected without losing thread identity. */
 function rejectCompletedCallback(path, session, turnId, message, error) {
   const correction = session.callbackCorrection;
-  const exhausted = correction?.status === 'in_progress' && correction.attempts >= 1;
+  const exhausted = correction?.status === 'exhausted' || (correction?.status === 'in_progress' && correction.attempts >= 1);
   session.state = exhausted ? 'FAILED' : 'INTERRUPTED';
   recordSessionDisplayEvent(path, session, { kind: 'phase', phase: null });
   session.activeTurnId = null;
@@ -1276,7 +1277,11 @@ async function runTurn(args, dependencies = {}) {
     fail(`Session cannot start a turn from state ${session.state}`);
   }
   if (session.callbackCorrection?.status === 'exhausted') {
-    fail('Malformed-callback correction budget is exhausted; reconcile or replace by policy');
+    policyAdvisory({
+      code: 'CALLBACK_CORRECTION_EXHAUSTED', worktree: session.worktree,
+      found: `session ${session.ticket} generation ${session.generation} runs after its one callback correction turn was used`,
+      suggest: 'replace this worker under the exact-worker replacement protocol; a malformed callback from this turn stays REPLACEMENT_REQUIRED',
+    });
   }
   if (session.callbackCorrection?.status === 'required') {
     session.callbackCorrection = {
