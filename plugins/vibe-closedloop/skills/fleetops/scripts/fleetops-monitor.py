@@ -160,6 +160,14 @@ def allowed_single_node_test(procs):
     return len(mains) <= 1
 
 
+REMOTE_DISPATCH_RE = re.compile(r"^(?:\S*/)?ssh\s|(?:^|[\s/'\"])l2-run\.sh(?:\s|['\"]|$)")
+
+
+def is_remote_dispatch(args):
+    """An ssh client, the l2-run.sh wrapper or a shell -c wrapper that calls it holds the remote test command in its argv; it is not local load."""
+    return bool(REMOTE_DISPATCH_RE.search(args.strip()))
+
+
 def writer_liveness(ps_ok, pid, ever_seen):
     """seen | exited | absent | unknown. A failed ps probe makes liveness unknown, never exited."""
     if not ps_ok:
@@ -202,7 +210,7 @@ def cycle(cfg, dry):
     load1, load5, _ = os.getloadavg()
     writers = [Config.parts(w) for w in cfg.all("WRITER")]
     wts = {w[0]: Config.path(w[2]) for w in writers if len(w) > 2}
-    tests = [r for r in rows if TEST_RE.search(r["args"]) and "fleetops" not in r["args"]]
+    tests = [r for r in rows if TEST_RE.search(r["args"]) and "fleetops" not in r["args"] and not is_remote_dispatch(r["args"])]
     tcwd = probe("local:test-cwds", lambda: cwds([r["pid"] for r in tests]))
     obs.append(tcwd)
     owned = {}

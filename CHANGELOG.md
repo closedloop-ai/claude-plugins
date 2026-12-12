@@ -4,6 +4,23 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.159
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 6 words shorter than v1.1.158. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- fleetops job templates: `templates/job-templates.json` maps a writer kind (plugin-change, application-change, research) to its expected jobs, and `fleet_job.py expand` declares them queued after an `R/source` anchor in one insert-or-ignore transaction so a repeated launch keeps recorded progress. `fleet_job.py source` stamps the head on waiting jobs; until then they reserve nothing, so no placement or missing-launch alert fires before a head exists. A program can point `JOB_TEMPLATES` in `assignment.md` at its own file.
+- Launcher hook: `board.mjs writer --writer-kind <kind>` expands that writer's jobs when the program has a fleetops directory, and `--ready <sha>` runs `source`. A missing or unknown kind, or any failure, records a `FLEET_JOBS_NOT_DECLARED` warning and the board write stands.
+- Decline codes: HOST_IDLE joins the placement and missing-launch alerts as an obligation that an ack no longer disposes of. `fleet_job.py decline <alert> --code CODE --reason "<one line>"` takes WAIT_INPUT, EXCLUSIVE_RESERVED, OPERATOR_HOLD, ALREADY_COVERED, CAPACITY_UNKNOWN, NOT_WORTH_STARTING or NO_APPROVED_WORK, and `fleet_job.py started --id J --backend B` disposes of that job's placement alerts and the backend's HOST_IDLE. A disposition holds 10 minutes, then reopens if still observed; each start and decline is a row in the new `actions` table.
+- Database gate: a maintenance DDL cell (`ANALYZE`, `CREATE STATISTICS`, `CREATE [UNIQUE] INDEX CONCURRENTLY`) passes with valid timing and a non-blank `lockMode` instead of an EXPLAIN plan; every other statement still needs a plan.
+- Test pinning that a numbered answer choosing an own PR, own branch, separate PR or small PR option is a separation ruling and the fold option is not.
+
+#### Fixed
+
+- The generic scan's address pattern matches only the CGNAT range 100.64.0.0/10 instead of all of 100.0.0.0/8.
+- The fleetops monitor no longer counts a remote test dispatch (an ssh client, an `l2-run.sh` wrapper or a shell `-c` wrapper around one) as local heavy load.
+
 ### vibe v1.1.158
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 1000 words longer than v1.1.157, almost all of it the new fleetops skill. The count excludes the generated ClosedLoop edition.

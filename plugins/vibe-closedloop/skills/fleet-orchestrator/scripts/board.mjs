@@ -4,7 +4,7 @@
 // a QA guide never heard that its checkpoint was ready, and a UX ruling
 // reached one writer as text while another PR rendered the same behavior.
 //
-// Usage: board.mjs <orchDir> writer <name> [--tickets <a,b>] [--pr <n>] [--repo <owner/repo>] [--head <sha>] [--ready <sha> [--visual-qa <findings.json>]] [--base <trusted remote ref or OID>] [--status <text>] [--deps <a,b>] [--runtime codex|claude] [--where local|remote] [--worktree <path>]
+// Usage: board.mjs <orchDir> writer <name> [--tickets <a,b>] [--pr <n>] [--repo <owner/repo>] [--head <sha>] [--ready <sha> [--visual-qa <findings.json>]] [--base <trusted remote ref or OID>] [--status <text>] [--deps <a,b>] [--runtime codex|claude] [--where local|remote] [--worktree <path>] [--writer-kind <kind>]
 //        board.mjs <orchDir> writer <name> --pr <follow-up PR> --branch <new branch> [--head <sha>]
 //        board.mjs <orchDir> writer <name> --tickets <a,b> --separate-reason='<quoted ruling line>'
 //        board.mjs <orchDir> writer <name> --retired --pr <its terminal PR>
@@ -121,6 +121,7 @@ import { visibleMarkdownLines } from "../../handoff/scripts/criteria-list.mjs";
 import { foldRuling, readOperatorRuling, rulingNamesScope, separationRuling } from "../../handoff/scripts/rulings-check.mjs";
 import { ticketStatusLookup } from "../../handoff/scripts/unit-review.mjs";
 import { briefTicket, launchCwd } from "./writer-launch.mjs";
+import { recordFleetJobs } from "./fleet-jobs.mjs";
 import { foldedTickets, placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
 import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -736,7 +737,7 @@ async function main(argv) {
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
-      "launch-brief": { type: "string" }, experiment: { type: "string" },
+      "launch-brief": { type: "string" }, experiment: { type: "string" }, "writer-kind": { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
@@ -979,6 +980,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const shapeProblem = board.writers[name] ? null : writerShapeProblem(programShape(orchDir), Object.keys(board.writers));
     if (shapeProblem) throw new Error(shapeProblem);
+    const isNew = !board.writers[name];
     let row = board.writers[name] ?? {};
     if (row.retiredAt) throw new Error(`writer ${name} retired at ${row.retiredAt}; use a fresh writer name to take new work`);
     const ticket = values["launch-brief"] && briefTicket(readFileSync(values["launch-brief"], "utf8"));
@@ -1094,6 +1096,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     });
     if (merged) logged.unshift(`${merged.repo}#${merged.number} merged`);
     write(orchDir, board, `${name}: ${logged.join(", ") || "touched"}`, at);
+    recordFleetJobs(orchDir, name, { isNew, writerKind: values["writer-kind"], ready: values.ready });
     return 0;
   }
   if (action === "deliver") {

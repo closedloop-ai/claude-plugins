@@ -21,21 +21,21 @@ that inventory against symbols and call sites.
 
 Trace calls and imports, dynamic dispatch and transport boundaries included,
 to web routes, desktop and service boundaries, scheduled and background jobs
-and offline repair commands, using the code graph when available and checking
-it against the selected commits. Link the run and seed immutably.
+and offline repair commands, using the code graph when available, checked
+against the selected commits. Link the run and seed immutably.
 For an offline caller, use a committed Git-relative file as `entryPoint`,
-optionally followed by `:symbol` or a line number. The workload check follows
+optionally with `:symbol` or a line number. The workload check follows
 its imports to the statement and checks for live entry points. The reviewer
-verifies the complete caller graph against registration
+verifies the caller graph against registration
 and runtime boundaries.
 
 Collect the four version and flag combinations per statement and benchmark.
 Omit a cell only with the statement's non-empty reason, reported N/A:
 `baseApplicability` for base cells when every caller is offline, base lacks
 the `sql` line, or `baseReachable: false` and no caller reaches `file` there;
-`flagApplicability` for head cells when every caller is offline, for flag off
-when `flagGated`, or flag on when `flagOffOnly`. A `SET`, `RESET` or `SHOW`
-`sql` line needs timing, not a plan. The optional
+`flagApplicability` for head cells when every caller is offline, flag off
+when `flagGated`, or flag on when `flagOffOnly`. `SET`, `RESET` or `SHOW` `sql` needs no
+plan; `ANALYZE`, `CREATE STATISTICS`, `CREATE INDEX CONCURRENTLY` need `lockMode` instead. The optional
 `cost.applicability` summary is informational.
 Use the same synthetic seed and comparable parameters, statistics and
 settings, and a fresh disposable clone for write `EXPLAIN ANALYZE`. The reviewer judges scaling, access paths, CPU and

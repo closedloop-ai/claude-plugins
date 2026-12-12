@@ -63,7 +63,9 @@ def main():
         ids = [r for r in rest if r != "--by" and r != by]
         with Alerts.locked(cfg) as al:
             for i in ids:
-                print(f"{i}: {'acked' if al.ack(i, by) else 'not open'}")
+                ok = al.ack(i, by)
+                due = ok and al.state[i]["kind"] in Alerts.OBLIGATIONS
+                print(f"{i}: {'acked' if ok else 'not open'}" + ("; still outstanding until fleet_job.py started or decline" if due else ""))
     elif cmd == "wait":
         t = float(rest[rest.index("--timeout") + 1]) if "--timeout" in rest else 3600
         return cmd_wait(cfg, t)

@@ -318,6 +318,35 @@ test("a utility statement needs valid timing cells but no EXPLAIN plan", t => {
   }
 });
 
+test("a maintenance DDL statement needs timing and a recorded lockMode instead of an EXPLAIN plan", t => {
+  const timed = (cost, lockMode) => ({ ...cost, measurements: cost.measurements.map(({ explain, ...cell }) => (lockMode === undefined ? cell : { ...cell, lockMode })) });
+  const MAINTENANCE = [
+    "CREATE STATISTICS attribution_session_stats (dependencies) ON session_id, payer_id FROM attribution",
+    "ANALYZE attribution;",
+    "CREATE INDEX CONCURRENTLY attribution_session_idx ON attribution (session_id)",
+  ];
+  for (const line of MAINTENANCE) {
+    const { input, workload, cost } = anchoredEvidence(t, { line });
+    assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: timed(cost, "ShareUpdateExclusiveLock") }).problems, [], line);
+    const missing = checkDatabaseChange({ ...input, workload, cost: timed(cost) }).costProblems;
+    assert.equal(missing.length, 4, line);
+    assert.equal(missing[0], "account-read: missing or stale base flag off timing and lockMode");
+  }
+  const { input, workload, cost } = anchoredEvidence(t, { line: MAINTENANCE[0] });
+  const blank = timed(cost, "ShareUpdateExclusiveLock");
+  blank.measurements[3].lockMode = " ";
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: blank }).costProblems, ["account-read: missing or stale head flag on timing and lockMode"]);
+  const zero = timed(cost, "ShareUpdateExclusiveLock");
+  zero.measurements[0].elapsedMs = 0;
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: zero }).costProblems.length, 1);
+  for (const line of ["CREATE INDEX attribution_session_idx ON attribution (session_id)", "ALTER TABLE attribution ADD COLUMN note text", "ANALYZE attribution; SELECT 1"]) {
+    const fixture = anchoredEvidence(t, { line });
+    const problems = checkDatabaseChange({ ...fixture.input, workload: fixture.workload, cost: timed(fixture.cost, "ShareLock") }).costProblems;
+    assert.equal(problems.length, 4, line);
+    assert.equal(problems[0], "account-read: missing or stale base flag off EXPLAIN and timing", line);
+  }
+});
+
 test("schema, live paths and a changed schedule still need full measurements even when called offline", t => {
   const { workload, cost } = offlineEvidence(t);
   const sql = "export const report = () => client.account.findMany({ take: 2 });";
