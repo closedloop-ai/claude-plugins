@@ -5,7 +5,7 @@
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
 # --exclusive drains and fences the machine's heavy slots before starting a capture or another timing run.
 # Locks live in absolute SLOT_LOCK_DIR (default ~/.local/state/fleet-orchestrator/locks); SLOT_LOCK_POLL_SECONDS
-# sets the wait between tries (default 20).
+# sets the wait between tries (default 20); SLOT_LOCK_STACK_WAIT_SECONDS bounds the queue behind the e2e stack (default 3600).
 set -u
 
 usage() {
@@ -237,12 +237,24 @@ wait_reason=
 
 # A heavy waiter queues outside every slot: it takes none while the checkout's reload fence, or for a stack lane or an
 # exclusive run the shared e2e stack, would keep the run waiting inside it. An unreadable answer never holds a run back.
+# The queue is bounded by SLOT_LOCK_STACK_WAIT_SECONDS (default 3600, the e2e lock's own wait); past it the run is admitted
+# and the e2e lock decides, so a holder that never leaves refuses the run instead of queueing it forever.
+stack_wait=${SLOT_LOCK_STACK_WAIT_SECONDS:-3600}
+case "$stack_wait" in ''|*[!0-9]*) stack_wait=3600 ;; esac
+busy_since=
 heavy_wait_busy() {
   local verdict=
   wait_reason=
   [ -f "$e2e_lock" ] || return 1
   verdict=$(node "$e2e_lock" heavy-wait "$@" </dev/null 2>/dev/null) || true
-  case "$verdict" in "BUSY "*) wait_reason=${verdict#BUSY }; return 0 ;; esac
+  case "$verdict" in
+    "BUSY "*)
+      busy_since=${busy_since:-$SECONDS}
+      if [ $((SECONDS - busy_since)) -ge "$((10#$stack_wait))" ]; then return 1; fi
+      wait_reason=${verdict#BUSY }
+      return 0 ;;
+  esac
+  busy_since=
   return 1
 }
 

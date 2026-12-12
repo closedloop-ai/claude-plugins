@@ -369,3 +369,20 @@ test('an exclusive run drains the shared e2e stack outside every slot and its co
   assert.equal(timing.seen.stdout, `inside ${timing.child.pid}\n`);
   assert.equal(existsSync(join(root, 'heavy-capture.fence')), false);
 });
+
+test('a waiter with --wait-seconds 0 returns promptly while the e2e stack holder is active, and an unbounded one is released by the stack wait bound', TIMEOUT, (t) => {
+  const root = lockRoot();
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'slot-lock-home-')));
+  const stack = defaultLockDir(home);
+  const holder = { pid: process.pid, token: 'stack-holder', label: 'stack-holder', cwd: home, worktree: home, command: 'e2e', startedAt: '2026-12-11T00:00:00.000Z' };
+  t.after(() => { release(stack, holder); rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  assert.equal(tryAcquire(stack, holder).acquired, true);
+  const refused = runSync(root, ['--wait-seconds', '0', '--exclusive', '--slots', '2', 'heavy', 'timing', 'sh', '-c', 'echo ran'], undefined, { HOME: home });
+  assert.equal(refused.status, 75, refused.stderr);
+  assert.match(refused.stderr, /admission deadline exceeded for heavy/);
+  assert.doesNotMatch(refused.stdout, /ran/);
+  const bounded = runSync(root, ['--exclusive', '--slots', '2', 'heavy', 'timing', 'sh', '-c', 'echo ran'], undefined, { HOME: home, SLOT_LOCK_STACK_WAIT_SECONDS: '1' });
+  assert.equal(bounded.status, 0, bounded.stderr);
+  assert.match(bounded.stderr, /the e2e stack is held by stack-holder/);
+  assert.equal(bounded.stdout, 'ran\n');
+});
