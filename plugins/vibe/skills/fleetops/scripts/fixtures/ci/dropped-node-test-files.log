@@ -1,0 +1,15 @@
+main-lane 1	Set up job	﻿2026-01-05T10:00:00.1000000Z Current runner version: '2.300.0'
+main-lane 1	Checkout variant	2026-01-05T10:00:10.1000000Z [command]/usr/bin/git checkout --progress --force 89abcdef0123456789abcdef0123456789abcdef
+main-lane 1	Checkout variant	2026-01-05T10:00:10.2000000Z HEAD is now at 89abcdef01 Change under test
+main-lane 1	Checkout scratch tooling	2026-01-05T10:00:20.1000000Z [command]/usr/bin/git checkout --progress --force -B scratch/tooling refs/remotes/origin/scratch/tooling
+main-lane 1	Build prerequisites	2026-01-05T10:01:00.1000000Z  Tasks:    4 successful, 4 total
+main-lane 1	Run tests	2026-01-05T10:10:00.1000000Z [run-node-tests] lane main
+main-lane 1	Run tests	2026-01-05T10:10:00.2000000Z [run-node-tests] 2190 file(s) on Vitest, 0 on node:test (VITEST_INCOMPATIBLE_FILES)
+main-lane 1	Run tests	2026-01-05T10:10:00.3000000Z HEAD is now at f58cefb fixture
+main-lane 1	Run tests	2026-01-05T10:10:00.4000000Z ##[error]AssertionError: a failing legacy node:test lane must fail the runner, not be averaged away
+main-lane 1	Run tests	2026-01-05T10:10:00.4500000Z       Tests  9 failed | 21711 passed | 1 skipped (21721)
+main-lane 1	Run tests	2026-01-05T10:10:00.5000000Z [ELIFECYCLE] Command failed with exit code 1.
+main-lane 1	Run tests	2026-01-05T10:10:00.6000000Z  Tasks:    3 successful, 4 total
+main-lane 1	Run tests	2026-01-05T10:10:00.6100000Z Failed:    app#test
+main-lane 1	Run tests	2026-01-05T10:10:00.7000000Z ##[error]Process completed with exit code 1.
+main-lane 1	Complete job	﻿2026-01-05T10:12:00.9000000Z Cleaning up orphan processes

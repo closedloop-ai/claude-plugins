@@ -1,0 +1,6 @@
+node 3	Set up job	﻿2026-01-05T10:00:00.1000000Z Current runner version: '2.300.0'
+node 3	Checkout exact head	2026-01-05T10:00:10.1000000Z ##[error]fatal: remote error: upload-pack: not our ref c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00
+node 3	Checkout exact head	2026-01-05T10:00:10.2000000Z The process '/usr/bin/git' failed with exit code 128
+node 3	Checkout exact head	2026-01-05T10:00:25.1000000Z ##[error]fatal: remote error: upload-pack: not our ref c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00
+node 3	Checkout exact head	2026-01-05T10:00:25.2000000Z ##[error]The process '/usr/bin/git' failed with exit code 128
+node 3	Complete job	﻿2026-01-05T10:00:30.9000000Z Cleaning up orphan processes

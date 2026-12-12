@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fleetops"
+  short_description: "Code-run fleet monitor, alert inbox and CI verdicts"
+  default_prompt: "Use $fleetops to set up the fleet monitor for this program and keep its alert inbox armed."
