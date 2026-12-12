@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addedLineNumbers, caseDependencies, changedTestCases, operatorCommands } from "./proof-parsers.mjs";
+import { addedLineNumbers, caseDependencies, caseFailed, changedTestCases, operatorCommands } from "./proof-parsers.mjs";
+
+test("ISS-15864 associates colored and nested reporter failures with the named case", () => {
+  const output = [
+    "\x1b[31m×\x1b[39m outer > inner > rejects a missing worker 8ms",
+    "\x1b[41m FAIL \x1b[49m src/harness.test.ts > outer > inner > rejects a missing worker",
+    "  ● outer › inner › rejects a missing worker",
+  ];
+  for (const line of output) {
+    assert.equal(caseFailed(line, "rejects a missing worker", "vitest run"), true, line);
+    assert.equal(caseFailed(line, "keeps a healthy worker", "vitest run -t 'keeps a healthy worker'"), false, line);
+  }
+  assert.equal(caseFailed(" FAIL  src/harness.test.ts", "rejects a missing worker", "vitest run"), false);
+});
 
 test("AC-5 P-1 P-4 P-5 shell fences give one command per logical line, prompt stripped and continuations joined", () => {
   const body = [

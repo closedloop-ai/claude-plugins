@@ -124,6 +124,23 @@ class PollNoise(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertEqual(st["runs"]["1"]["jobs"], {})
 
+    def test_poll_uses_exact_assignment_check_only_names_and_preserves_failures(self):
+        cfg = fleet_dir(self, "- CI_REPO: example-org/example-repo\n- CI_CHECK_ONLY: Lint | Type Check\n"
+                        "- CI_CHECK_ONLY: Plugin Version Bump\n")
+        with mock.patch.object(ci_verdict.sys, "argv", ["ci_verdict.py", cfg.dir, "watch", "1", "--check-jobs", "^Custom$"]):
+            self.assertEqual(ci_verdict.main(), 0)
+        check_log = log("check-only-lint")
+        failed_log = check_log + "\nType Check\tCheck types\t##[error]Process completed with exit code 1.\n"
+        names = ["Lint", "Type Check", "Plugin Version Bump", "Lint and test", "Custom"]
+        jobs = ";".join(f"{i}|completed|success|{name}" for i, name in enumerate(names))
+        with stub_run({"run view 1": (0, "completed success " + jobs, ""),
+                       **{f"--job {i}": (0, failed_log if i == 1 else check_log, "") for i in range(len(names))}}):
+            state, found = ci_verdict.poll(cfg)
+        self.assertEqual({job["name"]: job["verdict"] for job in state["runs"]["1"]["jobs"].values()},
+                         {"Lint": "LANE_PASSED", "Type Check": "LANE_FAILED", "Plugin Version Bump": "LANE_PASSED",
+                          "Lint and test": "EVIDENCE_MISSING", "Custom": "LANE_PASSED"})
+        self.assertEqual([kind for kind, *_ in found], ["LANE_FAILED", "EVIDENCE_MISSING", "RUN_VERDICT"])
+
     def test_auto_watch_baseline_never_alerts_and_success_is_silent(self):
         cfg = fleet_dir(self, "- CI_REPO: example-org/example-repo\n- CI_AUTO_WATCH: rel.yml | main\n")
         with stub_run({"run list": (0, "100 aaaaaaaaaa\n99 bbbbbbbbbb\n", "")}):
