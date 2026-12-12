@@ -582,12 +582,6 @@
    "reason": "root adoption requires a verified Desktop fence so two roots do not own one sweep"
   },
   {
-   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:3f2693fd17f6",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "board bookkeeping refuses without a verified PR state or quoted ruling"
-  },
-  {
    "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:5119525b8ec9",
    "class": "USAGE",
    "reason": "missing arguments"

@@ -478,13 +478,15 @@ test('F05 an active standalone legacy PR needs ticket reconciliation before anot
   assert.match(run([dir, 'writer', 'next', '--tickets', 'ISS-1', '--repo', 'o/r']).stderr, /reconcile the tickets of writer legacy/);
 });
 
-test('scope delivery accepts stale loaded instructions and refuses deleted plugin scripts', (t) => {
+test('scope delivery accepts stale loaded instructions and warns, records and delivers a brief naming deleted plugin scripts', (t) => {
   const dir = tempDir(t);
   writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'old', loadedSkill: { ...actorLoad('same'), version: '1.0.85' }, harnesses: [] }));
   assert.equal(run([dir, 'deliver', 'stale', '--to', 'w1', '--text', 'continue']).status, 0);
   const result = run([dir, 'deliver', 'missing', '--to', 'w1', '--text', 'run handoff/scripts/qa-merge-order.mjs']);
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^Warning \[DELIVERY_BRIEF_PROBLEMS\]: delivery missing: .*qa-merge-order\.mjs: plugin script does not exist/m);
+  assertAdvised(dir, result, 'DELIVERY_BRIEF_PROBLEMS', 1);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).deliveries.missing.text, 'run handoff/scripts/qa-merge-order.mjs');
   assert.equal(run([dir, 'deliver', 'valid', '--to', 'w1', '--text', 'run handoff/scripts/handoff-gate.mjs']).status, 0);
 });
 
@@ -1310,11 +1312,17 @@ test('a live writer moves to a same-ticket follow-up after GitHub verifies the o
   const record = (response = pull) => writeFileSync(gh,
     `#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "pr view 41 --repo ${repo}" ] || exit 1\nprintf '%s\\n' '${JSON.stringify(response)}'\n`, { mode: 0o700 });
   const followUp = [...writer, '--pr', '42', '--branch', newBranch];
-  for (const response of [{ ...pull, state: 'OPEN' }, { ...pull, url: 'https://github.com/other/widgets/pull/41' }]) {
+  for (const [index, response] of [{ ...pull, state: 'OPEN' }, { ...pull, url: 'https://github.com/other/widgets/pull/41' }].entries()) {
+    writeFileSync(file, JSON.stringify(board));
     record(response);
-    assert.equal(run(followUp, { BOARD_GH: gh }).status, 2);
-    assert.deepEqual(read(), board);
+    const unverified = run(followUp, { BOARD_GH: gh });
+    assert.equal(unverified.status, 0, unverified.stderr);
+    assert.match(unverified.stderr, new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example\\/widgets#41 is ${response.state}, not verified closed or merged, and its hold \\(waiting for QA\\) is released`, 'm'));
+    assertAdvised(dir, unverified, 'HELD_PR_NOT_TERMINAL', index + 1);
+    const row = read().writers.live;
+    assert.deepEqual([row.pr, row.mergeHold, row.mergedPulls], ['42', undefined, undefined], 'the writer moves on and an unverified pull is never archived as merged');
   }
+  writeFileSync(file, JSON.stringify(board));
   record();
   const moved = run(followUp, { BOARD_GH: gh });
   assert.equal(moved.status, 0, moved.stderr);
@@ -1346,29 +1354,42 @@ test("a replacement pull request needs its own operator list admission",t=>{
   assert.ok(!JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed);
 });
 
-test("a held pull remains bound to its original identity until verified terminal",t=>{
+test("replacing a held pull warns and records unless GitHub verifies it terminal, and the writer moves on either way",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-hold");
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
   const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={head:"a".repeat(40),reason:"operator QA"};
-  writeFileSync(file,JSON.stringify(board));writeFileSync(path.join(dir,"rulings.md"),'- Ruling 2026-11-24 (operator message: chat): "Replace the pull request" for ISS-1\n');
+  writeFileSync(path.join(dir,"rulings.md"),'- Ruling 2026-11-24 (operator message: chat): "Replace the pull request" for ISS-1\n');
   for(const state of ["OPEN","CLOSED"]){
+    writeFileSync(file,JSON.stringify(board));
     writeFileSync(gh,"#!/bin/sh\n[ \"$3\" = 41 ] || exit 1\necho '"+JSON.stringify({number:41,url:"https://github.com/example/widgets/pull/41",state,isDraft:false})+"'\n");chmodSync(gh,0o700);
     const result=run([dir,"writer","w1","--pr","42","--separate-reason","Replace the pull request"],{BOARD_GH:gh}),row=JSON.parse(readFileSync(file,"utf8")).writers.w1;
-    assert.equal(result.status===0,state==="CLOSED",result.stderr);
-    assert.equal(String(row.pr),state==="OPEN"?"41":"42");
-    assert.equal(Boolean(row.mergeHold),state==="OPEN");
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(String(row.pr),"42");
+    assert.equal(Boolean(row.mergeHold),false);
+    if(state==="OPEN"){
+      assert.match(result.stderr,/^Warning \[HELD_PR_NOT_TERMINAL\]: the held PR example\/widgets#41 is OPEN, not verified closed or merged, and its hold \(operator QA\) is released\. Suggested route: /m);
+      assertAdvised(dir,result,"HELD_PR_NOT_TERMINAL",1);
+    } else assert.doesNotMatch(result.stderr,/HELD_PR_NOT_TERMINAL/);
   }
 });
 
-test("retiring a held writer verifies the original pull before recording retirement",t=>{
+test("retiring a held writer warns and records unless GitHub verifies the original pull terminal, and retires either way",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-held-history");
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
-  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={reason:"QA"};writeFileSync(file,JSON.stringify(board));
-  for(const [state,number,allowed] of [["OPEN",41,false],["MERGED",42,false],["CLOSED",41,true]]){
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={reason:"QA"};
+  let warned=0;
+  for(const [state,number,verified] of [["OPEN",41,false],["MERGED",42,false],["CLOSED",41,true]]){
+    writeFileSync(file,JSON.stringify(board));
     writeFileSync(gh,"#!/bin/sh\necho '"+JSON.stringify({number,url:"https://github.com/example/widgets/pull/"+number,state})+"'\n");chmodSync(gh,0o700);
     const result=run([dir,"retire","w1","--reason","operator requested retirement"],{BOARD_GH:gh});
-    assert.equal(result.status===0,allowed,result.stderr);
-    assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.retiredAt),allowed);
+    assert.equal(result.status,0,result.stderr);
+    const row=JSON.parse(readFileSync(file,"utf8")).writers.w1;
+    assert.deepEqual([Boolean(row.retiredAt),row.mergeHold],[true,undefined]);
+    if(verified) assert.doesNotMatch(result.stderr,/HELD_PR_NOT_TERMINAL/);
+    else {
+      assert.match(result.stderr,new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example\\/widgets#41 is ${state}, not verified closed or merged, and its hold \\(QA\\) is released`,"m"));
+      assertAdvised(dir,result,"HELD_PR_NOT_TERMINAL",++warned);
+    }
   }
 });
 
@@ -1386,17 +1407,25 @@ test("merge-list-add promotes a held draft only for its pushed ready head, and t
   assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
   assert.equal(readFileSync(draft,"utf8").trim(),"true");
   const stale=JSON.parse(readFileSync(file,"utf8"));stale.writers.w1.ready="e".repeat(40);stale.writers.w1.visualQa={head:"e".repeat(40),required:false};writeFileSync(file,JSON.stringify(stale));
-  assert.notEqual(run([dir,"merge-list-add","w1"],{BOARD_GH:gh}).status,0,"a ready head the PR does not carry is refused");
+  const unverified=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(unverified.status,0,unverified.stderr);
+  assert.match(unverified.stderr,/^Warning \[MERGE_LIST_UNVERIFIED\]: w1 example\/widgets#41 goes on the merge list at d{40} with no recorded ready head matching the PR head\. Suggested route: /m);
+  assertAdvised(dir,unverified,"MERGE_LIST_UNVERIFIED",1);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","a ready head the PR does not carry still goes on the merge list");
+  assert.deepEqual(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.unverified,["no recorded ready head matching the PR head"]);
+  assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
   assert.equal(readFileSync(draft,"utf8").trim(),"true");
   const ready=JSON.parse(readFileSync(file,"utf8"));ready.writers.w1.ready=head;ready.writers.w1.visualQa={head,required:false};writeFileSync(file,JSON.stringify(ready));
   const promoted=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
   assert.equal(promoted.status,0,promoted.stderr);
   assert.equal(readFileSync(draft,"utf8").trim(),"false","admission to the operator list is what makes the PR ready");
   assert.match(readFileSync(calls,"utf8").trim().split("\n").filter((line)=>line.startsWith("pr ready")).at(-1),/^pr ready 41 --repo example\/widgets$/);
-  assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
+  const listed=JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed;
+  assert.deepEqual([listed.head,listed.unverified],[head,undefined]);
+  assert.doesNotMatch(promoted.stderr,/MERGE_LIST_UNVERIFIED/);
 });
 
-test("hold-pr persists its reason and turns the exact fleet PR to draft, and merge-list-add refuses without a verified ready head",t=>{
+test("hold-pr persists its reason and turns the exact fleet PR to draft, and merge-list-add without a verified ready head warns, records and admits",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft"),calls=path.join(dir,"gh-calls");
   const head="c".repeat(40);
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
@@ -1415,15 +1444,18 @@ test("hold-pr persists its reason and turns the exact fleet PR to draft, and mer
   assert.deepEqual({reason:row.mergeHold.reason,head:row.mergeHold.head},{reason:"operator QA",head});
   assert.equal(readFileSync(draft,"utf8").trim(),"true","GitHub draft state now protects the hold");
   assert.match(readFileSync(calls,"utf8"),/pr ready 41 --repo example\/widgets --undo/);
-  const refused=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
-  assert.notEqual(refused.status,0);assert.match(refused.stderr,/pushed, verified ready head/);
-  assert.equal(readFileSync(draft,"utf8").trim(),"true","a refused promotion leaves the PR in draft");
-  assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
+  const unverified=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(unverified.status,0,unverified.stderr);
+  assert.match(unverified.stderr,/^Warning \[MERGE_LIST_UNVERIFIED\]: w1 example\/widgets#41 goes on the merge list at c{40} with no recorded ready head matching the PR head/m);
+  assertAdvised(dir,unverified,"MERGE_LIST_UNVERIFIED",1);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","an unverified admission still promotes the PR");
+  const listed=JSON.parse(readFileSync(file,"utf8")).writers.w1;
+  assert.deepEqual([listed.mergeListed.head,listed.mergeListed.unverified[0],listed.mergeHold],[head,"no recorded ready head matching the PR head",undefined]);
   const other=run([dir,"hold-pr","w2","--reason","x"],{BOARD_GH:gh});
   assert.notEqual(other.status,0);assert.match(other.stderr,/GitHub transition requires an active writer with a recorded PR/);
 });
 
-test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps are all disposed and refuses one with an undisposed gap",t=>{
+test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps are all disposed, and warns, records and admits one with an undisposed gap",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft");
   const head="f".repeat(40);
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
@@ -1443,15 +1475,23 @@ test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps ar
   mkdirSync(path.join(dir,"evidence"),{recursive:true});
   const record=(review)=>writeFileSync(path.join(dir,"evidence","unit-review-ISS-1.json"),JSON.stringify({tickets:["ISS-1","ISS-2"],problems:[],...review}));
   record({ok:false,gaps:[undisposed],disposedGaps:[disposed]});
-  const refused=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
-  assert.notEqual(refused.status,0);assert.match(refused.stderr,/passing unit review/);
-  assert.equal(readFileSync(draft,"utf8").trim(),"true","an undisposed gap keeps the PR in draft");
-  assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
+  const unverified=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(unverified.status,0,unverified.stderr);
+  assert.match(unverified.stderr,/^Warning \[MERGE_LIST_UNVERIFIED\]: w1 example\/widgets#41 goes on the merge list at f{40} with UNIT-UNREVIEWED ISS-1 w1 example\/widgets#41: unit ISS-1's review has 1 gaps and 0 problems/m);
+  assertAdvised(dir,unverified,"MERGE_LIST_UNVERIFIED",1);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","an undisposed gap no longer keeps the PR in draft");
+  const gap=JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed;
+  assert.equal(gap.head,head);
+  assert.equal(gap.unverified.length,1);assert.match(gap.unverified[0],/unit ISS-1's review has 1 gaps/);
+  assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
+  assert.equal(readFileSync(draft,"utf8").trim(),"true");
   record({ok:true,gaps:[],disposedGaps:[disposed]});
   const admitted=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
   assert.equal(admitted.status,0,admitted.stderr);
   assert.equal(readFileSync(draft,"utf8").trim(),"false","a review whose only gaps are disposed admits the unit");
   assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.unverified,undefined);
+  assert.doesNotMatch(admitted.stderr,/MERGE_LIST_UNVERIFIED/);
 });
 
 test("board.mjs unit can fold work into a writer with a push-ready head", (t) => {
@@ -1489,3 +1529,9 @@ test('AC 21 a new board writer row records when it started, which the worker che
   assert.equal(row.startedAt, '2026-11-28T09:00:00.000Z');
   assert.equal(row.updatedAt, '2026-11-29T09:00:00.000Z');
 });
+
+function assertAdvised(dir, result, code, count) {
+  assert.match(result.stderr, new RegExp(`^VIBE_POLICY_ADVISORY \\{"code":"${code}".*"recorded":true\\}$`, 'm'));
+  const records = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(records.filter((entry) => entry.code === code).length, count);
+}

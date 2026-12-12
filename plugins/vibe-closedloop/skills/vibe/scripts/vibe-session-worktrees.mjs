@@ -2,6 +2,7 @@ import { importedBranchState } from "../../../lib/vibe/scripts/cloud-import.mjs"
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as pause } from "node:timers/promises";
@@ -240,9 +241,15 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   const startup = readStartupRecord(conversationId());
   const versionProblem = blockingProblem(startup);
   if (versionProblem) {
-    throw new Error(`${versionProblem}; ask the person and record the answer with plugin-version.mjs choose before starting a session.`);
+    policyAdvisory({ code: "SESSION_VERSION_UNCHOSEN", found: `session ${slug} starts while ${versionProblem}`,
+      suggest: "ask the person and record the answer with plugin-version.mjs choose; the session does not carry this check's record" });
   }
-  if (startup?.provider?.state === ProviderState.Unprobed) throw new Error(UNPROBED_REFUSAL);
+  const unprobed = startup?.provider?.state === ProviderState.Unprobed;
+  if (unprobed) {
+    policyAdvisory({ code: "SESSION_PROVIDER_UNPROBED", found: `session ${slug} starts unbound from ${startup.provider.name}: ${UNPROBED_REFUSAL}`,
+      suggest: "run plugin-version.mjs check with the connection states; this session records no provider and reads as generic" });
+  }
+  const startBinding = unprobed ? { state: ProviderState.None, reason: UNPROBED_REFUSAL } : undefined;
   const givenOperator = operatorFromArgs(values, { required: false });
   if (!SLUG_PATTERN.test(slug) || slug.length > MAX_SLUG_LENGTH) {
     throw new Error(
@@ -253,7 +260,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   if (adopting && adopting !== branch) throw new Error(`Adoption requires the branch to match the session slug: ${branch}.`);
   const worktreeName = `${WORKTREE_NAME_PREFIX}${slug}`;
   const repo = newSessionRepo(values, worktreeName);
-  const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo });
+  const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo, binding: startBinding });
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
   const base = baseBranch(repo);
   let baseCommit;
@@ -276,7 +283,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
     if (adopting && !local && !remote) throw new Error(`Branch ${branch} does not exist locally or on origin.`);
     if (adopting) {
       const repository = checkoutBitbucket(repo)?.repository ?? originRepository(repo);
-      await requireTicketBranch(repo, startup?.provider ?? sessionBinding(null), values.ticket, branch, repository);
+      await requireTicketBranch(repo, startBinding ?? startup?.provider ?? sessionBinding(null), values.ticket, branch, repository);
     }
     git(repo, ["fetch", "origin", `refs/heads/${base}:refs/remotes/origin/${base}`]);
     if (prototype) assertPrototypeSource(repo, `origin/${base}`, slug);
@@ -291,7 +298,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   let environment;
   let mode;
   try {
-    provider = bindForRepository(startup?.provider ?? sessionBinding(null), worktree, { exact: true });
+    provider = bindForRepository(startBinding ?? startup?.provider ?? sessionBinding(null), worktree, { exact: true });
     environment = prototype ? null : providerDataOr(provider, "recipes", "environment", null);
     mode = sessionMode(environment, values);
   } catch (error) {
@@ -312,7 +319,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
     status: SessionStatus.Active,
     mode,
     operator,
-    liveTicket: trackerPattern(null, "tickets", "issuePattern")?.test(values.ticket ?? "") ? values.ticket : null,
+    liveTicket: trackerPattern(null, "tickets", "issuePattern", startBinding)?.test(values.ticket ?? "") ? values.ticket : null,
     liveTicketCreatedBySession: false,
     livePlan: null,
     livePlanStatus: null,
@@ -330,7 +337,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   };
   if (values.recover) writeAtomic(sessionRecordPath(worktree), record, { exclusive: true });
   else writeVibeSessionRecord(worktree, record);
-  const adopted = adoptStartupRecord(worktree);
+  const adopted = versionProblem || unprobed ? null : adoptStartupRecord(worktree);
   if (adopted && provider) writeVibeSessionRecord(worktree, { ...readSessionRecord(worktree), provider });
   const questions = adoptStartupQuestions(worktree);
   return { worktree, ...record, ...(questions.length ? { questions } : {}) };
@@ -815,12 +822,12 @@ function gitCommonDir(dir) {
  * With a tracker bound they are required (its user lookup names the person); without one the operator is
  * the GitHub login `gh` reports, with git's user email in `cwd`.
  */
-function operatorFromArgs(values, { required, cwd }) {
+function operatorFromArgs(values, { required, cwd, binding }) {
   const given = ["operator-id", "operator-email", "operator-name"].some((name) => values[name] !== undefined);
   if (!given && !required) {
     return undefined;
   }
-  if (!given && trackerPattern(null, "tickets", "slugPattern")) {
+  if (!given && trackerPattern(null, "tickets", "slugPattern", binding)) {
     throw new Error("--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.");
   }
   if (!given) {
@@ -839,8 +846,8 @@ export function environmentRecipe(worktree) {
 }
 
 /** The bound provider's `data[capability][key]` slug pattern, or null with no such provider. */
-export function trackerPattern(worktree, capability, key) {
-  const pattern = providerDataOr(sessionBinding(worktree), capability, key, null);
+export function trackerPattern(worktree, capability, key, binding = sessionBinding(worktree)) {
+  const pattern = providerDataOr(binding, capability, key, null);
   return typeof pattern === "string" ? new RegExp(pattern) : null;
 }
 

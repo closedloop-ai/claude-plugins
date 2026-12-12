@@ -209,11 +209,15 @@ function mergedFollowUp(row, pr, branch) {
 }
 
 /** A held PR keeps its identity until GitHub verifies that this exact pull is terminal. */
-function releaseTerminalHold(row) {
+function releaseTerminalHold(orchDir, row) {
   if (!row.mergeHold) return;
   const original = readPull(row);
   if (!["CLOSED", "MERGED"].includes(original.state) || String(original.number) !== String(row.pr)
-    || !namesWriterPr(original.url ?? "", row)) throw new Error("The original held PR needs a verified terminal state or merge-list admission before retirement or replacement.");
+    || !namesWriterPr(original.url ?? "", row)) {
+    policyAdvisory({ code: "HELD_PR_NOT_TERMINAL", directory: orchDir,
+      found: `the held PR ${row.repo ?? ""}#${row.pr} is ${original.state ?? "in an unknown state"}, not verified closed or merged, and its hold (${row.mergeHold.reason}) is released`,
+      suggest: "check the held PR on GitHub and close it or put it back on hold" });
+  }
   delete row.mergeHold;
 }
 
@@ -257,12 +261,15 @@ function setMergeList(orchDir, board, name, action, reason, at) {
     row.mergeHold = { reason: reason.trim(), head: pull.headRefOid, at };
     delete row.mergeListed;
     write(orchDir, board, `${name}: held ${row.repo}#${row.pr} (${row.mergeHold.reason})`, at);
-  } else if (!row.ready || row.ready.length < 7 || !pull.headRefOid.startsWith(row.ready) || row.visualQa?.override || readyVisualQaProblem(row)
-    || unitReviewLines(orchDir, { ...board, units: Object.fromEntries(Object.entries(board.units).filter(([, unit]) => unit.writer === name)) }).length) {
-    throw new Error("merge-list-add needs the pushed, verified ready head and passing unit review");
   } else {
+    const unverified = mergeListProblems(orchDir, board, name, row, pull);
+    if (unverified.length) {
+      policyAdvisory({ code: "MERGE_LIST_UNVERIFIED", directory: orchDir,
+        found: `${name} ${row.repo}#${row.pr} goes on the merge list at ${pull.headRefOid} with ${unverified.join("; ")}`,
+        suggest: "record the pushed ready head with visual QA and pass the unit review before the operator merges" });
+    }
     row.mergeHold ??= { reason: "waiting for operator merge-list admission", head: pull.headRefOid, at };
-    row.mergeListed = { head: pull.headRefOid, at, pending: true };
+    row.mergeListed = { head: pull.headRefOid, at, pending: true, ...(unverified.length ? { unverified } : {}) };
     write(orchDir, board, `${name}: recording merge-list admission for ${row.repo}#${row.pr} at ${pull.headRefOid}`, at);
   }
   if (pull.isDraft !== hold) {
@@ -278,9 +285,22 @@ function setMergeList(orchDir, board, name, action, reason, at) {
   }
   if (!hold) {
     delete verified.row.mergeHold;
-    verified.row.mergeListed = { head: pull.headRefOid, at };
+    const { unverified } = verified.row.mergeListed;
+    verified.row.mergeListed = { head: pull.headRefOid, at, ...(unverified ? { unverified } : {}) };
     write(orchDir, current, `${name}: added ${row.repo}#${row.pr} to the operator merge list at ${pull.headRefOid}`, at);
   }
+}
+
+/** What merge-list admission could not verify for this writer: the ready head, its visual QA, and its units' review. */
+function mergeListProblems(orchDir, board, name, row, pull) {
+  const problems = [];
+  if (!row.ready || row.ready.length < 7 || !pull.headRefOid.startsWith(row.ready)) problems.push("no recorded ready head matching the PR head");
+  if (row.visualQa?.override) problems.push("a visual QA override");
+  const visualQa = readyVisualQaProblem(row);
+  if (visualQa) problems.push(visualQa);
+  const units = Object.fromEntries(Object.entries(board.units).filter(([, unit]) => unit.writer === name));
+  problems.push(...unitReviewLines(orchDir, { ...board, units }));
+  return problems;
 }
 
 function ghThreads(row) {
@@ -393,7 +413,7 @@ function namesWriterPr(value, row) {
 }
 
 /** Recover a missing board binding from a merged PR and current tracker states. */
-function deliveredTickets(ref, row, unit) {
+function deliveredTickets(ref, row, unit, orchDir) {
   const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(ref);
   const short = /^(?:([\w.-]+\/[\w.-]+)#|#)?([1-9]\d*)$/.exec(ref);
   const [, namedRepo, pr] = url ?? short ?? [];
@@ -403,9 +423,10 @@ function deliveredTickets(ref, row, unit) {
       (row.pr && String(row.pr) !== pr)) throw new Error("delivery needs the exact repository and merged PR");
   if (!unit.tickets.length) throw new Error("delivery needs at least one member ticket");
   const lookup = ticketStatusLookup(providerDataOr(sessionBinding(row.worktree), "tickets", "statusLookup", null));
+  const unverified = [];
   const states = unit.tickets.map(ticket => {
     const result = lookup(ticket);
-    if (!result.done) throw new Error(`${ticket} is ${result.status ?? result.problem}; every member must be DONE`);
+    if (!result.done) unverified.push(`${ticket} is ${result.status ?? result.problem}, not DONE`);
     return { ticket, status: result.status };
   });
   let pull;
@@ -415,8 +436,13 @@ function deliveredTickets(ref, row, unit) {
     throw new Error("the exact PR is not verified MERGED");
   }
   const missing = prNameProblems(unit, pull.title, pull.body);
-  if (missing.length) throw new Error(`merged PR delivery scope: ${missing.join("; ")}`);
-  return { repo, number: Number(pr), url: pull.url, state: pull.state, tickets: states };
+  if (missing.length) unverified.push(`merged PR delivery scope: ${missing.join("; ")}`);
+  if (unverified.length) {
+    policyAdvisory({ code: "DELIVERY_UNVERIFIED", directory: orchDir,
+      found: `delivery through ${repo}#${pr} is recorded with ${unverified.join("; ")}`,
+      suggest: "move each member ticket to DONE and name every member in the merged PR, or record the gap on the ticket" });
+  }
+  return { repo, number: Number(pr), url: pull.url, state: pull.state, tickets: states, ...(unverified.length ? { unverified } : {}) };
 }
 
 const closedDelivery = (delivery, at) => ({ pr: `${delivery.repo}#${delivery.number}`, at, delivery });
@@ -603,6 +629,11 @@ function boardSeparationRuling(program, reason, tickets) {
   return null;
 }
 
+function placementAdvisory(orchDir, problem) {
+  policyAdvisory({ code: "WRITER_PLACEMENT_UNRECORDED", directory: orchDir, found: problem,
+    suggest: "record the placement with writer-placement.mjs, or the operator's keep-local words, for this writer's tickets" });
+}
+
 function programRulings(orchDir) {
   const file = path.join(orchDir, "rulings.md");
   return existsSync(file) ? readFileSync(file, "utf8") : "";
@@ -643,7 +674,7 @@ function recordUnit(orchDir, board, name, values, at) {
     const review = row.pr ? unitReviewProblem(orchDir, name, unit) : null;
     if (row.pr && !review) unit.closed = { pr: `${row.repo ?? ""}#${row.pr}`, at };
     else {
-      try { unit.closed = closedDelivery(deliveredTickets(ref, row, unit), at); }
+      try { unit.closed = closedDelivery(deliveredTickets(ref, row, unit, orchDir), at); }
       catch (error) {
         const original = row.pr ? `${review}; a unit closes only after every member and PRD criterion passed code review and visual QA` : mismatch;
         throw new Error(`${original}; delivery reconciliation: ${error.message}`);
@@ -677,7 +708,7 @@ function recordUnit(orchDir, board, name, values, at) {
   if (foldProblem) throw new Error(foldProblem);
   if (!fold && unit.writer && board.writers[unit.writer] && assigned.length > 0) {
     const problem = writerPlacementProblem(board.placements, unit.writer, assigned, { rulings: programRulings(orchDir), worktree: board.writers[unit.writer]?.worktree });
-    if (problem) throw new Error(problem);
+    if (problem) placementAdvisory(orchDir, problem);
   }
   if (assigned.length) {
     admit(orchDir, board, { unit: name, writer: unit.writer, tickets: assigned, scopeTickets: unit.tickets,
@@ -911,16 +942,17 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       if (values.reason) throw new Error("retire takes either verified --pr or --reason");
       const units = Object.values(board.units).filter(unit => unit.writer === name && !unit.closed);
       const tickets = [...new Set([...writerTickets(board, name, row), ...units.flatMap(unit => unit.tickets)])];
-      const delivery = deliveredTickets(values.pr.trim(), row, { tickets });
-      releaseTerminalHold(row);
+      const delivery = deliveredTickets(values.pr.trim(), row, { tickets }, orchDir);
+      releaseTerminalHold(orchDir, row);
       for (const unit of units) unit.closed = closedDelivery(delivery, at);
-      const retiredReason = `merged ${delivery.repo}#${delivery.number}; all assigned tickets are DONE`;
+      const retiredReason = delivery.unverified ? `merged ${delivery.repo}#${delivery.number}; unverified: ${delivery.unverified.join("; ")}`
+        : `merged ${delivery.repo}#${delivery.number}; all assigned tickets are DONE`;
       board.writers[name] = { ...row, repo: delivery.repo, pr: String(delivery.number), retiredAt: at, retiredReason, retiredPr: delivery, updatedAt: at };
       write(orchDir, board, `${name}: retired (${retiredReason})`, at);
       return 0;
     }
     if (!values.reason?.trim()) throw new Error("retire needs --pr <merged PR> or --reason <terminal reason>");
-    releaseTerminalHold(row);
+    releaseTerminalHold(orchDir, row);
     board.writers[name] = { ...row, retiredAt: at, retiredReason: values.reason.trim(), updatedAt: at };
     write(orchDir, board, `${name}: retired (${values.reason.trim()})`, at);
     return 0;
@@ -960,7 +992,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const placementProblem = !fold && (needsPlacement.length > 0 || !board.writers[name]) ? writerPlacementProblem(board.placements, name, needsPlacement, {
       rulings: programRulings(orchDir), worktree: values.worktree ?? row.worktree,
     }) : null;
-    if (placementProblem) throw new Error(placementProblem);
+    if (placementProblem) placementAdvisory(orchDir, placementProblem);
     const worktree = values.worktree === undefined ? undefined : path.resolve(values.worktree);
     let branch = values.branch;
     const localTree = worktree ?? row.worktree;
@@ -1051,7 +1083,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const replacedPull = (update.pr !== undefined && String(update.pr) !== String(row.pr))
       || (update.repo !== undefined && update.repo.toLowerCase() !== row.repo?.toLowerCase());
-    if (replacedPull) releaseTerminalHold(row);
+    if (replacedPull) releaseTerminalHold(orchDir, row);
     if (replacedPull && row.mergeListed) delete row.mergeListed;
     const moved = values.head !== undefined && values.head !== row.head;
     board.writers[name] = { ...row, ...update, ...(values.deps === undefined ? {} : { deps: list(values.deps) }), ...(moved ? { headAt: at } : {}),
@@ -1085,7 +1117,10 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const { prompt, evidence, summary } = prepareExperimentBrief(brief, values.experiment, orchDir);
     const promptIssues = promptProblems(versionRecord, prompt, { experiment: evidence });
-    if (promptIssues.length) throw new Error(promptIssues.join("; "));
+    if (promptIssues.length) {
+      policyAdvisory({ code: "DELIVERY_BRIEF_PROBLEMS", directory: orchDir, found: `delivery ${name}: ${promptIssues.join("; ")}`,
+        suggest: "fix the brief before the next delivery; this one is saved as written" });
+    }
     const scope = kind === "scope" ? scopeBase(board, to, values, previous) : {};
     board.deliveries[name] = {
       kind,

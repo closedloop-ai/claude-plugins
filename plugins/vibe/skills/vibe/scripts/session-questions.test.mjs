@@ -84,9 +84,11 @@ test("an answer needs a recorded question and keys stay plain identifiers", () =
     answer: null, answeredAt: null }]);
 });
 
-test("a product question is refused until it cites the code or data model checked first", () => {
+test("a product question without cited code or data model is asked and marked, and one with the citation keeps it", () => {
   const fallback = { fallback: "allow it, as the schema does", deadlineMinutes: "30" };
-  assert.throws(() => askQuestion([], { key: "bulk-owner", question: "Can owners change in bulk?", product: true, ...fallback }), /--code-evidence/);
+  const uncited = askQuestion([], { key: "bulk-owner", question: "Can owners change in bulk?", product: true, ...fallback });
+  assert.equal(uncited.result.ask, true);
+  assert.deepEqual([uncited.result.codeEvidence, uncited.result.codeEvidenceMissing], [null, true]);
   const { questions } = askQuestion([], {
     key: "bulk-owner", question: "Can owners change in bulk?", product: true, codeEvidence: "packages/branches/schema.ts:42", ...fallback,
   });
@@ -187,23 +189,35 @@ function checkOperatorRuling(t, { resumed = false } = {}) {
   const redirected = runNode(QUESTIONS, ["ask", "--key", "redirected", "--question", "Authorize a plain writer for ISS-15204?",
     "--default", "keep the launch blocked", "--deadline-minutes", "5", "--transcript", alternate],
   home, { ...env, CODEX_HOME: path.dirname(path.dirname(alternate)) });
-  assert.match(redirected.json.error ?? "", /native transcript/);
+  assert.equal(redirected.status, 0, redirected.stderr);
+  assert.match(redirected.stderr, /^Warning \[QUESTION_TRANSCRIPT_UNVERIFIED\]: question redirected is saved without its operator chat transcript: Use the native transcript/m);
+  assert.match(redirected.stderr, /^VIBE_POLICY_ADVISORY \{"code":"QUESTION_TRANSCRIPT_UNVERIFIED".*"recorded":true\}$/m);
+  assert.equal(redirected.json.rulingTranscript, undefined);
   const ask = cli("ask", "--key", "writer", "--question", "Authorize a plain writer for ISS-15204?",
     "--default", "keep the launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
   const other = cli("ask", "--key", "other", "--question", "Authorize a different writer for ISS-15204?",
     "--default", "keep the other launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
   assert.equal(other.json.ask, true);
   const record = () => cli("record-ruling", "--key", "writer", "--ticket", "ISS-15204", "--answer", answer);
-  assert.notEqual(record().status, 0, "a reply before the question does not count");
+  const unverified = (result, key, message) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual([result.json.recorded, result.json.answer], [false, answer], message);
+    assert.match(result.stderr, new RegExp(`^Warning \\[RULING_REPLY_UNVERIFIED\\]: the answer to ${key} for ISS-15204 has no verified operator reply: no operator reply starting "Question: ${key}" gives this answer`, "m"), message);
+    assert.match(result.stderr, /^VIBE_POLICY_ADVISORY \{"code":"RULING_REPLY_UNVERIFIED".*"recorded":true\}$/m, message);
+    assert.equal(readFileSync(rulings, "utf8"), "# Rulings\n", `${message}: nothing unverified reaches rulings.md`);
+  };
+  unverified(record(), "writer", "a reply before the question does not count");
   append(row("agent_message", answer));
-  assert.notEqual(record().status, 0, "orchestrator text does not count");
+  unverified(record(), "writer", "orchestrator text does not count");
   append(row("user_message", answer));
-  assert.notEqual(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer).status, 0);
-  assert.notEqual(record().status, 0, "an unkeyed answer cannot resolve either registered question");
+  unverified(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer), "other", "an unkeyed answer does not verify the other question");
+  unverified(record(), "writer", "an unkeyed answer cannot resolve either registered question");
   const keyedReply = `Question: writer\n${answer}`;
   const replyRecords = resumed ? resumedCodexReply(keyedReply) : [row("user_message", keyedReply)];
   replyRecords.forEach(append);
-  assert.notEqual(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer).status, 0);
+  unverified(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer), "other", "a reply keyed to another question does not verify this one");
+  const kept = cli("list").json.questions.find((entry) => entry.key === "other");
+  assert.equal(kept.answer, answer, "the unverified answer is kept on its question");
   const recorded = record();
   assert.equal(ask.status, 0, ask.json.error);
   assert.equal(recorded.status, 0, recorded.json.error);
