@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.161
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.160. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- Rebuilt the committed vibe-workers bundles (`skills/vibe/scripts/dist`, `lib/vibe/scripts`) and the generated ClosedLoop edition from the v1.1.160 sources, so the shipped `local-plans.mjs` bundle carries the `append` command the worker agents name.
+
 ### vibe v1.1.160
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 9 words shorter than v1.1.159. The count excludes the generated ClosedLoop edition.
