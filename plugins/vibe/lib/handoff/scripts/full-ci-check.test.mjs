@@ -86,11 +86,12 @@ test("ISS-15204 cloud workflow credit binds the retained result to the committed
   }
 });
 
-test("class B: the report command writes the lane report pre-pr-lanes.mjs verifies and names each job still to run", (t) => {
+test("class B: the report command writes the lane report pre-pr-lanes.mjs verifies, names each job still to run and warns instead of failing", (t) => {
   const r = ciRepository(t);
   r.record([r.lanes[0].command]);
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./full-ci-check.mjs", import.meta.url)), "report", "--worktree", r.worktree], { encoding: "utf8" });
-  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /^Warning \[CI_LANES_UNPROVEN\]: 1 CI lanes have no witnessed passing run: node-tests for [0-9a-f]{40}\./m);
   assert.match(run.stdout, /^UNRUN node-tests$/m);
   assert.doesNotMatch(run.stdout, /UNRUN plugin-version-bump/);
   const report = JSON.parse(readFileSync(/^REPORT (.+)$/m.exec(run.stdout)[1], "utf8"));
@@ -148,8 +149,9 @@ test("a Bitbucket pipeline declaration requires fetched main ancestry before CI 
   writeFileSync(path.join(bin, "bkt"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./full-ci-check.mjs", import.meta.url)), "report", "--worktree", r.worktree],
     { encoding: "utf8", env: { ...process.env, PATH: [bin, path.dirname(gitPath)].join(path.delimiter) } });
-  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /does not contain fetched origin\/main/);
+  assert.match(run.stderr, /^Warning \[CI_LANES_UNPROVEN\]: .*does not contain fetched origin\/main/m);
 });
 
 test("the committed workspace maps the diff to every touched package and its declared tiers", (t) => {

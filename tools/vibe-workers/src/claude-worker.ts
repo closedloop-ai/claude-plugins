@@ -32,6 +32,7 @@ import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./cl
 import { WorkerRefusal } from "./worker-refusal.js";
 import { isCodeReviewRole } from "../../../plugins/vibe/lib/handoff/scripts/code-review-roles.mjs";
 import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { deferredPolicyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
 import { checkSharedHostGuards } from "./shared-host-guards.js";
@@ -399,9 +400,9 @@ function checkFleetLaunchRulings(input: LaunchInput) {
     requireLaunchRulings({ orchDir, action: reviewRoles.has(input.agentName) ? "review" : "worker", launch: "claude-worker", cwd: input.worktree,
       names: [input.requestId, basename(input.worktree)] });
   } catch (error) {
-    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
-    if (code.startsWith("RULINGS_")) throw new WorkerRefusal(code, (error as Error).message);
-    throw error;
+    deferredPolicyAdvisory({ code: "RULINGS_LOOKUP_FAILED", directory: orchDir, worktree: input.worktree,
+      found: `The launch rulings lookup failed (${error instanceof Error ? error.message : String(error)}); the worker starts without its admission record`,
+      suggest: "check the program's rulings.md and rulings-lookups directory, then run rulings-check.mjs --lookup for this launch" });
   }
 }
 

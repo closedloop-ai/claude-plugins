@@ -103,6 +103,17 @@ test("only a finished, ok run at the head under review is passed; failed, pendin
   assert.equal(read().state, RunState.Failed);
 });
 
+test("a finished run that verified a dirty tree at the head under review is never accepted as verification of that commit", () => {
+  const m = memory();
+  const id = "vr-x2-0123abcd";
+  const unverified = `this run verified head ${HEAD}, tree ${"e".repeat(64)}, diff ${"f".repeat(64)}, uncommitted paths apps/app/a.tsx, so it does not verify commit ${HEAD}`;
+  finish(m, id, { ok: true, evidenceHead: HEAD, unverified });
+  const run = readRun({ gitDir: "/gd", id, fs: m.fs, alive: () => true, currentHead: HEAD, expectedHead: HEAD });
+  assert.equal(run.state, RunState.HeadMoved);
+  assert.notEqual(RunExit[run.state], 0);
+  assert.match(run.reason, new RegExp(`^Warning: .*does not verify commit ${HEAD}`));
+});
+
 test("a short head matches the full head it abbreviates, in either direction", () => {
   const m = memory();
   finish(m, "vr-x1-0123abcd", { head: HEAD.slice(0, 12) });

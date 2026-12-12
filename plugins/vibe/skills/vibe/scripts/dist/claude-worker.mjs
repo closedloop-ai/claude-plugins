@@ -124,12 +124,12 @@ __export(code_review_pass_exports, {
   reviewMemberRecorded: () => reviewMemberRecorded,
   reviewPassFor: () => reviewPassFor
 });
-var module15, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor;
+var module16, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
-    module15 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor } = module15);
+    module16 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor } = module16);
   }
 });
 
@@ -5994,10 +5994,15 @@ init_vibe_core();
 var module12 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, RULING_LINE, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingSources, saveReceipt, uncheckedLaunches } = module12;
 
+// vibe-core:lib/vibe/scripts/policy-advisory-deferred.mjs
+init_vibe_core();
+var module13 = await vibeCore("lib/vibe/scripts/policy-advisory-deferred.mjs");
+var { deferredPolicyAdvisory } = module13;
+
 // vibe-core:lib/fleet-orchestrator/scripts/experiment-brief.mjs
 init_vibe_core();
-var module13 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
-var { experimentBriefProblem, prepareExperimentBrief, renderExperimentBrief } = module13;
+var module14 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+var { experimentBriefProblem, prepareExperimentBrief, renderExperimentBrief } = module14;
 
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -6132,8 +6137,8 @@ function signalFailure(pid, error) {
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
 init_vibe_core();
-var module14 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module14;
+var module15 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module15;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6506,9 +6511,13 @@ function checkFleetLaunchRulings(input) {
       names: [input.requestId, basename3(input.worktree)]
     });
   } catch (error) {
-    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "";
-    if (code.startsWith("RULINGS_")) throw new WorkerRefusal(code, error.message);
-    throw error;
+    deferredPolicyAdvisory({
+      code: "RULINGS_LOOKUP_FAILED",
+      directory: orchDir,
+      worktree: input.worktree,
+      found: `The launch rulings lookup failed (${error instanceof Error ? error.message : String(error)}); the worker starts without its admission record`,
+      suggest: "check the program's rulings.md and rulings-lookups directory, then run rulings-check.mjs --lookup for this launch"
+    });
   }
 }
 async function runWorker(rawInput) {
