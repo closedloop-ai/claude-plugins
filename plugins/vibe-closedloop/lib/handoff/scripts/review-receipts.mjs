@@ -71,21 +71,19 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   if (result.runtime !== "claude" || result.agentName !== role || result.status !== "DONE" || !result.sessionId || !result.requestId || !result.tracePath) {
     throw new Error(`${role}: launcher result needs matching role, DONE and completion identity`);
   }
-  const current = sourceIdentity(worktree);
-  if (!validSourceIdentity(result.source) || result.source.treeSha256 !== current.treeSha256) {
-    throw new Error(`${role}: launcher source differs from captured worktree`);
-  }
+  if (!validSourceIdentity(result.source)) throw new Error(`${role}: launcher source identity is missing or invalid`);
   if (result.worktree === undefined) {
     throw new Error(`${role}: launcher result has no worktree field, so an older launcher wrote it (version skew); relaunch the reviewer with the current launcher`);
   }
   if (result.worktree !== realpathSync(worktree)) throw new Error(`${role}: launcher worktree differs from captured worktree`);
-  const takeover = takeoverBinding(role, result, worktree, current, expected);
+  const takeover = takeoverBinding(role, result, worktree, expected);
   const trace = readEvidence(result.tracePath);
   const facts = reviewTraceFacts(trace.text);
   if (facts.sessionId !== result.sessionId) throw new Error(`${role}: trace completion identity differs from launcher result`);
   const usedGraphCalls = graphCalls(result, facts);
   if (result.graphToolAliases.length > 0 && usedGraphCalls.length === 0) throw new Error(`${role}: graph capability was available but no graph call appears in trace`);
   const source = result.source;
+  const reviewPass = recordedReviewPass(worktree, result.reviewPass, role, result.requestId, source);
   // Launcher output usually lives in scratch the writer later deletes; the receipt verifies against copies kept with it.
   const keptDir = keptEvidenceDir(worktree, outFile);
   // Separate receipts can have the same basename. Recapture must also leave the earlier fingerprint's bytes intact.
@@ -93,10 +91,17 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   const kept = (evidence, suffix) => keepEvidence(evidence,
     path.join(keptDir, `review-${receiptKey}.${evidence.fingerprint.sha256}.${suffix}`));
   const receipt = { role, runtime: result.runtime, worktree: realpathSync(worktree), source, result: kept(resultEvidence, "result.json"), trace: kept(trace, "trace.jsonl"), sessionId: result.sessionId,
-    requestId: result.requestId, graphStatus: result.graphToolAliases.length === 0 ? "unavailable" : "used",
+    requestId: result.requestId, ...(reviewPass ? { reviewPass } : {}), graphStatus: result.graphToolAliases.length === 0 ? "unavailable" : "used",
     graphCalls: usedGraphCalls, findings: result.data?.findings, ...(result.data?.questions ? { questions: result.data.questions } : {}), model: facts.model, ...(takeover ? { takeover } : {}) };
   writeFileSync(outFile, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
   return receipt;
+}
+
+/** Team membership is bound to the authenticated launcher owner and review source. */
+function recordedReviewPass(worktree, passFile, role, owner, source) {
+  const pass = passFile && reviewPassFor(worktree, passFile);
+  return pass?.team && sameSource(pass.source, source) && reviewMemberRecorded(pass, role, owner)
+    ? pass.file : undefined;
 }
 
 /** Where a receipt's evidence copies live: beside the receipt inside the worktree's git directory, else in that directory. */
@@ -153,7 +158,7 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
   if (result.runtime !== "codex" || result.role !== role || result.workerId !== helper.workerId
     || result.completion?.status !== "completed" || result.completion?.sessionId !== report.completion.sessionId
     || result.completion?.turnId !== report.completion.turnId || !validSourceIdentity(result.source)
-    || result.source.treeSha256 !== report.source.treeSha256) throw new Error(`${role}: native FINAL identity or source differs from its owner`);
+    || !sameSource(result.source, report.source)) throw new Error(`${role}: native FINAL identity or source differs from its owner`);
   if (!Array.isArray(result.observedToolCalls) || result.observedToolCalls.some(name => typeof name !== "string")) throw new Error(`${role}: native observed tool calls are missing`);
   if (helper.workerId !== report.completion.sessionId) throw new Error(`${role}: native owner is not the managed App Server thread`);
   const runtime = await runtimeRead(helper.workerId, report.completion.turnId);
@@ -167,9 +172,7 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
   if (setupProblem) throw new Error(`${role}: ${setupProblem}`);
   const usedGraphCalls = runtime.toolCalls.filter(name => aliases.includes(name));
   if (aliases.length > 0 && usedGraphCalls.length === 0) throw new Error(`${role}: recorded graph capability has no observed tool call`);
-  const pass = passFile && reviewPassFor(worktree, passFile);
-  const reviewPass = pass?.team && sameSource(pass.source, report.source) && reviewMemberRecorded(pass, role, helperName)
-    ? pass.file : undefined;
+  const reviewPass = recordedReviewPass(worktree, passFile ?? helper.reviewPass, role, helperName, report.source);
   const receipt = { kind: "native-final", role, runtime: "codex", workerId: helper.workerId,
     helperName, orchDir: realpathSync(orchDir), worktree: realpathSync(worktree), source: report.source,
     result: evidence.record.fingerprint, trace: evidence.deliverable.fingerprint,
@@ -249,7 +252,7 @@ export function publicationReviewProblems(worktree, receipts, source, { base, re
       if (!pass.base || !base || git(worktree, ["merge-base", pass.base, base]) !== pass.base ||
           git(worktree, ["merge-base", base, pass.source.head]) !== git(worktree, ["merge-base", pass.base, pass.source.head]) ||
           git(worktree, ["merge-base", pass.source.head, source.head]) !== pass.source.head) continue;
-      if (members.some(member => !reviewMemberRecorded(pass, member.role, member.helperName))) continue;
+      if (members.some(member => !reviewMemberRecorded(pass, member.role, member.helperName ?? member.requestId))) continue;
       const verified = reviewReceiptProblems(members, pass.source, { worktree, roles: pass.roles, historical: true });
       if (!verified.problems.length) return [];
     } catch { /* The next candidate pass may still prove the branch review. */ }
@@ -273,9 +276,9 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
     if (matched.length !== 1) { problems.push(`${role}: need exactly one current launcher receipt`); continue; }
     const receipt = matched[0];
     if (worktree && receipt.worktree !== realpathSync(worktree)) { problems.push(`${role}: receipt belongs to another worktree`); continue; }
-    if (!validSourceIdentity(receipt.source)
-      || (role === DATABASE_REVIEW_ROLE && !sameSource(receipt.source, source))
-      || (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(role))) problems.push(`${role}: review source differs from current source`);
+    if (!validSourceIdentity(receipt.source)) problems.push(`${role}: review source identity is missing or invalid`);
+    else if (role === DATABASE_REVIEW_ROLE && !sameSource(receipt.source, source)) problems.push(`${role}: review source differs from current source`);
+    else if (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(role)) problems.push(reviewCoverageWarning(receipt));
     if (receipt.kind === "native-final") {
       try {
         const helper = readHelpers(receipt.orchDir)[receipt.helperName];
@@ -294,7 +297,8 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
         const aliases = graphAliases(evidenceArray(evidence.capabilities));
         if (result.runtime !== "codex" || result.role !== role || result.workerId !== helper.workerId
           || result.completion?.status !== "completed" || result.completion?.sessionId !== receipt.sessionId
-          || result.completion?.turnId !== receipt.requestId || !sameSource(result.source ?? {}, receipt.source)
+          || result.completion?.turnId !== receipt.requestId || !sameSource(result.source ?? {}, receipt.source ?? {})
+          || !sameSource(evidence.report.source, receipt.source ?? {})
           || JSON.stringify(result.findings) !== JSON.stringify(receipt.findings)
           || JSON.stringify(result.questions) !== JSON.stringify(receipt.questions)
           || runtime.sessionId !== helper.workerId || runtime.turnId !== receipt.requestId || runtime.status !== "completed"
@@ -315,8 +319,9 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
       const trace = reviewTraceFacts(readEvidence(receipt.trace.path, receipt.trace).text);
       // A launcher older than the worktree field is held to the receipt's worktree by the identity checks below.
       if (result.worktree !== undefined && result.worktree !== receipt.worktree) problems.push(`${role}: launcher worktree differs from receipt`);
-      if (result.runtime !== receipt.runtime || result.agentName !== role || result.status !== "DONE" || result.source?.treeSha256 !== receipt.source?.treeSha256 || result.sessionId !== receipt.sessionId
+      if (result.runtime !== receipt.runtime || result.agentName !== role || result.status !== "DONE" || !sameSource(result.source ?? {}, receipt.source ?? {}) || result.sessionId !== receipt.sessionId
         || result.requestId !== receipt.requestId || trace.sessionId !== receipt.sessionId) problems.push(`${role}: completion identity differs`);
+      if (receipt.reviewPass && receipt.reviewPass !== result.reviewPass) problems.push(`${role}: review pass differs from launcher output`);
       if (receipt.model !== undefined && receipt.model !== trace.model) problems.push(`${role}: recorded model differs from its trace`);
       if (JSON.stringify(result.data?.questions) !== JSON.stringify(receipt.questions)) problems.push(`${role}: questions differ from launcher output`);
       const usedGraphCalls = graphCalls(result, trace);
@@ -329,6 +334,11 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
     for (const finding of Array.isArray(receipt.findings) ? receipt.findings : []) findings.push({ ...finding, role });
   }
   return { problems, findings };
+}
+
+/** Describe the scope of a verified review after the worktree changes. */
+export function reviewCoverageWarning(receipt) {
+  return `${receipt.role}: review covers tree ${receipt.source.treeSha256}; changes since are outside this receipt`;
 }
 
 /**
@@ -356,14 +366,16 @@ function traceModel(events) {
  * A PR takeover review runs with no vibe session; the launcher binds it to the PR URL, head commit and takeover
  * worktree, and the receipt keeps that binding only while the reviewed source is still that head.
  */
-function takeoverBinding(role, result, worktree, current, expected) {
+function takeoverBinding(role, result, worktree, expected) {
   const bound = result.takeover;
   if (bound === undefined) {
     if (expected) throw new Error(`${role}: launcher result has no takeover binding for ${expected.prUrl}`);
     return undefined;
   }
+  const current = sourceIdentity(worktree);
   if (typeof bound?.prUrl !== "string" || !/^[0-9a-f]{40}$/.test(bound?.headSha ?? "") || typeof bound?.worktree !== "string"
-    || realpathSync(bound.worktree) !== realpathSync(worktree) || result.source.head !== bound.headSha || current.head !== bound.headSha) {
+    || realpathSync(bound.worktree) !== realpathSync(worktree) || result.source.head !== bound.headSha || current.head !== bound.headSha
+    || result.source.treeSha256 !== current.treeSha256) {
     throw new Error(`${role}: takeover binding differs from the reviewed pull request head or worktree`);
   }
   if (expected && (expected.prUrl !== bound.prUrl || expected.headSha !== bound.headSha)) {

@@ -69,7 +69,7 @@ import { readProcessIdentity } from "../../../shared/process-identity.mjs";
 import { criticFindings, managedFindingsRecord, recordAcceptedCritic } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { EVENT_PREFIX } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { reclaimStaleLock } from "./chat-binding.mjs";
-import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
@@ -96,6 +96,11 @@ const POLL_MS = 200;
 const LEDGER_WAIT_MS = 30_000;
 const ENDINGS = new Set(["pr-terminal"]);
 const FINAL_KINDS = new Set(["reviewer", "verifier", "critic"]);
+
+/** Code reviews describe the tree registered at launch. Visual critics certify the live head. */
+function codeReviewHelper(helper) {
+  return (helper.kind === "reviewer" || helper.kind === "verifier") && isCodeReviewRole(helper.role);
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** The helper writes this exact last line only after its deliverable is complete. */
@@ -177,7 +182,7 @@ export function completionEventProblem(event, completion, worktree, requireCheck
  * bytes. `stopping` an accepted helper ends its record: the source it reviewed may have moved on or gone, and its agent
  * definition may have been uninstalled, but its report, deliverable and completion evidence must be the accepted ones.
  */
-export function verifiedFinalReport(helper, reportFile, readInput = readEvidence, readSource = sourceIdentity, { stopping = false } = {}) {
+export function verifiedFinalReport(helper, reportFile, readInput = readEvidence, readSource, { stopping = false } = {}) {
   if (!helper?.startedAt || !helper.worktree || !helper.finalToken || !helper.requiresFinal || !reportFile) throw new Error("helper needs a registered worktree and final report");
   if (helper.abandonedAt) throw new Error("an abandoned helper cannot finalize or accept a report");
   if (helper.stoppedAt && !helper.acceptedAt) throw new Error("a stopped helper cannot finalize or accept a report");
@@ -204,11 +209,18 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   const findings = criticFindings(helper, lines)
     ?? (report.findings ? managedCriticFindings(helper, lines, readInput(report.findings.path)) : null);
   if (findings && (findings.path !== report.findings?.path || findings.sha256 !== report.findings?.sha256)) throw new Error("visual critic findings changed since finalization");
-  // Read source last: the ledger transition rechecks HEAD after its lock.
-  const source = stopping && !existsSync(helper.worktree) ? null : readSource(helper.worktree);
-  if (stopping) return { report, record, capabilities, deliverable, lines };
-  if (!sameSource(helper.source ?? {}, source)) throw new Error("helper source changed since start");
-  if (!sameSource(report.source ?? {}, source)) throw new Error("helper report is stale for the current source");
+  const codeReview = codeReviewHelper(helper);
+  if (codeReview && (!validSourceIdentity(helper.source) || !sameSource(report.source ?? {}, helper.source))) {
+    throw new Error("helper report source differs from review start");
+  }
+  // Transitions record the live revision for the lock even when the review describes an earlier tree.
+  const needsCurrent = !stopping && !codeReview;
+  const current = needsCurrent || (readSource && (!stopping || existsSync(helper.worktree)))
+    ? (readSource ?? sourceIdentity)(helper.worktree) : null;
+  if (needsCurrent) {
+    if (!sameSource(helper.source ?? {}, current)) throw new Error("helper source changed since start");
+    if (!sameSource(report.source ?? {}, current)) throw new Error("helper report is stale for the current source");
+  }
   return { report, record, capabilities, deliverable, lines };
 }
 
@@ -554,9 +566,10 @@ function prepareTransition(action, entry, values, orchDir) {
         const problem = completionEventProblem(event.text, completion, entry.worktree, nativeCritic);
         if (problem) throw new Error(problem);
       }
-      const source = readSource(entry.worktree);
-      if (!sameSource(entry.source ?? {}, source)) throw new Error("helper source changed since start");
-      result = { helper: entry.name, token: entry.finalToken, status: "FINAL", workerId: entry.workerId, source,
+      const current = readSource(entry.worktree);
+      const codeReview = codeReviewHelper(entry);
+      if (!codeReview && !sameSource(entry.source ?? {}, current)) throw new Error("helper source changed since start");
+      result = { helper: entry.name, token: entry.finalToken, status: "FINAL", workerId: entry.workerId, source: codeReview ? entry.source : current,
         completion, ...(findings ? { findings } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}),
         ...(event ? { completionEvidence: event.fingerprint } : {}), deliverable: deliverable.fingerprint };
     } else if (action === "accepted" || (action === "stopped" && entry?.acceptedAt && !entry.abandonedAt)) {
