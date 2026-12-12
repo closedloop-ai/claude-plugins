@@ -9,7 +9,7 @@ bindProviderInProcess(after);
 
 // These established success cases now carry the exact operator input required by the placement boundary.
 const operatorRulings = new Map([
-  ['a local writer start is refused for a cloud-placed ticket until the operator records a reason, which the board shows',
+  ['a local writer start warns for a cloud-placed ticket until the operator records a reason, which the board shows',
     { ticket: 'ISS-7', quote: 'cloud runner cannot reach the staging database' }],
   ['status lists each writer ticket with its placement and reason',
     { ticket: 'ISS-2', quote: 'operator wants it beside ISS-1' }],
@@ -18,15 +18,15 @@ const operatorRulings = new Map([
 ]);
 const fixture = (t) => placementFixture(t, operatorRulings.get(t.name));
 
-test('a writer start is refused until each of its tickets has a placement decision from the check', (t) => {
+test('a writer start warns until each of its tickets has a placement decision from the check', (t) => {
   const { run, evidence } = fixture(t);
   const unnamed = run('writer', 'w1', '--runtime', 'claude');
-  assert.equal(unnamed.status, 2);
-  assert.match(unnamed.stderr, /writer w1 names no ticket: pass --tickets <slug,slug>/);
+  assert.equal(unnamed.status, 0, unnamed.stderr);
+  assert.match(unnamed.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: writer w1 names no ticket: pass --tickets <slug,slug>/);
   const undecided = run('writer', 'w1', '--tickets', 'ISS-1', '--runtime', 'claude');
-  assert.equal(undecided.status, 2);
-  assert.match(undecided.stderr, /no placement decision for ISS-1: run board\.mjs <orchDir> placement ISS-1 --evidence <file>/);
-  assert.equal(run('status').stdout.includes('PLACEMENT w1'), false, 'a refused start adds no row');
+  assert.equal(undecided.status, 0, undecided.stderr);
+  assert.match(undecided.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-1: run board\.mjs <orchDir> placement ISS-1 --evidence <file>/);
+  assert.match(run('status').stdout, /^PLACEMENT w1 ISS-1 none: no placement decision recorded$/m, 'a warned start shows the missing decision');
 
   const recorded = run('placement', 'ISS-1', '--evidence', evidence('app', NEEDS_APP));
   assert.equal(recorded.status, 0, recorded.stderr);
@@ -35,8 +35,8 @@ test('a writer start is refused until each of its tickets has a placement decisi
   assert.equal(run('writer', 'w1', '--status', 'building').status, 0, 'an existing row keeps updating without naming its ticket again');
 
   const added = run('writer', 'w1', '--tickets', 'ISS-1,ISS-2');
-  assert.equal(added.status, 2, 'a ticket added to a running writer is checked too');
-  assert.match(added.stderr, /no placement decision for ISS-2/);
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(added.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-2/, 'a ticket added to a running writer is checked too');
   assert.doesNotMatch(added.stderr, /ISS-1/);
 });
 
@@ -45,19 +45,21 @@ test('a writer start takes its tickets from an open unit naming it', (t) => {
   assert.equal(run('unit', 'ISS-1', '--tickets', 'ISS-1,ISS-2', '--writer', 'w1').status, 0);
   assert.equal(run('placement', 'ISS-1', '--evidence', evidence('app', NEEDS_APP)).status, 0);
   const partial = run('writer', 'w1');
-  assert.equal(partial.status, 2);
-  assert.match(partial.stderr, /no placement decision for ISS-2/);
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.match(partial.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-2/);
   assert.equal(run('placement', 'ISS-2', '--evidence', evidence('app2', NEEDS_APP)).status, 0);
   assert.equal(run('writer', 'w1').status, 0);
 });
 
-test('a local writer start is refused for a cloud-placed ticket until the operator records a reason, which the board shows', (t) => {
+test('a local writer start warns for a cloud-placed ticket until the operator records a reason, which the board shows', (t) => {
   const { run, evidence, page } = fixture(t);
   assert.match(run('placement', 'ISS-7', '--evidence', evidence('cloud', CODE_ONLY)).stdout, /^PLACEMENT ISS-7 cloud: code-only ticket needs neither running app nor local evidence$/m);
   for (const where of ['local', 'remote']) {
-    const refused = run('writer', `w-${where}`, '--tickets', 'ISS-7', '--where', where);
-    assert.equal(refused.status, 2, where);
-    assert.match(refused.stderr, /ISS-7 is placed cloud \(code-only ticket needs neither running app nor local evidence\): dispatch it with \.\.\/vibe\/scripts\/cloud-worker\.mjs, or record the operator's reason with board\.mjs <orchDir> placement ISS-7 --keep-local <reason>/);
+    const separate = fixture(t);
+    assert.equal(separate.run('placement', 'ISS-7', '--evidence', separate.evidence('cloud', CODE_ONLY)).status, 0);
+    const warned = separate.run('writer', `w-${where}`, '--tickets', 'ISS-7', '--where', where, '--repo', 'o/r');
+    assert.equal(warned.status, 0, `${where}: ${warned.stderr}`);
+    assert.match(warned.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: ISS-7 is placed cloud \(code-only ticket needs neither running app nor local evidence\): dispatch it with \.\.\/vibe\/scripts\/cloud-worker\.mjs, or record the operator's reason with board\.mjs <orchDir> placement ISS-7 --keep-local <reason>/);
   }
   assert.equal(run('placement', 'ISS-7', '--keep-local', ' ').status, 2, 'a blank reason is no reason');
   const kept = run('placement', 'ISS-7', '--keep-local', 'cloud runner cannot reach the staging database');
@@ -66,7 +68,7 @@ test('a local writer start is refused for a cloud-placed ticket until the operat
   assert.match(page(), /^## Placement\n\n- ISS-7 cloud, kept local: cloud runner cannot reach the staging database \(check: code-only ticket needs neither running app nor local evidence\)$/m);
 
   assert.equal(run('placement', 'ISS-7', '--evidence', evidence('cloud-again', CODE_ONLY)).status, 0);
-  assert.equal(run('writer', 'w2', '--tickets', 'ISS-7').status, 2, 'new evidence drops a reason given against the old decision');
+  assert.match(run('status').stdout, /^PLACEMENT w1 ISS-7 cloud: code-only ticket needs neither running app nor local evidence$/m, 'new evidence drops a reason given against the old decision');
 });
 
 test('the decision comes only from the check over readable evidence', (t) => {
@@ -120,20 +122,23 @@ test('folding a ticket into a writer on the board is assigning it: the same plac
   assert.equal(run('unit', 'ISS-1', '--tickets', 'ISS-1', '--writer', 'w1').status, 0);
   assert.equal(run('placement', 'ISS-2', '--evidence', evidence('cloud', CODE_ONLY)).status, 0);
   const cloud = run('unit', 'ISS-1', '--tickets', 'ISS-2');
-  assert.equal(cloud.status, 2);
-  assert.match(cloud.stderr, /ISS-2 is placed cloud \(code-only ticket needs neither running app nor local evidence\): dispatch it with \.\.\/vibe\/scripts\/cloud-worker\.mjs, or record the operator's reason with board\.mjs <orchDir> placement ISS-2 --keep-local <reason>/);
-  assert.deepEqual(units()['ISS-1'].tickets, ['ISS-1'], 'a refused fold records nothing');
+  assert.equal(cloud.status, 0, cloud.stderr);
+  assert.match(cloud.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: ISS-2 is placed cloud \(code-only ticket needs neither running app nor local evidence\): dispatch it with \.\.\/vibe\/scripts\/cloud-worker\.mjs, or record the operator's reason with board\.mjs <orchDir> placement ISS-2 --keep-local <reason>/);
+  assert.deepEqual(units()['ISS-1'].tickets, ['ISS-1', 'ISS-2'], 'a warned fold is recorded');
   const undecided = run('unit', 'ISS-1', '--tickets', 'ISS-3');
-  assert.equal(undecided.status, 2);
-  assert.match(undecided.stderr, /no placement decision for ISS-3/);
+  assert.equal(undecided.status, 0, undecided.stderr);
+  assert.match(undecided.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-3/);
   assert.equal(run('placement', 'ISS-2', '--keep-local', 'cloud import task_01').status, 0);
   assert.equal(run('unit', 'ISS-1', '--tickets', 'ISS-2').status, 0);
-  assert.deepEqual(units()['ISS-1'].tickets, ['ISS-1', 'ISS-2']);
+  assert.deepEqual(units()['ISS-1'].tickets, ['ISS-1', 'ISS-2', 'ISS-3']);
 
   assert.equal(run('unit', 'ISS-5', '--tickets', 'ISS-5').status, 0, 'a unit with no writer yet waits for the writer start');
-  const moved = run('unit', 'ISS-5', '--writer', 'w1', '--tickets', 'ISS-5');
-  assert.equal(moved.status, 2, 'handing a unit to a running writer checks all its tickets');
-  assert.match(moved.stderr, /no placement decision for ISS-5/);
+  const candidates = evidence('candidates', { tickets: ['ISS-1', 'ISS-2', 'ISS-3', 'ISS-5', 'ISS-7'].map(slug => ({ slug, repo: 'o/r', files: [slug] })) });
+  const moved = run('unit', 'ISS-5', '--writer', 'w1', '--tickets', 'ISS-5', '--candidates', candidates);
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.match(moved.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-5/, 'handing a unit to a running writer checks all its tickets');
   assert.equal(run('unit', 'ISS-7', '--tickets', 'ISS-7', '--writer', 'later').status, 0, 'a writer not on the board is checked at its start');
-  assert.match(run('writer', 'later').stderr, /no placement decision for ISS-7/);
+  const later = run('writer', 'later', '--candidates', candidates);
+  assert.equal(later.status, 0, later.stderr);
+  assert.match(later.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-7/);
 });

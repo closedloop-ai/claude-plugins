@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-15850: Warn, record and continue instead of refusing for board merge-list, delivery, held-PR, placement and brief prompt checks; start a session with an unanswered version check or an unprobed provider; and accept session questions and ruling records that lack product evidence or a verified reply, without writing protected rulings (round 4).
+- ISS-15850: Warn, record and continue instead of refusing for board merge-list, delivery, held-PR, placement (writer start included) and brief prompt checks; start a session with an unanswered version check or an unprobed provider; and accept session questions and ruling records that lack product evidence or a verified reply, without writing protected rulings (round 4).
 
 
 ### vibe v1.1.151
