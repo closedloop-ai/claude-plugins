@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { processGone } from '../../vibe/scripts/process-gone-test-support.mjs';
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { defaultLockDir, release, tryAcquire } from '../../../lib/vibe/scripts/e2e-lock.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./slot-lock.sh', import.meta.url));
 const TIMEOUT = { timeout: 20_000 };
@@ -324,4 +327,45 @@ test("capture waits for an existing heavy lane and prevents another starting on 
   capture.child.stdin.end('done\n');
   assert.equal((await capture.exited).code, 0);
   assert.equal(runSync(root, ['heavy', 'tests', 'true']).status, 0);
+});
+
+test('a heavy waiter queues outside every slot while its checkout reload fence is held', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'slot-lock-cwd-')));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(cwd, { recursive: true, force: true }); });
+  const fence = join(root, `reload-${createHash('sha256').update(cwd).digest('hex')}.json`);
+  writeFileSync(fence, '{}');
+  const child = spawn('bash', [SCRIPT, '--slots', '2', 'heavy', 'tests', 'sh', '-c', 'echo ran'], { cwd, env: env(root) });
+  let stderr = '';
+  let stdout = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  for (let n = 0; n < 100 && !/reload fence/.test(stderr); n++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.match(stderr, /heavy busy \(.*the skill reload fence for this checkout is held\)/);
+  assert.equal(existsSync(join(root, 'heavy-1.lock')) || existsSync(join(root, 'heavy-2.lock')), false, 'the waiter holds no slot');
+  assert.doesNotMatch(stdout, /ran/);
+  rmSync(fence);
+  assert.equal(await exited, 0, stderr);
+  assert.equal(stdout, 'ran\n');
+});
+
+test('an exclusive run drains the shared e2e stack outside every slot and its command runs inside the reservation', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'slot-lock-home-')));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); });
+  const stack = defaultLockDir(home);
+  const holder = { pid: process.pid, token: 'stack-holder', label: 'stack-holder', cwd: home, worktree: home, command: 'e2e', startedAt: '2026-12-11T00:00:00.000Z' };
+  assert.equal(tryAcquire(stack, holder).acquired, true);
+  const timing = start(root, ['--exclusive', '--slots', '2', 'heavy', 'timing', 'sh', '-c', 'echo "inside $SLOT_LOCK_EXCLUSIVE_PID"'], { HOME: home });
+  try {
+    await timing.waitFor('stderr', 'the e2e stack is held by stack-holder');
+    assert.equal(existsSync(join(root, 'heavy-capture.fence')), true, 'the reservation is published while it drains');
+    assert.equal(existsSync(join(root, 'heavy-1.lock')), false, 'the drain holds no slot');
+  } finally {
+    release(stack, holder);
+  }
+  assert.equal((await timing.exited).code, 0, timing.seen.stderr);
+  assert.equal(timing.seen.stdout, `inside ${timing.child.pid}\n`);
+  assert.equal(existsSync(join(root, 'heavy-capture.fence')), false);
 });

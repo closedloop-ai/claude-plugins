@@ -4,7 +4,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { recordCloudCheck, recordCloudSlotRefusal } from "../../../lib/fleet-orchestrator/scripts/cloud-slot-routing.mjs";
+import { aliasStepKeys, recordCloudCheck, recordCloudSlotRefusal } from "../../../lib/fleet-orchestrator/scripts/cloud-slot-routing.mjs";
+import { validationCommandKey } from "../../../lib/vibe/scripts/cloud-receipts.mjs";
 import { recordUsageReading } from "../../codex-fleet-monitor/scripts/usage-state.mjs";
 import { makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { classify } from "../../vibe/scripts/vibe-triage.mjs";
@@ -80,4 +81,13 @@ test("prevention the routing CLI defaults on and honors explicit opt-out", (t) =
   const defaults = run("");
   assert.deepEqual([defaults.routed, defaults.runtime], [true, Runtime.Codex]);
   assert.equal(run("0").routed, false);
+});
+
+test("a receipt for the provider's cloud equivalent answers a refusal of its committed CI step only", () => {
+  const step = "pnpm --filter=api test:integration";
+  const cloudCommand = "pnpm --filter api test:integration:cloud";
+  const aliases = [{ workflow: ".github/workflows/ci.yml", step, cloudCommand }];
+  assert.deepEqual(aliasStepKeys([validationCommandKey(cloudCommand)], aliases), [validationCommandKey(step)]);
+  assert.deepEqual(aliasStepKeys([validationCommandKey("pnpm --filter api test:unit")], aliases), []);
+  assert.deepEqual(aliasStepKeys([validationCommandKey(cloudCommand)], undefined), []);
 });

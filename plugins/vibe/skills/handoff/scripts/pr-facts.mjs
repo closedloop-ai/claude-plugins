@@ -45,6 +45,7 @@ import { assertionChanges, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { validationChange, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -295,8 +296,10 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
         || !isDeepStrictEqual(receipt.coveredFiles, record.coveredFiles)) throw new Error("tree carry receipt is incomplete or its recorded result/source changed");
       const coveredPaths = new Set(record.coveredFiles.map(item => item.path));
       const laneSource = runsFile.targetedInventory?.laneReport?.source;
+      // Operator ruling (2026-12-11): vibe never blocks work. The carried command still matches the declared lane exactly.
       if (laneSource?.kind === "github-workflow" && !coveredPaths.has(laneSource.path)) {
-        throw new Error("tree carry must cover the immutable workflow definition");
+        deferredPolicyAdvisory({ code: "CARRY_WORKFLOW_UNCOVERED", worktree, found: `the tree carry for lane ${result.lane} does not cover ${laneSource.path}`,
+          suggest: "add the workflow file to the carry's coveredFiles, or rerun the lane on the published commit" });
       }
       const selected = runsFile.qaImpactRequest?.laneSelections?.files ?? runsFile.qaImpactRequest?.laneSelections ?? {};
       if (impact.changedFiles.some(file => selected[file]?.includes(result.lane) && !coveredPaths.has(file))) throw new Error("tree carry omits a changed covered file");

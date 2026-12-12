@@ -100,7 +100,10 @@ test('resume reads the program handover and says HANDOFF-INCOMPLETE until the ch
   assert.match(resumed, new RegExp(`^READ ${path.join(dir, 'handover.md')}$`, 'm'));
   assert.doesNotMatch(resumed, new RegExp(`^READ ${path.join(home, 'handover.md')}$`, 'm'));
   assert.match(resumed, /^HANDOFF-INCOMPLETE: /m);
-  assert.equal(run(['handoff', '--check'], { FLEET_HOME: home }).status, 1);
+  const incomplete = run(['handoff', '--check'], { FLEET_HOME: home });
+  assert.equal(incomplete.status, 0, 'vibe never blocks work: an incomplete handoff warns and exits 0');
+  assert.match(incomplete.stderr, /^Warning \[HANDOFF_INCOMPLETE\]: the handoff has \d+ item\(s\) left/m);
+  assert.doesNotMatch(incomplete.stdout, /^HANDOFF-COMPLETE$/m);
   for (const name of ['prevent-claude', 'cx', 'ended', OPERATOR]) assert.equal(run(['handoff', '--told', name, '--via', 'sendmessage'], { FLEET_HOME: home }).status, 0);
   const done = run(['handoff', '--check'], { FLEET_HOME: home });
   assert.equal(done.status, 0, done.stdout);

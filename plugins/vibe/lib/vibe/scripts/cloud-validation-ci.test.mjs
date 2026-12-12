@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { validationLanes } from "./cloud-worker.mjs";
+import { directValidationLanes } from "./cloud-check-command.mjs";
 import { executeCloudValidation } from "./cloud-validation-environment.mjs";
 import { routeArgv } from "./cloud-validation-host.mjs";
 
@@ -47,6 +48,27 @@ test("a service-backed step carries advice through either entry point while a un
   const ordinary = validationLanes({ worktree, commit, lanes: [{ name: "unit", command: "pnpm --filter api test:unit" }] });
   assert.equal(ordinary.lanes.at(-1).name, "unit");
   assert.equal(ordinary.lanes.at(-1).warning, undefined);
+});
+
+test("a service-backed CI step runs as the provider's cloud equivalent while that exact step is committed", t => {
+  const f = makeHome("cloud-ci-alias-");
+  t.after(f.cleanup);
+  const { checkout: worktree } = makeCheckout({ ...f, checkout: path.join(f.root, "checkout"), files: { [workflow]: ci } });
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const readCommitted = (file) => git(worktree, ["show", `${commit}:${file}`], f.home);
+  const step = "pnpm --filter=api test:integration";
+  const cloudCommand = "pnpm --filter api test:integration:cloud";
+  const lanes = (aliases, command = step) => directValidationLanes({ worktree, commit, lanes: [{ name: "integration", command }] },
+    { readCommitted, currentHead: () => commit, aliases });
+  assert.deepEqual(lanes([{ workflow, step, cloudCommand }]), [{ name: "integration", command: cloudCommand }]);
+  assert.deepEqual(lanes([{ workflow, step, cloudCommand }], "pnpm --filter api test:integration"), [{ name: "integration", command: cloudCommand }],
+    "the requested command matches the step by its argv, not its spelling");
+  const stale = lanes([{ workflow, step: "pnpm --filter=api test:integration --shard=1", cloudCommand }]);
+  assert.equal(stale[0].command, step);
+  assert.equal(stale[0].warning.code, "CLOUD_CI_SERVICES_UNAVAILABLE");
+  const missing = lanes([{ workflow: ".github/workflows/absent.yml", step, cloudCommand }]);
+  assert.equal(missing[0].command, step);
+  assert.equal(missing[0].warning.code, "CLOUD_CI_SERVICES_UNAVAILABLE");
 });
 
 test("broad direct Node suites carry an advisory even when sharded", () => {
