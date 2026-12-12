@@ -226,7 +226,7 @@ The canonical change log is
 `node ../skills/vibe/scripts/local-plans.mjs append --worktree "<wt>" --from <file>`.
 Keep required `Control:`, `Comparator:`, `Engineering needed`, `Feature map:`,
 compile-only repair, and other exact guardrail lines there as you make the decision.
-`diff-rules.mjs` and handoff inventory read that private file. A line only
+A line only
 in the decision table, plan, ticket or chat does not clear the guardrail.
 For frozen renders, copy only the
 renderer line for the named story states and inputs.
