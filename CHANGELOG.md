@@ -15,6 +15,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
+- Fleet home reads LaunchAgent probe output through the shared command capture adapter.
 - Claude cloud dispatch prompts no longer trigger local heavy-work alerts.
 - Hosts with an active E2E slot or running Compose project no longer appear idle or eligible for placement.
 
