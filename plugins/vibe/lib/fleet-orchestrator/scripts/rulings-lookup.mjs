@@ -12,6 +12,7 @@ import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { questionRulings } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { installedProviders } from "../../vibe/scripts/provider.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 
 export const LOOKUP_ACTIONS = Object.freeze(["review", "worker", "retry", "claim"]);
 export const DEFAULT_RECEIPT_MINUTES = 60;
@@ -29,17 +30,16 @@ function isFleetProgram({ dir, program }) {
   return Boolean(program) || ["rulings.md", "standing-rulings.md"].some((file) => existsSync(path.join(dir, file)));
 }
 
-function refusal(code, message) {
-  return Object.assign(new Error(message), { code });
-}
-
 /** The receipt window in minutes, from RULINGS_RECEIPT_MINUTES in config.env. */
 export function receiptMinutes(config = {}) {
   const minutes = Number(config.RULINGS_RECEIPT_MINUTES);
   return Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_RECEIPT_MINUTES;
 }
 
-/** A program must have its rulings index. Standing rulings are optional. */
+/**
+ * The program rulings index and the optional standing rulings. Operator ruling (2026-12-11): vibe never blocks work,
+ * so an unreadable index is recorded as an advisory in the program directory and the lookup continues without it.
+ */
 export function rulingSources(dir, home) {
   const program = path.join(dir, "rulings.md");
   const standing = path.join(home ?? dir, "standing-rulings.md");
@@ -49,7 +49,9 @@ export function rulingSources(dir, home) {
     } catch (error) {
       if (file === standing && error.code === "ENOENT") return { file, text: null };
       const label = file === program ? "the program rulings.md" : "standing-rulings.md";
-      throw refusal("RULINGS_SOURCE_UNAVAILABLE", `Cannot read ${label}. Restore it before running the lookup or launching work.`);
+      deferredPolicyAdvisory({ code: "RULINGS_SOURCE_UNAVAILABLE", directory: dir, found: `Cannot read ${label} (${error.code ?? "read failed"}); the lookup continues without it`,
+        suggest: `restore ${label} so later lookups see its rulings` });
+      return { file, text: null, unavailable: true };
     }
   });
 }
@@ -110,15 +112,16 @@ export function queryRepoMemory(query, { action, cwd } = {}) {
 function collectRulings({ dir, home }, { action, target, query, cwd, targets = [target] }) {
   const rulings = [];
   const sources = [];
-  for (const { file, text } of rulingSources(dir, home)) {
-    sources.push({ file, status: text === null ? "missing" : "read" });
+  for (const { file, text, unavailable } of rulingSources(dir, home)) {
+    sources.push({ file, status: unavailable ? "unavailable" : text === null ? "missing" : "read" });
     if (text === null) continue;
     for (const match of matchingRulings(text, query, action === "claim" ? [] : targets)) rulings.push({ source: file, ...match });
   }
   const memory = { ...queryRepoMemory(query, { cwd: cwd && existsSync(cwd) ? cwd : undefined, action }), query };
   if (!["ok", "unconfigured"].includes(memory.status)) {
     const reason = memory.status === "unavailable" ? "the configured command is not installed" : "the configured search did not return usable results";
-    throw refusal("RULINGS_MEMORY_UNAVAILABLE", `Repo memory lookup failed: ${reason}. Restore it and retry.`);
+    deferredPolicyAdvisory({ code: "RULINGS_MEMORY_UNAVAILABLE", directory: dir, found: `Repo memory lookup failed: ${reason}; the lookup continues with the rulings files only`,
+      suggest: "restore the repo memory command and run the lookup again before relying on memory" });
   }
   return { version: 1, action, target, query, createdAt: new Date().toISOString(), sources, rulings, memory };
 }
@@ -146,7 +149,8 @@ export function lookupLines(receipt) {
   const lines = receipt.rulings.map((ruling) => `RULING ${ruling.source}:${ruling.line} ${ruling.text}`);
   if (!receipt.rulings.length) lines.push("RULINGS none matched in the program and standing rulings");
   if (receipt.memory.status === "ok") lines.push(...receipt.memory.matches.map(({ source, line, text }) => `MEMORY ${source}:${line} ${text}`));
-  else lines.push("MEMORY unconfigured: no provider memory query is installed");
+  else if (receipt.memory.status === "unconfigured") lines.push("MEMORY unconfigured: no provider memory query is installed");
+  else lines.push(`MEMORY ${receipt.memory.status}: the repo memory lookup returned nothing usable; see the RULINGS_MEMORY_UNAVAILABLE warning`);
   lines.push(`receipt ${receipt.path}`);
   return lines;
 }

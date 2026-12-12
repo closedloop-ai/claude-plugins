@@ -11,6 +11,7 @@ import { providerProbeProblem, sessionBinding } from "../../vibe/scripts/provide
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { experimentBriefProblem, prepareExperimentBrief } from "./experiment-brief.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 
 
 function readJson(file) {
@@ -70,7 +71,6 @@ async function main(argv) {
     : readJson(path.join(program, "plugin-version.json"));
   const { prompt, evidence } = prepareExperimentBrief(readFileSync(path.resolve(promptFile), "utf8"), values.experiment, program ?? workDir);
   const experiment = experimentBriefProblem(prompt, evidence);
-  if (experiment) throw new Error(experiment);
   const bootstrap = values.bootstrap && !actorState && /^\s*\$vibe\b/.test(prompt);
   // A thread saved before vibe 1.1.23 has no load evidence and nothing can add it: version-skewed
   // state keeps working, unchecked, rather than stranding every running writer on an update.
@@ -88,6 +88,7 @@ async function main(argv) {
   });
   const smoke = smokeProbeProblem(prompt);
   const problems = [
+    ...(experiment ? [experiment] : []),
     ...(smoke && (bootstrap || legacyThread || migration) ? [smoke] : []),
     ...(values["expected-version"] && (expectedOrder === null || (expectedOrder < 0 && !oldTargetAllowed))
       ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
@@ -95,8 +96,15 @@ async function main(argv) {
       : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree, experiment: evidence })),
     ...(migration ? pluginScriptProblems(prompt, values['plugin-root'] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree) : []),
   ];
-  if (problems.length) throw new Error(problems.join("; "));
-  return { ok: true, loaded: record?.loadedSkill?.version ?? null, installed: targetVersion, loadedSkillChecked: !bootstrap && !legacyThread, prompt: path.resolve(promptFile) };
+  // Operator ruling (2026-12-11): vibe never blocks work. A stale skill, brief or version problem is recorded with its
+  // route for the orchestrator, and the brief is still sent.
+  const advisories = [...new Set(problems)];
+  if (advisories.length) {
+    deferredPolicyAdvisory({ code: "SKILL_FRESHNESS", directory: program ?? path.resolve(workDir), found: advisories.join("; "),
+      suggest: "fix the brief or reload the current skill on the target; the brief is sent as written" });
+  }
+  return { ok: true, loaded: record?.loadedSkill?.version ?? null, installed: targetVersion, loadedSkillChecked: !bootstrap && !legacyThread,
+    prompt: path.resolve(promptFile), ...(advisories.length ? { advisories } : {}) };
 }
 
 /** Snapshot lines use each writer's saved evidence, including label=threadId monitor entries. */

@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.150
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.149. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: Fleet preflight tests expect the stale-skill warning in place of the old refusal.
+- ISS-15850: Warn, record and continue instead of refusing for cloud lanes the runner cannot reproduce, Docker resources that predate a helper, rulings lookup failures, stale skills, brief and prompt stops in Codex sessions, and review questions that lack quoted criteria (round 2).
+
+
 ### vibe v1.1.149
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 305 words longer than v1.1.148. The count excludes the generated ClosedLoop edition.

@@ -145,16 +145,27 @@ test("AR-03 helpers start records a fresh launcher lookup despite a caller's old
   assert.notEqual(path.basename(record.receipt), path.basename(receipt.path));
 });
 
-test("AR-04 reviewer and helper launchers refuse a modern fleet program missing rulings.md", (t) => {
+const advisoryCodes = (dir) => readFileSync(path.join(dir, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).code);
+
+test("AR-04 reviewer and helper launchers warn, record and continue for a modern fleet program missing rulings.md", (t) => {
   const { dir, env } = program(t);
   rmSync(path.join(dir, "rulings.md"));
-  assert.match(review(dir, env).stderr, /cannot read the program rulings\.md/i);
+  const reviewer = review(dir, env);
+  assert.match(reviewer.stderr, /^Warning \[RULINGS_SOURCE_UNAVAILABLE\]: Cannot read the program rulings\.md/m);
+  assert.doesNotMatch(reviewer.stderr, /^Cannot read the program rulings\.md\. Restore it/m, "the launch is not refused over it");
   const helper = spawnSync(process.execPath, [HELPERS, dir, "start", "lane-runner"], { encoding: "utf8", env });
-  assert.notEqual(helper.status, 0);
-  assert.match(helper.stderr, /cannot read the program rulings\.md/i);
+  assert.equal(helper.status, 0, helper.stderr);
+  assert.match(helper.stderr, /^Warning \[RULINGS_SOURCE_UNAVAILABLE\]: Cannot read the program rulings\.md \(ENOENT\); the lookup continues without it/m);
+  assert.match(helper.stderr, /^VIBE_POLICY_ADVISORY .*"code":"RULINGS_SOURCE_UNAVAILABLE"/m);
+  assert.ok(JSON.parse(readFileSync(path.join(dir, "helpers.json"), "utf8"))["lane-runner"].startedAt, "the helper started");
+  const launches = readFileSync(path.join(dir, "rulings-lookups", "launches.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const receipt = JSON.parse(readFileSync(path.join(dir, "rulings-lookups", launches.at(-1).receipt), "utf8"));
+  assert.equal(receipt.sources[0].status, "unavailable", "the receipt records the unread index");
+  assert.equal(receipt.sources[1].status, "read", "standing rulings are still read");
+  assert.ok(advisoryCodes(dir).every((code) => code === "RULINGS_SOURCE_UNAVAILABLE"));
 });
 
-test("AR-05 the bundled lookup and reviewer refuse a failed configured memory query", (t) => {
+test("AR-05 the bundled lookup and reviewer warn, record and continue on a failed configured memory query", (t) => {
   const { dir, home, env } = program(t, { rulings: [], standing: [] });
   const binary = path.join(home, "workflow-memory");
   env.PATH = `${home}${path.delimiter}${env.PATH}`;
@@ -162,8 +173,14 @@ test("AR-05 the bundled lookup and reviewer refuse a failed configured memory qu
   const cli = path.join(VIBE, "..", "vibe-closedloop", path.relative(VIBE, REVIEWER));
   const preview = spawnSync(process.execPath, [PROVIDER_CHECK, "--lookup", "--orch-dir", dir, "--action", "review",
     "--target", "TASK-7", "--query", "review rounds"], { encoding: "utf8", env });
-  assert.notEqual(preview.status, 0);
-  assert.match(review(dir, env, cli).stderr, /repo memory lookup failed/i);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stderr, /^Warning \[RULINGS_MEMORY_UNAVAILABLE\]: Repo memory lookup failed: the configured search did not return usable results/m);
+  assert.match(preview.stdout, /^MEMORY failed: /m);
+  assert.match(preview.stdout, /^receipt /m, "the lookup still writes its receipt");
+  const reviewer = review(dir, env, cli);
+  assert.match(reviewer.stderr, /^Warning \[RULINGS_MEMORY_UNAVAILABLE\]: Repo memory lookup failed/m);
+  assert.doesNotMatch(reviewer.stderr, /Restore it and retry/, "the launch is not refused over it");
+  assert.ok(advisoryCodes(dir).length >= 2 && advisoryCodes(dir).every((code) => code === "RULINGS_MEMORY_UNAVAILABLE"));
 });
 
 test("AR-06 board and worker-check audit recorded launches after retirement or stop", (t) => {

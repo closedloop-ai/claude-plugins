@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -32,13 +32,14 @@ function launch(home: string, chat: string) {
 }
 
 describe("claude-worker rulings gate (ISS-15268 AC-2)", () => {
-  it("refuses a bound fleet launch when the program rulings source is missing", () => {
+  it("warns, records and continues a bound fleet launch when the program rulings source is missing", () => {
     const home = boundProgram("lead-chat");
     rmSync(join(home, "programs", "p1", "rulings.md"));
     const result = launch(home, "lead-chat");
-    expect(result.status).toBe(1);
-    expect(result.json.code).toBe("RULINGS_SOURCE_UNAVAILABLE");
-    expect(result.json.summary).toMatch(/cannot read the program rulings\.md/i);
+    expect(result.json.code).not.toMatch(/^RULINGS_/);
+    expect(result.stderr).toMatch(/^Warning \[RULINGS_SOURCE_UNAVAILABLE\]: Cannot read the program rulings\.md/m);
+    const records = readFileSync(join(home, "programs", "p1", "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(records.map((record) => record.code)).toEqual(["RULINGS_SOURCE_UNAVAILABLE"]);
   });
 
   it("leaves a chat bound to no fleet program to its other launch checks", () => {

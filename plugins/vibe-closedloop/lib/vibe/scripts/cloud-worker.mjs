@@ -65,6 +65,7 @@ import { recordCloudCheck } from "../../fleet-orchestrator/scripts/cloud-slot-ro
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
+import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
@@ -1077,15 +1078,23 @@ export function validationLanes(request) {
     if (/e2e/i.test(source.path) || /(?:^|[^a-z])e2e(?:$|[^a-z])/i.test(name)) {
       throw new Error("Pass a documented direct cloud E2E lane instead of a whole E2E workflow recipe.");
     }
-    // A lane the cloud cannot finish is routed before dispatch with its reason, never learned at the end.
+    // Operator ruling (2026-12-11): vibe never blocks work. A lane whose job budget is over the cloud cap is recorded
+    // with its route before dispatch and still runs under the cap; the result shows whether it finished.
     const limit = workflowLaneLimit(matches[0].command);
-    if (limit.routed) throw new Error(`${CLOUD_LANE_ROUTED}: workflow lane ${name}: ${limit.routed}; run it in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`);
+    const routedKey = `${request.worktree}\0${request.commit}\0${name}`;
+    if (limit.routed && !ROUTED_ADVISED.has(routedKey)) {
+      ROUTED_ADVISED.add(routedKey);
+      policyAdvisory({ code: CLOUD_LANE_ROUTED, worktree: request.worktree, found: `workflow lane ${name}: ${limit.routed}`,
+        suggest: `run it in the remote heavy slot (fleet.sh <orchDir> remote slot heavy); the cloud run stops it at ${limit.minutes} min` });
+    }
     const { command, job } = matches[0];
     const warning = serviceJobs.some(entry => entry.name === job) ? { warning: serviceWarning(source.path, job) } : {};
     return { name, command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 }, ...warning };
   });
   return { lanes: describeCloudLanes(lanes, { read, commit: request.commit }), laneSource: source };
 }
+
+const ROUTED_ADVISED = new Set();
 
 /** Flag a hand-written command using the name of a job in the validated commit's CI workflow. */
 export function validationWorkflowWarnings(request) {
@@ -1757,8 +1766,15 @@ export async function validateCommit(request, options = {}) {
     return [...progress.values()];
   };
   let checkedProtocols;
+  const advised = new Set();
+  const advise = (advisory) => {
+    const key = `${advisory.code}\0${advisory.found}`;
+    if (advised.has(key)) return;
+    advised.add(key);
+    policyAdvisory({ ...advisory, worktree: request.worktree }, { emit: report });
+  };
   const admission = () => {
-    const host = validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool });
+    const host = validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool, advise });
     if (host && !checkedProtocols) {
       const reporter = routed.resultArtifact && !outcomeArtifact(routed) ? null : hostReporter(routed, lanes, digest);
       checkedProtocols = toolInspector(request.worktree, host.tool, read => verifyCloudHostProtocol(host.tool, lanes, { reporter, read }));

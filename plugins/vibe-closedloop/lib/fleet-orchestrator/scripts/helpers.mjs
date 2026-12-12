@@ -71,6 +71,7 @@ import { EVENT_PREFIX } from "../../../skills/cl-sweep/scripts/native-app-server
 import { reclaimStaleLock } from "./chat-binding.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, expectEvidence, readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
 import { recordReviewRegistration } from "../../handoff/scripts/code-review-pass.mjs";
@@ -812,19 +813,27 @@ async function main(argv) {
       ...(values.network ? { networks: values.network } : {}) });
     const started = Date.parse(entry.startedAt);
     if (!Number.isFinite(started)) throw new Error("Helper start has no parseable creation witness.");
+    const kept = { ...captured };
     for (const kind of ["containers", "volumes", "networks"]) {
+      kept[kind] = [];
       for (const witness of captured[kind]) {
         const created = Date.parse(witness.created);
         // Docker may return CreatedAt with second precision even when registration has milliseconds.
         if (!Number.isFinite(created) || Math.floor(created / 1000) < Math.floor(started / 1000)) {
-          throw new Error("Docker resource predates this helper; it was not started here.");
+          // Operator ruling (2026-12-11): vibe never blocks work. A resource older than the helper is never claimed
+          // (so its cleanup never removes it); it is skipped with a warning and the helper's own resources are recorded.
+          deferredPolicyAdvisory({ code: "DOCKER_RESOURCE_PREDATES_HELPER", directory: orchDir,
+            found: `Docker ${kind.slice(0, -1)} ${witness.id} was created ${witness.created}, before helper ${name} started ${entry.startedAt}; it was not started here and is not recorded`,
+            suggest: "record only resources this helper started; leave the older resource to its owner" });
+          continue;
         }
         if (entry.kind === "scratch" && witness.ownerToken !== entry.ownerToken) {
           throw new Error("Scratch Docker resource lacks its creation-time owner token label.");
         }
+        kept[kind].push(witness);
       }
     }
-    entry.dockerResources = captured;
+    entry.dockerResources = kept;
   } else if (action === "pid") {
     const pids = parsePids(positionals.slice(1));
     const identities = Object.fromEntries(pids.map((pid) => [pid, readIdentity(pid)]));

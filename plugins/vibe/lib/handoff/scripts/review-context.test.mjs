@@ -226,9 +226,21 @@ test("a finding leaves the defects only when it quotes a bound criterion or ruli
   assert.deepEqual(reviewQuestions(result, binding), result, "reading a captured result again changes nothing");
 });
 
-test("a QUESTION with no quote or no question still fails the turn", () => {
+test("a QUESTION with no quote or no question warns, is kept unmatched, and the turn continues", () => {
   for (const item of [{ contradicts: " ", question }, { question }, { contradicts: "one label everywhere" }, { contradicts: "one label everywhere", question: "" }]) {
-    assert.throws(() => reviewQuestions({ findings: [], questions: [item] }, binding), /quoted criteria or ruling evidence/);
+    const advised = [];
+    const result = reviewQuestions({ findings: [finding("F1")], questions: [item] }, binding, { advise: (advisory) => advised.push(advisory) });
+    assert.deepEqual(advised.map(({ code }) => code), ["REVIEW_QUESTION_INCOMPLETE"], JSON.stringify(item));
+    assert.match(advised[0].found, /lack a quoted criterion or ruling or the question itself/);
+    assert.deepEqual(result.questions, [{ kind: "QUESTION", contradicts: item.contradicts ?? "", question: item.question ?? "", unmatched: true }]);
+    assert.deepEqual(result.findings.map(({ id }) => id), ["F1"], "the review's findings are kept");
+    assert.deepEqual(reviewQuestions(result, binding, { advise: (advisory) => advised.push(advisory) }), result, "reading a captured result again changes nothing");
+    assert.equal(advised.length, 1, "and records nothing new");
   }
+  const advised = [];
+  const incompleteFinding = reviewQuestions({ findings: [finding("F2", { contradicts: "keeps the label on mobile" })] }, binding,
+    { advise: (advisory) => advised.push(advisory) });
+  assert.deepEqual(incompleteFinding.findings, [finding("F2")], "a finding with an incomplete QUESTION stays a finding");
+  assert.equal(advised.length, 1);
   assert.throws(() => reviewQuestions({ findings: [], questions: "none" }, binding), /must be a list/);
 });

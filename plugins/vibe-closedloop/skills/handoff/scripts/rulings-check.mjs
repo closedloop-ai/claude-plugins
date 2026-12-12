@@ -619,19 +619,13 @@ function rulingsLookupMain(values) {
   if (Object.keys(values).some(key => !keys.includes(key)) || (values.lookup && values.require) || !values["orch-dir"] || !values.action || !values.target) {
     throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>]");
   }
-  try {
-    if (values.lookup) {
-      const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query });
-      process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
-    } else {
-      if (values.query !== undefined) throw new Error("Launch admission derives its own query.");
-      const names = values.target.split(",").map(word => word.trim()).filter(Boolean);
-      requireLaunchRulings({ orchDir: values["orch-dir"], action: values.action, names, launch: values.launch, cwd: values.worktree });
-    }
-  } catch (error) {
-    if (!/^RULINGS_/.test(error.code ?? "")) throw error;
-    process.stderr.write(`${error.message}\n`);
-    return 3;
+  if (values.lookup) {
+    const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query });
+    process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
+  } else {
+    if (values.query !== undefined) throw new Error("Launch admission derives its own query.");
+    const names = values.target.split(",").map(word => word.trim()).filter(Boolean);
+    requireLaunchRulings({ orchDir: values["orch-dir"], action: values.action, names, launch: values.launch, cwd: values.worktree });
   }
   return 0;
 }

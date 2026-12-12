@@ -997,5 +997,7 @@
  "0733e2a6271942a8090d": "Removed the round-based follow-up workflow. Later findings use the same source verification and in-scope fixes as every other finding.",
  "71bc8d8a4139554a8685": "Removed the round-based follow-up workflow. Later findings use the same source verification and in-scope fixes as every other finding.",
  "8e0cd5534bd49af0ee24": "Removed the round-based follow-up workflow. Later findings use the same source verification and in-scope fixes as every other finding.",
- "c30137454cf217307841": "Removed the round-based follow-up workflow. Later findings use the same source verification and in-scope fixes as every other finding."
+ "c30137454cf217307841": "Removed the round-based follow-up workflow. Later findings use the same source verification and in-scope fixes as every other finding.",
+ "1bfd308831c388f7c786": "Operator ruling 2026-12-11 (vibe never blocks work): a new session's prompt without $vibe now warns and starts. codex-session.test.mjs 'a new session warns on a prompt that does not start with $vibe and still starts' runs the same command and asserts the PROMPT_NOT_VIBE advisory.",
+ "daffb58aff65a2067e4f": "Operator ruling 2026-12-11 (vibe never blocks work): Done: claims with no Re-verify: line now warn and are sent. codex-session.test.mjs '... with no Re-verify: line is warned, recorded and still sent' runs the same command and asserts the DONE_CLAIMS_UNVERIFIED advisory."
 }
