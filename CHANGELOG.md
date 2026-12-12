@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.155
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.154. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: The Claude worker warns, records and launches when the rulings lookup fails. verify-run checks a dirty or moved worktree instead of refusing it, names the exact commit checked, and marks such a run unverified so it never counts as verification of the commit. The full-CI lane report warns about unproven lanes instead of failing (round 6).
+
+
 ### vibe v1.1.154
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 9 words shorter than v1.1.153. The count excludes the generated ClosedLoop edition.

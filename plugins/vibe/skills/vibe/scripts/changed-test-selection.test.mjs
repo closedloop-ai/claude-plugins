@@ -60,12 +60,18 @@ test("ISS-15838 pre-PR selects and witnesses only the changed test with its CI c
   assert.match(checked.stdout, /CHANGED-TESTS.*scripts\/ci\/report\.test\.ts/);
   assert.match(checked.stdout, /MISSING-LANE .*pnpm run test:ci scripts\/ci\/report\.test\.ts:/);
   assert.doesNotMatch(checked.stdout, /MISSING-LANE pnpm test:(ci|lint):/);
-  assert.match(fixture.fullCiReport().stdout, /UNRUN scripts\/ci\/report\.test\.ts:/,
+  const owed = fixture.fullCiReport();
+  assert.match(owed.stdout, /UNRUN scripts\/ci\/report\.test\.ts:/,
     "the PR readiness report selects the same file instead of whole package or workflow lanes");
+  assert.equal(owed.status, 0, owed.stderr);
+  assert.match(owed.stderr, /^Warning \[CI_LANES_UNPROVEN\]: 1 CI lanes have no witnessed passing run: scripts\/ci\/report\.test\.ts/m);
   const run = fixture.run("run", "--head", head, "--command", commands[0].command);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(fixture.run("check").status, 0);
-  assert.equal(fixture.fullCiReport().status, 0);
+  const proven = fixture.fullCiReport();
+  assert.equal(proven.status, 0, proven.stderr);
+  assert.doesNotMatch(proven.stdout, /^UNRUN /m);
+  assert.doesNotMatch(proven.stderr, /CI_LANES_UNPROVEN/);
 });
 
 test("ISS-15838 play changes select their browser lane and Desktop tests use the CI node census", t => {

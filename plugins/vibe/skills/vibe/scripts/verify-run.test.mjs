@@ -132,17 +132,61 @@ test("--no-cache reruns everything, so a stale cache can never stand in for a ru
   assert.ok(calls.some((call) => call.line.includes("check:source-gates")));
 });
 
-test("a worktree not at the named head, or with a modified tracked file, runs nothing and every required check is blocked", () => {
+test("a worktree not at the named head, or with a modified tracked file, warns, records and verifies the source actually there, without the cache, and never counts it as verification of the commit", () => {
   const files = { "/wt/package.json": PACKAGE };
   const calls = [];
-  const moved = harness({ files, calls, extra: [["rev-parse HEAD", ok(`${"c".repeat(40)}\n`)]] });
+  const advisories = [];
+  const actual = "c".repeat(40);
+  const identify = (worktree, head) => ({ head, treeSha256: "e".repeat(64), diffSha256: "f".repeat(64) });
+  const moved = harness({ files, calls, extra: [["rev-parse HEAD", ok(`${actual}\n`)]], controllerOptions: { advise: (event) => advisories.push(event), identify } });
   const first = moved.controller.verify({ worktree: "/wt", head: HEAD });
-  assert.ok(first.checks.every((check) => check.status === Status.Blocked && /HEAD-MISMATCH/.test(check.reason)));
+  assert.ok(!first.checks.some((check) => check.status === Status.Blocked));
+  assert.ok(calls.some((call) => call.line.includes("run-bounded")));
+  assert.equal(first.head, actual);
+  assert.equal(first.requestedHead, HEAD);
+  assert.equal(evidenceOk(first.checks), true);
   assert.equal(first.ok, false);
-  assert.ok(!calls.some((call) => call.line.includes("run-bounded")));
-  const dirty = harness({ files, extra: [["status --porcelain", ok(" M apps/app/a.tsx\n")]] });
+  assert.match(first.unverified, new RegExp(`does not verify commit ${HEAD}$`));
+  assert.deepEqual(first.source, { head: actual, treeSha256: "e".repeat(64), diffSha256: "f".repeat(64), uncommittedPaths: [] });
+  assert.equal(advisories.length, 1);
+  assert.equal(advisories[0].code, "HEAD_MISMATCH");
+  assert.match(advisories[0].found, new RegExp(`asked to verify ${HEAD}; what is verified and recorded: head ${actual}, tree ${"e".repeat(64)}, diff ${"f".repeat(64)}, no uncommitted paths`));
+  const dirtyCalls = [];
+  const seeded = { ...files, "/gd/vibe-verify-cache.json": JSON.stringify({ [`${HEAD}\u0000pnpm check:source-gates`]: { head: HEAD, at: "x" } }) };
+  const dirty = harness({ files: seeded, calls: dirtyCalls, controllerOptions: { advise: (event) => advisories.push(event), identify },
+    extra: [["status --porcelain", ok(" M apps/app/a.tsx\n")]] });
   const second = dirty.controller.verify({ worktree: "/wt", head: HEAD });
-  assert.match(second.checks[0].reason, /DIRTY-WORKTREE/);
+  assert.equal(advisories[1].code, "DIRTY_WORKTREE");
+  assert.match(advisories[1].found, /uncommitted paths apps\/app\/a\.tsx/);
+  assert.deepEqual(second.source.uncommittedPaths, ["apps/app/a.tsx"]);
+  assert.equal(second.source.head, HEAD);
+  assert.equal(evidenceOk(second.checks), true);
+  assert.equal(second.ok, false, "a pass on a dirty tree is not verification of the commit");
+  assert.match(second.unverified, new RegExp(`uncommitted paths apps/app/a\\.tsx, so it does not verify commit ${HEAD}$`));
+  assert.equal(find(second, "source-gates").status, Status.Passed);
+  assert.ok(dirtyCalls.some((call) => call.line.includes("check:source-gates")));
+  assert.ok(!("/gd/vibe-verify-cache.json" in dirty.written));
+});
+
+test("handoff's normal run, a clean worktree at the named full SHA, passes with no warning and no unverified mark", () => {
+  const advisories = [];
+  const { controller, written } = harness({ files: { "/wt/package.json": PACKAGE, "/wt/apps/app/a.tsx": "x" },
+    controllerOptions: { advise: (event) => advisories.push(event), identify: () => { throw new Error("a clean run at the named head needs no source identity"); } } });
+  const evidence = controller.verify({ worktree: "/wt", head: HEAD });
+  assert.equal(evidence.ok, true);
+  assert.equal(evidence.head, HEAD);
+  assert.equal(evidence.unverified, undefined);
+  assert.equal(evidence.requestedHead, undefined);
+  assert.deepEqual(advisories, []);
+  assert.ok("/gd/vibe-verify-cache.json" in written);
+});
+
+test("a --head that is not a commit SHA runs nothing and every required check is blocked", () => {
+  const calls = [];
+  const evidence = harness({ files: { "/wt/package.json": PACKAGE }, calls }).controller.verify({ worktree: "/wt", head: "main" });
+  assert.ok(evidence.checks.every((check) => check.status === Status.Blocked && /--head <sha>/.test(check.reason)));
+  assert.equal(evidence.ok, false);
+  assert.ok(!calls.some((call) => call.line.includes("run-bounded")));
 });
 
 test("lanes: a lane this machine cannot run is not-run with its reason, a main failure keeps its own status, a recorded pass is cached", () => {
