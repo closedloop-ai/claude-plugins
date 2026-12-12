@@ -428,7 +428,7 @@ test("AC-8 AC-9 targeted specs follow the lane being recorded and need every pag
   await assert.rejects(record(web, webSpecs, [summary, foreign]), /neither the query nor one of its pages/);
 });
 
-test("a result names the commit it ran: a run refuses another HEAD or a modified tracked file (23/23 reported for an untested PR)", (t) => {
+test("a result names the commit it ran: a run at another HEAD warns and records that HEAD, never the named one (23/23 reported for an untested PR)", (t) => {
   const { root, home, cleanup } = makeHome("vibe-pre-pr-lanes-head-");
   t.after(cleanup);
   const worktree = path.join(root, "wt");
@@ -447,14 +447,16 @@ test("a result names the commit it ran: a run refuses another HEAD or a modified
   writeFileSync(report, `    ${pass}\n    ${movedCommand}\n    pnpm test\n`);
   git(worktree, ["checkout", "--quiet", old], home);
   const stale = run("run", "--worktree", worktree, "--head", intended, "--command", pass, "--report", report);
-  assert.equal(stale.status, 2);
-  assert.match(stale.stderr, /^HEAD-MISMATCH the worktree is at /);
+  assert.equal(stale.status, 0, stale.stdout + stale.stderr);
+  assert.match(stale.stderr, new RegExp(`^Warning \\[HEAD_MISMATCH\\]: asked to test ${intended} but the worktree is at ${old.slice(0, 12)}; what is tested and recorded: head ${old}, tree [a-f0-9]{64}`, "m"));
+  const staleRows = JSON.parse(readFileSync(path.join(worktree, '.git/vibe-lane-results.json'), 'utf8')).filter(row => row.command === pass);
+  assert.deepEqual(staleRows.map(row => row.head), [old], "the result names the commit that ran, never the one asked for");
   assert.equal(run("record", "--worktree", worktree, "--head", intended, "--command", "pnpm test", "--result", "pass", "--report", report).status, 2, "a result from another commit is never recorded");
   git(worktree, ["checkout", "--quiet", intended], home);
   writeFileSync(path.join(worktree, "a.txt"), "leftover\n");
   const dirty = run("run", "--worktree", worktree, "--head", intended.slice(0, 10), "--command", pass, "--report", report);
   assert.equal(dirty.status, 0, dirty.stderr);
-  const evidence = JSON.parse(readFileSync(path.join(worktree, '.git/vibe-lane-results.json'), 'utf8')).find(row => row.command === pass);
+  const evidence = JSON.parse(readFileSync(path.join(worktree, '.git/vibe-lane-results.json'), 'utf8')).find(row => row.command === pass && row.head === intended);
   assert.equal(evidence.head, intended);
   assert.match(evidence.source.diffSha256, /^[a-f0-9]{64}$/);
   assert.match(evidence.source.treeSha256, /^[a-f0-9]{64}$/);
@@ -591,8 +593,9 @@ test("two failed exit codes need matching assertions before a lane is main-preex
   assert.match(sessionCaused.stdout, /^recorded fail for node -e /m);
   writeFileSync(path.join(mainCheckout, 'red.txt'), 'uncommitted baseline drift');
   const dirtyMain = run('run', '--worktree', worktree, '--head', head, '--command', lane, '--report', report, '--main-worktree', mainCheckout, '--main-sha', mainSha);
-  assert.equal(dirtyMain.status, 2, 'a dirty baseline cannot establish a failure on captured main');
-  assert.match(dirtyMain.stderr, /captured main must be clean/);
+  assert.equal(dirtyMain.status, 1, 'the lane still runs and records its own failure');
+  assert.match(dirtyMain.stderr, /Warning \[CAPTURED_MAIN_DIRTY\]: captured main .* is not clean, so it cannot establish a main-preexisting failure/);
+  assert.doesNotMatch(dirtyMain.stderr, /Both runs failed/, 'a dirty baseline cannot establish a failure on captured main');
 });
 
 test("lanes of one pool finishing together all keep their records", async (t) => {

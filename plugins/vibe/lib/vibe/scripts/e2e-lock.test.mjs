@@ -1007,7 +1007,7 @@ async function waitFor(predicate) {
   return false;
 }
 
-test("run tests only the named commit of a clean worktree and names it (23/23 reported for an untested PR)", () => {
+test("run names the commit it actually tests and warns when it is not the named one (23/23 reported for an untested PR)", () => {
   const lockDir = path.join(root, "tested-head");
   const wt = path.join(root, "wt-head");
   mkdirSync(wt);
@@ -1019,8 +1019,9 @@ test("run tests only the named commit of a clean worktree and names it (23/23 re
   const run = (sha, ...command) => spawnSync(process.execPath, [SCRIPT, "run", "--head", sha, "--lock-dir", lockDir, ...command], { encoding: "utf8", cwd: wt });
   const ok = [process.execPath, "-e", "0"];
   const stale = run(SHA, ...ok);
-  assert.equal(stale.status, 2);
-  assert.match(stale.stderr, /^HEAD-MISMATCH /);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stderr, new RegExp(`^Warning \\[HEAD_MISMATCH\\]: asked to test ${SHA} but the worktree is at ${head.slice(0, 12)}; what is tested and recorded: head ${head}, tree [a-f0-9]{64}`, "m"));
+  assert.match(stale.stderr, new RegExp(`^e2e-lock: testing ${head}$`, "m"), "the run names the commit it actually tested, never the one asked for");
   writeFileSync(path.join(wt, "tracked.txt"), "leftover\n");
   const dirty = run(head, ...ok);
   assert.equal(dirty.status, 0, dirty.stderr);

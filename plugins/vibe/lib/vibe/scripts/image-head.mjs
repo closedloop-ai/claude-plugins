@@ -97,7 +97,7 @@ function main(argv) {
     return 2;
   }
   const operation = source => {
-    const input = { project: values.project, worktree: values.worktree, head: values.head, source, command, argv:commandArgs, records: values.records };
+    const input = { project: values.project, worktree: values.worktree, head: source?.head ?? values.head, source, command, argv:commandArgs, records: values.records };
     if (action === "record") {
       try { recordImages(input); }
       catch (error) {

@@ -96,16 +96,25 @@ test("hotfix preflight checks live refs, cut point, tip, migrations and eligibil
   git("remote", "add", "origin", program);
   git("checkout", "-qb", "production-fix");
   const tip = commit("query.ts", "after");
-  const input = { tip, cut: base, eligibility: "GHSA-test-test-test CVSS 9.0" };
+  const advised = [];
+  const input = { tip, cut: base, eligibility: "GHSA-test-test-test CVSS 9.0", advise: advisory => advised.push(advisory) };
+  const warned = (overrides, pattern) => {
+    advised.length = 0;
+    const result = hotfixPreflight(program, { ...input, ...overrides });
+    assert.ok(result.warnings.some(warning => pattern.test(warning)), JSON.stringify(result.warnings));
+    assert.ok(advised.some(({ code, found }) => code === "HOTFIX_GATE" && pattern.test(found)), JSON.stringify(advised));
+    return result;
+  };
   assert.equal(hotfixPreflight(program, input).production, base);
   assert.equal(hotfixPreflight(program, input).branch, "release/integration");
-  assert.throws(() => hotfixPreflight(program, { ...input, eligibility: "operator said yes" }), /eligibility/);
-  assert.throws(() => hotfixPreflight(program, { ...input, eligibility: "GHSA-test-test-test CVSS 6.9" }), /eligibility/);
-  assert.throws(() => hotfixPreflight(program, { ...input, cut: tip }), /cut point/);
+  assert.deepEqual(hotfixPreflight(program, input).warnings, []);
+  warned({ eligibility: "operator said yes" }, /eligibility/);
+  warned({ eligibility: "GHSA-test-test-test CVSS 6.9" }, /eligibility/);
+  warned({ cut: tip }, /cut point/);
   const migrated = commit("migration.sql", "CREATE TABLE t(id INT)");
-  assert.throws(() => hotfixPreflight(program, { ...input, tip: migrated }), /migration/);
+  assert.deepEqual(warned({ tip: migrated }, /migration/).migrations, ["migration.sql"]);
   git("update-ref", "refs/heads/green", tip);
-  assert.throws(() => hotfixPreflight(program, input), /green/);
+  warned({}, /green/);
 });
 
 
@@ -150,4 +159,8 @@ test("incident publication needs containment and a current hotfix preflight for 
   assert.deepEqual((await check()).findings, []);
   const later = commit("query.ts", "new tip");
   assert.match((await check(later)).findings[0].evidence, /exact tip/);
+  await command(["hotfix", "outage", "--worktree", program, "--cut", deployed, "--tip", later, "--eligibility", "operator said yes"]);
+  const ineligible = await check(later);
+  assert.equal(ineligible.status, "blocking-review-findings");
+  assert.match(ineligible.findings.map(({ evidence }) => evidence).join("\n"), /hotfix gate: eligibility/);
 });

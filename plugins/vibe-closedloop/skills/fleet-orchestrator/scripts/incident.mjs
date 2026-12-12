@@ -182,8 +182,9 @@ function incidentPublicationProblems(program, name, row, { worktree, tip, base }
   try {
     const checked = hotfixPreflight(worktree, { cut: row.hotfix.cutPoint, tip, eligibility: row.hotfix.eligibility,
       approvedException: ({ production, tip, eligibility }) => Boolean(verifyReply(program,
-        `Authorize incident hotfix ${name} ${production} ${tip}: ${eligibility}`, Date.parse(row.openedAt))) });
-    const problems = [];
+        `Authorize incident hotfix ${name} ${production} ${tip}: ${eligibility}`, Date.parse(row.openedAt))),
+      advise: () => {} });
+    const problems = [...checked.warnings];
     if (row.containment?.head !== checked.production) problems.push("record containment for the currently deployed head");
     if (checked.branch !== row.hotfix.branch || checked.main !== row.hotfix.main || checked.green !== row.hotfix.green) {
       problems.push("renew hotfix preflight after the deployment refs changed");

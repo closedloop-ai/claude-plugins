@@ -12,6 +12,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSyn
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git } from "./session-record.mjs";
+import { deferredPolicyAdvisory } from "./policy-advisory-deferred.mjs";
 
 const COMMITTED_READ_BYTES = 128 * 1024 * 1024;
 const BLOB_BATCH_BYTES = 32 * 1024 * 1024;
@@ -25,7 +26,29 @@ function matchedHead(worktree, intended) {
   return head;
 }
 
-/** Preserve the external clean-run contract: the named HEAD with no modified tracked file. */
+/** Resolve the worktree's actual HEAD; whether it is the commit the caller named is reported, not enforced. */
+function resolvedHead(worktree, intended) {
+  if (!/^[0-9a-f]{7,40}$/i.test(intended ?? "")) throw new Error("name the commit to test as a SHA (--head <sha>)");
+  const head = git(worktree, ["rev-parse", "HEAD"]);
+  return { head, matched: head.startsWith(intended.toLowerCase()) };
+}
+
+/** Tracked changes and untracked inputs, as repository-relative paths. */
+function changedPaths(worktree) {
+  const names = (output) => output.toString('utf8').split('\0').filter(Boolean);
+  const run = (args) => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024 });
+  return [...new Set([...names(run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', 'HEAD', '--'])),
+    ...names(readGitInventory(worktree, ['ls-files', '--others', '--exclude-standard', '-z']))])].sort();
+}
+
+function describedSource(source, paths) {
+  const identity = `head ${source.head}, tree ${source.treeSha256}, diff ${source.diffSha256}`;
+  if (!paths) return identity;
+  return `${identity}, ${paths.length ? `uncommitted paths ${paths.join(", ")}` : "no uncommitted paths"}`;
+}
+
+/** Preserve the external clean-run contract: the named HEAD with no modified tracked file. Shared scripts outside
+ * this repository import it and rely on the throw, so it stays strict; vibe's own runs use testedSource. */
 export function testedHead(worktree, intended) {
   const head = matchedHead(worktree, intended);
   const dirty = git(worktree, ["status", "--porcelain", "--untracked-files=no"]);
@@ -125,9 +148,9 @@ export function treeIdentity(root) {
 }
 
 /** Identify current tracked and nonignored untracked inputs; staging alone does not alter identity. */
-export function sourceIdentity(worktree, intended = git(worktree, ['rev-parse', 'HEAD'])) {
+export function sourceIdentity(worktree, intended = git(worktree, ['rev-parse', 'HEAD']), { strictHead = false } = {}) {
   worktree = git(worktree, ['rev-parse', '--show-toplevel']);
-  const head = matchedHead(worktree, intended);
+  const { head, matched } = strictHead ? { head: matchedHead(worktree, intended), matched: true } : resolvedHead(worktree, intended);
   const run = (args) => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024 });
   const names = (output) => output.toString('utf8').split('\0').filter(Boolean);
   const untracked = names(readGitInventory(worktree, ['ls-files', '--others', '--exclude-standard', '-z']));
@@ -138,6 +161,13 @@ export function sourceIdentity(worktree, intended = git(worktree, ['rev-parse', 
   const diffSha256 = hashFiles(worktree, [...changed, ...untracked], true);
   const source = { head, diffSha256, treeSha256: hashFiles(worktree, [...files, ...untracked]) };
   if (git(worktree, ['rev-parse', 'HEAD']) !== head) throw new Error('HEAD-MOVED while fingerprinting source');
+  if (!matched) {
+    // Operator ruling (2026-12-11): vibe never blocks work. The run goes on at the actual HEAD and every result names
+    // that HEAD, so nothing downstream can read it as a result for the commit that was asked for.
+    deferredPolicyAdvisory({ code: "HEAD_MISMATCH", worktree,
+      found: `asked to test ${intended} but the worktree is at ${head.slice(0, 12)}; what is tested and recorded: ${describedSource(source, [...new Set([...changed, ...untracked])].sort())}`,
+      suggest: "check out the commit to test (a failed checkout leaves the old one) and run it again for that commit" });
+  }
   return source;
 }
 
@@ -172,8 +202,8 @@ export function committedSourceIdentity(worktree, commit) {
 }
 
 /** Resolve a named HEAD and return its complete dirty-aware source identity. */
-export function testedSource(worktree, intended) {
-  return sourceIdentity(worktree, intended);
+export function testedSource(worktree, intended, options) {
+  return sourceIdentity(worktree, intended, options);
 }
 
 function validateSourceEntries(root, files) {
@@ -217,7 +247,13 @@ export function withStableSource(worktree, operation, { head } = {}) {
   const before = sourceIdentity(worktree, head);
   const accept = result => {
     const after = sourceIdentity(worktree);
-    if (!sameSource(before, after)) throw new Error(`SOURCE-MOVED ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+    if (!sameSource(before, after)) {
+      // No single source was tested, so the run is reported as failed, never as a result for either source.
+      deferredPolicyAdvisory({ code: "SOURCE_MOVED", worktree,
+        found: `the source changed during the run; it started at ${describedSource(before, null)} and ended at ${describedSource(after, changedPaths(worktree))}`,
+        suggest: "leave the worktree unchanged while a run is in progress, then run it again" });
+      throw new Error(`SOURCE-MOVED ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+    }
     return { ...result, source: before };
   };
   const result = operation(before);

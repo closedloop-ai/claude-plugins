@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const OID = /^[0-9a-f]{40}$/;
 const MIGRATION = /(?:^|\/)migrations?(?:\/|\.)|\.prisma$|(?:^|\/)schema\.sql$/i;
@@ -80,27 +81,34 @@ export function liveDeployment(worktree) {
   return { production, green, main: base, branch };
 }
 
-/** Check that the production-cut candidate can use the hotfix workflow before opening the merge-back PR. */
-export function hotfixPreflight(worktree, { cut, tip, eligibility, approvedException = () => false }) {
+/** Check that the production-cut candidate can use the hotfix workflow before opening the merge-back PR. Operator ruling
+ * (2026-12-11): vibe never blocks work, so a failed hotfix gate is returned in `warnings`, raised as a policy advisory
+ * and recorded with the preflight; only unreadable Git facts stop it. */
+export function hotfixPreflight(worktree, { cut, tip, eligibility, approvedException = () => false, advise = policyAdvisory }) {
   const { production, green, main, branch } = liveDeployment(worktree);
   const head = resolve(worktree, tip);
   const cutPoint = resolve(worktree, cut);
-  if (production !== green) throw new Error(`hotfix requires green ${green} to equal production ${production}`);
+  const warnings = [];
+  if (production !== green) warnings.push(`hotfix gate: green ${green} differs from production ${production}`);
   if (cutPoint !== production || run(worktree, ["merge-base", main, head]).toString().trim() !== cutPoint) {
-    throw new Error(`hotfix cut point must be production ${production}, before the tip is merged back`);
+    warnings.push(`hotfix gate: cut point should be production ${production}, before the tip is merged back`);
   }
-  if (head === cutPoint || !ancestor(worktree, cutPoint, head)) throw new Error("hotfix tip must descend from the production cut point");
-  if (!ancestor(worktree, cutPoint, main)) throw new Error(`production cut point must be on ${branch}'s ancestry`);
+  if (head === cutPoint || !ancestor(worktree, cutPoint, head)) warnings.push("hotfix gate: tip does not descend from the production cut point");
+  if (!ancestor(worktree, cutPoint, main)) warnings.push(`hotfix gate: production cut point is not on ${branch}'s ancestry`);
   if (run(worktree, ["rev-list", "--merges", `${cutPoint}..${head}`]).length) {
-    throw new Error("hotfix tip includes a merge commit after the production cut point");
+    warnings.push("hotfix gate: tip includes a merge commit after the production cut point");
   }
   const migrations = paths(worktree, cutPoint, head).filter(file => MIGRATION.test(file));
-  if (migrations.length) throw new Error(`hotfix includes migration or schema changes: ${migrations.join(", ")}`);
+  if (migrations.length) warnings.push(`hotfix gate: includes migration or schema changes: ${migrations.join(", ")}`);
   const advisory = /^(?:CVE-\d{4}-\d{4,}|GHSA-[A-Za-z0-9-]+) CVSS (\d+(?:\.\d+)?)$/.exec(eligibility ?? "");
   const score = Number(advisory?.[1]);
   if (!(score >= 7 && score <= 10) &&
       !approvedException({ production, green, main, cutPoint, tip: head, eligibility })) {
-    throw new Error("hotfix eligibility requires a qualifying security advisory and CVSS score, or a recorded operator exception for this exact tip");
+    warnings.push("hotfix gate: eligibility has no qualifying security advisory and CVSS score, and no recorded operator exception for this exact tip");
   }
-  return { production, green, main, cutPoint, tip: head, migrations, eligibility, branch };
+  for (const found of warnings) {
+    advise({ code: "HOTFIX_GATE", worktree, found: `${found} (tip ${head})`,
+      suggest: "fix the hotfix candidate, or record why this hotfix proceeds anyway in the incident ledger" });
+  }
+  return { production, green, main, cutPoint, tip: head, migrations, eligibility, branch, warnings };
 }
