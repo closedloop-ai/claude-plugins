@@ -3,7 +3,7 @@
 #        slot-lock.sh --status <lockName> | --waiters <lockName> <program> [hostCount] | --queue heavy | --prioritize heavy <pid> <reason>
 # Runs <command> once one of N slots named <lockName> is free (heavy defaults to the host count), and frees the
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
-# --exclusive drains the machine's heavy slots before starting a capture.
+# --exclusive drains and fences the machine's heavy slots before starting a capture or another timing run.
 # Locks live in absolute SLOT_LOCK_DIR (default ~/.local/state/fleet-orchestrator/locks); SLOT_LOCK_POLL_SECONDS
 # sets the wait between tries (default 20).
 set -u

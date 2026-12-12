@@ -2,7 +2,8 @@
 # Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [--runtime codex|claude] [--experiment <search phrase>] [codex-session.mjs or claude-session.mjs options]
 #        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
-#        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status <run-id>
+#        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status <run-id or unique prefix>
+#        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --exclusive <options and command...>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
 #        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | slot-queue | slot-prioritize <pid> <reason> | local stop-owned <pid> | remote stop-owned <pid> <owner>
 #        fleet.sh <orchDir> remote plugin-update
@@ -15,6 +16,8 @@
 # `--runtime claude` drives a headless Claude Code writer (claude-session.mjs) through the same record, marker and board
 # row as a Codex one; before its turn the target machine's Claude usage reading is checked, and a failed or stale one
 # only warns with a recommended route (usage-state.mjs route).
+# --exclusive (heavy only) drains and fences every heavy slot on the host before a non-capture timing run, as --capture does.
+# slot-status records the other heavy-slot holders it sees while the run holds its slot (coTenants in its JSON).
 # A --capture slot first runs vibe's capture-guard.mjs against <orchDir>/captures, which refuses (exit 79) a repeated
 # main baseline or an over-budget capture before any slot is taken, and records the capture's outcome when it ends.
 # <orchDir> is a fleet home (its active program) or a program dir; codex-fleet-monitor/scripts/work-dir.mjs
@@ -605,7 +608,7 @@ esac'
 slot() {
   [ $# -ge 4 ] || usage
   local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head= lane_recipe=
-  local detached= wait_load= wait_args=()
+  local detached= wait_load= exclusive= wait_args=()
   shift 3
   if [ "${1:-}" = --detach ]; then detached=1; shift; fi
   if [ "${1:-}" = --fleet-admitted ]; then admitted=1; shift; fi
@@ -641,6 +644,7 @@ slot() {
         fi
         ;;
       --capture) { [ -n "${2:-}" ] && [ -f "$2" ]; } || usage; capture=$2; shift 2 ;;
+      --exclusive) [ "$name" = heavy ] || usage; exclusive=1; shift ;;
       *) break ;;
     esac
   done
@@ -649,7 +653,7 @@ slot() {
     return 2
   fi
   if [ -n "$detached" ] && [ "$where" = local ]; then
-    exec node "$here/slot-run.mjs" start "$orch/.fleet-slot-runs" bash "$0" "$orch" local slot "$name" "$owner" "$dir" --wait-load "${admission_args[@]}"
+    exec node "$here/slot-run.mjs" start "$orch/.fleet-slot-runs" --label "$owner" bash "$0" "$orch" local slot "$name" "$owner" "$dir" --wait-load "${admission_args[@]}"
   fi
   if [ -n "$wait_load$detached" ]; then wait_args=(--wait-seconds 1800); fi
   if [ -n "$installed_entry" ] && { [ "$installed_entry" = invalid ] || [ -n "$plugin_entry" ]; }; then
@@ -739,7 +743,7 @@ slot() {
     check=1
   fi
   local admission_note= cloud_route= refusal_code=0
-  if [ -n "$check" ] && [ -z "$stack$capture$detached$wait_load" ]; then cloud_route=1; fi
+  if [ -n "$check" ] && [ -z "$stack$capture$exclusive$detached$wait_load" ]; then cloud_route=1; fi
   if [ "${FLEET_FORCE_HERE:-}" = 1 ] && [ -n "${FLEET_FORCE_REASON:-}" ]; then
     admission_note="force reason: ${FLEET_FORCE_REASON:-}"
   fi
@@ -767,7 +771,8 @@ slot() {
     slot_args+=(${wait_args[@]+"${wait_args[@]}"})
     if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
     local slot_name=$name
-    if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
+    if [ -n "$capture$exclusive" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
+    if [ -n "$exclusive" ] && [ -z "$capture" ]; then slot_args+=(--drain-command); fi
     if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
     if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
@@ -819,7 +824,8 @@ slot() {
   if [ -n "${REMOTE_FLEET_HOME:-}" ]; then present+="export FLEET_HOME=$(printf %q "$REMOTE_FLEET_HOME"); "; fi
   if [ "$name" = heavy ]; then slot_args+=(--queue-scope "$orch"); fi
   local slot_name=$name
-  if [ -n "$capture" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
+  if [ -n "$capture$exclusive" ]; then slot_name=heavy; slot_args+=(--exclusive); fi
+  if [ -n "$exclusive" ] && [ -z "$capture" ]; then slot_args+=(--drain-command); fi
   if [ -n "$stack_ticket" ]; then slot_args+=(--stack-ticket "$stack_ticket"); fi
   if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
   if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
@@ -871,7 +877,7 @@ slot() {
     # The remote coordinator owns this admission for the lifetime of the detached run.
     local remote_admission="$remote_runtime/admission-$(printf '%s' "$orch" | shasum -a 256 | awk '{print $1}')"
     local detached_command
-    detached_command=$(printf '%q ' node "$remote_scripts/slot-run.mjs" start "$remote_runtime/slot-runs" \
+    detached_command=$(printf '%q ' node "$remote_scripts/slot-run.mjs" start "$remote_runtime/slot-runs" --label "$owner" \
       bash "$remote_scripts/fleet-admission.sh" "$remote_admission" "$owner" "$tree" "$admission_kind" "$lane_key" bash -c "$remote_line")
     run_remote "$detached_command"
     return
@@ -896,14 +902,16 @@ slot() {
 
 # Poll the existing target run; the status connection never owns the slot or its command.
 slot_status() {
-  [ "$#" -eq 1 ] && [[ "$1" =~ ^[a-f0-9-]{36}$ ]] || usage
+  [ "$#" -eq 1 ] && [[ "$1" =~ ^[a-f0-9][a-f0-9-]{3,35}$ ]] || usage
+  local holders
   if [ "$where" = local ]; then
-    node "$here/slot-run.mjs" status "$orch/.fleet-slot-runs" "$1" || return
-    bash "$here/slot-lock.sh" --status heavy
+    holders=$(bash "$here/slot-lock.sh" --status heavy) || return
+    node "$here/slot-run.mjs" status "$orch/.fleet-slot-runs" "$1" --holders "$holders" || return
+    printf '%s\n' "$holders"
     return
   fi
   local scripts="$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts" line
-  line="$(printf '%q ' node "$scripts/slot-run.mjs" status "$remote_runtime/slot-runs" "$1")&& $(printf '%q ' bash "$scripts/slot-lock.sh" --status heavy)"
+  line="holders=\$($(printf '%q ' bash "$scripts/slot-lock.sh" --status heavy)) && $(printf '%q ' node "$scripts/slot-run.mjs" status "$remote_runtime/slot-runs" "$1" --holders)\"\$holders\" && printf '%s\\n' \"\$holders\""
   node "$skills/vibe/scripts/run-bounded.mjs" 15 ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$line")"
 }
 
