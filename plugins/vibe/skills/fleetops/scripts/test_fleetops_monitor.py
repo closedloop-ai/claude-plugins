@@ -448,7 +448,7 @@ class MissingWriterJobs(unittest.TestCase):
 
 
 class CompletedCodexTurn(unittest.TestCase):
-    def test_codex_completion_wakes_the_inbox_once_per_turn(self):
+    def test_codex_turn_liveness_and_one_completion_per_turn_without_a_worktree_pid(self):
         program = Path(tmpdir(self))
         d = fleet_dir(self, f"- PROGRAM_DIR: {program}\n- WRITER: w1 | codex | {tmpdir(self)} | b\n")
         sessions = program / "sessions"
@@ -471,10 +471,16 @@ class CompletedCodexTurn(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}):
             launch("first")
-            self.assertNotIn("TURN_COMPLETED", run_monitor(d, [], dry=False))
+            for _ in range(2):
+                running = run_monitor(d, [], dry=False)
+                self.assertIn("'status': 'inProgress'", running)
+                self.assertNotIn("WRITER_EXITED", running)
+                self.assertNotIn("TURN_COMPLETED", running)
             event("first", "task_complete")
             for _ in range(2):
-                run_monitor(d, [], dry=False)
+                completed = run_monitor(d, [], dry=False)
+                self.assertIn("WARN   TURN_COMPLETED w1 turn first", completed)
+                self.assertNotIn("WRITER_EXITED", completed)
             launch("second")
             event("second", "turn_aborted")
             self.assertNotIn("TURN_COMPLETED", run_monitor(d, [], dry=False))

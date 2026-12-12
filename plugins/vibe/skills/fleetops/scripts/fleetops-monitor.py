@@ -234,8 +234,12 @@ def missing_writer_jobs(memo, live_writers, declared_writers, now):
     return findings
 
 
-def completed_codex_turn(program: str, writer: str) -> str | None:
-    """Bind the fleet writer's last launched turn to its Codex completion record."""
+CODEX_TURN_EVENTS = {"task_started": "inProgress", "turn_started": "inProgress",
+                     "task_complete": "completed", "turn_complete": "completed", "turn_aborted": "interrupted"}
+
+
+def codex_turn_state(program: str, writer: str) -> dict[str, str] | None:
+    """Bind a fleet writer's latest managed turn to its Codex lifecycle evidence."""
     if not re.fullmatch(r"[\w-][\w.-]*", writer):
         return None
     state = load_json(os.path.join(program, "sessions", f"{writer}.json"), {})
@@ -246,29 +250,31 @@ def completed_codex_turn(program: str, writer: str) -> str | None:
     turn_id, thread = turn.get("turnId"), state.get("threadId")
     if not isinstance(turn_id, str) or not turn_id:
         return None
-    if "status" in turn:
-        return turn_id if turn["status"] == "completed" else None
+    if isinstance(turn.get("status"), str):
+        return {"id": turn_id, "status": turn["status"]}
     if not isinstance(thread, str) or not re.fullmatch(r"[\da-fA-F-]{36}", thread):
         return None
     # fleet.sh saves turn identity when it launches. Codex writes the actual
     # outcome at the tail of the matching thread's rollout.
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    event_tokens = tuple(f'"{event}"'.encode() for event in CODEX_TURN_EVENTS)
     for rollout in (home / "sessions").glob(f"*/*/*/rollout-*-{thread}.jsonl"):
         with rollout.open("rb") as stream:
             end = stream.seek(0, os.SEEK_END)
             stream.seek(max(0, end - 256 * 1024))
             for line in reversed(stream.read().splitlines()):
-                if b'"event_msg"' not in line or not any(token in line for token in
-                        (b'"task_complete"', b'"turn_complete"', b'"turn_aborted"', b'"task_started"', b'"turn_started"')):
+                if b'"event_msg"' not in line or not any(token in line for token in event_tokens):
                     continue
                 try:
                     row = json.loads(line)
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
-                if row.get("type") == "event_msg":
-                    event = row.get("payload") or {}
-                    return turn_id if event.get("turn_id") == turn_id and event.get("type") in ("task_complete", "turn_complete") else None
-    return None
+                event = row.get("payload") or {}
+                kind = event.get("type")
+                status = CODEX_TURN_EVENTS.get(kind) if isinstance(kind, str) else None
+                if row.get("type") == "event_msg" and status:
+                    return {"id": turn_id, "status": status if event.get("turn_id") == turn_id else "unknown"}
+    return {"id": turn_id, "status": "unknown"}
 
 
 def main():
@@ -383,13 +389,16 @@ def cycle(cfg, dry):
     live_writers = {}
     for w in writers:
         wname, rt, wt = w[0], w[1], Config.path(w[2]) if len(w) > 2 else None
-        if rt.startswith("codex"):
-            completion = probe(f"writer:{wname}:turn", lambda: completed_codex_turn(program, wname))
-            obs.append(completion)
-            if turn_id := completion["value"]:
+        codex = rt.startswith("codex")
+        turn = {}
+        if codex:
+            status = probe(f"writer:{wname}:turn", lambda: codex_turn_state(program, wname))
+            obs.append(status)
+            turn = status["value"] or {}
+            if turn.get("status") == "completed":
                 # A one-shot inbox event stays open until acknowledged, even if
                 # another turn has already started at the next monitor cycle.
-                find("TURN_COMPLETED", f"{wname} turn {turn_id}", "warn", f"{wname} completed a Codex turn; read its result")
+                find("TURN_COMPLETED", f"{wname} turn {turn['id']}", "warn", f"{wname} completed a Codex turn; read its result")
         pid, cpu = None, None
         hit = []
         if rt == "claude" or rt.startswith("claude-agent"):
@@ -399,7 +408,6 @@ def cycle(cfg, dry):
             hit = [r for r in candidates if writer_cwds.get(r["pid"]) == wt and pattern.search(r["args"])]
         if hit:
             pid, cpu = hit[0]["pid"], hit[0]["cpu"]
-            live_writers[wname] = [pid, hit[0]["lstart"]]
         act = probe(f"writer:{wname}:worktree", lambda: worktree_activity(wt))
         tr = probe(f"writer:{wname}:transcript", lambda: transcript_for(tdir, wname))
         obs += [act, tr]
@@ -408,7 +416,18 @@ def cycle(cfg, dry):
             wm["cpu"] = (wm["cpu"] + [cpu if cpu is not None else -1])[-3:]
         obs.append({"probe": f"writer:{wname}:process", "observed_at": now_iso(), "status": "ok" if pst["status"] == "ok" else "unknown",
                     "value": {"pid": pid, "cpu": cpu}, "error": None})
-        live = writer_liveness(pst["status"] == "ok", pid, wm.get("ever_seen"))
+        if codex and turn.get("status") == "inProgress":
+            live = "seen"
+            live_writers[wname] = ["turn", turn["id"]]
+        elif codex and turn.get("status") == "completed":
+            live = "completed"
+        else:
+            # A shared App Server can run Codex turns without a process rooted in
+            # the writer's worktree. A missing local PID alone does not prove exit.
+            definitive = turn.get("status") in {"failed", "interrupted"} if codex else pst["status"] == "ok"
+            live = "seen" if pid else writer_liveness(definitive, None, wm.get("ever_seen"))
+            if pid:
+                live_writers[wname] = [pid, hit[0]["lstart"]]
         if live == "seen":
             wm["ever_seen"] = True
         elif live == "exited":
