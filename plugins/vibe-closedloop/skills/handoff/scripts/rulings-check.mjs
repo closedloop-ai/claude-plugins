@@ -24,7 +24,7 @@
 // log's `- Ruling (operator): ...`, or the same line in a QA record). The
 // ticket's Scope and acceptance criteria section carries each one as
 // `- Ruling <date> (<who>): "<decision>"; amends: <criteria, or none>`. Prints
-// {"ok","problems"} and exits 1 when a record's ruling is missing from the
+// {"ok","problems"} and records a warning when a record's ruling is missing from the
 // ticket or a ticket ruling names no amended criteria. With
 // `--criteria-before`, every acceptance criterion of the earlier ticket body
 // that the ticket no longer carries word for word needs a ticket ruling that
@@ -55,6 +55,7 @@ import { criteriaStates, visibleMarkdownLines } from "./criteria-list.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { lookupLines, lookupRulings, requireLaunchRulings } from "../../../lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -677,7 +678,7 @@ function main(argv) {
     const slugs = values.scope.split(",").map((slug) => slug.trim()).filter(Boolean);
     const problems = rulingNamesScope(readFileSync(values.ruling, "utf8"), slugs) ? [] : [`the ruling names neither ${slugs.join(" nor ")}; a ruling about another ticket or surface does not cover this one`];
     process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems }, null, 2)}\n`);
-    return problems.length === 0 ? 0 : 1;
+    return rulingsWarning(problems, values.worktree);
   }
   const plans = values.plan ?? [];
   const bodies = values["plan-body"] ?? [];
@@ -696,7 +697,14 @@ function main(argv) {
     problems.push(...planProblems(doc, bodies[index] === undefined ? undefined : readFileSync(bodies[index], "utf8")));
   });
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+  return rulingsWarning(problems, values.worktree);
+}
+
+/** Operator ruling (2026-12-11): vibe never blocks work; a rulings finding is printed, recorded and the command exits 0. */
+function rulingsWarning(problems, worktree) {
+  if (problems.length > 0) deferredPolicyAdvisory({ code: "RULINGS_CHECK_FINDINGS", worktree: worktree ?? process.cwd(),
+    found: `rulings check found ${problems.length} problem(s): ${problems[0]}`, suggest: "fix the ticket, plan or ruling each printed problem names, then run the check again" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

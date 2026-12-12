@@ -4,6 +4,21 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.158
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 1000 words longer than v1.1.157, almost all of it the new fleetops skill. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- fleetops skill: deterministic fleet monitoring that replaces an always-on fleetops agent. A launchd monitor probes machines, slots, writers and transcripts each minute into an acknowledged alert inbox; ci_verdict judges every CI job from its log; fleet_job records jobs and computes placement across machines, cloud and CI, now honoring `after` dependencies so queued work gets placement suggestions. A setup script prints or writes the LaunchAgents; the permission-prompt observer is an opt-in setup step.
+
+#### Fixed
+
+- ISS-15850: fleet-home checks, the fleet handoff check, rulings-check plan checks and the pr-facts tree carry warn, record and continue instead of refusing (round 7).
+- ISS-15845: cloud validation runs the API integration lane through the provider's cloud integration script with its own Postgres, reruns an exec-format failure under strace to name the rejected file, and exit 78 names both control-lane causes.
+- Heavy and exclusive timing runs queue outside every slot; e2e-lock honors the machine-wide exclusive reservation; slot-status shows payload start and end apart from slot admission.
+
+
 ### vibe v1.1.157
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.156. The count excludes the generated ClosedLoop edition.
