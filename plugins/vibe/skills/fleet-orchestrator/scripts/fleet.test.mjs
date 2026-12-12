@@ -133,7 +133,7 @@ test('turn takes model and effort from config unless given; other commands get n
   assert.deepEqual(steer.slice(4), ['--prompt-file', f.prompt, '--plugin-root', PLUGIN_ROOT]);
 });
 
-test('prompt preflight delegates stale turns to checked idle migration, admits ordinary and reload steers and refuses deleted scripts', TIMEOUT, () => {
+test('prompt preflight delegates stale turns to checked idle migration, admits ordinary and reload steers and warns on deleted scripts', TIMEOUT, () => {
   const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
   mkdirSync(join(f.orch, 'sessions'), { recursive: true });
   writeFileSync(join(f.orch, 'sessions', 'w1.json'), JSON.stringify({ threadId: 'same-chat', cwd: '/wt', loadedSkill: { ...loadEvidence('same-chat'), version: '1.0.85' } }));
@@ -152,8 +152,8 @@ test('prompt preflight delegates stale turns to checked idle migration, admits o
   writeFileSync(join(f.orch, 'sessions', 'w1.json'), JSON.stringify({ threadId: 'reloaded', cwd: '/wt', loadedSkill: loadEvidence('reloaded') }));
   writeFileSync(f.prompt, '$vibe ISS-1\nRun handoff/scripts/qa-merge-order.mjs.\n');
   result = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /Warning \[SKILL_FRESHNESS\]: \S*qa-merge-order\.mjs: plugin script does not exist/);
   writeFileSync(f.prompt, '$vibe ISS-1\nRun handoff/scripts/handoff-gate.mjs.\n');
   result = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
   assert.equal(result.status, 0, result.stderr);
@@ -559,15 +559,15 @@ test('remote preflight uses the target host plugin and target actor state', TIME
   const remoteRoot = join(f.root, 'remote-vibe');
   remotePlugin(remoteRoot, '1.0.85', true);
   let result = f.run(['remote', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/remote wt'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /target host has vibe 1\.0\.85/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /Warning \[SKILL_FRESHNESS\]: target host has vibe 1\.0\.85/);
   assert.equal(existsSync(join(f.orch, 'sessions', 'w1.remote.pending.json')), false,
-    'pre-dispatch skill refusal clears the exact pending attempt');
+    'a skill-freshness advisory leaves no pending attempt behind');
   writeFileSync(join(remoteRoot, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'vibe', version: JSON.parse(readFileSync(join(PLUGIN_ROOT, '.codex-plugin', 'plugin.json'))).version }));
   rmSync(join(remoteRoot, 'skills', 'handoff', 'scripts', 'handoff-gate.mjs'));
   result = f.run(['remote', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/remote wt'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /handoff-gate\.mjs: plugin script does not exist/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /Warning \[SKILL_FRESHNESS\]: \S*handoff-gate\.mjs: plugin script does not exist/);
   assert.equal(existsSync(join(f.orch, 'sessions', 'w1.remote.pending.json')), false);
   writeFileSync(join(remoteRoot, 'skills', 'handoff', 'scripts', 'handoff-gate.mjs'), 'export {};\n');
   result = f.run(['remote', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/remote wt'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
@@ -589,8 +589,8 @@ test('a writer thread saved before loaded-skill evidence keeps working, local an
   }
   writeFileSync(f.prompt, 'Run handoff/scripts/qa-merge-order.mjs.\n');
   const removed = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(removed.status, 2, removed.stdout + removed.stderr);
-  assert.match(removed.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
+  assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+  assert.match(removed.stdout + removed.stderr, /Warning \[SKILL_FRESHNESS\]: \S*qa-merge-order\.mjs: plugin script does not exist/);
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
   mkdirSync(join(f.root, 'remote', 'sessions'), { recursive: true });
   writeFileSync(join(f.root, 'remote', 'sessions', 'w1.json'), JSON.stringify(legacy));
