@@ -39,7 +39,8 @@ import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange }
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { publicationReviewWarnings, reviewReceiptProblems, reviewReceiptWarnings } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+const { publicationReviewWarnings, reviewCoverageWarning, reviewReceiptProblems, reviewReceiptWarnings } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+const { branchReviewPasses } = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
 const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
@@ -190,12 +191,14 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   return { ...verdict, fingerprint: checked.fingerprint, dispositions, problems: [...problems, ...checked.problems] };
 }
 
-/** Only accepted exact-source fleet records provide defaults for omitted handoff evidence. */
+/** Recover accepted fleet evidence, preferring this source and including earlier team passes on this branch. */
 function fleetHandoffReceipts(fleet, worktree, source, suppliedRoles) {
   const root = realpathSync(worktree);
   const selected = new Map();
+  const passes = new Set(branchReviewPasses(worktree).filter(pass => pass.team && !pass.followUp).map(pass => pass.file));
   for (const helper of Object.values(readHelpers(fleet))) {
-    if (!helper.acceptedAt || helper.worktree !== root || !sameSource(helper.source ?? {}, source)
+    const exact = sameSource(helper.source ?? {}, source);
+    if (!helper.acceptedAt || helper.abandonedAt || helper.worktree !== root || (!exact && !passes.has(helper.reviewPass))
         || !helper.role || suppliedRoles.has(helper.role)) continue;
     // Older native helpers saved the runtime sidecar next to the canonical receipt.
     const sidecar = helper.runtimeEvidence?.path;
@@ -203,9 +206,9 @@ function fleetHandoffReceipts(fleet, worktree, source, suppliedRoles) {
       ? sidecar.slice(0, -".runtime.json".length) : null);
     if (!receipt) continue;
     const current = selected.get(helper.role);
-    if (!current || current.at < helper.acceptedAt) {
-      selected.set(helper.role, { at: helper.acceptedAt, receipts: [receipt] });
-    } else if (current.at === helper.acceptedAt
+    if (!current || (exact && !current.exact) || (exact === current.exact && current.at < helper.acceptedAt)) {
+      selected.set(helper.role, { at: helper.acceptedAt, exact, receipts: [receipt] });
+    } else if (exact === current.exact && current.at === helper.acceptedAt
         && !current.receipts.some(file => (file.path ?? file) === (receipt.path ?? receipt))) {
       current.receipts.push(receipt); // The receipt validator reports two equally current reviews.
     }
@@ -254,7 +257,12 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   // Bind independently valid receipts even when the complete review team could not be verified.
   const verifiedReviewReceipts = receiptEvidence.filter(({ receipt }) => {
     try {
-      return !reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length;
+      if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) return false;
+      if (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(receipt.role)) {
+        const coverage = reviewCoverageWarning(receipt);
+        if (!reviewWarnings.includes(coverage)) reviewWarnings.push(coverage);
+      }
+      return true;
     } catch { return false; }
   }).map(({ fingerprint, receipt }) => ({ ...fingerprint, role: receipt.role }));
   const findings = [];

@@ -5387,7 +5387,7 @@ function bindTakeoverWriter(worktree, binding) {
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 init_vibe_core();
 var module7 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, publicationReviewWarnings, resolveReviewRole, reviewReceiptProblems, reviewReceiptWarnings, reviewTraceFacts, verifiedReviewModel } = module7;
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, publicationReviewWarnings, resolveReviewRole, reviewCoverageWarning, reviewReceiptProblems, reviewReceiptWarnings, reviewTraceFacts, verifiedReviewModel } = module7;
 
 // vibe-core:lib/vibe/scripts/plugin-script-references.mjs
 init_vibe_core();

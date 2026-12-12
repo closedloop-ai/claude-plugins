@@ -3,6 +3,7 @@
 // Both compare text exactly and never map placeholders; proof-parsers.test.mjs
 // covers each layout they accept.
 
+import { stripVTControlCharacters } from "node:util";
 import { proofCaseSource, proofTestCaseSpans } from "../../../skills/vibe/scripts/dist/qa-impact-parser.mjs";
 
 // Tagged shell fences always count. An untagged fence counts after a run, execute or "after deploy" line, and otherwise
@@ -190,7 +191,9 @@ export function unreadableTest(filePath) {
 const FAILURE_LINES = [
   /^\s*✖ (.+?)(?: \(\d[\d.]*m?s\))?\s*$/gm,
   /^\s*not ok \d+ - (.+?)(?:\s+#.*)?\s*$/gm,
-  /^\s*[×✕✗] (?:.*? > )?(.+?)(?: \d+\s?ms)?\s*$/gm,
+  /^[ \t]*[×✕✗] (.+?)(?: \d+\s?ms)?[ \t]*$/gm,
+  /^[ \t]*FAIL[ \t]+[^\n]+? > (.+?)[ \t]*$/gm,
+  /^[ \t]*● (.+?)[ \t]*$/gm,
   /^FAILED \S*?::(?:[^\s:[]+::)*([^\s:[]+)/gm,
   /::([^\s:[]+)(?:\[[^\]\n]*\])? FAILED\b/gm,
 ];
@@ -198,14 +201,15 @@ const NAME_FILTER = /(?:^|\s)(?:--test-name-pattern|--testNamePattern|-t|-k)(?:=
 
 /** The names of the cases a test run's output reports as failed. */
 function failedCases(output) {
-  const names = FAILURE_LINES.flatMap((pattern) => [...String(output).matchAll(new RegExp(pattern.source, pattern.flags))].map((match) => match[1].trim()));
+  const plain = stripVTControlCharacters(String(output));
+  const names = FAILURE_LINES.flatMap((pattern) => [...plain.matchAll(pattern)].map((match) => match[1].trim()));
   return names.filter((name) => name !== "failing tests:");
 }
 
 /** Whether a failing run is the named case's own failure: its failure line, or a name filter that selects it when no other case reports failing. */
 export function caseFailed(output, name, command) {
   const failed = failedCases(output);
-  if (failed.includes(name)) return true;
+  if (failed.some((reported) => reported === name || reported.endsWith(` > ${name}`) || reported.endsWith(` › ${name}`))) return true;
   const filter = NAME_FILTER.exec(String(command));
   if (!filter || failed.length) return false;
   const pattern = filter[1] ?? filter[2] ?? filter[3];

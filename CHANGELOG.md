@@ -4,6 +4,17 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.162
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 6 words shorter than v1.1.161. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- Mutation proofs can target test support changed in the session, including a harness under `__tests__/support/`.
+- Mutation results recognize colored output and nested case names in Vitest and Jest reports.
+- Review receipts retain the tree reviewed at launch. Handoff reports the earlier tree when later edits exist.
+- Fleetops accepts exact check-only CI job names from `CI_CHECK_ONLY` in the program assignment and still reports failed checks.
+
 ### vibe v1.1.161
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.160. The count excludes the generated ClosedLoop edition.

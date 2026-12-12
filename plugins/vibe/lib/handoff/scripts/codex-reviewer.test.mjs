@@ -390,7 +390,7 @@ test("reviewer start captures a tracked save during the capability read and can 
   assert.ok(fixture.readHelper().finalizedAt);
 });
 
-test("an edit during evidence validation leaves the review unaccepted", async t => {
+test("ISS-15864 an edit during acceptance preserves the reviewed source", async t => {
   const { input, client, readHelper } = reviewFixture(t);
   const { report } = await runManagedReviewer(input, async () => client);
   const saved = path.join(input.worktree, "edited.txt");
@@ -398,9 +398,11 @@ test("an edit during evidence validation leaves the review unaccepted", async t 
   const attempted = spawnSync(process.execPath, ["--require", editor, helperCli, input.orchDir,
     "accepted", input.helper, "--report", report], { encoding: "utf8" });
   assert.ok(existsSync(saved));
-  assert.notEqual(attempted.status, 0);
-  assert.match(attempted.stderr, /helper source changed since start/);
-  assert.equal(readHelper().acceptedAt, undefined);
+  assert.equal(attempted.status, 0, attempted.stderr);
+  const reviewed = readHelper().source;
+  assert.notEqual(sourceIdentity(input.worktree).treeSha256, reviewed.treeSha256);
+  const captured = await acceptManagedReviewer({ ...input, report }, (thread, turn) => readCodexReviewTurn(thread, turn, client));
+  assert.deepEqual(JSON.parse(readFileSync(captured.receipt, "utf8")).source, reviewed);
 });
 
 test("a reviewer abandoned during source verification keeps its abandonment and receives no acceptance", async t => {
@@ -416,7 +418,7 @@ test("a reviewer abandoned during source verification keeps its abandonment and 
   assert.equal(readHelper().acceptedAt, undefined);
 });
 
-test("acceptance rechecks the worktree when its fingerprint predates a ledger wait", async t => {
+test("acceptance retains the reviewed source after an edit during a ledger wait", async t => {
   const { input, client, readHelper } = reviewFixture(t);
   const { report } = await runManagedReviewer(input, async () => client);
   const waiting = path.join(input.orchDir, "waiting-for-fixture-owner");
@@ -431,8 +433,9 @@ test("acceptance rechecks the worktree when its fingerprint predates a ledger wa
   } finally {
     releaseLedger();
   }
-  await assert.rejects(accepted, /helper source changed since start/);
-  assert.equal(readHelper().acceptedAt, undefined);
+  await accepted;
+  assert.ok(readHelper().acceptedAt);
+  assert.equal(readHelper().source.treeSha256, JSON.parse(readFileSync(report, "utf8")).source.treeSha256);
 });
 
 for (const action of ["final", "accepted"]) {
