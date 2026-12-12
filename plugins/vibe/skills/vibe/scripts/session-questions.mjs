@@ -48,6 +48,7 @@ import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { nativeSessionTranscript } from "../../../lib/vibe/scripts/native-session-transcript.mjs";
 import { writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { boundProgramRulings, boundProgramRulingsFile, currentTrackerBody } from "../../handoff/scripts/ruling-evidence.mjs";
 import { questionRulings, recordAnswer, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
@@ -95,9 +96,7 @@ export function askQuestion(questions, { key, question, product = false, codeEvi
   if (HOLDS_PR.test(question)) {
     throw new Error("a question never holds a pull request: ship what is done, arm auto-merge, put the part that depends on the answer in a follow-up, and ask without holding anything");
   }
-  if (product && !/^\S.*:\d+(?:-\d+)?$/.test(codeEvidence ?? "")) {
-    throw new Error("a product question needs --code-evidence <file:line> proving the code and data model were checked first");
-  }
+  const evidenceMissing = product && !/^\S.*:\d+(?:-\d+)?$/.test(codeEvidence ?? "");
   const existing = questions.find((entry) => entry.key === key);
   if (existing) {
     return { questions, result: { ask: false, ...existing } };
@@ -109,7 +108,8 @@ export function askQuestion(questions, { key, question, product = false, codeEvi
   }
   const deadlineAt = waits ? null : new Date(Date.parse(now) + minutes * 60_000).toISOString();
   const entry = {
-    key, question, ...(product ? { product: true, codeEvidence } : {}),
+    key, question, ...(product ? { product: true, codeEvidence: evidenceMissing ? null : codeEvidence } : {}),
+    ...(evidenceMissing ? { codeEvidenceMissing: true } : {}),
     ...(newFact ? { newFact, rulings } : {}), ...(ticketRecord ? { ticketRecord } : {}), ...(chat ? { chat } : {}),
     ...(waits ? { waitsForPerson: true } : { default: fallback.trim(), deadlineAt, ifNoAnswer: ifNoAnswerLine(deadlineAt, fallback.trim()) }),
     askedAt: now, answer: null, answeredAt: null,
@@ -210,23 +210,22 @@ function requireText(name, text) {
 export function checkQuestionRulings(question, { chat, cwd, home = os.homedir(), newFact, ticketRecord }) {
   const program = boundProgramRulings(chat, home);
   const records = program ? [program] : [];
+  const evidenceGaps = [];
   if (cwd && existsSync(cwd)) {
     const cached = sessionPlanEvidencePaths(cwd, home).liveTicket;
     if (existsSync(cached)) records.push(readFileSync(cached, "utf8"));
     else if (!ticketRecord && existsSync(path.join(cwd, ".git")) && sessionLiveTicket(readSessionRecord(cwd) ?? {})) {
-      throw new Error("Refresh this session's live ticket evidence or supply its full tracker response with --ticket-record before asking.");
+      evidenceGaps.push("this session's live ticket evidence is not cached and no --ticket-record was given");
     }
   }
   if (ticketRecord) {
     const snapshot = JSON.parse(readFileSync(ticketRecord, "utf8"));
     const ticket = cwd && existsSync(path.join(cwd, ".git")) && sessionLiveTicket(readSessionRecord(cwd) ?? {});
     const body = currentTrackerBody(snapshot, ticket);
-    if (!body) {
-      throw new Error("--ticket-record requires the full latest tracker response for the current ticket.");
-    }
-    records.push(body);
+    if (body) records.push(body);
+    else evidenceGaps.push("--ticket-record is not the full latest tracker response for the current ticket");
   }
-  return questionRulings(question, records, newFact);
+  return { ...questionRulings(question, records, newFact), ...(evidenceGaps.length ? { evidenceGaps } : {}) };
 }
 
 /**
@@ -263,18 +262,15 @@ function recordQuestionRuling(values, worktree, home) {
   const questions = load(worktree, home);
   const question = questions.find(entry => entry.key === values.key);
   const saved = question?.rulingTranscript;
-  if (!saved || question.prCi) throw new Error("Register the operator question with its native transcript first.");
-  const current = rulingTranscript(saved.file);
-  if (question.chat !== current.id || saved.runtime !== current.runtime ||
-      !rulingNamesScope(question.question, [values.ticket], { exact: true })) {
-    throw new Error("The registered question belongs to a different chat or work item.");
-  }
   const answer = values.answer.trim();
-  if (!hasOperatorReply(current, saved.position, question.key, answer)) {
-    throw new Error(`No operator reply identifies this question. The native reply must start with "Question: ${question.key}" and give the answer on the next line.`);
+  const { problem, current, program } = rulingReplyEvidence(question, values.ticket, answer, home);
+  if (problem) {
+    deferredPolicyAdvisory({ code: "RULING_REPLY_UNVERIFIED", worktree: worktree ?? process.cwd(),
+      found: `the answer to ${values.key} for ${values.ticket} has no verified operator reply: ${problem}`,
+      suggest: `have the operator reply "Question: ${values.key}" with the answer on the next line in the chat that asked it; the answer is kept on the question, not written to rulings.md, and authorizes nothing` });
+    if (question && !question.prCi && question.answer !== answer) store(worktree, home, answerQuestion(questions, { key: values.key, answer }).questions);
+    return { recorded: false, key: values.key, answer, unverified: problem };
   }
-  const program = boundProgramRulingsFile(current.id, home);
-  if (!program) throw new Error("The operator chat must be bound to the fleet program whose rulings are recorded.");
   const pathAuthorization = /^Authorize path: (\S+) (AC-\d+) (`[^`]+`|[^\s]+)$/u.exec(answer);
   const verifiedAuthorization = answer === `Authorize writer: ${values.ticket}` || pathAuthorization?.[1] === values.ticket;
   const result = recordAnswer({ program, date: question.askedAt.slice(0, 10),
@@ -290,6 +286,23 @@ function recordQuestionRuling(values, worktree, home) {
     });
   }
   return result;
+}
+
+/** Whether the native operator chat that registered `question` holds its keyed reply; the problem when it does not. */
+function rulingReplyEvidence(question, ticket, answer, home) {
+  const saved = question?.rulingTranscript;
+  if (!saved || question.prCi) return { problem: "the question was not registered with its native transcript" };
+  let current;
+  try { current = rulingTranscript(saved.file); } catch (error) { return { problem: error.message }; }
+  if (question.chat !== current.id || saved.runtime !== current.runtime || !rulingNamesScope(question.question, [ticket], { exact: true })) {
+    return { problem: "the registered question belongs to a different chat or work item" };
+  }
+  if (!hasOperatorReply(current, saved.position, question.key, answer)) {
+    return { problem: `no operator reply starting "Question: ${question.key}" gives this answer` };
+  }
+  const program = boundProgramRulingsFile(current.id, home);
+  if (!program) return { problem: "the operator chat is not bound to a fleet program" };
+  return { current, program };
 }
 
 function hasOperatorReply(transcript, position, key, answer) {
@@ -357,9 +370,22 @@ function run(argv, home = os.homedir()) {
       requireText("--question", values.question);
       const newFact = values["new-fact"]?.trim();
       const ticketRecord = values["ticket-record"] && path.resolve(values["ticket-record"]);
-      const { allowed, rulings } = checkQuestionRulings(values.question, { cwd: worktree ?? process.cwd(), home, chat: commandChat(), newFact, ticketRecord });
+      const { allowed, rulings, evidenceGaps } = checkQuestionRulings(values.question, { cwd: worktree ?? process.cwd(), home, chat: commandChat(), newFact, ticketRecord });
+      if (evidenceGaps) {
+        deferredPolicyAdvisory({ code: "QUESTION_TICKET_EVIDENCE_MISSING", worktree: worktree ?? process.cwd(),
+          found: `question ${values.key ?? ""} is checked against recorded rulings without the ticket's rulings: ${evidenceGaps.join("; ")}`,
+          suggest: "refresh the session's live ticket evidence or pass the full tracker response with --ticket-record" });
+      }
       if (!allowed) return { ask: false, rulings, reason: "Apply the recorded ruling. Ask only if the question names a specific uncovered new fact." };
-      const transcript = values.transcript && rulingTranscript(values.transcript);
+      let transcript;
+      if (values.transcript) {
+        try { transcript = rulingTranscript(values.transcript); }
+        catch (error) {
+          deferredPolicyAdvisory({ code: "QUESTION_TRANSCRIPT_UNVERIFIED", worktree: worktree ?? process.cwd(),
+            found: `question ${values.key ?? ""} is saved without its operator chat transcript: ${error.message}`,
+            suggest: "pass the native transcript of the current operator chat; until then its answer can be kept but not recorded as a ruling" });
+        }
+      }
       const { questions, result } = askQuestion(load(worktree, home), {
         key: values.key, question: values.question, product: values.product, codeEvidence: values["code-evidence"],
         newFact: rulings.length ? newFact : undefined, rulings, ticketRecord, chat: commandChat(),
@@ -368,6 +394,11 @@ function run(argv, home = os.homedir()) {
       if (result.ask) {
         if (transcript) questions.at(-1).rulingTranscript = transcript;
         store(worktree, home, questions);
+        if (result.codeEvidenceMissing) {
+          deferredPolicyAdvisory({ code: "QUESTION_CODE_EVIDENCE_MISSING", worktree: worktree ?? process.cwd(),
+            found: `product question ${values.key} is asked without --code-evidence <file:line>`,
+            suggest: "check the code and data model first and cite the file and line in the question" });
+        }
       }
       return result;
     }
