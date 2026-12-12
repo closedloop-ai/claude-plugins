@@ -15,7 +15,7 @@ compares that inventory against symbols and call sites.
 | Object | Required fields |
 | --- | --- |
 | `workload` | Full `base` and `head`, named `databaseOwner`, and `statements`. |
-| Statement | Stable `id`, changed Git-relative `file`, `benchmark` case and `callers`. |
+| Statement | Stable `id`, changed Git-relative `file`, `benchmark` case and `callers`. Optional `sql`: one line of the statement copied verbatim from `file`, and `flagGated: true`. |
 | Caller | Stable `id`, `entryPoint`, `kind` of `hot` or `offline`, `owner`, observed or estimated `executionsPerMinute`, `rowsPerExecution`, `concurrency`, and `evidence` identifying the source and basis for the numbers. |
 | `cost` | Full `base` and `head`, production-scale synthetic `seed` snapshot identity, `seedScale: "production"`, seed qualification artifact as `seedEvidence`, `run` ID, benchmark artifact as `runEvidence`, actual feature `flag` key and `measurements`. |
 | Measurement | The same `base`, `head`, `seed`, `run`, `flag`, statement ID as `statement`, `benchmark`, `version` of `base` or `head`, `flagState` of `off` or `on`, positive `elapsedMs` and PostgreSQL JSON `explain` containing a plan. |
@@ -33,8 +33,11 @@ points. The reviewer verifies the complete caller graph against registration
 and runtime boundaries.
 
 Collect the four version and flag combinations per statement and benchmark.
-When all callers of an eligible statement are offline, supply the per-statement
-`baseApplicability` or `flagApplicability` reason for omitted cells. The optional
+Omit a cell only with the statement's non-empty reason, reported as N/A:
+`baseApplicability` for base cells when every caller is offline or the base
+revision lacks the `sql` line; `flagApplicability` for head cells when every
+caller is offline, or for flag off when `flagGated: true`. A `sql` line of
+one `SET`, `RESET` or `SHOW` needs timing but no plan. The optional
 `cost.applicability` summary is informational.
 Use the same synthetic seed and comparable parameters, statistics and
 settings. Use a fresh disposable clone for write `EXPLAIN ANALYZE` because

@@ -72,8 +72,8 @@ Verify both commit IDs, the paths reached through the changed workload, and the 
    writes cannot affect the comparison. Inspect the supplied run artifacts.
    Run `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<base>" --head "<head>" --body "<pr-body>"`
    on the exact comparison to inspect the evidence pinned by the team launcher. Report authorization or safety concerns as advice.
-   For an offline-only statement, verify each N/A cell's reason under
-   `baseApplicability` or `flagApplicability` against the traced callers.
+   Verify each N/A cell's reason under `baseApplicability` or
+   `flagApplicability` against the traced callers, base source and flag reads.
    [PostgreSQL execution and side effects](https://www.postgresql.org/docs/current/sql-explain.html)
 3. **Read the plans.** Find the node that dominates work. Compare estimated
    and actual rows, rows removed by filters, loops and join strategy at that
