@@ -159,6 +159,112 @@ test("an offline statement needs a non-empty reason on each omitted dimension, a
   assert.match(checkDatabaseChange({ ...input, workload, cost: invalid }).problems[0], /head flag on/i);
 });
 
+const PROBE = "SELECT EXISTS (SELECT 1 FROM attribution WHERE session_id = $1)";
+const TIMEOUT = "SET LOCAL statement_timeout = '5s'";
+const READ = "export const accounts = () => client.account.findMany({ take: 2 });";
+
+function anchoredEvidence(t, { initial = {}, line = PROBE, sql = line, statement = {} } = {}) {
+  const input = history(t, { "src/read.ts": READ, ...initial }, { "src/read.ts": `${READ}\nexport const probe = sql\`${line}\`;` });
+  const data = evidence(input);
+  Object.assign(data.workload.statements[0], { sql }, statement);
+  return { input, ...data };
+}
+
+const without = (cost, drop) => ({ ...cost, measurements: cost.measurements.filter(cell => !drop(cell)) });
+
+test("a statement absent from the base revision records its base cells as N/A, hot callers included", async t => {
+  const reason = "The probe is new in this change; the base revision never runs it.";
+  const { input, workload, cost } = anchoredEvidence(t, { statement: { baseApplicability: reason } });
+  const headOnly = without(cost, cell => cell.version === "base");
+  const result = checkDatabaseChange({ ...input, workload, cost: headOnly });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["off", "on"].map(flagState => ({ statement: "account-read", version: "base", flagState, status: "N/A", reason })));
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const publication = databasePublicationProblems({ ...input, worktree, binding: null, read: () => ({ workload, cost: headOnly }), policy: {} });
+  assert.deepEqual(publication.problems, []);
+  assert.deepEqual(publication.notApplicable, result.notApplicable);
+});
+
+test("a hot statement present on base, or without a verifiable anchor, still needs both base cells", t => {
+  const reason = "The probe is new in this change.";
+  for (const [label, options] of [
+    ["moved from another base file", { initial: { "src/old.ts": `export const probe = sql\`${PROBE}\`;` } }],
+    ["already in the same file", { initial: { "src/read.ts": `${READ}\n// ${PROBE}` } }],
+    ["anchor missing from the head file", { sql: "SELECT EXISTS (SELECT 1 FROM attribution WHERE org_id = $1)" }],
+    ["multi-line anchor", { sql: `${PROBE}\n` }],
+    ["no anchor", { sql: null }],
+  ]) {
+    const { input, workload, cost } = anchoredEvidence(t, { ...options, statement: { baseApplicability: reason } });
+    const result = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.version === "base") });
+    assert.equal(result.costProblems.length, 2, label);
+    assert.ok(result.costProblems.every(problem => /base flag (?:off|on) EXPLAIN/.test(problem)), label);
+    assert.deepEqual(result.notApplicable, [], label);
+  }
+  const { input, workload, cost } = anchoredEvidence(t, { statement: { baseApplicability: " " } });
+  const blank = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.version === "base") });
+  assert.equal(blank.costProblems.length, 2);
+  assert.ok(blank.costProblems.every(problem => problem.includes("baseApplicability")));
+});
+
+test("a flag-gated statement records its flag-off cells as N/A; flag-on cells stay required", t => {
+  const flagApplicability = "The probe runs only when the flag is on.";
+  const initial = { "src/old.ts": `export const probe = sql\`${PROBE}\`;` };
+  const { input, workload, cost } = anchoredEvidence(t, { initial, statement: { flagGated: true, flagApplicability } });
+  const off = cell => cell.flagState === "off";
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, off) });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["base", "head"].map(version => ({ statement: "account-read", version, flagState: "off", status: "N/A", reason: flagApplicability })));
+  for (const version of ["base", "head"]) {
+    const on = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => off(cell) || (cell.version === version && cell.flagState === "on")) });
+    assert.deepEqual(on.costProblems, [`account-read: missing or stale ${version} flag on EXPLAIN and timing`]);
+  }
+  for (const statement of [{ flagGated: false }, { flagGated: "true" }, { flagApplicability: "\t" }]) {
+    const changed = structuredClone(workload);
+    Object.assign(changed.statements[0], statement);
+    const missing = checkDatabaseChange({ ...input, workload: changed, cost: without(cost, off) });
+    assert.equal(missing.costProblems.length, 2, JSON.stringify(statement));
+    assert.ok(missing.costProblems.every(problem => /flag off EXPLAIN and timing/.test(problem)), JSON.stringify(statement));
+    assert.deepEqual(missing.notApplicable, []);
+  }
+});
+
+test("a new flag-gated statement takes the base reason for base cells and the flag reason for head flag off", t => {
+  const baseApplicability = "New probe.";
+  const flagApplicability = "Runs only with the flag on.";
+  const { input, workload, cost } = anchoredEvidence(t, { statement: { baseApplicability, flagApplicability, flagGated: true } });
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.version === "base" || cell.flagState === "off") });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable.map(({ version, flagState, reason }) => [version, flagState, reason]),
+    [["base", "off", baseApplicability], ["base", "on", baseApplicability], ["head", "off", flagApplicability]]);
+});
+
+test("a utility statement needs valid timing cells but no EXPLAIN plan", t => {
+  const noPlan = cost => ({ ...cost, measurements: cost.measurements.map(({ explain, ...cell }) => cell) });
+  const initial = { "src/old.ts": `export const timeout = sql\`${TIMEOUT}\`;` };
+  for (const sql of [TIMEOUT, "RESET statement_timeout", "SHOW statement_timeout;"]) {
+    const { input, workload, cost } = anchoredEvidence(t, { initial, line: sql });
+    assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: noPlan(cost) }).problems, [], sql);
+  }
+  const { input, workload, cost } = anchoredEvidence(t, { initial, line: TIMEOUT });
+  const zero = noPlan(cost);
+  zero.measurements[0].elapsedMs = 0;
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: zero }).costProblems, ["account-read: missing or stale base flag off EXPLAIN and timing"]);
+  const stale = noPlan(cost);
+  stale.measurements[1].run = "another-run";
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: stale }).costProblems.length, 1);
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.flagState === "on") }).costProblems.length, 2);
+  for (const [label, options] of [
+    ["select", { line: PROBE }],
+    ["utility text missing from the head file", { line: PROBE, sql: TIMEOUT }],
+    ["several statements", { line: `${TIMEOUT}; SELECT 1` }],
+    ["no anchor", { line: TIMEOUT, sql: null }],
+  ]) {
+    const fixture = anchoredEvidence(t, { initial, ...options });
+    assert.equal(checkDatabaseChange({ ...fixture.input, workload: fixture.workload, cost: noPlan(fixture.cost) }).costProblems.length, 4, label);
+  }
+});
+
 test("schema, live paths and a changed schedule still need full measurements even when called offline", t => {
   const { workload, cost } = offlineEvidence(t);
   const sql = "export const report = () => client.account.findMany({ take: 2 });";

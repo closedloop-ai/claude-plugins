@@ -1,0 +1,20 @@
+lane 1	Set up job	﻿2026-01-05T10:00:00.1000000Z Current runner version: '2.300.0'
+lane 1	Checkout variant	2026-01-05T10:00:10.1000000Z [command]/usr/bin/git checkout --progress --force 0123456789abcdef0123456789abcdef01234567
+lane 1	Checkout variant	2026-01-05T10:00:10.2000000Z HEAD is now at 0123456789 Change under test
+lane 1	Checkout scratch tooling	2026-01-05T10:00:20.1000000Z [command]/usr/bin/git checkout --progress --force -B scratch/tooling refs/remotes/origin/scratch/tooling
+lane 1	Build prerequisites	2026-01-05T10:01:00.1000000Z  Tasks:    4 successful, 4 total
+lane 1	Run tests	2026-01-05T10:20:00.1000000Z [run-node-tests] 2191 file(s) on Vitest, 2 on node:test (VITEST_INCOMPATIBLE_FILES)
+lane 1	Run tests	2026-01-05T10:20:00.2000000Z      ^[[33m^[[2m✓^[[22m^[[39m names the exit code and replays that iteration's output^[[33m 9293^[[2mms^[[22m^[[39m
+lane 1	Run tests	2026-01-05T10:20:00.3000000Z HEAD is now at 78d4e34 fixture
+lane 1	Run tests	2026-01-05T10:20:00.4000000Z '[run-node-tests] test:node used 507.0s of its 2400.0s whole-runner cap (21%).'
+lane 1	Run tests	"[run-node-tests] 2191 file(s) on Vitest, 0 on node:test (VITEST_INCOMPATIBLE_FILES)
+lane 1	Run tests	2026-01-05T10:20:00.5000000Z ##[error]AssertionError: The input did not match the regular expression /507\.0s of its 900\.0s/. Input:
+lane 1	Run tests	2026-01-05T10:20:00.5500000Z       Tests  16 failed | 21700 passed | 1 skipped (21717)
+lane 1	Run tests	2026-01-05T10:20:00.6000000Z ℹ tests 22
+lane 1	Run tests	2026-01-05T10:20:00.6100000Z ℹ pass 22
+lane 1	Run tests	2026-01-05T10:20:00.6200000Z ℹ fail 0
+lane 1	Run tests	2026-01-05T10:20:00.7000000Z [ELIFECYCLE] Command failed with exit code 1.
+lane 1	Run tests	2026-01-05T10:20:00.8000000Z  Tasks:    3 successful, 4 total
+lane 1	Run tests	2026-01-05T10:20:00.8100000Z Failed:    app#test
+lane 1	Run tests	2026-01-05T10:20:00.9000000Z ##[error]Process completed with exit code 1.
+lane 1	Complete job	﻿2026-01-05T10:22:00.9000000Z Cleaning up orphan processes
