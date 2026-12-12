@@ -36,7 +36,7 @@ def test_every_gating_family_has_a_sample_and_catches_it() -> None:
         assert family in scan.families(line, semantic=False), family
 
 
-@pytest.mark.parametrize("name", ["L1", "L2", "laptop 1", "laptop 2", "second laptop", "100.64.0.12", "fixture-host.local"])
+@pytest.mark.parametrize("name", ["L1", "L2", "laptop 1", "laptop 2", "second laptop", "100.64.0.12", "100.127.255.1", "fixture-host.local"])
 def test_operator_machine_routing_fails_the_gate(tmp_path: Path, name: str) -> None:
     relative = "plugins/vibe/lib/example.mjs"
     write(tmp_path, relative, f'const route = "run on {name}";\n')
@@ -48,6 +48,7 @@ def test_machine_routing_ignores_local_properties_config_files_and_minified_line
     relative = "plugins/vibe/lib/example.mjs"
     write(tmp_path, relative, 'const mode = opts.local;\nconst settings = "settings.local.json";\n'
           + 'const envFile = "config/.env.local";\nconst cache = "l1";\n'
+          + 'const outsideCgnat = ["100.63.1.1", "100.128.1.1"];\n'
           + 'const bundled="' + 'x' * 1200 + '";const host="fixture-host.local";\n')
     assert scan.findings(tmp_path) == []
 

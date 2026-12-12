@@ -225,6 +225,7 @@ function workloadProblems(workload, comparison, git) {
 }
 
 const UTILITY = /^\s*(?:SET(?:\s+LOCAL)?|RESET|SHOW)\b[^;]*;?\s*$/i;
+const MAINTENANCE = /^\s*(?:ANALYZE|CREATE\s+STATISTICS|CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY)\b[^;]*;?\s*$/i;
 
 /** Read a statement's single-line `sql` anchor: present at head, and whether any base file contains it. */
 function anchor(git, comparison, statement) {
@@ -236,9 +237,9 @@ function anchor(git, comparison, statement) {
   try { git("grep", "-F", "-q", "-e", text, comparison.base, "--"); }
   catch (error) {
     if (error.status !== 1) throw new Error("database gate could not search the base revision");
-    return { utility: UTILITY.test(text), onBase: false };
+    return { utility: UTILITY.test(text), maintenance: MAINTENANCE.test(text), onBase: false };
   }
-  return { utility: UTILITY.test(text), onBase: true };
+  return { utility: UTILITY.test(text), maintenance: MAINTENANCE.test(text), onBase: true };
 }
 
 /** Evaluate recorded measurements and explain cells that cannot run at a revision or flag state. */
@@ -254,7 +255,7 @@ function costEvidence(cost, workload, comparison, requiredFlag, git) {
   for (const statement of workload.statements) {
     const { id, benchmark, file, callers } = statement;
     const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
-    const { utility = false, onBase = true } = anchor(git, comparison, statement);
+    const { utility = false, maintenance = false, onBase = true } = anchor(git, comparison, statement);
     const unreachedOnBase = statement.baseReachable === false && callers.every(caller => {
       const entryPoint = entryFile(caller);
       baseRevision ??= version(git, comparison.base);
@@ -275,9 +276,10 @@ function costEvidence(cost, workload, comparison, requiredFlag, git) {
         const cell = cells[0];
         if (!valid || cells.length !== 1 || !sameRevision(cell, comparison) || cell.seed !== cost.seed || cell.run !== cost.run || cell.flag !== cost.flag
             || cell.benchmark !== benchmark || !number(cell.elapsedMs) || cell.elapsedMs === 0
-            || (!utility && (!Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])))) {
+            || (!utility && !(maintenance && nonempty(cell.lockMode))
+              && (!Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])))) {
           const reason = exempt && !cells.length ? `, or a non-empty ${exempt} reason` : "";
-          problems.push(`${id}: missing or stale ${version} flag ${flagState} EXPLAIN and timing${reason}`);
+          problems.push(`${id}: missing or stale ${version} flag ${flagState} ${maintenance ? "timing and lockMode" : "EXPLAIN and timing"}${reason}`);
         }
       }
     }

@@ -139,7 +139,7 @@ class Alerts:
         self.state_path = os.path.join(cfg.state_dir, "alerts-state.json")
         self.state = load_json(self.state_path, {})
 
-    OBLIGATIONS = frozenset({"PLACEMENT_OPPORTUNITY", "MISSING_LAUNCH"})
+    OBLIGATIONS = frozenset({"PLACEMENT_OPPORTUNITY", "MISSING_LAUNCH", "HOST_IDLE"})
     REOPEN_ACKED_S = 120
 
     @staticmethod
@@ -162,12 +162,24 @@ class Alerts:
             self._event("open", aid, kind=kind, subject=subject, severity=severity, evidence=evidence)
         else:
             a.update(last_seen=now, evidence=evidence, severity=severity)
-            if (a["state"] == "acked" and kind in self.OBLIGATIONS
-                    and time.time() - parse_iso(a["acked_at"]) >= self.REOPEN_ACKED_S):
+            d = a.get("disposition")
+            due = parse_iso(d["until"]) if d else parse_iso(a.get("acked_at") or now) + self.REOPEN_ACKED_S
+            if a["state"] == "acked" and kind in self.OBLIGATIONS and time.time() >= due:
+                a.pop("disposition", None)
                 a.update(state="open", notify_count=a["notify_count"] + 1, last_notified=now)
                 self._event("reopen", aid, kind=kind, subject=subject, count=a["notify_count"],
-                            why="acknowledged but the opportunity is still observed; start the work or record why not")
+                            why=f"{d['how']} {d.get('code', '')} expired and the opportunity is still observed" if d else
+                            "acknowledged but the opportunity is still observed; start the work or decline it with a code")
         return aid
+
+    def dispose(self, aid, how, by, hold_s, **fields):
+        """Record a start or decline on an obligation: it holds for hold_s, then reopens if still observed."""
+        now = now_iso()
+        until = datetime.fromtimestamp(time.time() + hold_s).astimezone().isoformat(timespec="seconds")
+        d = {"how": how, "by": by, "at": now, "until": until, **fields}
+        self.state[aid].update(state="acked", acked_at=now, acked_by=by, disposition=d)
+        self._event(how, aid, by=by, **fields)
+        return d
 
     def resolve_missing(self, seen_ids, kinds):
         for aid, a in self.state.items():

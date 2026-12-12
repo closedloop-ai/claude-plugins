@@ -51,7 +51,7 @@ JS_ESCAPE = re.compile(r"\\(?:\\|[fnrtv]|x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da
 JS_WHITESPACE = {ord(char) for char in "\t\n\v\f\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"} | set(range(0x2000, 0x200B))
 MACHINE_SHORT_NAME = re.compile(
     r"(?-i:\bL[12]\b)|\b(?:laptop[ \t]+[12]|second[ \t]+laptop)\b"
-    r"|\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
+    r"|\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"
     r"|(?<![\w./$-])[a-z0-9][a-z0-9-]*\.local(?![\w.-])", re.I,
 )
 

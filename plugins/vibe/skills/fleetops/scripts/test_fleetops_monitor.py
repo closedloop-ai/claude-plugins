@@ -370,6 +370,35 @@ class LocalSingleNodeTestGate(unittest.TestCase):
         self.assertNotIn("LOCAL_HEAVY", self.cycle(opt_in=True))
 
 
+class RemoteDispatchNotLocalLoad(unittest.TestCase):
+    def test_ssh_and_l2_run_wrappers_are_remote_dispatch(self):
+        for a in ("ssh 100.0.0.1 cd wt && node --test a.test.mjs",
+                  "/usr/bin/ssh -o ConnectTimeout=5 host pytest plugins/",
+                  "bash /x/program/bin/l2-run.sh /wt label 'pnpm vitest run'",
+                  "/bin/bash /x/bin/l2-run.sh /wt label 'node --test a'",
+                  "/bin/zsh -c source /x/snap.sh 2>/dev/null || true && eval 'cd /wt && bash /x/bin/l2-run.sh /wt lbl node --test a.test.mjs'"):
+            self.assertTrue(mon.is_remote_dispatch(a), a)
+
+    def test_local_test_commands_are_not_remote_dispatch(self):
+        for a in ("node --test --test-concurrency=2 a.test.mjs", "pnpm exec vitest run",
+                  "uv run --frozen pytest plugins/ -q", "/bin/zsh -c ssh-keygen; vitest run",
+                  "node /x/scripts/not-l2-run.sh-helper.mjs"):
+            self.assertFalse(mon.is_remote_dispatch(a), a)
+
+    def test_monitor_cycle_ignores_l2_run_wrapper_but_flags_local_vitest(self):
+        wt = tmpdir(self)
+        d = tmpdir(self)
+        with open(os.path.join(d, "assignment.md"), "w") as f:
+            f.write(f"- LOCAL: test | yes\n- WRITER: w1 | claude-agent | {wt} | b | x\n")
+        stamp = "Mon Nov 30 11:18:22 2026"
+        rows = [{"pid": "11", "cpu": 1.0, "lstart": stamp, "args": "bash /x/bin/l2-run.sh /wt lbl pnpm vitest run"},
+                {"pid": "12", "cpu": 1.0, "lstart": stamp, "args": "ssh host cd wt && node --test a.test.mjs"},
+                {"pid": "13", "cpu": 1.0, "lstart": stamp, "args": "pnpm exec vitest run"}]
+        out = run_monitor(d, rows, {p: wt for p in ("11", "12", "13")})
+        self.assertIn("LOCAL_HEAVY", out)
+        self.assertIn("1 test/build process", out)
+
+
 class AckIsNotADisposition(unittest.TestCase):
     """Acknowledging a placement opportunity does not dispose of it: still observed after 2 min, it reopens."""
 
@@ -394,8 +423,137 @@ class AckIsNotADisposition(unittest.TestCase):
         self.assertEqual(self.ack_then_observe("PLACEMENT_OPPORTUNITY", 30)["state"], "acked")
 
     def test_ack_of_a_non_obligation_holds(self):
-        for kind in ("QUIET_WRITER", "HOST_IDLE"):
-            self.assertEqual(self.ack_then_observe(kind, 3600)["state"], "acked", kind)
+        self.assertEqual(self.ack_then_observe("QUIET_WRITER", 3600)["state"], "acked")
+
+    def test_acked_host_idle_reopens(self):
+        self.assertEqual(self.ack_then_observe("HOST_IDLE", 180)["state"], "open")
+
+
+def backdate(cfg, jid, minutes, *cols):
+    when = (datetime.now().astimezone() - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    with closing(fleet_job.db(cfg)) as c:
+        for col in ("updated_at", *cols):
+            c.execute(f"update jobs set {col}=? where id=?", (when, jid))
+        c.commit()
+
+
+def cli(cfg, *args):
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, "argv", ["fleet_job.py", cfg.dir, *args]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = fleet_job.main()
+    return rc, out.getvalue() + err.getvalue()
+
+
+class JobTemplates(unittest.TestCase):
+    """A launched writer's expected jobs are declared from its kind's template, queued after its source head."""
+
+    def setUp(self):
+        self.cfg = fc.Config(fleet_dir(self, "- BACKEND: ci-scratch | light,heavy,ci,e2e | ci\n"))
+
+    def states(self):
+        return {j["id"]: (j["state"], j["after"], j["requires"]) for j in fleet_job.jobs(self.cfg)}
+
+    def placements(self):
+        return [s for k, s, *_ in fleet_job.route_findings(self.cfg, {"observations": []}, {"w": "1"}) if k == "PLACEMENT_OPPORTUNITY"]
+
+    def test_expand_declares_every_job_queued_after_the_source_head(self):
+        added, ids = fleet_job.expand(self.cfg, "w", "plugin-change")
+        self.assertEqual(added, ids)
+        st = self.states()
+        self.assertEqual(st["w/source"][0], "declared")
+        for step, req in (("changed-tests", "light"), ("full-suite", "heavy"), ("eval-tests", "heavy")):
+            self.assertEqual(st[f"w/{step}"], ("queued", "w/source", req))
+        self.assertEqual(st["w/ci-run"], ("queued", "w/full-suite", "ci"))
+        for jid in ids:
+            backdate(self.cfg, jid, 30)
+        self.assertEqual(self.placements(), [], "nothing is placed before the writer has a head")
+        self.assertTrue(fleet_job.record_source(self.cfg, "w", "abc123"))
+        self.assertEqual(self.placements(), [], "the clock starts when the head is recorded")
+        for jid in ids:
+            backdate(self.cfg, jid, 30)
+        backdate(self.cfg, "w/source", 6, "finished_at")
+        self.assertEqual(sorted(self.placements()), ["w/changed-tests", "w/eval-tests", "w/full-suite"])
+        self.assertEqual({j["head"] for j in fleet_job.jobs(self.cfg)}, {"abc123"})
+
+    def test_expand_again_keeps_recorded_progress(self):
+        fleet_job.expand(self.cfg, "w", "plugin-change")
+        fleet_job.upsert(self.cfg, "w/changed-tests", state="finished", result="pass")
+        added, _ = fleet_job.expand(self.cfg, "w", "plugin-change")
+        self.assertEqual(added, [])
+        self.assertEqual(self.states()["w/changed-tests"][0], "finished")
+
+    def test_conditional_step_applies_only_when_named(self):
+        fleet_job.expand(self.cfg, "a", "application-change")
+        fleet_job.expand(self.cfg, "b", "application-change", when=["e2e"])
+        st = self.states()
+        self.assertEqual((st["a/e2e"][0], st["b/e2e"][0]), ("declared", "queued"))
+
+    def test_unknown_kind_and_missing_round(self):
+        rc, out = cli(self.cfg, "expand", "--writer", "w", "--writer-kind", "nope")
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown writer kind nope", out)
+        self.assertFalse(fleet_job.record_source(self.cfg, "never", "abc"))
+        self.assertEqual(fleet_job.jobs(self.cfg), [])
+
+    def test_program_templates_override_the_default(self):
+        path = os.path.join(self.cfg.dir, "jobs.json")
+        with open(path, "w") as f:
+            json.dump({"docs": [{"step": "links", "requires": "light"}]}, f)
+        with open(os.path.join(self.cfg.dir, "assignment.md"), "a") as f:
+            f.write(f"- JOB_TEMPLATES: {path}\n")
+        _, ids = fleet_job.expand(fc.Config(self.cfg.dir), "w", "docs")
+        self.assertEqual(ids, ["w/source", "w/links"])
+
+
+class Dispositions(unittest.TestCase):
+    """PLACEMENT_OPPORTUNITY and HOST_IDLE stay outstanding until a recorded start or a coded decline."""
+
+    def setUp(self):
+        self.cfg = fc.Config(fleet_dir(self))
+
+    def observe(self, kind, subject):
+        with fc.Alerts.locked(self.cfg) as a:
+            aid = a.observe(kind, subject, "warn", "evidence")
+        return aid
+
+    def alert(self, aid):
+        return fc.Alerts(self.cfg).state[aid]
+
+    def actions(self):
+        with closing(fleet_job.db(self.cfg)) as c:
+            return [(r["disposition"], r["kind"], r["code"]) for r in c.execute("select * from actions order by rowid")]
+
+    def test_decline_needs_a_known_code_and_a_reason(self):
+        aid = self.observe("HOST_IDLE", "m1")
+        for args in (["--code", "BUSY", "--reason", "x"], ["--code", "NO_APPROVED_WORK"], ["--code", "NO_APPROVED_WORK", "--reason", "later"]):
+            self.assertEqual(cli(self.cfg, "decline", aid, *args)[0], 2, args)
+        self.assertEqual(self.alert(aid)["state"], "open")
+        self.assertEqual(cli(self.cfg, "decline", "0000000000", "--code", "WAIT_INPUT", "--reason", "x")[0], 1)
+        quiet = self.observe("QUIET_WRITER", "w")
+        self.assertEqual(cli(self.cfg, "decline", quiet, "--code", "WAIT_INPUT", "--reason", "x")[0], 1)
+
+    def test_decline_holds_then_reopens(self):
+        aid = self.observe("HOST_IDLE", "m1")
+        rc, out = cli(self.cfg, "decline", aid, "--code", "NO_APPROVED_WORK", "--reason", "next round has no brief yet", "--by", "lead")
+        self.assertEqual(rc, 0, out)
+        self.observe("HOST_IDLE", "m1")
+        st = self.alert(aid)
+        self.assertEqual((st["state"], st["disposition"]["code"]), ("acked", "NO_APPROVED_WORK"))
+        self.assertNotIn(aid, [p["alert_id"] for p in fc.Alerts(self.cfg).pending()])
+        self.assertEqual(self.actions(), [("declined", "HOST_IDLE", "NO_APPROVED_WORK")])
+        with fc.Alerts.locked(self.cfg) as a:
+            a.state[aid]["disposition"]["until"] = (datetime.now().astimezone() - timedelta(seconds=1)).isoformat()
+        self.observe("HOST_IDLE", "m1")
+        st = self.alert(aid)
+        self.assertEqual((st["state"], st["notify_count"], "disposition" in st), ("open", 2, False))
+
+    def test_a_start_disposes_its_placement_and_the_idle_host(self):
+        place, idle, other = self.observe("PLACEMENT_OPPORTUNITY", "w/full-suite"), self.observe("HOST_IDLE", "m1"), self.observe("HOST_IDLE", "m2")
+        rc, out = cli(self.cfg, "started", "--id", "w/full-suite", "--backend", "m1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([self.alert(a)["state"] for a in (place, idle, other)], ["acked", "acked", "open"])
+        self.assertEqual(self.alert(idle)["disposition"]["how"], "started")
+        self.assertEqual(sorted(self.actions()), [("started", "HOST_IDLE", ""), ("started", "PLACEMENT_OPPORTUNITY", "")])
 
 
 if __name__ == "__main__":

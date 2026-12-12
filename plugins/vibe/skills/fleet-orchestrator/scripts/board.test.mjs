@@ -306,6 +306,25 @@ test('a numbered answer choosing its own small PR is a separation ruling', (t) =
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1).unverified, true);
 });
 
+test('a writer launch declares its kind\'s expected jobs in the program\'s fleetops records and never refuses', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  mkdirSync(path.join(dir, 'fleetops'));
+  writeFileSync(path.join(dir, 'fleetops', 'assignment.md'), '- LOCAL: test | no\n');
+  const bare = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--repo', 'o/r']);
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.match(bare.stderr, /^Warning \[FLEET_JOBS_NOT_DECLARED\]: writer w1 was added without --writer-kind/m);
+  const unknown = run([dir, 'writer', 'w1', '--writer-kind', 'nope']);
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.match(unknown.stderr, /^Warning \[FLEET_JOBS_NOT_DECLARED\]: fleet_job\.py expand for w1 failed: unknown writer kind nope/m);
+  const kind = run([dir, 'writer', 'w1', '--writer-kind', 'plugin-change']);
+  assert.equal(kind.status, 0, kind.stderr);
+  assert.match(kind.stdout, /w1: 5 job\(s\) declared, 0 already recorded/);
+  assert.doesNotMatch(kind.stderr, /FLEET_JOBS_NOT_DECLARED/);
+  const listed = spawnSync('python3', [path.join(PLUGIN_ROOT, 'skills', 'fleetops', 'scripts', 'fleet_job.py'), path.join(dir, 'fleetops'), 'list'], { encoding: 'utf8' });
+  assert.match(listed.stdout, /^w1\/full-suite\s+queued\s+writer=w1 kind=lane requires=\[heavy\]/m);
+  assert.match(listed.stdout, /^w1\/source\s+declared/m);
+});
+
 test('a separate writer can cite a complete operator ruling line for its ticket', (t) => {
   const dir = tempDir(t, { initializedRulings: true });
   assert.equal(run([dir, 'writer', 'primary', '--tickets', 'ISS-1']).status, 0);

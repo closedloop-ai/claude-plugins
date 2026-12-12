@@ -20,6 +20,16 @@ test("ISS-15803 a recorded operator exchange authorizes only its exact requested
   assert.equal(separationRuling(record("1", options), "1", ["ISS-15803"]), null);
   assert.equal(separationRuling(record("2", options), "2", ["ISS-15803"])?.source, "chat");
 });
+
+test("a numbered answer choosing an own PR, own branch, separate PR or small PR option is a separation", () => {
+  const record = (question) => `- Ruling 2026-12-11 (operator message: chat): Answer: "1"; Question: ${JSON.stringify(question)}\n`;
+  for (const option of ["its own PR now", "on its own branch", "a separate PR after the first merges", "one small PR now"]) {
+    const question = `How should ISS-2 ship? 1) ${option}; 2) fold it into the combined PR.`;
+    assert.equal(separationRuling(record(question), "1", ["ISS-2"])?.source, "chat", option);
+  }
+  const fold = "How should ISS-2 ship? 1) fold it into the combined PR; 2) its own small PR now.";
+  assert.equal(separationRuling(record(fold), "1", ["ISS-2"]), null);
+});
 import { SETTLED_BY_ORCHESTRATOR, TRADE_TWIN, settledTicket } from "./settlement-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { readAssembled } from "../../vibe/scripts/skill-split.mjs";
