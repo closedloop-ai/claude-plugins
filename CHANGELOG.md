@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-15850: Warn, record and continue instead of refusing when a tested head differs from the requested one or the captured main is dirty, when an incident hotfix gate fails, and when a scratch stack's owner token is missing or different; results name the head actually tested. Add `slot heavy --exclusive` for timing runs, which drains and fences every heavy slot on the host, plus run-id prefixes and co-tenant records in `slot-status` (round 5).
+- ISS-15850: Warn, record and continue instead of refusing when a tested head differs from the requested one or the captured main is dirty, when an incident hotfix gate fails, and when a scratch stack's owner token is missing or different; results name the head actually tested. Add `slot heavy --exclusive` for timing runs, which drains and fences every heavy slot on the host, plus run-id prefixes and co-tenant records in `slot-status`; the Codex mirror receipt fixture copies the deferred advisory helper (round 5).
 
 
 ### vibe v1.1.152
