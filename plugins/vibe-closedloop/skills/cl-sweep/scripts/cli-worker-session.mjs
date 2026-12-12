@@ -2,6 +2,7 @@
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -381,7 +382,7 @@ function callbackRejectionEvent(session, message, error, exhausted) {
 
 function rejectCompletedCallback(path, session, message, error, eventsFile) {
   const correction = session.callbackCorrection;
-  const exhausted = correction?.status === 'in_progress' && correction.attempts >= 1;
+  const exhausted = correction?.status === 'exhausted' || (correction?.status === 'in_progress' && correction.attempts >= 1);
   session.state = exhausted ? 'FAILED' : 'INTERRUPTED';
   session.lastFailure = error.message;
   session.lastRejectedCallback = {
@@ -470,7 +471,11 @@ async function runTurn(args) {
   const { path, session } = loadSession(required(args, 'session-file'));
   if (['RUNNING', 'REPLACED', 'TERMINAL'].includes(session.state)) fail(`Session cannot run from state ${session.state}`);
   if (session.callbackCorrection?.status === 'exhausted') {
-    fail('Malformed-callback correction budget is exhausted; replace by policy');
+    policyAdvisory({
+      code: 'CALLBACK_CORRECTION_EXHAUSTED', worktree: session.worktree,
+      found: `session ${session.ticket} generation ${session.generation} runs after its one callback correction turn was used`,
+      suggest: 'replace this worker under the exact-worker replacement protocol; a malformed callback from this turn stays REPLACEMENT_REQUIRED',
+    });
   }
   // Refused before anything is written: a session that must be replaced keeps its file exactly as saved.
   assertNoReplacementNeeded(session);

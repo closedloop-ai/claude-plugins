@@ -1640,7 +1640,7 @@ test('corrects a stale root-generation callback on the same ticket generation', 
   assert.equal(corrected.generation, 3);
 });
 
-test('correction exhaustion durably notifies the parent that replacement is required', async () => {
+test('correction exhaustion durably notifies the parent, and a later turn warns and stays replacement required', async () => {
   const fixture = initializeFixture();
   const baseEvent = {
     event_id: randomUUID(),
@@ -1697,6 +1697,25 @@ test('correction exhaustion durably notifies the parent that replacement is requ
   assert.ok(correctionClient.requests.some(({ method, params }) => (
     method === 'turn/start' && params.threadId === 'parent-thread'
   )));
+
+  const laterClient = new FakeClient({
+    worktree: fixture.worktree,
+    event: { ...overlong, event_id: randomUUID() },
+    materialized: true,
+  });
+  await assert.rejects(runTurn({
+    'session-file': fixture.sessionFile,
+    'prompt-file': fixture.promptFile,
+    'events-file': fixture.eventsFile,
+  }, { client: laterClient }), /parent_action exceeds 512 characters/);
+  const later = JSON.parse(readFileSync(fixture.sessionFile, 'utf8'));
+  assert.equal(later.state, 'FAILED');
+  assert.equal(later.callbackCorrection.status, 'exhausted');
+  assert.equal(later.replacementRequired.reason, 'CALLBACK_CORRECTION_EXHAUSTED');
+  assert.equal(later.lastEvent.status, 'REPLACEMENT_REQUIRED');
+  assert.notEqual(later.lastEvent.event_id, failed.lastEvent.event_id);
+  const gitDir = execFileSync('git', ['-C', fixture.worktree, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim();
+  assert.match(readFileSync(join(gitDir, 'vibe-policy-advisories.jsonl'), 'utf8'), /"code":"CALLBACK_CORRECTION_EXHAUSTED"/);
 });
 
 test('fences an absent stored turn without changing worker ownership or identity', async () => {

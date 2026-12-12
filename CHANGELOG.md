@@ -4,13 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.154
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 9 words shorter than v1.1.153. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: cl-sweep CLI and app-server worker sessions warn, record and run the turn when the callback correction budget is exhausted instead of refusing it; the session stays exhausted, so a later malformed callback still asks for a replacement worker.
+
+
 ### vibe v1.1.153
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 4 words shorter than v1.1.152. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 
-- ISS-15850: Warn, record and continue instead of refusing when a tested head differs from the requested one or the captured main is dirty, when an incident hotfix gate fails, and when a scratch stack's owner token is missing or different; results name the head actually tested. Add `slot heavy --exclusive` for timing runs, which drains and fences every heavy slot on the host, plus run-id prefixes and co-tenant records in `slot-status` (round 5).
+- ISS-15850: Warn, record and continue instead of refusing when a tested head differs from the requested one or the captured main is dirty, when an incident hotfix gate fails, and when a scratch stack's owner token is missing or different; results name the head actually tested. Add `slot heavy --exclusive` for timing runs, which drains and fences every heavy slot on the host, plus run-id prefixes and co-tenant records in `slot-status`; the Codex mirror receipt fixture copies the deferred advisory helper (round 5).
 
 
 ### vibe v1.1.152

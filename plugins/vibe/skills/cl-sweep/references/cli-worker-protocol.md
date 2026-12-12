@@ -247,13 +247,13 @@ the rejected turn and message hash, clears only the stale completed
 model, the root starts one correction turn on the same thread/session and
 worktree; the compatibility fallback likewise resumes its exact stored Codex
 session id. On any other saved model, first replace at the verified idle boundary and
-issue the correction from the new session. Exactly one correction turn is
-allowed. If that turn also fails callback validation, the runtime atomically
+issue the correction from the new session. One correction turn is allowed; a
+later turn warns `CALLBACK_CORRECTION_EXHAUSTED`. If that turn also fails
+callback validation, the runtime atomically
 records `FAILED` plus `replacementRequired`, appends a runtime-generated
 `CHECKPOINT_READY` / `REPLACEMENT_REQUIRED` event to the normal durable
 callback outbox, and immediately attempts parent delivery. The root must
-consume that event and run the ordinary exact-worker replacement protocol; it
-must not wait for a status request or discover the failure by polling. If
+consume that event and run the exact-worker replacement protocol, not poll. If
 delivery is interrupted, the outbox remains retryable through normal delivery
 reconciliation. Never treat correction exhaustion as an unattended terminal
 ticket state.
