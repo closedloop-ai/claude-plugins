@@ -8,6 +8,7 @@ import io
 import json
 import os
 import plistlib
+import shlex
 import stat
 import subprocess
 import sys
@@ -303,16 +304,22 @@ class PermissionHookIsOptIn(unittest.TestCase):
         self.assertEqual((rec["session_id"], rec["tool_name"]), ("s1", "Bash"))
 
 
-def run_monitor(d, rows, cwd_map=None, ps_error=None):
+def run_monitor(d, rows, cwd_map=None, ps_error=None, *, dry=True, remote_output=None):
     def ps():
         if ps_error:
             raise ps_error
         return rows
+
+    def run(cmd, **kwargs):
+        if remote_output is not None and kwargs.get("shell") and cmd.startswith("ssh "):
+            return 0, remote_output, ""
+        return 1, "", "stubbed"
+
     out = io.StringIO()
     with mock.patch.object(mon, "ps_table", ps), \
             mock.patch.object(mon, "cwds", lambda pids: {p: (cwd_map or {}).get(p, "") for p in pids}), \
-            mock.patch.object(mon, "run", lambda *a, **k: (1, "", "stubbed")), \
-            mock.patch.object(sys, "argv", ["fleetops-monitor.py", d, "--dry-run", "--show"]), \
+            mock.patch.object(mon, "run", run), \
+            mock.patch.object(sys, "argv", ["fleetops-monitor.py", d, "--show", *(["--dry-run"] if dry else [])]), \
             mock.patch.dict(os.environ, {"FLEETOPS_PERMISSION_LOG": os.path.join(d, "no-permission-log.jsonl")}), \
             contextlib.redirect_stdout(out):
         mon.main()
@@ -382,7 +389,7 @@ class RemoteDispatchNotLocalLoad(unittest.TestCase):
     def test_local_test_commands_are_not_remote_dispatch(self):
         for a in ("node --test --test-concurrency=2 a.test.mjs", "pnpm exec vitest run",
                   "uv run --frozen pytest plugins/ -q", "/bin/zsh -c ssh-keygen; vitest run",
-                  "node /x/scripts/not-l2-run.sh-helper.mjs"):
+                  "node /x/scripts/not-l2-run.sh-helper.mjs", "claude -p 'Run node --test locally'"):
             self.assertFalse(mon.is_remote_dispatch(a), a)
 
     def test_monitor_cycle_ignores_l2_run_wrapper_but_flags_local_vitest(self):
@@ -397,6 +404,147 @@ class RemoteDispatchNotLocalLoad(unittest.TestCase):
         out = run_monitor(d, rows, {p: wt for p in ("11", "12", "13")})
         self.assertIn("LOCAL_HEAVY", out)
         self.assertIn("1 test/build process", out)
+
+    def test_cloud_dispatch_prompt_with_test_command_is_not_local_heavy(self):
+        wt = tmpdir(self)
+        d = tmpdir(self)
+        Path(d, "assignment.md").write_text(f"- LOCAL: test | yes\n- WRITER: w1 | claude-agent | {wt} | b\n")
+        command = 'claude -p "Call RemoteTrigger exactly once with this complete tool input: { \"prompt\": \"Run node --test a.test.mjs\" }"'
+        for args in (command, command.replace('"Call', 'Call', 1), f"/usr/local/bin/{command}"):
+            with self.subTest(args=args):
+                self.assertTrue(mon.is_remote_dispatch(args))
+                rows = [{"pid": "11", "cpu": 1.0, "lstart": "Mon Nov 30 11:18:22 2026", "args": args}]
+                self.assertNotIn("LOCAL_HEAVY", run_monitor(d, rows, {"11": wt}))
+
+
+class MissingWriterJobs(unittest.TestCase):
+    def test_live_assignment_writer_gets_the_grace_period_and_any_job_resolves_the_alert(self):
+        d = fleet_dir(self, f"- WRITER: w1 | claude-agent | {tmpdir(self)} | b\n")
+        cfg = fc.Config(d)
+        row = {"pid": "11", "cpu": 1.0, "lstart": "Mon Nov 30 11:18:22 2026", "args": "claude --agent-name w1"}
+        fleet_job.upsert(cfg, "other/source", writer="other", state="declared")
+        start = time.time()
+        for seconds, expected in ((0, False), (599, False), (600, True)):
+            with self.subTest(seconds=seconds), mock.patch.object(mon.time, "time", return_value=start + seconds):
+                self.assertEqual("WRITER_WITHOUT_JOBS w1" in run_monitor(d, [row], dry=False), expected)
+        fleet_job.upsert(cfg, "w1/source", writer="w1", state="finished")
+        self.assertNotIn("WRITER_WITHOUT_JOBS w1", run_monitor(d, [row], dry=False))
+        aid = fc.Alerts.alert_id("WRITER_WITHOUT_JOBS", "w1")
+        self.assertEqual(fc.Alerts(cfg).state[aid]["state"], "resolved")
+
+    def test_live_board_writer_has_its_own_clock_after_replacing_the_process(self):
+        program = tmpdir(self)
+        wt = tmpdir(self)
+        d = fleet_dir(self, f"- PROGRAM_DIR: {program}\n")
+        board = Path(program, "board.json")
+        board.write_text(json.dumps({"writers": {"w1": {"runtime": "codex", "worktree": wt}}}))
+        row = {"pid": "11", "cpu": 1.0, "lstart": "Mon Nov 30 11:18:22 2026", "args": "codex exec"}
+        start = time.time()
+        for seconds, pid, expected in ((0, "11", False), (601, "12", False), (1201, "12", True)):
+            with self.subTest(seconds=seconds), mock.patch.object(mon.time, "time", return_value=start + seconds):
+                row["pid"] = pid
+                self.assertEqual("WRITER_WITHOUT_JOBS w1" in run_monitor(d, [row], {pid: wt}, dry=False), expected)
+        self.assertNotIn("WRITER_WITHOUT_JOBS w1", run_monitor(d, [], dry=False))
+
+
+class CompletedCodexTurn(unittest.TestCase):
+    def test_codex_turn_liveness_and_one_completion_per_turn_without_a_worktree_pid(self):
+        program = Path(tmpdir(self))
+        d = fleet_dir(self, f"- PROGRAM_DIR: {program}\n- WRITER: w1 | codex | {tmpdir(self)} | b\n")
+        sessions = program / "sessions"
+        sessions.mkdir()
+        thread = "11111111-2222-4333-8444-555555555555"
+        state = sessions / "w1.json"
+        codex = Path(tmpdir(self))
+        rollouts = codex / "sessions" / "2026" / "12" / "12"
+        rollouts.mkdir(parents=True)
+        rollout = rollouts / f"rollout-2026-12-12T17-00-00-{thread}.jsonl"
+
+        def event(turn, kind):
+            with rollout.open("a") as stream:
+                stream.write(json.dumps({"type": "event_msg", "payload": {"type": kind, "turn_id": turn}}) + "\n")
+
+        def launch(turn):
+            state.write_text(json.dumps({"threadId": thread, "cwd": str(program),
+                                         "turns": [{"turnId": turn, "kind": "turn"}]}))
+            event(turn, "task_started")
+
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}):
+            launch("first")
+            for _ in range(2):
+                running = run_monitor(d, [], dry=False)
+                self.assertIn("'status': 'inProgress'", running)
+                self.assertNotIn("WRITER_EXITED", running)
+                self.assertNotIn("TURN_COMPLETED", running)
+            event("first", "task_complete")
+            for _ in range(2):
+                completed = run_monitor(d, [], dry=False)
+                self.assertIn("WARN   TURN_COMPLETED w1 turn first", completed)
+                self.assertNotIn("WRITER_EXITED", completed)
+            launch("second")
+            event("second", "turn_aborted")
+            self.assertNotIn("TURN_COMPLETED", run_monitor(d, [], dry=False))
+            launch("third")
+            event("third", "task_complete")
+            run_monitor(d, [], dry=False)
+        alerts = fc.Alerts(fc.Config(d))
+        completions = [a for a in alerts.pending() if a["kind"] == "TURN_COMPLETED"]
+        self.assertEqual({(a["subject"], a["severity"]) for a in completions},
+                         {("w1 turn first", "warn"), ("w1 turn third", "warn")})
+        opened = [json.loads(line) for line in Path(alerts.log).read_text().splitlines()]
+        self.assertEqual(sum(e["event"] == "open" and e.get("kind") == "TURN_COMPLETED" for e in opened), 2)
+
+
+class HostStackActivity(unittest.TestCase):
+    def test_remote_probe_checks_live_slot_pid_and_running_compose_containers(self):
+        directory = Path(tmpdir(self))
+        lock = directory / "e2e.lock"
+        lock.mkdir()
+        pid = lock / "pid"
+        pid.write_text(str(os.getpid()))
+        docker = directory / "docker"
+        docker.write_text("#!/bin/sh\n"
+                          '[ "$*" = "ps --filter status=running --filter label=com.docker.compose.project -q" ] || exit 2\n'
+                          'if [ -f compose-running ]; then echo container-id; fi\n')
+        docker.chmod(0o755)
+        cmd = ["sh", "-c", mon.REMOTE.replace("/tmp/cl-e2e.lock", shlex.quote(str(lock))), "probe", "/nonexistent", "0", ""]
+
+        def probe():
+            return subprocess.run(cmd, cwd=directory, env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}"},
+                                  capture_output=True, text=True, check=True).stdout
+
+        self.assertIn("BUSY E2E slot held", probe())
+        pid.write_text("99999999")
+        (directory / "compose-running").touch()
+        output = probe()
+        self.assertIn("BUSY running Compose project", output)
+        self.assertNotIn("BUSY E2E slot held", output)
+        (directory / "compose-running").unlink()
+        pid.unlink()
+        lock.rmdir()
+        self.assertNotIn("BUSY", probe())
+
+    def test_e2e_holder_and_compose_project_each_keep_host_busy_for_idle_and_placement(self):
+        for reason in ("E2E slot held", "running Compose project"):
+            with self.subTest(reason=reason):
+                d = fleet_dir(self, "- MACHINE: build-host | host\n- BACKEND: build-host | heavy | machine\n")
+                cfg = fc.Config(d)
+                start = time.time()
+                fleet_job.upsert(cfg, "w1/build", writer="w1", kind="lane", requires="heavy", state="ready", ready_at=fc.now_iso())
+                fc.save_json(os.path.join(cfg.state_dir, "memory.json"),
+                             {"writers": {}, "hosts": {"build-host": {"idle_since": start - 700}}})
+                slots = "LOAD 0.5 0.5 8\nSLOT 1 FREE\nSLOT 2 FREE\nSLOT 3 FREE\n"
+                with mock.patch.object(mon.time, "time", return_value=start + 700):
+                    busy = run_monitor(d, [], dry=False, remote_output=f"{slots}BUSY {reason}\nEND\n")
+                    self.assertIn(reason, busy)
+                    self.assertNotIn("HOST_IDLE", busy)
+                    self.assertNotIn("PLACEMENT_OPPORTUNITY", busy)
+                    idle = run_monitor(d, [], dry=False, remote_output=f"{slots}END\n")
+                    self.assertNotIn("HOST_IDLE", idle)
+                    self.assertIn("PLACEMENT_OPPORTUNITY w1/build", idle)
+                with mock.patch.object(mon.time, "time", return_value=start + 1300):
+                    idle = run_monitor(d, [], remote_output=f"{slots}END\n")
+                    self.assertIn("HOST_IDLE build-host", idle)
 
 
 class AckIsNotADisposition(unittest.TestCase):

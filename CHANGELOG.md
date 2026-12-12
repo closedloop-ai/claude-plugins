@@ -4,6 +4,21 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.163
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 27 words shorter than v1.1.162. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- Fleet home prints setup commands for missing or stale fleetops and flags legacy LaunchAgents or standing teammates. LaunchAgent loading remains the operator's step.
+- Fleetops warns after ten minutes without jobs for a live writer and when a Codex writer completes a new turn.
+
+#### Fixed
+
+- Fleet home reads LaunchAgent probe output through the shared command capture adapter.
+- Claude cloud dispatch prompts no longer trigger local heavy-work alerts.
+- Hosts with an active E2E slot or running Compose project no longer appear idle or eligible for placement.
+
 ### vibe v1.1.162
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 6 words shorter than v1.1.161. The count excludes the generated ClosedLoop edition.
