@@ -593,12 +593,6 @@
    "reason": "missing arguments"
   },
   {
-   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:60563ee92718",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "board bookkeeping refuses without a verified PR state or quoted ruling"
-  },
-  {
    "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:d434a5f9cf01",
    "class": "USAGE",
    "reason": "missing arguments"
@@ -1236,12 +1230,6 @@
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e15dc5d743ac",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e2a7776b4910",
    "class": "POLICY",
    "status": "pending",
    "reason": "lane recording refused over evidence or ruling requirements"
