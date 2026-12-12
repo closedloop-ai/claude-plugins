@@ -215,8 +215,25 @@ function workloadProblems(workload, comparison, git) {
   return problems;
 }
 
-/** Evaluate recorded measurements and explain missing cells for reviewed offline statements. */
-function costEvidence(cost, workload, comparison, requiredFlag) {
+const UTILITY = /^\s*(?:SET(?:\s+LOCAL)?|RESET|SHOW)\b[^;]*;?\s*$/i;
+
+/** Read a statement's single-line `sql` anchor: present at head, and whether any base file contains it. */
+function anchor(git, comparison, statement) {
+  const text = statement.sql;
+  if (!nonempty(text) || /[\r\n]/.test(text)) return {};
+  let head = "";
+  try { head = git("show", `${comparison.head}:${statement.file}`); } catch { /* A missing head file has no anchor. */ }
+  if (!head.includes(text)) return {};
+  try { git("grep", "-F", "-q", "-e", text, comparison.base, "--"); }
+  catch (error) {
+    if (error.status !== 1) throw new Error("database gate could not search the base revision");
+    return { utility: UTILITY.test(text), onBase: false };
+  }
+  return { utility: UTILITY.test(text), onBase: true };
+}
+
+/** Evaluate recorded measurements and explain cells that cannot run at a revision or flag state. */
+function costEvidence(cost, workload, comparison, requiredFlag, git) {
   const measurements = Array.isArray(cost?.measurements) ? cost.measurements : [];
   const valid = sameRevision(cost, comparison) && nonempty(cost.seed) && cost.seedScale === "production"
     && nonempty(cost.seedEvidence) && nonempty(cost.run) && nonempty(cost.runEvidence) && nonempty(cost.flag)
@@ -227,19 +244,23 @@ function costEvidence(cost, workload, comparison, requiredFlag) {
   for (const statement of workload.statements) {
     const { id, benchmark, file, callers } = statement;
     const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
+    const { utility = false, onBase = true } = anchor(git, comparison, statement);
     for (const version of ["base", "head"]) {
       const field = version === "base" ? "baseApplicability" : "flagApplicability";
       for (const flagState of ["off", "on"]) {
         const cells = measurements.filter(item => item?.statement === id && item.version === version && item.flagState === flagState);
-        if (!cells.length && offline && nonempty(statement[field])) {
-          notApplicable.push({ statement: id, version, flagState, status: "N/A", reason: statement[field] });
+        const exempt = version === "base" && !onBase ? "baseApplicability"
+          : flagState === "off" && statement.flagGated === true ? "flagApplicability"
+          : offline ? field : null;
+        if (!cells.length && exempt && nonempty(statement[exempt])) {
+          notApplicable.push({ statement: id, version, flagState, status: "N/A", reason: statement[exempt] });
           continue;
         }
         const cell = cells[0];
         if (!valid || cells.length !== 1 || !sameRevision(cell, comparison) || cell.seed !== cost.seed || cell.run !== cost.run || cell.flag !== cost.flag
             || cell.benchmark !== benchmark || !number(cell.elapsedMs) || cell.elapsedMs === 0
-            || !Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])) {
-          const reason = offline && !cells.length ? `, or a non-empty ${field} reason` : "";
+            || (!utility && (!Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])))) {
+          const reason = exempt && !cells.length ? `, or a non-empty ${exempt} reason` : "";
           problems.push(`${id}: missing or stale ${version} flag ${flagState} EXPLAIN and timing${reason}`);
         }
       }
@@ -252,8 +273,9 @@ function costEvidence(cost, workload, comparison, requiredFlag) {
 export function checkDatabaseChange({ workload, cost, requiredFlag, comparison = null, ...input }) {
   comparison ??= classifyDatabaseChange(input);
   if (!comparison.changes.length) return { ...comparison, problems: [], costProblems: [] };
-  const problems = workloadProblems(workload, comparison, input.git ?? localGit(input.worktree));
-  const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag);
+  const git = input.git ?? localGit(input.worktree);
+  const problems = workloadProblems(workload, comparison, git);
+  const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag, git);
   return { ...comparison, problems: [...problems, ...measurements.problems], costProblems: measurements.problems,
     notApplicable: measurements.notApplicable, ...(cost?.applicability !== undefined ? { costApplicability: cost.applicability } : {}) };
 }
