@@ -108,10 +108,15 @@ def dependency(j, by_id):
     return waiting_on, (max(stamps, key=parse_iso) if stamps else None)
 
 
-def route(cfg, snapshot=None):
+def host_stack_activity(value: dict) -> list[str]:
+    """Give idle detection and placement the same evidence of active E2E work."""
+    return value.get("stack_activity") or (["E2E processes active"] if value.get("e2e", 0) > 0 else [])
+
+
+def route(cfg, snapshot=None, *, records=None):
     snap = snapshot or load_json(os.path.join(cfg.state_dir, "snapshot.json"), {})
     hosts = {o["probe"].split(":", 1)[1]: o for o in snap.get("observations", []) if o["probe"].startswith("host:")}
-    by_id = {j["id"]: j for j in jobs(cfg)}
+    by_id = {j["id"]: j for j in (jobs(cfg) if records is None else records)}
     running = [j for j in by_id.values() if j["state"] == "running"]
     exc = exceptions(cfg)
     report = []
@@ -144,6 +149,8 @@ def route(cfg, snapshot=None):
                     free = sum(1 for s in slots if s["state"] == "FREE")
                     held = [s for s in slots if s["state"] in ("HELD", "INITIALIZING", "STALE")]
                     cap = f"{free}/{len(slots)} slots free"
+                    if activity := host_stack_activity(o["value"]):
+                        why.extend(activity)
                     if "exclusive" in req and held:
                         why.append(f"exclusive needs the whole machine; {len(held)} slot(s) held")
                     elif free == 0:
@@ -163,13 +170,14 @@ def route(cfg, snapshot=None):
     return report
 
 
-def route_findings(cfg, snapshot, writer_procs):
+def route_findings(cfg, snapshot, writer_procs, *, records=None):
     """Monitor hook: PLACEMENT_OPPORTUNITY and MISSING_LAUNCH, from the computed route, not from prose."""
     out = []
     snap_hosts = {o["probe"].split(":", 1)[1]: o for o in (snapshot or {}).get("observations", []) if o["probe"].startswith("host:")}
     btype = {b["name"]: b["type"] for b in backends(cfg)}
-    for j in jobs(cfg, ("running",)):
-        if btype.get(j["backend"]) != "machine" or not j["started_at"]:
+    records = jobs(cfg) if records is None else records
+    for j in records:
+        if j["state"] != "running" or btype.get(j["backend"]) != "machine" or not j["started_at"]:
             continue
         o = snap_hosts.get(j["backend"])
         if not o or o["status"] != "ok":
@@ -178,7 +186,7 @@ def route_findings(cfg, snapshot, writer_procs):
         if (time.time() - parse_iso(j["started_at"])) / 60 >= 3 and not any(j["writer"] in w or j["id"] in w for w in owners):
             out.append(("JOB_NOT_RUNNING", j["id"], "urgent",
                         f"recorded running on {j['backend']} since {j['started_at'][11:16]}, but no {j['backend']} slot holder belongs to {j['writer']} (ended or died: read its status, then record finished/failed)"))
-    for r in route(cfg, snapshot):
+    for r in route(cfg, snapshot, records=records):
         j = r["job"]
         if not r["runnable"] or not r["runnable_since"]:
             continue
