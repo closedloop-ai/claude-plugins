@@ -11,6 +11,7 @@ import re
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,13 +39,31 @@ while [ "$n" -le "$S" ]; do
   n=$((n+1))
 done
 if [ -n "$E" ]; then echo "E2E $(pgrep -f "$E" | wc -l | tr -d ' ')"; fi
+# machine-stack-slot.mjs and e2e-slot.sh share this lock. The old shell
+# publishes a pid; a structured Vibe lease can outlive its launcher.
+if [ -d /tmp/cl-e2e.lock ]; then
+  p=$(cat /tmp/cl-e2e.lock/pid 2>/dev/null)
+  case "$p" in
+    ''|*[!0-9]*) echo "BUSY E2E slot held" ;;
+    *) if ps -p "$p" >/dev/null 2>&1; then echo "BUSY E2E slot held"; fi ;;
+  esac
+fi
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin"
+if command -v docker >/dev/null 2>&1; then
+  if compose=$(docker ps --filter status=running --filter label=com.docker.compose.project -q); then
+    if [ -n "$compose" ]; then echo "BUSY running Compose project"; fi
+  else
+    echo COMPOSE_ERROR
+  fi
+fi
 echo END
 '''
 
 
 MONITOR_KINDS = {"LOCAL_HEAVY", "UNBOUNDED_TESTS", "STALE_LOCK", "TIMING_OVERLAP", "HOST_IDLE", "WRITER_EXITED", "QUIET_WRITER",
                  "PROBE_FAILED", "PLACEMENT_OPPORTUNITY", "MISSING_LAUNCH", "CAPABILITY_RECHECK", "NEW_CLAUDE", "JOB_NOT_RUNNING",
-                 "PERMISSION_WAIT"}
+                 "PERMISSION_WAIT", "WRITER_WITHOUT_JOBS"}
+WRITER_JOB_GRACE_S = 600
 
 
 def born(path):
@@ -64,9 +83,9 @@ def probe_remote(cfg, name, host, e2e):
     def fn():
         cmd = f"ssh -o BatchMode=yes -o ConnectTimeout=8 {host} 'sh -s -- {ldir} {slots} \"{noself(e2e) if e2e else ''}\"' <<'EOF'\n{REMOTE}\nEOF"
         rc, out, err = run(cmd, timeout=25, shell=True)
-        if rc != 0 or "END" not in out:
+        if rc != 0 or "END" not in out.splitlines():
             raise RuntimeError(f"ssh rc={rc} {err.strip()[:200]}")
-        v: dict[str, Any] = {"slots": []}
+        v: dict[str, Any] = {"slots": [], "stack_activity": []}
         for line in out.splitlines():
             f = line.split()
             if not f:
@@ -82,6 +101,10 @@ def probe_remote(cfg, name, host, e2e):
                 v["slots"].append(s)
             elif f[0] == "E2E":
                 v["e2e"] = int(f[1])
+            elif f[0] == "BUSY":
+                v["stack_activity"].append(line.removeprefix("BUSY "))
+            elif f[0] == "COMPOSE_ERROR":
+                raise RuntimeError(f"could not read running Compose projects: {err.strip()[:200]}")
         return v
     return probe(f"host:{name}", fn)
 
@@ -161,11 +184,15 @@ def allowed_single_node_test(procs):
 
 
 REMOTE_DISPATCH_RE = re.compile(r"^(?:\S*/)?ssh\s|(?:^|[\s/'\"])l2-run\.sh(?:\s|['\"]|$)")
+CLOUD_DISPATCH_RE = re.compile(r"""^(?:\S*/)?claude\s+-p\s+['"]?Call RemoteTrigger exactly once\b""")
+CODEX_PROCESS = re.compile(r"^(?:\S*/)?codex(?:\s|$)")
+CLAUDE_PRINT_PROCESS = re.compile(r"^(?:\S*/)?claude\s+(?:--print|-p)(?:\s|$)")
 
 
 def is_remote_dispatch(args):
-    """An ssh client, the l2-run.sh wrapper or a shell -c wrapper that calls it holds the remote test command in its argv; it is not local load."""
-    return bool(REMOTE_DISPATCH_RE.search(args.strip()))
+    """Recognize remote launchers whose arguments can contain test commands that run elsewhere."""
+    command = args.strip()
+    return bool(REMOTE_DISPATCH_RE.search(command) or CLOUD_DISPATCH_RE.match(command))
 
 
 def writer_liveness(ps_ok, pid, ever_seen):
@@ -175,6 +202,73 @@ def writer_liveness(ps_ok, pid, ever_seen):
     if pid:
         return "seen"
     return "exited" if ever_seen else "absent"
+
+
+def board_writers(program):
+    """Read active local board writers for process matching; assignment entries take precedence."""
+    try:
+        with open(os.path.join(program, "board.json")) as stream:
+            board = json.load(stream)
+    except FileNotFoundError:
+        return {}
+    return {name: [name, row.get("runtime") or "codex", row.get("worktree")]
+            for name, row in (board.get("writers") or {}).items() if isinstance(row, dict)
+            and row.get("where") != "remote" and not row.get("retiredAt")
+            and str(row.get("status", "")).strip().upper() != "DONE"}
+
+
+def missing_writer_jobs(memo, live_writers, declared_writers, now):
+    """Track a verified run of missing jobs for each live process, resetting on restarts or declarations."""
+    previous = memo.get("missing_jobs", {})
+    current, findings = {}, []
+    for name, identity in live_writers.items():
+        if name in declared_writers:
+            continue
+        saved = previous.get(name, {})
+        since = saved["since"] if saved.get("identity") == identity else now
+        current[name] = {"identity": identity, "since": since}
+        if now - since >= WRITER_JOB_GRACE_S:
+            findings.append(("WRITER_WITHOUT_JOBS", name, "warn",
+                             f"live for {int((now - since) / 60)} min without declared jobs; declare them with fleet_job.py expand --writer {name} --writer-kind <kind>"))
+    memo["missing_jobs"] = current
+    return findings
+
+
+def completed_codex_turn(program: str, writer: str) -> str | None:
+    """Bind the fleet writer's last launched turn to its Codex completion record."""
+    if not re.fullmatch(r"[\w-][\w.-]*", writer):
+        return None
+    state = load_json(os.path.join(program, "sessions", f"{writer}.json"), {})
+    turns = state.get("turns") or []
+    if not turns:
+        return None
+    turn = turns[-1]
+    turn_id, thread = turn.get("turnId"), state.get("threadId")
+    if not isinstance(turn_id, str) or not turn_id:
+        return None
+    if "status" in turn:
+        return turn_id if turn["status"] == "completed" else None
+    if not isinstance(thread, str) or not re.fullmatch(r"[\da-fA-F-]{36}", thread):
+        return None
+    # fleet.sh saves turn identity when it launches. Codex writes the actual
+    # outcome at the tail of the matching thread's rollout.
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    for rollout in (home / "sessions").glob(f"*/*/*/rollout-*-{thread}.jsonl"):
+        with rollout.open("rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, end - 256 * 1024))
+            for line in reversed(stream.read().splitlines()):
+                if b'"event_msg"' not in line or not any(token in line for token in
+                        (b'"task_complete"', b'"turn_complete"', b'"turn_aborted"', b'"task_started"', b'"turn_started"')):
+                    continue
+                try:
+                    row = json.loads(line)
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if row.get("type") == "event_msg":
+                    event = row.get("payload") or {}
+                    return turn_id if event.get("turn_id") == turn_id and event.get("type") in ("task_complete", "turn_complete") else None
+    return None
 
 
 def main():
@@ -208,7 +302,12 @@ def cycle(cfg, dry):
     obs.append(pst)
     rows = pst["value"] or []
     load1, load5, _ = os.getloadavg()
-    writers = [Config.parts(w) for w in cfg.all("WRITER")]
+    program = Config.path(cfg.one("PROGRAM_DIR")) or os.path.dirname(cfg.dir)
+    board = probe("writers:board", lambda: board_writers(program))
+    obs.append({**board, "value": len(board["value"] or {})})
+    writers = board["value"] or {}
+    writers.update((w[0], w) for line in cfg.all("WRITER") if len(w := Config.parts(line)) >= 2)
+    writers = list(writers.values())
     wts = {w[0]: Config.path(w[2]) for w in writers if len(w) > 2}
     tests = [r for r in rows if TEST_RE.search(r["args"]) and "fleetops" not in r["args"] and not is_remote_dispatch(r["args"])]
     tcwd = probe("local:test-cwds", lambda: cwds([r["pid"] for r in tests]))
@@ -241,7 +340,9 @@ def cycle(cfg, dry):
         name, host, e2e = p[0], p[1], (p[2] if len(p) > 2 else "")
         o = probe_remote(cfg, name, host, e2e)
         obs.append(o)
+        hm = memo["hosts"].setdefault(name, {})
         if o["status"] != "ok":
+            hm.pop("idle_since", None)
             continue
         v = o["value"]
         held = [s for s in v["slots"] if s["state"] == "HELD"]
@@ -253,10 +354,9 @@ def cycle(cfg, dry):
         if timing and (others or v.get("e2e", 0) > 0):
             find("TIMING_OVERLAP", f"{name} {timing[0]['owner']}", "urgent",
                  f"timing run {timing[0]['owner']} shares {name} with {others or ''} e2e={v.get('e2e', 0)}")
-        hm = memo["hosts"].setdefault(name, {})
-        if v["slots"] and not held:
-            hm.setdefault("idle_since", time.time())
-            mins = (time.time() - hm["idle_since"]) / 60
+        if v["slots"] and all(s["state"] == "FREE" for s in v["slots"]) and not fleet_job.host_stack_activity(v):
+            hm.setdefault("idle_since", t0)
+            mins = (t0 - hm["idle_since"]) / 60
             if mins >= idle_min:
                 find("HOST_IDLE", name, "warn", f"all {len(v['slots'])} heavy slots free for {int(mins)} min")
         else:
@@ -276,20 +376,30 @@ def cycle(cfg, dry):
                 continue
             if time.time() - (r_.get("at") or 0) < 7200:
                 preq.append(r_)
+    # Resolve process working directories once for the entire board.
+    candidates = [r for r in rows if (CODEX_PROCESS.search(r["args"]) or CLAUDE_PRINT_PROCESS.search(r["args"]))
+                  and not is_remote_dispatch(r["args"])] if any(wts.values()) else []
+    writer_cwds = cwds([r["pid"] for r in candidates])
+    live_writers = {}
     for w in writers:
         wname, rt, wt = w[0], w[1], Config.path(w[2]) if len(w) > 2 else None
+        if rt.startswith("codex"):
+            completion = probe(f"writer:{wname}:turn", lambda: completed_codex_turn(program, wname))
+            obs.append(completion)
+            if turn_id := completion["value"]:
+                # A one-shot inbox event stays open until acknowledged, even if
+                # another turn has already started at the next monitor cycle.
+                find("TURN_COMPLETED", f"{wname} turn {turn_id}", "warn", f"{wname} completed a Codex turn; read its result")
         pid, cpu = None, None
-        if rt.startswith("claude-agent"):
+        hit = []
+        if rt == "claude" or rt.startswith("claude-agent"):
             hit = [r for r in rows if re.search(rf"--agent-name {re.escape(wname)}(\s|$)", r["args"])]
-            if hit:
-                pid, cpu = hit[0]["pid"], hit[0]["cpu"]
-        elif wt:
-            pat = "codex" if rt.startswith("codex") else "claude --print"
-            cands = [r for r in rows if pat in r["args"]]
-            cw = cwds([r["pid"] for r in cands]) if cands else {}
-            hit = [r for r in cands if cw.get(r["pid"]) == wt]
-            if hit:
-                pid, cpu = hit[0]["pid"], hit[0]["cpu"]
+        if not hit and wt and not rt.startswith("claude-agent"):
+            pattern = CODEX_PROCESS if rt.startswith("codex") else CLAUDE_PRINT_PROCESS
+            hit = [r for r in candidates if writer_cwds.get(r["pid"]) == wt and pattern.search(r["args"])]
+        if hit:
+            pid, cpu = hit[0]["pid"], hit[0]["cpu"]
+            live_writers[wname] = [pid, hit[0]["lstart"]]
         act = probe(f"writer:{wname}:worktree", lambda: worktree_activity(wt))
         tr = probe(f"writer:{wname}:transcript", lambda: transcript_for(tdir, wname))
         obs += [act, tr]
@@ -363,8 +473,14 @@ def cycle(cfg, dry):
         obs.append(nc)
         for h in nc["value"] or []:
             find("NEW_CLAUDE", h.split(" at ")[0], "warn", f"{h}, after the {Config.parts(cut)[0]} ruling that new workers launch as Codex")
-    wprocs = {o["probe"].split(":")[1]: (o["value"] or {}).get("pid") for o in obs if o["probe"].endswith(":process")}
-    rt = probe("jobs:route", lambda: fleet_job.route_findings(cfg, {"observations": obs}, wprocs))
+    def job_findings():
+        records = fleet_job.jobs(cfg)
+        findings = fleet_job.route_findings(cfg, {"observations": obs}, live_writers, records=records)
+        return findings + missing_writer_jobs(memo, live_writers, {j["writer"] for j in records}, t0)
+
+    rt = probe("jobs:route", job_findings)
+    if rt["status"] != "ok":
+        memo.pop("missing_jobs", None)
     obs.append({**rt, "value": len(rt["value"] or [])})
     for f in rt["value"] or []:
         find(*f)

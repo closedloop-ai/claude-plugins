@@ -18,6 +18,8 @@ import re
 import shlex
 import shutil
 import sys
+from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENTS = (("monitor", "fleetops-monitor.py", (), 60), ("ci", "ci_verdict.py", ("poll",), 120), ("health", "fleetops-health.py", (), 60))
@@ -72,6 +74,34 @@ def install_scripts(fleetops_dir):
     return bindir
 
 
+def installed_agents(fleetops_dir: str, launch_dir: str) -> dict:
+    """Read this program's plists and preserve its installed label prefix when staging replacements."""
+    directory = Path(fleetops_dir).resolve()
+    scripts = {script for _, script, _, _ in AGENTS} | {"fleetops-tick.sh", "fleetops-landscape.sh"}
+    legacy, prefixes = [], set()
+    for file in sorted(Path(launch_dir).glob("*.plist")):
+        try:
+            with file.open("rb") as stream:
+                agent = plistlib.load(stream)
+        except (OSError, ValueError, ExpatError, plistlib.InvalidFileException):
+            continue
+        if not isinstance(agent, dict) or not isinstance(agent.get("ProgramArguments"), list):
+            continue
+        args = [Path(arg).resolve() for arg in agent["ProgramArguments"] if isinstance(arg, str) and os.path.isabs(arg)]
+        if directory not in args and not any(directory in arg.parents for arg in args):
+            continue
+        script = next((arg for arg in args if arg.name in scripts), None)
+        if not script:
+            continue
+        if script.parent != directory / "bin":
+            legacy.append(file.name)
+        label = agent.get("Label", file.stem)
+        prefix, _, role = label.rpartition(".") if isinstance(label, str) else ("", "", "")
+        if LABEL.fullmatch(prefix) and role in {"monitor", "ci", "health"}:
+            prefixes.add(prefix)
+    return {"legacy": legacy, "prefix": next(iter(prefixes)) if len(prefixes) == 1 else None}
+
+
 def hook_entry(fleetops_dir, python):
     command = shlex.join([python, os.path.join(fleetops_dir, "bin", "permission-observe.py")])
     return {"hooks": {"PermissionRequest": [{"matcher": ".*", "hooks": [{"type": "command", "command": command, "timeout": 3}]}]}}
@@ -81,6 +111,9 @@ def main(argv):
     def opt(k, d=None):
         return argv[argv.index(k) + 1] if k in argv else d
 
+    if len(argv) == 3 and argv[0] == "inspect-launchagents":
+        print(json.dumps(installed_agents(argv[1], argv[2])))
+        return 0
     if len(argv) < 2 or argv[0] not in ("launchagents", "permission-hook"):
         print(__doc__)
         return 2
