@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.157
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.156. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- The database change gate also accepts a reasoned not-applicable base cell for a statement marked `baseReachable: false` when no declared caller's entry point reaches its file at the base revision, and not-applicable flag-on cells for a statement marked `flagOffOnly: true` (shown for review). A statement marked both flagGated and flagOffOnly is a manifest problem.
+
+
 ### vibe v1.1.156
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 1 words shorter than v1.1.155. The count excludes the generated ClosedLoop edition.
