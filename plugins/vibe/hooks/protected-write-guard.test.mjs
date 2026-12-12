@@ -287,6 +287,17 @@ test("AC-4: local-plans.mjs write is admitted only when --worktree is this sessi
   }
 });
 
+test("local-plans.mjs append is admitted only when --worktree is this session's own worktree", (t) => {
+  const { base, worktree, runIn } = sessionFixture(t);
+  const other = path.join(base, "checkout", ".claude", "worktrees", "vibe-iss-2");
+  git(path.join(base, "checkout"), ["worktree", "add", "-b", "vibe/iss-2", other]);
+  const script = "node plugins/vibe/skills/vibe/scripts/local-plans.mjs append";
+  const command = (target) => `${script} --worktree '${target}' --from /tmp/entry.md`;
+  assert.equal(decision(runIn("PreToolUse", "Bash", { command: command(worktree) })), null);
+  assert.match(decision(runIn("PreToolUse", "Bash", { command: command(other) }))?.permissionDecisionReason ?? "",
+    /protected-write guard: local-plans\.mjs append must name this session's own worktree/);
+});
+
 test("hook-checked Bash write forms deny protected destinations", (t) => {
   const { base, worktree } = fixture(t);
   for (const command of [

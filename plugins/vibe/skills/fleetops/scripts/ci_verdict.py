@@ -27,6 +27,7 @@ PYTEST_FAILED = re.compile(r"(\d+) (?:failed|errors?)\b")
 ANSI = re.compile(r"(\x1b|\^\[)\[[0-9;]*m")
 TS = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 REMOTE_REPO = re.compile(r"[:/]([^/:\s]+)/([^/\s]+?)(?:\.git)?/?$")
+MERGE_CHECKOUT = re.compile(r"HEAD is now at ([0-9a-f]{7,40}) Merge ([0-9a-f]{40}) into [0-9a-f]{40}")
 SETUP_STEPS = re.compile(r"^(Set up job|Complete job|Post .*|Checkout.*|Setup .*|Install dependencies|Fetch .*)$")
 
 
@@ -41,8 +42,9 @@ def split_lines(text):
 
 
 def judge(text, head=None, expect_node_test_files=None, check_only=False):
-    """check_only: a lint/typecheck lane with no test summary passes on a completed job whose own steps exited 0."""
-    head_seen, reasons, checkout_err = None, [], []
+    """check_only: a lint/typecheck lane with no test summary passes on a completed job whose own steps exited 0.
+    A pull_request run checks out GitHub's merge commit; either that commit or the head it merges is the expected head."""
+    head_seen, merge_seen, reasons, checkout_err = None, None, [], []
     steps, completed = set(), False
     tasks, failed_tasks, tests_failed, node_fail, node_files, exits = [], [], 0, 0, None, []
     summaries = 0
@@ -50,8 +52,11 @@ def judge(text, head=None, expect_node_test_files=None, check_only=False):
         steps.add(step)
         completed = completed or (step == "Complete job" and "Cleaning up orphan processes" in msg)
         if "checkout" in step.lower() and head_seen is None:
+            merge = MERGE_CHECKOUT.search(msg)
             m = re.search(r"git checkout --progress --force ([0-9a-f]{40})", msg) or re.search(r"HEAD is now at ([0-9a-f]{7,40})", msg)
-            if m:
+            if merge:
+                merge_seen, head_seen = merge.group(1), merge.group(2)
+            elif m:
                 head_seen = m.group(1)
         if "checkout" in step.lower() and "##[error]" in msg:
             checkout_err.append(msg.split("##[error]", 1)[1][:160])
@@ -85,8 +90,10 @@ def judge(text, head=None, expect_node_test_files=None, check_only=False):
             exits.append(f"{step or 'a step'} exited {m.group(1)}")
     if checkout_err:
         return {"verdict": "EVIDENCE_MISSING", "head": head_seen, "reasons": [f"checkout failed: {checkout_err[-1]}"]}
-    if head and head_seen and not (head_seen.startswith(head[:len(head_seen)]) or head.startswith(head_seen[:len(head)])):
-        return {"verdict": "WRONG_HEAD", "head": head_seen, "reasons": [f"checked out {head_seen}, expected {head}"]}
+    if head and head_seen and not any(seen.startswith(head[:len(seen)]) or head.startswith(seen[:len(head)])
+                                      for seen in (head_seen, merge_seen) if seen):
+        seen = f"merge commit {merge_seen} of {head_seen}" if merge_seen else head_seen
+        return {"verdict": "WRONG_HEAD", "head": head_seen, "reasons": [f"checked out {seen}, expected {head}"]}
     reasons += [f"Failed: {t}" for t in failed_tasks]
     reasons += [f"turbo tasks {s}/{t} successful" for s, t in tasks if s < t]
     if tests_failed:
