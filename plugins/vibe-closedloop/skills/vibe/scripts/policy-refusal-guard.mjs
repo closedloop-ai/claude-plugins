@@ -154,7 +154,7 @@ export function readBaseline(file = BASELINE_FILE) {
 export function baselineProblems(sites, baseline) {
   const listed = new Map(baseline.entries.map((entry) => [entry.key, entry]));
   const policy = sites.filter((site) => site.class === RefusalClass.Policy);
-  const found = new Set(policy.map((site) => site.key));
+  const found = new Set(sites.map((site) => site.key));
   return {
     unlisted: policy.filter((site) => !listed.has(site.key)),
     stale: baseline.entries.filter((entry) => !found.has(entry.key)),

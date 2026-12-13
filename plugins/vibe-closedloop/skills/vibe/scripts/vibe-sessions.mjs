@@ -110,6 +110,7 @@
 // Every command prints one JSON object on stdout. Errors print
 // {"ok":false,"error":...} and exit non-zero.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -284,7 +285,7 @@ async function run(command) {
       return { mainSync: runFleetMainSync(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),
         owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") }) };
     case "main-sync-push":
-      refuseLateMigrations(requireOption("worktree"));
+      adviseLateMigrations(requireOption("worktree"));
       return { mainSync: pushMainSync(await readMainSyncInput(requireOption("worktree"))) };
     case "main-sync-share":
       return { mainSync: admitMainSyncShare(await readMainSyncInput(requireOption("worktree"))) };
@@ -736,28 +737,26 @@ function recordFrozenStoryMove() {
   const cites = requireOption("criterion").trim();
   const record = requireRecord(worktree);
   const live = liveTicketCriteria(worktree, record);
-  if (!live) {
-    throw new Error("No current read of the session's live ticket is saved, so the criterion cannot be checked; the ticket worker saves it first.");
-  }
+
   // The story's IDs come from the file at the base the inventory compares with; a criterion may name either.
   let base;
   try { base = git(worktree, ["show", `${currentBaseCommit(worktree, record)}:${paths[0]}`]); } catch { base = undefined; }
-  const { criterion, problem } = moveCriterion(live.criteria, cites, storyNames(paths[0], base), live.ticket);
-  if (problem) throw new Error(`The frozen story move is refused: ${problem}.`);
+  const { criterion, problem } = live ? moveCriterion(live.criteria, cites, storyNames(paths[0], base), live.ticket)
+    : { problem: "no current read of the session's live ticket is saved" };
+  if (problem) policyAdvisory({ code: "FROZEN_MOVE_UNVERIFIED", worktree, found: problem,
+    suggest: "refresh the live-ticket read and record a current criterion that names this story" });
   const now = new Date().toISOString();
-  const frozenStoryMoves = [
-    ...(record.frozenStoryMoves ?? []).filter((entry) => entry.path !== paths[0]),
-    { path: paths[0], ticket: live.ticket, cites, text: criterion.text, recordedAt: now },
-  ];
+  const existing = record.frozenStoryMoves ?? [];
+  const move = { path: paths[0], ticket: live?.ticket ?? record.liveTicket, cites, text: criterion?.text, recordedAt: now };
+  const frozenStoryMoves = problem ? existing : [...existing.filter((entry) => entry.path !== move.path), move];
   const updated = { ...record, frozenStoryMoves, lastActiveAt: now };
   writeVibeSessionRecord(worktree, updated);
-  return { worktree, ...updated };
+  return { worktree, ...updated, ...(problem ? { frozenStoryMove: { ...move, verification: "unverified", reason: problem } } : {}) };
 }
 
-/** Refuses a push while a branch migration sorts before main's newest one (`migration-order.mjs`). */
-function refuseLateMigrations(worktree) {
-  const { problems } = migrationOrderProblems(worktree);
-  if (problems.length > 0) {
-    throw new MainSyncError(`Nothing was pushed: ${problems.join("; ")}`, "NEEDS_CHANGE");
-  }
+/** Flag migration ordering gaps before the exact-source push. */
+function adviseLateMigrations(worktree) {
+  const { checked, problems, reason } = migrationOrderProblems(worktree);
+  if (!checked || problems.length) policyAdvisory({ code: "MIGRATION_ORDER_UNVERIFIED", worktree, found: reason ?? problems.join("; "),
+    suggest: "renumber branch migrations after the newest migration on main before applying them" });
 }

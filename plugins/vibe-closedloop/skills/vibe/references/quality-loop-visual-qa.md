@@ -144,8 +144,8 @@ differences that come from main are not reviewed as the ticket's.
 Use the fleet capture slot when working in a fleet so validation on the same host
 waits until the capture ends. Outside a fleet, before any capture of more than one state, run
 `scripts/capture-guard.mjs begin`, and `end` with the capture's exit status
-after it. It refuses a main commit already captured
-for the ticket, a second main baseline, and a capture over 240 shots or about
-20 minutes, unless an operator ruling recorded for that ticket overrides it.
-It only refuses; it never asks for a capture.
+after it. Repeat baselines and captures over 240 shots or about 20 minutes
+warn and record an advisory, and the capture continues. A matching recorded
+ruling can account for its baseline or budget finding. An unresolvable ref
+exits 79.
 <!-- end: when-to-capture -->

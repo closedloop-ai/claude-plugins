@@ -16,6 +16,7 @@ import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
+import { policyAdvisory } from "./policy-advisory.mjs";
 import { HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
 
 export const CLOUD_PORT_RANGE_UNAVAILABLE = "CLOUD_PORT_RANGE_UNAVAILABLE";
@@ -178,7 +179,8 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     if (lane.containerPnpm || (lane.cloudE2E && isManagedWebLane(lane))) capabilities.push("dockerBootstrap");
     else if (lane.cloudE2E) capabilities.push("display");
     const needsEnv = ordinary && commands.some((command) => API_TEST?.test(command));
-    if (needsEnv) capabilities.push("nonRoot");
+    if (needsEnv || lane.ciRuntime) capabilities.push("nonRoot");
+    if (lane.ciRuntime?.services) capabilities.push("dockerBootstrap");
     return { ...lane, prerequisites: { packages: ordinary ? packages : [], capabilities: [...new Set(capabilities)],
       env: needsEnv ? { kind: "api-test" } : null } };
   });
@@ -354,6 +356,18 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   const batch = supportsHostBatches(host);
   const recoverInterrupted = supportsInterruptedOutput(host);
   const managedReporter = protocol("HOST_MACHINE_OUTCOME_PROTOCOL");
+  const ciRuntime = lanes.some(lane => lane.ciRuntime) && protocol("HOST_CI_RUNTIME_PROTOCOL");
+  if (!ciRuntime) {
+    for (const { ciRuntime: step } of lanes.filter(lane => lane.ciRuntime?.services)) {
+      policyAdvisory({ code: "CLOUD_CI_SERVICES_UNAVAILABLE", found: "the pinned cloud host lacks CI runtime support",
+        suggest: `GitHub Actions workflow ${step.file}, job ${step.job}, at the validation commit` });
+    }
+  }
+  if (ciRuntime) {
+    source("cloud-validation-container.mjs");
+    source("cloud-docker-daemon.mjs");
+    source("workflow-lane-definitions.mjs");
+  }
   if (batch || managedReporter || web) source("cloud-redaction.mjs");
   if (recipeProvider) {
     try { read(`${toolingRoot}/provider/provider.json`); }
@@ -374,7 +388,7 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
     source("cloud-validation-container.mjs");
   }
   if (reporter && managedReporter) for (const file of reporter.files) source(file);
-  return { batch, reporter: managedReporter, ...(recoverInterrupted ? { recoverInterrupted } : {}) };
+  return { batch, reporter: managedReporter, ...(ciRuntime ? { ciRuntime } : {}), ...(recoverInterrupted ? { recoverInterrupted } : {}) };
 }
 
 /** Save measured capability output in the current account without treating a different login as evidence. */
@@ -394,22 +408,26 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 }
 
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
-export function cloudHostInstruction({ tool, affected, recoverInterrupted }, { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
+export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime }, { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
   const managedWeb = lanes.some(isManagedWebLane);
   const batches = hostLaneBatches(lanes, laneSeconds);
   const plan = {
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
+      ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
-      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
+      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
   const fetch = `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
-  const files = managedWeb ? ["cloud-validation-container.mjs", "cloud-docker-daemon.mjs", "cloud-host-lifecycle.mjs"]
-    : plan.batches ? ["cloud-host-lifecycle.mjs"] : [];
+  const files = [...new Set([
+    ...(managedWeb || ciRuntime ? ["cloud-validation-container.mjs", "cloud-docker-daemon.mjs"] : []),
+    ...(managedWeb || plan.batches ? ["cloud-host-lifecycle.mjs"] : []),
+    ...(ciRuntime ? ["workflow-lane-definitions.mjs"] : []),
+  ])];
   const modules = files.length ? ` && for f in ${files.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
   const prepare = [
     `${fetch}${modules} && git show ${tool.commit}:${RUNNER} > ${target}`,
@@ -464,7 +482,7 @@ function receiptBinding(receipt, state) {
 export function boundProbeReceipt(file, lanes, state, env) {
   const pin = state.environmentPin;
   if (!canonicalProbe(lanes)) return file;
-  if (!pin) throw new Error("Capability validation requires a verified account and environment pin; run cloud-worker.mjs pin, then check");
+  if (!pin) return file + ".unbound-" + digest(env.id) + ".json";
   if (existsSync(file)) {
     const old = receiptBinding(regularJson(file), state);
     if (old?.accountUuid === pin.accountUuid && old.environmentId === env.id && old.organizationUuid === pin.organizationUuid) return file;
@@ -480,6 +498,11 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
   const pin = state.environmentPin;
   const binding = pin ?? (pool ? { accountUuid: pool.accountUuid, environmentId: env.id } : null);
   file = boundProbeReceipt(file, lanes, state, env);
+  if (!pin && canonicalProbe(lanes)) {
+    policyAdvisory({ code: "CLOUD_PROBE_UNPINNED", worktree: request.worktree,
+      found: "the capability probe will run without an account and environment pin",
+      suggest: "pin the account and environment to reuse the capability measurement" }, { emit: alert });
+  }
   const verifyAccount = () => {
     if (freshProbe || binding) {
       const problem = freshProbe ? checkOrganizationPin(env, pin, pin?.organizationUuid ? currentAccount({ home }) : null)
@@ -487,16 +510,18 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       if (problem) throw problem;
     }
     if (!pin) {
-      if (ledger().environmentPin) throw new Error("validation account was pinned during admission; retry the exact request");
+      if (ledger().environmentPin) throw new Error("validation account identity changed from unpinned to pinned; retry the exact request");
       return;
     }
     const latest = ledger().environmentPin;
     if (latest?.accountUuid !== pin.accountUuid || latest?.environmentId !== pin.environmentId ||
-        latest?.organizationUuid !== pin.organizationUuid) throw new Error("validation account, organization or environment changed during admission");
+        latest?.organizationUuid !== pin.organizationUuid) throw new Error("validation account, organization or environment identity changed; retry the exact request");
   };
   verifyAccount();
   const laneWarnings = lanes.flatMap(({ name, warning }) => warning ? [{ name, ...warning }] : []);
-  for (const { name, code, reason, command } of laneWarnings) alert(`ALERT ${code} ${name}: ${reason} Suggested heavy-host command: ${command}`);
+  for (const { name, code, reason, command } of laneWarnings) {
+    policyAdvisory({ code, worktree: request.worktree, found: `${name}: ${reason}`, suggest: command }, { emit: alert });
+  }
   const warningByLane = new Map(lanes.map(({ name, warning }) => [name, warning]));
   const annotate = (lane) => warningByLane.get(lane.name) ? { ...lane, warning: warningByLane.get(lane.name) } : lane;
   const lineage = { ...(originalRequestDigest ? { originalRequestDigest } : {}),
@@ -517,7 +542,7 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
     let started;
     if (existsSync(file)) {
       started = regularJson(file);
-      if (started.requestDigest !== digest) throw new Error("validation receipt belongs to another request; refusing replay");
+      if (started.requestDigest !== digest) throw new Error("validation receipt request digest differs from this request");
       const owner = receiptBinding(started, ledger());
       if ((binding || owner || requiredCloudEnvironment(lanes).length) && (!binding || owner?.accountUuid !== binding.accountUuid ||
           owner.environmentId !== env.id || owner.organizationUuid !== binding.organizationUuid)) {

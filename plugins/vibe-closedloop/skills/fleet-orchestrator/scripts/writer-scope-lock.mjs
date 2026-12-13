@@ -1,12 +1,17 @@
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { exactOperatorRuling } from "../../handoff/scripts/rulings-check.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { findOpenLessonsPrs } from "./lessons-pr.mjs";
 
 /** Bind the exact operator words to one of the writer's tickets and its current PR identity. */
-export function writerScopeLock({ row, tickets, quote, source, rulings, at }) {
+export function writerScopeLock({ row, tickets, quote, source, rulings, at, directory }) {
   const ticket = tickets.find((item) => exactOperatorRuling(rulings, { ticket: item, quote, source }));
-  if (!ticket) throw new Error("--scope-locked requires exact quoted operator words and --ruling-source matching the writer's work in rulings.md.");
+  if (!ticket) {
+    policyAdvisory({ code: "SCOPE_LOCK_UNVERIFIED", directory, found: "the requested scope lock has no matching ruling for the writer's tickets",
+      suggest: "cite the operator's exact scoped ruling in rulings.md" });
+    return row.scopeLock;
+  }
   if (row.scopeLock) {
     const locked = row.scopeLock;
     if (locked.quote === quote && locked.source === source && tickets.includes(locked.ticket)) return locked;
@@ -58,11 +63,12 @@ function lessonsDestination(orchDir, repo) {
   }
 }
 
-/** Refuse the entire delivery before any reference or worktree inspection if a recipient is locked. */
-export function assertScopeDeliveryAllowed(orchDir, writers, recipients) {
+/** Report the preferred route for scope sent to a writer with a recorded scope lock. */
+export function adviseScopeDelivery(orchDir, writers, recipients) {
   const locked = recipients.filter((name) => writers[name]?.scopeLock);
   if (locked.length === 0) return;
   const repositories = new Set(locked.map((name) => writers[name].scopeLock.repo ?? writers[name].repo));
   const destinations = [...repositories].map((repo) => lessonsDestination(orchDir, repo));
-  throw new Error(`scope delivery refused for ${locked.join(", ")}: ${destinations.join(" | ")}`);
+  policyAdvisory({ code: "DELIVERY_SCOPE_LOCKED", directory: orchDir,
+    found: `the delivery includes scope-locked writers: ${locked.join(", ")}`, suggest: destinations.join(" | ") });
 }
