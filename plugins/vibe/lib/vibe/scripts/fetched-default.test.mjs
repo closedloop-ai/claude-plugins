@@ -11,18 +11,19 @@ function* deliverySources(folder) {
   for (const entry of readdirSync(path.join(repo, folder), { withFileTypes: true })) {
     const file = path.join(folder, entry.name);
     if (entry.isDirectory() && !["dist", "fixtures", "node_modules", "tests"].includes(entry.name)) yield* deliverySources(file);
-    if (entry.isFile() && /\.(?:mjs|mts|ts|sh)$/.test(entry.name) && !/(?:\.test\.|-test-(?:support|fixtures?)\.|-fixture\.)/.test(entry.name)) yield file;
+    if (entry.isFile() && /\.(?:mjs|mts|ts|sh)$/.test(entry.name) && !/(?:\.test\.|(?:^|-)test-(?:support|fixtures?)\.|-fixture\.)/.test(entry.name)) yield file;
   }
 }
 
 test("generic delivery source delegates default branch resolution to fetched-default", () => {
   const exclusions = new Set([
     "plugins/vibe/lib/vibe/scripts/fetched-default.mjs",
+    "plugins/vibe/lib/vibe/scripts/markdown-blocks.mjs", // Generated Markdown grammar, not delivery logic.
     "plugins/vibe/skills/vibe-seed-refresh/scripts/seed-walk-guard.mjs",
   ]);
   const nonBranchUses = new Map([
     ["tools/vibe-workers/src/main-sync-main-comparison.ts", /MainComparison\["main"\]/],
-    ["plugins/vibe/skills/handoff/scripts/frozen-render.mjs", /named\("main"\)/],
+    ["plugins/vibe/skills/handoff/scripts/frozen-build-output.mjs", /named\("main"\)/],
     ["plugins/vibe/lib/vibe/scripts/cloud-validation-prerequisites.mjs", /\["main", "types", "module", "exports", "bin"\]/],
   ]);
   // Existing remote-SHA verification in handoff inventory is tracked separately from fallback selection.

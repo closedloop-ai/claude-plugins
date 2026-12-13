@@ -735,7 +735,7 @@ export function frozenInputs(repo, base, storyFiles = []) {
   for (const file of [...closure].sort()) {
     const absolute = path.join(repo, file);
     const bytes = existsSync(absolute) ? readFileSync(absolute) : null;
-    const semantic = bytes && !localInput(file) && semanticSourceText(file, bytes.toString("utf8"));
+    const semantic = bytes && !localInput(file) ? semanticSourceText(file, bytes.toString("utf8")) : null;
     hash.update(`${file}\0${bytes === null ? "deleted" : createHash("sha256").update(semantic ?? bytes).digest("hex")}\n`);
   }
   return hash.digest("hex").slice(0, 16);

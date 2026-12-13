@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { linkedVibeWorktreeFixture } from './codex-session-test-support.mjs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { launchWriter, loadState, parseCli, requireResumeSession, run, saveState } from './codex-session.mjs';
@@ -20,28 +20,11 @@ function git(cwd, ...args) {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 }
 
-const OPERATOR_EMAIL = ['operator', 'example.invalid'].join('@');
-
-/** Builds the linked path and private record shape produced by `vibe new`, without starting a real Vibe session. */
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-vibe-worktree-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const repo = join(dir, 'repo');
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-  writeFileSync(join(repo, 'README'), 'fixture\n');
-  git(repo, 'add', 'README');
-  git(repo, '-c', 'user.name=Test', '-c', 'user.email=fixture.invalid', 'commit', '-qm', 'initial');
-  const worktree = join(repo, '.claude', 'worktrees', 'vibe-example');
-  mkdirSync(join(repo, '.claude', 'worktrees'), { recursive: true });
-  git(repo, 'worktree', 'add', '-q', '-b', 'vibe/example', worktree, 'HEAD');
+  const { dir, repo, worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
   const promptFile = join(dir, 'prompt.md');
   writeFileSync(promptFile, `$vibe ISS-1\nProvider: ${PROVIDER_BINDING.name}\n`);
   const stateDir = join(dir, 'state');
-  const recordPath = join(git(worktree, 'rev-parse', '--absolute-git-dir'), 'vibe-session.json');
-  const record = { slug: 'example', branch: 'vibe/example', summary: 'Example', status: 'active',
-    ticket: 'ISS-1', liveTicket: 'ISS-1', liveTicketCreatedBySession: false,
-    operator: { id: 'operator', email: OPERATOR_EMAIL, name: 'Operator' },
-    baseCommit: git(worktree, 'rev-parse', 'HEAD'), createdAt: '2026-11-07T12:00:00Z' };
   const options = (ticket = 'ISS-1') => parseCli(['turn', stateDir, 'writer', '--prompt-file', promptFile,
     '--cwd', worktree, '--ticket', ticket, '--model', 'm', '--effort', 'high']);
   return { dir, repo, worktree, promptFile, stateDir, recordPath, record, options };

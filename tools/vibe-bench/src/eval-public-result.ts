@@ -94,7 +94,7 @@ function validateEvalResult(value: unknown, allowSingleRuntime: boolean): Public
     const ids = new Set<string>();
     for (const rawCase of runtime.cases) {
       const item = record(rawCase);
-      keys(item, ["id", "status", "retryCount", "graderVerdicts"]);
+      keys(item, ["id", "status", "retryCount"], ["graderVerdicts"]);
       if (typeof item.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,159}$/.test(item.id) ||
           ids.has(item.id) || typeof item.status !== "string" ||
           !["pass", "fail", "unavailable"].includes(item.status) ||
