@@ -488,12 +488,11 @@ Throughout:
   the lane started; nothing was recorded. An environmental skip names the
   exact timed-out test ids of a run under `pre-pr-lanes.mjs witness --outcomes`
   (`record --result env-skip`), and every other test in that run passed.
-- Classify the affected checks with
-  `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` whose
-  `lastQa.boundary` identifies the source the passing lanes covered.
-  Run its `MISSING-LANE`s and report each `CACHED-LANE` as cached.
-  If the operator approves an additional review pass, use its `REVIEW-ROLES`
-  line to brief the affected roles.
+- Use `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>`
+  with the last tested `lastQa.boundary`. Run its printed graph call, then
+  supply `--graph-session` and `--graph-turn` or `--graph-launcher-result`.
+  Run `MISSING-LANE`, report `CACHED-LANE`, and use `REVIEW-ROLES` if an
+  additional review is approved.
 - A workflow-recipe lane (a JSON lane report's job) can replay on the heavy
   host: `pre-pr-lanes.mjs run --fleet-where remote` runs the job's steps
   with its Node, `CI`, Python and `env` and records the result.

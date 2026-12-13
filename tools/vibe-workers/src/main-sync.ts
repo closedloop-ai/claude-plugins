@@ -3,7 +3,7 @@ import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-js
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -13,20 +13,21 @@ import { fleetWriterRegistrations } from "../../../plugins/vibe/lib/fleet-orches
 import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
 import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
+import { isEntryPoint } from "../../../plugins/vibe/shared/plugin-roots.mjs";
 import { readInput } from "./contracts.js";
 import { verifyExternalCi } from "./main-sync-ci.js";
 import { desktopE2ePostMergeCoverage, isDesktopE2eLimitation } from "./main-sync-lanes.js";
 import { mainSyncRecipe, uncheckedReason } from "./main-sync-recipe.js";
 import { isPublisherContext } from "./record-context.js";
-import { committedInputs, executeChecks, checkRecipe, inspectInputInventory } from "./main-sync-checks.js";
+import { committedInputs, executeChecks, checkRecipe, inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
 import { prepareInputOrigins, reusableInputOrigin, type PristineRequest } from "./main-sync-input-origin.js";
 export { pristineInputReport } from "./main-sync-input-origin.js";
 import { storedRecipe, verifyRecipeWitness, recipeIdentity, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 import { REPORT_PREFIX, portableLeadProvider, requestArgument } from "./main-sync-exact-tree.js";
 import { importedFileFacts } from "./main-sync-preparation.js";
-import { MainSyncError, REMOTE_REPORT_MAX_BYTES, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncRemoteInputSchema, mainSyncStateSchema, type MainSyncReceipt, type MainSyncSession } from "./main-sync-contracts.js";
-import { comparisonLogs } from "./main-sync-main-comparison.js";
+import { commitSchema, MainSyncError, REMOTE_REPORT_MAX_BYTES, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncRemoteInputSchema, mainSyncStateSchema, type MainSyncReceipt, type MainSyncSession } from "./main-sync-contracts.js";
+import { comparisonLogs, mainComparisonMatches } from "./main-sync-main-comparison.js";
 import { digest, requireSyncReceipt, saveSyncReceipt, syncContext, syncLocation, ownedSyncCheckout, readPrivateJson, MAIN_SYNC_FILE } from "./main-sync-state.js";
 
 const GIT_NETWORK_MS = 15 * 60 * 1000;
@@ -61,16 +62,25 @@ export function readFleetMainSyncReport(file: string) {
 
 type FleetRoute = { fleetDir: string; owner: string; proofWorktree: string };
 
-/** Fill missing program or owner from the unique active registration of this checkout. */
-function fleetRouteFor(worktree: string, options: Partial<FleetRoute>) {
-  if (options.fleetDir && options.owner) return options;
-  const matches = fleetWriterRegistrations().filter(({ program, name, writer }) => {
-    if (!writer?.worktree || writer.retiredAt || writer.where === "remote" || String(writer.status ?? "").trim().toUpperCase() === "DONE"
-      || (options.fleetDir && options.fleetDir !== program) || (options.owner && options.owner !== name)) return false;
+/** Resolve an active checkout registration and its recorded proof checkout. */
+function fleetRouteFor(worktree: string, options: Partial<FleetRoute>, branch?: string) {
+  if (options.fleetDir && options.owner && options.proofWorktree) return options;
+  const active = fleetWriterRegistrations().filter(({ program, name, writer }) =>
+    writer?.worktree && !writer.retiredAt && String(writer.status ?? "").trim().toUpperCase() !== "DONE"
+    && (!options.fleetDir || options.fleetDir === program) && (!options.owner || options.owner === name));
+  const local = active.filter(({ writer }) => {
+    if (writer.where === "remote") return false;
     try { return realpathSync(writer.worktree) === worktree; } catch { return false; }
   });
-  const match = matches.length === 1 ? matches[0] : undefined;
-  return { ...options, fleetDir: options.fleetDir ?? match?.program, owner: options.owner ?? match?.name };
+  const match = local.length === 1 ? local[0] : undefined;
+  const remote = branch && local.length < 2 ? active.filter(({ program, writer }) =>
+    writer?.where === "remote" && "branch" in writer && writer.branch === branch && (!match || match.program === program)) : [];
+  const peer = remote.length === 1 ? remote[0] : undefined;
+  const registration = match?.writer;
+  const proof = registration && "proofWorktree" in registration && typeof registration.proofWorktree === "string"
+    ? registration.proofWorktree : peer?.writer?.worktree;
+  return { ...options, fleetDir: options.fleetDir ?? match?.program ?? peer?.program,
+    owner: options.owner ?? match?.name ?? peer?.name, proofWorktree: options.proofWorktree ?? proof };
 }
 
 function completeFleetRoute(route: Partial<FleetRoute>): route is FleetRoute {
@@ -436,7 +446,7 @@ function validationResult(value: ReturnType<typeof syncContext>, receipt: MainSy
   const e2eLeftForCi = validation.e2eLimitations.filter((item) => isDesktopE2eLimitation(value.place.root, item))
     .map((item) => ({ argv: item.argv, coveredBy: desktopE2ePostMergeCoverage(value.place.root)! }));
   const requiredE2eComplete = validation.e2eLimitations.length === e2eLeftForCi.length || Boolean(ciEvidence);
-  const { mainPreexistingFailures, flakyChecks, machineLimitedChecks } = comparedChecks(validation.commands);
+  const { mainPreexistingFailures, flakyChecks, machineLimitedChecks, unverifiedMainComparisons } = comparedChecks(validation.commands);
   const unchecked = uncheckedReason(value.purpose, validation.commands.length);
   return { status: (value.purpose === "handoff" && !requiredE2eComplete) || unchecked ? "NEEDS_REVIEW" : "DONE",
     ...(unchecked ? { unchecked } : {}),
@@ -445,6 +455,7 @@ function validationResult(value: ReturnType<typeof syncContext>, receipt: MainSy
     purpose: value.purpose, validationScope: "publication-preparation", e2eLimitations: validation.e2eLimitations,
     ...(e2eLeftForCi.length && !ciEvidence ? { e2eLeftForCi } : {}),
     ...(mainPreexistingFailures.length ? { mainPreexistingFailures } : {}), ...(flakyChecks.length ? { flakyChecks } : {}),
+    ...(unverifiedMainComparisons.length ? { unverifiedMainComparisons } : {}),
     ...(machineLimitedChecks.length ? { machineLimitedChecks } : {}),
     ...(ciEvidence ? { ciEvidence } : {}) };
 }
@@ -469,9 +480,75 @@ export function pushMainSync(raw: unknown) {
     headSha: identity.headSha, mainSha: receipt.mainSha };
 }
 
-/** Distinct request-only flags/Desktop grants consume matching state; they never acquire publisher rights. */
-export function admitMainSyncRequest(raw: unknown) {
-  const { value, receipt, identity } = admitted(raw, "request");
+const previewDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const remotePreviewSchema = z.object({
+  host: z.string().min(1).max(255), branch: z.string(), owner: previewDigest,
+  originalBase: commitSchema, mainSha: commitSchema, transactionId: z.string().uuid(),
+  headSha: commitSchema, treeSha: commitSchema, inputSha256: previewDigest,
+  trackedInputSha256: previewDigest, generatedInputs: z.boolean(),
+}).strict();
+
+function previewOwner(operator: { id: string; email: string }) {
+  return digest(JSON.stringify([operator.id, operator.email]));
+}
+
+/** Read the producing checkout's actual, log-backed build validation over the fleet transport. */
+export function remotePreviewEvidence(worktree: string) {
+  const place = ownedSyncCheckout(worktree);
+  const state = mainSyncStateSchema.parse(readPrivateJson(join(place.dir, MAIN_SYNC_FILE)));
+  const receipt = state.phase === "input-readiness" ? state.previous : state;
+  const identity = committedInputs(place.root);
+  if (!receipt || receipt.purpose !== "build" || receipt.worktree !== place.root || receipt.branch !== place.branch
+    || receipt.originalBase !== place.session.baseCommit || previewOwner(receipt.operator) !== previewOwner(place.session.operator)
+    || !validationMatches({ place, purpose: "build" }, receipt, identity)) {
+    throw new MainSyncError("Remote checkout has no matching preview validation", "NEEDS_CHANGE");
+  }
+  const { transactionId, originalBase, mainSha, branch } = receipt;
+  const trackedInputSha256 = receipt.inputs?.trackedInputSha256 ?? identity.inputSha256;
+  return { ...identity, transactionId, originalBase, mainSha, branch, host: hostname(), owner: previewOwner(receipt.operator),
+    trackedInputSha256, generatedInputs: trackedInputSha256 !== identity.inputSha256 };
+}
+
+function readFleetPreview(value: ReturnType<typeof syncContext>, worktree: string, head: string) {
+  const route = fleetRouteFor(value.place.root, { proofWorktree: worktree }, value.place.branch);
+  if (!completeFleetRoute(route)) throw new MainSyncError("Preview validation needs an active fleet registration for this branch", "NEEDS_CHANGE");
+  const fleet = fileURLToPath(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
+  const read = spawnSync("bash", [fleet, route.fleetDir, "remote", "slot", "preview-evidence", route.owner, worktree,
+    "--expected-head", head, "--installed-plugin-script", "skills/vibe/scripts/dist/main-sync.mjs", "preview-evidence", worktree],
+  { cwd: value.place.root, encoding: "utf8", timeout: 90_000, maxBuffer: 64 * 1024 });
+  if (read.error || read.status !== 0) throw new MainSyncError("Could not read the fleet checkout's preview validation", "NEEDS_CHANGE");
+  const lines = read.stdout.split("\n").filter(line => line.startsWith("VIBE_PREVIEW_EVIDENCE "));
+  if (lines.length !== 1) throw new MainSyncError("Fleet checkout did not return unique preview evidence", "NEEDS_CHANGE");
+  return JSON.parse(lines[0]!.slice("VIBE_PREVIEW_EVIDENCE ".length));
+}
+
+/** Requests use either the local transaction or verified remote evidence for first preview creation. */
+export function admitMainSyncRequest(raw: unknown, readRemote: typeof readFleetPreview = readFleetPreview) {
+  const value = syncContext(raw, "request");
+  if (value.context.recordAction === "create" && value.purpose === "build" && !requireSyncReceipt(value, true)) {
+    const { root, branch, session } = value.place;
+    const remoteWorktree = value.input.remoteProofWorktree ?? fleetRouteFor(root, {}, branch).proofWorktree;
+    if (!remoteWorktree) {
+      throw new MainSyncError("Canonical redeploy required: no fresh main-sync transaction or recorded fleet proof checkout. Supply env-ctl request --proof-worktree <remote checkout>.", "NEEDS_CHANGE");
+    }
+    const identity = trackedInputs(root);
+    if (!isAbsolute(remoteWorktree)) throw new MainSyncError("Remote preview evidence needs an absolute proof checkout");
+    const proof = remotePreviewSchema.parse(readRemote(value, remoteWorktree, identity.headSha));
+    if (proof.branch !== branch || proof.owner !== previewOwner(session.operator) || proof.originalBase !== session.baseCommit
+      || (value.context.mainSyncTransactionId && proof.transactionId !== value.context.mainSyncTransactionId)
+      || (value.input.transactionId && proof.transactionId !== value.input.transactionId)
+      || proof.headSha !== identity.headSha || proof.treeSha !== identity.treeSha || proof.trackedInputSha256 !== identity.inputSha256
+      || (!proof.generatedInputs && proof.inputSha256 !== identity.inputSha256)
+      || !isAncestor(root, proof.mainSha)) throw new MainSyncError("Remote preview validation names another session or committed result", "NEEDS_CHANGE");
+    if (remoteHead(root, branch) !== identity.headSha) throw new MainSyncError("Remote preview validation does not match the published branch head", "NEEDS_CHANGE");
+    const current = trackedInputs(root);
+    syncContext(raw, "request");
+    if (current.headSha !== identity.headSha || current.treeSha !== identity.treeSha || current.inputSha256 !== identity.inputSha256) {
+      throw new MainSyncError("Preview inputs changed while reading remote validation", "NEEDS_CHANGE");
+    }
+    return { transactionId: proof.transactionId, headSha: identity.headSha, mainSha: proof.mainSha, alreadyPublished: false };
+  }
+  const { receipt, identity } = admitted(raw, "request", value);
   if (remoteHead(value.place.root, value.place.branch) !== identity.headSha
     || (receipt.pushedHead !== identity.headSha && !alreadyPublished(value.place.session, identity.headSha))) {
     throw new MainSyncError("Canonical redeploy required before this request-only action: validated result is not published", "NEEDS_CHANGE");
@@ -509,8 +586,7 @@ export function readMainSyncProvenance(worktree: string) {
     featureTestHistory: value.featureTestHistory, transactionId: value.transactionId, pendingMerge };
 }
 
-function admitted(raw: unknown, operation: "push" | "request" | "share") {
-  const value = syncContext(raw, operation);
+function admitted(raw: unknown, operation: "push" | "request" | "share", value = syncContext(raw, operation)) {
   const receipt = requireSyncReceipt(value);
   if (receipt.publicationTurn && (operation !== "request" || isPublisherContext({ ...value.context, exclusiveRecordTurn: true }))
     && JSON.stringify(receipt.publicationTurn) !== JSON.stringify(publicationTurn(value))) {
@@ -523,7 +599,7 @@ function admitted(raw: unknown, operation: "push" | "request" | "share") {
   return { value, receipt, identity };
 }
 
-function validationMatches(value: ReturnType<typeof syncContext>, receipt: MainSyncReceipt,
+function validationMatches(value: Pick<ReturnType<typeof syncContext>, "place" | "purpose">, receipt: MainSyncReceipt,
   identity: ReturnType<typeof committedInputs>) {
   const proof = receipt.validation;
   if (!proof || proof.headSha !== identity.headSha || proof.treeSha !== identity.treeSha
@@ -551,6 +627,7 @@ function validationMatches(value: ReturnType<typeof syncContext>, receipt: MainS
       if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024
         || digest(readFileSync(file)) !== sha256) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
     }
+    if (command.comparison && !mainComparisonMatches(command.comparison)) return false;
     if (command.comparison && command.comparison.mainSha !== receipt.mainSha) throw new MainSyncError("Main comparison names another main", "NEEDS_CHANGE");
   }
   return true;
@@ -606,8 +683,12 @@ function remoteMainSha(root: string) {
   catch { return ""; }
 }
 function remoteHead(root: string, branch: string) {
-  try { return git(root, ["ls-remote", "origin", `refs/heads/${branch}`], { timeout: GIT_NETWORK_MS }).split("\t")[0] ?? ""; }
-  catch { throw new MainSyncError("Could not verify the exact remote branch result"); }
+  const ref = `refs/heads/${branch}`;
+  try {
+    const matches = git(root, ["ls-remote", "origin", ref], { timeout: GIT_NETWORK_MS }).split("\n")
+      .map(line => line.split("\t")).filter(([, name]) => name === ref);
+    return matches.length === 1 ? commitSchema.parse(matches[0]![0]) : "";
+  } catch { throw new MainSyncError("Could not verify the exact remote branch result"); }
 }
 function alreadyPublished(session: ReturnType<typeof syncLocation>["session"], head: string) {
   if (isOwnedPrototypeSession(session)) {
@@ -645,12 +726,16 @@ function comparedChecks(commands: NonNullable<MainSyncReceipt["validation"]>["co
   const mainPreexistingFailures = [];
   const flakyChecks = [];
   const machineLimitedChecks = [];
+  const unverifiedMainComparisons = [];
   for (const command of commands) {
     const comparison = command.comparison;
     if (comparison?.classification === "main-preexisting") {
       mainPreexistingFailures.push({ check: command.argv.join(" "), mainSha: comparison.mainSha,
-        sessionExitCode: command.exitCode, mainExitCode: comparison.main.exitCode, mainArgv: comparison.main.argv,
+        failures: comparison.failures, sessionExitCode: command.exitCode, mainExitCode: comparison.main.exitCode, mainArgv: comparison.main.argv,
         log: command.log, mainLog: comparison.main.log });
+    } else if (comparison?.classification === "unverified") {
+      unverifiedMainComparisons.push({ check: command.argv.join(" "), mainSha: comparison.mainSha,
+        reason: comparison.reason, log: command.log, mainLog: comparison.main.log });
     } else if (comparison?.classification === "machine-limited") {
       machineLimitedChecks.push({ check: command.argv.join(" "), mainSha: comparison.mainSha, timeoutMs: command.timeoutMs,
         log: command.log, mainLog: comparison.main.log });
@@ -659,5 +744,11 @@ function comparedChecks(commands: NonNullable<MainSyncReceipt["validation"]>["co
         logs: comparison.sessionRuns.map((run) => run.log), mainLog: comparison.main.log });
     }
   }
-  return { mainPreexistingFailures, flakyChecks, machineLimitedChecks };
+  return { mainPreexistingFailures, flakyChecks, machineLimitedChecks, unverifiedMainComparisons };
+}
+
+
+if (isEntryPoint(import.meta.url) && process.argv[2] === "preview-evidence") {
+  try { process.stdout.write(`VIBE_PREVIEW_EVIDENCE ${JSON.stringify(remotePreviewEvidence(process.argv[3] ?? process.cwd()))}\n`); }
+  catch { process.exitCode = 1; }
 }

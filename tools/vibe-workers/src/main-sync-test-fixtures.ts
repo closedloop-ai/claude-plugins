@@ -118,6 +118,16 @@ const mode = modes[key];
 const counter = path.join(gitDir, 'fixture-runs-' + key.replace(/[^a-z]/g, '-'));
 const runs = !linked && fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
 if (!linked) fs.writeFileSync(counter, String(runs + 1));
+if (mode === 'mixed') {
+  process.stderr.write('not ok 1 - existing case\nAssertionError: expected old value\n');
+  if (!linked) process.stderr.write('not ok 2 - branch-only case\nAssertionError: expected new value\n');
+  process.stderr.write('# fail ' + (linked ? 1 : 2) + '\n'); process.exit(1);
+}
+if (mode === 'diagnostic') {
+  process.stderr.write(path.resolve('apps/app/probe.ts') + (linked ? '(4,3)' : '(15,7)') +
+    ": error TS2322: Type 'string' is not assignable to type 'number'.\n");
+  process.exit(2);
+}
 if (mode === 'always' || (mode === 'session' && !linked) || (mode === 'once' && !linked && runs === 0)) {
   process.stderr.write('fixture failure for ' + command + '\n'); process.exit(1);
 }

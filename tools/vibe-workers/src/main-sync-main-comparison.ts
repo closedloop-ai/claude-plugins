@@ -1,5 +1,6 @@
+import { compareLaneFailures, laneFailures, matchesRecordedMainFailures } from "../../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ const WRAPPER_GRACE_MS = 30 * 1000;
 
 /**
  * Operator ruling, 2026-10-16: a handoff check that fails is run again on the main the session captured. It is
- * `main-preexisting` when it also fails there, which never blocks publication. When it passes on main the session
+ * `main-preexisting` when each test and assertion matches there, which never blocks publication. When it passes on main the session
  * commit gets one rerun before the failure is `session-caused` (a pass is `flaky`). A check that cannot run on main
  * is `session-caused`, the conservative reading, except a check that ran out of its time limit on the session commit
  * and on main alike: that is this machine's limit, `machine-limited`, which goes to engineering like a main failure and
@@ -43,7 +44,8 @@ export class CapturedMainComparison {
   classify(command: CheckCommand, selection: Selection | undefined, failed: RunEvidence, prefix: string,
     env: NodeJS.ProcessEnv, rerun: Rerun, sessionTimedOut = false): MainComparison {
     const main = this.runOnMain(command, selection, prefix, env);
-    return classifyAgainstMain(this.receipt.mainSha, failed, main, sessionTimedOut, () => rerun(`${prefix}-rerun.log`));
+    return classifyAgainstMain(this.receipt.mainSha, failed, main, sessionTimedOut, () => rerun(`${prefix}-rerun.log`),
+      this.checkout ? { branch: this.root, main: this.checkout } : undefined);
   }
 
   /** Removes the disposable checkout; an unproven removal keeps the operation's evidence and refuses. */
@@ -178,12 +180,41 @@ function runBoundedScript() {
 
 /** The classification of one failing session run from its captured-main run; `rerun` runs the session commit once more. */
 export function classifyAgainstMain(mainSha: string, failed: RunEvidence, main: MainComparison["main"], sessionTimedOut: boolean,
-  rerun: () => RunEvidence): MainComparison {
-  if (main.outcome === "failed") return { classification: "main-preexisting", mainSha, sessionRuns: [failed], main };
+  rerun: () => RunEvidence, sourceRoots?: MainComparison["sourceRoots"]): MainComparison {
+  if (main.outcome === "failed") {
+    const comparison = compareFailureLogs(failed.log, main.log, sourceRoots);
+    return { ...comparison, mainSha, sessionRuns: [failed], main, ...(sourceRoots ? { sourceRoots } : {}) };
+  }
   if (sessionTimedOut && main.outcome === "unrunnable" && main.reason === MAIN_TIMED_OUT) {
     return { classification: "machine-limited", mainSha, sessionRuns: [failed], main };
   }
   if (main.outcome === "unrunnable") return { classification: "session-caused", mainSha, sessionRuns: [failed], main };
   const again = rerun();
   return { classification: again.exitCode === 0 ? "flaky" : "session-caused", mainSha, sessionRuns: [failed, again], main };
+}
+
+
+/** Read both captured logs with their own checkout roots. */
+function compareFailureLogs(branch: string, main: string | undefined, roots?: MainComparison["sourceRoots"]) {
+  const read = (file: string | undefined, root?: string) => {
+    try { return file ? laneFailures(readFileSync(file, "utf8"), root) : []; }
+    catch { return []; }
+  };
+  return compareLaneFailures(read(branch, roots?.branch), read(main, roots?.main));
+}
+
+/** Recheck new comparisons after their command logs have been authenticated. */
+export function mainComparisonMatches(comparison: MainComparison) {
+  if (comparison.classification !== "main-preexisting" && comparison.classification !== "unverified") return true;
+  if (comparison.main.outcome !== "failed" || !comparison.main.log || !comparison.main.sha256) return false;
+  const actual = compareFailureLogs(comparison.sessionRuns[0]!.log, comparison.main.log, comparison.sourceRoots);
+  // Earlier receipts recorded only the failing executions. Preserve ambiguous legacy comparisons.
+  if (comparison.classification === "main-preexisting" && !comparison.failures) return actual.classification !== "session-caused";
+  if (actual.classification === "main-preexisting") {
+    return comparison.classification === "main-preexisting" && matchesRecordedMainFailures(actual.failures, comparison.failures);
+  }
+  if (actual.classification !== "unverified" || comparison.classification !== "unverified") return false;
+  // Older unverified receipts recorded a generic reason rather than the newly surfaced line.
+  return actual.reason === comparison.reason
+    || /^Could not read complete failures from (?:both runs|the branch run|the captured main run)$/.test(comparison.reason ?? "");
 }

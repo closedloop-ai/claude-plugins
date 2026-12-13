@@ -677,10 +677,10 @@ checks. Focused subsets never substitute for this full pre-PR verification.
 Each lane runs as a coordinator background job (`pre-pr-lanes.mjs run
 --background`), never inside a worker turn; an `INTERRUPTED-LANE` is run again
 and never counts as a pass or a failure, and a `REFUSED-LANE` recorded nothing.
-Classify the affected checks with `pre-pr-lanes.mjs check --reuse-unaffected
-<qa-impact request JSON>` and the last fresh boundary as `lastQa.boundary`.
-Run the jobs listed under `MISSING-LANE` and request reviews from the roles
-on its `REVIEW-ROLES` line.
+Use `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` with
+`lastQa.boundary`. Run its printed graph call and pass the saved
+`--graph-session` and `--graph-turn` or `--graph-launcher-result`. Run
+`MISSING-LANE` jobs and request `REVIEW-ROLES`.
 
 On a requested pull request, skip assign mode: the ticket stays with the
 person, In Progress. Before dispatch, require the refreshed pinned-base

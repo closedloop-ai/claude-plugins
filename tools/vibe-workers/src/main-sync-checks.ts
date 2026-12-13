@@ -1,3 +1,4 @@
+import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
 import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -272,7 +273,7 @@ export function trackedInputs(root: string) {
 }
 
 /** Existing fixed recipes are selected from actual feature scope, never caller-supplied commands or PASS bits. */
-export function checkRecipe(value: ReturnType<typeof syncContext>, receipt: MainSyncReceipt) {
+export function checkRecipe(value: Pick<ReturnType<typeof syncContext>, "place" | "purpose">, receipt: MainSyncReceipt) {
   const root = value.place.root;
   const files = git(root, ["diff", "--name-only", "--no-renames", receipt.mainSha, "HEAD"]).split("\n").filter(Boolean);
   const prototype = isOwnedPrototypeSession(value.place.session,value.place.branch);
@@ -351,6 +352,11 @@ export function executeChecks(value: ReturnType<typeof syncContext>, receipt: Ma
         recordFailedCheck(value, command, comparison);
         throw new MainSyncError(sessionCausedMessage(command, comparison));
       }
+      if (comparison.classification === "unverified") policyAdvisory({
+        code: "MAIN_COMPARISON_UNVERIFIED", worktree: value.place.root,
+        found: `${command.argv.join(" ")} also failed on captured main ${comparison.mainSha}. ${comparison.reason}`,
+        suggest: "inspect both command logs or rerun with a diagnostic reporter",
+      });
       evidence = comparison.classification === "flaky" ? comparison.sessionRuns[1]! : failed;
     }
     if (selection) {
@@ -404,6 +410,9 @@ function sessionCausedMessage(command: CheckCommand, comparison: MainComparison)
   const logs = comparisonLogs(comparison).map((item) => item.log).join(", ");
   if (comparison.main.outcome === "unrunnable") {
     return `Required validation command failed: ${check}; it could not run on captured main ${comparison.mainSha} (${comparison.main.reason}), so it is treated as session-caused; private logs ${logs}`;
+  }
+  if (comparison.main.outcome === "failed") {
+    return `Required validation command failed: ${check}; ${comparison.reason ?? "failures differ"} on captured main ${comparison.mainSha} (session-caused); private logs ${logs}`;
   }
   return `Required validation command failed: ${check}; it passes on captured main ${comparison.mainSha} and failed again on a rerun of the session commit, so the session caused it (session-caused); private logs ${logs}`;
 }

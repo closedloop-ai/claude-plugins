@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { lanesTouchedSince } from "./pre-pr-lanes.mjs";
 import { desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
 
@@ -37,7 +38,11 @@ function fixture(t) {
   const pass = (head, lane) => run("record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report, ...witnessArgs(run, worktree, head, lane));
   const request = (boundary, files) => {
     const file = path.join(root, "impact.json");
-    writeFileSync(file, JSON.stringify({ lastQa: { boundary }, evidence: { screens: [] }, laneSelections: { files } }));
+    const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
+    const changed = git(worktree, ["diff", "--name-only", boundary, head], home).trim().split("\n").filter(Boolean);
+    const testSelection = changed.flatMap(file => ["change-tests", "e2e-reference"].map(selector => ({ file, selector, tests: [] })));
+    writeFileSync(file, JSON.stringify({ lastQa: { boundary }, evidence: { screens: [] }, laneSelections: { files },
+      committedSelection: { base: boundary, head, complete: true, testSelection } }));
     return file;
   };
   return { root, home, worktree, commit, report, run, pass, request };
@@ -46,6 +51,59 @@ function fixture(t) {
 function mkdirpSync(dir) {
   spawnSync("mkdir", ["-p", dir]);
 }
+
+test("the real check builds a committed carry from the repository selector and a saved graph turn", t => {
+  const { root, home, worktree, commit, report, run, pass } = fixture(t);
+  const first = commit("source and repository selector", {
+    "src/feature.ts": "export const value = 1;\n",
+    "checks/lint.test.ts": "export {};\n",
+    "scripts/lint/affected-test-lanes.ts": "export async function loadOutOfGraphLanes() { return []; }",
+    "scripts/lint/packaged-lanes.ts": "export function workspacePackageDirectories() { return new Map(); }",
+    "scripts/lint/report-test-lanes.ts": `
+      export function probeInGraphPackages() { return []; }
+      export function laneReportFor(input) { return input; }
+      export function uncoveredPaths() { return []; }
+      export function formatLaneReport(row) {
+        if (row.changedPaths.length !== 1) throw new Error("needs an exact path");
+        return "    pnpm lint\\n";
+      }`,
+  });
+  git(worktree, ["remote", "add", "origin", "https://github.com/fixture/widgets.git"], home);
+  for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
+  const head = commit("small final change", { "src/feature.ts": "export const value = 2;\n" });
+  const request = path.join(root, "request.json");
+  const launcher = path.join(root, "launcher.json");
+  const trace = path.join(root, "trace.jsonl");
+  writeFileSync(request, JSON.stringify({ lastQa: { boundary: first }, evidence: { screens: [] } }));
+  writeFileSync(launcher, JSON.stringify({ runtime: "claude", status: "DONE", sessionId: "saved",
+    source: sourceIdentity(worktree, head), tracePath: trace }));
+  const check = (...extra) => run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request, ...extra);
+  const missing = check();
+  assert.match(missing.stdout, /code_tests_for_changes\(\{"repo":"fixture\/widgets","files":\["src\/feature\.ts"\]\}\)/);
+  assert.doesNotMatch(missing.stdout, /^CACHED-LANE/m);
+  const saveGraph = (files, candidates) => writeFileSync(trace, JSON.stringify({ message: { content: [
+    { type: "tool_use", id: "exact", name: "mcp__fixture_graph__code_tests_for_changes", input: { repo: "fixture/widgets", files } },
+    { type: "tool_result", tool_use_id: "exact", content: JSON.stringify({
+      repo: "fixture/widgets", mode: "SELECTED", selected: [], tier1: { candidates_total: candidates, rows: ["checks/lint.test.ts"] },
+    }) },
+  ] } }) + "\n");
+  for (const [files, candidates] of [[["src/feature.ts"], 2], [["src/another.ts"], 1]]) {
+    saveGraph(files, candidates);
+    assert.doesNotMatch(check("--graph-launcher-result", launcher).stdout, /^CACHED-LANE/m);
+  }
+  saveGraph(["src/feature.ts"], 1);
+  const carried = check("--graph-launcher-result", launcher);
+  assert.match(carried.stdout, /^CACHED-LANE pnpm --filter @repo\/api test /m);
+  assert.match(carried.stdout, /^MISSING-LANE pnpm lint:/m);
+  const records = JSON.parse(readFileSync(path.join(worktree, ".git", "vibe-lane-results.json"), "utf8"));
+  const proof = records.find(row => row.head === head && row.command === UNIT && row.result === "cached")?.carryProof;
+  assert.deepEqual(proof.selection.lanes, [LINT]);
+  assert.deepEqual(proof.selection.tests, ["checks/lint.test.ts"]);
+  assert.equal(proof.selection.graph.graphEvidence.toolCallId, "exact");
+  assert.match(check().stdout, /^CACHED-LANE pnpm --filter @repo\/api test /m);
+  saveGraph(["src/another.ts"], 1);
+  assert.doesNotMatch(check("--graph-launcher-result", launcher).stdout, /^CACHED-LANE/m);
+});
 
 test("a lane the changes since an earlier fresh pass do not touch is reused as cached, never as a pass", (t) => {
   const { worktree, commit, report, run, pass, request } = fixture(t);
@@ -59,14 +117,16 @@ test("a lane the changes since an earlier fresh pass do not touch is reused as c
   assert.match(off.stdout, /^MISSING-LANE /m);
 
   const reused = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
-  assert.equal(reused.status, 0, reused.stdout + reused.stderr);
-  assert.equal([...reused.stdout.matchAll(/^CACHED-LANE /gm)].length, 2, "a docs-only change touches no lane");
+  assert.equal(reused.status, 1, reused.stdout + reused.stderr);
+  assert.equal([...reused.stdout.matchAll(/^CACHED-LANE /gm)].length, 1, "the repository selected lint for this file");
   assert.match(reused.stdout, /not a fresh run/);
   const records = JSON.parse(readFileSync(path.join(git(worktree, ["rev-parse", "--absolute-git-dir"], "").trim() || "", "vibe-lane-results.json"), "utf8"));
   const cached = records.filter((record) => record.unaffectedSince);
-  assert.deepEqual(cached.map((record) => record.result), ["cached", "cached"]);
+  assert.deepEqual(cached.map((record) => record.result), ["cached"]);
+  assert.deepEqual(cached[0].carryProof.files, ["README.md"]);
+  assert.deepEqual(cached[0].carryProof.selection.lanes, [LINT]);
   assert.ok(cached.every((record) => record.unaffectedSince === first && record.reusedFrom.head === first));
-  assert.equal(run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections)).status, 0, "idempotent on a second check");
+  assert.equal(run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections)).status, 1, "idempotent on a second check");
 });
 
 test("a lane a changed file names is not reused, and neither is any lane when a changed file names none", (t) => {
@@ -91,7 +151,7 @@ test("only a pass recorded at the boundary commit is reused, not one recorded at
   const atOtherHead = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
   assert.equal(atOtherHead.status, 1, "the pass was at the second commit, not the boundary");
   const atBoundary = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(second, selections));
-  assert.equal(atBoundary.status, 0);
+  assert.match(atBoundary.stdout, /^CACHED-LANE pnpm --filter @repo\/api test/m);
 });
 
 test("lanesTouchedSince: outcome None touches nothing, a changed file without a lane entry proves nothing", () => {
@@ -119,7 +179,7 @@ test("ISS-15232 an unaffected lane carries its known failure only while the veri
   assert.equal(mark.status, 0, mark.stdout + mark.stderr);
 
   const current = commit("docs only", { "README.md": "new docs\n" });
-  const reuse = request(first, { "apps/api/a.ts": [UNIT] });
+  const reuse = request(first, { "apps/api/a.ts": [UNIT], "README.md": [LINT] });
   const check = () => run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", reuse);
   let result = check();
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -150,8 +210,8 @@ test("an amend keeps the lanes the amended delta does not reach, and a dirty tre
   };
   amend("CHANGELOG.md", "- one\n- two\n");
   const changelog = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
-  assert.equal(changelog.status, 0, changelog.stdout + changelog.stderr);
-  assert.equal([...changelog.stdout.matchAll(/^CACHED-LANE /gm)].length, 2, "a changelog line is a docs-only delta");
+  assert.equal(changelog.status, 1, changelog.stdout + changelog.stderr);
+  assert.equal([...changelog.stdout.matchAll(/^CACHED-LANE /gm)].length, 1, "the repository selected lint for this file");
   amend("apps/web/b.ts", "export const b = 2;\n");
   const code = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request(first, selections));
   assert.equal(code.status, 1, code.stdout + code.stderr);

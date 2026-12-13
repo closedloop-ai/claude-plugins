@@ -13,7 +13,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs, TextDecoder } from "node:util";
-import { isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { GRAPH_CHANGE_SELECTOR, readTestSelection } from "./pr-evidence-schema.mjs";
+import { isTestFile, isE2ePath, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { commentlessAst, sourceComments } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
@@ -440,6 +442,78 @@ export function qaImpact({ worktree, since, evidence, graphImporters, featureMap
     for (const file of relevant) hash.update(`\n${file}\0${semanticSourceText(file, after.get(file) ?? null) ?? after.get(file) ?? "unreadable"}`);
     return { ...result, laneKey: hash.digest("hex").slice(0, 16) };
   });
+}
+
+const SHARED_LANE_INPUT = /(?:^|\/)(?:[^/]*lock(?:\.json|\.yaml|\.yml|\.toml)?|npm-shrinkwrap\.json|go\.sum|Pipfile\.lock|package\.json|deno\.jsonc?|pnpm-workspace\.yaml|lerna\.json|nx\.json|workspace\.json|Cargo\.toml|go\.work|pyproject\.toml|\.gitmodules|turbo\.json|[^/]*[.-]config\.[^/]+|tsconfig[^/]*\.json|(?:Dockerfile|Makefile)[^/]*|\.npmrc|\.yarnrc(?:\.yml)?)$/i;
+
+export function turboInputsOnly(before, after) {
+  if (before === null || after === null) return null;
+  const old = JSON.parse(before), next = JSON.parse(after);
+  if (!old || !next || typeof old !== "object" || typeof next !== "object") return null;
+  const tasks = old.tasks ?? old.pipeline;
+  const updated = next.tasks ?? next.pipeline;
+  const changed = Object.keys(tasks ?? {}).filter(task => !isDeepStrictEqual(tasks[task], updated?.[task]));
+  if (changed.length !== 1) return null;
+  const [task] = changed;
+  const prior = tasks[task]?.inputs, added = updated?.[task]?.inputs;
+  if (!Array.isArray(prior) || !Array.isArray(added) || added.length <= prior.length
+    || added.some(input => typeof input !== "string" || !input) || new Set(added).size !== added.length
+    || !prior.every(input => added.includes(input))
+    || added.some(input => !prior.includes(input) && /^(?:!|\$(?!TURBO_ROOT\$\/))/.test(input))) return null;
+  const reconstructed = structuredClone(old);
+  (reconstructed.tasks ?? reconstructed.pipeline)[task].inputs = added;
+  return isDeepStrictEqual(reconstructed, next) ? task : null;
+}
+
+/** Classifies carry from a committed delta and its exact repository and graph selections. */
+export function committedLaneDelta(worktree, request, base, head) {
+  const impact = qaImpactDirectCommitScope(worktree, { ...request, since: base, lastQa: { boundary: base } }, head);
+  const entries = changedEntries(worktree, base, head);
+  const files = entries.map(entry => entry.path).sort();
+  const trees = [base, head].map(sha => git(worktree, ["rev-parse", `${sha}^{tree}`]));
+  const proof = { base, head, fromTree: trees[0], toTree: trees[1], files,
+    digest: createHash("sha256").update(JSON.stringify({ trees, files })).digest("hex") };
+  const candidates = Array.isArray(request.committedSelection) ? request.committedSelection : [request.committedSelection];
+  const matching = candidates.filter(row => row?.base === base && row.head === head);
+  const selection = matching.length === 1 ? matching[0] : null;
+  const laneMap = normalizeLaneSelections(request.laneSelections);
+  const lanes = new Set(), tests = new Set();
+  const names = list => Array.isArray(list) && list.every(value => typeof value === "string" && value.trim());
+  const addLanes = (file, mapped) => {
+    if (!names(mapped) || !mapped.length) throw new Error(`repository lane selector did not classify ${file}`);
+    mapped.forEach(lane => lanes.add(lane));
+  };
+  for (const { path: file, newMode, oldMode } of entries) {
+    if ([newMode, oldMode].some(mode => !["000000", "100644", "100755"].includes(mode))
+      || CI_CONFIG.test(file) || /^(?:\.github\/(?:actions|workflows)\/|\.buildkite\/|\.circleci\/)/.test(file)) throw new Error(`shared lane input changed: ${file}`);
+    if (!SHARED_LANE_INPUT.test(file)) { addLanes(file, laneMap?.get(file)); continue; }
+    const task = file === "turbo.json" && turboInputsOnly(readAt(worktree, base, file), readAt(worktree, head, file));
+    if (!task) throw new Error(`shared lane input changed: ${file}`);
+    const taskLanes = selection?.turboTasks?.[task];
+    const guardLanes = selection?.turboInputsGuard;
+    addLanes(`turbo task ${task}`, taskLanes);
+    addLanes("turbo inputs guard", guardLanes);
+  }
+  if (selection?.base !== base || selection.head !== head || selection.complete !== true) {
+    throw new Error("missing or incomplete graph selection for the committed delta");
+  }
+  if (selection.supplementalLanes !== undefined) addLanes("full lanes selected by the graph", selection.supplementalLanes);
+  const graph = readTestSelection(selection);
+  if (graph.problems.length) throw new Error(graph.problems.join("; "));
+  for (const file of files) {
+    for (const selector of [GRAPH_CHANGE_SELECTOR, "e2e-reference"]) {
+      const rows = graph.entries.filter(entry => entry.file === file && entry.selector === selector);
+      if (rows.length !== 1 || !names(rows[0].tests)) throw new Error(`missing or incomplete ${selector} selection for ${file}`);
+      for (const test of rows[0].tests) tests.add(test);
+    }
+  }
+  for (const { path: file, status } of entries) {
+    if (status !== "D" && isTestFile(file)) tests.add(file);
+    if (status !== "D" && isE2ePath(file) && TEST_SPEC_PATTERN.test(file)) tests.add(file);
+  }
+  for (const test of tests) addLanes(test, laneMap?.get(test));
+  return { impact, proof: { ...proof, selection: { repository: request.laneSelections, graph: selection,
+    lanes: [...lanes].sort(), tests: [...tests].sort() } } };
 }
 
 /** Recomputes a caller's impact request in the current worktree. */

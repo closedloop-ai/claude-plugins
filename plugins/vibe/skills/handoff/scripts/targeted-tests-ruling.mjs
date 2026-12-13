@@ -47,22 +47,22 @@ export function targetedTestsRuling(evidence, { ticketText, rulingsText, frozenR
   }
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const entries = rulingEntries(lines, cited.id);
-  const refuse = (reason) => ({ id: null, problems: [`targeted-tests ruling ${cited.id} ${reason}`] });
+  const unverified = (reason) => ({ id: null, status: "unverified", problems: [`targeted-tests ruling ${cited.id} ${reason}`] });
   if (entries.length === 0) {
-    return refuse(`is not recorded with a date in the ${cited.source}: ${RECORD_SHAPE[cited.source]}; an existing ruling with no id needs its R-<WORDS> label added`);
+    return unverified(`is not recorded with a date in the ${cited.source}: ${RECORD_SHAPE[cited.source]}; an existing ruling with no id needs its R-<WORDS> label added`);
   }
-  if (entries.length > 1) return refuse(`is recorded ${entries.length} times in the ${cited.source}`);
+  if (entries.length > 1) return unverified(`is recorded ${entries.length} times in the ${cited.source}`);
   const [{ entry, section, start, end }] = entries;
-  if (ORCHESTRATOR.test(entry.split("\n")[0])) return refuse(`in the ${cited.source} is an orchestrator direction, not an operator ruling`);
+  if (ORCHESTRATOR.test(entry.split("\n")[0])) return unverified(`in the ${cited.source} is an orchestrator direction, not an operator ruling`);
   if (WITHDRAWN.test(section) || enclosingHeadings(lines, start).some((heading) => WITHDRAWN_HEADING.test(heading))) {
-    return refuse(`in the ${cited.source} is withdrawn or superseded`);
+    return unverified(`in the ${cited.source} is withdrawn or superseded`);
   }
   if (namedElsewhere(lines, cited.id, start, end)) {
-    return refuse(`is also named outside its own entry in the ${cited.source}; only a ruling named nowhere else can be cited, since a later line naming it may withdraw or supersede it`);
+    return unverified(`is also named outside its own entry in the ${cited.source}; only a ruling named nowhere else can be cited, since a later line naming it may withdraw or supersede it`);
   }
-  if (!TARGETED.test(entry.replaceAll(cited.id, ""))) return refuse(`in the ${cited.source} is not about targeted tests`);
-  if (frozenRender && !DATED_AUTHOR.test(lines[start])) return refuse("needs a named, dated operator for the frozen render disposition");
-  if (frozenRender && !FROZEN_RENDER_DISPOSITION.test(entry)) return refuse("does not explicitly state \"Frozen render: not run\"");
+  if (!TARGETED.test(entry.replaceAll(cited.id, ""))) return unverified(`in the ${cited.source} is not about targeted tests`);
+  if (frozenRender && !DATED_AUTHOR.test(lines[start])) return unverified("needs a named, dated operator for the frozen render disposition");
+  if (frozenRender && !FROZEN_RENDER_DISPOSITION.test(entry)) return unverified("does not explicitly state \"Frozen render: not run\"");
   return { id: cited.id, problems: [] };
 }
 

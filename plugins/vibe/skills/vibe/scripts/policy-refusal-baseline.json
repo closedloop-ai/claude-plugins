@@ -744,54 +744,6 @@
    "reason": "argument combination"
   },
   {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:0302551af784",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:20974041ed76",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:259b33c6b187",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:46c621380998",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:492e2061a675",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:52f279f24f3b",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:77763ac96b91",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
-   "key": "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:e1cc3db317d9",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "a cited targeted-tests ruling is refused"
-  },
-  {
    "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:2ba58e5892de",
    "class": "ERROR",
    "reason": "the models file cannot be parsed or has the wrong shape"
@@ -909,19 +861,13 @@
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:01798800bdc2",
    "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
+   "status": "held",
+   "reason": "committed private plans must not be published and an unreadable inventory cannot establish their absence"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:19d25d6b8835",
    "class": "ERROR",
    "reason": "a remote service or child step failed, or required data is absent"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:19dc6cf34dd8",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:2c62a8ceef5c",
@@ -949,18 +895,6 @@
    "reason": "a remote service or child step failed, or required data is absent"
   },
   {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5187872cca8f",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5b371df04c53",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
-  },
-  {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5f470654996e",
    "class": "ERROR",
    "reason": "a remote service or child step failed, or required data is absent"
@@ -973,8 +907,8 @@
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:62038dbd745b",
    "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
+   "status": "held",
+   "reason": "propagates an actual failure to publish the exact commit"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:66080f235da4",
@@ -992,12 +926,6 @@
    "reason": "a remote service or child step failed, or required data is absent"
   },
   {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:7719fccc3558",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
-  },
-  {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:81c14aa310c2",
    "class": "ERROR",
    "reason": "a remote service or child step failed, or required data is absent"
@@ -1005,14 +933,8 @@
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:a17cbf8da989",
    "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:a305c9569f66",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
+   "status": "held",
+   "reason": "checks both local Bitbucket source branch and commit against the requested publication"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:ab21ac632b75",
@@ -1048,18 +970,6 @@
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:cfac531960bb",
    "class": "ERROR",
    "reason": "a remote service or child step failed, or required data is absent"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d39d9f06fad4",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d39d9f06fad4#2",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "PR publication blocked over a process condition"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d439e4b12ef0",
@@ -1122,58 +1032,22 @@
    "reason": "preflight exits nonzero on findings"
   },
   {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:4c87902d7858",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
    "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:86c54b97c655",
    "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:98c17d74e085",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:ab07cd4a3006",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:bed8edcbb7b8",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
+   "status": "held",
+   "reason": "lane records belong to the owning writer and the process must have write access"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:c98a20c98a97",
    "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e15dc5d743ac",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
-  },
-  {
-   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e562954ccf25",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
+   "status": "held",
+   "reason": "environment skip evidence must distinguish the named timeouts from real test failures"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e7c352e7f23e",
    "class": "POLICY",
-   "status": "pending",
-   "reason": "lane recording refused over evidence or ruling requirements"
+   "status": "held",
+   "reason": "the supplied witness must match the source, command, environment and log"
   },
   {
    "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:01798800bdc2",

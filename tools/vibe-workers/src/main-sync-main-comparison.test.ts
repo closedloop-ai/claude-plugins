@@ -1,9 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
 import { commandReceiptSchema } from "./main-sync-contracts.js";
-import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT } from "./main-sync-main-comparison.js";
+import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT, mainComparisonMatches } from "./main-sync-main-comparison.js";
 import { comparisonBudgetMs, MAIN_BOOTSTRAP_MS, storedRecipe, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
@@ -12,7 +12,7 @@ afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 const FAILED = /Required validation command failed/;
 
 /** Puts the failure modes and the canonical bootstrap on the captured main, so main and the session share them. */
-function setup(failures: Record<string, "always" | "session" | "once">, bootstrap = "#!/usr/bin/env bash\necho bootstrapped\n") {
+function setup(failures: Record<string, "always" | "session" | "once" | "mixed" | "diagnostic">, bootstrap = "#!/usr/bin/env bash\necho bootstrapped\n") {
   const value = syncFixture();
   fixtures.push(value);
   value.write("fixture-failures.json", JSON.stringify(failures));
@@ -38,25 +38,28 @@ const worktrees = (value: ReturnType<typeof syncFixture>) => value.git(["worktre
   .filter((line) => line.startsWith("worktree ")).length;
 
 describe("handoff failures compared against the captured main (operator ruling, 2026-10-16)", () => {
-  it("records a check that also fails on the captured main and publishes anyway", () => {
+  it("keeps opaque failures on both trees unverified, records the advisory and publishes", () => {
     const value = setup({ "check:source-gates": "always", "typecheck:affected": "always", "turbo typecheck": "always" });
     const result = validate(value, "handoff");
     expect(result.status, result.stdout).toBe(0);
     const mainSha = value.git(["rev-parse", "origin/main"]);
     expect(result.json?.mainSync).toMatchObject({ status: "DONE", publicationReady: true, mainSha });
-    const failures = (result.json?.mainSync as { mainPreexistingFailures: { check: string; mainArgv: string[] }[] }).mainPreexistingFailures;
+    const failures = (result.json?.mainSync as { unverifiedMainComparisons: { check: string; mainLog: string; reason: string }[] }).unverifiedMainComparisons;
     expect(failures.map((item) => item.check)).toEqual(["pnpm check:source-gates", "pnpm typecheck:affected",
       expect.stringMatching(/^pnpm turbo typecheck --filter=\.\.\.\[[a-f0-9]{40}\] --concurrency=1$/)]);
     // A diff-relative selector runs the same task over the packages the session selected, never main's own diff.
-    expect(failures[1]!.mainArgv).toEqual(["pnpm", "turbo", "typecheck", "--filter=app", "--concurrency=1"]);
+    expect(failures[1]!.reason).toMatch(/both runs/);
     const stored = receipt(value).validation.commands.filter((command: { comparison?: unknown }) => command.comparison);
     expect(stored).toHaveLength(3);
     for (const command of stored) {
       expect(command.exitCode).toBe(1);
-      expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha, main: { outcome: "failed", exitCode: 1 } });
+      expect(command.comparison).toMatchObject({ classification: "unverified", mainSha, main: { outcome: "failed", exitCode: 1,
+        argv: expect.any(Array) } });
       expect(command.comparison.sessionRuns).toHaveLength(1);
+      expect(readFileSync(command.comparison.sessionRuns[0].log, "utf8")).toContain("fixture failure");
       expect(readFileSync(command.comparison.main.log, "utf8")).toContain("fixture failure");
     }
+    expect(readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8")).toContain("MAIN_COMPARISON_UNVERIFIED");
     // Only the failing checks ran on main, once each, after one bootstrap; the checkout is gone.
     expect(executed(calls(join(value.metadata, "main-checkout-calls.jsonl")))).toEqual([["check:source-gates"],
       ["turbo", "typecheck", "--filter=app", "--concurrency=1"], ["turbo", "typecheck", "--filter=app", "--concurrency=1"]]);
@@ -67,6 +70,42 @@ describe("handoff failures compared against the captured main (operator ruling, 
       expect(pushed.status, pushed.stdout).toBe(0);
       expect(value.git(["ls-remote", "origin", "refs/heads/vibe/test"]).split("\t")[0]).toBe(value.git(["rev-parse", "HEAD"]));
     } finally { publish.finish(); }
+  }, 20000);
+
+  it("matches diagnostics across checkout roots and line movement and reads legacy receipts", () => {
+    const value = setup({ "check:source-gates": "diagnostic" });
+    const result = validate(value, "handoff");
+    expect(result.status, result.stdout).toBe(0);
+    const stored = receipt(value);
+    const command = stored.validation.commands.find((row: { comparison?: unknown }) => row.comparison);
+    expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha: value.git(["rev-parse", "origin/main"]),
+      failures: [{ id: "apps/app/probe.ts > TS2322", assertion: "Type 'string' is not assignable to type 'number'." }] });
+    const publish = value.start("redeploy", "handoff");
+    try {
+      expect(invokeSync(value, "push", publish.context).status).toBe(0);
+      // Before per-failure parsing, an authenticated comparison had only its run logs and main SHA.
+      const legacy = receipt(value);
+      const compared = legacy.validation.commands.find((row: { comparison?: unknown }) => row.comparison).comparison;
+      delete compared.failures;
+      delete compared.sourceRoots;
+      writeFileSync(join(value.metadata, "vibe-main-sync.json"), JSON.stringify(legacy));
+      expect(invokeSync(value, "push", publish.context).status).toBe(0);
+      const legacyLog = compared.sessionRuns[0].log;
+      const diagnostic = "src/a.ts(11,7): error TS2322: Type 'string' is not assignable to type 'number'.\n";
+      writeFileSync(legacyLog, diagnostic + diagnostic);
+      writeFileSync(compared.main.log, diagnostic);
+      expect(mainComparisonMatches(compared)).toBe(false);
+    } finally { publish.finish(); }
+  }, 20000);
+
+  it("keeps a branch-only failure beside an identical main failure", () => {
+    const value = setup({ "check:source-gates": "mixed" });
+    const result = validate(value, "handoff");
+    expect(result.status).toBe(1);
+    expect(String(result.json?.error)).toMatch(/branch-only case does not fail on main/);
+    expect(receipt(value).failedChecks[0].comparison).toMatchObject({
+      classification: "session-caused", mainSha: value.git(["rev-parse", "origin/main"]), main: { outcome: "failed" },
+    });
   }, 20000);
 
   it("blocks a check that passes on the captured main and fails again on the session commit", () => {
