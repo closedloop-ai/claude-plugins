@@ -12,7 +12,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, HOST_SETUP_WARNING, ownTree, PACKAGE_REPAIR_FILE, pinnedPnpmVersion, prepareActorPnpm, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -335,6 +335,8 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   const bins = [];
   const deadline = now() + limit.minutes * 60_000;
   const steps = [];
+  const pin = pinnedPnpmVersion(clone);
+  const checkedPaths = new Map();
   let exitCode = 0;
   const release = asRoot ? sudo({ actor, run, cwd: clone, env: { ...host, PATH: lanePath([], environment.PATH, actor) } }) : () => {};
   try {
@@ -359,6 +361,16 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
       const argv = shell === "sh" ? ["sh", ["-e", script]] : shell === "bash" ? ["bash", ["--noprofile", "--norc", "-eo", "pipefail", script]] : ["bash", ["-e", script]];
       const stepEnv = { ...host, ...github, ...env, ...strings(step.env), PATH: lanePath(bins, environment.PATH, actor) };
       const stepLimit = Math.max(1000, Math.min((step["timeout-minutes"] ?? Infinity) * 60_000, deadline - now()));
+      if (pin && /\b(?:pnpm|turbo)\b/.test(step.run)) {
+        // Setup actions can change PATH, and an earlier install can create a new pnpm shim.
+        const search = stepEnv.PATH;
+        if (!checkedPaths.has(search)) {
+          const checked = prepareActorPnpm(pin, { cwd: clone, env: { ...host, PATH: search }, ...actor,
+            timeout: Math.min(15_000, stepLimit) }, { onWarning: warning => log(HOST_SETUP_WARNING + " " + JSON.stringify(warning)) });
+          if (checked.path) checkedPaths.set(search, checked.path);
+        }
+        stepEnv.PATH = checkedPaths.get(search) ?? search;
+      }
       const result = run(argv[0], argv[1], { cwd: path.join(clone, directory), env: stepEnv, ...actor, stdio }, { timeout: stepLimit });
       const code = Number.isInteger(result.exitCode) ? result.exitCode : 1;
       steps.push([index + 1, role, as, code]);

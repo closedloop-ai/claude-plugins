@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.167
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.166). The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15845: Repair and verify the pinned pnpm launcher for direct execution in cloud lanes. Preserve working pnpm 9 through 11 launchers. Report an unrepairable launcher and continue running the lanes.
+- ISS-15845: Stage the cloud host's modules from the selected tooling commit, including dependencies introduced after the launcher shipped.
+
 ### vibe v1.1.166
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 44 words shorter than v1.1.165. The count excludes the generated ClosedLoop edition.

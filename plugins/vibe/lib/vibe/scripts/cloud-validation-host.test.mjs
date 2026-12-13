@@ -77,14 +77,15 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   }
   const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
   mkdirSync(reporterRoot, { recursive: true });
-  for (const name of reporterFiles) writeFileSync(path.join(reporterRoot, name), readFileSync(new URL(name, import.meta.url)));
+  const modules = reporterFiles();
+  for (const name of modules) writeFileSync(path.join(reporterRoot, name), readFileSync(new URL(name, import.meta.url)));
   writeFileSync(path.join(worktree, "interrupted.mjs"), `console.log("FAIL preserves the test name\\nAssertionError: first partial failure\\nFAIL a second test\\nTypeError: second partial failure"); console.error("test failure detail"); await new Promise(resolve => setTimeout(resolve, 2500));`);
   git(worktree, ["add", "tools", "interrupted.mjs"], f.home);
   git(worktree, ["commit", "-m", "fixture reporter"], f.home);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "b".repeat(64);
   const lanes = [{ name: "api", command: "node --version" }, { name: "integration", command: "node interrupted.mjs" }];
   const plan = { commit, lanes, batches: [[0], [1]], batchKey: key,
-    reporter: { tool: commit, root: "tools", files: reporterFiles, key, repository, probe: -1, frozen: [] } };
+    reporter: { tool: commit, root: "tools", files: modules, key, repository, probe: -1, frozen: [] } };
   const directory = path.join(env.TMPDIR, "vibe-validation-" + createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16));
   const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" })');
   const call = (phase) => spawnSync(process.execPath, ["--import", linux, runner, phase], { cwd: worktree, env, encoding: "utf8" });
@@ -1036,7 +1037,7 @@ test("ISS-14799 the managed brief's reporter publishes one exact file from a sha
   const repository = "example/widgets";
   const remote = `ssh://git@github.com/${repository}.git`;
   const source = path.join(f.root, "source");
-  const files = Object.fromEntries(reporterFiles.map((name) =>
+  const files = Object.fromEntries(reporterFiles().map((name) =>
     [`${toolingRoot}/lib/vibe/scripts/${name}`, readFileSync(new URL(name, import.meta.url))]));
   const { origin } = makeCheckout({ ...f, checkout: source, remoteUrl: remote, files });
   git(source, ["commit", "--allow-empty", "-m", "validated"], f.home);

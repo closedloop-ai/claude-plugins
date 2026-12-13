@@ -6,21 +6,22 @@ import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
-import { cloudHostCommands, hostReadsFileTail, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 const SHA = /^[a-f0-9]{40}$/;
+const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
+const installedHost = () => cloudToolModules([HOST_MODULE], installedSource);
 
-/** Files required to execute the shipped outcome writer in a private directory. */
-export const reporterFiles = Object.freeze([
-  "captured-json.mjs",
-  "github-remote.mjs",
-  "cloud-redaction.mjs",
-  "cloud-outcome-artifact.mjs",
-  "cloud-outcome-writer.mjs",
-]);
+export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
+
+/** Resolve reporter files only for validation. Some callers load this module without installing the reporter. */
+export function reporterFiles() {
+  return [...cloudToolModules([REPORTER_MODULE], installedSource).keys()];
+}
 
 /** The same typed outcome identity is used by the portable and checked-in reporter routes. */
 export function outcomeSpec(request,lanes,key,managedHost) {
@@ -42,7 +43,7 @@ export function outcomeSpec(request,lanes,key,managedHost) {
  */
 export function hostReporter(request, lanes, key) {
   const { key: outcomeKey, repository, probe, frozen, artifact } = outcomeSpec(request, lanes, key, true);
-  return { files: [...reporterFiles], key: outcomeKey, repository, probe, frozen, artifact };
+  return { files: reporterFiles(), key: outcomeKey, repository, probe, frozen, artifact };
 }
 
 /**
@@ -65,53 +66,47 @@ function recordedCommit(home = os.homedir()) {
   return record?.gitCommitSha ?? null;
 }
 
-const portableHostFiles = (batched, fileTail) => ["cloud-validation-host.mjs", "cloud-redaction.mjs",
-  ...(fileTail ? ["file-tail.mjs"] : []), ...(batched ? ["cloud-host-lifecycle.mjs"] : [])];
-
 /** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
-export function portableToolSources(request, lanes, { home, legacyHost = false } = {}) {
-  const files = portableHostFiles(lanes.some(lane => !lane.prerequisite), true);
+export function portableToolSources(request, _lanes, { home, legacyHost = false } = {}) {
+  const files = [...installedHost().keys()];
   const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
   const host = request.runtimeTool ?? (commit && { commit, ref: commit });
   const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
-  return { host, reporter: { files: reporterFiles, commit: reporter } };
+  return { host, reporter: { files: reporterFiles(), commit: reporter } };
 }
 
-const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
-const sourceHash = sources => createHash("sha256").update(sources.join("")).digest("hex");
+const sourceHash = sources => createHash("sha256").update([...sources].join("")).digest("hex");
 
 /** Bind the planned files and batch protocol to the same revision the portable runner will fetch. */
 export function verifyPortableHost(request, lanes, candidate, inspect) {
   const requested = lanes.filter(lane => !lane.prerequisite).length;
-  const filesFor = runner => portableHostFiles(requested > 1 || (requested > 0 && supportsInterruptedOutput(runner)), hostReadsFileTail(runner));
-  const [hostFile] = portableHostFiles(false);
   const pinned = request.runtimeTool !== undefined;
   if (pinned && !validTool(candidate)) hostToolUnavailable(candidate, "a full commit and a refs/heads/ or refs/tags/ ref are required");
   if (candidate) {
     try {
       const verified = inspect(candidate, read => {
         const source = name => read(`${toolingRoot}/lib/vibe/scripts/${name}`);
-        const runner = source(hostFile);
-        const files = filesFor(runner);
+        const runner = source(HOST_MODULE);
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
-        const sources = [runner, ...files.slice(1).map(source)];
-        if (!pinned && !files.every((name, index) => sources[index] === installedSource(name))) return null;
-        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), fileTail: hostReadsFileTail(runner), sha256: sourceHash(sources) };
+        const sources = cloudToolModules([HOST_MODULE], name => name === HOST_MODULE ? runner : source(name));
+        if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
+        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
       });
       if (verified) return verified;
     } catch (error) {
       if (pinned) hostToolUnavailable(candidate, `the portable host files could not be read (${redactSecrets(error.message).slice(0, 220)})`);
     }
   }
-  const runner = installedSource(hostFile);
-  const sources = filesFor(runner).map(installedSource);
-  return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner), fileTail: hostReadsFileTail(runner), sha256: sourceHash(sources) };
+  const sources = installedHost();
+  const runner = sources.get(HOST_MODULE);
+  return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner),
+    files: [...sources.keys()], sha256: sourceHash(sources.values()) };
 }
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
-function commitUnderTest(request, files = reporterFiles) {
+function commitUnderTest(request, files = reporterFiles()) {
   const commit = request.commit;
   if (`https://github.com/${request.repository}.git` !== TOOL_REPO || !SHA.test(commit ?? "") || typeof request.worktree !== "string") return null;
   const same = files.every((name) => {
@@ -128,9 +123,10 @@ function commitUnderTest(request, files = reporterFiles) {
  */
 function fetchedReporter(spec, commit) {
   const root = toolingRoot + "/lib/vibe/scripts";
-  const sha = createHash("sha256").update(Buffer.concat(reporterFiles.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
+  const modules = reporterFiles();
+  const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
-  const files = reporterFiles.join(" ");
+  const files = modules.join(" ");
   const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && ` +
     `for f in ${files}; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat ${files} | sha256sum | cut -c1-64)" = ${sha})`;
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
@@ -138,7 +134,7 @@ function fetchedReporter(spec, commit) {
 }
 
 function portableReporter(spec) {
-  const { install, dir } = packedTools(reporterFiles, "vibe-outcomes");
+  const { install, dir } = packedTools(reporterFiles(), "vibe-outcomes");
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return {install,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
 }
@@ -161,14 +157,14 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
     (batches.length > 0 && recoverInterrupted);
-  const files = portableHostFiles(batched, host?.fileTail ?? true);
+  const files = host?.files ?? [...installedHost().keys()];
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
   const target = commit ? ".git/vibe-validation-host-" + commit + ".mjs" : null;
   const modules = files.slice(1);
-  const reads = modules.map(name => `git show ${commit}:${root}/${name} > .git/${name}`).join(" && ");
+  const reads = modules.map(name => `git show ${commit}:${root}/${name} > .git/${name} && `).join("");
   const prepare = commit
-    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads} && test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
+    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath,
     ...(batched ? { batches, batchKey: key } : {}) };

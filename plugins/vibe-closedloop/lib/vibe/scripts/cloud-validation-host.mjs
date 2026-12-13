@@ -352,6 +352,7 @@ function executableFormat(file) {
     const header = Buffer.alloc(64);
     const length = readSync(fd, header, 0, header.length, 0);
     if (length >= 2 && header[0] === 0x23 && header[1] === 0x21) return "script with shebang";
+    if (header.toString("utf8", 0, length).startsWith("# pnpm's native binary replaces this file")) return "pnpm placeholder script without a shebang";
     const magic = length >= 4 ? header.readUInt32BE(0) : 0;
     if (length >= 20 && magic === 0x7f454c46 && [1, 2].includes(header[5])) {
       const machine = header[5] === 1 ? header.readUInt16LE(18) : header.readUInt16BE(18);
@@ -371,6 +372,80 @@ function executableFormat(file) {
     }
     return "unrecognized executable format";
   } finally { closeSync(fd); }
+}
+
+export const HOST_SETUP_WARNING = "CLOUD_HOST_SETUP_WARNING";
+const EXEC_DIRECT = 'const file=process.argv[1]; process.execve(file,[file,"--version"],process.env)';
+const INSTALL_LINK = 'const fs=require("node:fs"); const [link,file]=process.argv.slice(1); const tmp=link+"."+process.pid+".new"; fs.symlinkSync(file,tmp); try { fs.renameSync(tmp,link); } finally { fs.rmSync(tmp,{force:true}); }';
+const within = (directory, file) => file.startsWith(directory + path.sep);
+const corepackPnpm = (env, pin) => path.join(env.XDG_CACHE_HOME ?? path.join(env.HOME, ".cache"), "node", "corepack", "v1", "pnpm", pin);
+
+function pnpmPackage(directory, pin) {
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8"));
+    return manifest.name === "pnpm" && manifest.version === pin && manifest.bin?.pnpm === "pnpm";
+  } catch { return false; }
+}
+
+/** Check the real launch path with execve, which cannot fall back to a shell on ENOEXEC. */
+export function repairPnpmLauncher(file, pin, { env, timeout = 15_000, ...actorOptions }, run = execFile) {
+  const options = { ...actorOptions, env, timeout };
+  const describe = () => {
+    try { return executableFormat(file); } catch (error) { return `unreadable (${error.code ?? "error"})`; }
+  };
+  const node = (args) => run("node", args, options);
+  const correct = result => result.exitCode === 0 && String(result.stdoutTail).trim().split("\n").at(-1) === pin;
+  const check = target => node(["-e", EXEC_DIRECT, "--", target]);
+  const initial = describe();
+  let result;
+  if (initial !== "pnpm placeholder script without a shebang") {
+    result = check(file);
+    if (correct(result)) return { file, format: initial };
+  }
+  let repairResult;
+  try {
+    const ownedHome = realpathSync(env.HOME), target = realpathSync(file);
+    const pkg = path.dirname(target);
+    if (within(ownedHome, target)) {
+      const native = [pkg, corepackPnpm(env, pin)]
+        .filter(directory => pnpmPackage(directory, pin))
+        .map(directory => path.join(directory, "pnpm-native"))
+        .find(candidate => existsSync(candidate) && correct(check(candidate)));
+      if (native) repairResult = node(["-e", INSTALL_LINK, "--", file, native]);
+      else if (pnpmPackage(pkg, pin) && existsSync(path.join(pkg, "install.js"))) repairResult = node([path.join(pkg, "install.js")]);
+    }
+  } catch (error) { repairResult = { diagnosis: error.code ?? "pnpm package manifest could not be read" }; }
+  result = check(file);
+  const format = describe();
+  if (correct(result)) return { file, format, repaired: true };
+  const reason = [setupFailureDetail(result), repairResult && repairResult.exitCode !== 0 && setupFailureDetail(repairResult)].filter(Boolean).join(". ");
+  return { file, format, warning: redactSecrets(`pnpm ${pin} launcher ${file} (${format}) failed direct execution: ${reason}. Install the pinned pnpm with its lifecycle scripts and platform optional dependency enabled.`) };
+}
+
+/** The version manager's shim wins over the outer launcher, which may only work through a shell. */
+function actorPnpmLauncher(pin, env) {
+  const selected = path.join(env.PNPM_HOME, ".tools", "pnpm", pin, "bin", "pnpm");
+  if (existsSync(selected)) return selected;
+  const corepack = path.join(corepackPnpm(env, pin), "pnpm");
+  if (existsSync(corepack)) return corepack;
+  return (env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute)
+    .map(directory => path.join(directory, "pnpm")).find(existsSync);
+}
+
+/** Share the pinned launcher between managed, portable and workflow lanes using the actor's permissions. */
+export function prepareActorPnpm(pin, options, { run = execFile, onWarning = () => {} } = {}) {
+  const file = pin && actorPnpmLauncher(pin, options.env);
+  if (!file) return {};
+  const outcome = repairPnpmLauncher(file, pin, options, run);
+  if (outcome.warning) onWarning(outcome.warning);
+  const bin = path.dirname(file);
+  return { ...outcome, ...(!outcome.warning && { path: [bin, options.env.PATH].filter(Boolean).join(path.delimiter) }) };
+}
+
+/** Attach the setup advice to a lane only when the rejected executable matches. */
+export function pnpmLauncherCause(outcome, evidence) {
+  return outcome.warning && evidence.includes("CLOUD_EXEC_FORMAT: rejected executable") && evidence.includes(outcome.file + ":")
+    ? `Likely cause: ${outcome.warning}` : null;
 }
 
 /** Keep failed executable paths and their headers, excluding traced argv. */
@@ -920,7 +995,7 @@ function scrubCiOutcome(result, clean) {
  */
 export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environment = process.env,
   contract, run = execFile, provision = ownTree, allocate = reserveCloudPorts, browser = prepareHostChromium, leaseDirectory,
-  install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, now = Date.now, laneLimits,
+  install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, onWarning = () => {}, now = Date.now, laneLimits,
   containerCommand, containerResult, workflowSuiteSteps, startDocker, repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
   traceExecutable = process.platform === "linux" ? "/usr/bin/strace" : null,
 }) {
@@ -974,8 +1049,8 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   }
   // Root setup also fetches the checkout's pinned pnpm into the actor's home, so no actor command self-installs it
   // (team-lead, 2026-11-24, attempt six); the actor then owns what it wrote.
-  const pinned = asRoot && !provisioned && !prerequisiteFailure ? pinnedPnpmVersion(root) : null;
-  if (pinned) {
+  const pinned = pinnedPnpmVersion(root);
+  if (pinned && asRoot && !provisioned && !prerequisiteFailure) {
     const started = now();
     const options = { cwd: root, env: rootSetupEnvironment(cloudHostEnvironment(environment, home, home), environment, root), timeout: Math.min(300_000, limits().timeout) };
     const fetched = run === execFile
@@ -986,10 +1061,15 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     if (exitCode !== 0) { prerequisiteFailure = `root setup: pnpm ${pinned}`; prerequisiteDetail = setupFailureDetail(fetched); }
     onLane({ name: `root pnpm ${pinned}`, exitCode }, (now() - started) / 1000);
   }
+  const actorEnv = { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork };
+  const pnpm = prerequisiteFailure ? {} : prepareActorPnpm(pinned, {
+    cwd: root, env: actorEnv, ...actor, timeout: Math.min(15_000, limits().timeout),
+  }, { run: boundedRun, onWarning });
+  if (pnpm.path) actorEnv.PATH = pnpm.path;
   const reserved = [];
   try {
     if (install && !prerequisiteFailure) {
-      const options = { cwd: root, env: { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork }, ...actor };
+      const options = { cwd: root, env: actorEnv, ...actor };
       const result = run === execFile
         ? runLaneGroup("sh", ["-ec", install], { ...options, stdio: [NO_INPUT, "pipe", "pipe"], encoding: "utf8" }, { timeout: Math.min(20 * 60_000, limits().timeout) })
         : run("sh", ["-ec", install], options);
@@ -1041,7 +1121,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const registry = path.join(home, `control-${index}-${ports.first}-${ports.last}`);
       mkdirSync(registry, { recursive: true, mode: 0o700 });
       if ((uid ?? process.getuid?.()) === 0) provision(registry, actor);
-      const env = { ...cloudHostEnvironment(laneEnvironment, home, registry), ...actorNetwork };
+      const env = { ...actorEnv, CONTROL_REGISTRY_DIR: registry };
       const read = file => readFileSync(path.join(root,file),"utf8");
       const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command), read);
       const [,program] = canonicalCloudArgv([command,...args]);
@@ -1070,7 +1150,10 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const clean = runtime ? runtimeRedactor(runtime) : null;
       const cwd = runtime ? ciWorkingDirectory(root, runtime.directory) : root;
       if (runtime) laneEnv = { ...laneEnv, ...runtime.env };
-      const options = rootSetup ? { cwd, env: rootSetupEnvironment(laneEnv, environment, root) } : { cwd, env: laneEnv, ...actor };
+      // Root bootstrap must never search the actor-owned package manager directory.
+      const options = rootSetup
+        ? { cwd, env: rootSetupEnvironment({ ...laneEnv, PATH: laneEnvironment.PATH }, environment, root) }
+        : { cwd, env: laneEnv, ...actor };
       if (command === "pnpm" && args.slice(0, 3).join(" ") === "control up web") {
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
@@ -1108,6 +1191,11 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
         if (diagnosis) includingBrowser.diagnosis = diagnosis;
         delete includingBrowser.execTrace;
+      }
+      const cause = includingBrowser.exitCode !== 0 && pnpmLauncherCause(pnpm, includingBrowser.diagnosis ?? "");
+      if (cause) {
+        includingBrowser.diagnosis += `\n${cause}`;
+        if (streamFiles) appendFileSync(streamFiles.stderr, `\n${cause}\n`);
       }
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {
@@ -1475,6 +1563,7 @@ if (runsAsScript(import.meta.url)) {
       appendFileSync(runner + ".progress", line + "\n");
       emit(line);
     };
+    const onWarning = (warning) => emit(HOST_SETUP_WARNING + " " + JSON.stringify(warning));
     const deadline = phases ? Date.now() + lifecycle.HOST_BATCH_MS : Infinity;
     const setupResults = path.join(directory, "setup-results.json");
     if (phase === "setup") {
@@ -1485,7 +1574,7 @@ if (runsAsScript(import.meta.url)) {
         const checkoutHead = clone.exitCode === 0 && execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
         if (!checkoutHead || checkoutHead.exitCode !== 0) throw new Error("could not materialize the exact commit for a non-root lane");
         chmodSync(directory, 0o711);
-        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, install: plan.install, deadline });
+        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, onWarning, install: plan.install, deadline });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
       } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
@@ -1499,7 +1588,7 @@ if (runsAsScript(import.meta.url)) {
       const runRequested = (lanes, callbacks = {}) => runCloudHostPlan({ checkout: target, directory, lanes,
         leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps,
         startDocker: ciContainer ? () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) : null,
-        onLane, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });
+        onLane, onWarning, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });
       if (batchCall) {
         const index = phases.indexOf(phase);
         if (index < 0 || !["setup", ...phases.slice(0, index)].every((name) => phaseSucceeded(runner, name))) {

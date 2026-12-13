@@ -37,8 +37,17 @@ const advisoryRecords = (worktree) => readFileSync(path.join(worktree, ".git", "
 test("declared host protocols admit current tooling and each missing marker has a specific fallback or reason", () => {
   const host = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
   const web = [{ name: "smoke", command: "pnpm e2e:containerized -- --grep @smoke" }];
-  const inspect = (lanes, absent) => verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
-    read: file => file.endsWith("/cloud-validation-host.mjs") && absent ? host.replace(`export const ${absent} = 1;`, "") : host });
+  const inspect = (lanes, absent) => {
+    const { modules, reporterModules, ...protocol } = verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
+      read(file) {
+        if (file.endsWith("/cloud-validation-host.mjs")) return host.replace(`export const ${absent} = 1;`, "");
+        if (file.endsWith("/provider/provider.json")) return readFileSync(new URL("../../../../vibe-closedloop/provider/provider.json", import.meta.url), "utf8");
+        return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
+      } });
+    assert.ok(modules.includes("file-tail.mjs"));
+    assert.equal(Boolean(reporterModules?.includes("cloud-outcome-writer.mjs")), protocol.reporter);
+    return protocol;
+  };
   assert.deepEqual(inspect(web), { batch: true, reporter: true, recoverInterrupted: true });
   assert.deepEqual(inspect(LANES, "HOST_BATCH_PROTOCOL"), { batch: false, reporter: true });
   assert.deepEqual(inspect(LANES, "HOST_MACHINE_OUTCOME_PROTOCOL"), { batch: true, reporter: false, recoverInterrupted: true });

@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { outcomeSpec, reporterFiles } from "./cloud-outcome-instruction.mjs";
+import { outcomeSpec, REPORTER_MODULE } from "./cloud-outcome-instruction.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { workflowSelectionKey } from "./cloud-workflow-plan.mjs";
 import { WORKFLOW_NOT_RUN } from "./cloud-workflow-runner.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
+import { HOST_SETUP_WARNING } from "./cloud-validation-host.mjs";
 
-// The runner and the host module (the supervisor it runs every step through, and the package repair the plan reader
-// runs once as root before any lane) are shipped and verified like the plan reader.
-const modules = ["cloud-workflow-plan.mjs", "workflow-lane-definitions.mjs", "cloud-receipts.mjs", "cloud-validation-host.mjs", "file-tail.mjs", "cloud-workflow-runner.mjs", "fetched-default.mjs", ...reporterFiles];
+const entryPoints = ["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", REPORTER_MODULE];
 const quote = text => "'"+text.replaceAll("'","'\"'\"'")+"'";
 
 /** The one lane command: the runner writes the lane's record into the results directory it is given. */
@@ -53,13 +53,15 @@ export function compactWorkflowBrief(request,lanes,key,readCommitted,legacyArtif
   const root=toolingRoot+"/lib/vibe/scripts", hash=createHash("sha256");
   const refuse=why=>{throw new Error(`${WORKFLOW_BRIEF_UNAVAILABLE}: workflow lanes run only through the shipped runner, and ${why}; ${MANAGED_PNPM_ROUTE}`);};
   if (legacyArtifact) refuse("the runner reports only machine outcomes, never a legacy result artifact (a path and branch with no kind)");
-  for (const name of modules) {
+  const sources = cloudToolModules(entryPoints, name => {
     const installed=readFileSync(new URL(name,import.meta.url));
     let subject;
     try {subject=readCommitted(root+"/"+name);} catch {refuse(`commit ${request.commit} has no ${root}/${name}`);}
     if (!installed.equals(Buffer.from(subject))) refuse(`commit ${request.commit}'s ${root}/${name} differs from the installed copy`);
     hash.update(installed).update("\0");
-  }
+    return Buffer.from(subject).toString("utf8");
+  });
+  const modules = [...sources.keys()];
   const plan={source:request.laneSource,selectionKey:workflowSelectionKey(lanes),reporter:outcomeSpec(request,lanes,key,false)};
   const packed=Buffer.from(JSON.stringify({modules,root,toolsKey:hash.digest("hex"),plan})).toString("base64url");
   const command="node -e "+quote("("+bootstrap.toString()+")().catch(e=>{console.error(e.message);process.exitCode=1})")+" "+packed;
@@ -68,6 +70,7 @@ export function compactWorkflowBrief(request,lanes,key,readCommitted,legacyArtif
     "Prepare the exact ordered CI recipes from the checked-out commit. Save the printed private directory as p for later calls.",
     command.replace(/\n\s*/g," "),
     "Before the first lane, create the private results directory once with `d=$(mktemp -d /tmp/vibe-lane-results-XXXXXX)`. The exact ordered lane names are in $p/lanes.json. Run each lane by its zero-based index, 0 through "+(lanes.length-1)+", from the repository root with exactly `"+WORKFLOW_RUNNER_COMMAND+"`, with stdout and stderr redirected into $d/<index>.stdout and .stderr; its exit code is the lane's exit code. The runner executes the lane's complete committed workflow job in a private copy of the commit, in declared order as in CI: every step as a non-root user with passwordless sudo, as on GitHub's runner. "+NO_EVIDENCE_WRITES+" Never run a recipe step yourself, and do not embed private recipe or output files in a response. A lane whose stderr ends with a "+WORKFLOW_NOT_RUN+" line did not run; report that line's reason. Keep the last stdout line, CLOUD_WORKFLOW_LANE, in your lane status.",
+    `Keep setup warnings in the run log with \`grep -h '^${HOST_SETUP_WARNING} ' "$d"/*.stdout\` after the lanes finish.`,
   ].join("\n\n");
   return {start, reporter:'node "$p/cloud-outcome-writer.mjs" "$(cat "$p/reporter-spec")" "$d"'};
 }

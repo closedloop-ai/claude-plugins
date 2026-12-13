@@ -44,11 +44,11 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
-import { capturedJson, firstLine } from "./captured-json.mjs";
+import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
-import { redactSecrets } from "./cloud-validation-host.mjs";
+import { HOST_SETUP_WARNING, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
 import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
@@ -1293,6 +1293,10 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const reportGaps = [unproven, statusProblem].filter(Boolean);
   for (const gap of reportGaps) advise(gap);
   const report = machine ? {structured:true,lanes:machine.lanes} : validationReportLanes(text, result, request.commit, resolved.lanes.length, advise);
+  const setupWarnings = [...new Set([...text.matchAll(new RegExp(`\\b${HOST_SETUP_WARNING} `, "g"))]
+    .map(match => jsonValueAt(text, match.index + match[0].length))
+    .filter(value => typeof value === "string")
+    .map(value => redactedLine(value).slice(0, 600)))].slice(0, 8);
   const lanes = resolved.lanes.map((lane, index) => {
     const raw = report.lanes[index], result = reportedLane(lane, raw, report.structured, index, managedHost, advise);
     if (outcomeTransport && lane.capabilityProbe && result.passed)
@@ -1315,6 +1319,11 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       const output = [result.stderrTail, result.stdoutTail, result.tail].filter(Boolean).join("\n");
       const reason = first?.error || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
       if (reason) result.firstError = reason;
+      const likelyCause = setupWarnings.map(warning => {
+        const file = /^pnpm \S+ launcher (.+?) \(/.exec(warning)?.[1];
+        return file && pnpmLauncherCause({ warning, file }, output + "\n" + result.diagnosis);
+      }).find(Boolean);
+      if (likelyCause) result.likelyCause = likelyCause;
     }
     if (reportGaps.length) {
       result.verification = "unverified";
@@ -1345,6 +1354,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   return { commit: request.commit, branch: request.branch, repository: request.repository,
+    ...(setupWarnings.length ? { warnings: setupWarnings } : {}),
     ...(provenance ? { provenance: { host, remote, origin, commit: provenance.commit, ...(!unproven && validatedTree ? { gitTree: validatedTree } : {}) } } : {}),
     ...(reportGaps.length || report.incomplete || lanes.some(lane => lane.verification === "unverified") ? { verification: "unverified" } : {}),
     ...(reportGaps.length ? { verificationReasons: reportGaps } : {}),
