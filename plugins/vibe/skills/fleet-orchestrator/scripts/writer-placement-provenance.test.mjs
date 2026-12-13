@@ -37,5 +37,5 @@ test('keep-local advisories preserve valid placement and reject unsupported attr
   assert.equal(run('retire', 'valid', '--reason', 'the prior assignment ended').status, 0);
   const stale = run('writer', 'new', '--tickets', 'ISS-8', '--repo', 'fixture/widgets');
   assert.equal(stale.status, 0, stale.stderr);
-  assertPolicyAdvisory(stale.stderr, "WRITER_PLACEMENT_UNRECORDED", /ISS-8 is placed cloud/, /dispatch it with/);
+  assertPolicyAdvisory(stale.stderr, "WRITER_PLACEMENT_UNRECORDED", /ISS-8 is placed cloud.*dispatch it with/, /record the placement with writer-placement\.mjs/);
 });

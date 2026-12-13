@@ -96,7 +96,7 @@ describe("handoff failures compared against the captured main (operator ruling, 
       writeFileSync(compared.main.log, diagnostic);
       expect(mainComparisonMatches(compared)).toBe(false);
     } finally { publish.finish(); }
-  }, 20000);
+  });
 
   it("keeps a branch-only failure beside an identical main failure", () => {
     const value = setup({ "check:source-gates": "mixed" });
@@ -106,7 +106,7 @@ describe("handoff failures compared against the captured main (operator ruling, 
     expect(receipt(value).failedChecks[0].comparison).toMatchObject({
       classification: "session-caused", mainSha: value.git(["rev-parse", "origin/main"]), main: { outcome: "failed" },
     });
-  }, 20000);
+  });
 
   it("blocks a check that passes on the captured main and fails again on the session commit", () => {
     const value = setup({ "check:source-gates": "session" });

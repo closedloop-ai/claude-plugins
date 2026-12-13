@@ -519,7 +519,7 @@ function readFleetPreview(value: ReturnType<typeof syncContext>, worktree: strin
   if (read.error || read.status !== 0) throw new MainSyncError("Could not read the fleet checkout's preview validation", "NEEDS_CHANGE");
   const lines = read.stdout.split("\n").filter(line => line.startsWith("VIBE_PREVIEW_EVIDENCE "));
   if (lines.length !== 1) throw new MainSyncError("Fleet checkout did not return unique preview evidence", "NEEDS_CHANGE");
-  return JSON.parse(lines[0]!.slice("VIBE_PREVIEW_EVIDENCE ".length));
+  return capturedJson(lines[0]!.slice("VIBE_PREVIEW_EVIDENCE ".length));
 }
 
 /** Requests use either the local transaction or verified remote evidence for first preview creation. */

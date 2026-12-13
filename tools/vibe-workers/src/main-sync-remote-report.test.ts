@@ -369,7 +369,7 @@ describe("ISS-14225 preview creation with no local transaction", () => {
         else process.env.FLEET_HOME = oldHome;
       }
     } finally { value.cleanup(); }
-  }, 30000);
+  });
 });
 
 describe("main-sync route advice", () => {
