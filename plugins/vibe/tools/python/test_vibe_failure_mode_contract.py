@@ -1,6 +1,6 @@
 """Contracts for planning, proving, and reviewing failure-mode coverage."""
 
-from vibe_contract_text import AGENTS, section
+from vibe_contract_text import AGENTS, paragraph, section
 
 
 SKILLS = AGENTS.parent / "skills"
@@ -73,3 +73,41 @@ def test_backend_and_shared_pipeline_point_to_the_writer_rule() -> None:
         assert '"Plan before code"' in text
     backend = section((SKILLS / "vibe-pipeline-backend" / "SKILL.md").read_text(), "## Specific to this class")
     assert "Failure-mode planning follows PC-2" in backend
+
+
+def test_database_gates_precede_both_review_phases() -> None:
+    definition = DATABASE.read_text()
+    for heading in ("## Design assessment within the team pass", "## Handoff review"):
+        assert section(definition, heading).strip().startswith("Start with **Repository database gates** before judging")
+
+
+def test_database_reviewer_discovers_and_reports_repository_gates() -> None:
+    definition = DATABASE.read_text()
+    assert "## Repository database gates" in definition
+    gates = section(definition, "## Repository database gates")
+    for rule in (
+        "Read and apply the database instructions that own the changed paths",
+        "repository's package scripts, lane tool, CI workflows and instructions",
+        "static migration and index DDL lints", "migration immutability", "schema validation",
+        "fresh migrate deploy with drift checking", "every lane the lane tool names for the changed database paths",
+        "Run every check your sandbox permits on the exact revision", "command, revision and result",
+        "A failed gate is a blocking finding", "as not run with the reason",
+    ):
+        assert rule in gates, rule
+
+
+def test_unavailable_database_gates_use_the_brief_and_disposable_database_rule() -> None:
+    definition = DATABASE.read_text()
+    assert "## Repository database gates" in definition
+    gates = section(definition, "## Repository database gates")
+    for rule in (
+        "review brief for checks outside your sandbox and verify its revision",
+        "write only to a new disposable database made for this run",
+        "Never use a configured development database, a shared database or a remote database",
+        "Never reset or drop an existing database", "Without a disposable database, mark these checks not run",
+    ):
+        assert rule in gates, rule
+    handoff = paragraph((SKILLS / "handoff" / "references" / "handoff-pr.md").read_text(), "For database reviews")
+    assert "coordinator runs discovered checks the reviewer sandbox cannot run" in handoff
+    assert "command, exact revision and result in the existing review brief" in handoff
+    assert "Follow the disposable database rule" in handoff

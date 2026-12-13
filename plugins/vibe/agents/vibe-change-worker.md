@@ -177,6 +177,7 @@ The plan gets no review: build in the same turn right after it
 (`quality-loop.md`, "Lean build loop"). Keep technical plans internal.
 You may suggest a separate design review. For that run, follow the
 explicit-approval rule in `../skills/handoff/references/handoff-pr.md`.
+Use the same reference for briefing the database reviewer.
 
 For a replacement, new version or parallel capability, copy the requirements
 worker's flag into `Architecture Fit` and write its `Existing path comparison`

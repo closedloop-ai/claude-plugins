@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.165
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 83 words longer than v1.1.164. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 243 words longer than v1.1.164. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 
@@ -18,7 +18,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Changed
 
-- ISS-15870: Plan concurrency failure-mode coverage before implementation and record failing-first regressions within the existing test authority.
+- ISS-15870: Plan concurrency failure-mode coverage before implementation and record failing-first regressions within the existing test authority. V6 runs repository-defined database gates before the reviewer's assessment.
 
 ### vibe-closedloop-provider v1.0.24
 
