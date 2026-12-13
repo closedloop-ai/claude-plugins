@@ -81,7 +81,7 @@ test("stages new transitive modules from the pinned host sources", { timeout: 5_
     return sources.get(path.basename(file));
   };
   const protocol = verifyCloudHostProtocol(tool, lanes, { read });
-  const managed = cloudHostInstruction({ tool, affected: [], ...protocol }, { lanes, commit: request.commit }).join("\n");
+  const managed = cloudHostInstruction({ tool, affected: [], ...protocol }, { lanes, commit: request.commit });
   const portable = verifyPortableHost(request, lanes, tool, (_tool, inspect) => inspect(read));
   const brief = portableHostInstruction(request, lanes, null, null, { host: portable });
   assert.match(managed, /for f in new-runtime\.mjs new-helper\.mjs/);

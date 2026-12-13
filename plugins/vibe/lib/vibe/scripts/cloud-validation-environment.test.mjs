@@ -39,8 +39,11 @@ test("declared host protocols admit current tooling and each missing marker has 
   const web = [{ name: "smoke", command: "pnpm e2e:containerized -- --grep @smoke" }];
   const inspect = (lanes, absent) => {
     const { modules, reporterModules, ...protocol } = verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
-      read: file => file.endsWith("/cloud-validation-host.mjs")
-        ? host.replace(`export const ${absent} = 1;`, "") : readFileSync(new URL(path.basename(file), import.meta.url), "utf8") });
+      read(file) {
+        if (file.endsWith("/cloud-validation-host.mjs")) return host.replace(`export const ${absent} = 1;`, "");
+        if (file.endsWith("/provider/provider.json")) return readFileSync(new URL("../../../../vibe-closedloop/provider/provider.json", import.meta.url), "utf8");
+        return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
+      } });
     assert.ok(modules.includes("file-tail.mjs"));
     assert.equal(Boolean(reporterModules?.includes("cloud-outcome-writer.mjs")), protocol.reporter);
     return protocol;
