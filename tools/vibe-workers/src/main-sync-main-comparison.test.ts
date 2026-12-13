@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
 import { commandReceiptSchema } from "./main-sync-contracts.js";
 import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT, mainComparisonMatches } from "./main-sync-main-comparison.js";
@@ -130,6 +130,7 @@ describe("handoff failures compared against the captured main (operator ruling, 
       expect(mainComparisonMatches(command.comparison!)).toBe(true);
 
       const publication = diagnostic.start("redeploy", "handoff");
+      vi.stubEnv("PATH", `${diagnostic.bin}:${process.env.PATH}`);
       try {
         const publish = () => pushMainSync({ context: publication.context });
         expect(publish()).toMatchObject({ status: "DONE", pushed: true, headSha: stored.validation.headSha });
@@ -146,7 +147,10 @@ describe("handoff failures compared against the captured main (operator ruling, 
         delete compared.sourceRoots;
         writeFileSync(receiptFile, JSON.stringify(published));
         expect(publish()).toMatchObject({ status: "DONE", headSha: stored.validation.headSha });
-      } finally { publication.finish(); }
+      } finally {
+        vi.unstubAllEnvs();
+        publication.finish();
+      }
     });
 
     it("keeps a branch-only failure beside an identical main failure", () => {
