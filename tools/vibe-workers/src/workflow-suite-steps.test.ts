@@ -165,6 +165,44 @@ describe("workflowSuiteSteps", () => {
     expect(plan.suite.skip).toBe("its env needs GitHub expressions or secrets");
   });
 
+  it("binds a selected job/index and retains service, literal env and preparation separately from scheduling", () => {
+    const example = `on: push
+jobs:
+  database:
+    if: GITHUB_EXPRESSION
+    outputs:
+      value: GITHUB_EXPRESSION
+    strategy: { matrix: { partition: [1, 2] } }
+    services:
+      postgres: { image: "postgres:16", ports: ["5432:5432"] }
+      redis: { image: "redis:7", ports: ["6379:6379"] }
+    steps:
+      - uses: ./.github/actions/setup
+      - run: pnpm prisma generate
+      - if: GITHUB_EXPRESSION
+        run: pnpm test:integration
+        env:
+          TEST_PG_HOST: localhost
+          TEST_PG_PORT: 5432
+          SKIP_VALUE: GITHUB_EXPRESSION
+      - run: pnpm test:unit
+        env:
+          UNRELATED: GITHUB_EXPRESSION
+`.replaceAll("GITHUB_EXPRESSION", "$" + "{{ context.unavailable }}");
+    const plan = workflowSuiteSteps(example, { job: "database", index: 2 });
+    expect(plan.services).toEqual({
+      postgres: { image: "postgres:16", ports: ["5432:5432"] },
+      redis: { image: "redis:7", ports: ["6379:6379"] },
+    });
+    expect(plan.usesServices).toBe(true);
+    expect(plan.before.map(step => step.run)).toEqual(["pnpm prisma generate"]);
+    expect(plan.suite.env).toEqual({ TEST_PG_HOST: "localhost", TEST_PG_PORT: "5432" });
+    expect(plan.suite.omittedEnv).toEqual(["SKIP_VALUE"]);
+    expect(plan.suite.conditional).toBe(true);
+    expect(plan.suite.directSkip).toBeNull();
+    expect(workflowSuiteSteps(example, { job: "database", index: 3 }).usesServices).toBe(false);
+  });
+
   it("refuses a workflow with no suite job or more than one", () => {
     expect(() => workflowSuiteSteps("on: push\njobs: {}\n", MARKER)).toThrow(/no committed job/);
     const twice = `on: push\njobs:\n  a:\n    steps:\n      - run: ${JSON.stringify(MARKER)}\n  b:\n    steps:\n      - run: ${JSON.stringify(MARKER)}\n`;

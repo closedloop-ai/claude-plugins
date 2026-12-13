@@ -9,7 +9,8 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { escapeRegExp } from "./source-imports.mjs";
-import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
+import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
+import { vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
 import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
@@ -399,21 +400,21 @@ export function proofSourceAt(worktree, file) {
   } catch { return null; }
 }
 
-/**
- * Whether a runner's frame path names the proof's repo path: the same path, an absolute one ending in it, or
- * the path relative to the root the runner ran in. That root is a listed `diagnosticRoots` entry or the
- * test's package root (a `package.json` the proof reader finds exactly there). A frame relative to any other
- * root returns that root, so the refusal can name it.
- */
+/** Bind whole repo paths and paths relative to a declared workspace or another proven package root. */
 function diagnosticPathMatches(actual, expected, readSource) {
-  const normalized = actual.replaceAll("\\", "/").replace(/^file:\/\//, "");
+  const normalized = actual.replaceAll("\\", "/").replace(/^file:\/\//, "").replace(/^\.\//, "");
   if (normalized === expected || normalized.endsWith(`/${expected}`)) return { bound: true };
-  for (const root of repositoryLayout().diagnosticRoots ?? []) {
-    if (expected.startsWith(root) && normalized === expected.slice(root.length)) return { bound: true };
-  }
   if (!normalized || !expected.endsWith(`/${normalized}`)) return { bound: false };
   const root = expected.slice(0, expected.length - normalized.length);
-  if (typeof readSource === "function" && typeof readSource(`${root}package.json`) === "string") return { bound: true };
+  const directory = root.slice(0, -1);
+  try {
+    const workspace = readSource?.("pnpm-workspace.yaml");
+    const patterns = workspace ? workspacePackages(workspace) ?? [] : [];
+    const matches = pattern => path.matchesGlob(directory, pattern.replace(/^!?\.\//, "").replace(/^!|\/$/g, ""));
+    if (patterns.some(pattern => !pattern.startsWith("!") && matches(pattern))
+      && !patterns.some(pattern => pattern.startsWith("!") && matches(pattern))) return { bound: true };
+  } catch { /* A manifest at the precise frame root can still bind. */ }
+  if (typeof readSource?.(`${root}package.json`) === "string") return { bound: true };
   return { bound: false, unlistedRoot: root };
 }
 
@@ -530,17 +531,35 @@ function instrumentedStoryAssertion(failure, proof, source, receipt) {
   return Boolean(story) && storyHeader(story).test(failure);
 }
 
+/** Derive the reporter identity from the case's enclosing literal suites at the assertion. */
+function reporterCaseNames(proof, source) {
+  if (!source || STORY_FILE.test(proof.path)) return null;
+  const [, line, column] = /:(\d+):(\d+)$/.exec(proof.assertionLocation ?? "") ?? [];
+  if (!line || !column) return null;
+  const at = sourceOffset(source, Number(line), Number(column));
+  const code = codeOnly(source);
+  const suites = [...source.matchAll(/\b(?:describe|suite)(?:\.(?:only|skip|concurrent|sequential))?\s*\(\s*(["'`])([^\r\n]*?)\1\s*,/g)]
+    .filter(match => match.index < at && /^(?:describe|suite)\b/.test(code.slice(match.index)))
+    .filter(match => matchingParenthesis(source, source.indexOf("(", match.index)) > at)
+    .map(match => match[2]);
+  const parts = [...suites, proof.case];
+  return { text: parts.join(" > "), json: parts.join(" ") };
+}
+
+/** The first runner error must be the assertion itself. */
+function primaryRunnerAssertion(failure) {
+  const first = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):[^\r\n]*/m.exec(failure);
+  return first && /^(?:AssertionError:|Error:[ \t]*expect\s*\()/.test(first[0].trim()) ? first.index : -1;
+}
+
 /** Bind the runner's failure frame to the proof, retaining both paths for a reported mismatch. */
-function exactAssertionFailure(proof, source, receipt = {}, readSource) {
-  const failure = typeof proof?.mutationRun?.assertionFailure === "string"
-    ? stripAnsi(proof.mutationRun.assertionFailure) : null;
+function framedAssertionFailure(failure, proof, source, receipt, readSource) {
   if (!text(failure) || SETUP_FAILURE.test(failure) || !ASSERTION_FAILURE.test(failure)) return { bound: false };
-  const firstError = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):/m.exec(failure);
-  const firstErrorLine = firstError ? failure.slice(firstError.index).split("\n")[0].trim() : "";
-  if (!/^AssertionError:|^Error:\s*expect\s*\(/.test(firstErrorLine)) return { bound: false };
+  const firstError = primaryRunnerAssertion(failure);
+  if (firstError < 0) return { bound: false };
   const runner = /\bFAIL\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?/m.test(failure)
     || /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+.+\.spec\.[cm]?[jt]sx?/m.test(failure);
-  const firstLocation = DIAGNOSTIC_LOCATION.exec(failure.slice(firstError.index))?.[0]?.match(/^(.*?):(\d+)(?::(\d+))?$/);
+  const firstLocation = DIAGNOSTIC_LOCATION.exec(failure.slice(firstError))?.[0]?.match(/^(.*?):(\d+)(?::(\d+))?$/);
   const expected = proof.assertionLocation?.match(/^(.*?):(\d+)(?::(\d+))?$/);
   if (!firstLocation || !expected) return { bound: false };
   const [, actualPath, actualLine, actualColumn] = firstLocation;
@@ -551,6 +570,35 @@ function exactAssertionFailure(proof, source, receipt = {}, readSource) {
   // merely names the coordinate is not proof.
   return { bound: runner && (runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source)
     || instrumentedStoryAssertion(failure, proof, source, receipt)) };
+}
+
+/** Bind exact Vitest case evidence, retaining the existing assertion-frame path for plain runner output. */
+function exactAssertionFailure(proof, source, receipt, readSource) {
+  const report = vitestEvidence(proof?.mutationRun?.assertionFailure ?? "");
+  const identity = reporterCaseNames(proof, source);
+  const expectedName = identity?.[report.json ? "json" : "text"];
+  const targets = expectedName ? report.cases.filter(row => row.name === expectedName
+    && diagnosticPathMatches(row.file, proof.path, readSource).bound) : [];
+  if (report.json) {
+    if (targets.length === 1 && targets[0].status === "failed") return { bound: true };
+    return { bound: false, reason: targets.some(row => row.status === "passed")
+      ? "the named Vitest case passed" : "the Vitest JSON does not identify one failed case with the target file and full name" };
+  }
+  if (!report.wrapped) {
+    const frame = framedAssertionFailure(report.text, proof, source, receipt, readSource);
+    if (frame.bound || frame.actualPath) return frame;
+  }
+  if (targets.length === 1) {
+    const { detail } = targets[0];
+    const frame = framedAssertionFailure(`FAIL ${targets[0].file} > ${targets[0].name}\n${detail}`, proof, source, receipt, readSource);
+    if (frame.bound || frame.actualPath) return frame;
+    // With no excerpt, the runner's exact failed case and assertion error carry the identity.
+    if (!/^[ \t]*>?[ \t]*\d+[ \t]*\|/m.test(detail)
+      && primaryRunnerAssertion(detail) >= 0) return { bound: true };
+  }
+  return { bound: false, ...(report.wrapped ? { reason: report.cases.length
+    ? "Dagger output does not prove the named Vitest assertion" : "Dagger output contains no Vitest case failure" }
+    : report.cases.length && !targets.length && identity ? { reason: "Vitest output does not show a failure for the target file and full name" } : {}) };
 }
 
 /** Resolve a private immutable runner receipt; a summary alone cannot prove a Storybook mutation ran. */
@@ -573,7 +621,10 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       || receipt.mutationExit !== proof.mutationRun?.exitCode || receipt.mutationExit <= 0
       || receipt.restoredExit !== 0 || typeof receipt.mutationOutput !== "string"
       || typeof receipt.restoredOutput !== "string"
-      || !/\b(?:Test Files?\s+\d+\s+passed|\d+\s+passed)\b/i.test(stripAnsi(receipt.restoredOutput))
+      || (!/\b(?:Test Files?\s+\d+\s+passed|\d+\s+passed)\b/i.test(stripAnsi(receipt.restoredOutput))
+        && !vitestEvidence(receipt.restoredOutput).cases.some(row => row.status === "passed"
+          && row.name === reporterCaseNames(proof, readSource?.(proof.path))?.json
+          && diagnosticPathMatches(row.file, proof.path, readSource).bound))
       || !/^[a-f0-9]{64}$/.test(receipt.beforeSha256 ?? "")
       || !/^[a-f0-9]{64}$/.test(receipt.mutatedSha256 ?? "")
       || receipt.beforeSha256 === receipt.mutatedSha256
@@ -685,10 +736,10 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
           ...proof, mutationRun: { ...proof.mutationRun, assertionFailure: receipt.output },
         }, proofSource, receipt, readSource);
         if (!failure.bound) {
-          const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a listed diagnosticRoots entry nor a package root with a package.json` : "";
+          const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a declared workspace root nor a package root with a package.json` : "";
           problems.push(failure.actualPath
             ? `${label} primary assertion location: frame path "${failure.actualPath}" does not match expected path "${failure.expectedPath}"${root}`
-            : `${label} assertion proof needs the exact assertion failure at the primary assertion location, not a setup or runtime error`);
+            : `${label} assertion proof needs the exact assertion failure at the primary assertion location: ${failure.reason ?? "not a setup or runtime error"}`);
         }
       }
       if (proof?.class === "responsive" && !receipt.problems.length && !verifiedDesktopWidthMutation(receipt, proof)) {
