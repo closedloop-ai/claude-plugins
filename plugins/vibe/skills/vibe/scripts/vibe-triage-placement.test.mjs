@@ -57,7 +57,12 @@ test('ISS-14476 cloud placement validates the actual import, dispatch request an
   const kept = assign();
   assert.equal(kept.status, 0, kept.stderr);
   assert.equal(run('writer', 'verified', '--tickets', request.ticket, '--worktree', worktree).status, 0);
-  assert.equal(run('writer', 'unrelated', '--tickets', 'ISS-9', '--worktree', worktree).status, 2);
+  const unrelated = run('writer', 'unrelated', '--tickets', 'ISS-9', '--worktree', worktree);
+  assert.equal(unrelated.status, 0, unrelated.stderr);
+  assert.match(unrelated.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: ISS-9 is placed cloud/);
+  const placements = JSON.parse(readFileSync(path.join(program, 'board.json'), 'utf8')).placements;
+  assert.equal(placements[request.ticket].imported.taskId, 'run_placement');
+  assert.equal(placements['ISS-9'].imported, undefined);
   assert.equal(assign('ISS-9').status, 2);
   assert.equal(run('writer', 'wrong-worktree', '--tickets', request.ticket, '--worktree', root).status, 2);
   writeFileSync(requestFile, JSON.stringify({ ...request, branch: 'cloud/other' }));

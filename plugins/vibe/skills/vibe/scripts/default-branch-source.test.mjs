@@ -18,7 +18,7 @@ const existing = {
   "plugins/vibe/lib/vibe/scripts/fetched-default.mjs": [
     "export const FALLBACK_BRANCH = \"main\";",
   ],
-  "plugins/vibe/skills/handoff/scripts/frozen-render.mjs": [
+  "plugins/vibe/skills/handoff/scripts/frozen-build-output.mjs": [
     "const main = named(\"main\");",
   ],
   "plugins/vibe/skills/vibe-seed-refresh/scripts/seed-walk-guard.mjs": [

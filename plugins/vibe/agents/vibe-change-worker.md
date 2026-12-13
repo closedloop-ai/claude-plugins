@@ -409,16 +409,16 @@ Before attributing a failure on copied or production-like data to this change,
 read and record what main does on the same data under `quality-loop.md`,
 "Failures already on main".
 
-Record proof as you build (`../lib/handoff/scripts/proof-receipts.mjs`). Use
-`classify` to record the ticket or plan's `Kind: bug fix` or `Kind: feature` in
-the plan. Reproduce bugs red before fixing when feasible (`repro`, else
-`cannot-reproduce`). With test-authoring authorization, write each failure-mode
-integration test first. Record red on the pre-fix code, then green on the fix.
-Prove each new test can fail as you write it (`mutation --grant`, again in a
-review-fix turn).
-Run every operator-facing command as written (`command`). On the final tree,
-`refresh` reruns commands and expired mutants, then `inventory` writes the
-table's Mutant Inventory.
+Record proof as you build, not only at handoff
+(`../lib/handoff/scripts/proof-receipts.mjs`). Use it to `classify` the work as the
+ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`.
+To build a bug's reproduction first, red before the fix, whenever the means
+exist, use `repro`. Otherwise use `cannot-reproduce`. With test-authoring
+authorization, write each failure-mode integration test first. Record red on the
+pre-fix code, then green on the fix. Use `mutation --grant` to prove each new test
+can fail as you write it, and again in a review-fix turn. Use `command` to run
+every operator-facing command as written. On the final tree, `refresh` reruns
+commands and expired mutants, then `inventory` writes the table's Mutant Inventory.
 Only a program line accepts a cannot-reproduce reason, a feature kind over a bug report, or a ticket command that is only quoted (`accept`, `quoted`, `--ruling <file>:<line>`): the operator's in `rulings.md`, the orchestrator's in `orchestrator-decisions.md`.
 
 Before publication/main-sync, read `environment.md`, "Main-sync before

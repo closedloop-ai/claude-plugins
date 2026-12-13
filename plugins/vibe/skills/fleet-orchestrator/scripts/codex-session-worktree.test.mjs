@@ -368,7 +368,7 @@ test('a saved writer recovers its existing branch and records it with the dirty 
   assert.equal(app.calls[0].params.cwd, f.worktree);
   const created = spawnSync(process.execPath, [new URL('../../vibe/scripts/vibe-sessions.mjs', import.meta.url).pathname,
     'new', '--recover', '--worktree', f.worktree, '--slug', 'example', '--summary', 'Example', '--ticket', 'ISS-1',
-    '--operator-id', 'operator', '--operator-email', OPERATOR_EMAIL, '--operator-name', 'Operator'], { encoding: 'utf8' });
+    '--operator-id', f.record.operator.id, '--operator-email', f.record.operator.email, '--operator-name', f.record.operator.name], { encoding: 'utf8' });
   assert.equal(created.status, 0, created.stdout + created.stderr);
   const record = requireResumeSession(saved, f.worktree, 'continue');
   assert.equal(record.liveTicket, 'ISS-1');

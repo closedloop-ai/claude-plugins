@@ -865,7 +865,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const tools = path.join(fixture.root, "tools");
   git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
   git(tools, ["config", "uploadpack.allowAnySHA1InWant", "true"], fixture.home);
-  for (const name of [...new Set([...reporterFiles, "cloud-validation-host.mjs", "cloud-host-lifecycle.mjs"])]) {
+  for (const name of [...new Set([...reporterFiles, "cloud-validation-host.mjs", "cloud-host-lifecycle.mjs", "file-tail.mjs"])]) {
     const file = path.join(tools, toolingRoot, "lib/vibe/scripts", name);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, readFileSync(new URL(name, import.meta.url)));
@@ -911,6 +911,8 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
       readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url)));
     assert.deepEqual(readFileSync(path.join(worktree, ".git", "cloud-host-lifecycle.mjs")),
       readFileSync(new URL("./cloud-host-lifecycle.mjs", import.meta.url)));
+    assert.deepEqual(readFileSync(path.join(worktree, ".git", "file-tail.mjs")),
+      readFileSync(new URL("./file-tail.mjs", import.meta.url)));
   }
   bash(install);
   // The brief's `mktemp -d /tmp/vibe-lane-results-XXXXXX`, in this machine's real temporary folder.

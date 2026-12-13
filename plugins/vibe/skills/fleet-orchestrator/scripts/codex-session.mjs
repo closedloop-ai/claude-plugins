@@ -1017,7 +1017,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
       }
     }
     prompt = fleetBrief(prompt, options, saved, plan);
-    if (saved && plan !== undefined) saved = { ...saved, dispatchPlan: plan };
+    if (!fresh && saved && plan !== undefined) saved = { ...saved, dispatchPlan: plan };
   }
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
   if (options.command === 'turn' && saved?.reload && !isSkillReload(prompt)) {
@@ -1099,7 +1099,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (journalPath && !launcherIdentity) throw new Error('remote launcher process identity is unavailable; writer not started');
   const launch = journalPath ? { phase: 'prepared', cwd: saved?.cwd ?? options.cwd, createdAt: new Date().toISOString(),
     launcher: { pid: process.pid, identity: launcherIdentity },
-    ...(fresh ? { replacesThreadId: saved.threadId, promptFile, dispatchPlan: plan ?? saved.dispatchPlan } : {}) } : null;
+    ...(fresh ? { replacesThreadId: saved.threadId, promptFile, dispatchPlan: plan !== undefined ? plan : saved.dispatchPlan } : {}) } : null;
   if (journalPath) writeAtomic(journalPath, launch, { exclusive: true });
   let launchRecord = launch;
   let launchPhase = 'prepared';
