@@ -7,6 +7,7 @@ import { commandReceiptSchema } from "./main-sync-contracts.js";
 import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT, mainComparisonMatches } from "./main-sync-main-comparison.js";
 import { digest } from "./main-sync-state.js";
 import { comparisonBudgetMs, MAIN_BOOTSTRAP_MS, storedRecipe, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
+import { pushMainSync } from "./main-sync.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
@@ -103,6 +104,7 @@ describe("handoff failures compared against the captured main (operator ruling, 
 
   describe("prepared handoff with readable failures", () => {
     let diagnostic: ReturnType<typeof syncFixture>;
+    let matching: ReturnType<typeof validateCapturedMain>;
     let mixed: ReturnType<typeof syncFixture>;
 
     beforeAll(() => {
@@ -112,20 +114,39 @@ describe("handoff failures compared against the captured main (operator ruling, 
       });
       diagnostic = syncFixture("committed-good", filesOnMain("diagnostic"));
       prepare(diagnostic, "handoff");
+      matching = validateCapturedMain(diagnostic, "handoff");
       mixed = syncFixture("committed-good", filesOnMain("mixed"));
       prepare(mixed, "handoff");
     });
     afterAll(() => { diagnostic?.cleanup(); mixed?.cleanup(); });
 
     it("admits matching handoff diagnostics across checkout roots and line movement", () => {
-      const result = validateCapturedMain(diagnostic, "handoff");
-      expect(result.status, result.stdout).toBe(0);
-      expect(result.json?.mainSync).toMatchObject({ status: "DONE", publicationReady: true });
+      expect(matching.status, matching.stdout).toBe(0);
+      expect(matching.json?.mainSync).toMatchObject({ status: "DONE", publicationReady: true });
       const stored = receipt(diagnostic);
       const command = commandReceiptSchema.parse(stored.validation.commands.find((row: { comparison?: unknown }) => row.comparison));
       expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha: diagnostic.baseCommit,
         failures: [{ id: "apps/app/probe.ts > TS2322", assertion: "Type 'string' is not assignable to type 'number'." }] });
       expect(mainComparisonMatches(command.comparison!)).toBe(true);
+
+      const publication = diagnostic.start("redeploy", "handoff");
+      try {
+        const publish = () => pushMainSync({ context: publication.context });
+        expect(publish()).toMatchObject({ status: "DONE", pushed: true, headSha: stored.validation.headSha });
+
+        const published = receipt(diagnostic);
+        const compared = published.validation.commands.find((row: { comparison?: unknown }) => row.comparison).comparison;
+        const receiptFile = join(diagnostic.metadata, "vibe-main-sync.json");
+        // Only the recorded assertion changes. The authentic command evidence must still be compared during admission.
+        compared.failures[0].assertion = "a different diagnostic";
+        writeFileSync(receiptFile, JSON.stringify(published));
+        expect(publish).toThrow(/exact committed validation proof is missing or stale/);
+
+        delete compared.failures;
+        delete compared.sourceRoots;
+        writeFileSync(receiptFile, JSON.stringify(published));
+        expect(publish()).toMatchObject({ status: "DONE", headSha: stored.validation.headSha });
+      } finally { publication.finish(); }
     });
 
     it("keeps a branch-only failure beside an identical main failure", () => {
