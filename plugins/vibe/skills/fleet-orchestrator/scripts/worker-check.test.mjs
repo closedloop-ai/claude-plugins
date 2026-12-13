@@ -320,6 +320,8 @@ test('recurring pruning preserves resumable chats, enables takeover, and deletes
   bindChat('unreadable-chat', home, 'unknown', { ...env, CLAUDE_CONFIG_DIR: unreadableConfig, CLAUDE_CODE_SESSION_ID: 'unreadable-chat' });
 
   const resumedFile = receipt(resumed.pid, 'shared-chat'); // A second process resumed the same session.
+  const unreadableHolder = path.join(registry, '2147483647.json');
+  writeFileSync(unreadableHolder, JSON.stringify({ sessionId: 'shared-chat' }));
   for (const [holder, files] of [[ended, [endedFile]], [former, [formerFile, unreadableFile]]]) {
     const exited = once(holder, 'exit');
     holder.stdin.end();
@@ -334,7 +336,10 @@ test('recurring pruning preserves resumable chats, enables takeover, and deletes
   assert.deepEqual(programChats(home, 'shared', env), ['shared-chat']);
   assert.equal(chatBinding('unreadable-chat', env)?.program, 'unknown', 'an unreadable transcript directory preserves the binding');
   const report = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8');
-  assert.match(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*shared-chat/);
+  assert.doesNotMatch(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*shared-chat/);
+  assert.deepEqual(chatBinding('shared-chat', env)?.claude.holders.map(holder => holder.pid), [resumed.pid]);
+  rmSync(resumedFile);
+  assert.deepEqual(programChats(home, 'shared', env), ['shared-chat'], 'the recorded resumed holder survives loss of its native receipt');
   assert.match(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*unreadable-chat/);
 
   assert.equal(chatHome('chat-a', env), secondHome);
@@ -349,6 +354,9 @@ test('recurring pruning preserves resumable chats, enables takeover, and deletes
   resumed.stdin.end();
   await resumedExit;
   rmSync(resumedFile);
+  assert.deepEqual(programChats(home, 'shared', env), ['shared-chat'], 'the unreadable holder is ambiguous once the live holder exits');
+  rmSync(unreadableHolder);
+  assert.deepEqual(programChats(home, 'shared', env), [], 'the resumed chat is gone once all holders are confirmed dead');
   assert.deepEqual(bindChat('chat-b', secondHome, 'mine', env), ['chat-a'], 'ended holders can be replaced without a takeover flag');
   assert.equal(takenOver('chat-a', env)?.takenBy, 'chat-b');
   assert.equal(chatHome('chat-a', env), secondHome);

@@ -396,31 +396,32 @@ function releaseClaim(file, chat) {
   if (readBindingFile(file)?.chat === chat) unlinkSync(file);
 }
 
-/** A complete native process snapshot, or null when ownership is unreadable. */
+/** Collect readable native receipts. An incomplete snapshot can prove life, but cannot prove exit. */
 function claudeHolderSnapshot(directory) {
-  try {
-    const byChat = new Map();
-    for (const name of readdirSync(directory).filter(name => /^\d+\.json$/.test(name))) {
-      const file = path.join(directory, name);
-      let holder;
-      try {
-        if (!lstatSync(file).isFile()) return null;
-        holder = JSON.parse(readFileSync(file, "utf8"));
-      } catch (error) {
-        if (error.code === "ENOENT") continue; // The native registry removes receipts during exit.
-        return null;
-      }
-      if (!validChat(holder?.sessionId)) return null;
-      if (!byChat.has(holder.sessionId)) byChat.set(holder.sessionId, []);
-      const valid = holder.pidDomain === process.platform && `${holder.pid}.json` === name &&
-        Number.isSafeInteger(holder.pid) && holder.pid > 1 && typeof holder.procStart === "string" &&
-        /^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(holder.procStart);
-      byChat.get(holder.sessionId).push(valid ? { pid: holder.pid, start: holder.procStart.replace(/ +/g, " ") } : {});
+  const byChat = new Map();
+  let names;
+  try { names = readdirSync(directory); }
+  catch { return { byChat, complete: false }; }
+  let complete = true;
+  for (const name of names.filter(name => /^\d+\.json$/.test(name))) {
+    const file = path.join(directory, name);
+    let holder;
+    try {
+      if (lstatSync(file).isFile()) holder = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      if (error.code === "ENOENT") continue; // The native registry removes receipts during exit.
     }
-    return byChat;
-  } catch {
-    return null;
+    if (!validChat(holder?.sessionId)) {
+      complete = false;
+      continue;
+    }
+    if (!byChat.has(holder.sessionId)) byChat.set(holder.sessionId, []);
+    const valid = holder.pidDomain === process.platform && `${holder.pid}.json` === name &&
+      Number.isSafeInteger(holder.pid) && holder.pid > 1 && typeof holder.procStart === "string" &&
+      /^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(holder.procStart);
+    byChat.get(holder.sessionId).push(valid ? { pid: holder.pid, start: holder.procStart.replace(/ +/g, " ") } : {});
   }
+  return { byChat, complete };
 }
 
 function claudeRegistry(env) {
@@ -435,22 +436,42 @@ function claudeProcessStatus(holder) {
 }
 
 function claudeBindingEvidence(chat, directory, snapshot = claudeHolderSnapshot(directory)) {
-  const holders = snapshot?.get(chat)?.filter(holder => claudeProcessStatus(holder) === "live");
+  const holders = snapshot.byChat.get(chat)?.filter(holder => claudeProcessStatus(holder) === "live");
   return holders?.length ? { directory, holders } : undefined;
 }
 
 /** Classify the binding independently of whether the chat's transcript can still be resumed. */
 function bindingHolderStatus(binding) {
+  return observeBindingHolders(binding).status;
+}
+
+/** The live observation wins over unreadable or dead holders. A sweep also collects newly live identities. */
+function observeBindingHolders(binding, { refresh = false, snapshot } = {}) {
   const evidence = binding.claude;
-  if (!evidence) return "held";
-  if (typeof evidence.directory !== "string" || !Array.isArray(evidence.holders) || !evidence.holders.length) return "ambiguous";
-  const recorded = evidence.holders.map(claudeProcessStatus);
-  if (recorded.every(status => status === "live")) return "held";
-  const snapshot = claudeHolderSnapshot(evidence.directory);
-  const current = snapshot?.get(binding.chat) ?? [];
-  // A resumed chat may have an entirely different set of holder processes.
-  return snapshot && recorded.every(status => status === "dead") && current.every(holder => claudeProcessStatus(holder) === "dead")
-    ? "gone" : "ambiguous";
+  if (!evidence) return { status: "held" };
+  if (typeof evidence.directory !== "string") return { status: "ambiguous" };
+
+  const recorded = (Array.isArray(evidence.holders) ? evidence.holders : [])
+    .map(holder => ({ holder, status: claudeProcessStatus(holder) }));
+  const recordedLive = recorded.some(({ status }) => status === "live");
+  if (recordedLive && !refresh) return { status: "held" };
+
+  const observed = snapshot ?? claudeHolderSnapshot(evidence.directory);
+  const current = (observed.byChat.get(binding.chat) ?? [])
+    .map(holder => ({ holder, status: claudeProcessStatus(holder) }));
+  const live = current.filter(({ status }) => status === "live").map(({ holder }) => holder);
+  if (!recordedLive && !live.length) {
+    const gone = observed.complete && recorded.length > 0 && [...recorded, ...current].every(({ status }) => status === "dead");
+    return { status: gone ? "gone" : "ambiguous" };
+  }
+
+  if (!refresh) return { status: "held" };
+  const retained = recorded.filter(({ status }) => status !== "dead").map(({ holder }) => holder);
+  const added = live.filter(holder => !retained.some(existing => existing?.pid === holder.pid && existing?.start === holder.start));
+  return {
+    status: "held",
+    ...(added.length ? { refreshed: { directory: evidence.directory, holders: [...retained, ...added] } } : {}),
+  };
 }
 
 /**
@@ -664,6 +685,7 @@ export function pruneChatBindings(endedChats, env = process.env, { automatic = f
   if (automatic) {
     const directory = claudeRegistry(env);
     const observed = claudeHolderSnapshot(directory);
+    const snapshots = new Map([[directory, observed]]);
     for (const name of listDir(bindingDir(env))) {
       if (!name.endsWith(".json")) continue;
       const chat = name.slice(0, -5);
@@ -680,7 +702,16 @@ export function pruneChatBindings(endedChats, env = process.env, { automatic = f
         });
         continue;
       }
-      if (bindingHolderStatus(record) === "held") continue;
+      const registry = record.claude.directory;
+      if (typeof registry === "string" && !snapshots.has(registry)) snapshots.set(registry, claudeHolderSnapshot(registry));
+      const observation = observeBindingHolders(record, { refresh: true, snapshot: snapshots.get(registry) });
+      if (observation.refreshed) withProgramLock(record, env, () => {
+        const current = chatBinding(chat, env);
+        if (!sameProgram(current, record, env) || current.boundAt !== record.boundAt) return;
+        const { refreshed } = observeBindingHolders(current, { refresh: true });
+        if (refreshed) writeAtomic(bindingFile(chat, env), `${JSON.stringify({ ...current, claude: refreshed })}\n`);
+      });
+      if (observation.status === "held") continue;
       const confirmed = unbindChat(chat, env, record, current => {
         const status = bindingHolderStatus(current);
         if (status === "ambiguous") ambiguous.push(chat);
@@ -691,7 +722,7 @@ export function pruneChatBindings(endedChats, env = process.env, { automatic = f
           return false;
         }
         const latest = bindingHolderStatus(current);
-        if (latest !== "gone") ambiguous.push(chat);
+        if (latest === "ambiguous") ambiguous.push(chat);
         return latest === "gone";
       });
       if (confirmed) removed.push(chat);
