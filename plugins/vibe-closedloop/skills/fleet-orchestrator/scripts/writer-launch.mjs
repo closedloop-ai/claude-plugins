@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { ADD_VIBE_CORE, APPROVE_HOOKS, approveHooksStep, HookApproval, runningHookApproval, UNKNOWN_METHOD } from '../../vibe/scripts/vibe-core-hooks.mjs';
-import { issueKey, requirementsKey, trackerBound } from "../../vibe/scripts/tracker-key.mjs";
+import { issueKey, requirementsKey, trackerBound, workItemKey } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 export const { briefProviderProblem, briefWithProviderLine, providerLine } = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
@@ -16,9 +16,9 @@ const { isProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
 export const VIBE_PROMPT = /^\s*\$vibe\b/;
 /**
  * The work item a `$vibe` brief names: the bound tracker's issue or requirements key (tracker-key.mjs), or with no
- * tracker a local work id (`#123`), as fleet units are named then.
+ * tracker a portable work-item key for bookkeeping.
  */
-export const vibeBriefTicket = () => new RegExp(String.raw`^\s*\$vibe[^\r\n]*?(?<![\w#])(${trackerBound() ? `${issueKey()}|${requirementsKey()}` : String.raw`#\d+`})\b`);
+export const vibeBriefTicket = () => new RegExp(String.raw`^\s*\$vibe[^\r\n]*?(?<![\w#])(${trackerBound() ? `${issueKey()}|${requirementsKey()}` : workItemKey()})\b`);
 
 /** Read a brief's ticket for bookkeeping, even when its provider is still connecting. */
 export function briefTicket(prompt) {

@@ -70,7 +70,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { defaultLedgerDir, fleetLedgerFor, mergedCaptureLedger, readCaptureLedger } from "../../../lib/vibe/scripts/capture-ledger.mjs";
-import { workItem } from "./tracker-key.mjs";
+import { captureWorkItem } from "./tracker-key.mjs";
 
 const CAPTURE_BUDGET = Object.freeze({ maxShots: 240, maxMinutes: 20, floorSecondsPerShot: 5 });
 const REFUSED_EXIT = 79;
@@ -126,7 +126,7 @@ function positiveInteger(value) {
 }
 
 /** The checked capture spec, or a usage error naming the bad field. */
-function parseSpec(text) {
+function parseSpec(text, ticketKey) {
   let spec;
   try {
     spec = JSON.parse(text);
@@ -135,7 +135,7 @@ function parseSpec(text) {
   }
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw invalid("spec");
   for (const key of Object.keys(spec)) if (!SPEC_KEYS.has(key)) throw invalid(`spec key ${key}`);
-  if (typeof spec.ticket !== "string" || !workItem().test(spec.ticket)) throw invalid("ticket");
+  validateTicket(spec.ticket, ticketKey);
   if (typeof spec.ref !== "string" || !spec.ref.trim()) throw invalid("ref");
   if (!positiveInteger(spec.pages)) throw invalid("pages");
   if (!positiveInteger(spec.states)) throw invalid("states");
@@ -275,14 +275,13 @@ function captureRefusals(spec, facts, ledger, { alive = processAlive, budget = C
   return { refusals, shots, estimatedMinutes: Math.ceil(seconds / 60) };
 }
 
-function ledgerFile(dir, ticket) {
-  if (!workItem().test(ticket)) throw invalid("ticket");
-  return path.join(dir, `${ticket}.json`);
+/** Validate the selected tracker format before using the key as a ledger or lock filename. */
+function validateTicket(ticket, ticketKey) {
+  if (typeof ticket !== "string" || /[/\\\0]/.test(ticket) || !ticketKey.test(ticket)) throw invalid("ticket");
 }
 
-function readLedger(dir, ticket) {
-  ledgerFile(dir, ticket);
-  return readCaptureLedger(dir, ticket);
+function ledgerFile(dir, ticket) {
+  return path.join(dir, `${ticket}.json`);
 }
 
 function writeLedger(dir, ledger) {
@@ -323,7 +322,7 @@ function withLedger(dir, ticket, change) {
     }
   }
   try {
-    const ledger = readLedger(dir, ticket);
+    const ledger = readCaptureLedger(dir, ticket);
     const result = change(ledger);
     writeLedger(dir, ledger);
     return result;
@@ -360,7 +359,7 @@ async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = 
 
 /** Marks a running entry ok (exit 0) or failed in `dir` and every mirror that holds it; a finished entry is never rewritten. */
 function endCapture({ dir, mirrors = [], ticket, id, status, seconds, now = new Date() }) {
-  const holders = [dir, ...mirrors].filter((candidate) => readLedger(candidate, ticket).captures.some((entry) => entry.id === id));
+  const holders = [dir, ...mirrors].filter((candidate) => readCaptureLedger(candidate, ticket).captures.some((entry) => entry.id === id));
   if (holders.length === 0) throw invalid("id");
   let result;
   for (const holder of holders) {
@@ -397,7 +396,6 @@ function mirrorMainCapture(repo, ticket, input) {
 
 /** The ticket's main baseline, finished captures, their shots and the measured rate, across `dir` and its mirrors. */
 function captureStatus(dir, ticket, mirrors = [], alive = processAlive) {
-  ledgerFile(dir, ticket);
   const ledger = mergedCaptureLedger([dir, ...mirrors], ticket);
   const ok = ledger.captures.filter((entry) => entry.status === EntryStatus.Ok);
   const now = new Date();
@@ -421,7 +419,7 @@ async function main(argv) {
   const { values } = parseArgs({ args: rest, strict: true, options: {
     repo: { type: "string" }, ref: { type: "string" }, spec: { type: "string" }, facts: { type: "string" },
     ledger: { type: "string" }, owner: { type: "string" }, pid: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" },
-    id: { type: "string" }, status: { type: "string" }, seconds: { type: "string" },
+    id: { type: "string" }, status: { type: "string" }, seconds: { type: "string" }, "fleet-dir": { type: "string" },
   } });
   const cloneRepo = () => values.repo ?? (values.ledger ? undefined : process.cwd());
   const dirFor = async () => {
@@ -449,6 +447,7 @@ async function main(argv) {
     if (!values.repo || !values.ref) throw invalid("arguments");
     return captureFacts(values.repo, values.ref);
   }
+  const ticketKey = await captureWorkItem(cloneRepo(), values["fleet-dir"]);
   if (command === "begin") {
     if (!values.spec || (values.repo === undefined) === (values.facts === undefined)) throw invalid("arguments");
     let specText;
@@ -457,22 +456,25 @@ async function main(argv) {
     } catch {
       throw invalid("spec");
     }
-    const spec = parseSpec(specText);
+    const spec = parseSpec(specText, ticketKey);
     const facts = values.facts !== undefined ? parseFacts(values.facts) : captureFacts(values.repo, spec.ref);
     const pid = values.pid === undefined ? process.ppid : wholeNumber(values.pid, "pid");
     return beginCapture({ spec, facts, dir: await dirFor(), mirrors: await mirrorsFor(), owner: values.owner ?? "", pid, rulings: values.rulings });
   }
   if (command === "end") {
     if (!values.ticket || !values.id) throw invalid("arguments");
+    validateTicket(values.ticket, ticketKey);
     const seconds = values.seconds === undefined ? undefined : wholeNumber(values.seconds, "seconds");
     return endCapture({ dir: await dirFor(), mirrors: await mirrorsFor(), ticket: values.ticket, id: values.id, status: wholeNumber(values.status, "status"), seconds });
   }
   if (command === "mirror-main") {
     if (!values.repo || !values.ticket) throw invalid("arguments");
+    validateTicket(values.ticket, ticketKey);
     return mirrorMainCapture(values.repo, values.ticket, readFileSync(0, "utf8"));
   }
   if (command === "status") {
     if (!values.ticket) throw invalid("arguments");
+    validateTicket(values.ticket, ticketKey);
     return captureStatus(await dirFor(), values.ticket, await mirrorsFor());
   }
   throw invalid("command");

@@ -18,10 +18,10 @@ function keysIn(t, env) {
   return JSON.parse(run.stdout);
 }
 
-test("with no tracker bound no key matches and a work item is a GitHub number", (t) => {
+test("unbound work items accept tracker slugs and GitHub numbers without binding a tracker", (t) => {
   const generic = keysIn(t, () => ({}));
   for (const key of [generic.key, generic.issue, generic.requirements]) assert.equal(new RegExp(key).test("ISS-12"), false);
-  assert.deepEqual(generic.items, [false, true, false, false]);
+  assert.deepEqual(generic.items, [true, true, false, false]);
 });
 
 test("with the tracker bound its keys match and a work item is its slug", (t) => {
@@ -32,7 +32,7 @@ test("with the tracker bound its keys match and a work item is its slug", (t) =>
   assert.deepEqual(bound.items, [true, false, false, false]);
 });
 
-test("a fleet $vibe brief names a tracker ticket when one is bound, else a local work id", (t) => {
+test("a fleet $vibe brief names a tracker ticket when one is bound, also recognizes a portable key before binding", (t) => {
   const briefIn = (env) => {
     const fixture = makeHome("tracker-brief-");
     t.after(fixture.cleanup);
@@ -45,6 +45,6 @@ test("a fleet $vibe brief names a tracker ticket when one is bound, else a local
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout);
   };
-  assert.deepEqual(briefIn(() => ({})), { bound: false, names: [null, "#12", null] });
+  assert.deepEqual(briefIn(() => ({})), { bound: false, names: ["ISS-12", "#12", null] });
   assert.deepEqual(briefIn((home) => bindProvider(home)), { bound: true, names: ["ISS-12", null, null] });
 });

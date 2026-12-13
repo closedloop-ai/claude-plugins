@@ -119,7 +119,7 @@ import { workspaceManifest, workspaceSelection } from "../../../lib/vibe/scripts
 import { declaredWorkflowLanes } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { readWriterSummary } from "./dist/writer-state.mjs";
 import { admitMainSyncRequest, admitMainSyncShare, MainSyncError, mainSyncFailure, pushMainSync,
-  readMainSyncInput, readMainSyncProvenance, prepareMainSyncInputs, runCloudMainSync, runFleetMainSync, runFleetPristineInputs, validateMainSync } from "./dist/main-sync.mjs";
+  readMainSyncInput, readMainSyncProvenance, prepareMainSyncInputs, runCloudMainSync, runFleetMainSync, validateMainSync } from "./dist/main-sync.mjs";
 import { migrationOrderProblems } from "./migration-order.mjs";
 import { pageLink, storyLink } from "./person-links.mjs";
 import { savePrototypePublication } from "./prototype-session.mjs";
@@ -272,12 +272,13 @@ async function run(command) {
     case "main-sync-validate":
       return { mainSync: values["cloud-request"]
         ? runCloudMainSync(await readMainSyncInput(requireOption("worktree")), JSON.parse(readFileSync(values["cloud-request"], "utf8")))
-        : validateMainSync(await readMainSyncInput(requireOption("worktree"))) };
-    case "main-sync-inputs":
-      return { mainSync: ["fleet-dir", "fleet-owner", "proof-worktree"].some(flag => values[flag] !== undefined)
-        ? runFleetPristineInputs(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),
-          owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") })
-        : prepareMainSyncInputs(await readMainSyncInput(requireOption("worktree"))) };
+        : validateMainSync(await readMainSyncInput(requireOption("worktree")),
+          { fleetDir: values["fleet-dir"], owner: values["fleet-owner"], proofWorktree: values["proof-worktree"] }) };
+    case "main-sync-inputs": {
+      const input = await readMainSyncInput(requireOption("worktree"));
+      const fleet = { fleetDir: values["fleet-dir"], owner: values["fleet-owner"], proofWorktree: values["proof-worktree"] };
+      return { mainSync: prepareMainSyncInputs(input, undefined, fleet) };
+    }
     case "main-sync-record-remote":
       if (values.report !== undefined) throw new MainSyncError("A standalone report cannot establish fleet transport provenance", "NEEDS_CHANGE");
       return { mainSync: runFleetMainSync(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),

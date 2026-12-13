@@ -35,7 +35,7 @@ export function readPlacementEvidence(file) {
 
 /** Records the check's decision for `ticket` from `evidence`, or the operator's `keepLocal` reason against a cloud decision. */
 export function recordPlacement(placements, ticket, { evidence, keepLocal, rulingSource, rulings, imported }, at) {
-  if (!workItem().test(ticket ?? "")) throw new Error("placement needs a work item: the tracker's ticket slug, or a #number with no tracker.");
+  if (!workItem().test(ticket ?? "")) throw new Error("placement needs a work item: a tracker slug or a GitHub issue number.");
   if (evidence === undefined && keepLocal === undefined && !imported) {
     throw new Error("placement needs --evidence <file> (the check runs on it) or --keep-local <the operator's reason>.");
   }

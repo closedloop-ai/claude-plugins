@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test, { after } from "node:test";
 import {
   addFindings, Check, createGuardrailsGate, exitCodeFor, findingId, findingsProblems, FINDINGS_SCHEMA, fromDiffRule, fromGateOutput, REVIEWER_CHECKS, scanConventions,
   scanTestRepairs, scanTokens, Severity,
 } from "./guardrails-gate.mjs";
 import { parseUnifiedDiff } from "./diff-rules.mjs";
-import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess, git, makeCheckout, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -216,6 +218,28 @@ test("a finding id is stable for the same check, place and message and differs w
   assert.notEqual(findingId("tokens", "a.tsx", 3, "m"), findingId("tokens", "a.tsx", 4, "m"));
   assert.notEqual(findingId("tokens", "a.tsx", 3, "m"), findingId("conventions", "a.tsx", 3, "m"));
   assert.match(findingId("tokens", "a.tsx", null, "m"), /^tokens:[0-9a-f]{10}$/);
+});
+
+test("the guardrails gate scans untracked additions and tracked edits but excludes ignored build output", (t) => {
+  const fixture = makeHome("guardrails-new-files-");
+  t.after(fixture.cleanup);
+  const checkout = join(fixture.root, "checkout");
+  const tracked = "apps/app/tracked.tsx";
+  const untracked = "apps/app/new.tsx";
+  const ignored = "apps/app/build/ignored.tsx";
+  makeCheckout({ ...fixture, checkout, files: { ".gitignore": "apps/app/build/\n", [tracked]: "export const value = null;\n" } });
+  const base = git(checkout, ["rev-parse", "HEAD"], fixture.home);
+  const violation = 'export const value = <div className="text-[#ff0000]" />;\n';
+  mkdirSync(join(checkout, "apps/app/build"), { recursive: true });
+  writeFileSync(join(checkout, untracked), violation);
+  writeFileSync(join(checkout, ignored), violation);
+  const gate = createGuardrailsGate();
+  const findings = () => gate.gate({ worktree: checkout, base }).findings;
+  const tokenFiles = () => [...new Set(findings().filter(item => item.check === Check.Tokens).map(item => item.file))].sort();
+  assert.deepEqual(tokenFiles(), [untracked]);
+  writeFileSync(join(checkout, tracked), violation);
+  assert.deepEqual(tokenFiles(), [untracked, tracked].sort());
+  assert.ok(findings().every(item => item.file !== ignored));
 });
 
 test("a diff-rules finding keeps its rule in the message and its fix as evidence", () => {

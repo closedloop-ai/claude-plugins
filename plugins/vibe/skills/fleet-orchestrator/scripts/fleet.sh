@@ -528,7 +528,7 @@ capture_end() {
   if [[ "$seconds" =~ ^[0-9]+$ ]]; then timed=(--seconds "$seconds"); fi
   # A local capture's entry is mirrored in its clone's own ledger, so end updates both.
   if [ "$where" = local ]; then timed+=(--repo "$capture_dir"); fi
-  ended=$(node "$skills/vibe/scripts/capture-guard.mjs" end --ledger "$orch/captures" --ticket "$capture_ticket" --id "$capture_id" --status "$1" ${timed[@]+"${timed[@]}"}) || ended=''
+  ended=$(node "$skills/vibe/scripts/capture-guard.mjs" end --fleet-dir "$orch" --ledger "$orch/captures" --ticket "$capture_ticket" --id "$capture_id" --status "$1" ${timed[@]+"${timed[@]}"}) || ended=''
   if [ "$where" = remote ] && baseline=$(jq -ec '.mainEntry // empty' <<<"$ended"); then
     run_remote "printf '%s' $(printf %q "$baseline") | node $(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/capture-guard.mjs") mirror-main --repo $(printf %q "$capture_dir") --ticket $(printf %q "$capture_ticket")" >/dev/null ||
       echo "fleet: the completed main capture for $capture_ticket could not be mirrored to its writer clone" >&2
@@ -545,7 +545,7 @@ capture_begin() {
     facts_out=$(run_remote "node $(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/capture-guard.mjs") facts --repo $(printf %q "$dir") --ref $(printf %q "$ref")") || return
     facts_args=(--facts "${facts_out##*$'\n'}")
   fi
-  admitted=$(node "$skills/vibe/scripts/capture-guard.mjs" begin --spec "$spec" --ledger "$orch/captures" --rulings "$orch/rulings.md" --owner "$owner" --pid "$$" "${facts_args[@]}") || return
+  admitted=$(node "$skills/vibe/scripts/capture-guard.mjs" begin --fleet-dir "$orch" --spec "$spec" --ledger "$orch/captures" --rulings "$orch/rulings.md" --owner "$owner" --pid "$$" "${facts_args[@]}") || return
   capture_ticket=$(jq -er '.ticket' <<<"$admitted") || return 2
   capture_id=$(jq -er '.id' <<<"$admitted") || return 2
   capture_dir=$dir

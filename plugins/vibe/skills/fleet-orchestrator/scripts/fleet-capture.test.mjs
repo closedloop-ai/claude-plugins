@@ -65,6 +65,14 @@ test('a failed --capture command is recorded failed and never blocks the retry',
   assert.deepEqual(f.entries().map((entry) => entry.status), ['failed', 'ok']);
 });
 
+test('an unbound writer shell can record a tracker capture through fleet.sh', TIMEOUT, () => {
+  const f = captureFixture();
+  const result = f.run(['local', 'slot', 'heavy', 'w1', f.wt, '--capture', f.spec({}), 'true'],
+    { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.entries().map(entry => entry.status), ['ok']);
+});
+
 test('a local capture closes Codex positional prompt stdin and preserves explicit stdin', { timeout: 180_000 }, async (t) => {
   for (const slot of ['quick', 'heavy']) {
     const variants = [
