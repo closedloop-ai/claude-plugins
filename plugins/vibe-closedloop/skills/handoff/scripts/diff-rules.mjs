@@ -901,7 +901,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   if (/^Binary files .* differ$/m.test(diff)) {
     reportStep("read binary diff paths");
     const parsed = new Set(files.map(({ path }) => path));
-    const fields = readGitInventory(worktree, ["diff", "--name-status", "-M", "-z", base]).split("\0").filter(Boolean);
+    const fields = git(worktree, ["diff", "--name-status", "-M", "-z", base]).split("\0").filter(Boolean);
     repo.frozenBinaryChanges = parseNameStatus(fields).filter(({ path }) => !parsed.has(path) && !exclude.has(path) && !isLocalPlanPath(path, planPrefix));
   }
   repo.retiredTests = () => readRetiredTests(worktree);
