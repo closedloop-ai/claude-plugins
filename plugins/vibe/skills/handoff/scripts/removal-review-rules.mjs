@@ -1,4 +1,5 @@
 // Checks removed imports, changed contracts, SQL ownership and keyset fixture coverage.
+import { lineIndex } from "./line-index.mjs";
 import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { escapeRegExp, importSpecifiers, resolveImport } from "./source-imports.mjs";
@@ -21,10 +22,6 @@ function productionModule(file) {
 
 function stripComments(source) {
   return source.replace(COMMENT, "");
-}
-
-function sourceLine(source, offset) {
-  return source.slice(0, offset).split("\n").length;
 }
 
 function resolution(from, source, files) {
@@ -74,11 +71,12 @@ export function checkRetainedContractComments(files, repo, add) {
       const symbol = name + "_FEATURE_FLAG_KEY";
       if (!new RegExp("\\b" + symbol + "\\b").test(current)) references.add(name.toLowerCase().replaceAll("_", "-"));
     }
+    const lineOf = lineIndex(head);
     for (const comment of head.matchAll(COMMENT)) {
       if (!before.includes(comment[0]) || !ACTIVE_CONTRACT.test(comment[0]) || HISTORICAL.test(comment[0])) continue;
       for (const [, reference] of comment[0].matchAll(/\x60([a-z]\w*(?:-[\w-]+)*)\x60/g)) {
         if (!references.has(reference) || new RegExp("(?<![\\w-])" + escapeRegExp(reference) + "(?![\\w-])").test(current)) continue;
-        add("stale-behavior-comment", file.path, sourceLine(head, comment.index),
+        add("stale-behavior-comment", file.path, lineOf(comment.index),
           "unchanged contract comment still names removed behavior " + reference,
           "describe the current behavior or identify the reference as historical with its exact source");
       }
@@ -91,9 +89,10 @@ export function checkOrphanedHookNames(files, repo, add) {
   for (const file of files.filter((entry) => entry.status !== "D" && productionModule(entry.path) && entry.removed.some(({ text }) => HOOK_CALL.test(text)))) {
     const previous = new Map([...(repo.base(file.oldPath ?? file.path) ?? "").matchAll(HOOK_DECLARATION)].map((match) => [match[1], match[2]]));
     const head = repo.head(file.path) ?? "";
+    const lineOf = lineIndex(head);
     for (const match of head.matchAll(HOOK_DECLARATION)) {
       if (!HOOK_CALL.test(stripComments(previous.get(match[1]) ?? "")) || HOOK_CALL.test(stripComments(match[2]))) continue;
-      add("orphaned-hook-name", file.path, sourceLine(head, match.index), match[1] + " no longer calls any React hook",
+      add("orphaned-hook-name", file.path, lineOf(match.index), match[1] + " no longer calls any React hook",
         "rename it to an ordinary function and update production and test callers");
     }
     // A hook-named module whose functions all stopped calling hooks is no longer a hook owner: its functions move to an
@@ -126,9 +125,10 @@ export function checkDisplayNameSqlOwners(files, repo, add) {
     if (!owner) continue;
     const head = repo.head(file.path) ?? "";
     const previous = new Set(displayNameExpressions(repo.base(file.oldPath ?? file.path)).map((match) => match[1]));
+    const lineOf = lineIndex(head);
     for (const hit of displayNameExpressions(head).filter((match) => !previous.has(match[1]))) {
-      const low = sourceLine(head, hit.index);
-      const high = sourceLine(head, hit.index + hit[0].length);
+      const low = lineOf(hit.index);
+      const high = lineOf(hit.index + hit[0].length);
       if (!file.added.some(({ line }) => line >= low && line <= high)) continue;
       add("copied-sql-name-expression", file.path, low, "duplicates the SQL name and email transformation owned by " + owner,
         "call the canonical helper and test populated, blank and null names and email fallbacks through the owning SQL boundary");
@@ -164,6 +164,7 @@ export function checkTieBreakerFixtureReach(files, repo, add, requiredTests = []
     const size = Number(/\bconst\s+PAGE_SIZE\s*=\s*([1-9]\d*)\s*;/.exec(head)?.[1]);
     if (!size || !/\blimit\s*:\s*PAGE_SIZE\b/.test(head)) continue;
     const cases = [...head.matchAll(/\bit\.each\s*\([\s\S]+?(?=\n\s*it(?:\.each)?\s*\(|$)/g)];
+    const lineOf = lineIndex(head);
     for (const match of cases) {
       if (!/["'][^"'\n]*\bties?\b/.test(match[0])) continue;
       const fixture = testedTieGroups(match[0]);
@@ -176,7 +177,7 @@ export function checkTieBreakerFixtureReach(files, repo, add, requiredTests = []
         }
         continue;
       }
-      add("unreached-cursor-tiebreak", file.path, sourceLine(head, match.index),
+      add("unreached-cursor-tiebreak", file.path, lineOf(match.index),
         "at least one claimed tied sort never splits equal keys across an actual " + size + "-row page",
         "change the fixture so a same-key run straddles the boundary, then remove the tie-breaker and prove the exact test fails");
     }

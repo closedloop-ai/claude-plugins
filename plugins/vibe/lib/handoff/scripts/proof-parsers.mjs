@@ -3,6 +3,7 @@
 // Both compare text exactly and never map placeholders; proof-parsers.test.mjs
 // covers each layout they accept.
 
+import { lineIndex } from "../../../skills/handoff/scripts/line-index.mjs";
 import { stripVTControlCharacters } from "node:util";
 import { proofCaseSource, proofTestCaseSpans } from "../../../skills/vibe/scripts/dist/qa-impact-parser.mjs";
 
@@ -91,18 +92,16 @@ function introduces(intro, line, indent) {
   return true;
 }
 
-const lineAt = (source, offset) => source.slice(0, offset).split("\n").length;
-
 // Consume comments and single-line strings as well so a triple quote inside one never starts a multiline literal.
 const PY_STRING_OR_COMMENT = /#[^\r\n]*|(['"])\1\1(?:\\[\s\S]|(?!\1\1\1)[^\\])*(?:\1\1\1|$)|(['"])(?:\\[\s\S]|(?!\2)[^\\\r\n])*\2/g;
 
 /** The lines continuing a Python string cannot start or dedent a test function. */
-function pythonStringLines(source) {
+function pythonStringLines(source, lineAt) {
   const lines = new Set();
   for (const match of source.matchAll(PY_STRING_OR_COMMENT)) {
     if (!match[0].includes("\n")) continue;
-    const last = lineAt(source, match.index + match[0].length);
-    for (let line = lineAt(source, match.index) + 1; line <= last; line += 1) lines.add(line);
+    const last = lineAt(match.index + match[0].length);
+    for (let line = lineAt(match.index) + 1; line <= last; line += 1) lines.add(line);
   }
   return lines;
 }
@@ -111,9 +110,10 @@ function pythonStringLines(source) {
 function caseSpans(filePath, source) {
   if (filePath.endsWith(".py")) {
     const lines = source.split("\n");
-    const quoted = pythonStringLines(source);
+    const lineAt = lineIndex(source);
+    const quoted = pythonStringLines(source, lineAt);
     return [...source.matchAll(new RegExp(PY_CASE.source, PY_CASE.flags))].flatMap((match) => {
-      const start = lineAt(source, match.index + match[0].search(/\S/));
+      const start = lineAt(match.index + match[0].search(/\S/));
       if (quoted.has(start)) return [];
       const indent = match[0].search(/\S/);
       let end = start;

@@ -9,7 +9,7 @@
 // docs folders) are the bound provider's `recipes.diffRules`; without one those
 // rules do not run and only the generic rules apply.
 
-import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { parseNameStatus, readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { decisionTableRows, isLocalPlanPath, localPlanPaths, localPlanPrefix, sessionChangeLog } from "../../vibe/scripts/local-plans.mjs";
@@ -155,7 +155,8 @@ export function touchesUiPath(files) {
  * (tracked paths at head), `importerCounts(paths)` (non-test files importing each) and optional `generatedFiles`
  * (head paths the repository marks `linguist-generated`); a generator header is read through `head` and `base`.
  */
-export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-request", fileRuleCache = null) {
+export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-request", fileRuleCache = null, reportStep = () => {}) {
+  reportStep("classify diff files");
   // One predicate for every rule: build output repeats its hand-written source, which carries any finding; the build
   // lanes byte-check the output. duplicate-helper skips only linguist-generated files (isGeneratedFile).
   const classified = exactReplacedMoves(changedFiles, repo);
@@ -168,7 +169,9 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   const logged = (prefix, file) => logLines.some((line) => line.includes(prefix) && (file === undefined || line.includes(file)));
   const add = (rule, file, line, problem, fix) => blocking.push({ rule, file, line, problem, fix });
   const live = files.filter((file) => file.status !== "D");
+  reportStep("checkSourceLineCeiling");
   checkSourceLineCeiling(files, repo, add);
+  reportStep("private environment references");
   const privateStartupFile = ["", "secrets", "env"].join(".");
   for (const file of live.filter((entry) => /^(?:plugins\/vibe(?:-[a-z0-9-]+)?|tools\/vibe-[^/]+)\//.test(entry.path))) {
     for (const entry of file.added.filter(({ text }) => text.includes(privateStartupFile))) {
@@ -176,15 +179,21 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
         "use the operator’s zsh login shell and inspect only the named variable’s presence, length or hash");
     }
   }
+  reportStep("surface fix evidence");
   for (const { file, reason } of surfaceFixProblems(changeLog, files, repo)) add("fix-surface-unreachable", file, 1, reason, "record the real route-to-fix import chain or a verified red-first host test");
+  reportStep("checkTouchLeadCoverage");
   checkTouchLeadCoverage(files, repo, add, requiredTests);
+  reportStep("checkRetiredTestDeletions");
   checkRetiredTestDeletions(files, repo, add);
 
+  reportStep("checkMigrations");
   if (repo.rules?.migrations) checkMigrations(live, repo, logged, add, requiredChecks);
+  reportStep("migration proofs");
   const newMigrations = live.filter((file) => file.status === "A" && migrationId(file.path)).map((file) => ({ path: file.path, sql: repo.head(file.path) ?? "" }));
   for (const problem of migrationProblems(newMigrations, changeLog, (file) => repo.headFiles.includes(file) || repo.head(file) !== null)) {
     add("migration-test", problem.slice(0, problem.indexOf(":")), 1, problem.slice(problem.indexOf(":") + 2), "add the test (and the measured scale test for per-row work) and record it; vibe-environment-worker runs migration-publish.mjs before every push");
   }
+  reportStep("shared paths");
   const rules = repo.rules ?? compileDiffRules(null);
   const shared = rules.sharedPaths
     ? live.filter((file) => file.status === "M" && rules.sharedPaths.test(file.path) && !logged("Shared path:", file.path)) : [];
@@ -200,6 +209,7 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
     };
     blocking.push(...(fileRuleCache ? fileRuleCache.findings(group, file, source, compute) : compute()));
   };
+  reportStep("runtime environment rules");
   for (const file of live.filter((entry) => SCRIPT_FILE.test(entry.path) && !isTestFile(entry.path))) {
     fileFindings("runtime environment", file, null, (add) => {
       for (const entry of file.added.filter((item) => ENV_DUMP.some((pattern) => pattern.test(item.text)))) {
@@ -207,6 +217,7 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
       }
     });
   }
+  reportStep("storage boundaries");
   for (const file of live.filter((entry) => SOURCE_FILE.test(entry.path) && !isTestFile(entry.path))) {
     const head = repo.head(file.path) ?? "";
     fileFindings("storage boundaries", file, head, (add) => {
@@ -215,42 +226,74 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
       checkLinkDeletes(file, head, add);
     });
   }
+  reportStep("checkHighRiskBatchChanges");
   checkHighRiskBatchChanges(live, changeLog, repo, add, requiredTests);
+  reportStep("checkOwnerTestRules");
   checkOwnerTestRules(live, changeLog, logLines, repo, add, requiredTests);
+  reportStep("checkDesktopLane");
   if (rules.desktopLane) checkDesktopLane(live, repo, logged, add, rules);
+  reportStep("checkTicketedComments");
   checkTicketedComments(files, repo, logged, add, rules);
+  reportStep("checkCommentRules");
   checkCommentRules(live, repo, add);
+  reportStep("checkStories");
   checkStories(live, files, repo, logged, add);
+  reportStep("checkFrozenRenders");
   const frozenRenderFiles = checkFrozenRenders(classified, repo, logLines, add, (message, file) => warnings.push({ file, message }));
+  reportStep("checkLostStoryIds");
   checkLostStoryIds(files, repo, logged, add);
+  reportStep("checkCopyProvenance");
   checkCopyProvenance(live, files, repo, logged, add);
   const storyConfig = readStorybookRules(repo.head)?.config;
   const productFiles = live.filter((file) => !STORY_FILE.test(file.path) && !isStorySupportFile(file.path, storyConfig));
+  reportStep("checkNewControls");
   checkNewControls(productFiles, files, logLines, add, rules);
+  reportStep("checkSharedCapabilityOwners");
   checkSharedCapabilityOwners(productFiles, changeLog, repo, add, rules);
+  reportStep("visual baseline ledger");
   for (const problem of visualBaselineLedgerProblems(changeLog, live.filter((file) => isVisualBaseline(file.path)).map((file) => file.path))) {
     const file = problem.slice(0, problem.indexOf(":"));
     add("visual-baseline-ledger", file, 1, problem.slice(problem.indexOf(":") + 2), "compare the baseline diff with the requirement inventory; record its counted `Baseline inventory:` and one cited `Baseline element:` line per new element");
   }
+  reportStep("checkCapabilityRemovals");
   checkCapabilityRemovals(live, files, repo, logged, add);
+  reportStep("checkSpecChanges");
   checkSpecChanges(files, changeLog, add);
+  reportStep("checkFlagRetirement");
   const flagRetirements = checkFlagRetirement(files, repo, changeLog, add);
+  reportStep("checkRestoredRemovalsDeepening");
   checkRestoredRemovalsDeepening(live, files, repo, changeLog, add);
+  reportStep("checkComparators");
   checkComparators(live, repo, logged, add, changeLog, phase);
+  reportStep("checkParserLayoutProof");
   checkParserLayoutProof(live, repo, changeLog, add, requiredTests);
+  reportStep("checkRenderedCopyAssertions");
   checkRenderedCopyAssertions(live, repo, add);
+  reportStep("checkStoragePrefixCopies");
   checkStoragePrefixCopies(live, repo, add);
+  reportStep("checkOrphanedTypeMembers");
   checkOrphanedTypeMembers(files, repo, add);
+  reportStep("checkRangeParamCopies");
   checkRangeParamCopies(live, repo, add);
+  reportStep("checkOrphanedModules");
   checkOrphanedModules(files, repo, add);
+  reportStep("checkRetainedContractComments");
   checkRetainedContractComments(live, repo, add);
+  reportStep("checkOrphanedHookNames");
   checkOrphanedHookNames(live, repo, add);
+  reportStep("checkDisplayNameSqlOwners");
   checkDisplayNameSqlOwners(live, repo, add);
+  reportStep("checkTieBreakerFixtureReach");
   checkTieBreakerFixtureReach(live, repo, add, requiredTests);
+  reportStep("checkStoryStateCoverage");
   checkStoryStateCoverage(files, repo, add);
+  reportStep("checkUnusedExports");
   checkUnusedExports(live, repo, logged, add);
+  reportStep("checkDuplicateHelpers");
   checkDuplicateHelpers(classified.filter((file) => file.status !== "D" && !isGeneratedFile(repo, file.path, { header: false })), repo, add);
+  reportStep("checkStorybookRules");
   checkStorybookRules(files, repo, logged, add);
+  reportStep("required test selection");
   requiredTests.push(...routeSpecs(live, repo), ...gridParityTests(files, repo, add), ...sidebarOrderTests(files, repo), ...pathGateTests(live, (file) => repo.head(file)), ...storybookRuleTests(files, (file) => repo.head(file)), ...sharedComponentTests(live, repo, logged, add));
   return { ok: blocking.length === 0, blocking, requiredTests, requiredChecks, ...(warnings.length ? { warnings } : {}),
     ...(frozenRenderFiles ? { frozenRenderFiles } : {}), ...(flagRetirements.length ? { flagRetirements } : {}) };
@@ -562,7 +605,7 @@ function checkFrozenRenders(files, repo, logLines, add, warn) {
     add("frozen-render", stories[0], 1, "no vibe provider layout is bound; selection cannot be computed", "bind the session's vibe provider, then run the inventory again");
     return;
   }
-  const affected = frozenAffectedStoryFiles({ changed: files, stories, baseFiles: repo.baseFiles, headFiles: new Set(repo.headFiles),
+  const affected = frozenAffectedStoryFiles({ changed: [...files, ...(repo.frozenBinaryChanges ?? [])], stories, baseFiles: repo.baseFiles, headFiles: new Set(repo.headFiles),
     baseText: repo.base, headText: repo.head, baseBlobs: repo.baseBlobs, warn });
   // Only the shipped driver's line counts; a hand-rolled capture skipped real play completion.
   // It counts story files, as `affected` does; their stories follow in parentheses. It names the
@@ -580,7 +623,7 @@ function checkFrozenRenders(files, repo, logLines, add, warn) {
   };
   const recorded = logLines.some((line) => line.includes(prefix) && line.includes(": frozen-render.mjs ") && current(line));
   if (affected.length && !recorded) {
-    add("frozen-render", affected[0], 1, `${affected.length} frozen v1.0 story files render files this diff changed: ${affected.join(", ")}`, `run handoff's scripts/frozen-render-gate.mjs as its own shell step, never a capture of your own; on FROZEN PASS it records the \`Frozen render unchanged\` line itself, on FROZEN BLOCK keep the frozen renders unchanged; rerun it only when qa-impact.mjs names one of these story states or its dependency inputs changed`);
+    add("frozen-render", affected[0], 1, `${affected.length} frozen v1.0 story files render files this diff changed: ${affected.join(", ")}`, `run handoff's scripts/frozen-render-gate.mjs as its own shell step, never a capture of your own; on FROZEN PASS it records the \`Frozen render unchanged\` line itself, on FROZEN BLOCK inspect the evidence and record any ticket-required pixel change; rerun it only when qa-impact.mjs names one of these story states or its dependency inputs changed`);
     return affected;
   }
 }
@@ -840,17 +883,27 @@ export function untrackedAsAdded(worktree, planPrefix, {
  * repository rules read (none without one).
  */
 export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), isFrozenStory = null, storyReplacements = new Set(),
-  frozenStoryMoves = new Set(), phase = "pull-request", binding = sessionBinding(worktree), fileRuleCache = null }) {
+  frozenStoryMoves = new Set(), phase = "pull-request", binding = sessionBinding(worktree), fileRuleCache = null, reportStep = () => {} }) {
+  reportStep("read diff");
   const planPrefix = localPlanPrefix(binding);
-  const files = [...parseUnifiedDiff(git(worktree, ["diff", "--no-color", "--unified=0", "-M", base]), planPrefix), ...untrackedAsAdded(worktree, planPrefix)]
+  const diff = git(worktree, ["diff", "--no-color", "--unified=0", "-M", base]);
+  const files = [...parseUnifiedDiff(diff, planPrefix), ...untrackedAsAdded(worktree, planPrefix)]
     .filter((file) => !exclude.has(file.path));
   const { file: logFile, receiptDir } = changeLog == null
     ? sessionChangeLog(worktree, binding) : { file: changeLog, receiptDir: path.dirname(changeLog) };
   const log = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+  reportStep("read diff rule inputs");
   const repo = gitRepo(worktree, base, isFrozenStory, storyReplacements,
     compileDiffRules(providerDataOr(binding, "recipes", "diffRules", null), binding), sessionInternalIds(worktree, log),
     repositoryLayout(binding).storyGroupOrder ?? null);
   repo.frozenStoryMoves = frozenStoryMoves;
+  // Binary patches have no ---/+++ lines. Read their paths from the same name-status format the render CLI uses.
+  if (/^Binary files .* differ$/m.test(diff)) {
+    reportStep("read binary diff paths");
+    const parsed = new Set(files.map(({ path }) => path));
+    const fields = readGitInventory(worktree, ["diff", "--name-status", "-M", "-z", base]).split("\0").filter(Boolean);
+    repo.frozenBinaryChanges = parseNameStatus(fields).filter(({ path }) => !parsed.has(path) && !exclude.has(path) && !isLocalPlanPath(path, planPrefix));
+  }
   repo.retiredTests = () => readRetiredTests(worktree);
   repo.tableRows = sessionTableRows(worktree);
   repo.currentHead = () => git(worktree, ["rev-parse", "HEAD"]);
@@ -859,7 +912,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
     const evidence = path.join(repo.receiptDir, "vibe-pr-evidence.json");
     return existsSync(evidence) ? JSON.parse(readFileSync(evidence, "utf8")) : null;
   };
-  return evaluateDiff(files, log, repo, phase, fileRuleCache);
+  return evaluateDiff(files, log, repo, phase, fileRuleCache, reportStep);
 }
 
 /** The private row ids (decision tables, change log) the copy rules treat as session-internal. */

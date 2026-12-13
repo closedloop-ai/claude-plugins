@@ -18,17 +18,46 @@ const DOCUMENT_SEPARATOR = /^---\s*$/m;
  * What a render manifest contributes to a render, as comparable text: a package manifest without its version and
  * dependency specifiers, a pnpm lockfile as what the render manifests' importers resolve. Null when unreadable.
  */
-export function renderRelevantManifest(file, text, manifests) {
+export function renderRelevantManifest(file, text, manifests, options) {
   if (text === null) return null;
   try {
     if (PNPM_LOCKFILE.test(file)) {
       const roots = storybookImporters(file, manifests);
-      return text.split(DOCUMENT_SEPARATOR).filter((part) => part.trim()).map((part) => importerResolution(part, roots)).join("\n---\n");
+      return text.split(DOCUMENT_SEPARATOR).filter((part) => part.trim()).map((part) => importerResolution(part, roots, options)).join("\n---\n");
     }
     return JSON.stringify(renderRelevantPackageFields(text));
   } catch {
     return null;
   }
+}
+
+/**
+ * Match repo files supplied by reachable pnpm file: dependencies in either revision.
+ * References are relative to the lockfile. A directory reference includes its tracked descendants.
+ */
+export function frozenLocalInputPredicate(manifests, ...revisions) {
+  const roots = new Set();
+  for (const file of manifests.filter((file) => PNPM_LOCKFILE.test(file))) {
+    const texts = new Set(revisions.map((read) => read(file)));
+    for (const text of texts) {
+      const candidates = new Set();
+      const localFile = (reference) => {
+        if (!reference || path.posix.isAbsolute(reference)) return;
+        const root = path.posix.normalize(path.posix.join(path.posix.dirname(file), reference)).replace(/\/$/, "");
+        if (root !== ".." && !root.startsWith("../")) candidates.add(root);
+      };
+      if (renderRelevantManifest(file, text, manifests, { localFile, warn: () => {} }) !== null) {
+        for (const candidate of candidates) roots.add(candidate);
+      }
+    }
+  }
+  return (file) => {
+    if (roots.size === 0) return false;
+    for (let segment = file; segment !== "."; segment = path.posix.dirname(segment)) {
+      if (roots.has(segment)) return true;
+    }
+    return roots.has(".");
+  };
 }
 
 /** A package manifest's fields without its version and dependency specifiers. Throws on text that is not an object. */

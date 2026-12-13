@@ -63,13 +63,14 @@
 // Prints per-story outcomes and records unchanged frozen renders for handoff on a pass.
 // Artifacts stay under --out. Exit 1 blocks; exit 2 is a usage or setup error.
 
-import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { parseNameStatus, readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
+import { readTail } from "../../../lib/vibe/scripts/file-tail.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -80,7 +81,8 @@ import { decodePng, pixelHash, pngHash } from "./png-diff.mjs";
 import { semanticSourceText } from "./qa-impact.mjs";
 import { createImportClosure, SOURCE_FILE } from "./source-imports.mjs";
 import { lockfileChangesImporterResolution } from "./lockfile-manifest.mjs";
-import { gitBaseReader, PNPM_LOCKFILE, renderRelevantManifest, renderRelevantPackageFields, SELECTION_MAX_BUFFER, storybookImporters } from "./frozen-render-base.mjs";
+import { frozenLocalInputPredicate, gitBaseReader, PNPM_LOCKFILE, renderRelevantManifest, renderRelevantPackageFields, SELECTION_MAX_BUFFER, storybookImporters } from "./frozen-render-base.mjs";
+import { installStaticBuild, subsetFilesMissing, writeSubsetConfig } from "./frozen-build-output.mjs";
 import { baseRenderCache, defaultCacheDir, environmentDigest } from "./frozen-render-cache.mjs";
 import { confirmParallelFrozenBlocks, describePlay, FrozenOutcome, playOutcome, repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
 import { classifyStory, frozenStoryEvidence, reportCleanBasePlays, saveScreenshot } from "./frozen-story-verdict.mjs";
@@ -109,13 +111,10 @@ const PARALLEL_BUILDS = [
   'for pid in "${pids[@]}"; do wait "$pid" || status=1; done',
   'exit "$status"',
 ].join("\n");
-// Storybook builds print megabytes; spawnSync's default 1 MB buffer kills them mid-build (ENOBUFS).
-const BUILD_MAX_BUFFER = 512 * 1024 * 1024;
 const SLOT_WAIT_SECONDS = "1800";
 const DIAGNOSTIC_TAIL = 2000;
-const STORYBOOK_CONFIG_FILE = /\.(?:[cm]?[jt]sx?)$/;
 
-export { classifyStory, FrozenOutcome };
+export { classifyStory, FrozenOutcome, writeSubsetConfig };
 /** Software rasterizing on one thread with fixed color and font handling, as the frozen capture launches Chromium. */
 export const DETERMINISTIC_CHROMIUM_ARGS = Object.freeze([
   "--disable-gpu", "--disable-gpu-rasterization", "--disable-partial-raster", "--num-raster-threads=1",
@@ -243,23 +242,35 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
   const buildArgs = (job) => ["exec", "storybook", "build", ...(job.configDir ? ["--config-dir", job.configDir] : []), "--output-dir", job.staging];
   const label = `frozen-render ${worktrees.map((worktree) => path.basename(worktree)).join(" ")}`;
   const admission = [SLOT_LOCK, "--slots", slots, "--wait-seconds", SLOT_WAIT_SECONDS, "heavy", label];
-  let result;
+  let result, logs;
+  const descriptors = [];
+  let diagnostics = {};
   try {
+    logs = mkdtempSync(path.join(tmpdir(), "vibe-storybook-build-"));
+    for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(logs, channel), "wx+", 0o600));
+    const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors] };
     result = jobs.length === 1
       ? run("bash", [...admission, process.execPath, RUN_BOUNDED, "600", "pnpm", ...buildArgs(jobs[0])],
-        { cwd: jobs[0].storybook, encoding: "utf8", env, maxBuffer: BUILD_MAX_BUFFER })
+        options)
       : run("bash", [...admission, "bash", "-c", PARALLEL_BUILDS, "frozen-render-builds", process.execPath, RUN_BOUNDED,
-        ...jobs.flatMap((job) => [job.storybook, String(buildArgs(job).length), ...buildArgs(job)])], { cwd: jobs[0].storybook, encoding: "utf8", env, maxBuffer: BUILD_MAX_BUFFER });
+        ...jobs.flatMap((job) => [job.storybook, String(buildArgs(job).length), ...buildArgs(job)])], options);
+    if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
+      diagnostics = { stdout: readTail(descriptors[0], DIAGNOSTIC_TAIL), stderr: readTail(descriptors[1], DIAGNOSTIC_TAIL) };
+    }
+  } catch (error) {
+    result = { error };
   } finally {
+    for (const fd of descriptors) closeSync(fd);
+    if (logs) rmSync(logs, { recursive: true, force: true });
     for (const job of jobs) if (job.configDir) rmSync(job.configDir, { recursive: true, force: true });
   }
   if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
     for (const job of jobs) rmSync(job.staging, { recursive: true, force: true });
-    if (result.status === 75 && result.stderr?.includes("slot-lock: admission deadline exceeded for heavy")) {
+    if (result.status === 75 && diagnostics.stderr?.includes("slot-lock: admission deadline exceeded for heavy")) {
       throw new FrozenSlotBusy("the Storybook build is waiting for a heavy slot; retry when one is free");
     }
     const output = ["stdout", "stderr"].flatMap((name) => {
-      const tail = result[name]?.trim().slice(-DIAGNOSTIC_TAIL);
+      const tail = diagnostics[name]?.trim();
       return tail ? [`${name}: ${tail}`] : [];
     });
     const reason = [result.error?.message, ...output].filter(Boolean).join(" | ") || "missing index";
@@ -273,65 +284,6 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
     throw new Error(`Storybook subset build did not index ${unindexed.join(", ")}`);
   }
   for (const job of jobs) installStaticBuild(job);
-}
-
-/**
- * Writes `.storybook-frozen-<token>` beside the worktree's `.storybook`: a main that spreads `.storybook`'s main with
- * its stories replaced by `storyFiles`, a preview re-exporting `.storybook`'s, and copies of its preview head and body
- * HTML. A sibling directory keeps every path `.storybook`'s main gives relative to its config directory the same.
- */
-export function writeSubsetConfig(worktree, storyFiles, token) {
-  const storybook = path.join(worktree, "apps", "storybook");
-  const source = path.join(storybook, ".storybook");
-  const configDir = path.join(storybook, `.storybook-frozen-${token}`);
-  const named = (stem) => readdirSync(source).find((name) => STORYBOOK_CONFIG_FILE.test(name) && name.slice(0, name.lastIndexOf(".")) === stem);
-  const main = named("main");
-  const preview = named("preview");
-  if (!main) throw new Error(`${source} has no main file to build a story subset from`);
-  mkdirSync(configDir);
-  const stories = storyFiles.map((file) => path.relative(configDir, path.join(worktree, file)).split(path.sep).join("/"));
-  // Module specifiers go through JSON.stringify, so ship-plugins.mjs never reads these templates as this file's imports.
-  const sourceModule = (file) => JSON.stringify(`../.storybook/${file.slice(0, file.lastIndexOf("."))}`);
-  writeFileSync(path.join(configDir, "main.ts"), `import config from ${sourceModule(main)};\n\nexport default { ...config, stories: ${JSON.stringify(stories)} };\n`);
-  if (preview) {
-    writeFileSync(path.join(configDir, preview), `export * from ${sourceModule(preview)};\nexport { default } from ${sourceModule(preview)};\n`);
-  }
-  for (const html of ["preview-head.html", "preview-body.html"]) {
-    if (existsSync(path.join(source, html))) writeFileSync(path.join(configDir, html), readFileSync(path.join(source, html)));
-  }
-  return configDir;
-}
-
-/** The story files a subset build was given that its `index.json` holds no entry for (all of them if it is unreadable). */
-function subsetFilesMissing({ worktree, storybook, staging, present }) {
-  let imported;
-  try {
-    const index = JSON.parse(readFileSync(path.join(staging, "index.json"), "utf8"));
-    imported = new Set(Object.values(index.entries ?? {}).map((entry) => path.normalize(path.join(storybook, entry.importPath))));
-  } catch {
-    return present;
-  }
-  return present.filter((file) => !imported.has(path.normalize(path.join(worktree, file))));
-}
-
-/** Moves a successful build's staging output into place, restoring the prior output if that fails. */
-function installStaticBuild({ output, staging, previous }) {
-  let movedPrevious = false;
-  let installedStaging = false;
-  try {
-    if (existsSync(output)) {
-      renameSync(output, previous);
-      movedPrevious = true;
-    }
-    renameSync(staging, output);
-    installedStaging = true;
-    rmSync(previous, { recursive: true, force: true });
-  } catch (error) {
-    if (installedStaging) rmSync(output, { recursive: true, force: true });
-    if (movedPrevious && existsSync(previous)) renameSync(previous, output);
-    rmSync(staging, { recursive: true, force: true });
-    throw error;
-  }
 }
 
 function currentHead(worktree) {
@@ -532,7 +484,7 @@ export async function frozenRenders({ ids, fileCount, baseUrl, headUrl, browser,
     story.outcome = FrozenOutcome.BaseBroken;
     story.baseBrokenReason = reason;
   }
-  return summarize(stories, { fileCount, out, command, head, inputs });
+  return summarize(stories, { fileCount, out, command, base, head, inputs });
 }
 
 /** One story's renders and outcome, as `frozenRenders` records it. */
@@ -683,9 +635,11 @@ export async function frozenStoryFiles({ repo, base, storyFiles, cacheDir = null
       const baseCache = cacheDir ? baseCacheFor({ repo, base, cacheDir, compared, idsOf, render }) : null;
       const summary = await frozenRenders({ ...render, ids: compared.flatMap(idsOf), fileCount: files.length, command, base, head, inputs, repairedIds, refused, baseCache });
       // A source edit during rendering can make the comparison internally inconsistent.
-      if (summary.changeLogLine && frozenInputs(repo, base, files) !== inputs) {
+      if (frozenInputs(repo, base, files) !== inputs) {
         const { changeLogLine, ...rest } = summary;
-        return { ...rest, ok: false, lines: [...rest.lines, "the session's files changed during the run; run it again"] };
+        const invalid = { ...rest, ok: false, inputs: null, lines: [...rest.lines, "the session's files changed during the run; run it again"] };
+        writeFileSync(path.join(render.out, "results.json"), JSON.stringify(invalid) + "\n");
+        return invalid;
       }
       return summary;
     });
@@ -730,7 +684,8 @@ export function frozenBaseInputDigests(repo, base, storyFiles, overlays = new Ma
   };
   const previewClosure = storybookPreviewImportClosure(baseFiles, baseFiles, baseText, baseText);
   const isGlobal = frozenGlobalInputPredicate(previewClosure);
-  const globals = [...baseFiles].filter(isGlobal).sort().map((file) => `${file}\0${token(file)}`).join("\n");
+  const localInput = frozenLocalInputPredicate(manifests, baseText);
+  const globals = [...baseFiles].filter((file) => isGlobal(file) || localInput(file)).sort().map((file) => `${file}\0${token(file)}`).join("\n");
   const closure = createImportClosure(baseFiles, baseBlobs);
   return new Map(storyFiles.map((storyFile) => {
     const hash = createHash("sha256").update(globals);
@@ -749,7 +704,7 @@ export function frozenInputs(repo, base, storyFiles = []) {
   const run = (args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
   // Base files come through one `git cat-file --batch` per request, not a `git show` per file.
   const { baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
-  const headFiles = new Set(readGitInventory(repo, ["ls-files", "--cached", "--others", "--exclude-standard"]).split("\n").filter(Boolean));
+  const headFiles = new Set(readGitInventory(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean));
   const changed = [...new Set([
     ...run(["diff", "--name-only", "--no-renames", "-z", base]).split("\0"),
     ...readGitInventory(repo, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
@@ -764,8 +719,11 @@ export function frozenInputs(repo, base, storyFiles = []) {
   };
   const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
   const isGlobal = frozenGlobalInputPredicate(previewClosure);
-  const globalInput = (file) => isGlobal(file) && frozenGlobalInputAffectsRender(file, previewClosure, baseText(file), headText(file));
-  const roots = [...new Set([...(storyFiles.length ? storyFiles : changed), ...changed.filter(globalInput)])];
+  const localInput = frozenLocalInputPredicate(repositoryLayout().renderManifests ?? [], baseText, headText);
+  const globalInput = (file) => localInput(file) ||
+    isGlobal(file) && frozenGlobalInputAffectsRender(file, previewClosure, baseText(file), headText(file));
+  const roots = [...new Set([...(storyFiles.length ? storyFiles : changed), ...changed.filter(globalInput),
+    ...[...baseFiles, ...headFiles].filter(localInput)])];
   const walk = (files, readMany) => createImportClosure(files, readMany, (file) => SOURCE_FILE.test(file) || globalInput(file))(roots);
   const readHead = (paths) => new Map(paths.map((file) => [file, headText(file)]));
   const closure = new Set([...walk(baseFiles, baseBlobs), ...walk(headFiles, readHead)]);
@@ -773,7 +731,7 @@ export function frozenInputs(repo, base, storyFiles = []) {
   for (const file of [...closure].sort()) {
     const absolute = path.join(repo, file);
     const bytes = existsSync(absolute) ? readFileSync(absolute) : null;
-    const semantic = bytes && semanticSourceText(file, bytes.toString("utf8"));
+    const semantic = bytes && !localInput(file) && semanticSourceText(file, bytes.toString("utf8"));
     hash.update(`${file}\0${bytes === null ? "deleted" : createHash("sha256").update(semantic ?? bytes).digest("hex")}\n`);
   }
   return hash.digest("hex").slice(0, 16);
@@ -796,6 +754,9 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
   const headClosure = createImportClosure(headFiles, readAll(headText), undefined, valueOnly);
   const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
   const globalInput = frozenGlobalInputPredicate(previewClosure);
+  const localInput = frozenLocalInputPredicate(repositoryLayout().renderManifests ?? [],
+    (file) => baseFiles.has(file) ? baseText(file) : null, (file) => headFiles.has(file) ? headText(file) : null);
+  if ([...changedFiles].some(localInput)) return [...stories];
   const globalChanged = changed.some((entry) => {
     // An unrelated path can be a large generated file. Only read changed blobs
     // for the global-input check when a path belongs to that scope.
@@ -818,7 +779,7 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
 export function selectFrozenStoryFiles(repo, base, exclude = new Set()) {
   const { run, list, baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
   const headFiles = new Set(readGitInventory(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean));
-  const changed = diffEntries(list(["diff", "--name-status", "-M", "-z", base]));
+  const changed = parseNameStatus(list(["diff", "--name-status", "-M", "-z", base]));
   changed.push(...readGitInventory(repo, ["ls-files", "-z", "--others", "--exclude-standard"], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean).map((file) => ({ path: file, oldPath: null })));
   const session = changed.filter((entry) => !exclude.has(entry.path));
   const headText = (file) => {
@@ -840,21 +801,6 @@ export function selectFrozenStoryFiles(repo, base, exclude = new Set()) {
     return !isUnversionedStory(text) && (scheme.frozenTitle(text) || scheme.frozenTag(text));
   });
   return frozenAffectedStoryFiles({ changed: session, stories, baseFiles, headFiles, baseText, headText, baseBlobs });
-}
-
-/** `{ path, oldPath }` entries from `git diff --name-status -z` fields; a rename or copy names both paths. */
-function diffEntries(fields) {
-  const entries = [];
-  for (let index = 0; index < fields.length;) {
-    const status = fields[index++];
-    if (status.startsWith("R") || status.startsWith("C")) {
-      entries.push({ oldPath: fields[index], path: fields[index + 1] });
-      index += 2;
-    } else {
-      entries.push({ path: fields[index++], oldPath: null });
-    }
-  }
-  return entries;
 }
 
 /**
@@ -916,7 +862,7 @@ function baseText(repo, base, file) {
   return execFileSync("git", ["-C", repo, "show", `${base}:${file}`], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function summarize(stories, { fileCount, out, command, inputs }) {
+function summarize(stories, { fileCount, out, command, base, head, inputs }) {
   const pick = (outcome) => stories.filter((story) => story.outcome === outcome);
   const entry = ({ storyId: id, reason, crop, evidence, baseRetry, baseBrokenCandidate, baseBrokenReason }) =>
     ({ storyId: id, reason, ...(crop ? { crop } : {}), ...(evidence ? { evidence } : {}), ...(baseRetry ? { baseRetry } : {}),
@@ -936,6 +882,7 @@ function summarize(stories, { fileCount, out, command, inputs }) {
   const repetitionReport = stories.flatMap(repeatedFailureLines);
   const summary = {
     ok, storyFiles: fileCount, stories: stories.length, identical, unstableOnBase, sameFailure, blocking,
+    ...(base ? { base } : {}), ...(head ? { head } : {}),
     ...(baseBroken.length ? { baseBroken } : {}), ...(inputs ? { inputs } : {}),
     ...(repetitionReport.length ? { repetitionReport } : {}),
     lines: [...stories.map(storyLine), ...repetitionReport, `summary: ${stories.length} stories in ${fileCount} story files: ${counts}${repaired}; results ${results}`],

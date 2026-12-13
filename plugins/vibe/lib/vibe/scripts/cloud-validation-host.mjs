@@ -1,3 +1,4 @@
+import { readTail } from "./file-tail.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, statSync, writeFileSync } from "node:fs";
@@ -321,12 +322,6 @@ export function runLaneGroup(command, args, options, { timeout = HOST_TIMEOUT, g
     result.diagnosis = `ETIMEDOUT: the lane's process group was ended after ${Math.round(timeout / 1000)} s`;
   }
   return result;
-}
-
-function readTail(fd) {
-  const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(4096, size));
-  readSync(fd, bytes, 0, bytes.length, size - bytes.length);
-  return bytes.toString("utf8");
 }
 
 const EXEC_FORMAT_ERROR = /Exec format error|\bENOEXEC\b/i;
