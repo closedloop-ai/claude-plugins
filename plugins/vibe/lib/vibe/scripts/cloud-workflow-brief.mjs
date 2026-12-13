@@ -7,7 +7,7 @@ import { WORKFLOW_NOT_RUN } from "./cloud-workflow-runner.mjs";
 
 // The runner and the host module (the supervisor it runs every step through, and the package repair the plan reader
 // runs once as root before any lane) are shipped and verified like the plan reader.
-const modules = ["cloud-workflow-plan.mjs", "workflow-lane-definitions.mjs", "cloud-receipts.mjs", "cloud-validation-host.mjs", "cloud-workflow-runner.mjs", ...reporterFiles];
+const modules = ["cloud-workflow-plan.mjs", "workflow-lane-definitions.mjs", "cloud-receipts.mjs", "cloud-validation-host.mjs", "cloud-workflow-runner.mjs", "fetched-default.mjs", ...reporterFiles];
 const quote = text => "'"+text.replaceAll("'","'\"'\"'")+"'";
 
 /** The one lane command: the runner writes the lane's record into the results directory it is given. */

@@ -1,3 +1,4 @@
+import { approvedRulingSkillIds } from "../../../lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -161,7 +162,7 @@ test("a question never holds a pull request (#9118)", () => {
 });
 
 
-function checkOperatorRuling(t, { resumed = false } = {}) {
+function checkOperatorRuling(t, { resumed = false, skills = false } = {}) {
   const fixture = makeHome("ruling-question-");
   t.after(fixture.cleanup);
   const { home } = fixture;
@@ -178,7 +179,7 @@ function checkOperatorRuling(t, { resumed = false } = {}) {
   const transcript = path.join(directory, "rollout-2026-12-07T11-00-00-" + chat + ".jsonl");
   const append = row => writeFileSync(transcript, JSON.stringify(row) + "\n", { flag: "a" });
   append({ type: "session_meta", payload: { id: chat } });
-  const answer = "Authorize writer: ISS-15204";
+  const answer = skills ? "Use /review-kit:verify but not $other-review." : "Authorize writer: ISS-15204";
   const row = (type, message) => ({ timestamp: "2026-12-07T11:10:00Z", type: "event_msg", payload: { type, message } });
   append(row("user_message", answer));
   const env = { HOME: home, CODEX_THREAD_ID: chat, CLAUDE_CODE_SESSION_ID: "", CODEX_HOME: "", ...nativeHomeFixture(home) };
@@ -222,7 +223,16 @@ function checkOperatorRuling(t, { resumed = false } = {}) {
   assert.equal(ask.status, 0, ask.json.error);
   assert.equal(recorded.status, 0, recorded.json.error);
   const saved = readFileSync(rulings, "utf8");
-  assert.match(saved, /operator message: chat.*"Authorize writer: ISS-15204"/);
+  if (skills) {
+    assert.match(saved, /^- Ruling .*: Answer: "Use \/review-kit:verify but not \$other-review\."; Question: /m);
+    assert.match(saved, /^<!-- vibe-skill-ids-for: [a-f0-9]{64} \["review-kit:verify"\] -->$/m);
+    assert.deepEqual([...approvedRulingSkillIds(saved)], ["review-kit:verify"]);
+    assert.deepEqual([...approvedRulingSkillIds(saved.replace('["review-kit:verify"]', "[]"))], [],
+      "resume obeys the structured record even when the human wording names a skill");
+  } else {
+    assert.match(saved, /operator message: chat.*"Authorize writer: ISS-15204"/);
+    assert.doesNotMatch(saved, /vibe-skill-ids-for:/, "an answer without approved skills needs no receipt");
+  }
   assert.equal(record().status, 0);
   assert.equal(readFileSync(rulings, "utf8"), saved, "retry is idempotent");
 }
@@ -233,4 +243,8 @@ test("ISS-15204 records only the operator's actual writer authorization from the
 
 test("the ruling CLI records a keyed response-only reply in a resumed Codex rollout", (t) => {
   checkOperatorRuling(t, { resumed: true });
+});
+
+test("a verified operator reply preserves its wording and records the approved skill IDs at capture", (t) => {
+  checkOperatorRuling(t, { skills: true });
 });

@@ -40,6 +40,7 @@
 // that says it holds a merge, a push or the PR.
 // Every command prints one JSON object; errors print {"ok":false,"error":...}.
 
+import { captureRulingSkillIds } from "../../../lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -275,6 +276,7 @@ function recordQuestionRuling(values, worktree, home) {
   const verifiedAuthorization = answer === `Authorize writer: ${values.ticket}` || pathAuthorization?.[1] === values.ticket;
   const result = recordAnswer({ program, date: question.askedAt.slice(0, 10),
     source: `operator message: chat ${question.askedAt.slice(11, 19)} UTC`, question: question.question, answer, verifiedAuthorization });
+  captureRulingSkillIds(program, result.line, answer);
   if (question.answer !== answer) store(worktree, home, answerQuestion(questions, { key: values.key, answer }).questions);
   if (verifiedAuthorization && pathAuthorization) {
     const [, ticket, criterion, quoted] = pathAuthorization;

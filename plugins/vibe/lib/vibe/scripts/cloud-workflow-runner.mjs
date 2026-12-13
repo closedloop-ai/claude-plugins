@@ -5,6 +5,7 @@
 // cloud agent runs it once per lane from its checkout, `node "$p/cloud-workflow-runner.mjs" <index> <results dir>`, where
 // $p is the private directory prepareWorkflowPlan wrote (lanes.json, lane-<index>.json and reporter-spec). The runner
 // writes the lane's record, <index>.json, into the results directory itself (writeLaneRecord).
+import { defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -223,11 +224,10 @@ const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)
 
 /** Use the actual origin default when a cloud checkout omitted its local symbolic ref. */
 export function pullRequestBase(checkout) {
-  const head = spawnSync("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { cwd: checkout, encoding: "utf8" });
-  const name = head.status === 0 ? head.stdout.trim() : "";
-  if (name.startsWith("origin/") && name.length > 7) return name.slice(7);
-  const remote = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd: checkout, encoding: "utf8", timeout: 30_000 });
-  return remote.status === 0 ? /^ref: refs\/heads\/([^\s]+)\tHEAD$/m.exec(remote.stdout)?.[1] ?? null : null;
+  return defaultBranchName((...args) => {
+    const result = spawnSync("git", args, { cwd: checkout, encoding: "utf8", timeout: 30_000 });
+    return result.status === 0 ? result.stdout : "";
+  }, { queryOrigin: true });
 }
 
 /** Materialize the git history and base refs requested by committed checkout steps. */

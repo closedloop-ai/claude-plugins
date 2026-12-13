@@ -537,18 +537,21 @@ function activeOwners(orchDir, board, repositories = []) {
 }
 
 /** The fleet's existing tracker sweep supplies one program-local snapshot for new assignments and status. */
-function requireAssignmentStatus(orchDir, tickets) {
+function adviseAssignmentStatus(orchDir, tickets) {
   if (!tickets.length || !trackerBound()) return;
   let snapshot;
   try { snapshot = readStatusSnapshot(path.join(orchDir, "status-audit.json")); }
-  catch { throw new Error(`${tickets.join(", ")} status unread; refresh status-audit.json and set the assigned tickets to IN_PROGRESS`); }
+  catch { /* A damaged status snapshot supplies no verified ticket reads. */ }
   const problems = assignmentStatusProblems(snapshot, tickets);
-  if (problems.length) throw new Error(problems.join("; "));
+  if (problems.length) policyAdvisory({ code: "ASSIGNMENT_STATUS_UNVERIFIED", directory: orchDir,
+    found: problems.join("; "), suggest: "verify the assigned tickets in the tracker and refresh the status snapshot" });
 }
 
 /** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
 function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [] }, values, at) {
   const conflicts = [...changes];
+  const overlaps = [];
+  const unreadOverlap = [];
   const target = unit ? "unit " + unit : "writer " + writer;
   const repositories = programRepositories(orchDir, board);
   const row = board.writers[writer] ?? {};
@@ -562,7 +565,7 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
     // With either repository unknown, run the ordinary ownership and grouping checks.
     if (repo && owner.repo && repo !== owner.repo) continue;
     if (!placementOnly && owner.unresolved) {
-      conflicts.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
+      unreadOverlap.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
     }
     for (const ticket of tickets) for (const member of owner.tickets) {
       if (ticket === member) {
@@ -574,11 +577,11 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
       if (!candidate || !existing) {
         // An unstaffed unit may be provisionally listed; the writer must supply evidence at admission.
         if (placementOnly || (unit && !board.writers[writer])) continue;
-        conflicts.push(`check overlap of ${ticket} and ${member} with --candidates <grouping file> before separating from ${owner.label}`);
+        unreadOverlap.push(`check overlap of ${ticket} and ${member} with --candidates <grouping file> before separating from ${owner.label}`);
         continue;
       }
       const reasons = joinReasons(candidate, existing, board.collisions);
-      if (reasons.length) conflicts.push(`${ticket} shares scope with ${member} (${reasons.join(", ")}); fold into ${owner.label}`);
+      if (reasons.length) overlaps.push(`${ticket} shares scope with ${member} (${reasons.join(", ")}); fold into ${owner.label}`);
     }
   }
   // A writer implementing an already-authorized split inherits only its unit's exact conflicts.
@@ -591,14 +594,20 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
       }
     }
   }
-  const outstanding = [...new Set(conflicts)].filter(conflict => !permitted.has(conflict));
+  const required = [...new Set(conflicts)].filter(conflict => !permitted.has(conflict));
+  const advisory = [...new Set([...unreadOverlap, ...overlaps])].filter(conflict => !permitted.has(conflict));
+  const outstanding = [...required, ...advisory];
   if (!outstanding.length) return repo;
   const reason = values["separate-reason"]?.trim();
+  const report = reason ? [...new Set(unreadOverlap)] : advisory;
+  if (report.length) policyAdvisory({ code: "ASSIGNMENT_OVERLAP_UNVERIFIED", directory: orchDir,
+    found: report.join("; "), suggest: "refresh the grouping evidence and fold shared work into its existing owner" });
+  if (!required.length && !reason) return repo;
   if (!reason) {
     // Preserve the conflict keys used by existing recorded separations.
     const repositoryProblem = writer && !repo && outstanding.some((conflict) => conflict.includes(" already belongs to "))
       ? ` Cannot determine the repository for ${target} (pass --repo <owner/repo> or supply a worktree with its origin).` : "";
-    throw new Error(outstanding.join("; ") + "." + repositoryProblem + " To separate, record --separate-reason <operator words>.");
+    throw new Error(required.join("; ") + "." + repositoryProblem + " To separate, record --separate-reason <operator words>.");
   }
   const source = boardSeparationRuling(programRulings(orchDir), reason, tickets);
   if (!source) {
@@ -714,7 +723,7 @@ function recordUnit(orchDir, board, name, values, at) {
   if (assigned.length) {
     admit(orchDir, board, { unit: name, writer: unit.writer, tickets: assigned, scopeTickets: unit.tickets,
       repo: unitAdmissionRepository(board, unit) }, values, at);
-    if (unit.writer) requireAssignmentStatus(orchDir, assigned);
+    if (unit.writer) adviseAssignmentStatus(orchDir, assigned);
   }
   board.units[name] = unit;
   const change = previous ? (added.length ? `folded ${added.join(", ")}` : "updated") : "started";
@@ -1029,7 +1038,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     if (taking.length || changes.length) admit(orchDir, board, { writer: name,
       tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
       scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at);
-    requireAssignmentStatus(orchDir, [...new Set([...named, ...taking])]);
+    adviseAssignmentStatus(orchDir, [...new Set([...named, ...taking])]);
     const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
       head: values.head, ready: values.ready, status: values.status, runtime: values.runtime, worktree, where: values.where })
       .filter(([, value]) => value !== undefined));
