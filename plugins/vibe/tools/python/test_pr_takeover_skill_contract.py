@@ -135,7 +135,7 @@ def test_claude_and_codex_share_each_rehearsal_case(case: str) -> None:
 
 def test_codex_runner_loads_takeover_skill_before_vibe_fallback() -> None:
     runner = skill_split.read(EVALS / "codex" / "run.py")
-    assert 'SKILLS = ("pr-takeover", "fleet-orchestrator", "handoff", "vibe")' in runner
+    assert 'SKILLS = ("pr-takeover", "fleet-orchestrator", "handoff", "pixel-parity", "vibe")' in runner
 
 
 def _grader_matches(case: str, grader: str, answer: str) -> bool:
