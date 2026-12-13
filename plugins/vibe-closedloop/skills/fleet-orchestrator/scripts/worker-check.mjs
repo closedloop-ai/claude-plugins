@@ -62,11 +62,12 @@ import { remoteWriterRead } from "./writer-retirement.mjs";
 import { runCleanupPass } from "./cleanup-pass.mjs";
 import { LANE_RECORDS_FILE, LANE_RUNS_DIR, laneWaste } from "../../vibe/scripts/lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
-const { currentProgram, programChats } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+const { currentProgram, programChats, pruneChatBindings } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
 const { machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 const { acquire, release } = await vibeCore("lib/vibe/scripts/e2e-lock.mjs");
@@ -442,7 +443,7 @@ export function programOpen(programDir, env = process.env) {
   if (!existsSync(programDir)) return false;
   const { home, program } = resolveWorkDir(programDir, { env, chat: null });
   if (!home) return false;
-  return programChats(home, program, env).length > 0 || currentProgram(home) === program;
+  return currentProgram(home) === program || programChats(home, program, env).length > 0;
 }
 
 /** Takes worker-check.lock for this process; null when a live loop holds it. Returns the release function. */
@@ -490,7 +491,20 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
   process.once("SIGHUP", stop);
   try {
     let count = 0, problem = null;
+    let previousAmbiguous = new Set();
     const open = () => { try { problem = null; return programOpen(programDir, env); } catch (failure) { problem = oneLine(failure); return true; } };
+    const pruneBindings = () => {
+      if (!existsSync(programDir)) return;
+      try {
+        const { ambiguous } = pruneChatBindings([], env, { automatic: true });
+        const newlyAmbiguous = ambiguous.filter(chat => !previousAmbiguous.has(chat));
+        previousAmbiguous = new Set(ambiguous);
+        if (newlyAmbiguous.length) policyAdvisory({ code: "BINDING_HOLDER_AMBIGUOUS", directory: programDir,
+          found: `could not confirm safe binding removal for chat ${newlyAmbiguous.join(", ")}`, suggest: "check the native holder and transcript records" });
+      } catch (failure) {
+        process.stdout.write(`${new Date(clock()).toISOString()} binding prune failed: ${oneLine(failure)}\n`);
+      }
+    };
     while (open()) {
       count += 1;
       let error;
@@ -501,6 +515,7 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
         error = failure instanceof Error ? failure.message : String(failure);
       }
       if (error) process.stdout.write(`${new Date(clock()).toISOString()} worker-check pass ${count} failed: ${error}\n`);
+      pruneBindings();
       if (cleanup && existsSync(programDir)) {
         try { cleanup(programDir); }
         catch (failure) { process.stdout.write(`${new Date(clock()).toISOString()} cleanup sweep failed: ${oneLine(failure)}\n`); }
@@ -511,6 +526,7 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       const due = clock() + seconds * 1000;
       while (clock() < due && open()) await sleep(Math.min(pollMs, Math.max(0, due - clock())));
     }
+    if (!passes || count < passes) pruneBindings(); // The final holder may have exited between scheduled passes.
     return 0;
   } finally {
     process.off("SIGTERM", stop);

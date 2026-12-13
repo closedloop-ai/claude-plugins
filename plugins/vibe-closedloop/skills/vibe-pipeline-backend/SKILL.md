@@ -16,5 +16,6 @@ this skill cites them and restates none.
 - Review scope: `consolidated`.
 - Extra gate recorded: `workflow-code-review` (the closedloop-core skill).
 - Backend ownership, schema, migration and seed checks follow `../vibe/references/guardrails.md`; the API lane comes from `pnpm test:lanes` (PC-3).
-- Environment: recommended `defer`; Desktop: recommended `skip`. Both take effect only while the triage switch is on (PC-1).
-- The review scope and extra gates are read by the handoff's `review-scope.mjs --manifest`, which applies them only while the triage switch is on and only adds review work (`../vibe/references/triage.md`, "What the handoff does with the review steps"); the handoff skill runs every review it runs today (PC-2).
+- Failure-mode planning follows PC-2.
+- Recommend environment `defer` and Desktop `skip` under the triage switch (PC-1).
+- Scope and gates are read by the handoff's `review-scope.mjs --manifest`, which applies them only when the triage switch is on and only adds review work (PC-2 and `../vibe/references/triage.md`, "What the handoff does with the review steps").

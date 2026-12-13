@@ -359,11 +359,23 @@ export function diagnosticSecrets(env = process.env) {
     .map(([, value]) => value))].sort((a, b) => b.length - a.length);
 }
 
+function cleanDiagnostic(value, secrets) {
+  const plain = String(value ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  return redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), plain));
+}
+
 /** Redact before truncating so a clipped token never becomes an unrecognized secret. */
-export function boundedDiagnostic(value, secrets = []) {
-  const plain = String(value ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]/g, "");
-  const clean = redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), plain));
-  return truncateDiagnostic(clean, DIAGNOSTIC_BYTES);
+export function boundedDiagnostic(value, secrets = [], limit = DIAGNOSTIC_BYTES) {
+  return truncateDiagnostic(cleanDiagnostic(value, secrets).replaceAll("\r", ""), limit);
+}
+
+/** Quote received scalar values so empty strings and stray whitespace remain distinguishable. */
+export function outcomeDiagnosticValue(value, secrets = diagnosticSecrets()) {
+  if (typeof value !== "string")
+    return value === undefined ? "<missing>" : value === null ? "null" : "<" + typeof value + ">";
+  const quoted = JSON.stringify(cleanDiagnostic(value, secrets));
+  if (Buffer.byteLength(quoted) <= 152) return quoted;
+  return truncateDiagnostic(quoted, 148) + '…"';
 }
 
 /** Shorten a redacted channel at a UTF-8 character boundary. */
@@ -614,10 +626,25 @@ export function outcomeRecords(log, marker) {
 }
 export const ARTIFACT_MARKER = "VIBE_OUTCOME_ARTIFACT";
 export const PUBLICATION_MARKER = "VIBE_OUTCOME_PUBLICATION";
+export const PUBLICATION_DETAIL_BYTES = 380;
 export const MISSING_RESULT_BRANCH = "VIBE_RESULT_BRANCH_MISSING";
-/** The reporter's recorded reason for a failed publication, when present. */
-export const publicationFailure = (log) =>
-  String(log ?? "").match(new RegExp(`\\b${PUBLICATION_MARKER} (push-denied|push-failed|publication-failed)\\b`))?.[1];
+const publicationPattern = () =>
+  new RegExp(`\\b${PUBLICATION_MARKER} (push-denied|push-failed|publication-failed)\\b`, "g");
+
+/** The reporter's recorded reason code, including from logs written by older reporters. */
+export const publicationFailure = (log) => publicationPattern().exec(String(log ?? ""))?.[1];
+
+function publicationDetail(log, code) {
+  const text = String(log ?? "");
+  for (const match of text.matchAll(publicationPattern())) {
+    if (match[1] !== code) continue;
+    const start = match.index + match[0].length + 1;
+    if (text[start] !== '"') continue;
+    const detail = jsonValueAt(text.slice(start, start + 1700), 0);
+    if (typeof detail === "string") return boundedDiagnostic(detail, diagnosticSecrets(), PUBLICATION_DETAIL_BYTES);
+  }
+  return "";
+}
 
 export function artifactPointer(log, request) {
   // A plain word the agent writes after the marker in prose ("VIBE_OUTCOME_ARTIFACT recorded") is not a second
@@ -625,7 +652,7 @@ export function artifactPointer(log, request) {
   const all = outcomeRecords(log, ARTIFACT_MARKER).filter((record) => !/^[A-Za-z]+\.?$/.test(record)),
     found = all.length === 1 && /^([0-9a-f]{40}):([0-9a-f]{64})$/.exec(all[0]);
   if (!all.length) return { path: request.resultArtifact.path, branch: request.resultArtifact.branch };
-  if (!found) fail("has no unique complete result artifact pointer");
+  if (!found) fail("has no unique complete result artifact pointer for " + outcomeArtifactTarget(request.resultArtifact));
   return {
     path: request.resultArtifact.path,
     branch: request.resultArtifact.branch,
@@ -633,17 +660,27 @@ export function artifactPointer(log, request) {
     sha256: found[2],
   };
 }
-export function checkOutcomeArtifact(request) {
-  if (request.resultArtifact?.kind !== undefined && !outcomeArtifact(request))
-    fail("has an unsupported resultArtifact kind");
-  if (!outcomeArtifact(request)) return;
+/** Bounded, redacted ref and path for both preflight and publication errors. */
+export function outcomeArtifactTarget({ branch, path } = {}) {
+  const secrets = diagnosticSecrets();
+  return `branch=${outcomeDiagnosticValue(branch, secrets)} path=${outcomeDiagnosticValue(path, secrets)}`;
+}
+
+/** Validate the exact result ref and path before Git can write anything. */
+export function checkOutcomeArtifact({ resultArtifact }, { required = false } = {}) {
+  if (!outcomeArtifact({ resultArtifact })) {
+    if (required || resultArtifact?.kind !== undefined)
+      fail("has an unsupported resultArtifact kind " + outcomeDiagnosticValue(resultArtifact?.kind) +
+        " for " + outcomeArtifactTarget(resultArtifact ?? undefined));
+    return;
+  }
+  const { branch, path } = resultArtifact;
   if (
-    !/^\.vibe-validation-outcomes-[a-f0-9]{8,64}\.json$/.test(request.resultArtifact.path) ||
-    !/^vibe-validation-results\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(request.resultArtifact.branch)
+    typeof path !== "string" || !/^\.vibe-validation-outcomes-[a-f0-9]{8,64}\.json$/.test(path) ||
+    typeof branch !== "string" || !/^vibe-validation-results\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(branch)
   )
-    fail(
-      "needs an owned vibe-validation-results/<fresh-name> branch and .vibe-validation-outcomes-<8–64 hex digits>.json path",
-    );
+    fail("received " + outcomeArtifactTarget(resultArtifact) +
+      "; needs an owned vibe-validation-results/<fresh-name> branch and .vibe-validation-outcomes-<8–64 hex digits>.json path");
 }
 export const outcomeArtifact = (request) => request.resultArtifact?.kind === "validation-outcomes";
 
@@ -684,7 +721,8 @@ export function readOutcomeReport(log, request, context, artifactReader) {
         "publication-failed": "the cloud session's reporter stopped while preparing the result branch",
       }[publication] ?? (artifact.commit ? "the cloud session reported publication, but the result branch is now missing"
         : "the cloud session returned no publication record. The publication step may have been skipped or interrupted");
-      throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing: ${reason}. No complete inline outcome was returned.`),
+      const detail = publicationDetail(log, publication);
+      throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing: ${detail || reason}. No complete inline outcome was returned.`),
         { code: MISSING_RESULT_BRANCH, missingPublication: !publication && !artifact.commit });
     }
     const stored = fetched?.result;
@@ -695,7 +733,7 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       sha256: fetched?.sha256 ?? artifact.sha256,
     };
     if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "playwrightReports", "testFailures", "version"].includes(key)) || stored.version !== 1)
-      fail("artifact is not an allowlisted versioned report");
+      fail("artifact is not an allowlisted versioned report for " + outcomeArtifactTarget(artifact));
     encoded = stored.encoded;
     return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics),
       testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), artifact };

@@ -677,7 +677,7 @@ export function main(argv, env = process.env, { spawnLoop, onTakeover = recordPr
     return 0;
   }
   if (command === "prune-bindings") {
-    print([JSON.stringify(pruneChatBindings(positionals, env))]);
+    print([JSON.stringify(pruneChatBindings(positionals, env, { automatic: true }))]);
     return 0;
   }
   throw new Error("Usage: fleet-home.mjs start|shape|close|resume|check|migrate|handoff|launcher|prune-bindings ...");

@@ -14700,7 +14700,7 @@ import { spawnSync as spawnSync2 } from "node:child_process";
 
 // vibe-core:lib/vibe/scripts/git-inventory.mjs
 var module12 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
-var { readGitInventory } = module12;
+var { parseNameStatus, readGitInventory } = module12;
 
 // src/main-sync-report-execution.ts
 var REPLAY = /(?:^|[\s=])--(?:merge-reports|last-failed)(?:\b|=)|(?:^|[\s/])assert-e2e-results(?:\.mjs)?\b/;

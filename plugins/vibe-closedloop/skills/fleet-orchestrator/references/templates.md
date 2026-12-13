@@ -96,7 +96,7 @@ Re-verify: each Done claim with a test or a measurement before building on it.
 Left: <what remains, in order>
 Inherited scope: trace every exclusion, deferral, "obsolete" or narrowed criterion the previous writer left (its plan, PLN, change log or report) to a human source: a ticket AC, a PRD line, an operator ruling, or a plan with a named human approver. Anything without one is built or escalated, never dropped; `rulings-check.mjs --plan` lists a linked PLN's uncited exclusions.
 Rulings in force: read <orchDir>/rulings.md; the ticket carries the applicable per-ticket rulings through handoff's rulings check.
-Graph first: ticket/PRD, collisions, blast radius, then shared callers/importers. Tests use `code_tests_for_changes` over the diff (`code_tests_for` for one file); E2E uses lanes/behavior refs. A managed Codex reviewer reads graph first or returns its approval refusal.
+Graph first: ticket/PRD, collisions, blast radius, then shared callers/importers. Tests use `code_tests_for_changes` over the diff (`code_tests_for` for one file); E2E uses lanes/behavior refs. Managed reviewers report missing graph coverage.
 Tests: run the repository-selected lanes for the feature-complete change. After QA, run handoff's `qa-impact.mjs` and execute only the lanes or screens it names; a `None` result relies on ordinary per-push CI.
 Start independent repository selected validation lanes concurrently through assigned heavy slots, including non-e2e lanes while e2e runs elsewhere. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey exclusions and limits.
 Budget: effort <CODEX_EFFORT>; no computer use (no browser, in-app browser, desktop app UI or screenshots).

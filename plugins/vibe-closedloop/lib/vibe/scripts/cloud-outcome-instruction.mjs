@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
-import { cloudHostCommands, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudHostCommands, hostReadsFileTail, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
@@ -65,11 +65,12 @@ function recordedCommit(home = os.homedir()) {
   return record?.gitCommitSha ?? null;
 }
 
-const portableHostFiles = batched => ["cloud-validation-host.mjs", "cloud-redaction.mjs", ...(batched ? ["cloud-host-lifecycle.mjs"] : [])];
+const portableHostFiles = (batched, fileTail) => ["cloud-validation-host.mjs", "cloud-redaction.mjs",
+  ...(fileTail ? ["file-tail.mjs"] : []), ...(batched ? ["cloud-host-lifecycle.mjs"] : [])];
 
 /** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
 export function portableToolSources(request, lanes, { home, legacyHost = false } = {}) {
-  const files = portableHostFiles(lanes.some(lane => !lane.prerequisite));
+  const files = portableHostFiles(lanes.some(lane => !lane.prerequisite), true);
   const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
   const host = request.runtimeTool ?? (commit && { commit, ref: commit });
   const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
@@ -82,7 +83,7 @@ const sourceHash = sources => createHash("sha256").update(sources.join("")).dige
 /** Bind the planned files and batch protocol to the same revision the portable runner will fetch. */
 export function verifyPortableHost(request, lanes, candidate, inspect) {
   const requested = lanes.filter(lane => !lane.prerequisite).length;
-  const filesFor = runner => portableHostFiles(requested > 1 || (requested > 0 && supportsInterruptedOutput(runner)));
+  const filesFor = runner => portableHostFiles(requested > 1 || (requested > 0 && supportsInterruptedOutput(runner)), hostReadsFileTail(runner));
   const [hostFile] = portableHostFiles(false);
   const pinned = request.runtimeTool !== undefined;
   if (pinned && !validTool(candidate)) hostToolUnavailable(candidate, "a full commit and a refs/heads/ or refs/tags/ ref are required");
@@ -94,10 +95,10 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         const files = filesFor(runner);
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
-        if (pinned && files.length > 2 && !batch) return { ...candidate, batch };
+        if (pinned && requested > 1 && !batch) return { ...candidate, batch };
         const sources = [runner, ...files.slice(1).map(source)];
         if (!pinned && !files.every((name, index) => sources[index] === installedSource(name))) return null;
-        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), sha256: sourceHash(sources) };
+        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), fileTail: hostReadsFileTail(runner), sha256: sourceHash(sources) };
       });
       if (verified) return verified;
     } catch (error) {
@@ -106,7 +107,7 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
   }
   const runner = installedSource(hostFile);
   const sources = filesFor(runner).map(installedSource);
-  return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner), sha256: sourceHash(sources) };
+  return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner), fileTail: hostReadsFileTail(runner), sha256: sourceHash(sources) };
 }
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
@@ -160,7 +161,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
     (batches.length > 0 && recoverInterrupted);
-  const files = portableHostFiles(batched);
+  const files = portableHostFiles(batched, host?.fileTail ?? true);
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
   const target = commit ? ".git/vibe-validation-host-" + commit + ".mjs" : null;
