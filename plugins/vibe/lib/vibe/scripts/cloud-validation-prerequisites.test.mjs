@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -65,7 +66,11 @@ test("ISS-14476 preserves distinct prerequisite evidence and refuses a Desktop l
   assert.deepEqual(parseValidationResult(report([0, 0, 0, 0]), request).lanes.map(({ command }) => command),
     [`pnpm --filter ${BASE} build`, `pnpm --filter ${TARGET} build`, LANE.command, "pnpm --filter desktop test:renderer"]);
   assert.equal(parseValidationResult(report([0, 1, null, null]), request).passed, false);
-  assert.throws(() => parseValidationResult(report([0, 1, 1, 0]), request), /ran desktop-tests after prerequisite.*failed/);
+  const stderr = capturePolicyStderr(t);
+  const partial = parseValidationResult(report([0, 1, 1, 0]), request);
+  assert.deepEqual(partial.lanes.map(({ exitCode, passed }) => [exitCode, passed]), [[0, true], [1, false], [1, false], [0, false]]);
+  assert.equal(partial.verification, "unverified");
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /ran desktop-tests after prerequisite.*failed/, /rerun the missing validation/);
 });
 
 test("ISS-14476 selects the deepest exact workspace owner with a same-length sibling control", () => {

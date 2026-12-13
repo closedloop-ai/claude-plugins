@@ -91,13 +91,13 @@ function runRecipe(worktree, source, request, recipe) {
 }
 
 /** Only authenticate execution against the planner's exact leg and selector identities. */
-function importPlannedReceipt(worktree, source, run) {
+function importPlannedReceipt(worktree, source, run, { persist = true } = {}) {
   const bytes = Buffer.from(run.encoded, "base64url");
   const candidate = JSON.parse(bytes.toString("utf8"));
   if (!isDeepStrictEqual(candidate?.planned, run.plan.planned)) {
     throw new Error("the native receipt differs from the repository planner's legs and selections");
   }
-  return importNativeReceipt(worktree, source.head, bytes);
+  return persist ? importNativeReceipt(worktree, source.head, bytes) : undefined;
 }
 
 export async function nativeLocalRun(worktree, source, recipe) {
@@ -141,12 +141,13 @@ async function nativeFleetSlot(encoded) {
     throw new Error("the fleet native recipe, base or repository differs from the validation checkout");
   }
   const refusal = laneWriteRefusal(worktree);
-  if (refusal) throw new Error(refusal);
+  if (refusal) policyAdvisory({ code: "NATIVE_LANE_RECORD_UNAVAILABLE", worktree, found: refusal,
+    suggest: "the session writer can import the returned native lane witness" });
   const source = testedSource(worktree, request.head);
   if (source.treeSha256 !== request.tree || source.diffSha256 !== NO_DIFF) throw new Error("fleet native source differs from the requested clean head");
   const run = await runRecipe(worktree, source, request, recipe);
   if (run.status !== 0) return run.status;
-  importPlannedReceipt(worktree, source, run);
+  importPlannedReceipt(worktree, source, run, { persist: !refusal });
   const nativeReceipt = run.encoded;
   const gitTree = git(worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
   process.stdout.write(`\n${WORKFLOW_WITNESS}${request.nonce} ${JSON.stringify({

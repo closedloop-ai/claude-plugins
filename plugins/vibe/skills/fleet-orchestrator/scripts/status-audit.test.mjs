@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -37,7 +38,7 @@ test('a mismatch ruled out of scope with a reason no longer fails; one without a
   assert.deepEqual(result.outOfScope, [{ slug: 'f', reason: 'operator, 2026-10-21: P1 child parked for next sprint' }]);
 });
 
-test('the command prints each finding and exits 1 until the statuses match', (t) => {
+test('the command prints and records each finding without stopping', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'status-audit-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'snapshot.json');
@@ -49,7 +50,8 @@ test('the command prints each finding and exits 1 until the statuses match', (t)
     { slug: 'f', status: 'BACKLOG' },
   ] }] }));
   const failing = spawnSync(process.execPath, [SCRIPT, '--snapshot', file], { encoding: 'utf8' });
-  assert.equal(failing.status, 1);
+  assert.equal(failing.status, 0);
+  assertPolicyAdvisory(failing.stderr, "TICKET_STATUS_UNVERIFIED", /MISMATCH/, /check the reported ticket status/);
   assert.equal(failing.stdout, [
     'MISMATCH a IN_REVIEW, expected DONE (https://example.test/pull/1 merged)',
     'MISMATCH c BACKLOG, expected IN_PROGRESS or IN_REVIEW (writer w2 assigned)',
@@ -116,8 +118,8 @@ test('FLEET_TRIM_STATUS_AUDIT=1 skips only a report run; every other run audits 
   const run = (at, env) => spawnSync(process.execPath, [SCRIPT, '--snapshot', file, '--at', at], { encoding: 'utf8', env: { ...process.env, FLEET_TRIM_STATUS_AUDIT: '', ...env } });
   const skipped = run('report', { FLEET_TRIM_STATUS_AUDIT: '1' });
   assert.deepEqual([skipped.status, skipped.stdout], [0, 'status audit: skipped at report\n']);
-  assert.equal(run('merge', { FLEET_TRIM_STATUS_AUDIT: '1' }).status, 1, 'a merge still audits and still fails on a mismatch');
-  assert.equal(run('report', {}).status, 1, 'a report audits when the switch is off');
+  assert.equal(run('merge', { FLEET_TRIM_STATUS_AUDIT: '1' }).status, 0, 'a merge still audits and warns on a mismatch');
+  assert.equal(run('report', {}).status, 0, 'a report audits when the switch is off');
   rmSync(dir, { recursive: true });
 });
 
@@ -139,7 +141,8 @@ test('the status sweep flags a recorded sequencing ruling whose BLOCKS link is m
   const file = path.join(dir, 'snapshot.json');
   writeFileSync(file, JSON.stringify(snapshot));
   const result = spawnSync(process.execPath, [SCRIPT, '--snapshot', file], { encoding: 'utf8' });
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 0);
+  assertPolicyAdvisory(result.stderr, "TICKET_STATUS_UNVERIFIED", /SEQUENCING/, /check the reported ticket status/);
   assert.match(result.stdout, /SEQUENCING-BLOCKS-MISSING ISS-2 blocks ISS-3/);
 
   const unresolved = { ...snapshot,
@@ -222,7 +225,7 @@ test('--board reads the open units and writer rows, so a merged unit PR flags ev
   mkdirSync(path.join(home, 'programs', 'p1', 'evidence'), { recursive: true });
   writeFileSync(path.join(home, 'programs', 'p1', 'evidence', 'unit-review-ISS-1.json'), JSON.stringify({ ok: true, tickets: ['ISS-1', 'ISS-2', 'ISS-5'] }));
   const result = spawnSync(process.execPath, [SCRIPT, '--snapshot', file, '--board', home], { encoding: 'utf8' });
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^MISMATCH ISS-2 IN_REVIEW, expected DONE \(https:\/\/github\.com\/o\/r\/pull\/10 merged\)$/m);
   assert.match(result.stdout, /^UNREAD-MEMBER ISS-5:/m);
   assert.match(spawnSync(process.execPath, [SCRIPT, '--snapshot', file], { encoding: 'utf8' }).stdout, /^UNOWNED ISS-2 IN_REVIEW$/m, 'without the board the merged PR is not evidence for ISS-2');

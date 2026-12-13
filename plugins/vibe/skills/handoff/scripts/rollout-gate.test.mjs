@@ -1,6 +1,7 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -54,7 +55,7 @@ test("a cited ruling covers a ticket only when it names the ticket or its PRD", 
   assert.deepEqual(criteriaChangeProblems(TICKET, TICKET), []);
 });
 
-test("the command reads the session change log and fails a diff that shipped ungated", (t) => {
+test("the command records missing rollout evidence in the selected worktree", (t) => {
   const { root, home, cleanup } = makeHome("vibe-rollout-gate-");
   t.after(cleanup);
   const worktree = path.join(root, "wt");
@@ -67,8 +68,10 @@ test("the command reads the session change log and fails a diff that shipped ung
   writeFileSync(prd, PRD);
   const args = ["--worktree", worktree, "--ticket", ticket, "--slug", "ISS-9394", "--prd", prd, "--prd-slug", "PRD-729"];
   const refused = runNode(SCRIPT, args, home);
-  assert.equal(refused.status, 1);
+  assert.equal(refused.status, 0);
+  assertPolicyAdvisory(refused.stderr, "ROLLOUT_UNVERIFIED", /./, /record rollout, flag and rollback evidence/);
   assert.equal(refused.json.problems.length, 3);
+  assert.match(readFileSync(path.join(worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8"), /ROLLOUT_UNVERIFIED/);
   writeFileSync(path.join(git(worktree, ["rev-parse", "--absolute-git-dir"], home), "vibe-changes.md"), "Rollout: AC-1: packages/app/branches/list.tsx:2\nRollout: AC-2: packages/app/branches/list.tsx:3\nRollout: PRD-1: ruling operator ruling, 2026-10-22, PRD-729 thread\n");
   assert.equal(runNode(SCRIPT, args, home).status, 0);
   const usage = spawnSync(process.execPath, [SCRIPT, "--worktree", worktree, "--ticket", ticket], { encoding: "utf8" });

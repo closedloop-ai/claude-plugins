@@ -53,6 +53,16 @@ for (const [expected, file, source] of FIXTURES) {
   });
 }
 
+test("every safety fixture loses its exemption outside the named guard path", () => {
+  for (const [kind, file, source] of FIXTURES) {
+    if (kind !== RefusalClass.Safety) continue;
+    const moved = file.replace("/hooks/", "/skills/vibe/scripts/");
+    const [site] = scanText(moved, `${source}\n`);
+    assert.equal(site.class, RefusalClass.Policy, moved);
+    assert.deepEqual(baselineProblems([site], { entries: [] }).unlisted, [site]);
+  }
+});
+
 test("a new policy refusal fails the guard, and an allowed or converted one does not", () => {
   const baseline = readBaseline();
   const sites = scanTree();

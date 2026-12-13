@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import { parseRunsEvidence, recordHandoffGate } from "./handoff-gate.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -158,33 +159,56 @@ test("AC-7 AC-10 handoff warns about missing flag keys and reproduction, and PR 
   assert.match(current(), /^handoff proof receipts: bug fix: no reproduction receipt/);
 });
 
-test("the gate runs the real criteria audit over each member ticket it is given, with the unit's review of the completed work", (t) => {
+test("the gate records criteria findings and runs inventory after the real member audit", (t) => {
   const { gitDir, worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
   const inventoryArgs = [];
-  // The criteria audit runs for real; only the inventory, which needs a whole repository, is stubbed.
+  const warnings = [];
+  let auditFailure;
+  // The criteria audit runs for real. Only the inventory needs a full repository.
   const runScript = (command, args, options) => {
-    if (args[0].endsWith("criteria-audit.mjs")) return spawnSync(command, args, options);
+    if (args[0].endsWith("criteria-audit.mjs")) return auditFailure ?? spawnSync(command, args, options);
     inventoryArgs.push(args);
     return { status: 0, stdout: JSON.stringify(passingInventory), stderr: "" };
   };
-  const gate = (members, ids, title = "ISS-123, ISS-124: Group header counts", reviewed = ids) =>
-    recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(ids), matrix: matrix(ids), members, title, review: review(reviewed) }, { runScript });
+  const gate = (members, ids, unitReview) => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket,
+    audit: audit(ids), matrix: matrix(ids), members, title: TITLE, review: unitReview }, { runScript, warn: (line) => warnings.push(line) });
+  const ids = ["AC-1", "ISS-124:AC-1"];
+  for (const [members, audited, reviewed, expected] of [
+    [[`ISS-124=${member}`], ["AC-1"], ["AC-1"], /ISS-124:AC-1: not audited/],
+    [[], ["AC-1"], ["AC-1"], /member ISS-124 is recorded on the session but has no --member body/],
+    [[`ISS-124=${member}`], ids, undefined, /this session delivers a unit .*pass --review/],
+    [[`ISS-124=${member}`], ids, ["AC-1"], /GAP ISS-124 AC-1: no visual QA capture for Sessions on Web/],
+  ]) {
+    warnings.length = 0;
+    const result = gate(members, audited, reviewed && review(reviewed));
+    assert.match(result.criteriaProblems.join("\n"), expected);
+    assertPolicyAdvisory(warnings.join("\n"), "CRITERIA_UNVERIFIED", expected, /update the criteria audit/);
+    const saved = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
+    assert.deepEqual(saved.criteriaProblems, result.criteriaProblems);
+    assert.equal(saved.unitReviewPassed, false);
+  }
+  assert.equal(inventoryArgs.length, 4);
+  const records = readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(entry => entry.code === "CRITERIA_UNVERIFIED");
+  assert.equal(records.length, 4, "one record per audit in the target worktree");
 
-  assert.throws(() => gate([`ISS-124=${member}`], ["AC-1"]), /acceptance criteria audit failed[\s\S]*ISS-124:AC-1: not audited/,
-    "a member's unmet criterion fails the gate");
-  assert.throws(() => gate([], ["AC-1"]), /member ISS-124 is recorded on the session but has no --member body/,
-    "a recorded member the gate was not given fails it");
-  assert.throws(() => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(["AC-1", "ISS-124:AC-1"]), matrix: matrix(["AC-1", "ISS-124:AC-1"]), members: [`ISS-124=${member}`], title: TITLE }, { runScript }),
-    /this session delivers a unit \(member tickets or a PRD\); pass --review/, "a unit's gate needs the review of the completed work");
-  assert.throws(() => gate([`ISS-124=${member}`], ["AC-1", "ISS-124:AC-1"], TITLE, ["AC-1"]),
-    /GAP ISS-124 AC-1: no visual QA capture for Sessions on Web/, "a member criterion without required visual QA fails the gate");
-  assert.deepEqual(inventoryArgs, [], "no inventory runs once the audit fails");
+  for (const [child, expected] of [
+    [{ status: 0, stdout: "not JSON" }, /audit returned unreadable JSON/],
+    [{ status: 0, stdout: '{"ok":false}' }, /audit returned an invalid report/],
+    [{ status: 2, stderr: "audit child failed" }, /audit failed: audit child failed/],
+  ]) {
+    auditFailure = child;
+    assert.throws(() => gate([`ISS-124=${member}`], ids, review(ids)), expected);
+    assert.equal(inventoryArgs.length, 4, "a failed audit operation never reaches inventory");
+  }
+  auditFailure = undefined;
 
-  gate([`ISS-124=${member}`], ["AC-1", "ISS-124:AC-1"]);
-  assert.ok(inventoryArgs[0].includes("--bound-inputs"), "the inventory authenticates all supplied documents");
-  const checkedRuns = inventoryArgs[0][inventoryArgs[0].indexOf("--runs-sha256") + 1];
+  assert.equal(gate([`ISS-124=${member}`], ids, review(ids)).criteriaProblems, undefined);
+  const lastInventory = inventoryArgs.at(-1);
+  assert.ok(lastInventory.includes("--bound-inputs"), "the inventory authenticates all supplied documents");
+  const checkedRuns = lastInventory[lastInventory.indexOf("--runs-sha256") + 1];
   assert.match(checkedRuns, /^[0-9a-f]{64}$/, "child inventory receives the fingerprint of the authenticated runs");
-  assert.deepEqual(inventoryArgs[0].filter((arg, index, all) => all[index - 1] === "--ticket"), [ticket, member], "the inventory reads the member's asks too");
+  assert.deepEqual(lastInventory.filter((arg, index, all) => all[index - 1] === "--ticket"), [ticket, member], "the inventory reads the member's asks too");
   const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
   assert.equal(witness.evidence.members[0].path, member);
   assert.equal(witness.unitReviewPassed, true);

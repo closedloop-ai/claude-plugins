@@ -18,9 +18,9 @@
 // Usage: req-gather.mjs --worktree <path> (--request <text> | --request-file <file>)
 //                       [--results-dir <dir>] [--terms <t1,t2,...>] [--out <file>]
 // Prints the evidence JSON (`vibe.req-evidence/1`); with --out writes it too.
-// Exits 0 when every required query has a result, 3 when any is missing, 2 on
-// a usage error.
+// Missing queries remain in the report and produce a recorded advisory. Usage errors exit 2.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -125,7 +125,9 @@ function main(argv) {
     writeFileSync(values.out, text);
   }
   process.stdout.write(text);
-  return evidence.queries.missing.length === 0 ? 0 : 3;
+  if (evidence.queries.missing.length) policyAdvisory({ code: "RESEARCH_UNVERIFIED", worktree: values.worktree, found: evidence.queries.missing.join(', '),
+    suggest: "save the missing research results and refresh the brief when available" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

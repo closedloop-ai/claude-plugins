@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -72,6 +73,11 @@ test('the command writes nothing when a finding is refused', (t) => {
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /F1: no story id or route/);
   assert.equal(existsSync(prompt), false);
+  writeFileSync(findings, JSON.stringify({ findings: [{ id: "F1", summary: "prose only", touchedSurface: true }] }));
+  const reported = spawnSync(process.execPath, [SCRIPT, f.orch, "--findings", findings, "--require-disposition"], { encoding: "utf8" });
+  assert.equal(reported.status, 0, reported.stderr);
+  assert.equal(JSON.parse(reported.stdout).ok, false);
+  assertPolicyAdvisory(reported.stderr, "FINDINGS_UNVERIFIED", /F1.*needs disposition/, /fill the missing disposition/);
 });
 
 test('a VQA finding on a touched surface blocks closeout without a fix or ticket', () => {

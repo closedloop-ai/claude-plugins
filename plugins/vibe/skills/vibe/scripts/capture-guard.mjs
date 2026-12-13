@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-// Refuses a screenshot capture that repeats a ticket's main baseline or is too
-// big. One ticket's proof scripts once ran more than 30 capture
-// runs through the fleet heavy slot in a day, re-shooting main after every
-// main merge; one run was 1632 shots. This guard only ever refuses a capture;
-// nothing here asks for one (`../references/quality-loop-visual-qa.md`, block
-// `when-to-capture`, says when a capture is justified).
+// Records captures and advises reuse of a main baseline or smaller capture sets.
+// See `../references/quality-loop-visual-qa.md` for when to capture.
 //
 // Usage:
 //   capture-guard.mjs facts --repo <worktree> --ref <ref>
@@ -27,14 +23,14 @@
 // begins with the one double-quoted span holding the operator's words, and the
 // ticket and the marker follow its closing quote; any other shape counts for nothing.
 //
-// `begin` refuses (exit 79), in order:
+// `begin` warns about:
 //   - a main commit already captured for the ticket;
 //   - any second main baseline for the ticket (one per ticket, never retaken
 //     because main moved);
 //   - more than CAPTURE_BUDGET.maxShots shots (pages times states);
 //   - more than CAPTURE_BUDGET.maxMinutes at the higher of the floor rate and
-//     the slowest seconds per shot this ticket's finished captures measured;
-//   - a ref it cannot resolve, or a worktree with no origin default branch.
+//     the slowest seconds per shot this ticket's finished captures measured.
+// Unresolvable refs and missing default branch identity still exit 79.
 // A main commit is an ancestor of refs/remotes/origin/HEAD (else
 // refs/remotes/origin/main) in the capture worktree; a commit that merged main
 // into the branch is a branch commit. A stale origin ref on the capture host
@@ -62,6 +58,7 @@
 // given. A direct caller can name any file through `--rulings`: the guard cannot verify that a local file is the program rulings or the ticket body; fleet.sh always passes the program rulings.
 // Usage errors exit 2.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -89,7 +86,6 @@ class CaptureRefusal extends Error {}
 class CaptureUsageError extends Error {}
 
 const refused = (text) => new CaptureRefusal(`capture-guard: refused: ${text}`);
-const overridable = (ticket) => ` An operator ruling recorded for ${ticket} overrides this through the spec's override.`;
 const invalid = (field) => new CaptureUsageError(`capture-guard: invalid ${field}\n${USAGE}`);
 
 function git(repo, args) {
@@ -238,13 +234,13 @@ async function findOverride(override, ticket, rulings) {
   return { rulings, quote, matched: matches.length > 0, kinds };
 }
 
-/** The refusal to raise when `found` does not lift every kind in `refusals`, or null when it lifts them all. */
+/** Explain why an optional override does not cover the capture findings. */
 function overrideRefusal(found, refusals, ticket) {
   if (!found || !found.matched) {
-    return refused(`${found?.rulings ?? "--rulings"} has no Ruling line naming ${ticket} with those quoted words; only an operator ruling recorded for this ticket overrides a refusal.`);
+    return `no Ruling line naming ${ticket} matches the supplied quote`;
   }
   const missing = refusals.find((refusal) => !found.kinds.has(refusal.kind));
-  return missing ? refused(`${found.rulings} has a Ruling line for ${ticket} with those quoted words, but it does not carry \`capture-guard override: ${missing.kind}\` for this refusal.`) : null;
+  return missing ? `the Ruling line for ${ticket} does not carry \`capture-guard override: ${missing.kind}\`` : null;
 }
 
 /**
@@ -257,20 +253,20 @@ function captureRefusals(spec, facts, ledger, { alive = processAlive, budget = C
   if (facts.main) {
     const baselines = countedEntries(ledger, alive, now).filter((entry) => entry.main);
     if (baselines.some((entry) => entry.sha === facts.sha)) {
-      refusals.push({ kind: RefusalKind.Baseline, text: `${facts.sha} is a main commit already captured for ${ticket}; reuse that baseline.${overridable(ticket)}` });
+      refusals.push({ kind: RefusalKind.Baseline, text: `${facts.sha} is a main commit already captured for ${ticket}.` });
     } else if (baselines.length > 0) {
-      refusals.push({ kind: RefusalKind.Baseline, text: `${ticket} already has its main baseline at ${baselines[0].sha}; one main baseline per ticket, never retaken because main moved.${overridable(ticket)}` });
+      refusals.push({ kind: RefusalKind.Baseline, text: `${ticket} already has its main baseline at ${baselines[0].sha}.` });
     }
   }
   const shots = pages * states;
   if (shots > budget.maxShots) {
-    refusals.push({ kind: RefusalKind.Budget, text: `${pages} pages x ${states} states is ${shots} shots, over the ${budget.maxShots} shot budget for one capture; capture only the states the change can reach.${overridable(ticket)}` });
+    refusals.push({ kind: RefusalKind.Budget, text: `${pages} pages x ${states} states is ${shots} shots, over the ${budget.maxShots} shot budget for one capture.` });
   }
   const rate = Math.max(budget.floorSecondsPerShot, measuredSecondsPerShot(ledger) ?? 0);
   const seconds = shots * rate;
   if (seconds > budget.maxMinutes * 60) {
     const shown = Number(rate.toFixed(1));
-    refusals.push({ kind: RefusalKind.Budget, text: `${shots} shots at ${shown} s each is about ${Math.ceil(seconds / 60)} minutes, over the ${budget.maxMinutes} minute budget for one capture; capture only the states the change can reach.${overridable(ticket)}` });
+    refusals.push({ kind: RefusalKind.Budget, text: `${shots} shots at ${shown} s each is about ${Math.ceil(seconds / 60)} minutes, over the ${budget.maxMinutes} minute budget for one capture.` });
   }
   return { refusals, shots, estimatedMinutes: Math.ceil(seconds / 60) };
 }
@@ -331,19 +327,22 @@ function withLedger(dir, ticket, change) {
   }
 }
 
-/** Admits a capture and records it as running in `dir` and every mirror, or throws the first refusal. */
+/** Record a running capture in the ledger and its mirrors, with any budget or baseline advisories. */
 async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = process.ppid, rulings, now = new Date(), alive = processAlive }) {
   const found = spec.override ? await findOverride(spec.override, spec.ticket, rulings) : null;
   let admitted;
   const result = withLedger(dir, spec.ticket, (ledger) => {
     const seen = mergedCaptureLedger([dir, ...mirrors], spec.ticket);
     const { refusals, shots, estimatedMinutes } = captureRefusals(spec, facts, seen, { alive, now });
-    if (refusals.length && !found) throw refused(refusals[0].text);
-    if (refusals.length) {
-      const refusal = overrideRefusal(found, refusals, spec.ticket);
-      if (refusal) throw refusal;
+    const overrideProblem = found && refusals.length ? overrideRefusal(found, refusals, spec.ticket) : null;
+    const overridden = found?.matched ? refusals.filter(({ kind }) => found.kinds.has(kind)) : [];
+    for (const finding of refusals) {
+      if (overridden.includes(finding)) continue;
+      policyAdvisory({ code: "CAPTURE_LIMIT", directory: dir,
+        found: overrideProblem ? `${finding.text} ${overrideProblem}` : finding.text,
+        suggest: finding.kind === RefusalKind.Baseline ? "reuse the recorded main baseline" : "capture only the reachable states" });
     }
-    const override = refusals.length ? { rulings: path.basename(found.rulings), quote: found.quote, kinds: [...new Set(refusals.map((refusal) => refusal.kind))] } : null;
+    const override = overridden.length ? { rulings: path.basename(found.rulings), quote: found.quote, kinds: [...new Set(overridden.map(({ kind }) => kind))] } : null;
     const entry = {
       id: randomUUID(), sha: facts.sha, main: facts.main, pages: spec.pages, states: spec.states, shots,
       estimatedMinutes, owner, pid, startedAt: now.toISOString(), status: EntryStatus.Running,

@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -101,7 +102,7 @@ test("the fork checkpoint is off unless the flag or the environment switch turns
   assert.equal(checkpointEnabled(undefined, { VIBE_FORK_CHECKPOINT: "1" }), true);
 });
 
-test("check exits 0 with the checkpoint off and 1 when it is on and a question is open", () => {
+test("check records open questions when the checkpoint is enabled", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "spec-card-"));
   try {
     const file = path.join(dir, "card.json");
@@ -113,10 +114,12 @@ test("check exits 0 with the checkpoint off and 1 when it is on and a question i
     assert.deepEqual(JSON.parse(off.stdout).blocking, []);
     assert.deepEqual(JSON.parse(off.stdout).wouldBlock, ["Q-1"]);
     const flag = spawnSync("node", [SCRIPT, "check", file, "--stage", "locked", "--checkpoint"], { encoding: "utf8", env });
-    assert.equal(flag.status, 1);
+    assert.equal(flag.status, 0);
+    assertPolicyAdvisory(flag.stderr, "SPEC_CARD_UNVERIFIED", /Q-1/, /record assumptions/);
     assert.deepEqual(JSON.parse(flag.stdout).blocking, ["Q-1"]);
     const viaEnv = spawnSync("node", [SCRIPT, "check", file, "--stage", "locked"], { encoding: "utf8", env: { ...env, VIBE_FORK_CHECKPOINT: "1" } });
-    assert.equal(viaEnv.status, 1);
+    assert.equal(viaEnv.status, 0);
+    assertPolicyAdvisory(viaEnv.stderr, "SPEC_CARD_UNVERIFIED", /Q-1/, /record assumptions/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

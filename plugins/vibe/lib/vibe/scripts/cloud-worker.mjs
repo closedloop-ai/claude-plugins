@@ -77,6 +77,7 @@ import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeClo
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
+import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
@@ -243,7 +244,8 @@ export function validateRequest(request, rules = requestRules(request)) {
   }
   checkPollingBounds(request);
   const placement = decideCloudPlacement(request.placement);
-  if (placement.placement !== "cloud") throw new Error(`cloud dispatch refused: ${placement.reason}`);
+  if (placement.placement !== "cloud") policyAdvisory({ code: "CLOUD_PLACEMENT_UNVERIFIED", worktree: request.worktree,
+    found: placement.reason, suggest: "use a local writer for app or local evidence the cloud cannot collect" });
   return request.model === model ? request : { ...request, model };
 }
 
@@ -1253,26 +1255,47 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const resolved = validationLanes(request);
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
+  const advise = (found) => policyAdvisory({ code: "CLOUD_VALIDATION_UNVERIFIED", worktree: request.worktree, found,
+    suggest: "recover the outcome from the same cloud session or rerun the missing validation at the requested commit" });
+  const withoutReport = (error) => {
+    const problem = unpublishedResult(error, text);
+    if (PERMISSION_DENIAL.test(text) || batchToolingFailure(text) ||
+        (!finalHostLanes(text, resolved.lanes.length) && cloudFailureDetail(text))) throw problem;
+    advise(problem.message);
+    return { commit: request.commit, branch: request.branch, repository: request.repository, hostSha,
+      verification: "unverified", missingPublication: true, partial: true, passed: false,
+      lanes: resolved.lanes.map(({ name, command }) => ({ name, command, exitCode: null, passed: false, notRun: error.message })) };
+  };
   let machine;
   try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
-  catch (error) { throw error.code === MISSING_RESULT_BRANCH ? unpublishedResult(error, text) : error; }
-  if(outcomeTransport===MACHINE_OUTCOMES && !machine) throw unpublishedResult(new Error("this validation launch requires machine outcome evidence; result refused."), text);
+  catch (error) {
+    if (error.code !== MISSING_RESULT_BRANCH) throw error;
+    if (error.missingPublication) return withoutReport(error);
+    throw unpublishedResult(error, text);
+  }
+  if (outcomeTransport === MACHINE_OUTCOMES && !machine) return withoutReport(new Error("this validation launch requires machine outcome evidence, which is missing"));
   let result = machine;
   if (!result) {
     try { result = validationReportSummary(text); }
-    catch (error) { throw /returned no result line/.test(error.message) ? unpublishedResult(error, text) : error; }
+    catch (error) { if (error.code === "MISSING_VALIDATION_REPORT") return withoutReport(error); throw error; }
   }
   if (result?.commit !== request.commit) throw new Error(`cloud validation ran commit ${result?.commit}, not the requested ${request.commit}; result refused`);
   const unproven = provenanceProblem(result.provenance, { repository: requireRepository(request), commit: request.commit });
-  if (unproven) throw new Error(`cloud validation ${unproven}; result refused`);
-  if (!Array.isArray(result.status)) throw new Error("cloud validation result has no git status; result refused");
-  if (result.status.length > 0) throw new Error(`cloud validation changed files (${result.status.join(", ")}); result refused`);
-  const report = machine ? {structured:true,lanes:machine.lanes} : validationReportLanes(text, result, request.commit, resolved.lanes.length);
+  const provenance = result.provenance;
+  if ((provenance?.commit && provenance.commit !== request.commit) ||
+      (provenance?.origin && githubRepository(provenance.origin)?.toLowerCase() !== requireRepository(request).toLowerCase())) {
+    throw new Error(`cloud validation provenance identifies a different repository or commit: ${unproven ?? "identity mismatch"}`);
+  }
+  const statusProblem = !Array.isArray(result.status) ? "cloud validation result has no git status"
+    : result.status.length ? `cloud validation changed files (${result.status.join(", ")})` : null;
+  const reportGaps = [unproven, statusProblem].filter(Boolean);
+  for (const gap of reportGaps) advise(gap);
+  const report = machine ? {structured:true,lanes:machine.lanes} : validationReportLanes(text, result, request.commit, resolved.lanes.length, advise);
   const lanes = resolved.lanes.map((lane, index) => {
-    const raw=report.lanes[index], result=reportedLane(lane,raw,report.structured,index,managedHost);
+    const raw = report.lanes[index], result = reportedLane(lane, raw, report.structured, index, managedHost, advise);
     if (outcomeTransport && lane.capabilityProbe && result.passed)
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
-    withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw.stdoutTail,text]:[text],redact:redactSecrets});
+    withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw?.stdoutTail,text]:[text],redact:redactSecrets});
     const diagnostic = machine?.diagnostics?.["lane" + index];
     if (diagnostic && !result.passed) {
       result.stdoutTail ||= diagnostic[0];
@@ -1291,10 +1314,14 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       const reason = first?.error || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
       if (reason) result.firstError = reason;
     }
+    if (reportGaps.length) {
+      result.verification = "unverified";
+      result.passed = false;
+    }
     return result;
   });
   let artifact;
-  if (machine) for (const [index,row] of machine.lanes.entries()) if(row.combinedOutput) lanes[index].combinedOutput=row.combinedOutput;
+  if (machine) for (const [index, row] of machine.lanes.entries()) if (row.combinedOutput) lanes[index].combinedOutput = row.combinedOutput;
   if (request.resultArtifact && (!outcomeArtifact(request) || result.artifact)) {
     artifact = result.artifact;
     if (!artifact) {
@@ -1310,17 +1337,19 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     }
   } else if (result.artifact !== undefined) throw new Error("cloud validation returned an unrequested result artifact");
   if (managedHost) checkStreamDirectories(lanes);
-  validatePrerequisiteOutcomes(resolved.lanes, lanes);
-  const { host, remote, origin, gitTree } = result.provenance;
+  validatePrerequisiteOutcomes(resolved.lanes, lanes, advise);
+  const { host, remote, origin, gitTree } = provenance ?? {};
   const validatedTree = resolved.laneSource || gitTree !== undefined
     ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   return { commit: request.commit, branch: request.branch, repository: request.repository,
-    provenance: { host, remote, origin, commit: request.commit, ...(validatedTree ? { gitTree: validatedTree } : {}) },
+    ...(provenance ? { provenance: { host, remote, origin, commit: provenance.commit, ...(!unproven && validatedTree ? { gitTree: validatedTree } : {}) } } : {}),
+    ...(reportGaps.length || report.incomplete || lanes.some(lane => lane.verification === "unverified") ? { verification: "unverified" } : {}),
+    ...(reportGaps.length ? { verificationReasons: reportGaps } : {}),
     lanes: machine ? lanes.map(lane => withFailureDiagnosticStatus(lane, sessionId)) : lanes,
-    ...(lanes.some(lane => [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)) ? { partial: true } : {}),
+    ...(lanes.some(lane => lane.verification === "unverified" || [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)) ? { partial: true } : {}),
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), hostSha,
-    passed: lanes.every((lane) => lane.passed),
+    passed: reportGaps.length === 0 && !report.incomplete && lanes.every((lane) => lane.passed),
     ...(artifact ? { artifact } : {}) };
 }
 
@@ -1328,13 +1357,15 @@ export function parseValidationResult(text, request, {managedHost = false, outco
  * One requested lane as the worker reported it. A lane with no integer exit code did not run to its end: it is kept as
  * not run, with the worker's reason, so the other lanes' results stand and the whole result never reads as passed.
  */
-function reportedLane(lane, reported, structured,index,managedHost) {
+function reportedLane(lane, reported, structured, index, managedHost, advise) {
+  if (reported === undefined || reported === null) {
+    return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };
+  }
   if (reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
   const clean = (value, limit) => structured ? redactedLine(value, true) : redactedLine(value).slice(...limit);
-  if (structured && (!Number.isInteger(reported.exitCode) && (reported.exitCode !== null || !reported.notRun?.trim?.())
-    || reported.exitCode !== 0 && ["stdoutTail", "stderrTail", "diagnosis"].some((field) => typeof reported[field] !== "string"))) {
-    throw new Error(`cloud validation lane ${lane.name} has incomplete outcome evidence; result refused`);
-  }
+  const incomplete = structured && (!Number.isInteger(reported.exitCode) && (reported.exitCode !== null || typeof reported.notRun !== "string" || !reported.notRun.trim())
+    || reported.exitCode !== 0 && ["stdoutTail", "stderrTail", "diagnosis"].some((field) => typeof reported[field] !== "string"));
+  if (incomplete) advise(`cloud validation lane ${lane.name} has incomplete outcome evidence`);
   const tail = clean(reported.tail, [-TAIL_CHARS]);
   const diagnosis = clean(reported.diagnosis, [0, DIAGNOSIS_CHARS]);
   // Archived combined tails retain their original rendering; versioned records keep full reported evidence.
@@ -1342,12 +1373,16 @@ function reportedLane(lane, reported, structured,index,managedHost) {
     typeof reported[stream] === "string" ? [[stream, clean(reported[stream], [-Math.floor(TAIL_CHARS / 2)])]] : []));
   const preflightFailed = lane.prerequisites?.capabilities.includes("chromium") &&
     Number.isInteger(reported.exitCode) && reported.exitCode !== 0 && reported.diagnosis === "Chromium preflight failed";
-  const evidence = { ...privateStreamEvidence(reported.privateStreams,index,managedHost && Number.isInteger(reported.exitCode) && !preflightFailed), ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
+  const streamsMissing = managedHost && Number.isInteger(reported.exitCode) && !preflightFailed && reported.privateStreams === undefined;
+  if (streamsMissing) advise(`cloud validation lane ${lane.name} has no private stream receipt`);
+  const verification = incomplete || streamsMissing ? { verification: "unverified",
+    verificationReason: incomplete ? "incomplete outcome evidence" : "missing private stream receipt" } : {};
+  const evidence = { ...privateStreamEvidence(reported.privateStreams, index), ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
   if (!Number.isInteger(reported.exitCode)) {
     const notRun = clean(reported.notRun, [0, DIAGNOSIS_CHARS]) || "the worker reported no exit code";
-    return { name: lane.name, command: lane.command, exitCode: null, passed: false, notRun, ...evidence };
+    return { name: lane.name, command: lane.command, exitCode: null, passed: false, notRun, ...verification, ...evidence };
   }
-  return { name: lane.name, command: lane.command, exitCode: reported.exitCode, passed: reported.exitCode === 0, ...evidence };
+  return { name: lane.name, command: lane.command, exitCode: reported.exitCode, passed: !verification.verification && reported.exitCode === 0, ...verification, ...evidence };
 }
 
 /** Fetch and verify the result-only child commit, then return its complete JSON payload. */
@@ -1412,13 +1447,13 @@ function archivedInitError(remote, sessionId) {
 const PERMISSION_DENIAL = /(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason: |\bpermission_denied\s+)[^\n]+|Destructive or Unwanted Actions/i;
 
 /** Recognize actual reporter output, including a failed publication and the legacy result transport. */
-function hasResultRecord(log, laneCount) {
+function hasResultRecord(log, laneCount, transport) {
   return inlineOutcomeRecords(log, laneCount).some((record) => /^[A-Za-z0-9+/]+={0,2}$/.test(record)) ||
     outcomeRecords(log, ARTIFACT_MARKER).some((record) => /^[a-f0-9]{40}:[a-f0-9]{64}$/.test(record)) ||
-    /\bVIBE_VALIDATION_RESULT \{[^\n]+\}\s*$/m.test(log);
+    (transport !== MACHINE_OUTCOMES && /\bVIBE_VALIDATION_RESULT \{[^\n]+\}\s*$/m.test(log));
 }
 
-const hasValidationPublication = (log, laneCount) => hasResultRecord(log, laneCount) || Boolean(publicationFailure(log));
+const hasValidationPublication = (log, laneCount, transport) => hasResultRecord(log, laneCount, transport) || Boolean(publicationFailure(log));
 
 /** A settled provider status can precede the result of a long Bash call. Require the runner's final lane marker. */
 function finalHostLanes(log, laneCount) {
@@ -1537,12 +1572,28 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
     const attempt = { key, file, selected, receipt };
     if (receipt?.requestDigest !== key || !identity || (sessionId && receipt.sessionId === sessionId)) return { ...attempt, previous };
     const retry = existsSync(selected + ".abandoned") || receipt.abandonedAt || (TERMINAL.has(receipt.status) && receipt.status !== "completed")
-      || receipt.missingPublication || receipt.validationReport?.passed === false;
+      || receipt.missingPublication || receipt.validationReport?.retryIncomplete
+      || (receipt.validationReport?.passed === false && receipt.validationReport.verification !== "unverified");
     if (!retry) return { ...attempt, previous };
     previous = attempt;
     const cause = receipt.missingPublication ? "unpublishedRun" : CANCELLED.has(receipt.status) ? "canceledRun" : "retryRun";
     key = sha256(JSON.stringify({ original: key, [cause]: identity }));
   }
+}
+
+/** Keep an incomplete observation on its original receipt while the executor re-imports the bound session. */
+async function reopenPartialValidation(file, digest) {
+  return withValidationReportLock(file, () => {
+    const receipt = regularJson(file);
+    if (receipt.requestDigest !== digest || receipt.status !== "completed" || !receipt.sessionId) return false;
+    const { validationReport, ...rest } = receipt;
+    if (receipt.missingPublication || validationReport?.retryIncomplete) return true;
+    if (!validationReport) return Boolean(receipt.previousValidationReport);
+    if (receipt.previousValidationReport || validationReport.verification !== "unverified") return false;
+    // The executor already treats a saved report as completion evidence on older receipts.
+    writeAtomic(file, { ...rest, completionConfirmed: true, previousValidationReport: validationReport });
+    return true;
+  });
 }
 
 /** Ask the exact completed validation session about its private evidence, using the validation receipt as ownership proof. */
@@ -1670,19 +1721,25 @@ export async function probeEnvironmentSetup(request, { validate = validateCommit
 
 const CANCELLED = new Set(["canceled", "cancelled"]);
 
-/** Derive a separate receipt key for a canceled run or a finished run that published no result. */
+/** Choose the exact receipt to refresh, or derive a replacement key for a confirmed finished run. */
 export async function validationRerunKey(request, { home, remote, currentAccount = currentClaudeIdentity }) {
   const original = sha256(JSON.stringify(request));
   const env = resolveClaudeEnvironment(request);
   const state = readLedger(home);
   const { lanes } = validationLanes(withRepository(request));
-  const file = boundProbeReceipt(validationReceiptPath(request, original), lanes, state, env);
+  const current = validationAttempt(request, lanes, state, env, original);
+  const latest = current.receipt ? current : current.previous;
+  const incomplete = latest?.receipt?.validationReport?.verification === "unverified" || latest?.receipt?.previousValidationReport;
+  const key = incomplete ? latest.key : original;
+  const file = boundProbeReceipt(validationReceiptPath(request, key), lanes, state, env);
   const receipt = existsSync(file) ? regularJson(file) : null;
-  const missing = receipt?.status === "completed" && receipt.completionConfirmed && receipt.missingPublication && !receipt.validationReport;
-  if (receipt?.provider !== "claude" || receipt.requestDigest !== original || receipt.commit !== request.commit ||
-      receipt.environment?.id !== env.id || (!missing && !CANCELLED.has(receipt.status)) || receipt.logFetched !== true ||
+  const completed = receipt?.status === "completed" && receipt.completionConfirmed;
+  const missing = completed && receipt.missingPublication && (!receipt.validationReport || receipt.validationReport.missingPublication);
+  const partial = completed && !missing && (receipt.validationReport?.verification === "unverified" || receipt.previousValidationReport);
+  if (receipt?.provider !== "claude" || receipt.requestDigest !== key || receipt.commit !== request.commit ||
+      receipt.environment?.id !== env.id || (!missing && !partial && !CANCELLED.has(receipt.status)) || receipt.logFetched !== true ||
       !receipt.runId || !receipt.routineId || !receipt.sessionId) {
-    throw new Error("--rerun requires the exact original request with a provider-confirmed canceled or unpublished validation receipt. Use ordinary validate to check the saved run.");
+    throw new Error("--rerun requires the exact original request with a provider-confirmed canceled, incomplete or unpublished validation receipt. Use ordinary validate to check the saved run.");
   }
   const pin = state.environmentPin;
   if (pin || receipt.accountUuid) {
@@ -1692,9 +1749,12 @@ export async function validationRerunKey(request, { home, remote, currentAccount
   }
   const { run } = await visibleRun(remote, receipt, { waitForVisibility: false });
   const status = String(run?.status ?? "").toLowerCase();
-  if ((missing ? status !== "completed" : !CANCELLED.has(status)) || run?.session_id !== receipt.sessionId) {
-    throw new Error(`the provider did not confirm that the original session was ${missing ? "completed" : "canceled"}`);
+  const workerFinished = claudeRunState(run).status === "completed";
+  const confirmed = partial ? workerFinished : missing ? status === "completed" && workerFinished : CANCELLED.has(status);
+  if (!confirmed || run?.session_id !== receipt.sessionId) {
+    throw new Error(`the provider did not confirm that the original session was ${missing || partial ? "completed" : "canceled"}`);
   }
+  if (partial) return key; // The executor reads the confirmed session under its receipt lock.
   const result = remote("get_run_log", { session_id: receipt.sessionId });
   if (result?.next_cursor || result?.truncated === true ||
       (!missing && Number.isInteger(result?.events_fetched) && result.events_fetched > result.events_shown) ||
@@ -1702,11 +1762,14 @@ export async function validationRerunKey(request, { home, remote, currentAccount
     throw new Error("--rerun cannot use an incomplete run log or a log for another session");
   }
   const log = typeof result?.log === "string" ? result.log.trim() : "";
-  if (!log || PERMISSION_DENIAL.test(log)) throw new Error("--rerun cannot replace a permission review or a missing run log");
-  if (missing && (!finalHostLanes(log, lanes.length) || hasValidationPublication(log, lanes.length))) {
+  if (typeof result?.log !== "string" || (!log && !receipt.validationReport?.missingPublication) || PERMISSION_DENIAL.test(log)) {
+    throw new Error("--rerun cannot replace a permission review or a missing run log");
+  }
+  if (missing && (batchToolingFailure(log) || (!receipt.validationReport?.missingPublication && !finalHostLanes(log, lanes.length)) ||
+      hasValidationPublication(log, lanes.length, receipt.validationReport?.missingPublication ? receipt.outcomeTransport : undefined))) {
     throw new Error("--rerun requires a finished run with no publication record. Use ordinary validate to read any published result.");
   }
-  return sha256(JSON.stringify({ original, [missing ? "unpublishedRun" : "canceledRun"]: receipt.runId }));
+  return sha256(JSON.stringify({ original: key, [missing ? "unpublishedRun" : "canceledRun"]: receipt.runId }));
 }
 
 /** Retry only provider-proven refusals, outside the routine lock and inside the request's launch window. */
@@ -1843,6 +1906,8 @@ export async function validateCommit(request, options = {}) {
   const resumeCommand = requestFile
     ? `node ${shellArg(fileURLToPath(import.meta.url))} validate${rerun ? " --rerun" : ""} --request ${shellArg(path.resolve(requestFile))}`
     : `${command} <same request file>`;
+  const refreshed = receipt && (receipt.validationReport?.verification === "unverified" || receipt.previousValidationReport)
+    ? await reopenPartialValidation(selected, digest) : false;
   const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
     environmentId: env.id, timeout: Math.min(COMMAND_MS, request.maxWallMs ?? DEFAULT_WALL_MS),
     retryCommand: `${command} <same request file>` });
@@ -1900,12 +1965,31 @@ export async function validateCommit(request, options = {}) {
     mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
     async parse(finished) {
       const log = await readPoll(finished)(transport => transport("get_run_log", { session_id: finished.sessionId }));
+      if (log?.session_id !== undefined && log.session_id !== finished.sessionId) {
+        throw new Error("the provider returned a log for a different validation session");
+      }
+      if (finished.previousValidationReport && (log?.next_cursor || log?.truncated === true)) {
+        throw new Error("the provider returned an incomplete log during validation refresh");
+      }
       const text = logText(log);
       for (const checkpoint of finished.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
       const checkpoints = observeProgress(text);
       if (checkpoints.length) finished.laneProgress = checkpoints;
       try {
-        return parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed, {managedHost:finished.managedHost, outcomeTransport:finished.outcomeTransport, requestKey:digest, artifactReader, sessionId: finished.sessionId, hostSha: finished.hostSha});
+        const parsed = parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed,
+          { managedHost: finished.managedHost, outcomeTransport: finished.outcomeTransport, requestKey: digest, artifactReader,
+            sessionId: finished.sessionId, hostSha: finished.hostSha });
+        if (parsed.missingPublication) finished.missingPublication = true;
+        if (parsed.verification === "unverified") {
+          if (checkpoints.length) parsed.laneProgress = checkpoints;
+          if (finished.previousValidationReport && !parsed.missingPublication) {
+            if (PERMISSION_DENIAL.test(text)) throw unpublishedResult(new Error("the validation report remains incomplete"), text);
+            parsed.retryIncomplete = true;
+          }
+        } else {
+          delete finished.previousValidationReport;
+        }
+        return parsed;
       } catch (error) {
         const absent = error.code === MISSING_RESULT_BRANCH || /requires machine outcome evidence|returned no result line/.test(error.message);
         const preflight = absent && checkpoints.length === 0 && batchToolingFailure(text);
@@ -1930,11 +2014,14 @@ export async function validateCommit(request, options = {}) {
         throw error;
       }
     },
-    onReport: (result, finished) => recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch: request.branch }, result, finished),
+    onReport: (result, finished) => {
+      if (result.verification !== "unverified") recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch: request.branch }, result, finished);
+    },
     endedDetail: (receipt) => receipt.status === "overdue" ? `${endedDetail(receipt)} at the poll wall budget. To resume, ${resume}.` : endedDetail(receipt),
     artifactReader,
   });
-  return result.catch(error => {
+  return result.then(parsed => refreshed && (parsed.missingPublication || parsed.retryIncomplete)
+    ? validateCommit(request, { ...options, rerun: false }) : parsed, error => {
     // Older receipts could record completion but drop the missing-publication flag. Read that log once to
     // establish absence, then continue to the replacement through the same admission path.
     if (error.code !== HOST_BATCH_UNAVAILABLE && error.missingPublication && receipt?.status === "completed" && !receipt.validationReport &&
