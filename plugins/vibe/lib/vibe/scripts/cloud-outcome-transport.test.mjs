@@ -885,7 +885,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const tools = path.join(fixture.root, "tools");
   git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
   git(tools, ["config", "uploadpack.allowAnySHA1InWant", "true"], fixture.home);
-  for (const name of cloudToolModules(["cloud-validation-host.mjs", ...reporterFiles], file => readFileSync(new URL(file, import.meta.url), "utf8")).keys()) {
+  for (const name of cloudToolModules(["cloud-validation-host.mjs", ...reporterFiles()], file => readFileSync(new URL(file, import.meta.url), "utf8")).keys()) {
     const file = path.join(tools, toolingRoot, "lib/vibe/scripts", name);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, readFileSync(new URL(name, import.meta.url)));

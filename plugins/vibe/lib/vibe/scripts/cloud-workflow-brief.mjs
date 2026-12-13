@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { outcomeSpec, reporterFiles } from "./cloud-outcome-instruction.mjs";
+import { outcomeSpec, REPORTER_MODULE } from "./cloud-outcome-instruction.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { workflowSelectionKey } from "./cloud-workflow-plan.mjs";
 import { WORKFLOW_NOT_RUN } from "./cloud-workflow-runner.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 import { HOST_SETUP_WARNING } from "./cloud-validation-host.mjs";
 
-const entryPoints = ["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", reporterFiles[0]];
+const entryPoints = ["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", REPORTER_MODULE];
 const quote = text => "'"+text.replaceAll("'","'\"'\"'")+"'";
 
 /** The one lane command: the runner writes the lane's record into the results directory it is given. */

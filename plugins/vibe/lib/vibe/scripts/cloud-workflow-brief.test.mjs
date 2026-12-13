@@ -15,7 +15,7 @@ import { compactWorkflowBrief, WORKFLOW_BRIEF_UNAVAILABLE } from "./cloud-workfl
 import { decodeOutcomes, outcomeRecords } from "./cloud-outcome-artifact.mjs";
 
 const tools="plugins/vibe/lib/vibe/scripts";
-const fixtureFiles = [...cloudToolModules(["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", ...reporterFiles],
+const fixtureFiles = [...cloudToolModules(["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", ...reporterFiles()],
   name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()];
 const checksum=value=>createHash("sha256").update(value).digest("hex");
 const workflowPath=".github/workflows/ci.yml";

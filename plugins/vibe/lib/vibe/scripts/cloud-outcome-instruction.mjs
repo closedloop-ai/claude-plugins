@@ -16,8 +16,12 @@ const SHA = /^[a-f0-9]{40}$/;
 const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
 const installedHost = () => cloudToolModules([HOST_MODULE], installedSource);
 
-/** Files required to execute the shipped outcome writer in a private directory. */
-export const reporterFiles = Object.freeze([...cloudToolModules(["cloud-outcome-writer.mjs"], installedSource).keys()]);
+export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
+
+/** Resolve reporter files only for validation. Some callers load this module without installing the reporter. */
+export function reporterFiles() {
+  return [...cloudToolModules([REPORTER_MODULE], installedSource).keys()];
+}
 
 /** The same typed outcome identity is used by the portable and checked-in reporter routes. */
 export function outcomeSpec(request,lanes,key,managedHost) {
@@ -39,7 +43,7 @@ export function outcomeSpec(request,lanes,key,managedHost) {
  */
 export function hostReporter(request, lanes, key) {
   const { key: outcomeKey, repository, probe, frozen, artifact } = outcomeSpec(request, lanes, key, true);
-  return { files: [...reporterFiles], key: outcomeKey, repository, probe, frozen, artifact };
+  return { files: reporterFiles(), key: outcomeKey, repository, probe, frozen, artifact };
 }
 
 /**
@@ -68,7 +72,7 @@ export function portableToolSources(request, _lanes, { home, legacyHost = false 
   const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
   const host = request.runtimeTool ?? (commit && { commit, ref: commit });
   const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
-  return { host, reporter: { files: reporterFiles, commit: reporter } };
+  return { host, reporter: { files: reporterFiles(), commit: reporter } };
 }
 
 const sourceHash = sources => createHash("sha256").update([...sources].join("")).digest("hex");
@@ -102,7 +106,7 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
 }
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
-function commitUnderTest(request, files = reporterFiles) {
+function commitUnderTest(request, files = reporterFiles()) {
   const commit = request.commit;
   if (`https://github.com/${request.repository}.git` !== TOOL_REPO || !SHA.test(commit ?? "") || typeof request.worktree !== "string") return null;
   const same = files.every((name) => {
@@ -119,9 +123,10 @@ function commitUnderTest(request, files = reporterFiles) {
  */
 function fetchedReporter(spec, commit) {
   const root = toolingRoot + "/lib/vibe/scripts";
-  const sha = createHash("sha256").update(Buffer.concat(reporterFiles.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
+  const modules = reporterFiles();
+  const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
-  const files = reporterFiles.join(" ");
+  const files = modules.join(" ");
   const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && ` +
     `for f in ${files}; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat ${files} | sha256sum | cut -c1-64)" = ${sha})`;
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
@@ -129,7 +134,7 @@ function fetchedReporter(spec, commit) {
 }
 
 function portableReporter(spec) {
-  const { install, dir } = packedTools(reporterFiles, "vibe-outcomes");
+  const { install, dir } = packedTools(reporterFiles(), "vibe-outcomes");
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return {install,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
 }
