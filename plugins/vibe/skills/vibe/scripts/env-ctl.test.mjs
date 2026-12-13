@@ -292,6 +292,26 @@ test("publish records missing migration evidence and keeps data checks", (t) => 
   notes.saw("MIGRATION_EVIDENCE");
 });
 
+test("publish forwards the child advisory once and preserves a genuine check failure", (t) => {
+  const calls = [];
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const advisory = t.mock.fn();
+  const warning = "Warning [MIGRATION_EVIDENCE_UNVERIFIED]: no test. Suggested route: record the evidence\n";
+  const report = { ...ok({ ok: false, problems: ["no test"] }),
+    stderr: warning + 'VIBE_POLICY_ADVISORY {"code":"MIGRATION_EVIDENCE_UNVERIFIED","recorded":true}\n' };
+  const publish = (migrations) => createEnvCtl({ ...BOUND, advisory, run: router(publishRoutes({ migrations }), calls) })
+    .publish({ stdin: CTX, worktree: "/wt" });
+  assert.equal(publish(report).status, Status.Done);
+  assert.deepEqual(stderr.mock.calls.map(({ arguments: args }) => args), [[report.stderr]]);
+  assert.equal(advisory.mock.callCount(), 0);
+
+  calls.length = 0;
+  const failed = publish({ ...report, status: 2, stderr: "git object could not be read\n" });
+  assert.equal(failed.status, Status.Blocked);
+  assert.match(failed.error, /git object could not be read/);
+  assert.ok(!calls.some(call => call.line.includes("main-sync-push")));
+});
+
 test("publish passes the parent context on stdin and forwards a refusal's own status", () => {
   const calls = [];
   const clean = createEnvCtl({ ...BOUND, run: router(publishRoutes(), calls) }).publish({ stdin: CTX, worktree: "/wt", stdin: CTX });

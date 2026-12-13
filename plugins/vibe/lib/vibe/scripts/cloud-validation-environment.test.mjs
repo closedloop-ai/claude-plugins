@@ -370,6 +370,23 @@ test("ISS-15038 the host runs an API test lane with the CI step's environment an
   assert.equal(Object.keys(web.env).some((key) => key.startsWith("AWS_")), false, "other lanes get no AWS setting either");
 });
 
+test("a pinned host without CI runtime support still receives the API test environment", () => {
+  const lane = { name: "api", command: API_COMMAND,
+    ciRuntime: { file: ".github/workflows/ci.yml", job: "api", sha256: "a".repeat(64), step: 0 } };
+  const lanes = [lane];
+  const affected = [{ name: lane.name, capabilities: [], env: { kind: "api-test" } }];
+  const brief = (host) => cloudHostInstruction({
+    tool: TOOL, affected, ...verifyCloudHostProtocol(TOOL, lanes, { read: () => host }),
+  }, { lanes, commit: TOOL.commit });
+
+  const legacy = brief("");
+  assert.match(legacy, /"apiTest":true/);
+  assert.doesNotMatch(legacy, /"ciRuntime":/);
+  const current = brief("export const HOST_CI_RUNTIME_PROTOCOL = 1;");
+  assert.match(current, /"apiTest":false/);
+  assert.match(current, /"ciRuntime":/);
+});
+
 test("ISS-15038 only a setup lane receives the Claude cloud marker, so the repository bootstrap knows where it runs", (t) => {
   const f = makeHome("vibe-setup-marker-");
   t.after(f.cleanup);

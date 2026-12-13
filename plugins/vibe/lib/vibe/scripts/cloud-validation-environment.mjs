@@ -417,7 +417,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
-      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !lane.ciRuntime && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
+      browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
   };

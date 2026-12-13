@@ -340,10 +340,15 @@ export function createEnvCtl({
   }
 
   const advise = (worktree, code, found, suggest) => advisory({ worktree, code, found, suggest });
-  const findings = (worktree, checked, code, suggest) => {
+  const findings = (worktree, result, code, suggest) => {
+    const checked = parseJson(result.stdout, {});
+    if (result.status !== 0) {
+      return failureStatus({ error: checked.error ?? (tailLines(result.stderr, 2) || `Publication check exited ${result.status}.`) });
+    }
     if (checked.ok === true) return null;
     if (checked.ok === false && Array.isArray(checked.problems) && checked.problems.length > 0) {
-      advise(worktree, code, checked.problems.join("; "), suggest);
+      if (result.stderr?.includes("VIBE_POLICY_ADVISORY ")) process.stderr.write(result.stderr);
+      else advise(worktree, code, checked.problems.join("; "), suggest);
       return null;
     }
     return failureStatus({ error: checked.error ?? "The publication check did not return a usable result." });
@@ -360,7 +365,7 @@ export function createEnvCtl({
     if (plans.ok !== true) return { status: Status.Blocked, problems: plans.committedLocalPlans ?? [plans.error ?? "committed local plans"] };
     const baseline = since ?? session.vercel?.lastDeployedCommit ?? session.baseCommit;
     if (!baseline) return { status: Status.Blocked, error: "No --since commit and the record has no lastDeployedCommit or baseCommit." };
-    const migrations = parseJson(node("migration-publish.mjs", ["--worktree", worktree, "--since", baseline]).stdout, {});
+    const migrations = node("migration-publish.mjs", ["--worktree", worktree, "--since", baseline]);
     const migrationProblem = findings(worktree, migrations, "MIGRATION_EVIDENCE", "record the migration test and any required scale measurement");
     if (migrationProblem) return migrationProblem;
     const left = uncommittedDeliverables(stdoutOf(run("git", ["-C", worktree, "status", "--porcelain"]), "git status"), (session.localFixes ?? []).map((fix) => fix.path ?? fix), planPrefixFor(worktree));
@@ -418,7 +423,7 @@ export function createEnvCtl({
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
     if (gatedBody) advise(worktree, "PR_BODY_EVIDENCE", "The submitted body differs from the one checked at handoff", "verify the submitted body before publication");
-    const checked = parseJson(node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]).stdout, {});
+    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
     const placement = deliveryPlacementProblem({ content: read(bodyFile), repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
@@ -443,7 +448,7 @@ export function createEnvCtl({
   function updatePullRequest({ worktree, pr, bodyFile, title }) {
     if (!title) return { status: Status.Blocked, error: "pr-update needs --title: pr-preflight.mjs checks the title with the body." };
     const host = useWorktree(worktree, true);
-    const checked = parseJson(node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--pr", String(pr)]).stdout, {});
+    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--pr", String(pr)]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
     const session = parseJson(sessions(["show", "--worktree", worktree]).stdout, {});

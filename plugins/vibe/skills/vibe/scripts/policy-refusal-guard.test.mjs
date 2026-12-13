@@ -53,6 +53,15 @@ for (const [expected, file, source] of FIXTURES) {
   });
 }
 
+test("an allowed baseline entry stays live until its statement is removed", () => {
+  const [, file, source] = FIXTURES.find(([kind]) => kind === RefusalClass.Error);
+  const [site] = scanText(file, source + "\n");
+  const entry = { key: site.key, class: site.class, reason: "An operation error must propagate." };
+  const baseline = { entries: [entry] };
+  assert.deepEqual(baselineProblems([site], baseline), { unlisted: [], stale: [] });
+  assert.deepEqual(baselineProblems([], baseline), { unlisted: [], stale: [entry] });
+});
+
 test("every safety fixture loses its exemption outside the named guard path", () => {
   for (const [kind, file, source] of FIXTURES) {
     if (kind !== RefusalClass.Safety) continue;
