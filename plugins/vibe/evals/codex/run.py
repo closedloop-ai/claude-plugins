@@ -33,7 +33,7 @@ IDENTITY_SCRIPTS = PLUGIN / "lib/vibe/scripts"
 IDENTITY = IDENTITY_SCRIPTS / "tested-head.mjs"
 MANIFESTS = (".codex-plugin/plugin.json", ".claude-plugin/plugin.json")
 PERSONAS = {"exec-": "executive-", "pm-": "product-manager-", "orch-": "orchestrator-"}
-SKILLS = ("pr-takeover", "fleet-orchestrator", "handoff", "vibe")
+SKILLS = ("pr-takeover", "fleet-orchestrator", "handoff", "pixel-parity", "vibe")
 ACTIVE_PROCESSES: set[subprocess.Popen[str]] = set()
 ACTIVE_PROCESSES_LOCK = threading.Lock()
 
@@ -229,7 +229,7 @@ def role_text(text: str) -> str:
 def rewrite_skill_invocations(prompt: str) -> str:
     """Map the shared Claude Skill syntax to the installed Codex skill syntax."""
     return re.sub(
-        r"\(`vibe:(vibe|handoff|fleet-orchestrator|pr-takeover)`\)",
+        r"\(`vibe:(vibe|handoff|fleet-orchestrator|pr-takeover|pixel-parity)`\)",
         lambda match: "(`$" + match[1] + "`)",
         prompt,
     )
