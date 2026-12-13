@@ -467,7 +467,6 @@ export function turboInputsOnly(before, after) {
 
 /** Classifies carry from a committed delta and its exact repository and graph selections. */
 export function committedLaneDelta(worktree, request, base, head) {
-  const impact = qaImpactDirectCommitScope(worktree, { ...request, since: base, lastQa: { boundary: base } }, head);
   const entries = changedEntries(worktree, base, head);
   const files = entries.map(entry => entry.path).sort();
   const trees = [base, head].map(sha => git(worktree, ["rev-parse", `${sha}^{tree}`]));
@@ -476,7 +475,7 @@ export function committedLaneDelta(worktree, request, base, head) {
   const candidates = Array.isArray(request.committedSelection) ? request.committedSelection : [request.committedSelection];
   const matching = candidates.filter(row => row?.base === base && row.head === head);
   const selection = matching.length === 1 ? matching[0] : null;
-  const laneMap = normalizeLaneSelections(request.laneSelections);
+  const laneMap = normalizeLaneSelections(request.laneSelections) ?? new Map();
   const lanes = new Set(), tests = new Set();
   const names = list => Array.isArray(list) && list.every(value => typeof value === "string" && value.trim());
   const addLanes = (file, mapped) => {
@@ -493,6 +492,7 @@ export function committedLaneDelta(worktree, request, base, head) {
     const guardLanes = selection?.turboInputsGuard;
     addLanes(`turbo task ${task}`, taskLanes);
     addLanes("turbo inputs guard", guardLanes);
+    laneMap.set(file, [...taskLanes, ...guardLanes]);
   }
   if (selection?.base !== base || selection.head !== head || selection.complete !== true) {
     throw new Error("missing or incomplete graph selection for the committed delta");
@@ -512,6 +512,8 @@ export function committedLaneDelta(worktree, request, base, head) {
     if (status !== "D" && isE2ePath(file) && TEST_SPEC_PATTERN.test(file)) tests.add(file);
   }
   for (const test of tests) addLanes(test, laneMap?.get(test));
+  const impact = qaImpactDirectCommitScope(worktree, { ...request, since: base, lastQa: { boundary: base },
+    laneSelections: { files: Object.fromEntries(laneMap) } }, head);
   return { impact, proof: { ...proof, selection: { repository: request.laneSelections, graph: selection,
     lanes: [...lanes].sort(), tests: [...tests].sort() } } };
 }

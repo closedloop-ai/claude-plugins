@@ -18739,7 +18739,7 @@ function fleetRouteFor(worktree, options, branch) {
   if (options.fleetDir && options.owner && options.proofWorktree) return options;
   const active2 = fleetWriterRegistrations().filter(({ program, name, writer }) => writer?.worktree && !writer.retiredAt && String(writer.status ?? "").trim().toUpperCase() !== "DONE" && (!options.fleetDir || options.fleetDir === program) && (!options.owner || options.owner === name));
   const local = active2.filter(({ writer }) => {
-    if (writer.where === "remote") return false;
+    if (!writer?.worktree || writer.where === "remote") return false;
     try {
       return realpathSync13(writer.worktree) === worktree;
     } catch {
