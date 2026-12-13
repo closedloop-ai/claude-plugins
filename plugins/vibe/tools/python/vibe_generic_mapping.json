@@ -1025,5 +1025,7 @@
  "7d6ffa4215f0e59b012c": "handoff-gate-members.test.mjs checks the member audit findings and rejects a crashed or malformed subprocess report.",
  "f2c1a2f329c5b870b45a": "handoff-gate-members.test.mjs preserves missing review coverage as an audit finding without recording a passing review.",
  "0a86e919082684639c59": "handoff-gate-members.test.mjs retains the grouped acceptance case and verifies the passing review state separately.",
- "a9b13dbcdeccf7307ba0": "flag-keys.test.mjs verifies the pending flag read warning and preserved inventory."
+ "a9b13dbcdeccf7307ba0": "flag-keys.test.mjs verifies the pending flag read warning and preserved inventory.",
+ "2996f92084d2e56e9d51": "cloud-repository.test.mjs uses a real temporary Git checkout for the same requested repository and checks that incomplete provenance records its advisory there.",
+ "312afa02012304ab7439": "cloud-repository.test.mjs still rejects the same conflicting repository, matching the repository identity diagnostic and separately checking incomplete provenance."
 }
