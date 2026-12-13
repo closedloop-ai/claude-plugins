@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -53,7 +54,8 @@ test("a branch migration that sorts before main's newest blocks, and a later ren
   assert.equal(late.problems.length, 1);
   assert.match(late.problems[0], /20261010000000_branch sorts before or with main's newest 20261015000000/);
   const cli = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--main", "main"], { encoding: "utf8" });
-  assert.equal(cli.status, 1);
+  assert.equal(cli.status, 0);
+  assertPolicyAdvisory(cli.stderr, "MIGRATION_ORDER_UNVERIFIED", /sorts before/, /renumber branch migrations/);
   assert.equal(JSON.parse(cli.stdout).ok, false);
 
   git("mv", `${DIR}/20261010000000_branch`, `${DIR}/20261016000000_branch`);
@@ -75,7 +77,7 @@ test("main's own migrations, a folder main lacks and a missing main ref are not 
   assert.match(missing.reason, /not available/);
 });
 
-test("vibe-sessions main-sync-push refuses before pushing while a branch migration sorts too early", (t) => {
+test("main-sync-push warns about migration order and still requires exact push input", (t) => {
   const { dir, git, add } = repo(t);
   git("checkout", "--quiet", "-b", "feature");
   add("20261010000000_branch");
@@ -91,6 +93,7 @@ test("vibe-sessions main-sync-push refuses before pushing while a branch migrati
   const result = spawnSync(process.execPath, [sessions, "main-sync-push", "--worktree", dir], { encoding: "utf8", input: "" });
   assert.equal(result.status, 1);
   const json = JSON.parse(result.stdout);
-  assert.equal(json.status, "NEEDS_CHANGE");
-  assert.match(json.error, /Nothing was pushed: .*20261010000000_branch sorts before or with main's newest 20261015000000/);
+  assertPolicyAdvisory(result.stderr, "MIGRATION_ORDER_UNVERIFIED",
+    /20261010000000_branch sorts before or with main's newest 20261015000000/, /renumber branch migrations/);
+  assert.match(json.error, /request|stdin|context|JSON|exact/i);
 });

@@ -10,8 +10,9 @@
 // Usage: pr-preflight.mjs --title "<title>" [--body-file <file>] [--worktree <dir> --base <sha>] [--pr <number>] [--max <72>]
 //
 // Without --pr the suffix is counted at five digits. Prints {"ok","problems"}
-// and exits 1 on any problem.
+// and records title and evidence findings.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -78,7 +79,9 @@ function main(argv) {
       ...e2eClaimProblems(body, laneReceipts(values.worktree))] : []),
   ];
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "PR_CLAIMS_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
+    suggest: "correct the title or cite current evidence for the pull request claims" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

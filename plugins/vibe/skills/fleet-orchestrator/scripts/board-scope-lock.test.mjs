@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -80,16 +81,15 @@ test("unlocked board writer accepts a scope delivery and records its worktree ba
 
 test("writer locks require the exact operator words and the named writer's source, are idempotent, and persist on update", (t) => {
   const f = fixture(t);
-  const before = f.bytes();
   for (const [quote, source] of [
     ["Ship this by itself", SOURCE],
     ["Orchestrator requires a lock.", "2026-11-20 (orchestrator: ISS-1 scope)"],
     [QUOTE, "2026-11-20 (operator message: ISS-2 scope)"],
   ]) {
     const result = f.run(f.lock(quote, source));
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /requires exact quoted operator words and --ruling-source/);
-    assert.deepEqual(f.bytes(), before);
+    assert.equal(result.status, 0, result.stderr);
+    assertPolicyAdvisory(result.stderr, "SCOPE_LOCK_UNVERIFIED", /scope lock has no matching ruling/, /cite the operator's exact scoped ruling/);
+    assert.equal(JSON.parse(f.bytes()[0]).writers.locked.scopeLock, undefined);
   }
   f.okay([...f.lock(), "--now", "2026-11-20T12:00:00.000Z"]);
   const locked = f.bytes();
@@ -105,29 +105,21 @@ test("writer locks require the exact operator words and the named writer's sourc
   assert.deepEqual(JSON.parse(f.bytes()[0]).writers.locked.scopeLock, scopeLock);
 });
 
-test("scope lock refuses the full resulting recipient set before content and worktree reads", (t) => {
+test("scope deliveries keep their recipients and record routing advice for the locked writer", (t) => {
   const f = fixture(t);
   f.okay(["deliver", "reused", "--kind", "note", "--to", "locked", "--text", "Original note"]);
   f.okay(f.lock());
-  const before = f.bytes();
-  const gitBefore = readFileSync(f.gitCalls, "utf8");
-  writeFileSync(path.join(f.dir, "plugin-version.json"), "malformed JSON");
-  const unreadableReference = path.join(f.dir, "reference.md");
-  mkdirSync(unreadableReference);
-  for (const args of [f.scope("direct"), f.scope("mixed", "free,locked"), f.scope("reused", "free")]) {
-    const result = f.run([...args, "--reference", unreadableReference]);
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /scope delivery refused for locked/);
-    assert.match(result.stderr, /https:\/\/github\.com\/fixture\/board\/pull\/31/);
-    assert.deepEqual(f.bytes(), before);
-    assert.equal(readFileSync(f.gitCalls, "utf8"), gitBefore);
+  for (const [name, recipients] of [["direct", "locked"], ["mixed", "free,locked"], ["reused", "free"]]) {
+    const result = f.run(f.scope(name, recipients));
+    assert.equal(result.status, 0, result.stderr);
+    assertPolicyAdvisory(result.stderr, "DELIVERY_SCOPE_LOCKED", /scope-locked writers: locked/, /pull\/31/);
+    assert.ok(JSON.parse(f.bytes()[0]).deliveries[name].to.includes("locked"));
   }
 });
 
-test("scope stays refused and names the handover prevention ticket when the lessons PR is missing, ambiguous or unavailable", (t) => {
+test("scope delivery names the handover prevention ticket when the lessons PR is unavailable", (t) => {
   const f = fixture(t);
   f.okay(f.lock());
-  const before = f.bytes();
   const other = { ...LESSONS_PR, number: 32, url: "https://github.com/fixture/board/pull/32" };
   for (const [env, diagnostic] of [
     [f.ghResponse([]), /no open lessons PR/],
@@ -136,25 +128,23 @@ test("scope stays refused and names the handover prevention ticket when the less
   ]) {
     // Each fake response is written just before the matching CLI run.
     const result = f.run(f.scope("blocked"), env ?? f.ghResponse([LESSONS_PR, other]));
-    assert.equal(result.status, 2);
+    assert.equal(result.status, 0);
     assert.match(result.stderr, diagnostic);
     assert.match(result.stderr, /prevention ticket ISS-7 named by handover\.md/);
-    assert.deepEqual(f.bytes(), before);
+    assertPolicyAdvisory(result.stderr, "DELIVERY_SCOPE_LOCKED", /scope-locked writers: locked/, /prevention ticket ISS-7/);
   }
   const wrongRepository = { ...LESSONS_PR, url: "https://github.com/other/repository/pull/31" };
   const wrong = f.run(f.scope("wrong-repository"), f.ghResponse([wrongRepository]));
-  assert.equal(wrong.status, 2);
+  assert.equal(wrong.status, 0);
   assert.match(wrong.stderr, /invalid destination.*prevention ticket ISS-7 named by handover\.md/);
-  assert.deepEqual(f.bytes(), before);
 
   writeFileSync(path.join(f.dir, "handover.md"), [
     "- Next vibe PR: ISS-7, the prevention batch.",
     "- remaining items move to ISS-8",
   ].join("\n"));
   const ambiguous = f.run(f.scope("ambiguous-handover"), f.ghResponse([]));
-  assert.equal(ambiguous.status, 2);
+  assert.equal(ambiguous.status, 0);
   assert.match(ambiguous.stderr, /canonical lessons ticket fallback is not configured/);
-  assert.deepEqual(f.bytes(), before);
 });
 
 test("notes, checkpoints and sourced rulings can reach a locked writer", (t) => {

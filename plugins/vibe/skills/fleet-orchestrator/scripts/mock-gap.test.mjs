@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,8 @@ test('the command reports the failing block with its line', (t) => {
   const file = path.join(dir, 'list.test.tsx');
   writeFileSync(file, MIXED);
   const result = spawnSync(process.execPath, [SCRIPT, '--module', '@app/use-users', '--exports', 'useUsers,userKeys', file], { encoding: 'utf8' });
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 0);
+  assertPolicyAdvisory(result.stderr, "MOCK_EXPORTS_MISSING", /mock block.*lack required exports/, /extend the listed mocks/);
   assert.equal(result.stdout, `MOCK-GAP ${file}:3 @app/use-users lacks userKeys\n`);
   writeFileSync(file, MIXED.replace('useUsers: () => ({ users: [] }),', 'useUsers: () => ({ users: [] }),\n  userKeys: { all: [] },'));
   assert.equal(spawnSync(process.execPath, [SCRIPT, '--module', '@app/use-users', '--exports', 'useUsers,userKeys', file], { encoding: 'utf8' }).status, 0);

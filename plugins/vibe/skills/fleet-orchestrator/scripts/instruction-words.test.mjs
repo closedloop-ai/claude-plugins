@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -71,6 +72,11 @@ test('the command measures the Markdown between two refs and checks the changelo
   assert.equal(dirty.status, 0, dirty.stderr);
   assert.match(dirty.stdout, /^added 7 removed 8 net -1$/m, 'the final word count includes top-level, unstaged and new Markdown without a commit');
   assert.match(dirty.stdout, /diffSha256.*[a-f0-9]{64}/);
+  const advisory = spawnSync(process.execPath, [SCRIPT, "--repo", dir, "--base", base,
+    "--changelog", path.join(dir, "CHANGELOG.md"), "--version", "1.0.79"], { cwd: dir, encoding: "utf8" });
+  assert.equal(advisory.status, 0, advisory.stderr);
+  assert.match(advisory.stdout, /net -1/);
+  assertPolicyAdvisory(advisory.stderr, "INSTRUCTION_COUNT_UNVERIFIED", /no .*vibe v1.0.79/, /reconcile the release note/);
   const pinned = spawnSync(process.execPath, [SCRIPT, '--repo', dir, '--base', base, '--head', 'HEAD'], { encoding: 'utf8' });
   assert.match(pinned.stdout, /^added 2 removed 5 net -3$/m, 'explicit ref comparisons stay pinned');
 });

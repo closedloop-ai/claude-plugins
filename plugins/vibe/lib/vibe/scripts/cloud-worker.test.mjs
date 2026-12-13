@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -552,9 +553,16 @@ test('an abandoned, failed, or empty validation gets a new receipt and result br
     proofGit: (_cwd, args) => { branches.push(args.at(-1)); return ''; } };
   assert.equal((await abandonValidation(request, { ...options, confirm: true })).status, 'completed');
   await assert.rejects(validateCommit(request, options), /ended failed .*setup failed/);
-  await assert.rejects(validateCommit(request, options), /no publication record/);
-  await assert.rejects(validateCommit(request, options), /no publication record/);
-  assert.equal(launches, 3);
+  const stderr = capturePolicyStderr(t);
+  const empty = await validateCommit(request, options);
+  assert.equal(empty.verification, "unverified");
+  assert.equal(empty.sessionId, "session-2");
+  assert.equal(launches, 2);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /no publication record/, /rerun the missing validation/);
+  const replacement = await validateCommit(request, options);
+  assert.equal(replacement.verification, "unverified");
+  assert.equal(replacement.sessionId, "session-3");
+  assert.equal(launches, 3, "the same request launched a replacement for the empty receipt");
   assert.equal(new Set(branches).size, 3);
   assert.ok(branches.every(branch => !branch.endsWith('/original')));
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).sessionId, 'old-session');
@@ -579,7 +587,9 @@ test('a completed report in which every lane was unrun triggers a fresh attempt'
   const result = await validateCommit(request, options);
   assert.deepEqual(result.lanes.map(lane => lane.notRun), ['setup did not finish', 'setup did not finish']);
   assert.equal(starts, 0);
-  await assert.rejects(validateCommit(request, options), /Retry with cloud-worker.mjs validate --request/);
+  const replacement = await validateCommit(request, options);
+  assert.equal(replacement.verification, "unverified");
+  assert.equal(replacement.missingPublication, true);
   assert.equal(starts, 1);
 });
 
@@ -856,12 +866,25 @@ test('a validation result reported for another commit is refused', async (t) => 
   await assert.rejects(validateCommit(validationRequest(worktree), { remote, sleep: async () => {}, home: homeOf(worktree) }), /result refused/);
 });
 
-test('a validation result that shows a changed file is refused', () => {
-  assert.throws(() => parseValidationResult(resultLine({ status: [' M plugins/vibe/README.md'] }), validationRequest()), /changed files \( M plugins\/vibe\/README\.md\); result refused/);
-  assert.throws(() => parseValidationResult(resultLine({ status: ['?? scratch.txt'] }), validationRequest()), /changed files/);
-  assert.throws(() => parseValidationResult(resultLine({ status: undefined }), validationRequest()), /no git status/);
-  assert.throws(() => parseValidationResult(resultLine({ lanes: [{ name: 'node', exitCode: 0 }] }), validationRequest()), /every requested lane/);
-  assert.throws(() => parseValidationResult('VIBE_VALIDATION_RESULT, a space, then a JSON object', validationRequest()), /no result line/);
+test('ISS-15850 retains unverified validation and the usable lane evidence', (t) => {
+  const stderr = capturePolicyStderr(t);
+  for (const [fields, finding] of [
+    [{ status: [" M plugins/vibe/README.md"] }, /changed files/],
+    [{ status: ["?? scratch.txt"] }, /changed files.*scratch.txt/],
+    [{ status: undefined }, /no git status/],
+    [{ lanes: [{ name: "node", exitCode: 0 }] }, /did not report every requested lane/],
+    [{ provenance: undefined }, /reported no provenance/],
+  ]) {
+    const report = parseValidationResult(resultLine(fields), validationRequest());
+    assert.equal(report.verification, "unverified");
+    assert.equal(report.passed, false);
+    assert.equal(report.lanes[0].exitCode, 0);
+    assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", finding, /recover the outcome from the same cloud session/);
+  }
+  const absent = parseValidationResult("VIBE_VALIDATION_RESULT, a space, then a JSON object", validationRequest());
+  assert.equal(absent.lanes.length, 2);
+  assert.ok(absent.lanes.every(({ passed, exitCode }) => !passed && exitCode === null));
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /no result line/, /rerun the missing validation/);
 });
 
 test('implementation dispatch shares the resolved default branch between the brief and Codex', async (t) => {
@@ -1685,9 +1708,11 @@ test('ISS-14116 the validation brief waits past the Bash ten-minute limit and ke
   }
 });
 
-test('ISS-14116 a result line the run log cut off is named as cut off, not as missing', () => {
+test('ISS-14116 a result line the run log cut off is named as cut off', (t) => {
   const cut = `[2026-11-18T06:38:32Z] assistant: Done. ${resultLine().slice(0, 120)}… [+3133 chars]`;
-  assert.throws(() => parseValidationResult(cut, validationRequest()), /result line was cut off in the run log/);
+  const stderr = capturePolicyStderr(t);
+  assert.equal(parseValidationResult(cut, validationRequest()).verification, "unverified");
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /result line was cut off in the run log/, /recover the outcome/);
 });
 
 const timedOut = () => ({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync claude ETIMEDOUT'), { code: 'ETIMEDOUT' }) });

@@ -525,7 +525,9 @@ async function touchSession(values, requireOption) {
     throw new Error("--created-live-ticket requires the newly created --live-ticket, not a bound existing ticket.");
   }
   if (values["body-stale"] !== undefined && (!values["body-stale"].trim() || values["body-refreshed"])) {
-    throw new Error("--body-stale needs the ruling that changed scope, and goes without --body-refreshed.");
+    policyAdvisory({ code: "PR_BODY_SCOPE_UNVERIFIED", worktree,
+      found: "the stale-body marker has no scope reason or also requests a refresh",
+      suggest: "record the changed scope and clear the marker after refreshing the PR body" });
   }
   const members = values["member-ticket"] ?? [];
   for (const slug of members) requireTrackerSlug(worktree, slug, "member-ticket", "tickets", "slugPattern");
@@ -598,8 +600,9 @@ async function touchSession(values, requireOption) {
     lastActiveAt: now,
   };
   // A recorded scope change leaves the open pull request's body stale until env-ctl pr-update saves a refreshed one.
-  if (values["body-stale"]) updated.prBodyStale = { reason: values["body-stale"].trim(), at: now };
-  if (values["body-refreshed"]) delete updated.prBodyStale;
+  if (values["body-stale"] !== undefined) {
+    updated.prBodyStale = { reason: values["body-stale"].trim() || record.prBodyStale?.reason || "Scope evidence is missing", at: now };
+  } else if (values["body-refreshed"]) delete updated.prBodyStale;
   if (values["cite-path"] !== undefined || values.criterion !== undefined) {
     const requested = { path: values["cite-path"], cites: values.criterion };
     const verified = pathCitationAuthority(worktree, updated, { requested }).citations.find(entry => entry.source === "request");

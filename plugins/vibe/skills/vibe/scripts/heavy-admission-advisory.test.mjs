@@ -1,5 +1,6 @@
 // Operator ruling (2026-12-11): vibe never blocks work. A lane started outside a verified heavy slot warns,
 // records the advisory and keeps going; the next failure it reaches is its own, not the admission's.
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -7,6 +8,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { bindProvider, makeHome } from "./test-fixtures.mjs";
+import { LAUNCHED_AGENT_ENV } from "./agent-models.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,7 +22,7 @@ function repository(t) {
   git("commit", "-q", "--allow-empty", "-m", "base");
   const head = git("rev-parse", "HEAD").stdout.trim();
   const gitDir = git("rev-parse", "--absolute-git-dir").stdout.trim();
-  return { dir, head, gitDir };
+  return { dir, head, gitDir, git };
 }
 
 const recorded = (gitDir) => readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
@@ -42,4 +46,22 @@ test("a native lane worker outside a heavy slot warns, records and continues to 
   assert.match(result.stderr, /Warning \[NATIVE_LANE_UNADMITTED\]: the native worker runs without a verified heavy-slot admission/);
   assert.match(result.stderr, /fleet native lane: the fleet native recipe, base or repository differs/, "the work went past the admission check");
   assert.deepEqual(recorded(repo.gitDir).map((event) => event.code), ["NATIVE_LANE_UNADMITTED"]);
+});
+
+test("native lane record ownership advises the writer and continues to the exact source check", (t) => {
+  const repo = repository(t);
+  const fixture = makeHome("native-lane-advisory-");
+  t.after(fixture.cleanup);
+  assert.equal(repo.git("remote", "add", "origin", "https://github.com/closedloop-ai/symphony-alpha.git").status, 0);
+  assert.equal(repo.git("update-ref", "refs/remotes/origin/main", repo.head).status, 0);
+  const request = Buffer.from(JSON.stringify({ recipe: "native:test-lanes", repository: "closedloop-ai/symphony-alpha",
+    head: repo.head, tree: "f".repeat(64), base: repo.head, selection: "planned",
+    nonce: "00000000-0000-4000-8000-000000000000" })).toString("base64url");
+  const result = spawnSync(process.execPath, [path.join(HERE, "native-fleet-witness.mjs"), request], {
+    cwd: repo.dir, encoding: "utf8", env: { ...process.env, HOME: fixture.home, ...bindProvider(fixture.home),
+      [LAUNCHED_AGENT_ENV]: "vibe-guardrails-reviewer" },
+  });
+  assertPolicyAdvisory(result.stderr, "NATIVE_LANE_RECORD_UNAVAILABLE", /cannot write lane records/, /writer can import the returned/);
+  assert.match(result.stderr, /native source differs from the requested clean head/);
+  assert.ok(recorded(repo.gitDir).some(({ code }) => code === "NATIVE_LANE_RECORD_UNAVAILABLE"));
 });

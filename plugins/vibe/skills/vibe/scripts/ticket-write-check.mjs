@@ -13,6 +13,7 @@
 // A sprint project's end comes from `--project-end`, or from a `M/D-M/D` date
 // range in its name.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -86,7 +87,8 @@ function main() {
     today: values.today,
   });
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems }, null, 2)}\n`);
-  process.exit(problems.length === 0 ? 0 : 1);
+  if (problems.length) policyAdvisory({ code: "TICKET_WRITE_UNVERIFIED", found: problems.join('; '),
+    suggest: "read back the ticket and correct the reported fields" });
 }
 
 if (isEntryPoint(import.meta.url)) {

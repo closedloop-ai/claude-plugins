@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, renameSync, writeFileSync, chmodSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
@@ -533,8 +534,9 @@ function frozenMoveSession(t, slug, mode = "staged") {
     + `- [ ] Do not move \`${FROZEN_ROW}\`; keep its frozen renders.\n`);
   const authorize = (criterion, file = FROZEN_ROW) =>
     runNode(SESSIONS, ["frozen-story-move", "--worktree", worktree, "--path", file, "--criterion", criterion], home);
-  const inventory = (...args) => runNode(INVENTORY, ["--worktree", worktree, "--phase", "handoff", ...args], home).json;
-  return { ...session, ticket, evidence, saveRead, authorize, inventory };
+  const runInventory = (...args) => runNode(INVENTORY, ["--worktree", worktree, "--phase", "handoff", ...args], home);
+  const inventory = (...args) => runInventory(...args).json;
+  return { ...session, ticket, evidence, saveRead, authorize, inventory, runInventory };
 }
 
 test("ISS-14682 AC4: an AC-authorized frozen story move passes and is listed with its ticket and criterion", (t) => {
@@ -573,19 +575,22 @@ test("ISS-14682 AC4: a frozen story title change without an authorizing criterio
   assert.equal(result.blocking.existingStoryTitlesKept, false);
   // A criterion that never speaks of moving or retiring a story authorizes nothing.
   const refused = authorize("AC-2", FROZEN_CELL);
-  assert.equal(refused.status, 1);
-  assert.ok(refused.json.error.includes(`criterion ISS-123 AC-2 ("Keep the cell's label.") does not authorize moving or retiring the story ${FROZEN_CELL}`), refused.json.error);
+  assert.equal(refused.status, 0, refused.stderr);
+  assert.equal(refused.json.session.frozenStoryMove.verification, "unverified");
+  assertPolicyAdvisory(refused.stderr, "FROZEN_MOVE_UNVERIFIED", /AC-2.*does not authorize moving or retiring/, /record a current criterion/);
   assert.deepEqual(inventory().v1Stories, [{ path: FROZEN_CELL, status: "M", reasons: ["frozen"] }]);
 });
 
 test("ISS-14682 AC4: an authorization naming a missing criterion is refused, at record time and when the ticket changes", (t) => {
-  const { authorize, inventory, saveRead } = frozenMoveSession(t, "frozen-move-missing");
+  const { authorize, inventory, runInventory, saveRead } = frozenMoveSession(t, "frozen-move-missing");
   const refused = authorize("AC-9");
-  assert.equal(refused.status, 1);
-  assert.match(refused.json.error, /the live ticket has no criterion AC-9/);
+  assert.equal(refused.status, 0, refused.stderr);
+  assertPolicyAdvisory(refused.stderr, "FROZEN_MOVE_UNVERIFIED", /the live ticket has no criterion AC-9/, /refresh the live-ticket read/);
   assert.equal(authorize("AC-1").status, 0);
   saveRead("## Acceptance criteria\n\n- [ ] Keep the cell's label.\n");
-  const result = inventory();
+  const report = runInventory();
+  const result = report.json;
+  assertPolicyAdvisory(report.stderr, "FROZEN_MOVE_UNVERIFIED", /AC-1 changed since it was recorded/, /record the current ticket criterion/);
   assert.deepEqual(result.frozenStoryMoves, []);
   assert.deepEqual(result.frozenStoryMoveProblems, [`frozen story move ${FROZEN_ROW}: criterion AC-1 changed since it was recorded; record the move again`]);
   assert.ok(result.v1Stories.some((story) => story.path === MOVED_ROW));
@@ -597,8 +602,8 @@ test("ISS-14682 AC2: a criterion naming a different story, or forbidding moves, 
   const { authorize, inventory } = frozenMoveSession(t, "frozen-move-other-story");
   for (const criterion of ["AC-3", "AC-4"]) {
     const refused = authorize(criterion);
-    assert.equal(refused.status, 1, criterion);
-    assert.match(refused.json.error, new RegExp(`criterion ISS-123 ${criterion} \\(".+"\\) does not name apps/storybook/stories/row\\.stories\\.tsx or one of its story IDs`));
+    assert.equal(refused.status, 0, refused.stderr);
+    assert.match(refused.json.session.frozenStoryMove.reason, new RegExp(`criterion ISS-123 ${criterion} \\(".+"\\) does not name apps/storybook/stories/row\\.stories\\.tsx or one of its story IDs`));
   }
   const result = inventory();
   assert.deepEqual(result.frozenStoryMoves, []);
@@ -635,8 +640,15 @@ test("ISS-14682 AC2: a recorded move is refused for a story not frozen at the ba
   const base = { [FROZEN_ROW]: story("Composites/Row", ["v1.0"]), [BADGE]: story("Composites v2.0/Badge", ["v2.0"]) };
   const move = (file) => `Move \`${file}\` to the current taxonomy.`;
   const live = { ticket: "ISS-1", version: 1, criteria: [{ id: "AC-1", text: move(FROZEN_ROW) }, { id: "AC-2", text: move(BADGE) }, { id: "AC-3", text: move(FROZEN_CELL) }] };
-  const resolve = (path, cites, head) => resolveFrozenStoryMoves({ entries: [{ path, cites, ticket: "ISS-1", text: live.criteria.find((row) => row.id === cites).text }],
-    live, scheme: storybookSchemeOf(null), readBase: (file) => base[file], readHead: (file) => head[file], movedTo: () => MOVED_ROW });
+  const resolve = (path, cites, head, options = {}) => {
+    const findings = [];
+    const result = resolveFrozenStoryMoves({ entries: [{ path, cites, ticket: options.ticket ?? "ISS-1",
+      text: options.text ?? live.criteria.find((row) => row.id === cites).text }],
+      live: options.noLive ? undefined : live, scheme: storybookSchemeOf(null), readBase: (file) => base[file],
+      readHead: (file) => head[file], movedTo: () => MOVED_ROW, advise: (finding) => findings.push(finding) });
+    assert.deepEqual(findings, result.problems, "every unverified move reaches the production advisory callback");
+    return result;
+  };
   const refused = (destination) => `frozen story move ${FROZEN_ROW}: ${destination} does not give it a new current-taxonomy title`;
   assert.equal(resolve(FROZEN_ROW, "AC-1", { [MOVED_ROW]: story("Composites v2.0/Row", ["v2.0"]) }).moves.length, 1);
   assert.deepEqual(resolve(FROZEN_ROW, "AC-1", { [MOVED_ROW]: story("Composites v2.0/Row", ["v1.0"]) }).problems, [refused(MOVED_ROW)]);
@@ -645,6 +657,15 @@ test("ISS-14682 AC2: a recorded move is refused for a story not frozen at the ba
   assert.deepEqual(resolve(BADGE, "AC-2", {}).problems, [`frozen story move ${BADGE}: it is not a frozen v1.0 story at the base`]);
   assert.deepEqual(resolve(FROZEN_ROW, "AC-3", { [MOVED_ROW]: story("Composites v2.0/Row", ["v2.0"]) }).problems,
     [`frozen story move ${FROZEN_ROW}: criterion ISS-1 AC-3 ("${move(FROZEN_CELL)}") does not name ${FROZEN_ROW} or one of its story IDs`]);
+  for (const [options, reason] of [
+    [{ noLive: true }, /no current read of the live ticket/],
+    [{ ticket: "ISS-2" }, /recorded for ISS-2/],
+    [{ text: "old criterion" }, /changed since it was recorded/],
+  ]) {
+    const result = resolve(FROZEN_ROW, "AC-1", {}, options);
+    assert.equal(result.moves.length, 0);
+    assert.match(result.problems[0], reason);
+  }
 });
 
 /** The refusal of criterion `cites` of `ticket`, quoting its `text` as read, for the story at `story`. */
@@ -654,9 +675,9 @@ const REFUSED_MOVE = (cites, text, ticket = "ISS-1", story = FROZEN_ROW) =>
 test("ISS-14682 AC1: a criterion that names the story but negates the move authorizes nothing; a positive one on the same story still does", (t) => {
   const { authorize, inventory } = frozenMoveSession(t, "frozen-move-negated");
   const refused = authorize("AC-6");
-  assert.equal(refused.status, 1);
-  // The refusal names the story and the criterion as read, so the person can reword it.
-  assert.ok(refused.json.error.includes(REFUSED_MOVE("AC-6", `Do not move \`${FROZEN_ROW}\`; keep its frozen renders.`, "ISS-123")), refused.json.error);
+  assert.equal(refused.status, 0, refused.stderr);
+  assert.equal(refused.json.session.frozenStoryMove.reason, REFUSED_MOVE("AC-6", `Do not move \`${FROZEN_ROW}\`; keep its frozen renders.`, "ISS-123"));
+  assertPolicyAdvisory(refused.stderr, "FROZEN_MOVE_UNVERIFIED", /AC-6.*authorizes nothing/, /record a current criterion/);
   assert.deepEqual(inventory().frozenStoryMoves, []);
   assert.equal(authorize("AC-1").status, 0);
   assert.deepEqual(inventory().frozenStoryMoves.map((move) => [move.path, move.criterion]), [[FROZEN_ROW, "AC-1"]]);

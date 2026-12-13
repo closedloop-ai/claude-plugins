@@ -102,12 +102,14 @@ def test_ac2_no_main_merge_rebaseline_wording_is_left() -> None:
 
 def test_ac3_ac4_the_fleet_slot_declares_captures_to_the_guard() -> None:
     machines = flat(section(FLEET.read_text(), "## Machines and CPU"))
-    assert ("A screenshot capture through a slot passes `--capture <spec.json>` (`ticket`, `ref`, `pages`, `states`,"
-            " optional `override`) after the worktree path; `scripts/fleet.sh` runs `../vibe/scripts/capture-guard.mjs`"
-            " first and refuses it (exit 79) as `../vibe/references/quality-loop-visual-qa.md`, block `when-to-capture`,"
-            " says; only an operator ruling recorded for that ticket in the program rulings, carrying `capture-guard override:"
-            " baseline` or `capture-guard override: budget` for the refusal it lifts and quoted in the spec's `override`, lets it"
-            " run.") in machines
+    assert ("passes `--capture <spec.json>` (`ticket`, `ref`, `pages`, `states`,"
+            " optional `override`) after the worktree path") in machines
+    assert ("warns and records repeat baselines and budget findings, then the capture continues."
+            " An unresolvable ref exits 79.") in machines
+    assert "the check warns, records and the build continues" in machines
+    block = flat(skill_split.block_text(SKILLS / "vibe", "references/quality-loop-visual-qa.md", "when-to-capture"))
+    assert ("Repeat baselines and captures over 240 shots or about 20 minutes"
+            " warn and record an advisory, and the capture continues.") in block
     assert "read `../vibe/scripts/capture-guard.mjs status --ticket <slug> --ledger <orchDir>/captures`" in machines
     fleet_sh = (SKILLS / "fleet-orchestrator" / "scripts" / "fleet.sh").read_text()
     assert "vibe/scripts/capture-guard.mjs" in fleet_sh.split("ship=(", 1)[1].split(")", 1)[0], "shipped to remote hosts"

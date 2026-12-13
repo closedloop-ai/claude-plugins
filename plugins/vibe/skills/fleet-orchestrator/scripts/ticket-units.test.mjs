@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -107,7 +108,7 @@ test('the orchestrator can keep related tickets apart regardless of why they are
   assert.match(groupLines(separated)[0], /kept apart: ISS-1~ISS-2 shared file a\.ts: separate releases/);
 });
 
-test('pr-check fails until the PR body names every ticket in the unit, by the handoff gate\'s member rule', (t) => {
+test('pr-check reports unit tickets missing from PR metadata', (t) => {
   assert.deepEqual(prNameProblems({ tickets: ['ISS-1', 'I-2'] }, 'ISS-1: Fix the board', 'Fixes ISS-1 and I-23'), [
     'the PR body does not name member ticket I-2',
   ]);
@@ -119,7 +120,9 @@ test('pr-check fails until the PR body names every ticket in the unit, by the ha
   writeFileSync(path.join(home, 'programs', 'p1', 'board.json'), JSON.stringify({ units: { 'ISS-1': { tickets: ['ISS-1', 'ISS-2'] } } }));
   const body = path.join(home, 'body.md');
   const run = (title, text) => { writeFileSync(body, text); return spawnSync(process.execPath, [SCRIPT, 'pr-check', '--board', home, '--unit', 'ISS-1', '--title', title, '--body-file', body], { encoding: 'utf8' }); };
-  assert.equal(run('ISS-1: Fix the board', 'Delivers ISS-1.\n').status, 1);
+  const incomplete = run('ISS-1: Fix the board', 'Delivers ISS-1.\n');
+  assert.equal(incomplete.status, 0, incomplete.stderr);
+  assertPolicyAdvisory(incomplete.stderr, "UNIT_PR_UNVERIFIED", /ISS-2/, /name each unit ticket/);
   const passing = run('ISS-1: Fix the board', 'Delivers ISS-1 and ISS-2.\n');
   assert.equal(passing.status, 0);
   assert.equal(passing.stdout, 'pr-check: ISS-1 names ISS-1, ISS-2\n');

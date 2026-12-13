@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -62,6 +63,10 @@ test('a local writer start warns for a cloud-placed ticket until the operator re
     assert.match(warned.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: ISS-7 is placed cloud \(code-only ticket needs neither running app nor local evidence\): dispatch it with \.\.\/vibe\/scripts\/cloud-worker\.mjs, or record the operator's reason with board\.mjs <orchDir> placement ISS-7 --keep-local <reason>/);
   }
   assert.equal(run('placement', 'ISS-7', '--keep-local', ' ').status, 2, 'a blank reason is no reason');
+  const unmatched = run('placement', 'ISS-7', '--keep-local', 'unverified reason');
+  assert.equal(unmatched.status, 0, unmatched.stderr);
+  assert.match(unmatched.stdout, /PLACEMENT ISS-7 cloud:/);
+  assertPolicyAdvisory(unmatched.stderr, "PLACEMENT_RULING_UNVERIFIED", /ISS-7 has no matching keep-local ruling/, /cite exact operator words/);
   const kept = run('placement', 'ISS-7', '--keep-local', 'cloud runner cannot reach the staging database');
   assert.equal(kept.status, 0, kept.stderr);
   assert.equal(run('writer', 'w1', '--tickets', 'ISS-7', '--where', 'local').status, 0);

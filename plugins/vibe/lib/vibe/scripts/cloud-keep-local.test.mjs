@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -9,9 +10,9 @@ const cli = new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.met
 const ticket = "ISS-401";
 const source = `2026-12-08 (operator message: liaison item 14 ${ticket})`;
 const quote = "keep this local";
-const refusal = "completed cloud task has no imported source witness";
 
-test("only a never-created dispatch with this worktree's operator keep-local ruling clears the import gate", t => {
+
+test("a never-created dispatch can retire after identity checks even when the board ruling is missing", t => {
   const fixture = makeHome("cloud-keep-local-");
   t.after(fixture.cleanup);
   const checkout = path.join(fixture.home, "checkout");
@@ -31,6 +32,13 @@ test("only a never-created dispatch with this worktree's operator keep-local rul
     if (previous === undefined) delete process.env.FLEET_HOME;
     else process.env.FLEET_HOME = previous;
   });
+  const stderr = capturePolicyStderr(t);
+  const unverifiedReadiness = () => {
+    const advisories = [];
+    assert.equal(cloudPrProblem(worktree, { advisories }), null);
+    assert.deepEqual(advisories.map(({ code }) => code), ["CLOUD_IMPORT_UNVERIFIED"]);
+    assertPolicyAdvisory(stderr(), "CLOUD_IMPORT_UNVERIFIED", /has no imported source witness/, /import the matching cloud task/);
+  };
   const decision = { placement: "cloud", keepLocal: { reason: quote, source } };
   const board = (placements = {}, owned = worktree) => writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { writer: { worktree: owned } }, placements }));
   const rulings = text => writeFileSync(path.join(program, "rulings.md"), text);
@@ -39,7 +47,7 @@ test("only a never-created dispatch with this worktree's operator keep-local rul
   saveReceipt(worktree, ticket, receipt);
   board({ [ticket]: decision });
   rulings(`- Ruling ${source}: "${quote}"\n`);
-  assert.equal(cloudPrProblem(worktree), refusal);
+  unverifiedReadiness();
   const request = { worktree, ticket };
   const missing = action => {
     if (action === "list_runs") return { data: [] };
@@ -53,22 +61,25 @@ test("only a never-created dispatch with this worktree's operator keep-local rul
   assert.throws(() => retireUncreatedDispatch(request, { confirm: true, remote: missing }), /cloud result branch exists/);
   git(origin, ["update-ref", "-d", "refs/heads/cloud/fixture"], fixture.home);
   assert.equal(retireUncreatedDispatch(request, { remote: missing }).confirmRequired, true);
-  assert.equal(cloudPrProblem(worktree), refusal);
+  unverifiedReadiness();
+  rulings(`- Ruling 2026-12-08 (orchestrator): "${quote}"\n`);
   const retired = retireUncreatedDispatch(request, { confirm: true, remote: missing });
+  assert.ok(retired.uncreatedVerifiedAt);
+  assertPolicyAdvisory(stderr(), "CLOUD_KEEP_LOCAL_UNRECORDED", /no keep-local ruling on its board/, /check the provider and exact result branch/);
   assert.equal(cloudPrProblem(worktree), null);
 
   for (const changed of [{ status: "completed" }, { logFetched: true }, { errorCode: undefined }, { provider: "codex" }]) {
     saveReceipt(worktree, ticket, { ...retired, ...changed });
-    assert.equal(cloudPrProblem(worktree), refusal);
+    unverifiedReadiness();
   }
   saveReceipt(worktree, ticket, retired);
   board({ [ticket]: { ...decision, imported: { taskId: receipt.taskId } } });
-  assert.equal(cloudPrProblem(worktree), refusal);
+  assert.equal(cloudPrProblem(worktree), null);
   board({ [ticket]: decision }, checkout);
-  assert.equal(cloudPrProblem(worktree), refusal);
+  assert.equal(cloudPrProblem(worktree), null);
   board({ [ticket]: decision });
   rulings(`- Ruling 2026-12-08 (orchestrator): "${quote}"\n`);
-  assert.equal(cloudPrProblem(worktree), refusal);
+  assert.equal(cloudPrProblem(worktree), null);
   rulings(`- Ruling ${source}: "${quote}"\n`);
   writeFileSync(importWitnessPath(worktree), JSON.stringify({ taskId: receipt.taskId }));
   assert.match(cloudPrProblem(worktree), /does not match/);

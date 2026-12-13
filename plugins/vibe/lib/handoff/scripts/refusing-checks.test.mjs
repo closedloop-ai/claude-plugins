@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
-import { GATE_SOURCES, REFUSING_CHECKS, refusalProducers, replayedChecksTouched, UNREPLAYED } from "./refusing-checks.mjs";
+import { GATE_SOURCES, REFUSING_CHECKS, refusalProducers, UNREPLAYED } from "./refusing-checks.mjs";
 import { LONG_LIVED_SHAPE, longLivedBranch } from "./long-lived-branch-fixture.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
@@ -27,15 +27,8 @@ test("class A: every refusal producer the gates call or print is registered, and
   assert.ok(UNREPLAYED.length <= UNREPLAYED_AT_INTRODUCTION, "UNREPLAYED only shrinks");
   assert.deepEqual(Object.keys(REFUSING_CHECKS).filter((name) => UNREPLAYED.includes(name)), []);
   for (const [name, entry] of Object.entries(REFUSING_CHECKS)) {
-    assert.ok(entry.replay && entry.files.length > 0, `${name} has a replay`);
+    assert.ok(typeof entry.replay === "function", `${name} has a replay`);
   }
-});
-
-test("class A: a change to a replayed check's source names that check", () => {
-  assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/proof-scope.mjs", "README.md"]), ["proofGateProblems"]);
-  assert.deepEqual(replayedChecksTouched(["plugins/vibe/lib/handoff/scripts/full-ci-check.mjs"]), []);
-  assert.deepEqual(replayedChecksTouched(["plugins/vibe/skills/vibe/scripts/lane-record-store.mjs"]), ["e2eGateProblems"]);
-  assert.deepEqual(replayedChecksTouched(["plugins/vibe/README.md"]), []);
 });
 
 for (const [name, entry] of Object.entries(REFUSING_CHECKS).filter(([, item]) => item.replay)) {

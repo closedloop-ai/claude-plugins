@@ -9,23 +9,20 @@
 //
 // Usage: refusing-check-replay.mjs --worktree <the pull request's worktree> --target <worktree>[@<accepted head>]...
 //        [--check <registered check>]...
-// Prints one line per target and check, and `RECEIPT <path>`. Exits 1 when any check refused accepted work.
+// Prints one line per target and check and records findings with the receipt.
 
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { REFUSING_CHECKS, replayedChecksTouched } from "./refusing-checks.mjs";
+import { REFUSING_CHECKS } from "./refusing-checks.mjs";
 import { passedGateHeads } from "./proof-receipts.mjs";
-import { quotedRulingOverride } from "./gate-override.mjs";
 import { committedSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export const REPLAY_RECEIPT = "vibe-refusal-replay.json";
-const REGISTRY_PATH = "plugins/vibe/lib/handoff/scripts/refusing-checks.mjs";
-/** The override check name: `Vibe gate override: <ticket>: refusal replay: <reason quoting the ruling>`. */
-export const REFUSAL_REPLAY_OVERRIDE = "refusal replay";
 
 const git = (worktree, args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
 const receiptPath = (worktree) => path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), REPLAY_RECEIPT);
@@ -35,29 +32,6 @@ export function replayTarget(worktree, head, checks) {
   const base = git(worktree, ["rev-parse", "--verify", `${comparisonRef((...args) => git(worktree, args))}^{commit}`]);
   const input = { worktree, base, head, pushed: [head], passed: passedGateHeads(worktree), bodyText: "", binding: null };
   return { worktree, head, refusals: Object.fromEntries(checks.map((name) => [name, REFUSING_CHECKS[name].replay(input)])) };
-}
-
-/**
- * Why `head` may not be raised before its changed refusing checks were replayed against real work, or null. Only a
- * repository carrying this registry at `head` is asked; `base` is the PR base commit and `bodyText` the PR body, each
- * or a function returning it.
- */
-export function refusalReplayProblem(worktree, { base, head, bodyText = "", binding = null }) {
-  try { git(worktree, ["cat-file", "-e", `${head}:${REGISTRY_PATH}`]); }
-  catch { return null; }
-  const baseOid = typeof base === "function" ? base() : base;
-  const touched = replayedChecksTouched(git(worktree, ["diff", "--name-only", `${baseOid}...${head}`]).split("\n").filter(Boolean));
-  if (!touched.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, REFUSAL_REPLAY_OVERRIDE)) return null;
-  const fix = `run refusing-check-replay.mjs --worktree ${worktree} --target <a real long-lived worktree>... on this head, or add "Vibe gate override: <ticket>: ${REFUSAL_REPLAY_OVERRIDE}: <the quoted ruling>"`;
-  const file = receiptPath(worktree);
-  const receipt = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
-  if (receipt?.treeSha256 !== committedSourceIdentity(worktree, head).treeSha256) {
-    return `it changes refusing checks (${touched.join(", ")}) that have not been replayed against real work on this head; ${fix}`;
-  }
-  const missing = touched.filter((name) => !receipt.checks?.includes(name));
-  if (missing.length || !receipt.targets?.length) return `the refusal replay on this head does not cover ${missing.length ? missing.join(", ") : "any real target"}; ${fix}`;
-  const refused = receipt.targets.flatMap((target) => touched.filter((name) => target.refusals?.[name] > 0).map((name) => `${name} refused ${target.refusals[name]} at ${target.head.slice(0, 12)}`));
-  return refused.length ? `the refusal replay shows checks refusing accepted work (${refused.join("; ")}); fix them, or add "Vibe gate override: <ticket>: ${REFUSAL_REPLAY_OVERRIDE}: <the quoted ruling>"` : null;
 }
 
 function main(argv) {
@@ -77,7 +51,11 @@ function main(argv) {
   const file = receiptPath(values.worktree);
   writeFileSync(file, `${JSON.stringify({ head, treeSha256: committedSourceIdentity(values.worktree, head).treeSha256, checks, targets, at: new Date().toISOString() }, null, 2)}\n`);
   process.stdout.write(`RECEIPT ${file}\n`);
-  return targets.some((target) => Object.values(target.refusals).some((count) => count > 0)) ? 1 : 0;
+  const findings = targets.flatMap(({ head, refusals }) => Object.entries(refusals).flatMap(([name, count]) =>
+    count ? [`${name}: ${count} findings at ${head.slice(0, 12)}`] : []));
+  if (findings.length) policyAdvisory({ code: "CHECK_REPLAY_FINDINGS", worktree: values.worktree, found: findings.join("; "),
+    suggest: "inspect the replay receipt and fix checks that rejected accepted work" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

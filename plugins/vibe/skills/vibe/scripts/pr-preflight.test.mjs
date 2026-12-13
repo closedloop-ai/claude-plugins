@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -41,7 +42,8 @@ test("the command fails a 73-character title and passes a fitting one", (t) => {
   writeFileSync(body, "## Summary\n- Fix the reds.\n");
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
   const long = run("--title", "x".repeat(65), "--pr", "9188", "--body-file", body);
-  assert.equal(long.status, 1);
+  assert.equal(long.status, 0);
+  assertPolicyAdvisory(long.stderr, "PR_CLAIMS_UNVERIFIED", /title is 73 characters/, /correct the title/);
   assert.equal(JSON.parse(long.stdout).ok, false);
   assert.equal(run("--title", "x".repeat(64), "--pr", "9188", "--body-file", body).status, 0);
 });
@@ -72,7 +74,8 @@ test("a changed visual baseline needs a counted, sourced element ledger (#9188)"
   const body = path.join(dir, "body.md");
   writeFileSync(body, incomplete);
   const failed = spawnSync(process.execPath, [SCRIPT, "--title", "ISS-12901: Fix baselines", "--body-file", body, "--worktree", dir, "--base", base], { encoding: "utf8" });
-  assert.equal(failed.status, 1);
+  assert.equal(failed.status, 0);
+  assertPolicyAdvisory(failed.stderr, "PR_CLAIMS_UNVERIFIED", /./, /cite current evidence/);
   writeFileSync(body, `${incomplete}\nBaseline element: ${file}: Branches: avatar style: ISS-12576 ruling\n`.replace("header select-all checkbox: plausibly intended", "header select-all checkbox: ISS-100 AC-3"));
   assert.equal(spawnSync(process.execPath, [SCRIPT, "--title", "ISS-12901: Fix baselines", "--body-file", body, "--worktree", dir, "--base", base], { encoding: "utf8" }).status, 0);
 });
@@ -185,7 +188,9 @@ test("the command reads the session's lane receipts at the current source", (t) 
   const body = path.join(dir, ".git", "body.md");
   const run = () => spawnSync(process.execPath, [SCRIPT, "--title", "ISS-1: Fix it", "--body-file", body, "--worktree", dir], { encoding: "utf8" });
   writeFileSync(body, "## Test plan\n- Desktop E2E passed.\n");
-  assert.equal(run().status, 1, "no receipt backs the pass claim");
+  const unverified = run();
+  assert.equal(unverified.status, 0, unverified.stderr);
+  assertPolicyAdvisory(unverified.stderr, "PR_CLAIMS_UNVERIFIED", /receipt/, /cite current evidence/);
   const source = sourceIdentity(dir, head);
   const lane = "pnpm --filter desktop test:e2e";
   writeFileSync(path.join(dir, ".git", "vibe-lane-results.json"), JSON.stringify([{ command: lane, head, source, result: "pass" }]));
