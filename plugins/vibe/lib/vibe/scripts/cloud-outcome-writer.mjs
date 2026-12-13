@@ -35,11 +35,14 @@ import {
   mergeTestFailures,
   observeProbeLine,
   probeFailureLine,
+  outcomeArtifactTarget,
+  outcomeDiagnosticValue,
   outcomeLine,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
   OUTCOME_LOG_LIMIT,
   PUBLICATION_MARKER,
+  PUBLICATION_DETAIL_BYTES,
   testFailureCollector,
 } from "./cloud-outcome-artifact.mjs";
 
@@ -267,8 +270,9 @@ export function machineOutcomes(spec, directory) {
     } finally {
       closeSync(fd);
     }
-    if (rec.name !== name || (rec.exitCode === null && !rec.notRun))
-      deny("actual lane name or missing status differs");
+    if (rec.name !== name)
+      deny(`lane ${index} expected name=${outcomeDiagnosticValue(name)}; received name=${outcomeDiagnosticValue(rec.name)}`);
+    if (rec.exitCode === null && !rec.notRun) deny(`lane ${index} is missing its recorded status`);
     records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
     const capture = index !== spec.probe && rec.exitCode !== 0
@@ -352,11 +356,10 @@ function hookFreeRepository() {
  * working tree and object store stay as they were.
  */
 export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright) {
-  if(artifact?.kind !== "validation-outcomes") deny("expected typed result artifact");
-  checkOutcomeArtifact({ resultArtifact: artifact });
+  checkOutcomeArtifact({ resultArtifact: artifact }, { required: true });
   const ref = "refs/heads/" + artifact.branch;
   if (git("ls-remote", "--refs", "origin", ref))
-    deny("result reference already exists; authorize a new proof ref");
+    deny("result reference already exists for " + outcomeArtifactTarget(artifact) + "; authorize a new proof ref");
   const safe = boundedDiagnostics(diagnostics);
   const tests = boundedTestFailures(failures);
   const reports = boundedPlaywrightReports(playwright);
@@ -370,7 +373,7 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
     const at = (...args) => gitOutput(args, undefined, publisher).trim();
     const entries = gitOutput(["ls-tree", "-z", parent], undefined, publisher);
     if (entries.split("\0").some((entry) => entry.slice(entry.indexOf("\t") + 1) === artifact.path))
-      deny("outcome file already exists in the validated commit");
+      deny("outcome file already exists in the validated commit for " + outcomeArtifactTarget(artifact));
     const blob = gitOutput(["hash-object", "-w", "--stdin"], bytes, publisher).trim();
     const tree = gitOutput(["mktree", "-z"], entries + "100644 blob " + blob + "\t" + artifact.path + "\0", publisher).trim();
     const child = at("-c", "user.name=Validation outcomes", "-c", "user.email=validation@fixture.invalid",
@@ -380,14 +383,22 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
       at("diff-tree", "--no-commit-id", "--name-only", "-r", child) !== artifact.path ||
       git("status", "--porcelain")
     )
-      deny("unexpected outcome parent, tree or status");
+      deny("unexpected outcome parent, tree or status for " + outcomeArtifactTarget(artifact));
     at("push", "--porcelain", "--force-with-lease=" + ref + ":", url, child + ":" + ref);
     if (git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
-      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit"), { publication: "push-failed" });
+      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit for " + outcomeArtifactTarget(artifact)), { publication: "push-failed" });
     return ARTIFACT_MARKER + " " + child + ":" + hash;
   } finally {
     rmSync(publisher, { recursive: true, force: true });
   }
+}
+
+/** Keep authored errors within the outcome diagnostic budget and hide raw Git and filesystem errors. */
+function outcomeErrorMessage(error, limit) {
+  const message = String(error.message);
+  return /^(cloud outcome writer:|cloud validation outcome )/.test(message)
+    ? boundedDiagnostic(message, diagnosticSecrets(), limit)
+    : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -400,6 +411,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics, testFailures, playwrightReports); }
       catch (error) {
         publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
+        // Git's denial category is the diagnostic. Its raw output may contain credentials.
+        if (error.publication !== "push-denied")
+          publication += " " + JSON.stringify(outcomeErrorMessage(error, PUBLICATION_DETAIL_BYTES));
       }
     }
     if (publication && line.length > OUTCOME_LOG_LIMIT) {
@@ -415,12 +429,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.stdout.write([record, tests, failures].filter(Boolean).join("\n") + "\n");
     }
   } catch (e) {
-    process.stderr.write(
-      (String(e.message).startsWith("cloud outcome writer:") ||
-      String(e.message).startsWith("cloud validation outcome")
-        ? e.message
-        : "cloud outcome writer: invalid private lane evidence; inspect the session privately") + "\n",
-    );
+    process.stderr.write(outcomeErrorMessage(e) + "\n");
     process.exitCode = 1;
   }
 }

@@ -35,12 +35,12 @@ function localResult(runtimes: LocalEvalResult["runtimes"], selectedCases: strin
 }
 
 function suite(runtime: "claude" | "codex", cases: Array<{ id: string; passed: boolean;
-  unavailableReason?: string }>): LocalEvalResult["runtimes"][number] {
+  unavailableReason?: string; failedGraders?: string[] }>): LocalEvalResult["runtimes"][number] {
   return { runtime, exitCode: cases.some((item) => !item.passed && !item.unavailableReason) ? 1 : 0,
     invalidReason: null, result: { runtime, cliVersion: "1",
     model: runtime === "codex" ? EVAL_POLICY.codexModel : EVAL_POLICY.claudeModel,
     ...(runtime === "codex" ? { judgeModel: EVAL_POLICY.codexJudgeModel } : {}),
-    cases: cases.map((item) => ({ ...item, failedGraders: [], skippedGraders: [] })),
+    cases: cases.map((item) => ({ ...item, failedGraders: item.failedGraders ?? [], skippedGraders: [] })),
     passed: cases.filter((item) => item.passed).length,
     failed: cases.filter((item) => !item.passed && !item.unavailableReason).length,
     wallMs: 100, agentCostUsd: null, judgeCostUsd: null, costUsd: null,
@@ -142,12 +142,14 @@ test("AC-003 leak guard rejects extra fields and private-looking values", () => 
   }
 });
 
-test("AC-003 AC-009 projection derives retry counts and preserves unavailable", () => {
-  const initial = localResult([suite("claude", [{ id: "case-a", passed: true },
-    { id: "case-b", passed: false }]), suite("codex", [{ id: "case-a", passed: true },
-    { id: "case-b", passed: false, unavailableReason: "NO_VALID_PRIOR" }])],
+test("ISS-15025 projection publishes sanitized final-failure grader verdicts across retries", () => {
+  const initial = localResult([suite("claude", [{ id: "case-a", passed: false, failedGraders: ["route"] },
+    { id: "case-b", passed: false, failedGraders: ["route", "person@example.invalid"] }]),
+    suite("codex", [{ id: "case-a", passed: false, failedGraders: ["plain-language"] },
+      { id: "case-b", passed: false, unavailableReason: "NO_VALID_PRIOR" }])], ["case-a", "case-b"]);
+  const retry = localResult([suite("claude", [{ id: "case-a", passed: true },
+    { id: "case-b", passed: false, failedGraders: ["route", "reads-report", "sk-example-secret-value"] }])],
   ["case-a", "case-b"]);
-  const retry = localResult([suite("claude", [{ id: "case-b", passed: false }])], ["case-b"]);
   const availability = (status: "observed" | "unavailable", passes: number) => ({
     observations: status === "observed" ? 1 : 0, passes,
     passRate: passes, reliable: false, nightlies: 1,
@@ -158,14 +160,27 @@ test("AC-003 AC-009 projection derives retry counts and preserves unavailable", 
     models: { ...PUBLIC.models, codex: EVAL_POLICY.codexModel },
     sourceResultHashes: [initial.resultHash, retry.resultHash], costs: {},
     cases: [{ id: "case-a", outcomes: { claude: availability("observed", 1),
-      codex: availability("observed", 1) } },
+      codex: availability("observed", 0) } },
     { id: "case-b", outcomes: { claude: availability("observed", 0),
       codex: availability("unavailable", 0) } }] } as unknown as EvalBaselineArtifact;
   const projected = projectPublicEvalResult(baseline, [initial, retry], "2026-11-04T23:12:00Z");
-  assert.deepEqual(projected.runtimes[0]!.cases, [{ id: "case-a", status: "pass", retryCount: 0 },
-    { id: "case-b", status: "fail", retryCount: 1 }]);
-  assert.deepEqual(projected.runtimes[1]!.cases[1],
-    { id: "case-b", status: "unavailable", retryCount: 0 });
+  assert.deepEqual(projected.runtimes[0]!.cases, [{ id: "case-a", status: "pass", retryCount: 1 },
+    { id: "case-b", status: "fail", retryCount: 1, graderVerdicts: [
+      { id: "grader-id-withheld", verdict: "fail" },
+      { id: "reads-report", verdict: "fail" },
+      { id: "route", verdict: "fail" },
+    ] }]);
+  assert.deepEqual(projected.runtimes[1]!.cases, [
+    { id: "case-a", status: "fail", retryCount: 0, graderVerdicts: [{ id: "plain-language", verdict: "fail" }] },
+    { id: "case-b", status: "unavailable", retryCount: 0 },
+  ]);
+  const tampered = structuredClone(projected);
+  const graders = tampered.runtimes[0]!.cases[1]!.graderVerdicts!;
+  Object.assign(graders[0]!, { reason: "private evidence" });
+  assert.throws(() => validatePublicEvalResult(tampered), /not-allowlisted/);
+  delete (graders[0] as Record<string, unknown>).reason;
+  graders[0]!.id = "../../private";
+  assert.throws(() => validatePublicEvalResult(tampered), /grader-invalid/);
   assert.throws(() => projectPublicEvalResult(baseline, [retry, initial],
     "2026-11-04T23:12:00Z"), /source-results-mismatch/);
 });
@@ -315,6 +330,7 @@ class FakeAdapter implements EvalPublishAdapter {
   content = "Initial summary.\n";
   staged = "evals/results/vibe/1.1.39/2026-11-04.json\n" +
     "evals/results/vibe/latest.json";
+  readonly published = new Map<string, string>();
   checkBuckets: string[] = ["pass"];
   worktree = "";
   merged = false;
@@ -346,13 +362,17 @@ class FakeAdapter implements EvalPublishAdapter {
     if (args[0] === "ls-tree") return `${this.symlinkMode ? "120000" : "100644"} blob ` +
       `${"b".repeat(40)}\t${args.at(-1)}`;
     if (args[0] === "rev-parse") return SHA;
-    if (args[0] === "push") this.remoteBranch = true;
+    if (args[0] === "push") {
+      this.remoteBranch = true;
+      for (const path of this.staged.split("\n"))
+        this.published.set(path, readFileSync(join(this.worktree, path), "utf8"));
+    }
     if (args[0] === "worktree" && args[1] === "remove") rmSync(args[2]!, { recursive: true });
     return "";
   }
-  gitBlob(): string {
-    return `${JSON.stringify(this.tamperContent
-      ? { ...publicResult(), transcript: "private-data" } : publicResult(), null, 2)}\n` +
+  gitBlob(_repo: string, _ref: string, path: string): string {
+    if (this.tamperContent) return JSON.stringify({ ...publicResult(), transcript: "private-data" });
+    return (this.published.get(path) ?? `${JSON.stringify(publicResult(), null, 2)}\n`) +
       (this.tamperWhitespace ? " " : "");
   }
   gh(_repo: string, args: string[]): string {
@@ -373,8 +393,7 @@ class FakeAdapter implements EvalPublishAdapter {
       headRefOid: this.headOverride || SHA, baseRefName: "main",
       headRefName: "vibe-eval-1.1.39-2026-11-04-aaaaaaaa",
       headRepository: { nameWithOwner: "closedloop-ai/claude-plugins" },
-      files: [{ path: "evals/results/vibe/1.1.39/2026-11-04.json" },
-        { path: "evals/results/vibe/latest.json" }] });
+      files: this.staged.split("\n").map((path) => ({ path })) });
     if (args[0] === "pr" && args[1] === "merge") { this.state = "MERGED"; this.merged = true; }
     return "";
   }
@@ -414,6 +433,29 @@ test("AC-005 AC-006 AC-007 green CI gates merge, DONE, and worktree cleanup", as
     assert.equal(adapter.createdPr, true);
     assert.equal(adapter.calls.includes("git worktree remove"), true);
     assert.match(adapter.content, /Merged PR: https:\/\/github.com/);
+  });
+});
+
+test("ISS-15025 publication keeps strict summaries readable and verifies the dated grader file", async () => {
+  const adapter = new FakeAdapter();
+  const original = publicResult();
+  const result = structuredClone(original);
+  result.runtimes[0]!.cases[1]!.graderVerdicts = [{ id: "route", verdict: "fail" }];
+  const graderPath = "evals/results/vibe/1.1.39/2026-11-04.graders.json";
+  adapter.staged += "\n" + graderPath;
+  await withPublication(adapter, async (runRoot) => {
+    const outcome = await publishNightlyEval({ repo: runRoot, runRoot, result }, adapter);
+    assert.equal(outcome.outcome, "merged");
+    for (const path of ["evals/results/vibe/1.1.39/2026-11-04.json", "evals/results/vibe/latest.json"])
+      assert.equal(adapter.published.get(path), `${JSON.stringify(original, null, 2)}\n`);
+    assert.deepEqual(JSON.parse(adapter.published.get(graderPath)!), {
+      schemaVersion: 1, pluginVersion: original.pluginVersion, pluginSha: original.pluginSha, runAt: original.runAt,
+      runtimes: [{ runtime: "claude", cases: [{ id: "case-b", graderVerdicts: [{ id: "route", verdict: "fail" }] }] },
+        { runtime: "codex", cases: [] }],
+    });
+    adapter.published.set(graderPath, "{}\n");
+    await assert.rejects(publishNightlyEval({ repo: runRoot, runRoot, result }, adapter),
+      /eval-publish-head-content-invalid/);
   });
 });
 
