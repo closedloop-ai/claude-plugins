@@ -65,7 +65,7 @@
 // A new unit takes the name of its first ticket; when a closed unit already
 // has that name, it gets the next free `<name>#<n>`.
 
-import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -361,7 +361,7 @@ function describe(members, { bySlug, edges, unitOf, units, all, apart, blocked, 
   return { name, writer: units[name]?.writer, tickets: members, joins, folds, overlap, inFlight: overlap.length > 0, keptApart, joinedThrough, blockedNeighbours, apartReason, prdSplits };
 }
 
-function main(argv) {
+async function main(argv) {
   const [action, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
     candidates: { type: "string" }, board: { type: "string" }, unit: { type: "string" }, title: { type: "string" }, "body-file": { type: "string" },
@@ -378,7 +378,7 @@ function main(argv) {
     const problems = prNameProblems(unit, values.title, readFileSync(values["body-file"], "utf8"));
     for (const problem of problems) process.stdout.write(`${problem}\n`);
     process.stdout.write(problems.length === 0 ? `pr-check: ${values.unit} names ${unit.tickets.join(", ")}\n` : `pr-check: ${problems.length} missing\n`);
-    if (problems.length) policyAdvisory({ code: "UNIT_PR_UNVERIFIED", found: problems.join('; '),
+    if (problems.length) await deferredPolicyAdvisory({ code: "UNIT_PR_UNVERIFIED", found: problems.join('; '),
       suggest: "name each unit ticket in the pull request title or body as shown" });
     return 0;
   }
@@ -387,7 +387,7 @@ function main(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     process.exit(failScript(error, 2));
   }
