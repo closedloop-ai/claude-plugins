@@ -9,7 +9,7 @@ import { bundleDirectory } from "./test-fixtures.js";
 import { checkRecipe } from "./main-sync-checks.js";
 import { requireSyncReceipt, syncContext } from "./main-sync-state.js";
 import { recipeIdentity } from "./main-sync-validation-recipe.js";
-import { admitMainSyncRequest, prepareMainSyncInputs, readFleetMainSyncReport, recordRemoteMainSync, remotePreviewEvidence, runCloudMainSync, runFleetMainSync, validateMainSync } from "./main-sync.js";
+import { admitMainSyncRequest, prepareMainSyncInputs, pushMainSync, readFleetMainSyncReport, recordRemoteMainSync, remotePreviewEvidence, runCloudMainSync, runFleetMainSync, validateMainSync } from "./main-sync.js";
 import { REPORT_PREFIX } from "./main-sync-exact-tree.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 
@@ -314,61 +314,66 @@ describe("production main-sync publication CLIs", () => {
 });
 
 describe("ISS-14225 preview creation with no local transaction", () => {
+  let value: ReturnType<typeof syncFixture>;
+  let exported: ReturnType<typeof remotePreviewEvidence>;
+
+  beforeAll(() => {
+    value = syncFixture();
+    captureMain(value, "build");
+    const source = value.sourceTurn("build");
+    try { expect(invokeSync(value, "validate", source.context).status).toBe(0); }
+    finally { source.finish(); }
+    exported = remotePreviewEvidence(value.worktree);
+    rmSync(join(value.metadata, "vibe-main-sync.json"));
+  });
+  afterAll(() => value?.cleanup());
+
   it("admits an exact pushed result from fleet validation and rejects mismatched identities", () => {
-    const value = syncFixture();
-    const receipt = join(value.metadata, "vibe-main-sync.json");
+    const oldHome = process.env.FLEET_HOME;
+    const home = fleetHome("");
+    const program = join(home, "programs", "preview");
+    mkdirSync(program, { recursive: true });
+    const board = join(program, "board.json");
+    const proofWorktree = join(program, "registered-proof");
+    process.env.FLEET_HOME = home;
+    const publisher = value.start("create");
     try {
-      captureMain(value, "build");
-      const source = value.sourceTurn("build");
-      try { expect(invokeSync(value, "validate", source.context).status).toBe(0); }
-      finally { source.finish(); }
-      const exported = remotePreviewEvidence(value.worktree);
-      rmSync(receipt);
-      const oldHome = process.env.FLEET_HOME;
-      const home = fleetHome("");
-      const program = join(home, "programs", "preview");
-      mkdirSync(program, { recursive: true });
-      const board = join(program, "board.json");
-      const proofWorktree = join(program, "registered-proof");
-      process.env.FLEET_HOME = home;
-      const publisher = value.start("create");
-      try {
-        const request = { context: publisher.context, remoteProofWorktree: value.worktree };
-        expect(() => admitMainSyncRequest(request, () => exported)).toThrow(/published branch head/);
-        value.git(["push", "origin", "HEAD:refs/heads/vibe/test"]);
-        for (const key of ["headSha", "treeSha", "inputSha256", "owner", "branch"] as const) {
-          expect(() => admitMainSyncRequest(request, () => ({ ...exported, [key]: "0".repeat(exported[key].length) })))
-            .toThrow(/another session or committed result/);
-        }
-        expect(admitMainSyncRequest(request, (_value, checkout, head) => {
-          expect(checkout).toBe(value.worktree);
-          expect(head).toBe(exported.headSha);
-          return exported;
-        })).toMatchObject({ headSha: exported.headSha, transactionId: exported.transactionId, alreadyPublished: false });
-        expect(() => admitMainSyncRequest({ context: publisher.context }, () => exported)).toThrow(/--proof-worktree/);
-        writeFileSync(board, JSON.stringify({ writers: {
-          owner: { worktree: value.worktree, branch: "vibe/test" },
-          verifier: { worktree: proofWorktree, branch: "vibe/test", where: "remote" },
-        } }));
-        const automatic = admitMainSyncRequest({ context: publisher.context }, (_value, checkout, head) => {
-          expect(checkout).toBe(proofWorktree);
-          expect(head).toBe(exported.headSha);
-          return exported;
-        });
-        expect(automatic.headSha).toBe(exported.headSha);
-        const override = admitMainSyncRequest(request, (_value, checkout) => {
-          expect(checkout).toBe(value.worktree);
-          return exported;
-        });
-        expect(override.headSha).toBe(exported.headSha);
-        expect(() => readFileSync(receipt)).toThrow(/ENOENT/);
-        expect(invokeSync(value, "push", publisher.context).status).not.toBe(0);
-      } finally {
-        publisher.finish();
-        if (oldHome === undefined) delete process.env.FLEET_HOME;
-        else process.env.FLEET_HOME = oldHome;
+      const request = { context: publisher.context, remoteProofWorktree: value.worktree };
+      expect(() => admitMainSyncRequest(request, () => exported)).toThrow(/published branch head/);
+      // The fixture's bare origin already has this commit from its main ref; set the published ref locally.
+      value.git(["--git-dir", value.origin, "update-ref", "refs/heads/vibe/test", exported.headSha]);
+      for (const key of ["headSha", "treeSha", "inputSha256", "owner", "branch"] as const) {
+        expect.soft(() => admitMainSyncRequest(request, () => ({ ...exported, [key]: "0".repeat(exported[key].length) })), key)
+          .toThrow(/another session or committed result/);
       }
-    } finally { value.cleanup(); }
+      expect(admitMainSyncRequest(request, (_value, checkout, head) => {
+        expect(checkout).toBe(value.worktree);
+        expect(head).toBe(exported.headSha);
+        return exported;
+      })).toMatchObject({ headSha: exported.headSha, transactionId: exported.transactionId, alreadyPublished: false });
+      expect(() => admitMainSyncRequest({ context: publisher.context }, () => exported)).toThrow(/--proof-worktree/);
+      writeFileSync(board, JSON.stringify({ writers: {
+        owner: { worktree: value.worktree, branch: "vibe/test" },
+        verifier: { worktree: proofWorktree, branch: "vibe/test", where: "remote" },
+      } }));
+      const automatic = admitMainSyncRequest({ context: publisher.context }, (_value, checkout, head) => {
+        expect(checkout).toBe(proofWorktree);
+        expect(head).toBe(exported.headSha);
+        return exported;
+      });
+      expect(automatic.headSha).toBe(exported.headSha);
+      const override = admitMainSyncRequest(request, (_value, checkout) => {
+        expect(checkout).toBe(value.worktree);
+        return exported;
+      });
+      expect(override.headSha).toBe(exported.headSha);
+      expect(() => readFileSync(join(value.metadata, "vibe-main-sync.json"))).toThrow(/ENOENT/);
+      expect(() => pushMainSync({ context: publisher.context })).toThrow(/no fresh main-sync transaction/);
+    } finally {
+      publisher.finish();
+      if (oldHome === undefined) delete process.env.FLEET_HOME;
+      else process.env.FLEET_HOME = oldHome;
+    }
   });
 });
 

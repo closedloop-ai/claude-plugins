@@ -1,18 +1,22 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
 import { commandReceiptSchema } from "./main-sync-contracts.js";
 import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT, mainComparisonMatches } from "./main-sync-main-comparison.js";
+import { digest } from "./main-sync-state.js";
 import { comparisonBudgetMs, MAIN_BOOTSTRAP_MS, storedRecipe, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 
 const FAILED = /Required validation command failed/;
+const BOOTSTRAP = "#!/usr/bin/env bash\necho bootstrapped\n";
+const TYPE_ERROR = "error TS2322: Type 'string' is not assignable to type 'number'.\n";
 
 /** Puts the failure modes and the canonical bootstrap on the captured main, so main and the session share them. */
-function setup(failures: Record<string, "always" | "session" | "once" | "mixed" | "diagnostic">, bootstrap = "#!/usr/bin/env bash\necho bootstrapped\n") {
+function setup(failures: Record<string, "always" | "session" | "once">, bootstrap = BOOTSTRAP) {
   const value = syncFixture();
   fixtures.push(value);
   value.write("fixture-failures.json", JSON.stringify(failures));
@@ -23,11 +27,36 @@ function setup(failures: Record<string, "always" | "session" | "once" | "mixed" 
   return value;
 }
 
-function validate(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
-  const prepare = value.start("redeploy", purpose);
-  try { expect(invokeSync(value, "prepare", prepare.context).status).toBe(0); } finally { prepare.finish(); }
+function prepare(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
+  const turn = value.start("redeploy", purpose);
+  try { expect(invokeSync(value, "prepare", turn.context).status).toBe(0); } finally { turn.finish(); }
+}
+
+function validateCapturedMain(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
   const source = value.sourceTurn(purpose);
   try { return invokeSync(value, "validate", source.context); } finally { source.finish(); }
+}
+
+function validate(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
+  prepare(value, purpose);
+  return validateCapturedMain(value, purpose);
+}
+
+function readLegacyComparison(branch: string, capturedMain: string) {
+  const dir = mkdtempSync(join(tmpdir(), "main-comparison-logs-"));
+  try {
+    const branchLog = join(dir, "branch.log");
+    const mainLog = join(dir, "main.log");
+    writeFileSync(branchLog, branch);
+    writeFileSync(mainLog, capturedMain);
+    const failed = { exitCode: 1, log: branchLog, sha256: digest(branch) };
+    const argv = ["pnpm", "check:source-gates"];
+    const receipt = commandReceiptSchema.parse({ argv, ...failed, comparison: {
+      classification: "main-preexisting", mainSha: "a".repeat(40), sessionRuns: [failed],
+      main: { outcome: "failed", argv, exitCode: 1, log: mainLog, sha256: digest(capturedMain) },
+    } });
+    return mainComparisonMatches(receipt.comparison!);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 const calls = (file: string) => existsSync(file)
@@ -72,39 +101,40 @@ describe("handoff failures compared against the captured main (operator ruling, 
     } finally { publish.finish(); }
   }, 20000);
 
-  it("matches diagnostics across checkout roots and line movement and reads legacy receipts", () => {
-    const value = setup({ "check:source-gates": "diagnostic" });
-    const result = validate(value, "handoff");
-    expect(result.status, result.stdout).toBe(0);
-    const stored = receipt(value);
-    const command = stored.validation.commands.find((row: { comparison?: unknown }) => row.comparison);
-    expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha: value.git(["rev-parse", "origin/main"]),
-      failures: [{ id: "apps/app/probe.ts > TS2322", assertion: "Type 'string' is not assignable to type 'number'." }] });
-    const publish = value.start("redeploy", "handoff");
-    try {
-      expect(invokeSync(value, "push", publish.context).status).toBe(0);
-      // Before per-failure parsing, an authenticated comparison had only its run logs and main SHA.
-      const legacy = receipt(value);
-      const compared = legacy.validation.commands.find((row: { comparison?: unknown }) => row.comparison).comparison;
-      delete compared.failures;
-      delete compared.sourceRoots;
-      writeFileSync(join(value.metadata, "vibe-main-sync.json"), JSON.stringify(legacy));
-      expect(invokeSync(value, "push", publish.context).status).toBe(0);
-      const legacyLog = compared.sessionRuns[0].log;
-      const diagnostic = "src/a.ts(11,7): error TS2322: Type 'string' is not assignable to type 'number'.\n";
-      writeFileSync(legacyLog, diagnostic + diagnostic);
-      writeFileSync(compared.main.log, diagnostic);
-      expect(mainComparisonMatches(compared)).toBe(false);
-    } finally { publish.finish(); }
-  });
+  describe("prepared handoff with readable failures", () => {
+    let diagnostic: ReturnType<typeof syncFixture>;
+    let mixed: ReturnType<typeof syncFixture>;
 
-  it("keeps a branch-only failure beside an identical main failure", () => {
-    const value = setup({ "check:source-gates": "mixed" });
-    const result = validate(value, "handoff");
-    expect(result.status).toBe(1);
-    expect(String(result.json?.error)).toMatch(/branch-only case does not fail on main/);
-    expect(receipt(value).failedChecks[0].comparison).toMatchObject({
-      classification: "session-caused", mainSha: value.git(["rev-parse", "origin/main"]), main: { outcome: "failed" },
+    beforeAll(() => {
+      const filesOnMain = (mode: "diagnostic" | "mixed") => ({
+        "fixture-failures.json": JSON.stringify({ "check:source-gates": mode }),
+        ".closedloop-ai/loops-setup.sh": BOOTSTRAP,
+      });
+      diagnostic = syncFixture("committed-good", filesOnMain("diagnostic"));
+      prepare(diagnostic, "handoff");
+      mixed = syncFixture("committed-good", filesOnMain("mixed"));
+      prepare(mixed, "handoff");
+    });
+    afterAll(() => { diagnostic?.cleanup(); mixed?.cleanup(); });
+
+    it("admits matching handoff diagnostics across checkout roots and line movement", () => {
+      const result = validateCapturedMain(diagnostic, "handoff");
+      expect(result.status, result.stdout).toBe(0);
+      expect(result.json?.mainSync).toMatchObject({ status: "DONE", publicationReady: true });
+      const stored = receipt(diagnostic);
+      const command = commandReceiptSchema.parse(stored.validation.commands.find((row: { comparison?: unknown }) => row.comparison));
+      expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha: diagnostic.baseCommit,
+        failures: [{ id: "apps/app/probe.ts > TS2322", assertion: "Type 'string' is not assignable to type 'number'." }] });
+      expect(mainComparisonMatches(command.comparison!)).toBe(true);
+    });
+
+    it("keeps a branch-only failure beside an identical main failure", () => {
+      const result = validateCapturedMain(mixed, "handoff");
+      expect(result.status).toBe(1);
+      expect(String(result.json?.error)).toMatch(/branch-only case does not fail on main/);
+      expect(receipt(mixed).failedChecks[0].comparison).toMatchObject({
+        classification: "session-caused", mainSha: mixed.baseCommit, main: { outcome: "failed" },
+      });
     });
   });
 
@@ -162,6 +192,18 @@ describe("handoff failures compared against the captured main (operator ruling, 
     expect(existsSync(join(value.metadata, "main-checkout-calls.jsonl"))).toBe(false);
     expect(receipt(value).failedChecks).toBeUndefined();
   }, 10000);
+});
+
+describe("legacy main comparison receipts", () => {
+  it("admits an authenticated comparison that predates failures and source roots", () => {
+    expect(readLegacyComparison(`/branch/apps/app/probe.ts(15,7): ${TYPE_ERROR}`,
+      `/main/apps/app/probe.ts(4,3): ${TYPE_ERROR}`)).toBe(true);
+  });
+
+  it("rejects a different occurrence count in a legacy comparison", () => {
+    const diagnostic = `src/a.ts(11,7): ${TYPE_ERROR}`;
+    expect(readLegacyComparison(diagnostic + diagnostic, diagnostic)).toBe(false);
+  });
 });
 
 describe("captured-main command and budget", () => {

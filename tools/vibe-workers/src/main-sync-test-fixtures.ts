@@ -31,7 +31,7 @@ export function probeNativeGit(value: Pick<ReturnType<typeof fixture>, "bin" | "
     } };
 }
 
-export function syncFixture(source = "committed-good") {
+export function syncFixture(source = "committed-good", filesOnMain: Record<string, string> = {}) {
   const value = fixture();
   const git = (args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c",
     "user.email=fixture@example.invalid", ...args], { cwd: value.worktree, encoding: "utf8", maxBuffer: 1024 * 1024 }).trim();
@@ -65,7 +65,10 @@ export function referencedLanes() {return [];}
     "desktop-node": { "timeout-minutes": 30, strategy: { matrix: { shard: [1, 2, 3] } } },
     "desktop-renderer": { "timeout-minutes": 30 },
   } }));
+  for (const [file, content] of Object.entries(filesOnMain)) write(file, content);
   git(["add", "."]);
+  const mainFiles = Object.keys(filesOnMain);
+  if (mainFiles.length) git(["add", "-f", "--", ...mainFiles]);
   git(["commit", "-m", "Committed validation fixture"]);
   git(["branch", "main"]);
   const origin = join(value.base, "origin.git");
