@@ -21,6 +21,12 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-15850: Record missing process evidence, capture-budget findings, and low Docker build headroom as advisories and continue. Preserve partial cloud observations and recover missing outcomes on a subsequent validation request.
 - Fleet monitoring reads remote writer status across plugin updates and distinguishes actual test processes from commands that only mention tests.
 
+### vibe-closedloop-provider v1.0.25
+
+#### Fixed
+
+- ISS-14742: Resolve package-relative test diagnostics using the workspace's package declarations.
+
 ### vibe v1.1.165
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 269 words longer than v1.1.164. The count excludes the generated ClosedLoop edition.
