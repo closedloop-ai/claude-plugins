@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.164
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.163. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15825: Main-sync lane discovery accepts Desktop and web surface metadata. Extra fields produce one recorded advisory, while known fields keep their type checks.
+- ISS-14770: Main sync reports the remote command on hosts that bar heavy work, uses a complete fleet route automatically, and tests rejection of partial evidence.
+- ISS-14773: Capture commands resolve tracker keys from the session or owning fleet program. Unbound commands accept portable tracker slugs and GitHub issue numbers.
+- ISS-14783: Cover ignored build outputs and untracked violations at the guardrails gate boundary.
+- Fleetops detects local heavy work from the executable and shell command, so read-only queries and prompts no longer count as test processes.
+
 ### vibe v1.1.163
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 27 words shorter than v1.1.162. The count excludes the generated ClosedLoop edition.
