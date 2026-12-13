@@ -240,14 +240,16 @@ def check_argv(argv):
             return next(rest, "") == {"playwright": "test", "turbo": "run", "dagger": "call"}[program]
         if program == "node":
             for arg in rest:
-                if arg in {"--test", "-m"}:
-                    return arg == "--test"
+                if arg == "--test":
+                    return True
                 if arg in {"-e", "--eval", "-p", "--print"} or arg.startswith(("--eval=", "--print=")):
                     return False
                 if arg in {"-r", "--require", "--import", "--loader", "--experimental-loader"}:
                     next(rest, None)
                 elif not arg.startswith("-"):
-                    return os.path.basename(arg).split(".")[0] in {"vitest", "jest", "tsgo"}
+                    entry = Path(arg)
+                    return (entry.name.split(".")[0] in {"vitest", "jest", "tsgo"}
+                            or entry.parts[-2:] == ("playwright", "cli.js") and next(rest, "") == "test")
             return False
         if program in {"npm", "pnpm", "uv"}:
             for arg in rest:
@@ -265,6 +267,9 @@ def check_argv(argv):
                     argv = list(rest)
                     if argv[:1] == ["--"]:
                         argv = argv[1:]
+                    continue
+                if program == "pnpm" and arg in {"playwright", "turbo", "dagger"}:
+                    argv = [arg, *rest]
                     continue
                 script = next(rest, "") if arg in {"run", "run-script"} else arg
                 return bool(TEST_SCRIPT.fullmatch(script)) or script in DIRECT_RUNNERS

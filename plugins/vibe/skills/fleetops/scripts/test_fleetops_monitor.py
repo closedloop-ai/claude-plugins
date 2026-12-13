@@ -406,7 +406,8 @@ class RemoteDispatchNotLocalLoad(unittest.TestCase):
         runners = [
             "node --test a.test.mjs", "vitest run", "pytest plugins/", "uv run --frozen pytest plugins/",
             "npm --prefix tools/vibe-workers test", "pnpm --filter app test:unit", "pnpm exec vitest run",
-            "turbo run typecheck", "playwright test", "dagger call test",
+            "turbo run typecheck", "pnpm turbo run typecheck", "playwright test", "dagger call test",
+            "node node_modules/playwright/cli.js test",
             "/bin/zsh -lc 'cd /repo && pytest plugins/'", "/bin/sh -c cd /repo && node --test a.test.mjs",
         ]
         for args in reads:

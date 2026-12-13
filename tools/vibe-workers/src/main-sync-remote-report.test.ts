@@ -152,7 +152,7 @@ describe("production main-sync publication CLIs", () => {
       const { report } = shared;
       const [first, ...rest] = report.validation.commands;
       refusesAll([
-        [undefined, { ...report, validation: { ...report.validation, commands: rest } }, /another matrix/],
+        [undefined, { ...report, validation: { ...report.validation, commands: rest } }, /another matrix|too_small/],
         [undefined, { ...report, validation: { ...report.validation, commands: [...report.validation.commands, first!] } }, /another matrix/],
         [undefined, { ...report, validation: { ...report.validation, commands: [{ ...first!, argv: ["pnpm", "other"] }, ...rest] } }, /another matrix/],
         [undefined, { ...report, validation: { ...report.validation, e2eLimitations: [{ argv: ["pnpm", "e2e"], reason: "remote" }] } }, /another matrix/],

@@ -78,12 +78,14 @@ export function discoverRequiredE2eLanes(root: string, receipt: MainSyncReceipt)
   }
   // Validate known fields before reporting producer additions. Only parsed values reach the recipe.
   const selected = discoverySchema.parse(output);
-  const extras = [unknownFields(output, discoverySchema.shape, "lane discovery"),
-    unknownFields(output.desktopHarness, harnessSchema.shape, "Desktop harness"),
+  // Parsing established the input shape, but the original keys remain available here for the advisory.
+  const input = output as z.input<typeof discoverySchema>;
+  const extras = [unknownFields(input, discoverySchema.shape, "lane discovery"),
+    unknownFields(input.desktopHarness, harnessSchema.shape, "Desktop harness"),
     ...selected.commands.map((lane, index) => {
       const label = [lane.dir, lane.script]
         .filter(part => typeof part === "string" && /^[\w@][\w./:@-]{0,99}$/.test(part)).join(" ");
-      return unknownFields(output.commands[index], laneSchema.shape, label || `lane ${index + 1}`);
+      return unknownFields(input.commands[index], laneSchema.shape, label || `lane ${index + 1}`);
     })].filter(Boolean);
   if (extras.length) policyAdvisory({ code: "MAIN_SYNC_LANE_FIELDS_IGNORED", worktree: root,
     found: `Ignored unknown lane discovery fields (${extras.join("; ")})`,
