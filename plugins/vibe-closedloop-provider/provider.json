@@ -285,11 +285,6 @@
           "apps/app/.env.local"
         ],
         "apiRoutes": "^apps/api/app/(.*)/route\\.ts$",
-        "diagnosticRoots": [
-          "packages/app/",
-          "apps/storybook/",
-          "apps/desktop/"
-        ],
         "sharedPrefixes": [
           "packages/app/",
           "packages/design-system/"

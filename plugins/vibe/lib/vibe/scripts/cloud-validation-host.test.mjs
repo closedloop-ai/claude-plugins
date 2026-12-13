@@ -1257,3 +1257,15 @@ test("host failures stay visible without a reporter and remove secrets", () => {
   assert.match(line, /fatal: package download failed/);
   assert.ok(!line.includes(token) && !line.includes("\n") && line.length < 400);
 });
+
+test("ISS-15850 lane launch reports a real child spawn failure as exit 127", async t => {
+  const { scanText } = await import("../../../skills/vibe/scripts/policy-refusal-guard.mjs");
+  const source = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
+  const group = /const LANE_GROUP = [\s\S]+?\}`;/m.exec(source)?.[0];
+  assert.ok(group);
+  assert.deepEqual(scanText("cloud-validation-host.mjs", group).filter(site => site.class === "POLICY"), []);
+  const { directory } = fixture(t);
+  const failed = runLaneGroup(path.join(directory, "missing-program"), [], { cwd: directory, encoding: "utf8" }, { timeout: 1000 });
+  assert.equal(failed.exitCode, 127);
+  assert.match(failed.stderrTail, /ENOENT/);
+});

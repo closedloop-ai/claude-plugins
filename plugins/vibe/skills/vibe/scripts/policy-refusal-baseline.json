@@ -112,42 +112,6 @@
    "reason": "admission record belongs to another request; continuing would bind results to the wrong request"
   },
   {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:2247d777046d",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "in a file freed when the cloud change merged; not converted yet"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:31740031f72c",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "in a file freed when the cloud change merged; not converted yet"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:8a60b1e4289e",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "in a file freed when the cloud change merged; not converted yet"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-environment.mjs:e22eb4fd3b44",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "in a file freed when the cloud change merged; not converted yet"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-host.mjs:06ecc8dba85f",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "in a file freed when the cloud change merged; not converted yet"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-host.mjs:06ecc8dba85f#2",
-   "class": "POLICY",
-   "status": "pending",
-   "reason": "in a file freed when the cloud change merged; not converted yet"
-  },
-  {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-prerequisites.mjs:f974bdd29c23",
    "class": "POLICY",
    "status": "held",

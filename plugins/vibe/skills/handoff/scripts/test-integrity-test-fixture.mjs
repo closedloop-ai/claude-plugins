@@ -25,14 +25,15 @@ export function runnerOutput(proof, source) {
   return lines.join("\n");
 }
 
-export function withReceipt(input, source, mutation = ' void "intentional mutation";') {
+export function withReceipt(input, source, mutation = ' void "intentional mutation";',
+  { output = runnerOutput(input, source), restored = "Test Files 1 passed" } = {}) {
   const hash = value => createHash("sha256").update(value).digest("hex");
-  const proof = { ...input, mutationRun: { ...input.mutationRun, assertionFailure: runnerOutput(input, source) } };
+  const proof = { ...input, mutationRun: { ...input.mutationRun, assertionFailure: output } };
   const old = source.split("\n")[0];
   const mutationEdit = typeof mutation === "string" ? { old, new: `${old}${mutation}` } : mutation;
   const receipt = { candidate: proof.candidate, target: proof.path, command: proof.command,
     mutationExit: proof.mutationRun.exitCode, mutationOutput: proof.mutationRun.assertionFailure,
-    restoredExit: 0, restoredOutput: "Test Files 1 passed", head: proof.commit,
+    restoredExit: 0, restoredOutput: restored, head: proof.commit,
     beforeSha256: hash(source), mutatedSha256: hash(source.split(mutationEdit.old).join(mutationEdit.new)), mutationEdit };
   const name = `fixture-proof-${receiptNumber++}.json`;
   const bytes = JSON.stringify(receipt);
@@ -45,4 +46,9 @@ export function withReceipt(input, source, mutation = ' void "intentional mutati
 export function changedLines(path, source, lineNumbers) {
   const lines = source.split("\n");
   return { file: { path, status: "M", hunks: [{ added: lineNumbers.map((line) => ({ line, text: lines[line - 1] })) }] }, source };
+}
+
+/** Source readers for fixtures with app and package-relative runner frames. */
+export function workspaceRead(read) {
+  return (file) => file === "pnpm-workspace.yaml" ? 'packages: ["apps/*", "packages/*"]' : read(file);
 }
