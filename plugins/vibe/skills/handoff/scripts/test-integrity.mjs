@@ -3,6 +3,7 @@
 // for each changed responsive, absence, card-layout, or null-value assertion. PR facts
 // recomputes the candidates from the final diff, so prose cannot waive one.
 
+import { lineIndex } from "./line-index.mjs";
 import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
@@ -44,10 +45,6 @@ const SHA = /^[a-f0-9]{40}$/;
 function addedLines(file) {
   if (Array.isArray(file?.added)) return file.added;
   return Array.isArray(file?.hunks) ? file.hunks.flatMap((hunk) => hunk.added ?? []) : [];
-}
-
-function lineNumberAt(source, offset) {
-  return source.slice(0, offset).split("\n").length;
 }
 
 function matchingBrace(source, open) {
@@ -94,7 +91,7 @@ function matchingParenthesis(source, open) {
   return -1;
 }
 
-function responsiveStoryCandidates(file, source, changedLines) {
+function responsiveStoryCandidates(file, source, changedLines, lineOf) {
   if (!STORY_FILE.test(file.path)) return [];
   const candidates = [];
   const exported = /\bexport\s+const\s+([A-Z][\w$]*)[^=]*=\s*\{/g;
@@ -105,8 +102,8 @@ function responsiveStoryCandidates(file, source, changedLines) {
     const close = matchingBrace(source, open);
     const block = source.slice(open, close + 1);
     if (!/\bplay\s*:/.test(block)) continue;
-    const start = lineNumberAt(source, match.index);
-    const end = lineNumberAt(source, close);
+    const start = lineOf(match.index);
+    const end = lineOf(close);
     if (!changedLines.some((line) => line.line >= start && line.line <= end)) continue;
     candidates.push(candidate("responsive", file.path, start, name,
       `responsive story ${name} has a changed play`));
@@ -114,13 +111,13 @@ function responsiveStoryCandidates(file, source, changedLines) {
   return candidates;
 }
 
-function responsiveTestCandidates(file, source, changedLines) {
+function responsiveTestCandidates(file, source, changedLines, lineOf) {
   if (STORY_FILE.test(file.path) || !isTestFile(file.path)) return [];
   const ranges = responsiveTestRanges(file.path, source) ?? [];
   if (ranges.length === 0) return [];
   const assertions = ranges.flatMap((range) => {
-    const line = lineNumberAt(source, range.start);
-    const endLine = lineNumberAt(source, range.end);
+    const line = lineOf(range.start);
+    const endLine = lineOf(range.end);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) return [];
     return [{ ...range, line, endLine, column: range.start - source.lastIndexOf("\n", range.start),
       text: source.slice(range.start, range.end).replace(/\s+/g, " ") }];
@@ -213,7 +210,7 @@ function nearby(sourceLines, line, radius = 12) {
 }
 
 /** Locate changed expect/expect.soft calls and their matcher chains without trusting strings or comments. */
-function assertionCalls(source, changedLines) {
+function assertionCalls(source, changedLines, lineOf) {
   const code = codeOnly(source);
   const calls = [];
   for (const match of code.matchAll(/\bexpect(?:\s*\.\s*soft)?(?:\s*<[^>\n]+>)?\s*\(/g)) {
@@ -239,8 +236,8 @@ function assertionCalls(source, changedLines) {
         cursor = methodClose + 1;
       }
     }
-    const line = lineNumberAt(source, match.index);
-    const endLine = lineNumberAt(source, end);
+    const line = lineOf(match.index);
+    const endLine = lineOf(end);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) continue;
     calls.push({ line, endLine, column: match.index - source.lastIndexOf("\n", match.index), start: match.index, end: end + 1,
       text: source.slice(match.index, end + 1).replace(/\s+/g, " ") });
@@ -249,7 +246,7 @@ function assertionCalls(source, changedLines) {
 }
 
 /** Discover complete expect assertions, including positive ones that must not fall through as absence candidates. */
-function parsedAssertions(source, changedLines) {
+function parsedAssertions(source, changedLines, lineOf = lineIndex(source)) {
   const code = codeOnly(source);
   const matches = [];
   for (const match of code.matchAll(/\bexpect(?:\s*\.\s*soft)?\s*\(/g)) {
@@ -266,8 +263,8 @@ function parsedAssertions(source, changedLines) {
     const argument = source.slice(matcherOpen + 1, matcherClose).trim();
     const absence = method === "toHaveCount" ? !negative && argument === "0"
       : ["toBeNull", "toBeHidden"].includes(method) ? !negative : negative;
-    const line = lineNumberAt(source, match.index);
-    const endLine = lineNumberAt(source, matcherClose);
+    const line = lineOf(match.index);
+    const endLine = lineOf(matcherClose);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) continue;
     const column = match.index - source.lastIndexOf("\n", match.index);
     matches.push({ line, column, endLine, method, absence, argument, expectArgument: source.slice(open + 1, close).trim(), start: match.index, end: matcherClose + 1, argumentStart: open + 1, argumentEnd: close,
@@ -321,9 +318,10 @@ export function testIntegrityCandidates(files, read) {
     const source = read(file.path) ?? "";
     const sourceLines = source.split("\n");
     const changedLines = addedLines(file);
-    found.push(...responsiveStoryCandidates(file, source, changedLines));
-    found.push(...responsiveTestCandidates(file, source, changedLines));
-    const parsedMatches = parsedAssertions(source, changedLines);
+    const lineOf = lineIndex(source);
+    found.push(...responsiveStoryCandidates(file, source, changedLines, lineOf));
+    found.push(...responsiveTestCandidates(file, source, changedLines, lineOf));
+    const parsedMatches = parsedAssertions(source, changedLines, lineOf);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
     const helpers = new Map(allAbsenceMatches.map(match => [match, testHelperImplementation(file.path, source, match, read)]));
     const classification = assertedRenderedValues(file.path, source, read);
@@ -365,9 +363,9 @@ export function testIntegrityCandidates(files, read) {
       }
     }
     for (const count of classification?.counts ?? []) {
-      const line = lineNumberAt(source, count.matcher);
-      const start = lineNumberAt(source, count.start);
-      const end = lineNumberAt(source, count.end - 1);
+      const line = lineOf(count.matcher);
+      const start = lineOf(count.start);
+      const end = lineOf(count.end - 1);
       if (!changedLines.some(entry => entry.line >= start && entry.line <= end) || busyStateCount(count.text)
         || !LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, line, 16)}`)) continue;
       const value = !count.rendered && !count.locatorCount;
@@ -436,12 +434,13 @@ function runnerAssertionAt(failure, actualLine, actualColumn, expectedPath, expe
   if (!at) return false;
   const snippet = at.replace(/…$/, "").trim().replace(/;$/, "");
   if (source) {
+    const lineOf = lineIndex(source);
     const responsive = (responsiveTestRanges(expectedPath, source) ?? []).map((range) => ({
-      line: lineNumberAt(source, range.start), endLine: lineNumberAt(source, range.end),
+      line: lineOf(range.start), endLine: lineOf(range.end),
       column: range.start - source.lastIndexOf("\n", range.start), start: range.start, end: range.end,
       text: source.slice(range.start, range.end).replace(/\s+/g, " "),
     }));
-    const candidate = [...assertionCalls(source, [{ line: expectedLine }]), ...responsive].find((match) =>
+    const candidate = [...assertionCalls(source, [{ line: expectedLine }], lineOf), ...responsive].find((match) =>
       match.line === expectedLine && match.column === expectedColumn && match.text === assertionLine);
     const lines = source.split("\n");
     const sourceLine = lines[actualLine - 1];
@@ -514,8 +513,9 @@ function instrumentedStoryAssertion(failure, proof, source, receipt) {
     || runnerFrame && parsedAssertions(source, [{ line: frameLine }]).some((other) => other.line !== line))) return false;
   let story = null;
   let helper = null;
+  const lineOf = lineIndex(source);
   for (const declaration of source.matchAll(NAMED_DECLARATION)) {
-    if (lineNumberAt(source, declaration.index) > line) break;
+    if (lineOf(declaration.index) > line) break;
     story = declaration[1] ?? null;
     helper = declaration[2] ?? declaration[3] ?? null;
   }
@@ -601,7 +601,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
         // A literal edit: String#replace would expand $&, $', $` and $$ in the mutation text.
         const changed = targetSource.split(edit.old).join(edit.new);
         const candidateLine = Number(proof.assertionLocation?.match(/:(\d+):\d+$/)?.[1]);
-        const editLine = lineNumberAt(targetSource, targetSource.indexOf(edit.old));
+        const editLine = targetSource.slice(0, targetSource.indexOf(edit.old)).split("\n").length;
         const column = Number(proof.assertionLocation?.match(/:(\d+)$/)?.[1]);
         const assertionOffset = changed.split("\n").slice(0, candidateLine - 1).join("\n").length
           + (candidateLine > 1 ? 1 : 0) + column - 1;

@@ -5,6 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProvider, git, gitEnv, makeCheckout, makeHome, runNode, seedAlignedDecisionTable, SYMPHONY_PATH_POLICY } from "../../vibe/scripts/test-fixtures.mjs";
+import { scanConventions } from "./guardrails-gate.mjs";
+import { checkOrphanedHookNames } from "./removal-review-rules.mjs";
+import { checkOrphanedTypeMembers } from "./review-gap-rules.mjs";
+import { checkStoryStateCoverage } from "./story-coverage-rules.mjs";
 import { setup } from "./handoff-inventory-test-support.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -53,13 +57,65 @@ test("ISS-14325 the pull-request inventory retains changed-line evidence in a 20
   });
   writeFileSync(path.join(worktree, file), generated + 'useFeatureFlag("after");\n');
   writeFileSync(path.join(worktree, "CHANGELOG.md"), "New release entry.\n" + "A long changelog entry.\n".repeat(48_000));
-  const result = spawnSync(process.execPath, [INVENTORY, "--worktree", worktree, "--phase", "pull-request"], {
+  const result = spawnSync(process.execPath, [INVENTORY, "--worktree", worktree, "--phase", "pull-request", "--report-steps"], {
     cwd: home, env: { ...gitEnv(home), ...bindProvider(home) }, encoding: "utf8", timeout: 10_000,
   });
   assert.ifError(result.error);
+  assert.match(result.stderr, /^inventory step: checkStoryStateCoverage$/m);
   assert.ok(result.stdout, result.stderr);
   const output = JSON.parse(result.stdout);
   assert.deepEqual(output.bundle?.flagKeys?.readInDiff, [{ key: "after", file, line: 200_000 }]);
+
+  // Probe the hand-written scans too. A split of a large source prefix is a deterministic failure,
+  // regardless of how fast the test host is. The trailing marker permits ordinary whole-file splits.
+  const prefix = "// line index fixture\n" + "\n".repeat(199_990);
+  const end = "\n// end of line index fixture\n";
+  const split = String.prototype.split;
+  String.prototype.split = function (separator, limit) {
+    if (separator === "\n" && this.length > 100_000 && this.startsWith("// line index fixture\n") && !this.endsWith(end)) {
+      assert.fail("a diff rule split a large source prefix for a match");
+    }
+    return split.call(this, separator, limit);
+  };
+  try {
+    const mock = 'vi.mock("./one", async () => import("./one"));\nvi.mock("./two", async () => import("./two"));';
+    const testFile = { path: "packages/app/mock.test.ts", status: "M",
+      added: [{ line: 199_992, text: mock.split("\n")[0] }, { line: 199_993, text: mock.split("\n")[1] }] };
+    assert.deepEqual(scanConventions([testFile], () => prefix + mock + end), []);
+
+    const hook = { path: "packages/app/control.ts", status: "M", removed: [{ text: "  return useState(0);" }] };
+    const hooks = (body) => ["First", "Second"].map((name) => 'export function use' + name + '() {\n  return ' + body + ';\n}').join("\n");
+    const hookLines = [];
+    checkOrphanedHookNames([hook], { base: () => hooks("useState(0)"), head: () => prefix + hooks("0") + end },
+      (_rule, _file, line) => hookLines.push(line));
+    assert.deepEqual(hookLines, [199_992, 199_995]);
+
+    const owner = "packages/app/control-types.ts";
+    const typeLines = [];
+    const producer = { ...hook, removed: [{ text: "  missing: 1," }] };
+    checkOrphanedTypeMembers([producer], {
+      wordFiles: (word) => word === "missing" ? [owner] : [],
+      base: () => 'import type { First, Second } from "./control-types";',
+      head: (file) => file === owner ? prefix + "export interface First {\n  missing: number;\n}\nexport interface Second {\n  missing: number;\n}" + end : "",
+    }, (_rule, _file, line) => typeLines.push(line));
+    assert.deepEqual(typeLines, [199_991, 199_994]);
+
+    const history = "catalog/release.ts";
+    const notes = "const entry={version:'1.0.0',notes:['Composites/Table: new, with Default, Single Level and Fixed Order. More detail.']};";
+    const texts = {
+      ".vibe/storybook-rules.json": JSON.stringify({ release: { versionFile: "catalog/package.json", historyFiles: [history] } }),
+      "catalog/package.json": '{"version":"1.0.0"}',
+      [history]: prefix + notes + end,
+      "catalog/table.stories.tsx": "export default {title:'Composites/Table'};export const Default={};",
+    };
+    const historyLines = [];
+    checkStoryStateCoverage([{ path: history, status: "M", added: [], removed: [] }],
+      { head: (file) => texts[file] ?? null, headFiles: Object.keys(texts) },
+      (_rule, _file, line) => historyLines.push(line));
+    assert.deepEqual(historyLines, [199_992, 199_992]);
+  } finally {
+    String.prototype.split = split;
+  }
 });
 
 test("ISS-15186 the inventory reports fixed waits and mouse holds without blocking handoff", t => {

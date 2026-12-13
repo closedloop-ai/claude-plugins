@@ -497,6 +497,7 @@ function rootReference(name, entry) {
 }
 
 function aliasedReference(name, version) {
+  if (version.startsWith("file:")) return { name, version };
   const target = /^((?:@[^/]+\/)?[^/@(]+)@(.+)$/.exec(version.replace(/^npm:/, ""));
   return target ? { name: target[1], version: target[2] } : { name, version };
 }
@@ -508,7 +509,7 @@ function resolvedRefs(block) {
     for (const [name, dep] of nested(category, 6)) {
       const value = entryScalar(dep);
       if (!value) throw new Error("unsupported resolved dependency scalar");
-      if (value && !value.startsWith("link:") && !value.startsWith("file:")) refs.push(aliasedReference(name, value));
+      if (!value.startsWith("link:")) refs.push(aliasedReference(name, value));
     }
   }
   return refs;
@@ -823,7 +824,7 @@ export function lockfileChangesImporterResolution(before, after, roots, { warn =
 }
 
 /** One lockfile document's resolution for `roots`, as one comparable string; throws on a shape it cannot read. */
-export function importerResolution(text, roots, { warn = console.warn } = {}) {
+export function importerResolution(text, roots, { warn = console.warn, localFile = () => {} } = {}) {
   const lock = parseLock(text);
   const parts = ["lockfileVersion", "settings"].map(field => `${field} ${rawBlock(lock.sections.get(field))}`);
   const patchBlock = lock.sections.get("patchedDependencies");
@@ -863,6 +864,7 @@ export function importerResolution(text, roots, { warn = console.warn } = {}) {
   const seen = new Set();
   for (let index = 0; index < refs.length; index++) {
     const ref = refs[index];
+    if (ref.version.startsWith("file:")) localFile(ref.version.slice("file:".length).split("(")[0]);
     // pnpm keys a patch by package or package@version, outside the package and
     // snapshot maps. Only include patches a reachable reference can use.
     for (const patch of [ref.name, `${ref.name}@${ref.version.split("(")[0]}`]) {

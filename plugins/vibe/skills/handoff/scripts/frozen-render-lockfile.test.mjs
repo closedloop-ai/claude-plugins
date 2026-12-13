@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { frozenAffectedStoryFiles, frozenGlobalInputAffectsRender, frozenInputs } from "./frozen-render.mjs";
+import { frozenAffectedStoryFiles, frozenBaseInputDigests, frozenGlobalInputAffectsRender, frozenInputs } from "./frozen-render.mjs";
 import { lockfileChangesImporterResolution } from "./lockfile-manifest.mjs";
 import { run } from "./diff-rules-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
@@ -210,6 +210,44 @@ test("a changed patch contributes to frozen inputs only when its package is reac
   assert.notEqual(unrelatedDigest, digest);
   writeFileSync(path.join(fixture.checkout, LOCKFILE), original);
   assert.equal(frozenInputs(fixture.checkout, fixture.baseSha, [story]), unrelatedDigest);
+});
+
+test("transitive file: packages affect selection and cache only when Storybook can reach them", (t) => {
+  const story = "apps/storybook/stories/one.stories.tsx";
+  const archive = "vendor/ui@2.tgz";
+  const directoryFile = "vendor/theme/src/index.ts";
+  const unused = "vendor/tools.tgz";
+  const original = lockfile()
+    .replace("\npackages:", "\npackages:") // the environment document stays untouched
+    .replace("  tslib@2.8.1:\n    resolution:", [
+      "  'ui@file:" + archive + "':", "    resolution: {integrity: sha512-original, tarball: file:" + archive + "}",
+      "  'theme@file:vendor/theme':", "    resolution: {directory: vendor/theme, type: directory}",
+      "  'tools@file:" + unused + "':", "    resolution: {integrity: sha512-tools, tarball: file:" + unused + "}",
+      "  tslib@2.8.1:", "    resolution:",
+    ].join("\n"))
+    .replace("  tslib@2.8.1: {}", [
+      "  tslib@2.8.1:", "    dependencies:", "      ui: file:" + archive, "      theme: file:vendor/theme",
+      "  'ui@file:" + archive + "': {}", "  'theme@file:vendor/theme': {}", "  'tools@file:" + unused + "': {}",
+    ].join("\n"))
+    .replace("  zod@4.3.6: {}", "  zod@4.3.6:\n    dependencies:\n      tools: file:" + unused);
+  const base = {
+    [story]: 'export default { title: "Composites v1.0/One" };\nexport const Default = {};\n',
+    [LOCKFILE]: original, [archive]: Buffer.from([0, 1, 2]), [directoryFile]: "export const color = 'blue';", [unused]: "original unused",
+  };
+  const originalFixture = run(t, { base, head: {} });
+  const initial = frozenInputs(originalFixture.checkout, originalFixture.baseSha, [story]);
+  const originalCache = frozenBaseInputDigests(originalFixture.checkout, originalFixture.baseSha, [story]).get(story);
+  for (const [file, content, reachable] of [
+    [archive, Buffer.from([0, 1, 3]), true], [directoryFile, "export const color = 'red';", true], [unused, "new unused", false],
+    [LOCKFILE, original.replace("sha512-original", "sha512-new"), true],
+    [LOCKFILE, original.replace("sha512-tools", "sha512-new"), false],
+  ]) {
+    const fixture = run(t, { base, head: { [file]: content } });
+    assert.equal(fixture.blocking.some(({ rule }) => rule === "frozen-render"), reachable, file);
+    assert.equal(frozenInputs(fixture.checkout, fixture.baseSha, [story]) !== initial, reachable, file);
+    const next = run(t, { base: { ...base, [file]: content }, head: {} });
+    assert.equal(frozenBaseInputDigests(next.checkout, next.baseSha, [story]).get(story) !== originalCache, reachable, file);
+  }
 });
 
 test("an unreadable, added, removed or reshaped lockfile counts as a change (ISS-14395)", () => {
