@@ -62,12 +62,12 @@ test("managed Codex reviewer calls come only from its completed App Server turn 
   assert.throws(() => observedCodexTurn({ ...thread, turns: [{ ...thread.turns[0], items: [], itemsView: "notLoaded" }] }, "thread-1", "turn-1"), /no loaded completed/);
 });
 
-test("a managed Codex reviewer names an unapproved graph setup before its receipt can pass", () => {
+test("a managed Codex reviewer names a graph approval refusal and the suggested route", () => {
   const runtime = observedCodexTurn({ id: "thread-1", turns: [{ id: "turn-1", status: "completed", items: [
     { type: "mcpToolCall", server: "closedloop-graph", tool: "code_symbols", status: "failed",
       error: { message: "MCP tool call requires approval, but approval policy is never" } },
   ] }] }, "thread-1", "turn-1");
-  assert.match(codexGraphSetupProblem(runtime, ["mcp__closedloop_graph__code_symbols"]), /Approve the graph read tools.*relaunch/);
+  assert.match(codexGraphSetupProblem(runtime, ["mcp__closedloop_graph__code_symbols"]), /Approve graph reads for any follow-up checks/);
   assert.equal(codexGraphSetupProblem(runtime, ["mcp__other__code_symbols"]), null);
 });
 

@@ -119,6 +119,21 @@ test("AC-1, AC-2, AC-3, AC-6, AC-7: the named read-only managed reviewer yields 
   assert.deepEqual(reviewReceiptProblems([captured], captured.source).problems.filter(problem => problem.startsWith(input.role)), []);
 });
 
+test("keeps the completed Codex review when its granted graph call is denied", async t => {
+  const { input, client, items, runtimeRead } = reviewFixture(t);
+  items[0] = { ...items[0], status: "failed", error: { message: "Graph tool requires approval" } };
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const { report, advisories } = await runManagedReviewer(input, async () => client);
+  assert.equal(advisories[0].code, "GRAPH_EVIDENCE_REQUIRED");
+  assert.match(advisories[0].found, /approval policy/);
+  const accepted = await acceptManagedReviewer({ ...input, report }, runtimeRead);
+  const receipt = JSON.parse(readFileSync(accepted.receipt, "utf8"));
+  assert.equal(receipt.graphStatus, "missing");
+  assert.deepEqual(reviewReceiptProblems([receipt], receipt.source, { roles: [input.role] }).problems, []);
+  assert.ok(stderr.mock.calls.some(({ arguments: [line] }) => line.includes("Warning [GRAPH_EVIDENCE_REQUIRED]")));
+  assert.match(readFileSync(path.join(input.worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8"), /GRAPH_EVIDENCE_REQUIRED/);
+});
+
 // ISS-14552 receipt hardening moved to ISS-14476 (AC-88): handoff replay, capture and cached publication.
 async function acceptedReceipt(t) {
   const fixture = reviewFixture(t);

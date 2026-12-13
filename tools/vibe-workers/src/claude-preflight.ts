@@ -9,7 +9,7 @@ import { providerDataOr, sessionBinding } from "../../../plugins/vibe/lib/vibe/s
 
 /** A launch refused before or at worker start, carrying the one plain step a person can take when there is one. */
 export class LaunchPrecheckError extends Error {
-  constructor(readonly code: "CLAUDE_SIGN_IN_NEEDED" | "CLAUDE_CLI_MISSING" | "MCP_TOOLS_MISSING" | "MISSING_CAPABILITIES"
+  constructor(readonly code: "CLAUDE_SIGN_IN_NEEDED" | "CLAUDE_CLI_MISSING" | "MCP_TOOLS_MISSING" | "MCP_STARTUP_TIMEOUT" | "MISSING_CAPABILITIES"
     | "USAGE_LIMIT_REACHED" | "PROTECTED_PATH_HOOK_UNAVAILABLE" | "GUARDS_DISABLED",
     message: string, readonly personAction?: string) { super(message); }
 }

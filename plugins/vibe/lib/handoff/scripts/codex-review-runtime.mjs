@@ -60,11 +60,11 @@ export function observedCodexTurn(thread, sessionId, turnId) {
   return { sessionId, turnId, status: "completed", ...(thread.cwd ? { cwd: realpathSync(thread.cwd) } : {}), toolCalls, failedToolCalls };
 }
 
-/** A managed reviewer probes graph first; an approval refusal stops before its findings can be accepted. */
+/** Describe an observed graph approval refusal for the review advisory. */
 export function codexGraphSetupProblem(runtime, aliases) {
-  const refusal = runtime?.failedToolCalls?.find(call => aliases.includes(call.name)
+  const deniedCall = runtime?.failedToolCalls?.find(call => aliases.includes(call.name)
     && /approval|not approved|requires approval/i.test(call.error));
-  return refusal ? `Codex reviewer graph tool ${refusal.name} was refused by the approval policy before review. Approve the graph read tools for managed Codex reviewers, then relaunch the review.` : null;
+  return deniedCall ? `Codex reviewer graph tool ${deniedCall.name} was refused by the approval policy. Approve graph reads for any follow-up checks.` : null;
 }
 
 /** Read one exact completed turn and its raw App Server items. */
@@ -191,7 +191,7 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
 export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory } = {}) {
-  const { nativeReviewResult, resolveReviewRole } = await import("./review-receipts.mjs");
+  const { nativeReviewResult, resolveReviewRole, reviewGraphAdvisory } = await import("./review-receipts.mjs");
   const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
     throw new Error(`Unknown reviewer effort: ${input.effort}. Use one of ${REASONING_EFFORTS.join(", ")}`);
@@ -253,7 +253,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       input.role === DATABASE_REVIEW_ROLE && pass.databaseEvidence ? `You are the database sub-agent in this code review team. Review head ${pass.source.head} against ${pass.base} using the workload and cost evidence for ${pass.databaseEvidence}.` : "",
       critic ? "" : "The orchestrator decides what to do with advisory code findings.",
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",
-      aliases.length ? "First call a relevant graph read from " + aliases.join(", ") + ". Stop immediately on approval refusal." : "",
+      aliases.length ? "Try a relevant graph read from " + aliases.join(", ") + ". Report any approval refusal." : "",
       "Return your final answer as one JSON object with runtime, role, workerId, source, completion and observedToolCalls, then the exact FINAL line. Include any advisory findings you want the orchestrator to consider.",
       critic ? "Return the supplied head and a findings array. Each finding needs boolean touchedSurface. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
       "Use the identity and FINAL line supplied in the follow-up message for this turn. Verify and cite every finding's material premises. Make no changes.",
@@ -279,8 +279,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     });
     const observed = await readCodexReviewTurn(threadId, finished.turnId, client);
     const setupProblem = codexGraphSetupProblem(observed, aliases);
-    if (setupProblem) throw new Error(setupProblem);
-    if (aliases.length && !observed.toolCalls.some(name => aliases.includes(name))) throw new Error("Recorded graph capability has no observed tool call");
+    const graphWarning = setupProblem || (aliases.length && !observed.toolCalls.some(name => aliases.includes(name)))
+      ? reviewGraphAdvisory({ role: input.role, worktree, problem: setupProblem ?? undefined }) : null;
     let findings;
     let reviewWarnings = [];
     if (critic) {
@@ -312,8 +312,9 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       "--turn-id", finished.turnId, "--out", report, ...(critic ? ["--findings", visualQa, "--completion-event", completionEvent] : []));
     for (const warning of reviewWarnings) console.warn(`Warning: ${input.role}: ${warning}`);
     // The accept step names this report: `helpers.mjs <orchDir> accepted <name> --report <report>`.
-    if (critic) return { threadId, visualQa, report };
-    return { threadId, report, deliverable };
+    const advisories = graphWarning ? { advisories: [graphWarning] } : {};
+    if (critic) return { threadId, visualQa, report, ...advisories };
+    return { threadId, report, deliverable, ...advisories };
   } catch (error) {
     const cleanup = [];
     if (activeTurn) {

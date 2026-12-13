@@ -1,7 +1,7 @@
 // The receiving half of a cloud dispatch (cloud-worker.mjs): bring a completed result into the Vibe worktree (by
 // `import`, or by git with `import-from-git`), complete a receipt from its verified cloud commit when poll could not
-// (`complete-from-commit`), and hold PR progression until the import witness, handoff gate and independent review
-// match. cloud-worker.mjs re-exports every entry point here and owns the CLI.
+// (`complete-from-commit`), and verify the import witness for PR progression.
+// Handoff and independent review coverage are advisory. cloud-worker.mjs re-exports every entry point here and owns the CLI.
 
 import { defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
@@ -12,10 +12,12 @@ import { firstLine } from "./captured-json.mjs";
 import { readSessionRecord } from "./session-record.mjs";
 import { readReviewReceipts, gatePath, handoffGateProblem } from "../../handoff/scripts/handoff-gate-check.mjs";
 import { decisionTableProblems } from "../../handoff/scripts/decision-table-gate.mjs";
-import { reviewReceiptProblems, verifiedReviewModel } from "../../handoff/scripts/review-receipts.mjs";
+import { REVIEW_ROLES, reviewReceiptProblems, verifiedReviewModel } from "../../handoff/scripts/review-receipts.mjs";
 import { provenanceProblem } from "./cloud-repository.mjs";
 import { claudeRunState, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
-import { FABLE_REVIEW_MODELS } from "./review-models.mjs";
+import { writeAtomic } from "./owned-state.mjs";
+import { policyAdvisory } from "./policy-advisory.mjs";
+import { FABLE_REVIEW_MODELS, isDefaultClaudeReviewModel } from "./review-models.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
 import { findRun } from "./cloud-validation-admission.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
@@ -165,11 +167,23 @@ export function importFromGit(request, receipt, { commit, confirm = false, run =
 function reviewRuntimes(worktree) {
   const handoff = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
   const receipts = readReviewReceipts(handoff.receipts);
-  const { problems } = reviewReceiptProblems(receipts, sourceIdentity(worktree), { worktree, reusableRoles: new Set(handoff.reviewCarry ?? []) });
-  if (problems.length) throw new Error(problems.join("; "));
-  return receipts.map((receipt) => {
-    return { runtime: receipt.runtime, model: verifiedReviewModel(receipt), identities: [receipt.sessionId, receipt.workerId].filter(Boolean) };
-  });
+  const source = sourceIdentity(worktree);
+  const reusableRoles = new Set(handoff.reviewCarry ?? []);
+  const reports = [];
+  const problems = [];
+  for (const receipt of receipts) {
+    if (!REVIEW_ROLES.includes(receipt.role)) continue;
+    const verification = reviewReceiptProblems([receipt], source, { worktree, roles: [receipt.role], reusableRoles });
+    if (verification.problems.length) {
+      problems.push(...verification.problems);
+      continue;
+    }
+    const model = verifiedReviewModel(receipt);
+    reports.push({ runtime: receipt.runtime, model, optedIn: FABLE_REVIEW_MODELS.includes(model)
+      && verifiedReviewModel(receipt, { requireOptIn: true }) === model, identities: [receipt.sessionId, receipt.workerId].filter(Boolean) });
+  }
+  if (!reports.length && problems.length) throw new Error(problems.join("; "));
+  return reports;
 }
 
 /** Every identity the session's persistent writer has had, so its own review never counts as independent. */
@@ -180,17 +194,51 @@ function writerIdentities(worktree) {
   return [ledger.workerId, ...(ledger.migrations ?? []).map((item) => item?.previous?.workerId)].filter(Boolean);
 }
 
-/**
- * A Claude import needs a Codex review or a review whose trace proves the Fable 5.2 model (operator ruling, 2026-11-11:
- * "Accept a Fable review instead"), neither from the session's writer; a Codex import still needs Claude.
- */
+/** Recognize evidence from a different writer identity under the shared reviewer model policy. */
 function independentReviewProblem(worktree, provider, reviews) {
-  const found = reviews(worktree);
-  if (provider !== "claude") return found.some((review) => review.runtime === "claude") ? null : "independent claude review is missing";
   const writer = new Set(writerIdentities(worktree));
-  const accepted = found.some((review) => (review.runtime === "codex" || (review.runtime === "claude" && FABLE_REVIEW_MODELS.includes(review.model)))
-    && !(review.identities ?? []).some((identity) => writer.has(identity)));
-  return accepted ? null : `independent codex or Fable 5.2 (${FABLE_REVIEW_MODELS.join(" or ")}) review is missing`;
+  const found = reviews(worktree).filter((review) => !(review.identities ?? []).some((identity) => writer.has(identity)));
+  if (provider !== "claude") return found.some((review) => review.runtime === "claude"
+    && (!FABLE_REVIEW_MODELS.includes(review.model) || review.optedIn === true)) ? null : "independent Claude review is missing";
+  const accepted = found.some((review) => review.runtime === "codex" || (review.runtime === "claude"
+    && (isDefaultClaudeReviewModel(review.model) || (review.optedIn === true && FABLE_REVIEW_MODELS.includes(review.model)))));
+  return accepted ? null : "independent Codex, Opus or explicitly opted-in Fable review is missing";
+}
+
+/** Report missing publication evidence while leaving provider and source identity checks to the caller. */
+function cloudHandoffEvidence(worktree, provider, { base, bodyFile, title, gate, reviews, priorGate }) {
+  const advisories = [];
+  let handoffGateSha256;
+  const warn = (code, found, suggest) => advisories.push(policyAdvisory({ code, found, suggest, worktree }));
+  try {
+    const problem = gate(worktree, { base, bodyFile, title });
+    if (problem) warn("CLOUD_HANDOFF_EVIDENCE", problem, "record handoff evidence for the current source when available");
+    else {
+      handoffGateSha256 = sha256(readFileSync(gatePath(worktree)));
+      if (priorGate && priorGate !== handoffGateSha256) {
+        warn("CLOUD_HANDOFF_EVIDENCE", "handoff evidence changed since import refresh", "refresh the import witness with the current handoff evidence");
+      }
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    warn("CLOUD_HANDOFF_EVIDENCE", "handoff gate has not passed", "record handoff evidence for the current source when available");
+  }
+  let reviewProblem;
+  try { reviewProblem = independentReviewProblem(worktree, provider, reviews); }
+  catch (error) {
+    reviewProblem = error?.code === "ENOENT" ? "independent review evidence is missing"
+      : `independent review evidence could not be verified: ${firstLine(error.message)}`;
+  }
+  if (reviewProblem) warn("CLOUD_INDEPENDENT_REVIEW", reviewProblem, "capture independent review evidence for the current source when available");
+  return { handoffGateSha256, advisories };
+}
+
+/** The import tree can be committed locally without changing its content identity. */
+function matchesImportSource(worktree, witness, source) {
+  if (witness.reviewedSource) return sameSource(witness.reviewedSource, source);
+  const imported = witness.importedSource;
+  return imported.treeSha256 === source.treeSha256
+    && (imported.head === source.head || git(worktree, ["merge-base", imported.head, source.head]) === imported.head);
 }
 function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
   return receipt.status === "completed" && witness.schema === "vibe.cloud-import/1" && witness.ticket === ticket
@@ -335,7 +383,7 @@ export function verifyCloudImportPlacement(worktree, ticket, requestFile, laneRe
   return { worktree: path.resolve(worktree), requestFile: path.resolve(requestFile), laneReceiptName, taskId: receipt.taskId };
 }
 
-/** Bind the cloud import to the exact source that passed the existing local handoff gate. */
+/** Refresh the exact-source witness when handoff evidence exists, preserving usable imports without it. */
 export function refreshImportWitness(worktree, { bodyFile, title, base = defaultBranchName((...args) => git(worktree, args)), gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
   const record = readSessionRecord(worktree);
   if (!record?.liveTicket) throw new Error("cloud import requires a Vibe ticket");
@@ -345,18 +393,20 @@ export function refreshImportWitness(worktree, { bodyFile, title, base = default
   const receiptBytes = readFileSync(receiptFile);
   const receipt = JSON.parse(receiptBytes);
   if (!importMatchesReceipt(witness, receipt, record.liveTicket, receiptBytes)) throw new Error("cloud import witness does not match the completed provider result");
-  verifyAuthor(worktree, "HEAD", record.operator);
-  const problem = gate(worktree, { base, bodyFile, title });
-  if (problem) throw new Error(`cloud import cannot refresh: ${problem}`);
-  const missing = independentReviewProblem(worktree, witness.provider, reviews);
-  if (missing) throw new Error(`cloud import cannot refresh: ${missing}`);
-  const updated = { ...witness, reviewedSource: sourceIdentity(worktree), handoffGateSha256: sha256(readFileSync(gatePath(worktree))), reviewedAt: new Date().toISOString() };
-  writeFileSync(importWitnessPath(worktree), `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
-  return updated;
+  const current = sourceIdentity(worktree);
+  verifyAuthor(worktree, current.head, record.operator);
+  const { handoffGateSha256, advisories } = cloudHandoffEvidence(worktree, witness.provider, { base, bodyFile, title, gate, reviews });
+  if (!sameSource(current, sourceIdentity(worktree)) || (!handoffGateSha256 && !matchesImportSource(worktree, witness, current))) {
+    throw new Error("cloud import witness is stale for the current source");
+  }
+  if (!handoffGateSha256) return { ...witness, advisories };
+  const updated = { ...witness, reviewedSource: current, handoffGateSha256, reviewedAt: new Date().toISOString() };
+  writeAtomic(importWitnessPath(worktree), updated);
+  return { ...updated, advisories };
 }
 
-/** PR-hook admission for cloud work; ordinary Vibe sessions have no cloud receipt. */
-export function cloudPrProblem(worktree, { base = defaultBranchName((...args) => git(worktree, args)), bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
+/** Check cloud result identity and report advisory handoff coverage. */
+export function cloudPrProblem(worktree, { base = defaultBranchName((...args) => git(worktree, args)), bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes, advisories = [] } = {}) {
   try {
     const record = readSessionRecord(worktree);
     const ticket = record?.liveTicket;
@@ -375,12 +425,13 @@ export function cloudPrProblem(worktree, { base = defaultBranchName((...args) =>
     }
     const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
     if (!importMatchesReceipt(witness, receipt, ticket, receiptBytes)) return "cloud import witness does not match the completed provider result";
-    if (!witness.reviewedSource || !sameSource(witness.reviewedSource, sourceIdentity(worktree))) return "cloud import witness is stale for the current source; refresh after handoff";
-    if (witness.handoffGateSha256 !== sha256(readFileSync(gatePath(worktree)))) return "cloud import witness is stale for the handoff gate";
-    verifyAuthor(worktree, "HEAD", record.operator);
-    const problem = gate(worktree, { base, bodyFile, title });
-    if (problem) return problem;
-    return independentReviewProblem(worktree, receipt.provider, reviews);
+    const current = sourceIdentity(worktree);
+    if (!matchesImportSource(worktree, witness, current)) return "cloud import witness is stale for the current source; refresh after handoff";
+    verifyAuthor(worktree, current.head, record.operator);
+    advisories.push(...cloudHandoffEvidence(worktree, receipt.provider, { base, bodyFile, title, gate, reviews,
+      priorGate: witness.handoffGateSha256 }).advisories);
+    if (!sameSource(current, sourceIdentity(worktree))) return "cloud import witness is stale for the current source; refresh after handoff";
+    return null;
   } catch (error) { return `cloud PR readiness could not be verified: ${firstLine(error?.message ?? error)}`; }
 }
 
@@ -448,14 +499,15 @@ export function retireUncreatedDispatch(request, { confirm = false, remote, now 
   return retired;
 }
 
-/** Refuse PR progression until author, independent review and final handoff evidence match. */
+/** Return readiness for the matching provider result with any handoff coverage advisories. */
 export function readyForPr(request, { bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes, receiptReader = readReceipt } = {}) {
   const record = requireVibeSession(request.worktree, request.ticket);
   request = hydrateCloudRequest(request, { requireCurrentSource: false });
   verifyRepository(request.worktree, request.repository);
   const receipt = receiptReader(request.worktree, request.ticket);
   if (receipt.provider !== request.provider || receipt.requestDigest !== requestDigest(request) || receipt.status !== "completed") throw new Error("PR refused: completed matching cloud receipt is missing");
-  const problem = cloudPrProblem(request.worktree, { bodyFile, title, gate, reviews });
-  if (problem) throw new Error(`PR refused: ${problem}`);
-  return { ready: true, branch: record.branch };
+  const advisories = [];
+  const problem = cloudPrProblem(request.worktree, { bodyFile, title, gate, reviews, advisories });
+  if (problem) throw new Error(problem);
+  return { ready: true, branch: record.branch, advisories };
 }

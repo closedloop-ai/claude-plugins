@@ -1,6 +1,6 @@
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -14,7 +14,7 @@ import { readDefinition } from "./definition.js";
 import { acquireRecordTurnAt, attachClaudeProcess, bindTakeoverWriter, changeWriter, checkoutLocation, markClaudeStarted, readWriterSummary, recordedWriterRoot,
   readWriterUpgradeEvidence, registerWriter, writerUpgradeCompatible } from "./ledger.js";
 import { AgentRootError, installedPluginRoot, readPluginManifest, resolveAgentRoot } from "./plugin-root.js";
-import { graphCalls, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/scripts/review-receipts.mjs";
+import { graphCalls, reviewGraphAdvisory, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/scripts/review-receipts.mjs";
 import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-tool-names.mjs";
 import { pluginScriptProblems } from "../../../plugins/vibe/lib/vibe/scripts/plugin-script-references.mjs";
 import { assembleProviderText, boundWith, connectionLabel, ProviderBroken, providerProbeProblem, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
@@ -32,6 +32,8 @@ import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./cl
 import { WorkerRefusal } from "./worker-refusal.js";
 import { isCodeReviewRole } from "../../../plugins/vibe/lib/handoff/scripts/code-review-roles.mjs";
 import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { FABLE_REVIEW_MODELS } from "../../../plugins/vibe/lib/vibe/scripts/review-models.mjs";
+import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
 import { deferredPolicyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
@@ -66,7 +68,7 @@ type LaunchInput = z.infer<typeof launchSchema>;
 type Definition = ReturnType<typeof readDefinition>;
 const resultSchema = z.object({ type: z.literal("result"), session_id: z.string().uuid(),
   is_error: z.boolean().optional(), result: z.string().max(256 * 1024).optional(),
-  structured_output: z.unknown().optional(),
+  structured_output: z.unknown().optional(), permission_denials: z.unknown().optional(),
 }).passthrough();
 const initSchema = z.object({ type: z.literal("system"), subtype: z.literal("init"), tools: z.array(z.string()),
   mcp_servers: z.array(z.object({ name: z.string(), status: z.string() }).passthrough()).optional() }).passthrough();
@@ -159,8 +161,8 @@ class PendingMcpError extends Error {
 /** The connections that never left pending, carried to the result so the caller knows which one to check. */
 class McpStillPendingError extends LaunchPrecheckError {
   constructor(readonly pendingConnections: string[], attempts: number, waitedMs: number) {
-    super("MCP_TOOLS_MISSING", `The worker's granted connections stayed pending during bounded startup: ${pendingConnections.join(", ") || "unknown"}`
-      + ` (still pending after ${attempts} launch attempt${attempts === 1 ? "" : "s"} over ${Math.round(waitedMs / 1000)} s; check that connection, then relaunch)`);
+    super("MCP_STARTUP_TIMEOUT", `The worker timed out waiting for its granted MCP connections: ${pendingConnections.join(", ")}`
+      + ` (still pending after ${attempts} launch attempt${attempts === 1 ? "" : "s"} over ${Math.round(waitedMs / 1000)} s).`);
   }
 }
 
@@ -574,22 +576,32 @@ export async function runWorker(rawInput: unknown) {
     if (reviewCriteria && output.data) output.data = reviewQuestions(output.data, reviewCriteria);
     if (output.sessionId !== workerId) throw new Error("Claude returned a different session identity; no fresh fallback is permitted");
     const endingReviewSource = reviewSource ? reviewSourceIdentity(definition.root, place.root) : undefined;
+    const advisories: ReturnType<typeof reviewGraphAdvisory>[] = [];
     if (reviewSource && JSON.stringify(endingReviewSource) !== JSON.stringify(reviewSource)) {
-      throw new WorkerRefusal("REVIEWER_SOURCE_CHANGED",
-        `Reviewer source changed during its read-only turn from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}. Finish preparing the source before the code review team starts.`);
+      advisories.push(policyAdvisory({ code: "REVIEWER_SOURCE_CHANGED", worktree: place.root,
+        found: `Reviewer source changed from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}`,
+        suggest: "keep this review for its starting tree and review subsequent changes if needed" }));
     }
     const graphCapabilities = input.capabilities.filter((capability) => capability.service === "graph" && capability.access === "read");
     const graphToolAliases = [...new Set(graphCapabilities.flatMap((capability) => mcpToolAliases(capability.name)))];
-    if (input.agentName === "vibe-storybook-decomposer" && output.status === "DONE" && graphToolAliases.length > 0
-      && graphCalls({ graphToolAliases }, reviewTraceFacts(readFileSync(tracePath, "utf8"))).length === 0) {
-      throw new WorkerRefusal("GRAPH_EVIDENCE_REQUIRED", "Storybook decomposition had read-only graph tools but made no graph call. Relaunch with the same inputs and use the granted graph before returning DONE.");
+    const reviewTrace = reviewSource && output.status === "DONE" ? readFileSync(tracePath) : undefined;
+    if (reviewTrace) {
+      const facts = reviewTraceFacts(reviewTrace.toString("utf8"));
+      if (facts.sessionId !== workerId) throw new Error("Claude trace returned a different session identity");
+      if (graphToolAliases.length > 0 && graphCalls({ graphToolAliases }, facts).length === 0) {
+        advisories.push(reviewGraphAdvisory({ role: input.agentName, worktree: place.root }));
+      }
     }
+    const reviewModelOptIn = input.model ?? input.reviewModel;
     if (operationContext && isPublisherContext(input)) checkPreparationResult(output, place.dir, input, operationContext.lease);
     checkPreviewResult(input, output, definition.root, place.root);
     if (persistent && lease) changeWriter("finish", { worktree: input.worktree, workerId, requestId: input.requestId,
       lease, status: output.status, resultSummary: output.summary });
     const result = { ...output, runtime: "claude", agentName: input.agentName, ...(reviewSource ? { source: reviewSource, worktree: realpathSync(place.root), reviewPass: input.reviewPass } : {}),
       ...(reviewCriteria ? { reviewCriteria } : {}),
+      ...(advisories.length ? { advisories } : {}),
+      ...(reviewTrace ? { traceSha256: createHash("sha256").update(reviewTrace).digest("hex") } : {}),
+      ...(reviewSource && reviewModelOptIn && FABLE_REVIEW_MODELS.includes(reviewModelOptIn) ? { reviewModelOptIn } : {}),
       ...(takeover ? { takeover } : {}),
       graphToolIdentities: graphCapabilities.map((capability) => mcpToolIdentity(capability.name)),
       graphToolAliases,
@@ -613,6 +625,11 @@ export async function runWorker(rawInput: unknown) {
     const failure = error instanceof WorkerRefusal && error.code === "STRUCTURED_OUTPUT_RETRY_EXHAUSTED" && input.mode === "record"
       ? { code: "RECORD_RESULT_UNVERIFIED", summary: "The record turn's final status failed structured output validation. Its write may have succeeded. Do not repeat the write; perform read-only reconciliation of the ticket and session record, then continue from the verified state." }
       : safeFailure(error, input);
+    if (failure.code === "MCP_STARTUP_TIMEOUT") {
+      failure.summary += persistent
+        ? ` Retry request ${input.requestId} with continuation once the connections are ready.`
+        : ` Retry the same ${input.agentName} work with fresh input and a new requestId once the connections are ready.`;
+    }
     if (!persistent && failure.code === "TURN_TIMEOUT") {
       failure.summary = `Read-only role ${input.agentName} timed out. Relaunch that same role fresh with a new requestId and input; reviewer turns cannot be continued.`;
     }
@@ -696,10 +713,13 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
       if (timer) killTimer = timer;
     };
     const onSignal = () => stop(new Error("Owned worker turn canceled"));
+    let awaitingRetryInit = startupTimeoutMs !== null;
+    const startupExpired = () => new LaunchPrecheckError("MCP_STARTUP_TIMEOUT", "The worker timed out before reporting its granted tools");
     // The brief is already piped. An observed init with missing grants stops the child; pending grants may retry.
     const checkInit = (event: unknown) => {
       const init = initSchema.safeParse(event);
       if (!init.success) return;
+      awaitingRetryInit = false;
       if (initTimer) clearTimeout(initTimer);
       const missing = missingMcpTools(init.data.tools, granted);
       if (missing.length) {
@@ -716,7 +736,7 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     process.once("SIGTERM", onSignal);
     process.once("SIGINT", onSignal);
     // The validation envelope is derived for wall-clock lanes, so it keeps counting tool time.
-    const cap = createTurnCap(timeoutMs, (reason) => stop(new Error(reason === "tool"
+    const cap = createTurnCap(timeoutMs, (reason) => stop(awaitingRetryInit ? startupExpired() : new Error(reason === "tool"
       ? "Owned worker turn exceeded its deadline: one tool call ran past the step cap"
       : "Owned worker turn exceeded its deadline")));
     const trackTools = (event: unknown) => {
@@ -726,8 +746,7 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
       const finished = toolResultEventSchema.safeParse(event);
       if (finished.success) for (const block of finished.data.message.content) if (block.type === "tool_result" && block.tool_use_id) cap.toolFinished(block.tool_use_id);
     };
-    const initTimer = armMcpInitWatchdog(startupTimeoutMs, () => stop(new LaunchPrecheckError(
-      "MCP_TOOLS_MISSING", "The worker did not report its granted tools during bounded startup")));
+    const initTimer = armMcpInitWatchdog(startupTimeoutMs, () => stop(startupExpired()));
     child.once("spawn", () => {
       try { if (child.pid) attach(child.pid); }
       catch { stop(new Error("Unable to bind the owned process to its writer turn")); }
@@ -737,13 +756,14 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > 8 * 1024 * 1024) { stop(new Error("Worker trace exceeds its bounded limit")); return; }
-      try { writeSync(trace, chunk); }
-      catch { stop(new Error("Unable to preserve private worker trace")); return; }
       lines += decoder.write(chunk);
       let end = lines.indexOf("\n");
       while (end >= 0) {
         const line = lines.slice(0, end);
         lines = lines.slice(end + 1);
+        // Write whole records so stderr cannot split a stdout event in the saved trace.
+        try { writeSync(trace, line + "\n"); }
+        catch { stop(new Error("Unable to preserve private worker trace")); return; }
         try {
           const event: unknown = capturedJson(line);
           checkInit(event);
@@ -781,6 +801,11 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     child.on("close", (code) => {
       releaseTimers();
       if (cleanupRefused) return;
+      const tail = lines + decoder.end();
+      if (tail) {
+        try { writeSync(trace, `${JSON.stringify({ type: "stdout_tail", text: tail })}\n`); }
+        catch { failed ??= new Error("Unable to preserve private worker trace"); }
+      }
       finishOwnedGroup(child).then(() => {
         if (authFailed && !(failed instanceof LaunchPrecheckError)) {
           reject(new LaunchPrecheckError("CLAUDE_SIGN_IN_NEEDED", "Claude refused the stored sign-in", SIGN_IN_PERSON_ACTION));
@@ -804,12 +829,22 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
           if (!parsed.success) throw new WorkerRefusal("WORKER_RESULT_SCHEMA_INVALID",
             `The worker returned an invalid compact status object: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "result"} ${issue.message}`).join("; ")}`);
           const result = parsed.data;
-          resolve({ ...result, sessionId: final.session_id, ...(rateLimit ? { rateLimit } : {}) });
+          const permissionDenials = deniedToolDetails(final.permission_denials);
+          resolve({ ...result, sessionId: final.session_id, ...(rateLimit ? { rateLimit } : {}),
+            ...(permissionDenials ? { permissionDenials } : {}) });
         } catch (error) { reject(error); }
       }, reject);
     });
     child.stdin.end(`${input}\n`);
   });
+}
+
+/** Keep only bounded tool names and counts. Tool inputs can contain private data. */
+function deniedToolDetails(denials: unknown) {
+  if (!Array.isArray(denials) || !denials.length) return undefined;
+  const names = denials.map((denial) => denial?.tool_name)
+    .filter((name): name is string => typeof name === "string" && /^[\w.-]{1,256}$/.test(name));
+  return { count: denials.length, tools: [...new Set(names)].slice(0, 32) };
 }
 
 /** Retry only a pending MCP init, after owned cleanup, under the same worker identity and deadline. */
@@ -831,6 +866,9 @@ async function launchProcess(args: string[], granted: readonly string[], cwd: st
         budget.turnTimeoutMs, readinessDeadline === null ? null : budget.startupTimeoutMs,
         trace, allowCredits, attach, excludeToolWait, agentName);
     } catch (error) {
+      if (lastPending && error instanceof LaunchPrecheckError && error.code === "MCP_STARTUP_TIMEOUT") {
+        throw new McpStillPendingError(lastPending.servers, attempts, Date.now() - started);
+      }
       if (!(error instanceof PendingMcpError)) throw error;
       lastPending = error;
       readinessDeadline ??= Math.min(turnDeadline, Date.now() + MCP_READINESS_WINDOW_MS);

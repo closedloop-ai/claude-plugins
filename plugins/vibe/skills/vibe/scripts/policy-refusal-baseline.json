@@ -38,11 +38,6 @@
    "reason": "scratch start verifies a carried lease so two machines do not own one scratch area"
   },
   {
-   "key": "plugins/vibe/lib/handoff/scripts/codex-review-runtime.mjs:724e2859b9ed",
-   "class": "ERROR",
-   "reason": "reports that Codex's approval policy refused a tool; names the failed step"
-  },
-  {
    "key": "plugins/vibe/lib/handoff/scripts/proof-acceptance.mjs:cf5e0cf93752",
    "class": "USAGE",
    "reason": "argument shape of --ruling"
@@ -63,12 +58,6 @@
    "key": "plugins/vibe/lib/vibe/scripts/cloud-account-pin.mjs:5b17c3b1a35d",
    "class": "ERROR",
    "reason": "the child `claude auth status` failed"
-  },
-  {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-import.mjs:45e2252577e0",
-   "class": "POLICY",
-   "status": "held",
-   "reason": "PR import requires a matching completed cloud receipt; converting would publish unvalidated work as validated"
   },
   {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-import.mjs:76e4005a44d6",

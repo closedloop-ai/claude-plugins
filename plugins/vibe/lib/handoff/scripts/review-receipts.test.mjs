@@ -40,7 +40,7 @@ function gateReceipts(worktree) {
   });
 }
 
-test("review receipts require launcher roles, completion identity and graph use while findings remain advisory", () => {
+test("review receipts require launcher identity and keep missing graph evidence advisory", (t) => {
   const worktree = mkdtempSync(path.join(tmpdir(), "review-receipts-"));
   execFileSync("git", ["init", "-q", "-b", "vibe/example", worktree]);
   writeFileSync(path.join(worktree, "app.txt"), "source\n");
@@ -101,8 +101,19 @@ test("review receipts require launcher roles, completion identity and graph use 
   writeFileSync(receipts[0].tracePath, `${JSON.stringify({ type: "result", session_id: receipts[0].output.sessionId })}\n`);
   writeFileSync(saved()[0].result.path, readFileSync(receipts[0].resultFile));
   writeFileSync(saved()[0].trace.path, readFileSync(receipts[0].tracePath));
-  assert.throws(() => captureReviewReceipt({ worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] }), /no graph call/);
-  assert.match(reviewReceiptProblems(saved(), source).problems.join(), /trace changed|graph calls missing/);
+  assert.match(reviewReceiptProblems(saved(), source).problems.join(), /launcher output or trace changed/);
+  const warning = t.mock.method(process.stderr, "write", () => true);
+  const args = { worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] };
+  const receipt = captureReviewReceipt(args);
+  assert.equal(receipt.graphStatus, "missing");
+  assert.match(receipt.reviewWarnings.join(), /no graph call/);
+  assert.deepEqual(reviewReceiptProblems(saved(), source).problems, []);
+  assert.ok(warning.mock.calls.some(({ arguments: [line] }) => line.includes("Warning [GRAPH_EVIDENCE_REQUIRED]")));
+  assert.match(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8"), /GRAPH_EVIDENCE_REQUIRED/);
+  writeFileSync(receipts[0].tracePath, JSON.stringify({ type: "result", session_id: "a-different-session" }));
+  assert.throws(() => captureReviewReceipt(args), /trace completion identity differs/);
+  rmSync(receipts[0].tracePath);
+  assert.throws(() => captureReviewReceipt(args), /ENOENT/);
 });
 
 /** A committed worktree and a capture of each review role whose launcher output lives in `scratch`, outside it. */
@@ -264,11 +275,15 @@ test("ISS-15864 late Codex native FINAL artifacts reach the four-role handoff ga
     await assert.rejects(captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile,
       role: REVIEW_ROLES[(index + 1) % REVIEW_ROLES.length] }), /canonical role/);
     const actualTurn = async () => ({ cwd: worktree, sessionId: workerId, turnId: completion.turnId, status: "completed",
-      toolCalls: ["mcp__custom_graph__sync-status"] });
-    await assert.rejects(captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile, role },
-      async () => ({ cwd: worktree, sessionId: workerId, turnId: completion.turnId, status: "completed", toolCalls: [] })),
-    /no observed tool call/, "a helper's claimed call cannot replace App Server items");
-    await captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile, role }, actualTurn);
+      toolCalls: index === 0 ? [] : ["mcp__custom_graph__sync-status"] });
+    const captured = await captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile, role }, actualTurn);
+    if (index === 0) {
+      assert.equal(captured.graphStatus, "missing");
+      assert.deepEqual(captured.graphCalls, [], "a helper's claimed call cannot replace App Server items");
+      assert.match(captured.reviewWarnings.join(), /no graph call/);
+      const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
+      assert.match(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8"), /GRAPH_EVIDENCE_REQUIRED/);
+    }
     if (index === 0) {
       const receipt = JSON.parse(readFileSync(outFile, "utf8"));
       const saved = JSON.parse(readFileSync(path.join(orchDir, "helpers.json"), "utf8"))[role];
