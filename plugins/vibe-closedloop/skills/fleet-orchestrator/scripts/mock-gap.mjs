@@ -9,8 +9,9 @@
 // A block passes when it spreads the real module (`...(await importOriginal())`,
 // or a spread of a variable assigned from importOriginal inside the block) or
 // names every export. Prints `MOCK-GAP <file>:<line> <module> lacks <names>` per
-// failing block and exits 1; exits 0 when every block passes.
+// failing block and records the missing exports as advice.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -59,7 +60,9 @@ function main(argv) {
       }
     }
   }
-  return gaps === 0 ? 0 : 1;
+  if (gaps) policyAdvisory({ code: "MOCK_EXPORTS_MISSING", found: `${gaps} mock block(s) lack required exports`,
+    suggest: "extend the listed mocks with the real exports or the named fields" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

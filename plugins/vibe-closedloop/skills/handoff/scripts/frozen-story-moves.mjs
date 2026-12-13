@@ -26,6 +26,7 @@
 // (`frozenStoryMoves`) on every run, with one disclosure line per story ID that the pull request body must include; the
 // frozen-render gate, when it runs, also writes each one to the change log.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { STORY_FILE, storyId } from "./diff-rules.mjs";
@@ -183,20 +184,24 @@ export function liveTicketCriteria(worktree, record) {
  * `scheme` is the base's Storybook scheme (storybook-taxonomy.mjs); `readBase` and `readHead` read one file at the base
  * and in the worktree (undefined when absent); `movedTo` names the path a rename took a base file to.
  */
-export function resolveFrozenStoryMoves({ entries, live, scheme, readBase, readHead, movedTo }) {
+export function resolveFrozenStoryMoves({ entries, live, scheme, readBase, readHead, movedTo, advise = () => {} }) {
   const moves = [];
   const problems = [];
   for (const entry of entries) {
-    const refuse = (reason) => problems.push(`frozen story move ${entry.path}: ${reason}`);
-    if (!live) { refuse("no current read of the live ticket is saved, so its criterion cannot be checked"); continue; }
-    if (entry.ticket !== live.ticket) { refuse(`recorded for ${entry.ticket}, but the live ticket is ${live.ticket}`); continue; }
+    const unverified = (reason) => {
+      const finding = `frozen story move ${entry.path}: ${reason}`;
+      problems.push(finding);
+      advise(finding);
+    };
+    if (!live) { unverified("no current read of the live ticket is saved, so its criterion cannot be checked"); continue; }
+    if (entry.ticket !== live.ticket) { unverified(`recorded for ${entry.ticket}, but the live ticket is ${live.ticket}`); continue; }
     const cited = live.criteria.filter((row) => row.id === entry.cites);
-    if (cited.length === 1 && cited[0].text !== entry.text) { refuse(`criterion ${entry.cites} changed since it was recorded; record the move again`); continue; }
+    if (cited.length === 1 && cited[0].text !== entry.text) { unverified(`criterion ${entry.cites} changed since it was recorded; record the move again`); continue; }
     const base = readBase(entry.path);
     const { problem } = moveCriterion(live.criteria, entry.cites, storyNames(entry.path, base), live.ticket);
-    if (problem) { refuse(problem); continue; }
+    if (problem) { unverified(problem); continue; }
     if (base === undefined || isUnversionedStory(base) || !(scheme.frozenTitle(base) || scheme.frozenTag(base))) {
-      refuse("it is not a frozen v1.0 story at the base"); continue;
+      unverified("it is not a frozen v1.0 story at the base"); continue;
     }
     const to = movedTo(entry.path) ?? (readHead(entry.path) === undefined ? null : entry.path);
     const baseTitle = storyMetaTitle(base);
@@ -204,7 +209,7 @@ export function resolveFrozenStoryMoves({ entries, live, scheme, readBase, readH
       const head = readHead(to) ?? "";
       const title = storyMetaTitle(head);
       if (!title || title === baseTitle || scheme.frozenTitle(head) || scheme.frozenTag(head) || isUnversionedStory(head)) {
-        refuse(`${to} does not give it a new current-taxonomy title`); continue;
+        unverified(`${to} does not give it a new current-taxonomy title`); continue;
       }
     }
     const kind = to === null ? "retired" : "moved";
@@ -234,6 +239,8 @@ export function frozenStoryMoves(repo, base, record) {
   const order = storyGroupOrderPath();
   const scheme = storybookSchemeOf(order ? readBase(order) ?? null : null);
   return resolveFrozenStoryMoves({ entries, live: liveTicketCriteria(repo, record), scheme, readBase, readHead,
+    advise: (found) => policyAdvisory({ code: "FROZEN_MOVE_UNVERIFIED", worktree: repo, found,
+      suggest: "check the base and destination stories and record the current ticket criterion with vibe-sessions.mjs frozen-story-move" }),
     movedTo: (file) => renames.get(file) });
 }
 

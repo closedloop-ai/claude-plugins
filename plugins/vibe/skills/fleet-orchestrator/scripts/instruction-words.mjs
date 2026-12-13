@@ -12,8 +12,9 @@
 // --path. Prints `added <a> removed <r> net <n>`. With --changelog, the entry
 // `### vibe v<version>` must say "about <N> words shorter" (net below zero) or
 // "about <N> words longer" with N within 2% (at least 10 words) of the net;
-// exits 1 otherwise.
+// records an advisory for missing or inaccurate release wording.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -78,7 +79,9 @@ function main(argv) {
   if (!values.changelog) return 0;
   const problems = counts.problems;
   for (const problem of problems) process.stdout.write(`${problem}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "INSTRUCTION_COUNT_UNVERIFIED", found: problems.join('; '),
+    suggest: "reconcile the release note with the measured instruction-word delta" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

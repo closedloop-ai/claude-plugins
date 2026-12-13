@@ -37,7 +37,7 @@ def resolve_python(explicit=None):
 
 
 def agent_path(python):
-    dirs = [os.path.dirname(python)] + [os.path.dirname(p) for p in (shutil.which(t) for t in ("gh", "git", "ssh")) if p]
+    dirs = [os.path.dirname(python)] + [os.path.dirname(p) for p in (shutil.which(t) for t in ("gh", "git", "ssh", "codex", "node", "jq")) if p]
     out = []
     for d in dirs + list(SYSTEM_PATH):
         if d not in out:

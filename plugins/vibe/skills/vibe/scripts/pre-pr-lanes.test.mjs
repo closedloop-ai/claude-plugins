@@ -1,3 +1,4 @@
+import { compareLaneFailures, laneFailures, matchesRecordedMainFailures } from "./pre-pr-lanes-failures.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProvider, PROVIDER_BINDING } from "./test-fixtures.mjs";
-import { fleetLaneInvocation, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord } from "./pre-pr-lanes.mjs";
+import { fleetLaneInvocation, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord, verifiedMainFailureEvidence } from "./pre-pr-lanes.mjs";
 import { desktopHarnessFixture, git, makeHome, passingPnpmPath, targetedWitnessFixture, witnessArgs } from "./test-fixtures.mjs";
 import { graphSelectionFromItem } from "./lane-graph.mjs";
 import { spawn, spawnSync } from "node:child_process";
@@ -88,9 +89,28 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   writeFileSync(rulings, "## R-TARGETED-TESTS (orchestrator, 2026-10-23)\n- Run targeted tests.\n");
   const unruled = run("check", "--worktree", worktree, "--report", report, "--targeted", "@repo/app",
     "--targeted-ruling-id", "R-TARGETED-TESTS", "--targeted-ruling-source", "rulings", "--rulings", rulings);
-  assert.equal(unruled.status, 2);
+  assert.equal(unruled.status, 1);
+  assert.match(unruled.stderr, /Warning \[LANE_TARGETED_RULING_UNVERIFIED\]/);
+  assert.match(unruled.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
+  assert.match(readFileSync(skipAdvisories, "utf8"), /"code":"LANE_TARGETED_RULING_UNVERIFIED"/);
   assert.match(unruled.stderr, /orchestrator direction, not an operator ruling/);
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
+  for (const args of [
+    [],
+    ["--targeted-ruling-id", "R-TARGETED-TESTS", "--targeted-ruling-source", "rulings", "--rulings", rulings],
+  ]) {
+    writeFileSync(rulings, "## R-TARGETED-TESTS (operator, 2026-10-23)\n- Run targeted tests.\n");
+    const fallback = run("check", "--worktree", worktree, "--report", report, "--targeted", "no-such-lane", ...args);
+    assert.equal(fallback.status, 1);
+    assert.match(fallback.stderr, /VIBE_POLICY_ADVISORY .*"recorded":true/);
+    assert.match(fallback.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
+  }
+  const unverified = run("record", "--worktree", worktree, "--head", head, "--report", report,
+    "--command", "pnpm test:desktop-renderer", "--result", "pass", "--targeted-specs", '["e2e/example.spec.ts"]');
+  assert.equal(unverified.status, 0, unverified.stdout + unverified.stderr);
+  assert.match(unverified.stderr, /VIBE_POLICY_ADVISORY .*LANE_TARGETED_UNVERIFIED.*"recorded":true/);
+  const rows = JSON.parse(readFileSync(path.join(worktree, ".git", "vibe-lane-results.json"), "utf8"));
+  assert.ok(rows.some(row => row.command === "pnpm test:desktop-renderer" && row.result === "unverified" && row.reason.includes("graph proof")));
   for (const lane of reportLanes(REPORT)) assert.equal(run("record", "--worktree", worktree, "--head", head, "--command", lane, "--result", "pass", "--report", report, ...witnessArgs(run, worktree, head, lane)).status, 0);
   assert.equal(run("check", "--worktree", worktree, "--report", report).status, 0);
   writeFileSync(path.join(worktree, "README.md"), "docs\n");
@@ -207,13 +227,13 @@ test("ISS-14307: a repository-authorized targeted E2E receipt is scope-bound and
   assert.deepEqual(graphSelectionFromItem(graphItem, "code_tests_for_changes")?.result,
     { mode: "RUN_ALL", web: ["e2e/direct.spec.ts"], desktop: ["e2e/direct.spec.ts", "e2e/existing.spec.ts"] });
 
-  await assert.rejects(record("e2e/existing.spec.ts"), /exactly match graph-selected plus added or edited/);
+  await assert.rejects(record("e2e/existing.spec.ts"), /differs from the graph-selected/);
   // Decision 17 (operator ruling, 2026-11-18): the recording syntax lives in the refusal, not in the worker's instructions.
   await assert.rejects(targetedRecord({ ...baseValues, "graph-session": undefined, "graph-turn": undefined, "graph-launcher-result": undefined,
     "targeted-specs": JSON.stringify(specs), "graph-query": graphQuery }, lane, readTurn),
   /--graph-session <native thread> --graph-turn <completed turn> in Codex, or --graph-launcher-result <owned Claude launcher result> in Claude/);
   await assert.rejects(targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(["e2e/existing.spec.ts", "e2e/added.spec.ts"]),
-    "graph-query": "   " }, lane, readTurn), /non-empty graph query/);
+    "graph-query": "   " }, lane, readTurn), /non-empty query/);
   const recorded = await record(...specs);
   const checkArguments = (args) => () => ({ items: [{ ...graphItem, arguments: args }] });
   const alteredProof = (args) => targetedRecord({ ...baseValues, "targeted-specs": JSON.stringify(specs),
@@ -421,10 +441,10 @@ test("AC-8 AC-9 targeted specs follow the lane being recorded and need every pag
     "AC-8: an unread page refuses the record and says to read it");
   assert.deepEqual((await record(web, webSpecs, [summary, page])).specs, webSpecs,
     "AC-9: a RUN_ALL Desktop verdict adds no Desktop spec to the web lane, which lists only the browser tier's specs");
-  await assert.rejects(record(web, [...webSpecs, "apps/desktop/test/e2e/home.spec.ts"].sort(), [summary, page]), /exactly match/);
+  await assert.rejects(record(web, [...webSpecs, "apps/desktop/test/e2e/home.spec.ts"].sort(), [summary, page]), /differs from/);
   const desktopSpecs = ["apps/desktop/test/e2e/banner.spec.ts", "apps/desktop/test/e2e/home.spec.ts"];
   assert.deepEqual((await record(desktop, desktopSpecs, [summary, page])).specs, desktopSpecs, "AC-9: the Desktop lane still requires the Desktop specs");
-  await assert.rejects(record(desktop, webSpecs, [summary, page]), /exactly match.*apps\/desktop\/test\/e2e\/banner\.spec\.ts, apps\/desktop\/test\/e2e\/home\.spec\.ts/);
+  await assert.rejects(record(desktop, webSpecs, [summary, page]), /differs from.*apps\/desktop\/test\/e2e\/banner\.spec\.ts, apps\/desktop\/test\/e2e\/home\.spec\.ts/);
   const foreign = { ...page, id: "graph-3", arguments: { ...page.arguments, page_pin: "another-pin" } };
   await assert.rejects(record(web, webSpecs, [summary, foreign]), /neither the query nor one of its pages/);
 });
@@ -559,6 +579,86 @@ test("the Desktop e2e lane is left for CI on a machine without the displayless L
   assert.equal(hasDisplaylessElectronHarness("linux", () => true), true);
 });
 
+test("main comparison reads first test errors and normalizes check diagnostics", () => {
+  for (const error of ["AssertionError: expected values to match", "TypeError: value is undefined", "CustomFailure: unavailable"]) {
+    assert.deepEqual(laneFailures(` FAIL  src/a.test.ts > loads\n${error}\n\n- Expected\n+ Received\n\n Tests 1 failed (2)\n`),
+      [{ id: "src/a.test.ts > loads", assertion: error }]);
+  }
+  const log = value => `FAIL src/a.test.ts > loads\nAssertionError: expected ${value}\nTests 1 failed (2)\n`;
+  assert.throws(() => sharedMainFailures({ branch: laneFailures(log(12345678)), main: laneFailures(log(12345679)) }), /same assertion/);
+  const branch = "\x1b[31m/branch/src/a.ts(42,8): error TS2322: Bad source\x1b[0m\n";
+  assert.deepEqual(laneFailures(branch, "/branch"), laneFailures("/main/src/a.ts(1,3): error TS2322: Bad source\n", "/main"));
+  assert.deepEqual(laneFailures("no-raw-fetch: src/a.ts:18 uses fetch\n1 violation"), [
+    { id: "src/a.ts > no-raw-fetch", assertion: "uses fetch" },
+  ]);
+  assert.deepEqual(laneFailures("src/a.ts:4:7 lint/suspicious/noExplicitAny ━━━\n  ✖ Unexpected any.\n"), [
+    { id: "src/a.ts > lint/suspicious/noExplicitAny", assertion: "Unexpected any." },
+  ]);
+  assert.deepEqual(laneFailures("opaque process failure"), []);
+});
+
+test("main comparison counts repeated occurrences of the same diagnostic", () => {
+  const main = laneFailures("src/a.ts(3,7): error TS2322: Bad source\n");
+  const branch = laneFailures("src/a.ts(9,7): error TS2322: Bad source\nsrc/a.ts(40,7): error TS2322: Bad source\n");
+  assert.equal(compareLaneFailures(branch, main).classification, "session-caused");
+  assert.throws(() => sharedMainFailures({ branch, main }), /TS2322.*occurrence count/);
+  const receipt = { failures: branch, mainFailures: main, mainSha: "a".repeat(40) };
+  assert.equal(verifiedMainFailureEvidence(receipt), false);
+  assert.equal(verifiedMainFailureEvidence({ ...receipt, mainFailures: branch }), true);
+  assert.equal(compareLaneFailures(main, branch).classification, "main-preexisting");
+});
+
+test("main comparison keeps Turbo package identities for identical relative diagnostics", () => {
+  const diagnostic = "typecheck: src/a.ts(9,7): error TS2322: Bad source\n";
+  const main = laneFailures(`app:${diagnostic}`);
+  const branch = laneFailures(`app:${diagnostic}api:${diagnostic}`);
+  assert.deepEqual(main, [{ id: "app: src/a.ts > TS2322", assertion: "Bad source" }]);
+  assert.deepEqual(branch[1], { id: "api: src/a.ts > TS2322", assertion: "Bad source" });
+  assert.equal(compareLaneFailures(branch, main).classification, "session-caused");
+  assert.equal(compareLaneFailures(laneFailures(`api:${diagnostic}`), main).classification, "session-caused");
+  const matched = sharedMainFailures({ branch: main, main });
+  assert.ok(matchesRecordedMainFailures(matched, [{ id: "src/a.ts > TS2322", assertion: "Bad source" }]));
+  assert.ok(!matchesRecordedMainFailures(matched, [{ id: "api: src/a.ts > TS2322", assertion: "Bad source" }]));
+});
+
+test("main comparison records an unread branch-only failure beside a readable baseline failure", () => {
+  const old = "no-raw-fetch: apps/app/x.ts:4 uses fetch\n";
+  const unread = "ERROR gate bundle-size exceeded its budget";
+  const branch = laneFailures(`${old}\x1b[31m${unread}: /branch/src/a.ts:51:2\x1b[0m\n`, "/branch");
+  assert.deepEqual(compareLaneFailures(branch, laneFailures(old)), {
+    classification: "unverified", reason: `Could not read branch failure: ${unread}: src/a.ts`,
+  });
+  assert.throws(() => sharedMainFailures({ branch, main: laneFailures(old) }), /bundle-size exceeded/);
+  const main = laneFailures(`${old}${unread}: /main/src/a.ts:10:5\n`, "/main");
+  assert.equal(compareLaneFailures(branch, main).classification, "main-preexisting");
+});
+
+test("main failure comparison keeps TAP assertion details and full test identities", () => {
+  const log = (root, file, actual) => `TAP version 13
+not ok 1 - existing case
+  ---
+  location: '${root}/${file}:8:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal
+  code: 'ERR_ASSERTION'
+  expected: 1
+  actual: ${actual}
+  stack: |-
+    ${root}/${file}:10:2
+  ...
+# fail 1`;
+  const compare = (file, actual) => sharedMainFailures({
+    branch: laneFailures(log("/branch", file, actual), "/branch"),
+    main: laneFailures(log("/main", "src/value.test.mjs", 2), "/main"),
+  });
+  const [same] = compare("src/value.test.mjs", 2);
+  assert.equal(same.id, "src/value.test.mjs > existing case");
+  assert.match(same.assertion, /actual: 2/);
+  assert.throws(() => compare("src/value.test.mjs", 3), /same assertion/);
+  assert.throws(() => compare("src/other.test.mjs", 2), /same assertion/);
+});
+
 test("two failed exit codes need matching assertions before a lane is main-preexisting (ISS-13321)", (t) => {
   const { root, home, cleanup } = makeHome("vibe-pre-pr-lanes-main-");
   t.after(cleanup);
@@ -573,6 +673,8 @@ test("two failed exit codes need matching assertions before a lane is main-preex
   git(worktree, ["rm", "--quiet", "red.txt"], home);
   git(worktree, ["commit", "--quiet", "-m", "session"], home);
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
+  git(worktree, ["update-ref", "refs/remotes/origin/main", mainSha], home);
+  git(worktree, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], home);
   const lane = 'node -e "process.exit(1)"';
   const sessionCommand = 'node -e "process.exit(require(\'node:fs\').existsSync(\'red.txt\') ? 0 : 1)"';
   const report = path.join(root, "lanes.txt");
@@ -585,13 +687,36 @@ test("two failed exit codes need matching assertions before a lane is main-preex
   assert.deepEqual(missingLanes([lane], [{ command: lane, head, laneKey: "scope1", result: "main-preexisting" }], { laneKey: "scope1" }), [lane], "it names the main it failed on");
   const records = path.join(worktree, ".git", "vibe-lane-results.json");
   const recorded = run("run", "--worktree", worktree, "--head", head, "--command", lane, "--report", report, "--main-worktree", mainCheckout, "--main-sha", mainSha);
-  assert.equal(recorded.status, 1, recorded.stdout + recorded.stderr);
-  assert.match(recorded.stderr, /Both runs failed.*Record matching test ids and assertions/);
+  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+  assert.match(recorded.stderr, /VIBE_POLICY_ADVISORY .*MAIN_COMPARISON_UNVERIFIED.*"recorded":true/);
   const [entry] = JSON.parse(readFileSync(records, "utf8"));
-  assert.equal(entry.result, "fail");
+  assert.equal(entry.result, "unverified");
+  assert.equal(entry.mainSha, undefined);
+  assert.equal(entry.mainComparison.mainSha, mainSha);
+  assert.ok(entry.witness && entry.mainWitness.witness);
+  assert.equal(run("check", "--worktree", worktree, "--report", report).status, 0);
   const sessionCaused = run("run", "--worktree", worktree, "--head", head, "--command", sessionCommand, "--report", sessionReport, "--main-worktree", mainCheckout, "--main-sha", mainSha);
   assert.equal(sessionCaused.status, 1, "a lane that passes on main is the session's failure");
   assert.match(sessionCaused.stdout, /^recorded fail for node -e /m);
+  const failed = JSON.parse(readFileSync(records, "utf8")).find(row => row.command === sessionCommand);
+  assert.equal(failed.mainSha, undefined);
+  assert.equal(failed.mainComparison, undefined);
+  for (const mixed of [false, true]) {
+    const body = `const mixed = ${mixed} && !require('node:fs').existsSync('red.txt');
+      console.log('not ok 1 - existing failure', '\\nAssertionError: expected old value', mixed ? '\\nnot ok 2 - branch-only failure\\nAssertionError: expected new value' : '', '\\n# fail ' + (mixed ? 2 : 1));
+      process.exit(1)`.replaceAll("\n", " ");
+    const recipe = `node -e "${body}"`;
+    writeFileSync(report, `    ${recipe}\n`);
+    const compared = run("run", "--worktree", worktree, "--head", head, "--command", recipe, "--report", report,
+      "--main-worktree", mainCheckout, "--main-sha", mainSha);
+    assert.equal(compared.status, mixed ? 1 : 0, compared.stdout + compared.stderr);
+    const row = JSON.parse(readFileSync(records, "utf8")).find(row => row.command === recipe);
+    assert.equal(row.result, mixed ? "fail" : "main-preexisting");
+    assert.equal(row.mainSha, mixed ? undefined : mainSha);
+    if (mixed) assert.match(compared.stderr, /branch-only failure does not fail on main/);
+    else assert.deepEqual(row.failures, [{ id: "existing failure", assertion: "AssertionError: expected old value" }]);
+  }
+  writeFileSync(report, `    ${lane}\n`);
   writeFileSync(path.join(mainCheckout, 'red.txt'), 'uncommitted baseline drift');
   const dirtyMain = run('run', '--worktree', worktree, '--head', head, '--command', lane, '--report', report, '--main-worktree', mainCheckout, '--main-sha', mainSha);
   assert.equal(dirtyMain.status, 1, 'the lane still runs and records its own failure');

@@ -53,6 +53,25 @@ for (const [expected, file, source] of FIXTURES) {
   });
 }
 
+test("an allowed baseline entry stays live until its statement is removed", () => {
+  const [, file, source] = FIXTURES.find(([kind]) => kind === RefusalClass.Error);
+  const [site] = scanText(file, source + "\n");
+  const entry = { key: site.key, class: site.class, reason: "An operation error must propagate." };
+  const baseline = { entries: [entry] };
+  assert.deepEqual(baselineProblems([site], baseline), { unlisted: [], stale: [] });
+  assert.deepEqual(baselineProblems([], baseline), { unlisted: [], stale: [entry] });
+});
+
+test("every safety fixture loses its exemption outside the named guard path", () => {
+  for (const [kind, file, source] of FIXTURES) {
+    if (kind !== RefusalClass.Safety) continue;
+    const moved = file.replace("/hooks/", "/skills/vibe/scripts/");
+    const [site] = scanText(moved, `${source}\n`);
+    assert.equal(site.class, RefusalClass.Policy, moved);
+    assert.deepEqual(baselineProblems([site], { entries: [] }).unlisted, [site]);
+  }
+});
+
 test("a new policy refusal fails the guard, and an allowed or converted one does not", () => {
   const baseline = readBaseline();
   const sites = scanTree();

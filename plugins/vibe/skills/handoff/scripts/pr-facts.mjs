@@ -7,6 +7,7 @@
 // `data.recipes.prEvidence`; without it a changed E2E spec cannot be left for
 // CI and must pass locally.
 
+import { carryLaneCommand } from "../../vibe/scripts/pre-pr-lanes-selection.mjs";
 import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { hasEvidenceText, isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
 export { isMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
@@ -37,7 +38,7 @@ import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { readTemplate, templateHeadingProblems } from "./pr-template.mjs";
 import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTestSelection, TEST_SELECTORS, treeEquivalentCarryShapeProblems, laneReportShapeProblems } from "./pr-evidence-schema.mjs";
 import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
-import { QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
+import { committedLaneDelta, QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
 import { proofSourceAt, testIntegrityProblems } from "./test-integrity.mjs";
 import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
@@ -250,6 +251,9 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
     const points = [carry.proof, carry.published, ...(carry.proofs ?? [])];
     for (const point of points) verifyPoint(point);
     const byCommit = new Map(points.filter(point => point.kind !== "tree").map(point => [point.commit, point]));
+    const allowedRuns = [], carried = [], carryProblems = [];
+    let laneCache;
+    const deltas = new Map();
     const scopes = new Map(); // All records from one immutable proof share one classification in this validation pass.
     const scopeFrom = boundary => {
       if (scopes.has(boundary)) return scopes.get(boundary);
@@ -265,7 +269,7 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
     };
     if (!isDeepStrictEqual(runsFile.source, carry.published.source) || current.head !== commit || current.treeSha256 !== carry.published.source.treeSha256
       || git(worktree, ["status", "--porcelain", "--untracked-files=all"]) !== ""
-      || carry.proof.gitTree !== carry.published.gitTree || (treeProof ? carry.proof.treeSha256 : carry.proof.source.treeSha256) !== carry.published.source.treeSha256) {
+      || (treeProof && (carry.proof.gitTree !== carry.published.gitTree || carry.proof.treeSha256 !== carry.published.source.treeSha256))) {
       throw new Error("tree carry needs clean equal Git/source trees at proof and publication");
     }
     if (runsFile.qaImpactRequest?.since !== undefined && runsFile.qaImpactRequest.since !== runsFile.qaImpactRequest?.lastQa?.boundary) throw new Error("carry scope boundary differs from request");
@@ -276,12 +280,44 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
     const metadata = realpathSync(git(worktree, ["rev-parse", "--absolute-git-dir"]));
     for (const record of carry.runs) {
       const result = record.result;
+      const { carryProof, ...originalResult } = result;
+      const differentTree = byCommit.get(result.commit)?.gitTree !== undefined
+        && byCommit.get(result.commit).gitTree !== carry.published.gitTree;
+      if (!treeProof && !byCommit.has(result.commit)) throw new Error("tree carry run needs a pinned proof point");
+      if (differentTree) {
+        let recorded = carryProof;
+        if (!recorded) {
+          laneCache ??= readRecords(worktree);
+          recorded = laneCache.find(row => row.result === "cached" && row.command === result.command
+            && row.head === commit && row.unaffectedSince === result.commit && row.reusedFrom?.head === result.commit)?.carryProof;
+        }
+        if (!deltas.has(result.commit)) {
+          const request = !carryProof && recorded?.selection?.graph?.graphEvidence
+            ? { ...runsFile.qaImpactRequest, laneSelections: recorded.selection.repository, committedSelection: recorded.selection.graph }
+            : runsFile.qaImpactRequest;
+          try { deltas.set(result.commit, committedLaneDelta(worktree, request, result.commit, commit).proof); }
+          catch (error) { deltas.set(result.commit, { problem: error.message }); }
+        }
+        const delta = deltas.get(result.commit);
+        const reject = reason => carryProblems.push(`${result.lane}: result not carried (${reason})`);
+        if (delta.problem) { reject(delta.problem); continue; }
+        if (!isDeepStrictEqual(recorded, delta)) { reject("missing or changed selection record"); continue; }
+        if (allRuns.some(run => run.commit === commit && run.lane === result.lane && run.command === result.command
+          && (run.status === "failed" || (Number.isInteger(run.exitCode) && run.exitCode !== 0 && !isMainPreexisting(run))))) {
+          reject("the lane failed on the published tree");
+          continue;
+        }
+        if (delta.selection.lanes.some(lane => lane === result.lane || carryLaneCommand(lane) === carryLaneCommand(result.command))) {
+          reject("committed delta selects this lane");
+          continue;
+        }
+      }
       if (runsFile.targetedInventory?.laneReport?.source?.kind === "github-workflow"
         && !runsFile.targetedInventory.laneReport.matches?.some(lane => lane.name === result.lane && lane.command === result.command)) {
         throw new Error("tree carry result is not an exact declared workflow lane");
       }
       if (record.scopeKey !== carry.laneKey || !allRuns.some(run => isDeepStrictEqual(run, result))) throw new Error("tree carry recorded run or lane key changed");
-      if (result.commit !== proofCommit) {
+      if (!differentTree && result.commit !== proofCommit) {
         const intervening = scopeFrom(result.commit);
         if (impact.lanes.includes(result.lane) || intervening.lanes.includes(result.lane)) throw new Error("tree carry scope includes this lane; original result is not reusable");
       }
@@ -292,7 +328,7 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
       if (createHash("sha256").update(bytes).digest("hex") !== record.receipt.sha256) throw new Error("tree carry receipt hash changed");
       const receipt = JSON.parse(bytes);
       if (Object.keys(receipt).sort().join("|") !== "coveredFiles|result|source|version" || receipt.version !== 1
-        || !isDeepStrictEqual(receipt.source, { ...sourceAt(local(result.commit)), head: result.commit }) || !isDeepStrictEqual(receipt.result, result)
+        || !isDeepStrictEqual(receipt.source, { ...sourceAt(local(result.commit)), head: result.commit }) || !isDeepStrictEqual(receipt.result, differentTree ? originalResult : result)
         || !isDeepStrictEqual(receipt.coveredFiles, record.coveredFiles)) throw new Error("tree carry receipt is incomplete or its recorded result/source changed");
       const coveredPaths = new Set(record.coveredFiles.map(item => item.path));
       const laneSource = runsFile.targetedInventory?.laneReport?.source;
@@ -306,10 +342,30 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
       for (const covered of record.coveredFiles) for (const sha of new Set([local(result.commit), scopeCommit, commit])) {
         if (hashAt(sha, covered.path) !== covered.sha256) throw new Error(`${covered.path}: tree carry covered file changed`);
       }
+      allowedRuns.push(result);
+      if (differentTree) carried.push({ lane: result.lane, command: result.command, ...deltas.get(result.commit) });
     }
     // Recheck refs after all receipts/object reads, not only before the scan.
     for (const point of points) verifyPoint(point);
-    return { impact, allowedRuns: carry.runs.map(record => record.result) };
+    const currentRuns = allRuns.filter(run => run.commit === commit && passedOrMainPreexisting(run));
+    const requiredLanes = new Set(), requiredTests = new Set();
+    for (const delta of deltas.values()) {
+      for (const lane of delta.selection?.lanes ?? []) requiredLanes.add(lane);
+      for (const test of delta.selection?.tests ?? []) requiredTests.add(test);
+    }
+    const declared = runsFile.targetedInventory?.laneReport?.matches ?? [];
+    for (const lane of requiredLanes) {
+      const recipe = declared.find(row => row.name === lane || carryLaneCommand(row.command) === carryLaneCommand(lane));
+      const passed = currentRuns.some(run => run.lane && (recipe
+        ? run.lane === recipe.name && run.command === recipe.command : run.command === lane));
+      if (!passed) carryProblems.push(`${lane}: selected by the carry diff and needs a result on ${commit}`);
+    }
+    for (const test of requiredTests) {
+      if (!currentRuns.some(run => run.path === test && run.command && Array.isArray(run.cases) && run.cases.length)) {
+        carryProblems.push(`${test}: selected by the carry diff and needs a result on ${commit}`);
+      }
+    }
+    return { impact, allowedRuns, carried, carryProblems };
   });
 }
 
@@ -323,7 +379,7 @@ function recomputedImpact(runsFile, worktree, commit) {
   if (runsFile?.treeEquivalentCarry === undefined) return normal;
   try {
     return verifiedCarryImpact(runsFile, worktree, commit);
-  } catch (error) { return { problem: `tree-equivalent carry refused: ${error.message}` }; }
+  } catch (error) { return { problem: `lane results not carried: ${error.message}` }; }
 }
 
 const FOLLOW_UP_QA_LANES = new Set([...RULING_HOST_LANES, "webkit-iphone", "chromium-pixel"]);
@@ -346,6 +402,19 @@ function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
   } catch { return false; }
 }
 
+function verifiedLaneCarry(run, commit, worktree, recomputed) {
+  if (recomputed?.allowedRuns) return recomputed.allowedRuns.some(record => isDeepStrictEqual(record, run));
+  if (!worktree || !/^[a-f0-9]{40}$/.test(run.commit ?? "") || !/^[a-f0-9]{40}$/.test(commit ?? "")) return false;
+  try { return git(worktree, ["rev-parse", `${run.commit}^{tree}`]) === git(worktree, ["rev-parse", `${commit}^{tree}`]); }
+  catch { return false; }
+}
+
+/** Copy-ready test-plan rows with the verified committed changes and selection. */
+export function laneCarryTestPlan(carried) {
+  return carried.map(({ lane, fromTree, toTree, files, digest, selection }) =>
+    `Carried ${lane} from tree ${fromTree} to ${toTree}. Diff ${digest} (${files.join(", ")}). Selected lanes: ${selection.lanes.join(", ") || "none"}. Selected tests and E2E specs: ${selection.tests.join(", ") || "none"}.`);
+}
+
 /** Require each selected lane or its explicitly verified follow-up disposition. */
 export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds) {
   if (!Array.isArray(runsFile?.touchFlows) || (runsFile.touchFlows.length === 0 && !runsFile.touchFlowsReason)) {
@@ -358,7 +427,7 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) return [recomputed.problem];
   const impactKey = recomputed?.impact?.laneKey;
-  return requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
+  return [...(recomputed?.carryProblems ?? []), ...requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
     const runs = allRuns.filter((run) => run?.lane === lane && !carriedProof(run));
     if (runs.length === 0) return [`${lane}: no run recorded`];
     return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId, commit)
@@ -366,17 +435,17 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
       ...(passedOrMainPreexisting(run) ? [] : [`${lane}: ${run.status ?? "no status"}; a pull request never opens on an unfinished or failed run`]),
       ...(run.command && run.outcome ? [] : [`${lane}: command or visible outcome missing`]),
       ...(impactKey && run.commit !== commit && run.laneKey !== impactKey && !recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)) ? [`${lane}: changed-file scope ${run.laneKey ?? "missing"} does not match recomputed ${impactKey}`] : []),
-      ...(run.commit !== commit && recomputed?.allowedRuns && !recomputed.allowedRuns.some(record => isDeepStrictEqual(record, run)) ? [`${lane}: no verified tree carry receipt for the recorded run`] : []),
+      ...(run.commit !== commit && !verifiedLaneCarry(run, commit, worktree, recomputed) ? [`${lane}: no verified tree carry receipt for the recorded run`] : []),
       ...(lane === "storybook-plays" ? playVerdictProblems(run) : []),
     ]);
-  });
+  })];
 }
 
 /** What a drafted body gets wrong against the facts. */
 export function bodyProblems(body, facts, files, prBase, template = "", runsFile = null, planPrefix = null, defaultBase = FALLBACK_BRANCH) {
   const flat = body.replace(/\s+/g, " ");
   const moves = (facts.frozenStoryMoves ?? []).flatMap((move) => move.disclosures);
-  const disclosures = new Set(facts.pathCitations?.length || moves.length ? visibleMarkdownLines(body).map(line => line.replace(/^- /, "")) : []);
+  const disclosures = new Set(facts.pathCitations?.length || moves.length || facts.laneCarryTestPlan?.length ? visibleMarkdownLines(body).map(line => line.replace(/^- /, "")) : []);
   const byPath = new Map(files.map((file) => [file.path, file]));
   const changedLine = (file, line) => file.hunks.some((hunk) => hunk.added.some((entry) => entry.line === line)
     || (hunk.newCount === 0 && (line === hunk.newStart || line === hunk.newStart + 1)));
@@ -384,6 +453,7 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
   return [
     ...(facts.pathCitations ?? []).filter(entry => !disclosures.has(entry.disclosure)).map(entry => "PR body must include: " + entry.disclosure),
     // Each moved or retired frozen story ID, with the ticket criterion that authorized it (frozen-story-moves.mjs).
+    ...(facts.laneCarryTestPlan ?? []).filter(line => !disclosures.has(line)).map(line => "PR test plan should include: " + line),
     ...moves.filter((line) => !disclosures.has(line)).map((line) => "PR body must include: " + line),
     ...[...body.matchAll(CITATION)].flatMap(([cited, file, line]) => (byPath.has(file) && byPath.get(file).status !== "D" && changedLine(byPath.get(file), Number(line))
       ? [] : [`${cited} is not a changed line of the diff`])),
@@ -450,8 +520,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const files = readDiff(worktree, base).filter((file) => include.has(file.path));
     const changed = files.map((file) => file.path);
     const bundleInputs = vibeWorkerBundleImpact(worktree, base);
-    const carriedBundleRuns = bundleInputs.length && runs?.treeEquivalentCarry
-      ? recomputedImpact(runs, worktree, testedCommit)?.allowedRuns ?? [] : [];
+    const carry = runs?.treeEquivalentCarry ? recomputedImpact(runs, worktree, testedCommit) : null;
+    const carriedBundleRuns = carry?.allowedRuns ?? [];
     const bundleProblem = bundleBuildEvidenceProblem(bundleInputs, runs, current,
       row => carriedBundleRuns.some(carried => isDeepStrictEqual(carried, row)));
     const { contracts, refusals } = contractChanges(files, prRules(worktree).refusalPaths);
@@ -464,6 +534,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
       requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
+      ...(carry ? { laneCarry: carry.carried ?? [], laneCarryTestPlan: laneCarryTestPlan(carry.carried ?? []) } : {}),
       assertionChanges: assertionChanges(files, {
         readBase: (file) => committedFile(worktree, base, file).toString("utf8"),
         readHead: (file) => regularTestText(worktree, file),
@@ -809,6 +880,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   const older = Boolean(commit) && (inventory.commit !== commit || laneRuns.some((run) => run?.commit && !atHead(run)));
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) problems.push(recomputed.problem);
+  problems.push(...(recomputed?.carryProblems ?? []));
   const impactKey = recomputed?.impact?.laneKey;
   if (inventory.actor !== "read-only") problems.push("targeted inventory must come from a read-only subagent");
   if (inventory.source !== "final-committed-diff" && !(inventory.source === "working-tree" && validSourceIdentity(runsFile?.source) && inventory.commit === runsFile.source.head)) problems.push("targeted inventory must read the final committed diff, not the plan");
@@ -823,9 +895,9 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId, commit))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command
         && (!impactKey || atHead(run) || run.laneKey === impactKey || recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)))
-        && (!recomputed?.allowedRuns || recomputed.allowedRuns.some(record => isDeepStrictEqual(record, run)))
+        && (atHead(run) || verifiedLaneCarry(run, commit, worktree, recomputed))
         && (passedOrMainPreexisting(run) || desktopLeftForCi(run) || acceptsEngineeringLimitation(run, runsFile, worktree)))) {
-      problems.push(`lane ${lane.name}: no passing run of its lane command for changed-file scope ${impactKey ?? "missing"}; a hand-picked subset is not the lane (#9238). A lane that fails on main too is recorded with pre-pr-lanes.mjs record --result main-preexisting; only a dated human targeted-tests ruling leaves it not run`);
+      problems.push(`lane ${lane.name}: no passing run of its lane command for changed-file scope ${impactKey ?? "missing"}; a hand-picked subset is not the lane (#9238). A lane can count a verified comparison with captured main; only a dated human targeted-tests ruling leaves it not run`);
     }
   }
   if (!Array.isArray(inventory.entries) || (inventory.entries.length === 0 && !inventory.noTestsReason)) {

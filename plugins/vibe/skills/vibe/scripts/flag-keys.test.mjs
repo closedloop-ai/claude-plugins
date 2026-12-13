@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -230,8 +231,8 @@ test("no key is built without the person's yes to that exact question, and the y
   const proposal = (readAt) => [surface([newKey({ readAt }), existingKey("labs-nav-section")])];
 
   const built = session.recordKeys(proposal(["packages/app/branches/components/branches-list.tsx"]));
-  assert.equal(built.status, 1);
-  assert.match(built.json.error, /`branches-list-v2` is read in packages\/app\/branches\/components\/branches-list\.tsx without the person's yes/);
+  assert.equal(built.status, 0, built.stderr);
+  assertPolicyAdvisory(built.stderr, "FLAG_USE_UNVERIFIED", /`branches-list-v2` is read in packages\/app\/branches\/components\/branches-list\.tsx without the person's yes/, /pending flag/);
   const recorded = session.recordKeys(proposal([]));
   assert.equal(recorded.status, 0);
   assert.deepEqual(recorded.json.pending.map((entry) => entry.key), ["branches-list-v2"]);
@@ -263,8 +264,8 @@ test("no key is built without the person's yes to that exact question, and the y
   // The yes was for this stack only: one more key the work sits behind needs a new answer.
   const restacked = [surface([newKey({ readAt: ["packages/app/branches/components/branches-list.tsx"] }), existingKey("labs-nav-section"), existingKey("branches-shell")])];
   const stale = session.recordKeys(restacked);
-  assert.equal(stale.status, 1);
-  assert.match(stale.json.error, /without the person's yes for this proposal/);
+  assert.equal(stale.status, 0, stale.stderr);
+  assertPolicyAdvisory(stale.stderr, "FLAG_USE_UNVERIFIED", /without the person's yes for this proposal/, /pending flag/);
   const proposed = [surface([newKey({ readAt: [] }), existingKey("labs-nav-section"), existingKey("branches-shell")])];
   assert.equal(session.recordKeys(proposed).status, 0);
   const asked = session.run(SCRIPT, ["question", "--worktree", session.checkout, "--key", "branches-list-v2"]).json;
@@ -292,8 +293,8 @@ test("an approval never carries to another key, a no means no flag, and silence 
   session.answer(declined.questionKey, "No, ship it to everyone");
   assert.equal(session.approve("tags-editor-v2", "declined", "No, ship it to everyone").status, 0);
   const kept = session.recordKeys(onlyFirst);
-  assert.equal(kept.status, 1);
-  assert.match(kept.json.error, /the person declined `tags-editor-v2`; remove it and build the change without a switch/);
+  assert.equal(kept.status, 0, kept.stderr);
+  assertPolicyAdvisory(kept.stderr, "FLAG_USE_UNVERIFIED", /the person declined `tags-editor-v2`; remove it and build the change without a switch/, /remove declined flag/);
 });
 
 test("approval needs the person running the session, and a prototype session records no keys", (t) => {

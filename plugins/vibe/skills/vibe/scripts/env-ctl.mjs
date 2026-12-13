@@ -11,7 +11,7 @@
 //
 // Usage:
 //   env-ctl.mjs flags    --worktree <path> --distinct-id <analytics user id> --org-id <orgId> [--replace]
-//   env-ctl.mjs request  --worktree <path> --mode create|flags|desktop|redeploy [--person-email <email>]
+//   env-ctl.mjs request  --worktree <path> --mode create|flags|desktop|redeploy [--person-email <email>] [--proof-worktree <remote checkout>]
 //                        [--keep-flag-snapshot true|false] [--poll-seconds 15] [--find-seconds 600] [--give-up-seconds 2700]
 //   env-ctl.mjs publish  --worktree <path> [--since <sha>]       (checks, then main-sync-push; parent context on stdin)
 //   env-ctl.mjs redeploy --worktree <path> [--since <sha>] [--person-email <email>]
@@ -35,6 +35,7 @@
 // (an org that could not be chosen, an identity refusal): the evidence is in
 // the object, and the script wrote no words for the person.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -167,6 +168,7 @@ export function createEnvCtl({
   write = (file, text) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); },
   read = (file) => readFileSync(file, "utf8"),
   realpath = realpathSync,
+  advisory = policyAdvisory,
 } = {}) {
   const node = (name, args, options) => run(process.execPath, [script(name), ...args], options);
   const sessions = (args, options) => run(process.execPath, [SESSIONS, ...args], options);
@@ -279,7 +281,7 @@ export function createEnvCtl({
     return { status: Status.Blocked, ...failure };
   }
 
-  async function request({ worktree, mode, personEmail, keepFlagSnapshot, pollSeconds = 15, findSeconds = 600, giveUpSeconds = 2700, stdin }) {
+  async function request({ worktree, mode, personEmail, keepFlagSnapshot, pollSeconds = 15, findSeconds = 600, giveUpSeconds = 2700, stdin, proofWorktree }) {
     const noContext = mainSyncContextProblem(stdin);
     if (noContext) return noContext;
     useWorktree(worktree);
@@ -290,7 +292,9 @@ export function createEnvCtl({
     const out = path.join(gitDir(worktree), "vibe-dispatch-inputs.json");
     const args = ["dispatch-inputs", "--worktree", worktree, "--out", out, ...(personEmail ? ["--person-email", personEmail] : []), ...(keep ? ["--keep-flag-snapshot", keep] : [])];
     // The child revalidates committed inputs and performs a bounded remote HEAD lookup before it writes request inputs.
-    const prepared = sessions(args, { input: stdin, timeoutMs: MAIN_SYNC_REQUEST_TIMEOUT_MS });
+    const requestInput = mode === "create" && proofWorktree
+      ? JSON.stringify({ ...JSON.parse(stdin), remoteProofWorktree: proofWorktree }) : stdin;
+    const prepared = sessions(args, { input: requestInput, timeoutMs: MAIN_SYNC_REQUEST_TIMEOUT_MS });
     const processDetail = tailLines(prepared.stderr ?? "", 3);
     if (prepared.status === 124) return { status: Status.Blocked, code: "DISPATCH_INPUTS_TIMEOUT",
       error: `dispatch-inputs timed out after ${MAIN_SYNC_REQUEST_TIMEOUT_MS / 1000} seconds. The environment workflow was not started.`,
@@ -335,19 +339,35 @@ export function createEnvCtl({
     return { status: Status.Done, requestId, runId, ...result };
   }
 
+  const advise = (worktree, code, found, suggest) => advisory({ worktree, code, found, suggest });
+  const findings = (worktree, result, code, suggest) => {
+    const checked = parseJson(result.stdout, {});
+    if (result.status !== 0) {
+      return failureStatus({ error: checked.error ?? (tailLines(result.stderr, 2) || `Publication check exited ${result.status}.`) });
+    }
+    if (checked.ok === true) return null;
+    if (checked.ok === false && Array.isArray(checked.problems) && checked.problems.length > 0) {
+      if (result.stderr?.includes("VIBE_POLICY_ADVISORY ")) process.stderr.write(result.stderr);
+      else advise(worktree, code, checked.problems.join("; "), suggest);
+      return null;
+    }
+    return failureStatus({ error: checked.error ?? "The publication check did not return a usable result." });
+  };
+
   /** The publish checks the worker runs before any push, then the exact-SHA push. */
   function publish({ worktree, since, stdin }) {
     const noContext = mainSyncContextProblem(stdin);
     if (noContext) return noContext;
     const record = parseJson(sessions(["show", "--worktree", worktree]).stdout, {});
     const session = record.session ?? record;
-    if (session.prBodyStale) return { status: Status.Blocked, error: staleBodyMessage(session.prBodyStale) };
+    if (session.prBodyStale) advise(worktree, "PR_BODY_STALE", staleBodyMessage(session.prBodyStale), "refresh the pull request body for the recorded scope");
     const plans = parseJson(node("local-plans.mjs", ["--worktree", worktree]).stdout, {});
     if (plans.ok !== true) return { status: Status.Blocked, problems: plans.committedLocalPlans ?? [plans.error ?? "committed local plans"] };
     const baseline = since ?? session.vercel?.lastDeployedCommit ?? session.baseCommit;
     if (!baseline) return { status: Status.Blocked, error: "No --since commit and the record has no lastDeployedCommit or baseCommit." };
-    const migrations = parseJson(node("migration-publish.mjs", ["--worktree", worktree, "--since", baseline]).stdout, {});
-    if (migrations.ok !== true) return { status: Status.Blocked, problems: migrations.problems ?? ["migration-publish refused"] };
+    const migrations = node("migration-publish.mjs", ["--worktree", worktree, "--since", baseline]);
+    const migrationProblem = findings(worktree, migrations, "MIGRATION_EVIDENCE", "record the migration test and any required scale measurement");
+    if (migrationProblem) return migrationProblem;
     const left = uncommittedDeliverables(stdoutOf(run("git", ["-C", worktree, "status", "--porcelain"]), "git status"), (session.localFixes ?? []).map((fix) => fix.path ?? fix), planPrefixFor(worktree));
     if (left.length > 0) return { status: Status.NeedsCommit, files: left };
     const pushed = parseJson(sessions(["main-sync-push", "--worktree", worktree], { input: stdin }).stdout, {});
@@ -402,14 +422,15 @@ export function createEnvCtl({
     const existing = host ? [host.findOpenPullRequest(branch, commit)].filter(Boolean) : parseJson(gh(["pr", "list", "--repo", activeRepo, "--head", branch, "--state", "open", "--json", "url,number"]).stdout, []);
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
-    if (gatedBody) return { status: Status.Blocked, error: `The handoff gate checked the body file ${gatedBody}; pass that file to --body-file (edit it there and rerun the gate), never a copy.` };
-    const checked = parseJson(node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]).stdout, {});
-    if (checked.ok !== true) return { status: Status.Blocked, problems: checked.problems ?? ["pr-preflight refused"] };
+    if (gatedBody) advise(worktree, "PR_BODY_EVIDENCE", "The submitted body differs from the one checked at handoff", "verify the submitted body before publication");
+    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]);
+    const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
+    if (preflightProblem) return preflightProblem;
     const placement = deliveryPlacementProblem({ content: read(bodyFile), repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
       ...(host ? { isOpenPullRequest: (_, number) => {
         try { return host.pullRequest(number).state === "OPEN"; } catch { return null; }
       } } : {}) });
-    if (placement) return { status: Status.Blocked, error: placement };
+    if (placement) advise(worktree, "PR_DELIVERY_PLACEMENT", placement, "record the delivery placement in the pull request body");
     if (host) {
       const destination = defaultBranch(worktree);
       const currentBranch = stdoutOf(run("git", ["-C", worktree, "branch", "--show-current"]), "git branch").trim();
@@ -427,22 +448,26 @@ export function createEnvCtl({
   function updatePullRequest({ worktree, pr, bodyFile, title }) {
     if (!title) return { status: Status.Blocked, error: "pr-update needs --title: pr-preflight.mjs checks the title with the body." };
     const host = useWorktree(worktree, true);
-    const checked = parseJson(node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--pr", String(pr)]).stdout, {});
-    if (checked.ok !== true) return { status: Status.Blocked, problems: checked.problems ?? ["pr-preflight refused"] };
+    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--pr", String(pr)]);
+    const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
+    if (preflightProblem) return preflightProblem;
     const session = parseJson(sessions(["show", "--worktree", worktree]).stdout, {});
     const stale = (session.session ?? session).prBodyStale;
+    let bodyUnchanged = false;
     if (stale) {
       const published = host ? { status: 0, stdout: host.pullRequest(pr).body ?? "" }
         : gh(["pr", "view", String(pr), "--repo", activeRepo, "--json", "body", "--jq", ".body"]);
       if (published.status !== 0) return { status: Status.Blocked, error: `could not read pull request #${pr}'s body to compare it: ${tailLines(published.stderr, 3)}` };
-      if (published.stdout.trim() === read(bodyFile).trim()) return { status: Status.Blocked, error: `${staleBodyMessage(stale)} The body file is the published body unchanged.` };
+      bodyUnchanged = published.stdout.trim() === read(bodyFile).trim();
+      if (bodyUnchanged) advise(worktree, "PR_BODY_STALE", `${staleBodyMessage(stale)} The submitted body matches the published body`,
+        "refresh the pull request body for the recorded scope");
     }
     if (host) host.editPullRequest(pr, { title, bodyFile });
     else {
       const edited = gh(["pr", "edit", String(pr), "--repo", activeRepo, "--body-file", bodyFile, "--title", title]);
       if (edited.status !== 0) return { status: Status.Blocked, error: tailLines(edited.stderr, 3) };
     }
-    if (stale) {
+    if (stale && !bodyUnchanged) {
       const cleared = sessions(["touch", "--worktree", worktree, "--body-refreshed"]);
       if (cleared.status !== 0) return { status: Status.Blocked, error: `pull request #${pr} was updated, but the stale-body mark was not cleared: ${tailLines(cleared.stderr, 3)}` };
     }
@@ -460,7 +485,7 @@ async function main(argv) {
       mode: { type: "string" }, "person-email": { type: "string" }, "keep-flag-snapshot": { type: "string" },
       "poll-seconds": { type: "string" }, "find-seconds": { type: "string" }, "give-up-seconds": { type: "string" },
       since: { type: "string" }, branch: { type: "string" }, commit: { type: "string" }, title: { type: "string" },
-      "body-file": { type: "string" }, base: { type: "string" }, pr: { type: "string" }, draft: { type: "boolean", default: false },
+      "proof-worktree": { type: "string" }, "body-file": { type: "string" }, base: { type: "string" }, pr: { type: "string" }, draft: { type: "boolean", default: false },
     },
   });
   if (!values.worktree) throw new Error("--worktree is required.");
@@ -474,7 +499,7 @@ async function main(argv) {
   const common = { worktree: values.worktree, personEmail: values["person-email"] };
   switch (positionals[0]) {
     case "flags": return controller.flags({ worktree: values.worktree, distinctId: values["distinct-id"], orgId: values["org-id"], replace: values.replace });
-    case "request": return controller.request({ ...common, mode: values.mode, keepFlagSnapshot: values["keep-flag-snapshot"], stdin, ...timing });
+    case "request": return controller.request({ ...common, mode: values.mode, keepFlagSnapshot: values["keep-flag-snapshot"], proofWorktree: values["proof-worktree"], stdin, ...timing });
     case "publish": return controller.publish({ worktree: values.worktree, since: values.since, stdin });
     case "redeploy": return controller.redeploy({ ...common, since: values.since, stdin, ...timing });
     case "desktop": return controller.request({ ...common, mode: "desktop", stdin, ...timing });

@@ -212,21 +212,47 @@ def test_process(args):
         return False
 
 
+# Preserve shell words with embedded quotes (such as --query="pytest && vitest").
+SHELL_TOKEN = re.compile(r"""[^\S\n]+|\n|<<<|<<-|<<|[;&|()]|(?:[^\s;&|()<>\\'"\x60]+|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\x60[^\x60]*\x60)+|[<>]""")
+
+
 def shell_commands(script):
-    lexer = shlex.shlex(script, posix=False, punctuation_chars=";&|()")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    argv = []
-    try:
-        for token in lexer:
-            if token and all(char in ";&|()" for char in token):
-                yield argv
-                argv = []
-            else:
-                argv.append(token)
-        yield argv
-    except ValueError:
-        return
+    """Read executable positions and consume here-document text as input redirection."""
+    argv, heredocs, delimiter, at = [], [], None, 0
+    while at < len(script):
+        token = SHELL_TOKEN.match(script, at)
+        if not token:
+            return
+        at = token.end()
+        word = token.group()
+        if word == "\n" or word in ";&|()":
+            yield argv
+            argv = []
+            if word == "\n":
+                for marker, tabs in heredocs:
+                    while at < len(script):
+                        end = script.find("\n", at)
+                        line = script[at:] if end < 0 else script[at:end]
+                        at = len(script) if end < 0 else end + 1
+                        if (line.lstrip("\t") if tabs else line) == marker:
+                            break
+                heredocs.clear()
+        elif word in {"<<", "<<-"}:
+            delimiter = word
+        elif word == "\\\n" or word.isspace():
+            continue
+        elif delimiter:
+            try:
+                heredocs.append(("".join(shlex.split(word)), delimiter == "<<-"))
+            except ValueError:
+                return
+            delimiter = None
+        elif word.startswith("#"):
+            end = script.find("\n", at)
+            at = len(script) if end < 0 else end
+        else:
+            argv.append(word)
+    yield argv
 
 
 def check_argv(argv):
@@ -238,6 +264,15 @@ def check_argv(argv):
             return True
         if program in {"playwright", "turbo", "dagger"}:
             return next(rest, "") == {"playwright": "test", "turbo": "run", "dagger": "call"}[program]
+        if re.fullmatch(r"python(?:[23](?:\.\d+)?)?", program):
+            for arg in rest:
+                if arg == "-m":
+                    return next(rest, "") == "pytest"
+                if arg in {"-W", "-X", "--check-hash-based-pycs"}:
+                    next(rest, None)
+                elif arg == "-c" or not arg.startswith("-"):
+                    return False
+            return False
         if program == "node":
             for arg in rest:
                 if arg == "--test":
@@ -291,15 +326,15 @@ def writer_liveness(ps_ok, pid, ever_seen):
 
 
 def board_writers(program):
-    """Read active local board writers for process matching; assignment entries take precedence."""
+    """Read active board writers with their execution location."""
     try:
         with open(os.path.join(program, "board.json")) as stream:
             board = json.load(stream)
     except FileNotFoundError:
         return {}
-    return {name: [name, row.get("runtime") or "codex", row.get("worktree")]
+    return {name: [name, row.get("runtime") or "codex", row.get("worktree"), row.get("where")]
             for name, row in (board.get("writers") or {}).items() if isinstance(row, dict)
-            and row.get("where") != "remote" and not row.get("retiredAt")
+            and not row.get("retiredAt")
             and str(row.get("status", "")).strip().upper() != "DONE"}
 
 
@@ -363,6 +398,95 @@ def codex_turn_state(program: str, writer: str) -> dict[str, str] | None:
     return {"id": turn_id, "status": "unknown"}
 
 
+class RemoteHostUnreachable(Exception):
+    """A confirmed SSH transport failure, rather than an unavailable writer probe."""
+
+
+def fleet_status_script():
+    """Find the live fleet plugin when launchd runs the copied monitor outside a plugin tree."""
+    relative = Path("skills/fleet-orchestrator/scripts/fleet.sh")
+    bundled = Path(__file__).resolve().parents[3] / relative
+    if bundled.is_file():
+        return bundled
+    rc, output, _ = run(["codex", "plugin", "list", "--json"], timeout=5)
+    if rc != 0:
+        raise ProbeGap("the installed fleet status script could not be located")
+    try:
+        installed = json.loads(output).get("installed", [])
+        for name in ("vibe", "vibe-generic"):
+            for plugin in installed:
+                if plugin.get("name") != name or plugin.get("installed") is not True or plugin.get("enabled") is not True:
+                    continue
+                root = (plugin.get("source") or {}).get("path")
+                if isinstance(root, str) and os.path.isabs(root) and (script := Path(root) / relative).is_file():
+                    return script
+    except (ValueError, AttributeError, TypeError):
+        pass
+    raise ProbeGap("the installed fleet status script is unavailable")
+
+
+def remote_writer_activity(program, writer, worktree, marker):
+    """Read Codex lifecycle via fleet's status command and inspect the worktree on its owning host."""
+    # Read the managed turn ID separately: a completed turn can have no assistant message.
+    state_file = os.path.join(marker["stateDir"], f"{writer}.json")
+    commands = ["cat " + shlex.quote(state_file)]
+    if worktree and os.path.isabs(worktree):
+        git = "git -C " + shlex.quote(worktree)
+        commands.append(f"""printf '\\nFLEETOPS_WORKTREE\\n'; {git} log -1 --format='%h %ct' &&
+            GIT_OPTIONAL_LOCKS=0 {git} status --porcelain=v1 -z""")
+    rc, data, _ = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", marker["host"],
+                       " && ".join(commands)], timeout=15)
+    if rc == 255:
+        raise RemoteHostUnreachable("SSH could not reach the remote writer's host")
+    if rc is None:
+        raise ProbeGap("the remote writer state read timed out")
+    state_rc = rc
+    state, _, activity = data.partition("\nFLEETOPS_WORKTREE\n")
+    try:
+        saved = json.loads(state)
+        turns = saved.get("turns") or [{}]
+        turn_id = turns[-1].get("turnId")
+    except (ValueError, AttributeError, IndexError):
+        raise ProbeGap("remote managed session state is unavailable") from None
+    rc, output, detail = run(["bash", str(fleet_status_script()), program, "remote", "session", "last", writer,
+                         "--runtime", "codex", "--count", "1"], timeout=30)
+    if rc == 255 and "SSH transport failed (exit 255)" in detail:
+        raise RemoteHostUnreachable("SSH could not reach the remote writer's host")
+    if rc != 0:
+        raise ProbeGap("the fleet status reader timed out" if rc in {None, 124} else "the fleet status reader is unavailable for this writer")
+    summary = next((line.split() for line in output.splitlines() if line.startswith(writer + " ")), [])
+    if len(summary) < 2:
+        raise ProbeGap("remote session status has no lifecycle summary")
+    reported = re.search(r"^--- turn (\S+) " + re.escape(summary[1]) + r"$", output, re.M)
+    known = {row.get("turnId") for row in turns if isinstance(row, dict) and isinstance(row.get("turnId"), str)}
+    # last can return an older assistant message when the current turn produced none.
+    # A message from a turn missing in the saved state leaves the result unverified.
+    turn = {"id": turn_id, "status": summary[1]} if isinstance(turn_id, str) and turn_id and (
+        not reported or reported[1] in known) else None
+    head, _, changes = activity.partition("\n")
+    fields = head.split()
+    tree = None
+    if state_rc == 0 and len(fields) == 2:
+        entries = iter(changes.rstrip("\0").split("\0")) if changes else iter(())
+        dirty = 0
+        for entry in entries:
+            dirty += 1
+            if any(kind in "RC" for kind in entry[:2]):
+                next(entries, None)
+        tree = {"head": fields[0], "edit_age_min": None, "dirty": dirty}
+    return turn, tree
+
+
+def remote_marker(program, writer):
+    """Use the route recorded when the remote writer was launched."""
+    if not re.fullmatch(r"[\w-][\w.-]*", writer):
+        return {}
+    marker = load_json(os.path.join(program, "sessions", writer + ".remote.json"), {})
+    if not isinstance(marker, dict) or not isinstance(marker.get("host"), str) or not isinstance(marker.get("stateDir"), str):
+        return {}
+    return marker
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     dry = "--dry-run" in sys.argv
@@ -397,8 +521,10 @@ def cycle(cfg, dry):
     program = Config.path(cfg.one("PROGRAM_DIR")) or os.path.dirname(cfg.dir)
     board = probe("writers:board", lambda: board_writers(program))
     obs.append({**board, "value": len(board["value"] or {})})
-    writers = board["value"] or {}
-    writers.update((w[0], w) for line in cfg.all("WRITER") if len(w := Config.parts(line)) >= 2)
+    board_rows = board["value"] or {}
+    remote_writers = {name: row for name, row in board_rows.items() if row[3] == "remote"}
+    writers = {name: row for name, row in board_rows.items() if name not in remote_writers}
+    writers.update((w[0], w) for line in cfg.all("WRITER") if len(w := Config.parts(line)) >= 2 and w[0] not in remote_writers)
     writers = list(writers.values())
     wts = {w[0]: Config.path(w[2]) for w in writers if len(w) > 2}
     tests = [r for r in rows if not is_remote_dispatch(r["args"]) and test_process(r["args"])]
@@ -427,11 +553,13 @@ def cycle(cfg, dry):
     # remote hosts
     timing_re = re.compile(cfg.one("TIMING_OWNER_REGEX") or r"receipt|timing|timed|db-gate|calibration|baseline")
     idle_min = float(cfg.one("IDLE_MINUTES") or 10)
+    remote_hosts = {}
     for m in cfg.all("MACHINE"):
         p = Config.parts(m)
         name, host, e2e = p[0], p[1], (p[2] if len(p) > 2 else "")
         o = probe_remote(cfg, name, host, e2e)
         obs.append(o)
+        remote_hosts[host] = (name, (o["error"] or "").startswith("RuntimeError: ssh rc=255 "))
         hm = memo["hosts"].setdefault(name, {})
         if o["status"] != "ok":
             hm.pop("idle_since", None)
@@ -578,6 +706,33 @@ def cycle(cfg, dry):
         obs.append(nc)
         for h in nc["value"] or []:
             find("NEW_CLAUDE", h.split(" at ")[0], "warn", f"{h}, after the {Config.parts(cut)[0]} ruling that new workers launch as Codex")
+    # Remote rows never go through local PID, transcript, or worktree observations.
+    unreachable = {host for host, (_, transport_failed) in remote_hosts.items() if transport_failed}
+    for name, (_, runtime, worktree, _) in remote_writers.items():
+        if not runtime.startswith("codex"):
+            continue
+        marker = remote_marker(program, name)
+        if not marker:
+            obs.append({"probe": f"writer:{name}:turn", "status": "gap", "value": None, "error": "remote route is unavailable"})
+            continue
+        host = marker["host"]
+        if host in unreachable:
+            continue
+        result = probe(f"writer:{name}:remote", lambda: remote_writer_activity(program, name, worktree, marker))
+        if (result["error"] or "").startswith("RemoteHostUnreachable:"):
+            unreachable.add(host)
+            label = remote_hosts.get(host, ("remote host", None))[0]
+            obs.append({**result, "probe": f"host:{label}", "error": "remote writer status probe is unreachable"})
+            continue
+        turn, activity = result["value"] or (None, None)
+        obs.extend(({**result, "probe": f"writer:{name}:turn", "value": turn},
+                    {**result, "probe": f"writer:{name}:worktree", "value": activity,
+                     "status": "ok" if activity else "gap", "error": None if activity else "remote worktree activity is unavailable"}))
+        if turn and turn["status"] == "completed":
+            find("TURN_COMPLETED", f"{name} turn {turn['id']}", "warn", f"{name} completed a Codex turn; read its result")
+        elif turn and turn["status"] == "inProgress":
+            live_writers[name] = ["turn", turn["id"]]
+
     def job_findings():
         records = fleet_job.jobs(cfg)
         findings = fleet_job.route_findings(cfg, {"observations": obs}, live_writers, records=records)

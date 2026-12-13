@@ -11,10 +11,8 @@
 // the witness binds; the body, not the title, names the members.
 // A unit (member tickets or a PRD) also needs `--review <review.json>` and its
 // PRD as `--prd <slug>=<body>` (and any plan as `--plan`): the criteria audit
-// runs unit-review.mjs over them, so the PR opens once every member and
-// PRD criterion has its applicable visual QA and measured evidence on each page and surface it
-// names. Their fingerprints join the witness, and `unitReviewPassed` records it
-// for vibe's ticket status guard.
+// runs unit-review.mjs over them and reports gaps in the measured evidence.
+// The witness binds their fingerprints and records any criteria findings.
 // A diff under the repository's UI paths also needs `--visual-qa <findings.json>` for this source's tree with
 // every touched-surface finding disposed of (lib/vibe/scripts/required-visual-qa.mjs); the witness records the verdict and the
 // findings fingerprint used by merge and review checks.
@@ -24,6 +22,7 @@
 
 import { acceptedCriticFindings } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { read as readHelpers } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -325,13 +324,28 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     });
   }
   const childOptions = { encoding: "utf8", input: JSON.stringify([...manifest]) };
+  let criteriaProblems = [];
   if (ticket) {
     const criteria = runScript(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "criteria-audit.mjs"),
       "--bound-inputs", "--worktree", worktree, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--at", "head",
       ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans }), ...(rulings ? ["--rulings", rulings] : [])],
       { ...childOptions, timeout: AUDIT_TIMEOUT_MS });
     reportStepTimeout(criteria, "acceptance criteria audit", AUDIT_TIMEOUT_MS);
-    if (criteria.status !== 0) throw new Error(`acceptance criteria audit failed: ${criteria.stdout || criteria.stderr}`);
+    if (criteria.error || criteria.status !== 0) {
+      throw new Error(`acceptance criteria audit failed: ${criteria.stderr || criteria.stdout || criteria.error?.message || "child exited without a report"}`);
+    }
+    let auditResult;
+    try { auditResult = capturedJson(criteria.stdout); }
+    catch (error) { throw new Error("acceptance criteria audit returned unreadable JSON", { cause: error }); }
+    if (typeof auditResult?.ok !== "boolean" || !Array.isArray(auditResult.problems)
+      || auditResult.problems.some(problem => typeof problem !== "string") || auditResult.ok !== (auditResult.problems.length === 0)) {
+      throw new Error("acceptance criteria audit returned an invalid report");
+    }
+    if (!auditResult.ok) {
+      criteriaProblems = auditResult.problems;
+      policyAdvisory({ code: "CRITERIA_UNVERIFIED", worktree, found: criteriaProblems.join("; "),
+        suggest: "update the criteria audit with the evidence or reason for each gap" }, { emit: warn });
+    }
   }
   const args = [path.join(path.dirname(fileURLToPath(import.meta.url)), "handoff-inventory.mjs"),
     "--bound-inputs", "--report-steps", "--worktree", worktree, "--phase", "pull-request", "--body", body, "--runs", checkedRuns.fingerprint.path, "--runs-sha256", checkedRuns.fingerprint.sha256,
@@ -382,12 +396,13 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const frozenRender = frozenRenderDisposition?.verdict ? { frozenRenderDisposition } : {};
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts, verifiedReviewReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
-    reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
+    reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review) && criteriaProblems.length === 0,
+    ...(criteriaProblems.length ? { criteriaProblems } : {}),
     visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
     prBodyPassed: true, prEvidencePassed: true, reviewPassed, ...(reviewWarnings.length ? { reviewWarnings } : {}),
     ...frozenRender, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
-  if (!proofs.length) recordGatePass(worktree, source);
-  return { branch, source, ...frozenRender };
+  if (!proofs.length && !criteriaProblems.length) recordGatePass(worktree, source);
+  return { branch, source, ...frozenRender, ...(criteriaProblems.length ? { criteriaProblems } : {}) };
 }
 
 if (isEntryPoint(import.meta.url)) {

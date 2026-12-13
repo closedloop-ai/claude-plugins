@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1297,7 +1298,10 @@ test("a recorded scope change marks the pull request body stale until the refres
   assert.match(marked.prBodyStale.at, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "kept"], home).json.session.prBodyStale.reason, "operator ruling: two more items join");
   for (const args of [["--body-stale", " "], ["--body-stale", "x", "--body-refreshed"]]) {
-    assert.notEqual(runNode(SCRIPT, ["touch", "--worktree", worktree, ...args], home).status, 0, args.join(" "));
+    const result = runNode(SCRIPT, ["touch", "--worktree", worktree, ...args], home);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.json.session.prBodyStale.reason);
+    assertPolicyAdvisory(result.stderr, "PR_BODY_SCOPE_UNVERIFIED", /marker has no scope reason or also requests a refresh/, /clear the marker after refreshing/);
   }
   assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--body-refreshed"], home).json.session.prBodyStale, undefined);
 });

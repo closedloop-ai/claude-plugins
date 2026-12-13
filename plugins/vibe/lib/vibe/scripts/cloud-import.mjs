@@ -415,13 +415,16 @@ export function cloudPrProblem(worktree, { base = defaultBranchName((...args) =>
     const witnessFile = importWitnessPath(worktree);
     if (!existsSync(receiptFile) && !existsSync(witnessFile)) return null;
     requireVibeSession(worktree, ticket);
-    if (!existsSync(receiptFile)) return "completed cloud task has no imported source witness";
+    if (!existsSync(receiptFile)) return "cloud import witness has no matching dispatch receipt";
     const receiptBytes = readFileSync(receiptFile);
     const receipt = JSON.parse(receiptBytes);
     if (!existsSync(witnessFile)) {
-      return receipt.status === "abandoned" && receipt.errorCode === CloudSetupError.RunNotCreated
-        && Number.isFinite(Date.parse(receipt.uncreatedVerifiedAt)) && canVerifyUncreatedDispatch(receipt) && hasKeepLocalRuling(worktree, ticket)
-        ? null : "completed cloud task has no imported source witness";
+      const retired = receipt.status === "abandoned" && receipt.errorCode === CloudSetupError.RunNotCreated
+        && Number.isFinite(Date.parse(receipt.uncreatedVerifiedAt)) && canVerifyUncreatedDispatch(receipt);
+      if (!retired) advisories.push(policyAdvisory({ code: "CLOUD_IMPORT_UNVERIFIED", worktree,
+        found: "the cloud task has no imported source witness",
+        suggest: "import the matching cloud task before claiming its changes or validation" }));
+      return null;
     }
     const witness = JSON.parse(readFileSync(witnessFile, "utf8"));
     if (!importMatchesReceipt(witness, receipt, ticket, receiptBytes)) return "cloud import witness does not match the completed provider result";
@@ -468,7 +471,9 @@ export function retireUncreatedDispatch(request, { confirm = false, remote, now 
   if (receipt.status !== "abandoned" || !canVerifyUncreatedDispatch(receipt) || existsSync(importWitnessPath(worktree))) {
     throw new Error("only an abandoned acknowledgement with no cloud result can be retired as uncreated");
   }
-  if (!hasKeepLocalRuling(worktree, ticket)) throw new Error("retiring an uncreated dispatch requires the owning board's operator keep-local ruling");
+  if (!hasKeepLocalRuling(worktree, ticket)) policyAdvisory({ code: "CLOUD_KEEP_LOCAL_UNRECORDED", worktree,
+    found: "the abandoned acknowledgement has no keep-local ruling on its board",
+    suggest: "record the placement decision on the board; check the provider and exact result branch before retirement" });
   const run = findRun((action, payload) => {
     const response = remote(action, payload);
     if (!Array.isArray(response?.data)) throw new Error("the provider did not return a run inventory");
@@ -500,14 +505,18 @@ export function retireUncreatedDispatch(request, { confirm = false, remote, now 
 }
 
 /** Return readiness for the matching provider result with any handoff coverage advisories. */
-export function readyForPr(request, { bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes, receiptReader = readReceipt } = {}) {
+export function readyForPr(request, { bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes, receiptReader = (worktree, ticket) => existsSync(receiptPath(worktree, ticket)) ? readReceipt(worktree, ticket) : null } = {}) {
   const record = requireVibeSession(request.worktree, request.ticket);
   request = hydrateCloudRequest(request, { requireCurrentSource: false });
   verifyRepository(request.worktree, request.repository);
   const receipt = receiptReader(request.worktree, request.ticket);
-  if (receipt.provider !== request.provider || receipt.requestDigest !== requestDigest(request) || receipt.status !== "completed") throw new Error("PR refused: completed matching cloud receipt is missing");
   const advisories = [];
+  if (receipt && (receipt.provider !== request.provider || receipt.requestDigest !== requestDigest(request))) {
+    throw new Error("cloud receipt belongs to another request");
+  }
+  if (receipt?.status !== "completed") advisories.push(policyAdvisory({ code: "CLOUD_PR_UNVERIFIED", worktree: request.worktree,
+    found: "the completed cloud receipt is missing", suggest: "resume the matching cloud request and import its result before claiming cloud coverage" }));
   const problem = cloudPrProblem(request.worktree, { bodyFile, title, gate, reviews, advisories });
   if (problem) throw new Error(problem);
-  return { ready: true, branch: record.branch, advisories };
+  return { ready: true, branch: record.branch, advisories, ...(receipt?.status !== "completed" || advisories.some(({ code }) => code === "CLOUD_IMPORT_UNVERIFIED") ? { verification: "unverified" } : {}) };
 }

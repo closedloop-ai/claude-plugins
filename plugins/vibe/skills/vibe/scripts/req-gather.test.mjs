@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -78,13 +79,14 @@ test("the evidence resolves the request's paths against the worktree and ledgers
   assert.equal(evidence.results.ticket_detail.slug, "ISS-5");
 });
 
-test("the command line exits 3 while a required query is missing and 0 once every one has a result", (t) => {
+test("the command returns partial research and records the missing query", (t) => {
   const { checkout, root, env } = fixture(t);
   const dir = path.join(root, "results");
   mkdirSync(dir);
   const run = () => spawnSync(process.execPath, [SCRIPT, "--worktree", checkout, "--request", "ISS-5 packages/app/branches/", "--results-dir", dir], { encoding: "utf8", env });
   const partial = run();
-  assert.equal(partial.status, 3, partial.stderr);
+  assert.equal(partial.status, 0, partial.stderr);
+  assertPolicyAdvisory(partial.stderr, "RESEARCH_UNVERIFIED", /./, /save the missing research results/);
   assert.ok(JSON.parse(partial.stdout).queries.missing.length > 0);
   for (const name of REQUIRED_QUERIES) writeFileSync(path.join(dir, `${name}.json`), "{}");
   const full = run();

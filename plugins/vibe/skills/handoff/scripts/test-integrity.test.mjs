@@ -13,7 +13,7 @@ import {
 } from "./test-integrity.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
-import { changedLines, COMMIT, RECEIPT_DIR, runnerOutput, withReceipt } from "./test-integrity-test-fixture.mjs";
+import { workspaceRead, changedLines, COMMIT, RECEIPT_DIR, runnerOutput, withReceipt } from "./test-integrity-test-fixture.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -1192,7 +1192,7 @@ test("ISS-13846 AC-1/2 real Storybook runner failure binds the primary changed a
     "  },",
     "};",
   ].join("\n"), ["toBeNull"]);
-  const read = path => path === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(path => path === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const command = "pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
   const raw = [
@@ -1257,7 +1257,7 @@ test("ISS-13846 AC-1 Storybook instrumenter source-map coordinate binds a receip
     "  },",
     "};",
   ].join("\n"), ["toBeNull"]);
-  const read = file => file === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
   const raw = [" RUN  v5.0.2 /repo/apps/storybook",
@@ -1286,6 +1286,7 @@ test("ISS-13846 AC-1 Storybook instrumenter source-map coordinate binds a receip
   const sourceFile = path.join(dir, fixture.file.path);
   mkdirSync(path.dirname(sourceFile), { recursive: true });
   writeFileSync(sourceFile, fixture.source);
+  writeFileSync(path.join(dir, "pnpm-workspace.yaml"), 'packages: ["apps/*"]');
   const evidencePath = path.join(dir, "evidence.json");
   writeFileSync(evidencePath, JSON.stringify({ testSelection: [], testRuns: [], rerunCycles: [],
     testIntegrityProofs: [proof], targetedInventory: { actor: "read-only", source: "final-committed-diff",
@@ -1326,7 +1327,7 @@ test("ISS-13846 review DT-18 real adjacent 611/612 matcher cannot be relabeled",
     "export const LivePagedRefetch: Story = { play: async () => { await triggerPagedRefetch(); } };"];
   const source = lines.join("\n");
   const file = { path: filePath, status: "M", added: [611, 612].map(line => ({ line, text: lines[line - 1] })) };
-  const read = path => path === filePath ? source : null;
+  const read = workspaceRead(path => path === filePath ? source : null);
   const candidates = testIntegrityCandidates([file], read);
   assert.deepEqual(candidates.map(item => item.id), [`absence:${filePath}:611`, `absence:${filePath}:612`]);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1400,7 +1401,7 @@ test("ISS-13846 review DT-25 queryByRole failure needs the exact asserted scope"
     '    await expect(within(unrelated).queryByRole("status")).toBeNull();',
     "  },", "};"].join("\n");
   const file = { path: pathName, status: "M", added: [{ line: 4, text: source.split("\n")[3] }] };
-  const read = fileName => fileName === pathName ? source : null;
+  const read = workspaceRead(fileName => fileName === pathName ? source : null);
   const [candidate] = testIntegrityCandidates([file], read);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run scope.stories.tsx";
   const raw = [" FAIL  stories/surfaces-v2/scope.stories.tsx > Live",
@@ -1435,7 +1436,7 @@ test("ISS-13846 AC-2 real Vitest package-relative matcher coordinate identifies 
     "  ).toBeNull();",
     "});",
   ].join("\n"), ["toBeNull"]);
-  const read = path => path === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(path => path === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const command = "pnpm --filter @repo/app exec vitest run shared/components/__tests__/paged-list-refetch-loading.test.tsx";
   const raw = [
@@ -1509,9 +1510,9 @@ test("ISS-13846 AC-5 PR evidence CLI rejects a tampered raw Storybook receipt", 
   const commit = "f".repeat(40);
   const candidate = "absence:apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:3";
   const command = "pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
-  const raw = [" FAIL  stories/surfaces-v2/v2-documents-list.stories.tsx > Live",
+  const raw = [" FAIL  apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx > Live",
     "AssertionError: expected <span>Loading</span> to be null",
-    " ❯ stories/surfaces-v2/v2-documents-list.stories.tsx:3:49",
+    " ❯ apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:3:49",
     '     3|     await expect(canvas.queryByRole("status")).toBeNull();'].join("\n");
   const receipt = { candidate, command, mutationExit: 1, mutationOutput: raw, restoredExit: 0,
     restoredOutput: "1 passed", head: commit, beforeSha256: "a".repeat(64), mutatedSha256: "b".repeat(64) };
@@ -1591,7 +1592,7 @@ test("ISS-13846 review F2 a direct Storybook frame on another assertion cannot p
     "  },",
     "};",
   ].join("\n"), ["expect(idleLoadingRow)"]);
-  const read = file => file === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   assert.equal(candidate.line, 4);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1649,7 +1650,7 @@ test("ISS-13846 review A1 A2 Storybook proof binds the exact story and never ano
     "};",
     "export const LiveEmpty: Story = {};",
   ].join("\n"), ["expect(idleLoadingRow)"]);
-  const read = file => file === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   assert.equal(candidate.line, 4);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1721,7 +1722,7 @@ test("ISS-13846 final review A-1 a later assertion that could see the mutation c
   let n = 0;
   const problems = later => {
     const fixture = changed("apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx", source(later), ["within(grid)"]);
-    const read = file => file === fixture.file.path ? fixture.source : null;
+    const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
     const [candidate] = testIntegrityCandidates([fixture.file], read);
     const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
     const edit = { old: '    const grid = canvasElement.querySelector("[role=grid]");',
@@ -1825,7 +1826,7 @@ function instrumentedStoryProblems(dir, name, lines, { target, story = "Live", n
   insert = ' const note = document.createElement("p"); note.textContent = "Loading"; grid.append(note);' } = {}) {
   const fixture = changed("apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx", lines.join("\n"), [needle]);
   // A mutated production file carrying the same line, as in the review's probe, is readable too.
-  const read = file => file === fixture.file.path || file === target ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path || file === target ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const hash = value => createHash("sha256").update(value).digest("hex");
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";

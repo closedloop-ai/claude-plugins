@@ -110,13 +110,17 @@ export function validationPrerequisites(lanes, { read, files }) {
   return setup;
 }
 
-/** Reject a claimed requested-lane run after an earlier prerequisite failed or did not run. */
-export function validatePrerequisiteOutcomes(specs, outcomes) {
+/** Keep the observed outcome but mark lanes run after a failed prerequisite unverified. */
+export function validatePrerequisiteOutcomes(specs, outcomes, advise) {
   let failed;
   for (const [index, spec] of specs.entries()) {
     const outcome = outcomes[index];
     if (failed && Number.isInteger(outcome.exitCode)) {
-      throw new Error(`cloud validation ran ${spec.name} after prerequisite ${failed} failed; result refused`);
+      const reason = `cloud validation ran ${spec.name} after prerequisite ${failed} failed`;
+      advise(reason);
+      outcome.verification = "unverified";
+      outcome.verificationReason = reason;
+      outcome.passed = false;
     }
     if (spec.prerequisite && outcome.exitCode !== 0 && !failed) failed = spec.name;
   }

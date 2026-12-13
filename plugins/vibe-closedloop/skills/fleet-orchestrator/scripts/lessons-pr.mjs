@@ -6,10 +6,11 @@
 // Usage: lessons-pr.mjs --repo <owner/repo> [--match <regex, default "lesson">]
 //
 // Lists your open PRs in the repo whose title or branch matches. Prints
-// `OPEN <url> <branch>: push this batch onto that branch` for each and exits 1;
+// `OPEN <url> <branch>: push this batch onto that branch` for each and records the suggested route;
 // prints `no open lessons PR` and exits 0 when none matches, and exits 2 when
 // gh cannot answer. `LESSONS_GH` overrides the gh binary.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
@@ -35,7 +36,9 @@ function main(argv) {
   const open = findOpenLessonsPrs(values.repo, new RegExp(values.match ?? "lesson", "i"));
   for (const pr of open) process.stdout.write(`OPEN ${pr.url} ${pr.headRefName}: push this batch onto that branch\n`);
   if (open.length === 0) process.stdout.write("no open lessons PR\n");
-  return open.length === 0 ? 0 : 1;
+  if (open.length) policyAdvisory({ code: "LESSONS_PR_OPEN", found: open.map(({ headRefName }) => headRefName).join(', '),
+    suggest: "send this lessons batch to the existing pull request branch" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

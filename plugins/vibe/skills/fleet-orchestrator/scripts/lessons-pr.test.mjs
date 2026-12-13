@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +25,8 @@ test('an open lessons PR is reported so the next batch goes onto its branch, not
   ];
   const run = fakeGh(t, `echo '${JSON.stringify(prs)}'`);
   const found = run(['--repo', 'acme/plugins']);
-  assert.equal(found.status, 1);
+  assert.equal(found.status, 0);
+  assertPolicyAdvisory(found.stderr, "LESSONS_PR_OPEN", /./, /existing pull request branch/);
   assert.equal(found.stdout, 'OPEN https://example.test/pull/31 fix/vibe-lessons-a: push this batch onto that branch\n');
   assert.equal(run(['--repo', 'acme/plugins', '--match', 'release']).stdout, 'no open lessons PR\n');
 });

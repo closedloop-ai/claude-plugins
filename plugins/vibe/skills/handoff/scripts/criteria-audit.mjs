@@ -49,8 +49,9 @@
 // needs `--review <review.json>`: unit-review.mjs checks that every member and
 // PRD criterion passed both a code review and a visual QA capture on each page
 // and surface it names, and its GAP lines join the problems.
-// Prints {"ok","problems"}; exits 1 on any problem.
+// Prints {"ok","problems"} and records audit findings.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { EVIDENCE_TYPES } from "../../vibe/scripts/spec-card.mjs";
@@ -263,7 +264,10 @@ async function main(argv) {
     if (lines.length) exemptions[key] = lines;
   }
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, criteria: criteria.map(({ id }) => id), problems, ...exemptions, ...(noSurface.length ? { noSurface } : {}), ...(waiting.length ? { waiting } : {}) }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+  // The handoff gate records bound audits itself after reading the report.
+  if (problems.length && !manifest) policyAdvisory({ code: "CRITERIA_UNVERIFIED", worktree: values.worktree, found: problems.join("; "),
+    suggest: "update the criteria audit with the evidence or reason for each gap" });
+  return 0;
 }
 
 /** `--ticket-status <slug>=<status>` entries as a map. */

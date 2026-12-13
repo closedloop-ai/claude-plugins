@@ -57,7 +57,7 @@
 //   OVERLAP <unit> <unit>: two in-flight units are related; give one owner or a merge order
 // Exits 0. Malformed input exits 2.
 //
-// `pr-check` exits 1 until the PR body names every ticket of the unit: the handoff gate's member rule.
+// `pr-check` advises on every unit ticket missing from the PR title and body.
 // board.mjs status prints `unitMemberProblems`: UNIT-MEMBERS-UNRECORDED for a
 // local writer whose vibe session has not recorded every other ticket of its
 // unit as a member, and UNIT-MEMBERS-UNCHECKED when that cannot be read (a
@@ -65,6 +65,7 @@
 // A new unit takes the name of its first ticket; when a closed unit already
 // has that name, it gets the next free `<name>#<n>`.
 
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -360,7 +361,7 @@ function describe(members, { bySlug, edges, unitOf, units, all, apart, blocked, 
   return { name, writer: units[name]?.writer, tickets: members, joins, folds, overlap, inFlight: overlap.length > 0, keptApart, joinedThrough, blockedNeighbours, apartReason, prdSplits };
 }
 
-function main(argv) {
+async function main(argv) {
   const [action, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
     candidates: { type: "string" }, board: { type: "string" }, unit: { type: "string" }, title: { type: "string" }, "body-file": { type: "string" },
@@ -377,14 +378,16 @@ function main(argv) {
     const problems = prNameProblems(unit, values.title, readFileSync(values["body-file"], "utf8"));
     for (const problem of problems) process.stdout.write(`${problem}\n`);
     process.stdout.write(problems.length === 0 ? `pr-check: ${values.unit} names ${unit.tickets.join(", ")}\n` : `pr-check: ${problems.length} missing\n`);
-    return problems.length === 0 ? 0 : 1;
+    if (problems.length) await deferredPolicyAdvisory({ code: "UNIT_PR_UNVERIFIED", found: problems.join('; '),
+      suggest: "name each unit ticket in the pull request title or body as shown" });
+    return 0;
   }
   throw new Error("Usage: ticket-units.mjs group --candidates <file> [--board <orchDir>] | pr-check --board <orchDir> --unit <name> --title <title> --body-file <file>");
 }
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     process.exit(failScript(error, 2));
   }

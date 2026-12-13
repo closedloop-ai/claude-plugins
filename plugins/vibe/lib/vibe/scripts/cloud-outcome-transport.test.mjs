@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -20,7 +21,7 @@ const subject = {
 test("oversized unapproved validation refuses before dispatch with the exact split capacity", () => {
   assert.throws(() => validationBrief(subject), /resolves to 11 lanes, and the log holds at most 2; send at most 2 caller lanes per request or authorize a validation-outcomes resultArtifact/);
 });
-test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async () => {
+test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async (t) => {
   const { encodeOutcomes, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
   const { readValidationArtifact } = await import("./cloud-worker.mjs");
   const request = { ...subject, lanes: specs.slice(0, 1), resultArtifact: {
@@ -46,7 +47,12 @@ test("ISS-15068 a missing outcomes branch imports only matching inline evidence 
     "the results branch artifact's lane diagnostics reach the local validate result");
   assert.throws(() => parse(inline, { requestKey: "f".repeat(64) }), /different request/);
   assert.throws(() => parse("VIBE_OUTCOME_PUBLICATION push-denied"), /cloud session.*push.*denied/);
-  assert.throws(() => parse("assistant: done"), /publication.*may have been skipped.*The session's last output line: assistant: done/);
+  const stderr = capturePolicyStderr(t);
+  const unpublished = parse("assistant: done");
+  assert.equal(unpublished.verification, "unverified");
+  assert.equal(unpublished.missingPublication, true);
+  assert.equal(unpublished.passed, false);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /publication.*may have been skipped.*The session's last output line: assistant: done/, /recover the outcome/);
   assert.throws(() => parse(inline, { artifactReader: () => ({ result: { version: 99 } }) }), /allowlisted versioned report/);
 });
 
@@ -689,10 +695,17 @@ test("current launches require the selected transport while a prior completed re
     if(action==="get_run_log")return {log:report};assert.fail(action);
   };
   const validate=()=>validateCommit(req,{home:fixture.home,remote,executor:NO_EXECUTOR,sleep:async()=>{}});
-  await assert.rejects(validate,/launch requires machine outcome evidence/);
+  const stderr = capturePolicyStderr(t);
+  const unverified = await validate();
+  assert.equal(unverified.verification, "unverified");
+  assert.ok(unverified.lanes.every(({ passed }) => !passed));
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /requires machine outcome evidence/, /recover the outcome/);
   const dir=join(worktree,".git"),name=readdirSync(dir).find(file=>file.startsWith("cloud-validate-") && file.endsWith(".json"));
   const f=join(dir,name);const saved=JSON.parse(readFileSync(f,"utf8"));
   assert.equal(saved.outcomeTransport,"machine-v2");
+  assert.equal(saved.validationReport.verification, "unverified");
+  delete saved.validationReport; // Recreate a legacy receipt whose completed result has not been imported.
+  delete saved.missingPublication;
   for (const value of ["unrecognized","eval-artifact",null]) {
     saved.outcomeTransport=value;writeFileSync(f,JSON.stringify(saved));
     await assert.rejects(validate,/transport differs from the request/);
@@ -777,11 +790,16 @@ test("validation waits through a quiet cloud lane and can rerun a finished unpub
     sleep: async (ms) => { assert.equal(artifactReads, 0, "no import during the long lane"); elapsed += ms; },
     proofGit: () => "",
     artifactReader: () => { artifactReads++; throw Object.assign(new Error("missing ref"), { code: MISSING_RESULT_BRANCH }); } };
-  await assert.rejects(validateCommit(request, options), /Retry with cloud-worker.mjs validate --request/);
+  const stderr = capturePolicyStderr(t);
+  const initial = await validateCommit(request, options);
+  assert.equal(initial.verification, "unverified");
+  assert.equal(initial.passed, false);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /no publication record/, /rerun the missing validation/);
   assert.equal(elapsed, 600_000);
   assert.equal(runs, 1);
   const receipt = readFileSync(oldReceipt, "utf8");
   assert.equal(JSON.parse(receipt).missingPublication, true);
+  assert.equal(JSON.parse(receipt).validationReport.verification, "unverified");
   const key = () => validationRerunKey(request, options);
   oldStatus = "active";
   await assert.rejects(key, /did not confirm.*completed/);
@@ -790,10 +808,11 @@ test("validation waits through a quiet cloud lane and can rerun a finished unpub
   await assert.rejects(key, /no publication record/);
   oldLog = undefined;
   rerunKey = await key();
-  const result = await validateCommit(request, { ...options, now: Date.now });
+  const result = await validateCommit(request, { ...options, rerun: true, now: Date.now });
   assert.equal(result.passed, true);
   assert.equal(result.sessionId, "session-2");
-  assert.equal((await validateCommit(request, { ...options, rerun: true, now: Date.now })).sessionId, "session-2");
+  assert.equal(runs, 2, "explicit rerun launched one replacement for the unpublished receipt");
+  assert.equal((await validateCommit(request, { ...options, now: Date.now })).sessionId, "session-2");
   assert.equal(runs, 2);
   assert.equal(readFileSync(oldReceipt, "utf8"), receipt);
 });

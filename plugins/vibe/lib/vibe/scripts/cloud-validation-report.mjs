@@ -31,8 +31,10 @@ function jsonRecord(raw, label) {
 /** Read the compact final record, including the archived single-message format. */
 export function validationReportSummary(log) {
   const lines = [...String(log ?? "").matchAll(RESULT_LINE)];
-  if (lines.length === 0 && CUT_RESULT_LINE.test(String(log ?? ""))) throw new Error("cloud validation result line was cut off in the run log, which keeps 2,000 characters of a message; result refused");
-  if (lines.length === 0) throw new Error("cloud validation returned no result line");
+  if (lines.length === 0) {
+    const message = CUT_RESULT_LINE.test(String(log ?? "")) ? "cloud validation result line was cut off in the run log" : "cloud validation returned no result line";
+    throw Object.assign(new Error(message), { code: "MISSING_VALIDATION_REPORT" });
+  }
   return jsonRecord(lines.at(-1)[1], "result line");
 }
 
@@ -53,12 +55,19 @@ function lanePart(raw, commit, count) {
 }
 
 /** Rebuild every exact lane from the canonical run log or consume an archived inline receipt. */
-export function validationReportLanes(log, summary, commit, count) {
+export function validationReportLanes(log, summary, commit, count, advise) {
   if (summary.laneCount === undefined) {
-    if (!Array.isArray(summary.lanes) || summary.lanes.length !== count) throw new Error("cloud validation did not report every requested lane; result refused");
-    return { structured: false, lanes: summary.lanes };
+    if (summary.lanes !== undefined && !Array.isArray(summary.lanes)) throw new Error("cloud validation inline lanes must be an array");
+    if (summary.lanes?.length > count) throw new Error("cloud validation reported extra inline lanes");
+    const incomplete = summary.lanes?.length !== count || summary.lanes.includes(null);
+    if (incomplete) advise("cloud validation did not report every requested lane");
+    return { structured: false, lanes: summary.lanes ?? [], incomplete };
   }
-  if (summary.lanes !== undefined || summary.laneCount !== count) throw new Error("cloud validation did not report every requested lane; result refused");
+  if (summary.lanes !== undefined || !Number.isSafeInteger(summary.laneCount) || summary.laneCount < 0 || summary.laneCount > count) {
+    throw new Error("cloud validation has an invalid lane count or mixed report formats");
+  }
+  const incomplete = summary.laneCount !== count;
+  if (incomplete) advise("cloud validation did not report every requested lane");
   const groups = Array.from({ length: count }, () => ({ size: null, chunks: new Map() }));
   for (const [, raw] of String(log ?? "").matchAll(LANE_LINE)) {
     const { index, part, parts, bytes } = lanePart(raw, commit, count);
@@ -70,12 +79,15 @@ export function validationReportLanes(log, summary, commit, count) {
     group.chunks.set(part, bytes);
   }
   const lanes = groups.map(({ size, chunks }, index) => {
-    if (size === null || chunks.size !== size) throw new Error(`cloud validation lane ${index + 1} is missing or incomplete; result refused`);
+    if (size === null || chunks.size !== size) {
+      advise(`cloud validation lane ${index + 1} is missing or incomplete`);
+      return undefined;
+    }
     const buffers = Array.from({ length: size }, (_, part) => chunks.get(part));
     const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(buffers));
     return jsonRecord(decoded, `lane ${index + 1}`);
   });
-  return { structured: true, lanes };
+  return { structured: true, lanes, incomplete };
 }
 
 

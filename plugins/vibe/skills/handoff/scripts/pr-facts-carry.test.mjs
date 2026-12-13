@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { ciCheckProblems, evidenceProblems, pullRequestFacts, readDiff, requiredLanes, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
+import { ciCheckProblems, evidenceProblems, laneCarryTestPlan, pullRequestFacts, readDiff, requiredLanes, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
 import { NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { git, makeHome, PROVIDER_BINDING, bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { repositoryAreas } from "../../vibe/scripts/area-paths.mjs";
 import { workflowLaneDefinitions } from "./ci-job-shape.mjs";
 import { renderEvidenceComment } from "./pr-evidence-comment.mjs";
-import { qaImpactRequest } from "./qa-impact.mjs";
+import { committedLaneDelta, qaImpactRequest } from "./qa-impact.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { PLAYS, PLAYS_WORKFLOW, ROUTE, TEST, SELECTED, selectionProblemsBound, siblingCarry, pairedMainFailure } from "./pr-facts-test-fixtures.mjs";
 
@@ -171,13 +171,13 @@ test("older lane and inventory evidence requires a recomputed impact key", (t) =
   const lanes = { touchFlows: [], touchFlowsReason: "spec only", runs: [run] };
   assert.match(evidenceProblems(lanes, [spec], final, worktree).join(), /recomputed/);
   assert.match(evidenceProblems({ ...lanes, qaImpactRequest: request }, [spec], final, worktree).join(), /scope missing/);
-  assert.deepEqual(evidenceProblems({ ...lanes, qaImpactRequest: request, runs: [{ ...run, laneKey }] }, [spec], final, worktree), []);
+  assert.match(evidenceProblems({ ...lanes, qaImpactRequest: request, runs: [{ ...run, laneKey }] }, [spec], final, worktree).join(), /no verified tree carry/);
 
   const targeted = { testSelection: [], qaImpactRequest: request,
     targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: old, impactKey: laneKey,
       laneReport: { command: "pnpm test:lanes", matches: [{ name: "e2e", command }] }, entries: [], noTestsReason: "lane only" },
     testRuns: [{ ...run, laneKey }], rerunCycles: [] };
-  assert.deepEqual(targetedEvidenceProblems(targeted, final, worktree), []);
+  assert.match(targetedEvidenceProblems(targeted, final, worktree).join(), /no passing run/);
   const trustedOnly = { ...targeted, qaImpactRequest: undefined };
   assert.match(targetedEvidenceProblems(trustedOnly, final, worktree).join(), /recomputed/);
 });
@@ -305,7 +305,7 @@ test("every lane pnpm test:lanes names needs a passing run of its own command, n
     testRuns: [{ path: TEST, cases: ["limits"], command: "vitest run", status: "passed", commit }, ...testRuns], rerunCycles: [],
   });
   assert.match(targetedEvidenceProblems(evidence([lane], []), commit).join(), /lane app: no passing run/);
-  assert.match(targetedEvidenceProblems(evidence([lane], []), commit).join(), /record --result main-preexisting; only a dated human targeted-tests ruling leaves it not run/,
+  assert.match(targetedEvidenceProblems(evidence([lane], []), commit).join(), /verified comparison with captured main; only a dated human targeted-tests ruling leaves it not run/,
     "the refusal names the supported records for a lane red on main or trimmed by a ruling (ISS-14387)");
   assert.match(targetedEvidenceProblems(evidence([lane], [{ lane: "app", command: "vitest run capability-parity", status: "passed", commit }]), commit).join(), /hand-picked/);
   assert.deepEqual(targetedEvidenceProblems(evidence([lane], [{ lane: "app", command: lane.command, status: "passed", commit, laneKey: "8".repeat(16) }]), commit), [], "current-head provenance needs no carry key");
@@ -383,7 +383,7 @@ test("workflow lane evidence is checked against its committed repository declara
   assert.match(targetedEvidenceProblems(invented, f.published, f.wt).join(), /workflow.*lane|lane.*workflow/);
 });
 
-test("tree carry rejects actual unequal trees, dirty covered bytes and a self-consistent forged scope", t => {
+test("tree carry reports an invalid proof scope, a dirty tree and a forged lane key", t => {
   const f = siblingCarry(t);
   assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);
   const changed = structuredClone(f.evidence);
@@ -391,7 +391,7 @@ test("tree carry rejects actual unequal trees, dirty covered bytes and a self-co
   changed.treeEquivalentCarry.proof.gitTree = f.g("rev-parse", `${f.boundary}^{tree}`);
   changed.treeEquivalentCarry.proof.source = committedSourceIdentity(f.wt, f.boundary);
   f.g("update-ref", changed.treeEquivalentCarry.proof.ref, f.boundary);
-  assert.match(targetedEvidenceProblems(changed, f.published, f.wt).join(), /equal Git\/source/);
+  assert.match(targetedEvidenceProblems(changed, f.published, f.wt).join(), /not carried.*lastQa\.boundary must precede HEAD/);
   f.g("update-ref", changed.treeEquivalentCarry.proof.ref, f.proof);
   writeFileSync(path.join(f.wt, "service.mjs"), "unchecked covered bytes");
   assert.match(targetedEvidenceProblems(f.evidence, f.published, f.wt).join(), /clean equal/);
@@ -402,6 +402,116 @@ test("tree carry rejects actual unequal trees, dirty covered bytes and a self-co
   assert.match(targetedEvidenceProblems(forged, f.published, f.wt).join(), /recomputed proof scope/);
   const wrongSource = structuredClone(f.evidence); wrongSource.source.diffSha256 = "0".repeat(64);
   assert.match(targetedEvidenceProblems(wrongSource, f.published, f.wt).join(), /clean equal/);
+});
+
+function crossTreeFixture(t, file, lanes, tests = [], endToEnd = []) {
+  const f = siblingCarry(t);
+  const { evidence: e } = f;
+  const request = e.qaImpactRequest;
+  mkdirSync(path.dirname(path.join(f.wt, file)), { recursive: true });
+  writeFileSync(path.join(f.wt, file), "final change\n");
+  f.g("add", file);
+  f.g("commit", "-m", "Follow-up");
+  const commit = f.g("rev-parse", "HEAD");
+  e.source = sourceIdentity(f.wt);
+  e.treeEquivalentCarry.published = {
+    ref: "refs/heads/main", commit, gitTree: f.g("rev-parse", "HEAD^{tree}"), source: e.source,
+  };
+  e.targetedInventory.commit = e.targetedInventory.laneReport.source.commit = commit;
+  if (lanes) request.laneSelections.files[file] = lanes;
+  request.committedSelection = { base: f.proof, head: commit, complete: true, testSelection: [
+    { file, selector: "change-tests", tests }, { file, selector: "e2e-reference", tests: endToEnd },
+  ] };
+  return { ...f, commit, request,
+    attach() {
+      const delta = committedLaneDelta(f.wt, request, f.proof, commit).proof;
+      e.testRuns[0].carryProof = e.treeEquivalentCarry.runs[0].result.carryProof = delta;
+      return delta;
+    },
+    problems: () => targetedEvidenceProblems(e, commit, f.wt),
+  };
+}
+
+test("ISS-14776 carries an unrelated lane across two trees and shows the proof in the test plan", t => {
+  const f = crossTreeFixture(t, "notes.md", ["pnpm lint"]);
+  const delta = f.attach();
+  assert.notEqual(delta.fromTree, delta.toTree);
+  assert.match(delta.digest, /^[a-f0-9]{64}$/);
+  assert.match(f.problems().join(), /lint: selected by the carry diff and needs a result/);
+  f.evidence.testRuns.push({ lane: "lint", command: "pnpm lint", status: "passed", exitCode: 0, commit: f.commit });
+  assert.deepEqual(f.problems(), []);
+  const [row] = laneCarryTestPlan([{ lane: "test", ...delta }]);
+  for (const text of [delta.fromTree, delta.toTree, delta.digest, "notes.md", "lint"]) assert.ok(row.includes(text), row);
+});
+
+test("ISS-14776 handoff reads the selector proof written by pre-PR even when the evidence row omits it", t => {
+  const f = crossTreeFixture(t, "notes.md", ["pnpm lint"]);
+  f.request.committedSelection.graphEvidence = { toolCallId: "saved-call" };
+  const proof = f.attach();
+  delete f.evidence.testRuns[0].carryProof;
+  delete f.evidence.treeEquivalentCarry.runs[0].result.carryProof;
+  delete f.request.committedSelection;
+  f.evidence.testRuns.push({ lane: "lint", command: "pnpm lint", status: "passed", exitCode: 0, commit: f.commit });
+  const metadata = f.g("rev-parse", "--absolute-git-dir");
+  writeFileSync(path.join(metadata, "vibe-lane-results.json"), JSON.stringify([{
+    result: "cached", command: f.evidence.testRuns[0].command, head: f.commit, unaffectedSince: f.proof,
+    reusedFrom: { head: f.proof }, carryProof: proof,
+  }]));
+  assert.deepEqual(f.problems(), []);
+});
+
+test("ISS-14776 repository, graph and E2E selections require exact current results", t => {
+  const unit = "checks/unit.test.ts", e2e = "e2e/web.spec.ts";
+  const f = crossTreeFixture(t, "notes.md", ["lint"], [unit], [e2e]);
+  Object.assign(f.request.laneSelections.files, { [unit]: ["test"], [e2e]: ["web"] });
+  f.attach();
+  const problems = f.problems().join("\n");
+  assert.match(problems, /test: result not carried \(committed delta selects this lane\)/);
+  assert.match(problems, /web: selected by the carry diff and needs a result/);
+  assert.match(problems, /checks\/unit\.test\.ts: selected by the carry diff and needs a result/);
+  assert.match(problems, /e2e\/web\.spec\.ts: selected by the carry diff and needs a result/);
+});
+
+test("ISS-14776 a lockfile, an unknown file, and missing or partial selection leave results unverified", t => {
+  const lock = crossTreeFixture(t, "pnpm-lock.yaml", ["lint"]);
+  assert.match(lock.problems().join(), /test: result not carried.*shared lane input changed: pnpm-lock.yaml/);
+  const unknown = crossTreeFixture(t, "unknown.mjs", null);
+  assert.match(unknown.problems().join(), /test: result not carried.*repository lane selector did not classify unknown.mjs/);
+  const bare = crossTreeFixture(t, "notes.md", ["lint"]);
+  assert.match(bare.problems().join(), /test: result not carried.*missing or changed selection record/);
+  bare.attach();
+  bare.request.committedSelection.testSelection.pop();
+  assert.match(bare.problems().join(), /test: result not carried.*incomplete e2e-reference selection/);
+});
+
+test("ISS-14776 only add-only Turbo inputs carry past shared build configuration", t => {
+  const f = siblingCarry(t);
+  const file = "turbo.json";
+  const original = { tasks: { test: { inputs: ["src/**"], dependsOn: ["^test"], outputs: ["coverage/**"] } } };
+  const write = config => writeFileSync(path.join(f.wt, file), JSON.stringify(config));
+  write(original);
+  f.g("add", file);
+  f.g("commit", "-m", "Initial turbo config");
+  const base = f.g("rev-parse", "HEAD");
+  const classify = config => {
+    write(config);
+    f.g("commit", "-am", "Change turbo config");
+    const head = f.g("rev-parse", "HEAD");
+    return committedLaneDelta(f.wt, { ...f.evidence.qaImpactRequest, committedSelection: { base, head, complete: true,
+      turboTasks: { test: ["turbo test"] }, turboInputsGuard: ["turbo inputs guard"], testSelection: [
+        { file, selector: "change-tests", tests: [] }, { file, selector: "e2e-reference", tests: [] },
+      ] } }, base, head).proof;
+  };
+  const added = structuredClone(original);
+  added.tasks.test.inputs.push("fixtures/**");
+  const proof = classify(added);
+  assert.deepEqual(proof.selection.lanes, ["turbo inputs guard", "turbo test"]);
+  assert.ok(!proof.selection.lanes.includes("lint"));
+  for (const key of ["dependsOn", "outputs"]) {
+    const combined = structuredClone(added);
+    combined.tasks.test[key].push("other");
+    assert.throws(() => classify(combined), /shared lane input changed: turbo.json/);
+  }
 });
 
 test("current-head workflow lanes cannot fall back to pnpm or an unverified workflow definition", t => {
@@ -436,7 +546,7 @@ test("a tree carry never accepts an old passing result for a lane changed after 
   assert.deepEqual(targetedEvidenceProblems(e, f.published, f.wt), []);
   e.testRuns[0].commit = f.boundary;
   e.treeEquivalentCarry.runs[0].result.commit = f.boundary;
-  assert.match(targetedEvidenceProblems(e, f.published, f.wt).join(), /scope includes this lane/);
+  assert.match(targetedEvidenceProblems(e, f.published, f.wt).join(), /needs a pinned proof point/);
 });
 
 test("unchanged lanes retain the older QA-boundary result through the repaired proof and sibling publication", t => {
@@ -448,7 +558,17 @@ test("unchanged lanes retain the older QA-boundary result through the repaired p
   const bytes = JSON.stringify({ version: 1, source, result, coveredFiles });
   const file = path.join(f.g("rev-parse", "--absolute-git-dir"), "lint-result.json"); writeFileSync(file, bytes);
   f.evidence.targetedInventory.laneReport.matches.push({ name: "lint", command });
-  f.evidence.testRuns.push(result);
+  const request = f.evidence.qaImpactRequest;
+  request.committedSelection = { base: f.earliest, head: f.published, complete: true, testSelection: [
+    { file: "service.mjs", selector: "change-tests", tests: [] },
+    { file: "service.mjs", selector: "e2e-reference", tests: [] },
+  ] };
+  const ref = "refs/heads/proof/early";
+  f.g("update-ref", ref, f.earliest);
+  f.evidence.treeEquivalentCarry.proofs = [{ ref, commit: f.earliest, gitTree: f.g("rev-parse", `${f.earliest}^{tree}`),
+    source: committedSourceIdentity(f.wt, f.earliest) }];
+  result.carryProof = committedLaneDelta(f.wt, request, f.earliest, f.published).proof;
+  f.evidence.testRuns.push(result, { ...f.evidence.testRuns[0], commit: f.published });
   f.evidence.treeEquivalentCarry.runs.push({ scopeKey: f.evidence.qaImpact.laneKey, result: structuredClone(result), coveredFiles,
     receipt: { path: "lint-result.json", sha256: createHash("sha256").update(bytes).digest("hex") } });
   assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);

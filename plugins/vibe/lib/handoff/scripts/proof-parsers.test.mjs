@@ -339,3 +339,13 @@ test("AC-6 every same-named case counts, and a Python file is taken whole", () =
   assert.notEqual(caseDependencies("test_x.py", python(1), "test_own"), caseDependencies("test_x.py", python(2), "test_own"), "a fixture named like a case");
   assert.equal(caseDependencies("test_x.py", python(1), "test_absent"), null);
 });
+
+test("Vitest JSON supplies case status without falling back to a selecting command", () => {
+  const output = JSON.stringify({ testResults: [{ name: "/checkout/src/example.test.ts", assertionResults: [
+    { fullName: "example fails", status: "failed" },
+    { fullName: "example passes", status: "passed" },
+  ] }] });
+  assert.equal(caseFailed(output, "example fails", "vitest run"), true);
+  assert.equal(caseFailed(output, "example passes", "vitest run -t 'example passes'"), false);
+  assert.equal(caseFailed("Error: exit code: 1", "example fails", "vitest run -t 'example fails'"), false);
+});

@@ -4,6 +4,29 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.166
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 44 words shorter than v1.1.165. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15845: Run supported direct cloud checks with the committed CI step's environment, required preparation, and services. Preserve redacted diagnostics when execution is interrupted.
+
+#### Fixed
+
+- ISS-14776: Carry verified lane results across committed trees when the repository selector, the configured graph provider's test selection, and E2E references agree the lane is unaffected. Show the selection and tree evidence in the PR test plan. Additions to a single Turbo task's inputs rerun that task and the Turbo inputs guard.
+- ISS-15232: Compare branch and main failures by diagnostic or test identity, message, and occurrence count. Report new failures and record an advisory when the comparison cannot be verified.
+- ISS-14225: Create a preview using recorded remote validation for the exact published head when the local validation transaction is absent. Discover the proof checkout from the recorded fleet route.
+- ISS-14742: Bind wrapped and JSON test output to the exact failing case and discover test roots from the workspace configuration.
+- ISS-15850: Record missing process evidence, capture-budget findings, and low Docker build headroom as advisories and continue. Report missing cloud provenance as unverified, preserve partial observations, and recover missing outcomes on a subsequent validation request.
+- Fleet monitoring reads remote writer status across plugin updates and distinguishes actual test processes from commands that only mention tests.
+
+### vibe-closedloop-provider v1.0.25
+
+#### Fixed
+
+- ISS-14742: Resolve package-relative test diagnostics using the workspace's package declarations, including newly declared package roots.
+
 ### vibe v1.1.165
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 269 words longer than v1.1.164. The count excludes the generated ClosedLoop edition.

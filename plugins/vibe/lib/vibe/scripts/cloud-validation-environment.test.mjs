@@ -370,6 +370,23 @@ test("ISS-15038 the host runs an API test lane with the CI step's environment an
   assert.equal(Object.keys(web.env).some((key) => key.startsWith("AWS_")), false, "other lanes get no AWS setting either");
 });
 
+test("a pinned host without CI runtime support still receives the API test environment", () => {
+  const lane = { name: "api", command: API_COMMAND,
+    ciRuntime: { file: ".github/workflows/ci.yml", job: "api", sha256: "a".repeat(64), step: 0 } };
+  const lanes = [lane];
+  const affected = [{ name: lane.name, capabilities: [], env: { kind: "api-test" } }];
+  const brief = (host) => cloudHostInstruction({
+    tool: TOOL, affected, ...verifyCloudHostProtocol(TOOL, lanes, { read: () => host }),
+  }, { lanes, commit: TOOL.commit });
+
+  const legacy = brief("");
+  assert.match(legacy, /"apiTest":true/);
+  assert.doesNotMatch(legacy, /"ciRuntime":/);
+  const current = brief("export const HOST_CI_RUNTIME_PROTOCOL = 1;");
+  assert.match(current, /"apiTest":false/);
+  assert.match(current, /"ciRuntime":/);
+});
+
 test("ISS-15038 only a setup lane receives the Claude cloud marker, so the repository bootstrap knows where it runs", (t) => {
   const f = makeHome("vibe-setup-marker-");
   t.after(f.cleanup);
@@ -472,4 +489,52 @@ test("mixed Turbo tasks keep all prerequisites and committed typecheck aliases u
   assert.deepEqual(caps("pnpm desktop:typecheck"),caps("pnpm turbo typecheck --filter=desktop"));
   const mixed=caps("pnpm turbo run typecheck test --filter=@repo/control");
   for(const capability of caps("pnpm turbo run test --filter=@repo/control")) assert.ok(mixed.includes(capability),capability);
+});
+
+test("ISS-15850 an unpinned capability probe warns, records, and saves a separate run without granting a proof", async t => {
+  const { executeCloudValidation, boundProbeReceipt } = await import("./cloud-validation-environment.mjs");
+  const { CLOUD_CAPABILITIES_COMMAND } = await import("./cloud-check-command.mjs");
+  const f = makeHome("cloud-unpinned-probe-");
+  t.after(f.cleanup);
+  const { checkout: worktree } = makeCheckout({ ...f, checkout: path.join(f.root, "checkout") });
+  const alerts = [];
+  const file = path.join(f.root, "receipt.json");
+  const env = { id: ENV };
+  const lanes = [{ name: "cloud-capabilities", capabilityProbe: true, command: CLOUD_CAPABILITIES_COMMAND }];
+  let started = 0;
+  const result = await executeCloudValidation({ file, digest: "fixture-probe", request: { commit: TOOL.commit, worktree },
+    env, lanes, laneKeys: ["capability"], home: f.home, ledger: () => ({}), timeoutMs: 5000,
+    alert: line => alerts.push(line), start: async () => {
+      started++;
+      return { sessionId: "fixture-probe-session", status: "running", environment: env };
+    }, poll: async row => ({ ...row, status: "completed" }), mark: () => {},
+    parse: () => ({ lanes: [{ name: "cloud-capabilities", exitCode: 0 }], passed: true }), onReport: () => {},
+  });
+  assert.equal(started, 1);
+  assert.equal(result.passed, true);
+  assert.match(alerts.join("\n"), /Warning \[CLOUD_PROBE_UNPINNED\]/);
+  assert.equal(advisoryRecords(worktree).at(-1).code, "CLOUD_PROBE_UNPINNED");
+  const selected = boundProbeReceipt(file, lanes, {}, env);
+  assert.notEqual(selected, boundProbeReceipt(file, lanes, { environmentPin: PIN, runs: [] }, env));
+  assert.equal(JSON.parse(readFileSync(selected, "utf8")).accountUuid, undefined);
+});
+
+test("ISS-15850 exact validation receipt digest and live account identity still protect replay", async t => {
+  const { executeCloudValidation } = await import("./cloud-validation-environment.mjs");
+  const f = makeHome("cloud-receipt-identity-");
+  t.after(f.cleanup);
+  const file = path.join(f.root, "receipt.json");
+  const env = { id: ENV };
+  const args = { file, digest: "right-request", request: { commit: TOOL.commit }, env,
+    lanes: [{ name: "lint", command: "node --version" }], laneKeys: ["lint"], home: f.home, timeoutMs: 5000,
+    start: () => assert.fail("must never launch on identity mismatch") };
+  writeFileSync(file, JSON.stringify({ requestDigest: "different-request" }));
+  await assert.rejects(executeCloudValidation({ ...args, ledger: () => ({}) }), /receipt request digest differs/);
+  let reads = 0;
+  await assert.rejects(executeCloudValidation({ ...args, ledger: () => reads++ ? { environmentPin: PIN } : {} }),
+    /identity changed from unpinned to pinned/);
+  reads = 0;
+  await assert.rejects(executeCloudValidation({ ...args, currentAccount: () => PIN, ledger: () => ({
+    environmentPin: !reads++ ? PIN : { ...PIN, accountUuid: "b0b01111-1111-4111-a111-111111111111" },
+  }) }), /account, organization or environment identity changed/);
 });

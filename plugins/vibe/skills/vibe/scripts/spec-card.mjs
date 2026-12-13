@@ -16,6 +16,7 @@
 // audit-skeleton prints the audit table rows (criteria-audit.mjs) for the card's criteria, for the reviewer to fill in.
 // budget prints the justification report and always exits 0 on a readable card: it never blocks.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -251,7 +252,9 @@ function main(argv) {
     const checkpoint = checkpointEnabled(values.checkpoint);
     const blocking = checkpoint ? result.wouldBlock : [];
     print({ ok: result.problems.length === 0 && blocking.length === 0, checkpoint, ...result, blocking });
-    return result.problems.length === 0 && blocking.length === 0 ? 0 : 1;
+    if (result.problems.length + blocking.length) policyAdvisory({ code: "SPEC_CARD_UNVERIFIED", found: [...result.problems, ...blocking].join('; '),
+      suggest: "fill the missing fields or record assumptions before citing the card" });
+    return 0;
   }
   if (command === "path" && values.worktree) {
     process.stdout.write(`${cardPath(values.worktree)}\n`);

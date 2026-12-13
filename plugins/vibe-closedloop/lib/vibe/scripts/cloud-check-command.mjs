@@ -1,11 +1,8 @@
 import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { looksLikeCloudE2E, pnpmContainerLane, resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { resolveCloudFrozenLane } from "./cloud-validation-frozen.mjs";
-import { directCiWarning, committedServiceJobs, serviceLaneAlias } from "./cloud-validation-ci.mjs";
+import { directCiWarning, directCiRuntime, committedCiJobs, isDirectCiCommand, serviceLaneAlias } from "./cloud-validation-ci.mjs";
 
-const CHECK_ENTRY_POINT = /^(?:uv run |node |pnpm |ruff |pyright|pytest )/;
-const SHELL_CONTROL = /[;&|`$<>\n]/;
-const INLINE_SHELL = /^(?:node\s+(?:-[ep](?:\s|$)|--(?:eval|print)(?:[=\s]|$))|pnpm\s+(?:exec\s+)?(?:\S*\/)?(?:ba|z|da)?sh\s)/;
 export const CLOUD_CAPABILITIES_LANE = "cloud-capabilities";
 const PROBE = `${toolingRoot}/lib/vibe/scripts/cloud-capability-probe.mjs`;
 const ELECTRON_SMOKE = `${toolingRoot}/lib/vibe/scripts/cloud-capability-electron.cjs`;
@@ -16,7 +13,7 @@ const capabilityMention = (command) => /cloud-capability-(?:probe\.mjs|electron\
 export function isCheckCommand(command) {
   if (typeof command !== "string") return false;
   if (capabilityMention(command)) return command === CLOUD_CAPABILITIES_COMMAND;
-  return CHECK_ENTRY_POINT.test(command) && !SHELL_CONTROL.test(command) && !INLINE_SHELL.test(command);
+  return isDirectCiCommand(command);
 }
 
 function capabilityProbe(lane, request, readCommitted, currentHead) {
@@ -52,12 +49,11 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
       throw new Error("Cloud E2E lanes need the repository's containerized web runner or its displayless Desktop suite. Run other E2E through the repository's hardware/CI route.");
     }
     if (!isCheckCommand(lane.command)) throw new Error("each lane needs a name and a documented check entry point without shell control");
-    // A CI step whose job declares services (a database) runs as the provider's cloud equivalent, which starts them.
+    // Preserve a provider's repository-owned equivalent before resolving a generic managed CI step.
     const cloudCommand = serviceLaneAlias(lane.command, readCommitted, aliases);
     if (cloudCommand && isCheckCommand(cloudCommand)) return { name: lane.name, command: cloudCommand };
-    let warning;
-    try { warning = directCiWarning(lane.command, () => jobs ??= committedServiceJobs(request, readCommitted)); }
-    catch { /* An uncertain CI match leaves the lane eligible. */ }
-    return { name: lane.name, command: lane.command, ...(warning ? { warning } : {}) };
+    const runtime = directCiRuntime(lane.command, jobs ??= committedCiJobs(request, readCommitted), request.runtimeTool);
+    const warning = directCiWarning(lane.command);
+    return { name: lane.name, command: lane.command, ...(warning ? { warning } : {}), ...runtime };
   });
 }

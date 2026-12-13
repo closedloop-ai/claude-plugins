@@ -304,7 +304,7 @@ class PermissionHookIsOptIn(unittest.TestCase):
         self.assertEqual((rec["session_id"], rec["tool_name"]), ("s1", "Bash"))
 
 
-def run_monitor(d, rows, cwd_map=None, ps_error=None, *, dry=True, remote_output=None):
+def run_monitor(d, rows, cwd_map=None, ps_error=None, *, dry=True, remote_output=None, remote_call=None, monitor=mon):
     def ps():
         if ps_error:
             raise ps_error
@@ -313,16 +313,16 @@ def run_monitor(d, rows, cwd_map=None, ps_error=None, *, dry=True, remote_output
     def run(cmd, **kwargs):
         if remote_output is not None and kwargs.get("shell") and cmd.startswith("ssh "):
             return 0, remote_output, ""
-        return 1, "", "stubbed"
+        return remote_call(cmd, **kwargs) if remote_call else (1, "", "stubbed")
 
     out = io.StringIO()
-    with mock.patch.object(mon, "ps_table", ps), \
-            mock.patch.object(mon, "cwds", lambda pids: {p: (cwd_map or {}).get(p, "") for p in pids}), \
-            mock.patch.object(mon, "run", run), \
+    with mock.patch.object(monitor, "ps_table", ps), \
+            mock.patch.object(monitor, "cwds", lambda pids: {p: (cwd_map or {}).get(p, "") for p in pids}), \
+            mock.patch.object(monitor, "run", run), \
             mock.patch.object(sys, "argv", ["fleetops-monitor.py", d, "--show", *(["--dry-run"] if dry else [])]), \
             mock.patch.dict(os.environ, {"FLEETOPS_PERMISSION_LOG": os.path.join(d, "no-permission-log.jsonl")}), \
             contextlib.redirect_stdout(out):
-        mon.main()
+        monitor.main()
     return out.getvalue()
 
 
@@ -402,12 +402,20 @@ class RemoteDispatchNotLocalLoad(unittest.TestCase):
             "codex exec 'run pnpm test and then playwright test'",
             "/bin/zsh -lc cd /repo && workflow-memory query --query 'pytest && vitest run'",
             "/bin/sh -c 'rg vitest . && gh pr list --search pytest'",
+            '/bin/sh -c memory-tool query --query="look for (node --test && pytest)"',
+            '/bin/sh -c printf "%s" "vitest run; pytest"',
+            "/bin/sh -c cat <<'EOF'\nexample && pytest\nEOF",
+            "/bin/sh -c cat <<-EOF\n\tvitest run\n\tEOF",
+            "/bin/sh -c echo script # later; pytest",
+            "python3 -c 'print(\"pytest\")'",
         ]
         runners = [
             "node --test a.test.mjs", "vitest run", "pytest plugins/", "uv run --frozen pytest plugins/",
             "npm --prefix tools/vibe-workers test", "pnpm --filter app test:unit", "pnpm exec vitest run",
             "turbo run typecheck", "pnpm turbo run typecheck", "playwright test", "dagger call test",
             "node node_modules/playwright/cli.js test",
+            "python -m pytest plugins/", "/usr/bin/python3.13 -I -W ignore -m pytest",
+            "/bin/sh -c cat <<'EOF'\nexample && vitest run\nEOF\npython -m pytest",
             "/bin/zsh -lc 'cd /repo && pytest plugins/'", "/bin/sh -c cd /repo && node --test a.test.mjs",
         ]
         for args in reads:
@@ -472,6 +480,104 @@ class MissingWriterJobs(unittest.TestCase):
                 row["pid"] = pid
                 self.assertEqual("WRITER_WITHOUT_JOBS w1" in run_monitor(d, [row], {pid: wt}, dry=False), expected)
         self.assertNotIn("WRITER_WITHOUT_JOBS w1", run_monitor(d, [], dry=False))
+
+
+class RemoteWriterTurns(unittest.TestCase):
+    def fixture(self):
+        program = Path(tmpdir(self))
+        d = fleet_dir(self, f"- PROGRAM_DIR: {program}\n")
+        sessions = program / "sessions"
+        sessions.mkdir()
+        writers = {}
+        for writer in ["remote-one", "remote-two"]:
+            writers[writer] = {"runtime": "codex", "where": "remote", "worktree": "/worktrees/" + writer}
+            (sessions / (writer + ".remote.json")).write_text(json.dumps({"host": "remote-fixture", "stateDir": "/state"}))
+        (program / "board.json").write_text(json.dumps({"writers": writers}))
+        return d
+
+    def test_remote_completion_inbox_and_worktree_use_the_owning_route(self):
+        d = self.fixture()
+        calls = []
+
+        def remote(cmd, **kwargs):
+            calls.append(cmd)
+            self.assertLessEqual(kwargs["timeout"], 30)
+            if cmd[0] == "ssh":
+                self.assertIn("remote-fixture", cmd)
+                self.assertIn("git -C /worktrees/remote-", cmd[-1])
+                return 0, '{"turns":[{"turnId":"old"},{"turnId":"turn-id"}]}\nFLEETOPS_WORKTREE\naabbccd 123\n M some.txt\0', ""
+            name = cmd[6]
+            self.assertEqual(cmd[3:6], ["remote", "session", "last"])
+            status = "completed" if name == "remote-one" else "inProgress"
+            return 0, f"{name} {status} - -\n--- turn old completed\nOlder assistant output", ""
+
+        with mock.patch.object(mon, "worktree_activity", side_effect=AssertionError("remote worktree probed locally")), \
+                mock.patch.object(mon, "codex_turn_state", side_effect=AssertionError("remote Codex state probed locally")):
+            output = run_monitor(d, [], remote_call=remote)
+        self.assertEqual(len(calls), 4)
+        self.assertIn("TURN_COMPLETED remote-one turn turn-id", output)
+        self.assertIn("writer:remote-one:worktree ok: {'head': 'aabbccd'", output)
+        self.assertIn("'status': 'inProgress'", output)
+        self.assertNotIn("WRITER_EXITED", output)
+
+    def test_unreachable_host_has_one_finding_and_skips_other_writers_on_that_route(self):
+        d = self.fixture()
+        remote = mock.Mock(return_value=(255, "", "connection failed"))
+        output = run_monitor(d, [], remote_call=remote)
+        self.assertEqual(remote.call_count, 1)
+        self.assertEqual(output.count("PROBE_FAILED host:remote host"), 1)
+        self.assertNotIn("WRITER_EXITED", output)
+        self.assertNotIn("TURN_COMPLETED", output)
+
+
+    def test_copied_monitor_resolves_the_active_plugin_after_update(self):
+        d = self.fixture()
+        copied = load_script(os.path.join(setup.install_scripts(d), "fleetops-monitor.py"))
+        root = Path(tmpdir(self))
+        current = root / "new"
+        script = current / "skills/fleet-orchestrator/scripts/fleet.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\n")
+        status_calls = []
+
+        def remote(cmd, **kwargs):
+            if cmd[0] == "codex":
+                self.assertEqual(cmd, ["codex", "plugin", "list", "--json"])
+                return 0, json.dumps({"installed": [
+                    {"name": "vibe", "installed": True, "enabled": True, "source": {"path": str(root / "removed")}},
+                    {"name": "vibe", "installed": True, "enabled": True, "source": {"path": str(current)}},
+                ]}), ""
+            if cmd[0] == "ssh":
+                return 0, '{"turns":[{"turnId":"turn-id"}]}', ""
+            self.assertEqual(cmd[:2], ["bash", str(script)])
+            status_calls.append(cmd[6])
+            return 0, f"{cmd[6]} completed - -", ""
+
+        output = run_monitor(d, [], remote_call=remote, monitor=copied)
+        self.assertEqual(status_calls, ["remote-one", "remote-two"])
+        self.assertIn("TURN_COMPLETED remote-one turn turn-id", output)
+
+    def test_reader_timeout_missing_script_and_failed_cli_are_writer_gaps(self):
+        d = self.fixture()
+        for code in (None, 124, 127):
+            with self.subTest(code=code):
+                def remote(cmd, **kwargs):
+                    if cmd[0] == "ssh":
+                        return 0, '{"turns":[{"turnId":"turn-id"}]}', ""
+                    if cmd[6] == "remote-one":
+                        return code, "", "fixture status reader failure"
+                    return 0, "remote-two completed - -", ""
+
+                output = run_monitor(d, [], remote_call=remote)
+                self.assertIn("writer:remote-one:turn gap", output)
+                self.assertIn("TURN_COMPLETED remote-two turn turn-id", output)
+                self.assertNotIn("PROBE_FAILED host:", output)
+        copied = load_script(os.path.join(setup.install_scripts(d), "fleetops-monitor.py"))
+        output = run_monitor(d, [], monitor=copied, remote_call=lambda cmd, **kwargs:
+                             (0, '{"turns":[{"turnId":"turn-id"}]}', "") if cmd[0] == "ssh" else (127, "", "missing"))
+        self.assertIn("writer:remote-one:turn gap", output)
+        self.assertIn("writer:remote-two:turn gap", output)
+        self.assertNotIn("PROBE_FAILED host:", output)
 
 
 class CompletedCodexTurn(unittest.TestCase):

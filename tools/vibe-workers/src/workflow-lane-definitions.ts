@@ -81,97 +81,120 @@ export function workflowLaneDefinitions(source: string): WorkflowLane[] {
   return lanes;
 }
 
-type SuiteStep = { name: string; run: string; directory: string; env: Record<string, string>; skip: string | null };
-type SuitePlan = { job: string; before: SuiteStep[]; suite: SuiteStep };
 type Fields = Record<string, unknown>;
+type SuiteStep = {
+  name: string; run: string; directory: string; shell: string; env: Record<string, string>;
+  omittedEnv: string[]; skip: string | null; directSkip: string | null; conditional: boolean;
+};
+type SuitePlan = { job: string; index: number; before: SuiteStep[]; suite: SuiteStep; services: unknown; usesServices: boolean };
+type StepIdentity = { job: string; index: number };
 
 /** A YAML mapping's fields, or null for any other value. */
 const fields = (value: unknown): Fields | null => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
 
-/** Read steps with a concrete connection to a declared service, even in workflows with runner-only expressions. */
-export function workflowServiceJobs(source: string) {
+function suiteWorkflow(source: string) {
   const document = parseDocument(source, { uniqueKeys: true });
   if (document.errors.length) throw new Error("invalid workflow YAML");
-  const workflow = fields(document.toJS({ maxAliasCount: 100 }));
-  const jobs = fields(workflow?.jobs) ?? {};
-  return Object.entries(jobs).flatMap(([name, value]) => {
+  return fields(document.toJS({ maxAliasCount: 100 }));
+}
+
+/** Whether a command or its environment names a declared service endpoint. */
+function usesService(run: string, stepEnv: Fields, inherited: Fields, services: Fields): boolean {
+  const referenced = [...run.matchAll(/\$(?:\{)?([A-Za-z_][\w]*)/g)].map(match => inherited[match[1]!]);
+  // Integration scripts receive inherited connection settings even when the shell line doesn't expand them.
+  const effective = /\btest:(?:integration|compatibility|e2e)\b/.test(run) ? { ...inherited, ...stepEnv } : stepEnv;
+  const suiteEnv = Object.values(effective);
+  const hostPort = Object.entries(effective).some(([key, host]) => /(?:^|_)HOST$|^PGHOST$/.test(key) && typeof host === "string"
+    && Object.entries(services).some(([name, service]) => {
+      if (host === name) return true;
+      const port = effective[key.replace(/HOST$/, "PORT")];
+      const ports = fields(service)?.ports;
+      return ["localhost", "127.0.0.1"].includes(host) && port !== undefined && Array.isArray(ports)
+        && ports.some(mapping => String(mapping).startsWith(String(port) + ":"));
+    }));
+  return hostPort || [run, ...Object.values(stepEnv), ...referenced, ...suiteEnv].some(value => typeof value === "string" &&
+    Object.entries(services).some(([service, definition]) => {
+      if (value.includes("job.services." + service + ".")) return true;
+      const ports = fields(definition)?.ports;
+      return [...value.matchAll(/:\/\/(?:[^/\s@]+@)?([a-z0-9.-]+)(?::(\d+))?(?=[/\s?#"']|$)/gi)].some(([, host, port]) =>
+        host === service || (["localhost", "127.0.0.1"].includes(host!) && Array.isArray(ports) &&
+          ports.some(mapping => String(mapping).startsWith(port + ":"))));
+    }));
+}
+
+/** Read command lines with a concrete connection to declared services, including in runner-only workflows. */
+export function workflowServiceJobs(source: string) {
+  const workflow = suiteWorkflow(source);
+  return Object.entries(fields(workflow?.jobs) ?? {}).flatMap(([name, value]) => {
     const job = fields(value);
-    const services = Object.entries(fields(job?.services) ?? {});
-    if (services.length === 0 || !Array.isArray(job?.steps)) return [];
-    const commands = job.steps.flatMap(step => {
-      const run = fields(step)?.run;
-      if (typeof run !== "string") return [];
-      const stepEnv = fields(fields(step)?.env) ?? {};
-      const inherited = { ...fields(workflow?.env), ...fields(job.env) };
-      return run.replace(/\\\r?\n/g, " ").split(/\r?\n/).map(line => line.trim()).filter(line => {
-        const referenced = [...line.matchAll(/\$(?:\{)?([A-Za-z_][\w]*)/g)].map(match => inherited[match[1]!]);
-        return [line, ...Object.values(stepEnv), ...referenced].some(value => typeof value === "string" &&
-          services.some(([service, definition]) => {
-            if (value.includes("job.services." + service + ".")) return true;
-            const ports = fields(definition)?.ports;
-            return [...value.matchAll(/:\/\/(?:[^/\s@]+@)?([a-z0-9.-]+)(?::(\d+))?(?=[/\s?#"']|$)/gi)].some(([, host, port]) =>
-              host === service || (["localhost", "127.0.0.1"].includes(host!) && Array.isArray(ports) &&
-                ports.some(mapping => String(mapping).startsWith(port + ":"))));
-          }));
-      });
+    const services = fields(job?.services);
+    if (!services || !Object.keys(services).length || !Array.isArray(job?.steps)) return [];
+    const inherited = { ...fields(workflow?.env), ...fields(job.env) };
+    const commands = job.steps.flatMap(item => {
+      const step = fields(item);
+      if (typeof step?.run !== "string") return [];
+      return step.run.replace(LINE_CONTINUATION, " ").split(/\r?\n/).map(line => line.trim())
+        .filter(line => usesService(line, fields(step.env) ?? {}, inherited, services));
     });
     return commands.length ? [{ name, commands }] : [];
   });
 }
 
-const isLiteral = (item: unknown): boolean => ["string", "number", "boolean"].includes(typeof item) && !/\$\{\{/.test(String(item));
-
-/** The literals of these env scopes, the last scope winning; a key whose winning value is an expression is dropped. */
-const literalEnv = (...scopes: unknown[]): Record<string, string> =>
-  Object.fromEntries(Object.entries<unknown>(Object.assign({}, ...scopes.map(fields))).filter(([, item]) => isLiteral(item)).map(([key, item]) => [key, String(item)]));
-
-// An apt or apt-get install or update, with any options (`-y`, `-o Key=value`) between the command and its verb.
+const isLiteral = (item: unknown): boolean => ["string", "number", "boolean"].includes(typeof item) && !/\$\{\{|\0/.test(String(item));
 const APT_PROVISION = /(?:^|[\s;&|(])(?:sudo\s+)?apt(?:-get)?(?:\s+-\S+(?:\s+[^\s-]\S*)?)*?\s+(?:install|update)\b/m;
 const LINE_CONTINUATION = /\\\r?\n/g;
-// A file the GitHub runner hands each step and reads back after it; nothing in a cloud lane provides or applies one.
 const RUNNER_FILE = /\$\{?(GITHUB_(?:ENV|OUTPUT|PATH|STEP_SUMMARY))\b/;
 
 /**
- * The committed job whose `run` step contains `marker`, read as CI runs it: the `run` steps before that suite step (in
- * order, each with its working directory and literal env) and the suite step itself. A step the cloud cannot run as
- * committed carries why in `skip` (it needs GitHub expressions or secrets, a condition other than success, provisions
- * the machine with apt, which the cloud setup script owns, or writes a runner file such as GITHUB_ENV, which no cloud
- * lane provides or applies to later steps). Actions (`uses`) are the runner's own setup and are left out.
- * Unlike workflowLaneDefinitions, this reads any workflow, since a suite job may use expressions in steps it skips.
+ * Read a committed suite with its workflow/job/step env, prior run steps and declared services. A string uses the
+ * existing marker search. A job/index binds an already discovered step. With no selector, inventory all run steps.
+ * A direct caller handles the selected step's condition and omitted env independently of the workflow runner.
  */
-export function workflowSuiteSteps(source: string, marker: string): SuitePlan {
-  const document = parseDocument(source, { uniqueKeys: true });
-  if (document.errors.length) throw new Error("invalid workflow YAML");
-  const workflow = fields(document.toJS({ maxAliasCount: 0 }));
-  const jobs = fields(workflow?.jobs) ?? {};
-  const defaults = (scope: Fields | null): unknown => fields(fields(scope?.defaults)?.run)?.["working-directory"];
-  const directoryOf = (job: Fields, step: Fields): string => {
-    const directory = step["working-directory"] ?? defaults(job) ?? defaults(workflow) ?? ".";
-    return typeof directory === "string" ? directory : ".";
-  };
+export function workflowSuiteSteps(source: string, selector: string | StepIdentity): SuitePlan;
+export function workflowSuiteSteps(source: string): SuitePlan[];
+export function workflowSuiteSteps(source: string, selector?: string | StepIdentity): SuitePlan | SuitePlan[] {
+  const workflow = suiteWorkflow(source);
+  const defaults = (scope: Fields | null): Fields | null => fields(fields(scope?.defaults)?.run);
   const found: SuitePlan[] = [];
-  for (const [name, value] of Object.entries(jobs)) {
+  for (const [name, value] of Object.entries(fields(workflow?.jobs) ?? {})) {
+    if (typeof selector === "object" && selector.job !== name) continue;
     const job = fields(value);
-    const steps = job && Array.isArray(job.steps) ? job.steps.map((step: unknown) => fields(step)) : [];
-    const at = steps.findIndex((step) => typeof step?.run === "string" && step.run.includes(marker));
-    const suite = steps[at];
-    if (!job || at < 0 || !suite) continue;
-    const read = (step: Fields, index: number): SuiteStep => {
-      const run = String(step.run);
-      const env = step.env === undefined ? {} : fields(step.env);
+    if (!job || !Array.isArray(job.steps)) continue;
+    const services = fields(job.services) ?? {};
+    const inherited = { ...fields(workflow?.env), ...fields(job.env) };
+    const preceding: SuiteStep[] = [];
+    for (const [index, item] of job.steps.entries()) {
+      const step = fields(item);
+      if (typeof step?.run !== "string") continue;
+      const run = step.run;
+      const stepEnv = fields(step.env) ?? {};
+      const envEntries = Object.entries({ ...inherited, ...stepEnv });
+      const literal = ([key, value]: [string, unknown]) => /^[A-Za-z_][\w]*$/.test(key) && isLiteral(value);
+      const omittedEnv = envEntries.filter(entry => !literal(entry)).map(([key]) => key);
+      const env = Object.fromEntries(envEntries.filter(literal).map(([key, value]) => [key, String(value)]));
       const condition = step.if === undefined ? null : String(step.if).replace(/^\$\{\{\s*|\s*\}\}$/g, "").trim();
+      const conditional = condition !== null && !["success()", "always()", "true"].includes(condition);
+      const directory = step["working-directory"] ?? defaults(job)?.["working-directory"] ?? defaults(workflow)?.["working-directory"] ?? ".";
+      const shell = step.shell ?? defaults(job)?.shell ?? defaults(workflow)?.shell ?? "bash";
       const runnerFile = RUNNER_FILE.exec(run)?.[1];
-      const skip = condition !== null && !["success()", "always()", "true"].includes(condition) ? `its condition ${condition} is not plain success`
-        : !env || !Object.values(env).every(isLiteral) ? "its env needs GitHub expressions or secrets"
-        : /\$\{\{/.test(run) ? "it needs GitHub expressions or secrets"
+      const directSkip = /\$\{\{/.test(run) ? "it needs GitHub expressions or secrets"
         : APT_PROVISION.test(run.replace(LINE_CONTINUATION, " ")) ? "it provisions the machine with apt, which the cloud setup script owns"
-        : runnerFile ? `it writes ${runnerFile}, a file only GitHub's runner reads`
-        : null;
-      return { name: typeof step.name === "string" ? step.name : `step ${index + 1}`, run, directory: directoryOf(job, step), env: literalEnv(workflow?.env, job.env, env), skip };
-    };
-    const before = steps.slice(0, at).flatMap((step, index) => step && typeof step.run === "string" ? [read(step, index)] : []);
-    found.push({ job: name, before, suite: read(suite, at) });
+        : runnerFile ? `it writes ${runnerFile}, a file only GitHub's runner reads` : null;
+      const skip = conditional ? `its condition ${condition} is not plain success`
+        : step.env !== undefined && (!fields(step.env) || !Object.values(stepEnv).every(isLiteral)) ? "its env needs GitHub expressions or secrets"
+        : directSkip;
+      const suite = { name: typeof step.name === "string" ? step.name : `step ${index + 1}`, run,
+        directory: String(directory), shell: String(shell), env, omittedEnv, conditional, skip, directSkip };
+      const selected = selector === undefined || (typeof selector === "string" ? run.includes(selector) : selector.index === index);
+      if (selected) {
+        found.push({ job: name, index, before: [...preceding], suite, services: job.services,
+          usesServices: usesService(run, stepEnv, inherited, services) });
+        if (selector !== undefined) break;
+      }
+      preceding.push(suite);
+    }
   }
+  if (selector === undefined) return found;
   const [plan, extra] = found;
   if (!plan || extra) throw new Error(plan ? "more than one committed job runs the suite" : "no committed job runs the suite");
   return plan;

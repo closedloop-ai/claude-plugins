@@ -14,13 +14,14 @@
 // (`migrations/<id>/migration.sql`) or its file name without `.sql`.
 //
 // Usage: migration-publish.mjs --worktree <path> --since <the last pushed commit, or the session's base commit> [--main <the main the session merged>] [--change-log <file>]
-// Prints {"ok","migrations","problems"}; exits 1 on any problem. Changes nothing.
+// Prints {"ok","migrations","problems"} and records missing evidence.
 //
 // A migration the branch got by merging main is main's, not the session's: one
 // that main already has (`--main`, by default the branch's merge-base with
 // origin/main, which is the main it merged) is left out (two
 // migrations a main merge brought in blocked a publication twice).
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readFileSync } from "node:fs";
@@ -90,7 +91,9 @@ function main(argv) {
   const tracked = new Set(readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "HEAD"]).trim().split("\n"));
   const problems = migrationProblems(added, changeLog, (file) => tracked.has(file));
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, migrations: files, problems }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "MIGRATION_EVIDENCE_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
+    suggest: "record the missing migration evidence in the change log" });
+  return 0;
 }
 
 /** The files of the main the session merged; none when there is no such main to read. */

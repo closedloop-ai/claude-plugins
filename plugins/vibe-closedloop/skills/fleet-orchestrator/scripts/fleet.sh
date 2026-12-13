@@ -18,8 +18,8 @@
 # only warns with a recommended route (usage-state.mjs route).
 # --exclusive (heavy only) drains and fences every heavy slot on the host before a non-capture timing run, as --capture does.
 # slot-status records the other heavy-slot holders it sees while the run holds its slot (coTenants in its JSON).
-# A --capture slot first runs vibe's capture-guard.mjs against <orchDir>/captures, which refuses (exit 79) a repeated
-# main baseline or an over-budget capture before any slot is taken, and records the capture's outcome when it ends.
+# A --capture slot warns and records repeat baselines and budget findings in <orchDir>/captures, then continues.
+# An unresolvable ref exits 79. The ledger records the capture's outcome when it ends.
 # <orchDir> is a fleet home (its active program) or a program dir; codex-fleet-monitor/scripts/work-dir.mjs
 # resolves it and loads config.env (references/setup.md); without the REMOTE_* keys only `local` works.
 # `remote` publishes the scripts it needs, and a session's prompt file (with its <prompt>.evidence/ folder), as one

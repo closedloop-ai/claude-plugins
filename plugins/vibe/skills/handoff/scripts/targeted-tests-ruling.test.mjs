@@ -66,6 +66,7 @@ test("AC-1: only an entry labeled with the id counts, once, not withdrawn, not a
   assert.match(verify(`- (orchestrator) ${RULING_ID} 2026-11-12 run targeted tests\n`).problems.join(), /is not recorded/,
     "an orchestrator direction is not labeled with the id");
   assert.match(verify(`- ${RULING_ID} 2026-11-12 (orchestrator): run targeted tests\n`).problems.join(), /orchestrator direction, not an operator ruling/);
+  assert.equal(verify(`## ${RULING_ID} (operator, 2026-10-23) withdrawn\n- Run targeted tests.\n`).status, "unverified");
   assert.match(verify(`## ${RULING_ID} (operator, 2026-10-23) withdrawn\n- Run targeted tests.\n`).problems.join(), /withdrawn or superseded/);
   assert.match(verify(`## ${RULING_ID} (operator, 2026-10-23)\n- Revert the default sort.\n`).problems.join(), /is not about targeted tests/,
     "the id's own words do not make the entry about targeted tests");

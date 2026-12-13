@@ -1197,7 +1197,9 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { parseValidationResult, validateCommit } = await import("./cloud-worker.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { assertPolicyAdvisory, capturePolicyStderr } = await import("../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { hostReporter, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
   const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");
@@ -1241,11 +1243,36 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
     "[2026-12-02T22:03:43.839311Z] assistant: Lanes: test-ci exit 0. git status --porcelain: empty.",
   ].join("\n");
   const parse = (text) => parseValidationResult(text, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
-  assert.throws(() => parse(log.split("\n").filter((line) => !line.includes(`tool_result: ${printed.trim()}`)).join("\n")),
-    /requires machine outcome evidence/, "without the short read, that session's log holds no whole record");
+  const missingLog = log.split("\n").filter((line) => !line.includes(`tool_result: ${printed.trim()}`)).join("\n");
+  const stderr = capturePolicyStderr(t);
+  const missing = parse(missingLog);
+  assert.equal(missing.verification, "unverified");
+  assert.equal(missing.missingPublication, true);
+  assert.equal(missing.partial, true);
+  assert.equal(missing.passed, false);
+  assert.deepEqual(missing.lanes.map(({ name, exitCode }) => ({ name, exitCode })), [{ name: "test-ci", exitCode: null }]);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /requires machine outcome evidence/, /rerun the missing validation/);
   const result = parse(log);
   assert.deepEqual(result.lanes.map(({ name, passed }) => ({ name, passed })), [{ name: "test-ci", passed: true }]);
   assert.equal(result.passed, true);
+
+  let launches = 0;
+  const remote = (action) => {
+    if (action === "create" || action === "update") return { trigger: { id: "routine_fixture", mcp_connections: [] } };
+    if (action === "run") return { run_id: `run-${++launches}`, session_id: `session-${launches}` };
+    if (action === "list_runs") return { data: [{ id: `run-${launches}`, session_id: `session-${launches}`, status: "completed" }] };
+    if (action === "get_run_log") return { log: missingLog + "\n[2026-12-02T22:03:50.000000Z] result: success is_error=false turns=2: Finished." };
+    assert.fail(`unexpected remote action ${action}`);
+  };
+  const retryRequest = { ...request, runtimeTool: tool, claudeEnvironment: "env_01TestRequest", pollMs: 1000 };
+  const options = { home: f.home, remote, executor: NO_EXECUTOR, sleep: async () => {},
+    toolInspector: (_worktree, _tool, inspect) => inspect(file => readFileSync(new URL(path.basename(file), import.meta.url), "utf8")) };
+  const first = await validateCommit(retryRequest, options);
+  assert.equal(first.verification, "unverified");
+  assert.equal(first.sessionId, "session-1");
+  const replacement = await validateCommit(retryRequest, options);
+  assert.equal(replacement.sessionId, "session-2");
+  assert.equal(launches, 2);
 });
 test("host failures stay visible without a reporter and remove secrets", () => {
   assert.equal(hostFailureLine({ name: "test", exitCode: 0 }), null);
@@ -1256,4 +1283,16 @@ test("host failures stay visible without a reporter and remove secrets", () => {
   const line = hostFailureLine({ name: "install", exitCode: 17, stderrTail: `fatal: package download failed\nGITHUB_TOKEN=${token}` });
   assert.match(line, /fatal: package download failed/);
   assert.ok(!line.includes(token) && !line.includes("\n") && line.length < 400);
+});
+
+test("ISS-15850 lane launch reports a real child spawn failure as exit 127", async t => {
+  const { scanText } = await import("../../../skills/vibe/scripts/policy-refusal-guard.mjs");
+  const source = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
+  const group = /const LANE_GROUP = [\s\S]+?\}`;/m.exec(source)?.[0];
+  assert.ok(group);
+  assert.deepEqual(scanText("cloud-validation-host.mjs", group).filter(site => site.class === "POLICY"), []);
+  const { directory } = fixture(t);
+  const failed = runLaneGroup(path.join(directory, "missing-program"), [], { cwd: directory, encoding: "utf8" }, { timeout: 1000 });
+  assert.equal(failed.exitCode, 127);
+  assert.match(failed.stderrTail, /ENOENT/);
 });

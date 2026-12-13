@@ -123,7 +123,7 @@ import { ticketStatusLookup } from "../../handoff/scripts/unit-review.mjs";
 import { briefTicket, launchCwd } from "./writer-launch.mjs";
 import { recordFleetJobs } from "./fleet-jobs.mjs";
 import { foldedTickets, placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
-import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock.mjs";
+import { adviseScopeDelivery, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
@@ -935,7 +935,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const imported = hasImport ? { worktree: values.worktree, requestFile: values["import-request"], laneReceiptName: values["lane-receipt"] } : undefined;
     const decision = recordPlacement(board.placements, name, {
-      evidence, keepLocal: values["keep-local"], rulingSource: values["ruling-source"], rulings: programRulings(orchDir), imported,
+      directory: orchDir, evidence, keepLocal: values["keep-local"], rulingSource: values["ruling-source"], rulings: programRulings(orchDir), imported,
     }, at);
     const owner = activeOwners(orchDir, board).find(current => current.tickets.includes(name));
     if (values.writer || !owner) {
@@ -1045,9 +1045,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     if (named.length > 0 || ticket) update.tickets = [...new Set([...(row.tickets ?? []), ...named, ...(ticket ? [ticket] : [])])];
     if (values["scope-locked"] !== undefined) {
       const next = { ...row, ...update };
-      const lock = writerScopeLock({ row: next, tickets: writerTickets(board, name, next), quote: values["scope-locked"],
+      const lock = writerScopeLock({ directory: orchDir, row: next, tickets: writerTickets(board, name, next), quote: values["scope-locked"],
         source: values["ruling-source"], rulings: programRulings(orchDir), at });
-      if (lock !== row.scopeLock) update.scopeLock = lock;
+      if (lock && lock !== row.scopeLock) update.scopeLock = lock;
       else if (Object.keys(values).every((key) => ["scope-locked", "ruling-source", "now"].includes(key))) return 0;
     }
     if (values.base !== undefined) {
@@ -1116,7 +1116,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const previous = board.deliveries[name];
     const recipients = [...new Set([...(previous?.to ?? []), ...to])];
-    if (kind === "scope") assertScopeDeliveryAllowed(orchDir, board.writers, recipients);
+    if (kind === "scope") adviseScopeDelivery(orchDir, board.writers, recipients);
     if (kind === "ruling" && !values.reference) {
       throw new Error("a ruling is saved once as a reference file (its screenshots beside it); pass --reference <file>.");
     }
@@ -1133,7 +1133,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       policyAdvisory({ code: "DELIVERY_BRIEF_PROBLEMS", directory: orchDir, found: `delivery ${name}: ${promptIssues.join("; ")}`,
         suggest: "fix the brief before the next delivery; this one is saved as written" });
     }
-    const scope = kind === "scope" ? scopeBase(board, to, values, previous) : {};
+    const scope = kind === "scope" ? scopeBase(board, recipients, values, previous) : {};
     board.deliveries[name] = {
       kind,
       to: recipients,

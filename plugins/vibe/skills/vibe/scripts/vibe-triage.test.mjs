@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "./policy-refusal-guard-test-support.mjs";
 import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -255,7 +256,8 @@ test("the review steps carry effective: apply with the switch on and as-today wi
 });
 
 
-test('AC-9: route and dispatcher share the cloud placement corpus and name local-only reasons', () => {
+test('AC-9: route and dispatcher share the cloud placement corpus and name local-only reasons', t => {
+  const stderr = capturePolicyStderr(t);
   const cases = [
     [{ codeOnly: true, needsRunningApp: false, localEvidence: [] }, 'cloud', null],
     [{ codeOnly: false, needsRunningApp: false, localEvidence: [] }, 'local', 'code-only'],
@@ -274,7 +276,8 @@ test('AC-9: route and dispatcher share the cloud placement corpus and name local
     assert.equal(direct.placement, expected);
     if (reason) {
       assert.match(direct.reason, new RegExp(reason, 'i'));
-      assert.throws(() => validateRequest({ ...cloudRequest(), placement: placementInput }), new RegExp(reason, 'i'));
+      assert.doesNotThrow(() => validateRequest({ ...cloudRequest(), placement: placementInput }));
+      assertPolicyAdvisory(stderr(), "CLOUD_PLACEMENT_UNVERIFIED", new RegExp(reason, 'i'), /use a local writer/);
     } else assert.doesNotThrow(() => validateRequest({ ...cloudRequest(), placement: placementInput }));
   }
 });
@@ -437,6 +440,13 @@ function gitAt(cwd, ...args) {
 const vibeFixture = () => linkedCloudFixture(gitAt);
 
 /** The live ticket body and criteria inputs the handoff gate reads for a session with a live ticket. */
+function passingHandoffChecks(_command, [script]) {
+  const result = script.endsWith('criteria-audit.mjs')
+    ? { ok: true, problems: [] }
+    : { ok: true, blocking: { prBody: true, prEvidence: true } };
+  return { status: 0, stdout: JSON.stringify(result), stderr: '' };
+}
+
 function ticketInputs(gitDir) {
   const file = (name, text) => { const target = path.join(gitDir, name); writeFileSync(target, text); return target; };
   return { ticket: file('ticket.md', '## Acceptance criteria\n- [ ] Dispatch autonomously.\n'), audit: file('audit.json', '{}\n'), matrix: file('matrix.json', '{}\n') };
@@ -594,7 +604,7 @@ test('ISS-14116 item 41: a commit already merged into HEAD completes from its co
   assert.throws(() => importFromGit(aheadRequest, aheadCompleted, { commit: aheadCommit, confirm: true }), /is not .* diff/, 'the local commit is not the cloud commit');
 });
 
-test('AC-9: cloud CLI refuses local-evidence work before dispatch and generates a brief for code-only work', () => {
+test('AC-9: cloud CLI warns about local evidence and still prepares the brief', () => {
   const { worktree, gitDir } = vibeFixture();
   const file = path.join(gitDir, 'cloud-request.json');
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs');
@@ -604,9 +614,10 @@ test('AC-9: cloud CLI refuses local-evidence work before dispatch and generates 
   assert.equal(yes.status, 0, yes.stderr);
   assert.match(JSON.parse(yes.stdout).brief, /Reserved plugin version: 1\.1\.61/);
   writeFileSync(file, JSON.stringify({ ...eligible, placement: { codeOnly: true, needsRunningApp: false, localEvidence: ['App Server item'] } }));
-  const no = spawnSync(process.execPath, [script, 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8' });
-  assert.equal(no.status, 2);
-  assert.match(no.stderr, /cloud dispatch refused: ticket needs local evidence: App Server item/);
+  const warned = spawnSync(process.execPath, [script, 'brief', '--request', file], { cwd: worktree, encoding: 'utf8' });
+  assert.equal(warned.status, 0, warned.stderr);
+  assert.match(JSON.parse(warned.stdout).brief, /Reserved plugin version/);
+  assertPolicyAdvisory(warned.stderr, 'CLOUD_PLACEMENT_UNVERIFIED', /needs local evidence: App Server item/, /use a local writer/);
   assert.equal(existsSync(path.join(gitDir, 'cloud-worker-iss-13804.json')), false);
 });
 
@@ -634,7 +645,7 @@ test('DT-16: a fabricated git-init Vibe record is not a creation witness', () =>
   assert.throws(() => importResult({ ...cloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' }, { provider: 'claude', status: 'completed' }), /Vibe-created linked worktree/);
 });
 
-test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table handoff refusal', () => {
+test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table handoff refusal', (t) => {
   const { worktree, gitDir } = vibeFixture();
   gitAt(worktree, 'switch', '-c', 'cloud/iss-13804-cloud');
   writeFileSync(path.join(worktree, 'existing.txt'), 'cloud edit\n');
@@ -657,6 +668,14 @@ test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table h
   assert.match(imported.next, /Reconcile the session decision table.*before handoff/);
   writeFileSync(table, aligned);
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
+  const stderr = capturePolicyStderr(t);
+  for (const saved of [null, { ...receipt, status: "running" }]) {
+    const partial = readyForPr(request, { receiptReader: () => saved });
+    assert.equal(partial.ready, true);
+    assert.equal(partial.verification, "unverified");
+    assert.ok(partial.advisories.some(({ code }) => code === "CLOUD_PR_UNVERIFIED"));
+    assertPolicyAdvisory(stderr(), "CLOUD_PR_UNVERIFIED", /completed cloud receipt is missing/, /resume the matching cloud request/);
+  }
   const missingGate = readyForPr(request);
   assert.equal(missingGate.ready, true);
   assert.deepEqual(missingGate.advisories.map(({ code }) => code), ['CLOUD_HANDOFF_EVIDENCE', 'CLOUD_INDEPENDENT_REVIEW']);
@@ -789,7 +808,7 @@ test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.
   const bodyFile = path.join(gitDir, 'body.md');
   writeFileSync(bodyFile, `PR body\n${PLACEMENT}`);
   const reviews = claudeReviewReceipts(worktree, gitDir);
-  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
+  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: passingHandoffChecks });
   refreshImportWitness(worktree, { bodyFile });
   writeFileSync(path.join(worktree, 'existing.txt'), 'changed after review\n');
 });
@@ -816,7 +835,7 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
   // The inventory needs a whole repository, so this stand-in judges only the verifier evidence, with the real
   // pr-facts check and the rulings file the gate passed it.
   const runScript = (_command, args) => {
-    if (args[0].endsWith('criteria-audit.mjs')) return { status: 0, stdout: '', stderr: '' };
+    if (args[0].endsWith('criteria-audit.mjs')) return passingHandoffChecks(_command, args);
     const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     const rulings = value('--rulings');
     const problems = prEvidenceValidationProblems(JSON.parse(readFileSync(value('--runs'), 'utf8')), RULED_COMMIT,
@@ -859,7 +878,7 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   const title = 'ISS-13804, ISS-13805, ISS-13806: Cloud dispatch';
   const oneMember = 'ISS-13804, ISS-13805: Cloud dispatch';
   const reviews = claudeReviewReceipts(worktree, gitDir);
-  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, title, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
+  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, title, ...ticketInputs(gitDir) }, { runScript: passingHandoffChecks });
 
   const before = readFileSync(path.join(gitDir, 'vibe-cloud-import.json'), 'utf8');
   assert.match(refreshImportWitness(worktree, { bodyFile }).advisories[0].found,

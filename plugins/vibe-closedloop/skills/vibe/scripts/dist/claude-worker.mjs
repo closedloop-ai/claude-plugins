@@ -5609,7 +5609,8 @@ var operationContextSchema = external_exports.object({
 }).strict();
 var mainSyncInputSchema = external_exports.object({
   context: operationContextSchema,
-  transactionId: external_exports.string().uuid().optional()
+  transactionId: external_exports.string().uuid().optional(),
+  remoteProofWorktree: external_exports.string().min(1).max(4096).optional()
 }).strict();
 var runEvidenceSchema = external_exports.object({ exitCode: external_exports.number().int(), log: external_exports.string().min(1), sha256: external_exports.string().length(64) }).strict();
 var capturedMainRunSchema = external_exports.object({
@@ -5621,12 +5622,15 @@ var capturedMainRunSchema = external_exports.object({
   reason: external_exports.string().min(1).max(512).optional()
 }).strict();
 var mainComparisonSchema = external_exports.object({
-  classification: external_exports.enum(["main-preexisting", "session-caused", "flaky", "machine-limited"]),
+  classification: external_exports.enum(["main-preexisting", "session-caused", "flaky", "machine-limited", "unverified"]),
   mainSha: commitSchema,
   sessionRuns: external_exports.array(runEvidenceSchema).min(1).max(2),
-  main: capturedMainRunSchema
+  main: capturedMainRunSchema,
+  reason: external_exports.string().min(1).optional(),
+  sourceRoots: external_exports.object({ branch: external_exports.string().min(1), main: external_exports.string().min(1) }).strict().optional(),
+  failures: external_exports.array(external_exports.object({ id: external_exports.string().min(1), assertion: external_exports.string().min(1) }).strict()).min(1).max(96).optional()
 }).strict();
-var ACCEPTED_FAILURES = /* @__PURE__ */ new Set(["main-preexisting", "machine-limited"]);
+var ACCEPTED_FAILURES = /* @__PURE__ */ new Set(["main-preexisting", "machine-limited", "unverified"]);
 var commandReceiptSchema = external_exports.object({
   argv: external_exports.array(external_exports.string()).min(1).max(256),
   bindings: external_exports.record(external_exports.string()).optional(),

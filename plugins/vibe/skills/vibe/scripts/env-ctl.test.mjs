@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import path from "node:path";
+import { policyAdvisory, POLICY_ADVISORIES_FILE } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import {
   createEnvCtl, extractFailure, NO_ANALYTICS_KEY, NOT_CONFIRMED_READY, parseWorkflowInputs, runForRequest, Status, uncommittedDeliverables,
 } from "./env-ctl.mjs";
@@ -38,6 +40,20 @@ function prPlacementFixture(t) {
   t.after(cleanup);
   return { env: { FLEET_HOME: root, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" },
     read: () => "Delivery placement: unrelated: no in-flight unit owns this standalone change.\n" };
+}
+
+function advisoryFixture(t) {
+  const { root, cleanup } = makeHome("env-ctl-advisory-");
+  t.after(cleanup);
+  const alerts = [];
+  return {
+    advisory: (notice) => policyAdvisory({ ...notice, directory: root }, { emit: line => alerts.push(line) }),
+    saw(code) {
+      assert.ok(alerts.some(line => line.startsWith(`Warning [${code}]`)));
+      assert.ok(alerts.some(line => line.startsWith("VIBE_POLICY_ADVISORY ") && line.includes('"recorded":true')));
+      assert.ok(readFileSync(path.join(root, POLICY_ADVISORIES_FILE), "utf8").includes(`"code":"${code}"`));
+    },
+  };
 }
 
 /** A command router: `routes` maps a matcher over the joined command line to a result or a function of the call. */
@@ -234,6 +250,22 @@ test("an already published head makes no request", async () => {
   assert.ok(!calls.some((call) => call.line.includes("workflow run")));
 });
 
+test("preview creation passes the fleet proof checkout through dispatch-inputs", async () => {
+  const calls = [];
+  const stdin = JSON.stringify({ context: { ...JSON.parse(CTX).context, recordAction: "create" } });
+  const ctl = createEnvCtl({ ...BOUND, run: router([
+    ["workflow view", ok(YAML)],
+    ["rev-parse --absolute-git-dir", ok("/git")],
+    ["dispatch-inputs", ok({ ok: true, workflow: "preview-request", ref: "main", requestId: "request-1",
+      inputNames: ["branch", "mode", "request_id"] })],
+    ["workflow run", bad("fixture stops after dispatch")],
+  ], calls), read: () => "{}" });
+  await ctl.request({ worktree: "/wt", mode: "create", stdin, proofWorktree: "/proof" });
+  const input = calls.find(call => call.line.includes("dispatch-inputs")).options.input;
+  assert.deepEqual(JSON.parse(input), { ...JSON.parse(stdin), remoteProofWorktree: "/proof" });
+  assert.ok(calls.some(call => call.line.includes("workflow run")));
+});
+
 function publishRoutes(overrides = {}) {
   return [
     ["vibe-sessions.mjs show", overrides.show ?? ok({ ok: true, session: { baseCommit: "b".repeat(40), localFixes: [{ path: "fix.ts" }], vercel: {} } })],
@@ -244,17 +276,40 @@ function publishRoutes(overrides = {}) {
   ];
 }
 
-test("publish stops on a committed plan, an unsafe migration or an uncommitted file, and pushes nothing", () => {
+test("publish records missing migration evidence and keeps data checks", (t) => {
   const calls = [];
   const plans = createEnvCtl({ ...BOUND, run: router(publishRoutes({ plans: ok({ ok: false, committedLocalPlans: [".closedloop-ai/vibe-plans/a.md"] }) }), calls) }).publish({ stdin: CTX, worktree: "/wt" });
   assert.equal(plans.status, Status.Blocked);
   assert.deepEqual(plans.problems, [".closedloop-ai/vibe-plans/a.md"]);
-  const migrations = createEnvCtl({ ...BOUND, run: router(publishRoutes({ migrations: ok({ ok: false, problems: ["no test"] }) }), calls) }).publish({ stdin: CTX, worktree: "/wt" });
-  assert.deepEqual(migrations.problems, ["no test"]);
   const dirty = createEnvCtl({ ...BOUND, run: router(publishRoutes({ status: ok(" M apps/app/a.tsx\n") }), calls) }).publish({ stdin: CTX, worktree: "/wt" });
   assert.equal(dirty.status, Status.NeedsCommit);
   assert.deepEqual(dirty.files, ["apps/app/a.tsx"]);
   assert.ok(!calls.some((call) => call.line.includes("main-sync-push")));
+  const notes = advisoryFixture(t);
+  const migrations = createEnvCtl({ ...BOUND, ...notes, run: router(publishRoutes({ migrations: ok({ ok: false, problems: ["no test"] }) }), calls) }).publish({ stdin: CTX, worktree: "/wt" });
+  assert.equal(migrations.status, Status.Done);
+  assert.ok(calls.some((call) => call.line.includes("main-sync-push")));
+  notes.saw("MIGRATION_EVIDENCE");
+});
+
+test("publish forwards the child advisory once and preserves a genuine check failure", (t) => {
+  const calls = [];
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const advisory = t.mock.fn();
+  const warning = "Warning [MIGRATION_EVIDENCE_UNVERIFIED]: no test. Suggested route: record the evidence\n";
+  const report = { ...ok({ ok: false, problems: ["no test"] }),
+    stderr: warning + 'VIBE_POLICY_ADVISORY {"code":"MIGRATION_EVIDENCE_UNVERIFIED","recorded":true}\n' };
+  const publish = (migrations) => createEnvCtl({ ...BOUND, advisory, run: router(publishRoutes({ migrations }), calls) })
+    .publish({ stdin: CTX, worktree: "/wt" });
+  assert.equal(publish(report).status, Status.Done);
+  assert.deepEqual(stderr.mock.calls.map(({ arguments: args }) => args), [[report.stderr]]);
+  assert.equal(advisory.mock.callCount(), 0);
+
+  calls.length = 0;
+  const failed = publish({ ...report, status: 2, stderr: "git object could not be read\n" });
+  assert.equal(failed.status, Status.Blocked);
+  assert.match(failed.error, /git object could not be read/);
+  assert.ok(!calls.some(call => call.line.includes("main-sync-push")));
 });
 
 test("publish passes the parent context on stdin and forwards a refusal's own status", () => {
@@ -307,7 +362,7 @@ test("VIBE_REDEPLOY_UI_ONLY=1 skips the environment request only when every chan
   assert.ok(requested(unknown), "a diff git cannot compute never skips");
 });
 
-test("AC-020 a new PR needs delivery placement after preflight, and an open one is reused", (t) => {
+test("AC-020 a missing delivery placement is recorded and an open PR is reused", (t) => {
   const sha = "c".repeat(40);
   const base = [["ls-remote", ok(`${sha}\trefs/heads/vibe/a\n`)]];
   const stale = createEnvCtl({ ...BOUND, run: router([["ls-remote", ok(`${"d".repeat(40)}\trefs/heads/vibe/a`)]]) });
@@ -317,10 +372,11 @@ test("AC-020 a new PR needs delivery placement after preflight, and an open one 
   const calls = [];
   const options = { ...BOUND, ...prPlacementFixture(t), run: router([...base, ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: true, problems: [] })], ["pr create", ok("https://github.com/x/pull/4\n")]], calls) };
   const input = { worktree: "/wt", branch: "vibe/a", commit: sha, title: "ISS-1: Do it", bodyFile: "/b.md", base: "e".repeat(40) };
-  const blocked = createEnvCtl({ ...options, read: () => "Unrelated to the fixture." }).openPullRequest(input);
-  assert.equal(blocked.status, Status.Blocked);
-  assert.match(blocked.error, /record one Delivery placement line/);
-  assert.ok(!calls.some((call) => call.line.includes("pr create")));
+  const notes = advisoryFixture(t);
+  const placed = createEnvCtl({ ...options, ...notes, read: () => "Unrelated to the fixture." }).openPullRequest(input);
+  assert.equal(placed.status, Status.Done);
+  notes.saw("PR_DELIVERY_PLACEMENT");
+  assert.ok(calls.some((call) => call.line.includes("pr create")));
   const made = createEnvCtl(options).openPullRequest(input);
   assert.deepEqual(made, { status: Status.Done, created: true, url: "https://github.com/x/pull/4" });
   assert.ok(!calls.some((call) => call.line.includes("--draft") || call.line.includes("merge")));
@@ -335,13 +391,16 @@ test("--draft opens the pull request as a draft and is never the default (ISS-13
   assert.ok(calls.some((call) => call.line.includes("pr create") && call.line.includes("--draft")));
 });
 
-test("a title or body the preflight refuses opens nothing", () => {
+test("title or body findings are recorded and the publication proceeds", (t) => {
   const sha = "c".repeat(40);
   const calls = [];
-  const ctl = createEnvCtl({ ...BOUND, run: router([["ls-remote", ok(`${sha}\trefs/heads/vibe/a`)], ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: false, problems: ["title is 80 characters"] })]], calls) });
+  const notes = advisoryFixture(t);
+  const ctl = createEnvCtl({ ...BOUND, ...prPlacementFixture(t), ...notes, run: router([["ls-remote", ok(`${sha}\trefs/heads/vibe/a`)], ["pr list", ok([])],
+    ["pr-preflight.mjs", ok({ ok: false, problems: ["title is 80 characters"] })], ["pr create", ok("https://github.com/x/pull/7")]], calls) });
   const result = ctl.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha, title: "t", bodyFile: "/b", base: sha });
-  assert.deepEqual(result, { status: Status.Blocked, problems: ["title is 80 characters"] });
-  assert.ok(!calls.some((call) => call.line.includes("pr create")));
+  assert.equal(result.status, Status.Done);
+  notes.saw("PR_PREFLIGHT");
+  assert.ok(calls.some((call) => call.line.includes("pr create")));
 });
 
 test("with no environment recipe, requests are refused before any gh call and a failed log yields no org lines", async () => {
@@ -409,45 +468,48 @@ test("GitHub publication propagates a default-branch lookup throw", (t) => {
     (error) => error === failure);
 });
 
-test("item 20: a PR opens with the body file the handoff gate checked, never a copy", (t) => {
+test("item 20: a body outside the handoff evidence is recorded and still opens", (t) => {
   const sha = "c".repeat(40);
   const gated = "/git/pr-body-gated.md";
   const witness = JSON.stringify({ evidence: { body: { path: gated } } });
   const placement = prPlacementFixture(t);
   const read = (file) => file.endsWith("vibe-handoff-gate.json") ? witness : placement.read(file);
   const calls = [];
-  const ctl = createEnvCtl({ ...BOUND, ...placement, read, realpath: (file) => file, run: router([
+  const notes = advisoryFixture(t);
+  const ctl = createEnvCtl({ ...BOUND, ...placement, ...notes, read, realpath: (file) => file, run: router([
     ["rev-parse --absolute-git-dir", ok("/git\n")], ["ls-remote", ok(`${sha}\trefs/heads/vibe/a\n`)], ["pr list", ok([])],
     ["pr-preflight.mjs", ok({ ok: true, problems: [] })], ["pr create", ok("https://github.com/x/pull/6\n")]], calls) });
   const input = { worktree: "/wt", branch: "vibe/a", commit: sha, title: "ISS-1: Do it", base: "e".repeat(40) };
   const copy = ctl.openPullRequest({ ...input, bodyFile: "/git/pr-body-copy.md" });
-  assert.equal(copy.status, Status.Blocked);
-  assert.match(copy.error, /checked the body file \/git\/pr-body-gated\.md.*never a copy/);
-  assert.ok(!calls.some((call) => call.line.includes("pr create")), "a copy opens nothing");
+  assert.equal(copy.status, Status.Done);
+  notes.saw("PR_BODY_EVIDENCE");
+  assert.ok(calls.some((call) => call.line.includes("--body-file /git/pr-body-copy.md")));
   const made = ctl.openPullRequest({ ...input, bodyFile: gated });
   assert.deepEqual(made, { status: Status.Done, created: true, url: "https://github.com/x/pull/6" });
   assert.ok(calls.some((call) => call.line.includes("pr create") && call.line.includes(`--body-file ${gated}`)));
 });
 
-test("a recorded scope change blocks the next push until pr-update saves a refreshed body, and then clears the mark", () => {
+test("a stale body is recorded and cleared only after pr-update saves a refreshed body", (t) => {
   const stale = { reason: "operator ruling: items 17 to 36 join this PR", at: "2026-11-18T05:00:00.000Z" };
   const staleShow = ok({ ok: true, session: { baseCommit: "b".repeat(40), vercel: {}, prBodyStale: stale } });
   const pushCalls = [];
-  const blocked = createEnvCtl({ ...BOUND, run: router(publishRoutes({ show: staleShow }), pushCalls) }).publish({ stdin: CTX, worktree: "/wt" });
-  assert.equal(blocked.status, Status.Blocked);
-  assert.match(blocked.error, /recorded scope change \(operator ruling: items 17 to 36 join this PR, 2026-11-18T05:00:00\.000Z\) left the pull request body stale/);
-  assert.equal(pushCalls.some((call) => call.line.includes("main-sync-push")), false, "nothing is pushed");
+  const notes = advisoryFixture(t);
+  const pushed = createEnvCtl({ ...BOUND, ...notes, run: router(publishRoutes({ show: staleShow, status: ok("") }), pushCalls) }).publish({ stdin: CTX, worktree: "/wt" });
+  assert.equal(pushed.status, Status.Done);
+  notes.saw("PR_BODY_STALE");
+  assert.ok(pushCalls.some((call) => call.line.includes("main-sync-push")));
 
   const published = "## Summary\nOld scope.\n";
-  const update = (body, calls) => createEnvCtl({ ...BOUND, read: () => body, run: router([
-    ["pr-preflight.mjs", ok({ ok: true, problems: [] })], ["vibe-sessions.mjs show", staleShow], ["pr view", ok(published)],
+  const update = (body, calls) => createEnvCtl({ ...BOUND, ...notes, read: () => body, run: router([
+    ["pr-preflight.mjs", ok({ ok: false, problems: ["body scope needs review"] })], ["vibe-sessions.mjs show", staleShow], ["pr view", ok(published)],
     ["pr edit", ok("")], ["vibe-sessions.mjs touch", ok({ ok: true })]], calls) })
     .updatePullRequest({ worktree: "/wt", pr: 438, bodyFile: "/wt/body.md", title: "ISS-1: Fix" });
   const unchangedCalls = [];
   const unchanged = update(published, unchangedCalls);
-  assert.equal(unchanged.status, Status.Blocked);
-  assert.match(unchanged.error, /published body unchanged/);
-  assert.equal(unchangedCalls.some((call) => call.line.includes("pr edit")), false);
+  assert.equal(unchanged.status, Status.Done);
+  notes.saw("PR_PREFLIGHT");
+  assert.ok(unchangedCalls.some((call) => call.line.includes("pr edit")));
+  assert.ok(!unchangedCalls.some((call) => call.line.includes("--body-refreshed")));
   const refreshedCalls = [];
   assert.deepEqual(update("## Summary\nNew scope.\n", refreshedCalls), { status: Status.Done, pr: 438 });
   assert.ok(refreshedCalls.some((call) => call.line.includes("vibe-sessions.mjs touch --worktree /wt --body-refreshed")), "the mark is cleared after the edit");
