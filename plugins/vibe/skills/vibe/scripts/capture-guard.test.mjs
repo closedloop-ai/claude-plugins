@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProvider, bindProviderInProcess, makeHome } from "./test-fixtures.mjs";
+import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { sessionRecordPath } from "../../../lib/vibe/scripts/session-record.mjs";
 
 // A tracker ticket is a ticket only with a tracker bound, so these run bound to the provider this repository ships (spawned guards inherit it).
 bindProviderInProcess(after);
@@ -349,6 +351,38 @@ test("a bad spec is a usage error that records nothing", TIMEOUT, () => {
     assert.equal(result.status, 2, JSON.stringify(fields));
   }
   assert.equal(existsSync(join(r.ledger, "ISS-1.json")), false);
+});
+
+test("a worker shell uses its repo session, then the owning fleet binding, then the portable key format", TIMEOUT, (t) => {
+  const r = repository();
+  const fixture = makeHome("capture-unbound-");
+  t.after(fixture.cleanup);
+  const env = { ...process.env, HOME: fixture.home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "", FLEET_HOME: "" };
+  const { CLAUDE_CODE_SESSION_ID: chat } = bindProvider(fixture.home);
+  const provider = JSON.parse(readFileSync(join(fixture.home, ".codex", "vibe", "plugin-version", `${chat}.json`), "utf8")).provider;
+  const invoke = (work, ticket) => spawnSync(process.execPath, [GUARD, "begin", "--repo", work.worktree,
+    "--ledger", work.ledger, "--spec", spec(work, { ticket, ref: "origin/main" })], { env, encoding: "utf8" });
+  writeFileSync(sessionRecordPath(r.worktree), JSON.stringify({ provider }));
+  const direct = invoke(r, "ISS-14491");
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.match(invoke(r, "#91").stderr, /invalid ticket/);
+
+  const boardRepo = repository();
+  const fleet = join(fixture.home, "fleet");
+  const program = join(fleet, "programs", "capture");
+  mkdirSync(program, { recursive: true });
+  writeFileSync(join(program, "board.json"), JSON.stringify({ writers: { w: { worktree: boardRepo.worktree } } }));
+  bindChat(chat, fleet, "capture", env);
+  const owned = invoke(boardRepo, "ISS-14491");
+  assert.equal(owned.status, 0, owned.stderr);
+  assert.match(invoke(boardRepo, "#91").stderr, /invalid ticket/);
+
+  const portable = repository();
+  for (const ticket of ["ISS-14491", "#91"]) {
+    const unbound = invoke(portable, ticket);
+    assert.equal(unbound.status, 0, unbound.stderr);
+  }
+  assert.match(invoke(portable, "../invalid").stderr, /invalid ticket/);
 });
 
 test("AC-2 AC-3 a clone's own ledger and a fleet ledger mirror each other, and the clone's is the default", TIMEOUT, () => {

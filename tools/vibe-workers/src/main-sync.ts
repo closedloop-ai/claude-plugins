@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { heavyWorkBarred } from "../../../plugins/vibe/lib/vibe/scripts/heavy-bar.mjs";
+import { fleetWriterRegistrations } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
 import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
 import { readInput } from "./contracts.js";
@@ -57,20 +59,52 @@ export function readFleetMainSyncReport(file: string) {
   return mainSyncRemoteInputSchema.shape.report.parse(JSON.parse(lines[0]!.slice(REPORT_PREFIX.length + 1)));
 }
 
+type FleetRoute = { fleetDir: string; owner: string; proofWorktree: string };
+
+/** Fill missing program or owner from the unique active registration of this checkout. */
+function fleetRouteFor(worktree: string, options: Partial<FleetRoute>) {
+  if (options.fleetDir && options.owner) return options;
+  const matches = fleetWriterRegistrations().filter(({ program, name, writer }) => {
+    if (!writer?.worktree || writer.retiredAt || writer.where === "remote" || String(writer.status ?? "").trim().toUpperCase() === "DONE"
+      || (options.fleetDir && options.fleetDir !== program) || (options.owner && options.owner !== name)) return false;
+    try { return realpathSync(writer.worktree) === worktree; } catch { return false; }
+  });
+  const match = matches.length === 1 ? matches[0] : undefined;
+  return { ...options, fleetDir: options.fleetDir ?? match?.program, owner: options.owner ?? match?.name };
+}
+
+function completeFleetRoute(route: Partial<FleetRoute>): route is FleetRoute {
+  return Boolean(route.fleetDir && isAbsolute(route.fleetDir) && route.owner && /^[a-zA-Z0-9_.-]+$/.test(route.owner)
+    && route.proofWorktree && isAbsolute(route.proofWorktree));
+}
+
+/** Record the same copyable route whether the caller can dispatch it now or must supply missing arguments. */
+function adviseFleetRoute(worktree: string, options: Partial<FleetRoute>, operation: "main-sync-record-remote" | "main-sync-inputs") {
+  const route = fleetRouteFor(worktree, options);
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  const command = `vibe-sessions.mjs ${operation} --worktree ${quote(worktree)} --fleet-dir ${quote(route.fleetDir ?? "<program>")}`
+    + ` --fleet-owner ${quote(route.owner ?? "<owner>")} --proof-worktree ${quote(route.proofWorktree ?? "<proof-worktree>")}`;
+  policyAdvisory({ code: "MAIN_SYNC_REMOTE_ROUTE", worktree, found: "Heavy work is barred on this host",
+    suggest: `Run ${command} with the same granted context on stdin` });
+  return completeFleetRoute(route) ? route : null;
+}
+
 /**
  * The publication route owns both ends of the fleet call. Only the report from the
  * authenticated SSH child can reach the recorder; a detached caller file is diagnostic.
  */
-export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree }: {
-  fleetDir: string; owner: string; proofWorktree: string;
-}) {
+export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree }: FleetRoute): ReturnType<typeof validationResult> {
   if (!isAbsolute(fleetDir) || !isAbsolute(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
     throw new MainSyncError("Main-sync fleet validation needs an absolute program and proof path and a fleet owner");
   }
   const input = mainSyncInputSchema.parse(raw);
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!heavyWorkBarred(process.env, value.place.root)) throw new MainSyncError("Run canonical validation in this checkout", "NEEDS_CHANGE");
+  if (!heavyWorkBarred(process.env, value.place.root)) {
+    policyAdvisory({ code: "MAIN_SYNC_LOCAL_ROUTE", worktree: value.place.root, found: "This host can run canonical validation",
+      suggest: "Use vibe-sessions.mjs main-sync-validate in this checkout" });
+    return validateMainSync(raw);
+  }
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
   const recipe = selectedRecipe(value, receipt, identity);
@@ -96,8 +130,18 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
 }
 
 /** The same source turn prepares input evidence without inventing a main capture or validation result. */
-export function prepareMainSyncInputs(raw: unknown, capture?: (request: PristineRequest) => unknown) {
+export function prepareMainSyncInputs(raw: unknown, capture?: (request: PristineRequest) => unknown, fleet: Partial<FleetRoute> = {}) {
   const value = syncContext(raw, "inputs");
+  if (!capture) {
+    const route = heavyWorkBarred(process.env, value.place.root)
+      ? adviseFleetRoute(value.place.root, fleet, "main-sync-inputs")
+      : completeFleetRoute(fleet) ? fleet : null;
+    if (route) return runFleetPristineInputs(raw, route);
+  }
+  return prepareMainSyncInputState(raw, value, capture);
+}
+
+function prepareMainSyncInputState(raw: unknown, value: ReturnType<typeof syncContext>, capture?: (request: PristineRequest) => unknown) {
   const identity = inspectInputInventory(value.place.root);
   const file = join(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : undefined;
@@ -130,16 +174,14 @@ export function prepareMainSyncInputs(raw: unknown, capture?: (request: Pristine
 }
 
 /** Offload only the pristine producer measurement over the owned fleet connection. */
-export function runFleetPristineInputs(raw: unknown, { fleetDir, owner, proofWorktree }: {
-  fleetDir: string; owner: string; proofWorktree: string;
-}) {
+export function runFleetPristineInputs(raw: unknown, { fleetDir, owner, proofWorktree }: FleetRoute) {
   if (!isAbsolute(fleetDir) || !isAbsolute(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
     throw new MainSyncError("Main-sync fleet inputs need an absolute program and proof path and a fleet owner");
   }
   const value = syncContext(raw, "inputs");
   const root = value.place.root;
   const fleet = fileURLToPath(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
-  return prepareMainSyncInputs(raw, request => {
+  return prepareMainSyncInputState(raw, value, request => {
     const leadProvider = portableLeadProvider(sessionBinding(root));
     const encoded = Buffer.from(JSON.stringify({ request, leadProvider })).toString("base64");
     const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", "heavy", owner, proofWorktree,
@@ -268,16 +310,23 @@ export function prepareMainSync(raw: unknown) {
 }
 
 /** Only the same active source writer executes checks and creates the exact committed-result receipt. */
-export function validateMainSync(raw: unknown) {
+export function validateMainSync(raw: unknown, fleet: Partial<FleetRoute> = {}) {
   const value = syncContext(raw, "validate");
   const receipt = requireSyncReceipt(value);
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   let identity = committedInputs(value.place.root);
-  const recipe = selectedRecipe(value, receipt, identity);
   let validation = receipt.validation;
-  if (!value.context.mainSyncCiRun || !validation || !validationMatches(value, receipt, identity)) {
-    validation = executeChecks(value, receipt, recipe);
+  const reuse = validation && validationMatches(value, receipt, identity)
+    && (value.context.mainSyncCiRun || validation.commands.some(command => command.remote));
+  if (!validation || !reuse) {
+    if (heavyWorkBarred(process.env, value.place.root)) {
+      const route = adviseFleetRoute(value.place.root, fleet, "main-sync-record-remote");
+      if (route) return runFleetMainSync(raw, route);
+    }
+    validation = executeChecks(value, receipt, selectedRecipe(value, receipt, identity));
     identity = { headSha: validation.headSha, treeSha: validation.treeSha, inputSha256: validation.inputSha256 };
+  } else {
+    selectedRecipe(value, receipt, identity);
   }
   let ciEvidence = receipt.ciEvidence;
   if (ciEvidence && (ciEvidence.checkoutSha !== identity.headSha || ciEvidence.treeSha !== identity.treeSha

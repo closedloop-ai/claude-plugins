@@ -1,4 +1,5 @@
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
+import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
 import { spawnSync } from "node:child_process";
 import { z } from "zod";
 import { MAX_CHECK_MS, MainSyncError, type MainSyncReceipt, type e2eLimitationSchema } from "./main-sync-contracts.js";
@@ -10,9 +11,10 @@ export type CheckCommand = { argv: string[]; bindings?: Record<string, string>; 
 // Mirrors the lane command the recipe's discovery emits; `laneless` entries never leave its plan.
 const laneSchema = z.object({ script: z.string().min(1), dir: z.string().optional(),
   suites: z.string().optional(), widenReason: z.string().optional(), env: z.record(z.string()).optional(),
-  e2e: z.literal(true).optional() }).strict();
+  e2e: z.literal(true).optional(), surface: z.enum(["desktop", "web"]).optional() });
+const harnessSchema = z.object({ run: z.string().min(1), dir: z.string().min(1) });
 const discoverySchema = z.object({ commands: z.array(laneSchema).max(128),
-  desktopHarness: z.object({ run: z.string().min(1), dir: z.string().min(1) }).strict().optional() }).strict();
+  desktopHarness: harnessSchema.optional() });
 // The lane discovery of the bound provider's repository, through its own lane modules. Provider-only
 // machinery: it runs only when the bound provider's mainSync recipe asks for it, so it never runs in another repository.
 const DISCOVERY_MODULES = ["scripts/lint/affected-test-lanes.ts", "scripts/lint/report-test-lanes.ts",
@@ -74,7 +76,18 @@ export function discoverRequiredE2eLanes(root: string, receipt: MainSyncReceipt)
   if (z.object({ missingLaneCiCommand: z.literal(true) }).safeParse(output).success) {
     throw new MainSyncError(`Structured owning test-lane discovery requires the laneCiCommand export from ${DISCOVERY_MODULES[1]}`);
   }
+  // Validate known fields before reporting producer additions. Only parsed values reach the recipe.
   const selected = discoverySchema.parse(output);
+  const extras = [unknownFields(output, discoverySchema.shape, "lane discovery"),
+    unknownFields(output.desktopHarness, harnessSchema.shape, "Desktop harness"),
+    ...selected.commands.map((lane, index) => {
+      const label = [lane.dir, lane.script]
+        .filter(part => typeof part === "string" && /^[\w@][\w./:@-]{0,99}$/.test(part)).join(" ");
+      return unknownFields(output.commands[index], laneSchema.shape, label || `lane ${index + 1}`);
+    })].filter(Boolean);
+  if (extras.length) policyAdvisory({ code: "MAIN_SYNC_LANE_FIELDS_IGNORED", worktree: root,
+    found: `Ignored unknown lane discovery fields (${extras.join("; ")})`,
+    suggest: "Update the lane contract if a new field must affect validation" });
   const limitations: z.infer<typeof e2eLimitationSchema>[] = [];
   for (const lane of selected.commands) {
     const bindings: Record<string, string> = { ...lane.env, ...(lane.suites === undefined ? {} : { AFFECTED_SCRIPT_SUITES: lane.suites }) };
@@ -95,6 +108,12 @@ export function discoverRequiredE2eLanes(root: string, receipt: MainSyncReceipt)
     }
   }
   return limitations;
+}
+
+/** Compare producer field names without including any of their values in the advisory. */
+function unknownFields(value: object | undefined, shape: object, label: string) {
+  const keys = Object.keys(value ?? {}).filter(key => !Object.hasOwn(shape, key));
+  return keys.length ? `${label}: ${keys.map(key => JSON.stringify(key.slice(0, 64))).join(", ")}` : null;
 }
 
 function displaylessPrerequisites(root: string) {

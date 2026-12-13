@@ -14,7 +14,7 @@
 
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { readFileSync } from "node:fs";
-import { trackerKey } from "../../vibe/scripts/tracker-key.mjs";
+import { workItem } from "../../vibe/scripts/tracker-key.mjs";
 
 const CRITERIA_START = /^\s*-\s*Acceptance criteria:\s*$/;
 const CRITERIA_HEADING = /^(#{1,6})\s+Acceptance criteria\b/i;
@@ -321,7 +321,7 @@ export function memberCriteria(members, recorded = [], read = file => readFileSy
   for (const entry of members) {
     const at = entry.indexOf("=");
     const slug = entry.slice(0, at);
-    if (at <= 0 || !new RegExp(`^${trackerKey()}$`).test(slug)) throw new Error(`--member needs <slug>=<ticket body file>, got ${entry}`);
+    if (at <= 0 || !workItem().test(slug)) throw new Error(`--member needs <slug>=<ticket body file>, got ${entry}`);
     given.add(slug);
     const audited = auditedCriteria(read(entry.slice(at + 1)));
     const own = audited.criteria.map(({ id, text }) => ({ id: `${slug}:${id}`, text }));

@@ -9,7 +9,7 @@ import { bundleDirectory } from "./test-fixtures.js";
 import { checkRecipe } from "./main-sync-checks.js";
 import { requireSyncReceipt, syncContext } from "./main-sync-state.js";
 import { recipeIdentity } from "./main-sync-validation-recipe.js";
-import { admitMainSyncRequest, prepareMainSyncInputs, readFleetMainSyncReport, recordRemoteMainSync, runCloudMainSync, runFleetMainSync } from "./main-sync.js";
+import { admitMainSyncRequest, prepareMainSyncInputs, readFleetMainSyncReport, recordRemoteMainSync, runCloudMainSync, runFleetMainSync, validateMainSync } from "./main-sync.js";
 import { REPORT_PREFIX } from "./main-sync-exact-tree.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 
@@ -148,10 +148,11 @@ describe("production main-sync publication CLIs", () => {
         [undefined, { ...report, host: "   " }, /too_small|at least/i],
       ]);
     });
-    it("refuses an extra check, another argv or another E2E limitation list", () => {
+    it("refuses a partial or extra check set, another argv or another E2E limitation list", () => {
       const { report } = shared;
       const [first, ...rest] = report.validation.commands;
       refusesAll([
+        [undefined, { ...report, validation: { ...report.validation, commands: rest } }, /another matrix/],
         [undefined, { ...report, validation: { ...report.validation, commands: [...report.validation.commands, first!] } }, /another matrix/],
         [undefined, { ...report, validation: { ...report.validation, commands: [{ ...first!, argv: ["pnpm", "other"] }, ...rest] } }, /another matrix/],
         [undefined, { ...report, validation: { ...report.validation, e2eLimitations: [{ argv: ["pnpm", "e2e"], reason: "remote" }] } }, /another matrix/],
@@ -256,8 +257,7 @@ describe("production main-sync publication CLIs", () => {
         register(registered ? shared.value.worktree : join(fleet, "elsewhere"));
         expect(() => recordRemoteMainSync({ context: source.context, report: otherHead })).toThrow(
           registered ? /another commit than committed HEAD/ : /no authenticated command artifacts/);
-        expect(() => runFleetMainSync({ context: source.context }, remote)).toThrow(
-          registered ? /^(?!.*Run canonical validation)/ : /Run canonical validation in this checkout/);
+        if (registered) expect(() => runFleetMainSync({ context: source.context }, remote)).toThrow(/Fleet main-sync validation did not finish/);
       } finally {
         source.finish();
         process.env.FLEET_HOME = home;
@@ -311,4 +311,52 @@ describe("production main-sync publication CLIs", () => {
       finally { publisher.finish(); }
     });
   });
+});
+
+describe("main-sync route advice", () => {
+  it.each(["validate", "inputs", "automatic-remote", "remote-on-unbarred"] as const)("uses the supported continuation for %s", (action) => {
+    const value = syncFixture();
+    const oldHome = process.env.FLEET_HOME;
+    const oldPath = process.env.PATH;
+    const home = fleetHome("");
+    const fleetDir = join(home, "programs", "feature");
+    mkdirSync(fleetDir, { recursive: true });
+    writeFileSync(join(fleetDir, "board.json"), JSON.stringify({ writers: { writer: { worktree: value.worktree } } }));
+    writeFileSync(join(fleetDir, "config.env"), `LOCAL_HEAVY_BARRED=${action === "remote-on-unbarred" ? "0" : "1"}\n`);
+    process.env.FLEET_HOME = home;
+    writeFileSync(join(home, "current"), "feature\n");
+    try {
+      captureMain(value);
+      process.env.PATH = `${value.bin}:${oldPath}`;
+      const turn = value.sourceTurn();
+      try {
+        const context = { context: turn.context };
+        if (action === "inputs") expect(prepareMainSyncInputs(context).validationWitness).toBeTruthy();
+        else if (action === "validate") expect(validateMainSync(context).publicationReady).toBe(true);
+        else if (action === "automatic-remote") {
+          const argvFile = join(home, "remote-argv");
+          const proofWorktree = join(fleetDir, "proof");
+          writeFileSync(join(value.bin, "bash"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2))); process.exit(19);\n`,
+            { mode: 0o700 });
+          expect(() => validateMainSync(context, { proofWorktree })).toThrow("Fleet main-sync validation did not finish (19)");
+          expect(JSON.parse(readFileSync(argvFile, "utf8")).slice(1, 7)).toEqual([fleetDir, "remote", "slot", "heavy", "writer", proofWorktree]);
+        }
+        else expect(runFleetMainSync(context, { fleetDir, owner: "writer", proofWorktree: join(fleetDir, "proof") }).publicationReady).toBe(true);
+      } finally { turn.finish(); }
+      const saved = readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8");
+      if (action === "remote-on-unbarred") {
+        expect(saved).toContain("MAIN_SYNC_LOCAL_ROUTE");
+        expect(saved).toContain("vibe-sessions.mjs main-sync-validate");
+      } else {
+        const operation = action === "inputs" ? "main-sync-inputs" : "main-sync-record-remote";
+        const proof = action === "automatic-remote" ? join(fleetDir, "proof") : "<proof-worktree>";
+        expect(saved).toContain("MAIN_SYNC_REMOTE_ROUTE");
+        expect(saved).toContain(`vibe-sessions.mjs ${operation} --worktree '${value.worktree}' --fleet-dir '${fleetDir}' --fleet-owner 'writer' --proof-worktree '${proof}'`);
+      }
+    } finally {
+      if (oldHome === undefined) delete process.env.FLEET_HOME; else process.env.FLEET_HOME = oldHome;
+      process.env.PATH = oldPath;
+      value.cleanup();
+    }
+  }, 30000);
 });

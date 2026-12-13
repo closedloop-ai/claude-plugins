@@ -392,6 +392,32 @@ class RemoteDispatchNotLocalLoad(unittest.TestCase):
                   "node /x/scripts/not-l2-run.sh-helper.mjs", "claude -p 'Run node --test locally'"):
             self.assertFalse(mon.is_remote_dispatch(a), a)
 
+    def test_monitor_classifies_commands_instead_of_words_in_their_arguments(self):
+        wt = tmpdir(self)
+        d = tmpdir(self)
+        Path(d, "assignment.md").write_text(f"- LOCAL: test | yes\n- WRITER: w1 | codex | {wt} | b\n")
+        reads = [
+            "workflow-memory query --query 'vitest pytest node --test'",
+            "rg 'vitest' plugins/", "grep -l 'pytest' docs", "gh pr list --search 'turbo run'",
+            "codex exec 'run pnpm test and then playwright test'",
+            "/bin/zsh -lc cd /repo && workflow-memory query --query 'pytest && vitest run'",
+            "/bin/sh -c 'rg vitest . && gh pr list --search pytest'",
+        ]
+        runners = [
+            "node --test a.test.mjs", "vitest run", "pytest plugins/", "uv run --frozen pytest plugins/",
+            "npm --prefix tools/vibe-workers test", "pnpm --filter app test:unit", "pnpm exec vitest run",
+            "turbo run typecheck", "playwright test", "dagger call test",
+            "/bin/zsh -lc 'cd /repo && pytest plugins/'", "/bin/sh -c cd /repo && node --test a.test.mjs",
+        ]
+        for args in reads:
+            self.assertFalse(mon.test_process(args), args)
+        for args in runners:
+            self.assertTrue(mon.test_process(args), args)
+        rows = [{"pid": str(30 + i), "cpu": 1.0, "lstart": "Mon Nov 30 11:18:22 2026", "args": args}
+                for i, args in enumerate(reads + runners)]
+        out = run_monitor(d, rows, {row["pid"]: wt for row in rows})
+        self.assertIn(f"{len(runners)} test/build process", out)
+
     def test_monitor_cycle_ignores_l2_run_wrapper_but_flags_local_vitest(self):
         wt = tmpdir(self)
         d = tmpdir(self)

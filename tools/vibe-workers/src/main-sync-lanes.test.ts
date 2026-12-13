@@ -1,15 +1,26 @@
 import * as childProcess from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_CHECK_MS, type MainSyncReceipt } from "./main-sync-contracts.js";
 import { discoverRequiredE2eLanes } from "./main-sync-lanes.js";
-import { syncFixture } from "./main-sync-test-fixtures.js";
+import { captureMain, syncFixture } from "./main-sync-test-fixtures.js";
+import { prepareMainSyncInputs } from "./main-sync.js";
 
-const spawned = vi.hoisted(() => ({ calls: [] as { command: string; args: readonly string[]; timeout: unknown }[] }));
+const spawned = vi.hoisted(() => ({ calls: [] as { command: string; args: readonly string[]; timeout: unknown }[],
+  addFields: false }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawnSync: (command: string, args: readonly string[], options: childProcess.SpawnSyncOptions) => {
     spawned.calls.push({ command, args, timeout: options?.timeout });
-    return actual.spawnSync(command, args, options);
+    const result = actual.spawnSync(command, args, options);
+    if (spawned.addFields && command === "pnpm" && args.includes("--eval") && result.status === 0) {
+      const reply = JSON.parse(String(result.stdout));
+      reply.discoveryExtra = "discard";
+      reply.desktopHarness.harnessExtra = "discard";
+      return { ...result, stdout: JSON.stringify(reply) };
+    }
+    return result;
   } };
 });
 
@@ -17,6 +28,7 @@ const fixtures: ReturnType<typeof syncFixture>[] = [];
 const originalPath = process.env.PATH;
 afterEach(() => {
   spawned.calls.length = 0;
+  spawned.addFields = false;
   process.env.PATH = originalPath;
   for (const value of fixtures.splice(0)) value.cleanup();
 });
@@ -56,7 +68,7 @@ describe("owning test-lane discovery", () => {
   it("discovers the current lane API and reports a missing laneCiCommand by name", () => {
     const value = syncFixture(); fixtures.push(value);
     value.write("scripts/lint/desktop-e2e-lane.ts",
-      "export function desktopE2eLane() {return {ci:{script:'test:e2e',dir:'apps/desktop',e2e:true}};}\n");
+      "export function desktopE2eLane() {return {ci:{script:'test:e2e',dir:'apps/desktop',e2e:true,surface:'desktop'}};}\n");
     value.git(["add", "."]); value.git(["commit", "-m", "Current desktop lane shape"]);
     process.env.PATH = `${value.bin}:${originalPath}`;
     const receipt = { mainSha: value.baseCommit } as MainSyncReceipt;
@@ -68,4 +80,50 @@ describe("owning test-lane discovery", () => {
     expect(() => discoverRequiredE2eLanes(value.worktree, receipt))
       .toThrow("requires the laneCiCommand export from scripts/lint/report-test-lanes.ts");
   });
+
+  it("drops extra fields, names them in one advisory, and discovers the lane", () => {
+    const value = syncFixture(); fixtures.push(value);
+    value.write("scripts/lint/desktop-e2e-lane.ts",
+      "export function desktopE2eLane() {return {ci:{script:'test:e2e',dir:'apps/desktop',e2e:true,surface:'desktop',newField:'private'}};}\n");
+    value.git(["add", "."]); value.git(["commit", "-m", "Unsupported desktop lane shape"]);
+    process.env.PATH = `${value.bin}:${originalPath}`;
+    spawned.addFields = true;
+    const receipt = { mainSha: value.baseCommit } as MainSyncReceipt;
+    expect(discoverRequiredE2eLanes(value.worktree, receipt)).toEqual([expect.objectContaining({
+      argv: ["pnpm", "--dir", "apps/desktop", "test:e2e"],
+    })]);
+    const log = readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n");
+    expect(log).toHaveLength(1);
+    expect(JSON.parse(log[0]!)).toMatchObject({ code: "MAIN_SYNC_LANE_FIELDS_IGNORED",
+      found: expect.stringMatching(/lane discovery.*discoveryExtra.*Desktop harness.*harnessExtra.*apps\/desktop test:e2e.*newField/) });
+    expect(log[0]).not.toMatch(/discard|private/);
+  });
+
+  it("still rejects a known field with the wrong type", () => {
+    const value = syncFixture(); fixtures.push(value);
+    value.write("scripts/lint/desktop-e2e-lane.ts",
+      "export function desktopE2eLane() {return {ci:{script:'test:e2e',dir:'apps/desktop',surface:123}};}\n");
+    value.git(["add", "."]); value.git(["commit", "-m", "Malformed known lane field"]);
+    process.env.PATH = `${value.bin}:${originalPath}`;
+    expect(() => discoverRequiredE2eLanes(value.worktree, { mainSha: value.baseCommit } as MainSyncReceipt))
+      .toThrow(/surface/);
+    expect(existsSync(join(value.metadata, "vibe-policy-advisories.jsonl"))).toBe(false);
+  });
+
+  it("prepares a handoff validation witness with the Desktop lane's surface", () => {
+    const value = syncFixture(); fixtures.push(value);
+    value.write("scripts/lint/desktop-e2e-lane.ts",
+      "export function desktopE2eLane() {return {ci:{script:'test:e2e',dir:'apps/desktop',e2e:true,surface:'desktop',futureKey:true}};}\n");
+    value.git(["add", "."]); value.git(["commit", "-m", "Select the current desktop lane"]);
+    captureMain(value, "handoff");
+    process.env.PATH = `${value.bin}:${originalPath}`;
+    const turn = value.sourceTurn("handoff");
+    try {
+      const result = prepareMainSyncInputs({ context: turn.context });
+      expect(result.validationWitness).toMatchObject({
+        operation: "main-sync-validate",
+        headSha: value.git(["rev-parse", "HEAD"]),
+      });
+    } finally { turn.finish(); }
+  }, 30000);
 });

@@ -8,6 +8,7 @@ state/snapshot.json. Read-only toward the fleet: it never starts, stops or steer
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from datetime import datetime
@@ -19,7 +20,9 @@ import fleet_job  # noqa: E402
 from fleetops_common import (Alerts, Config, Lock, ProbeGap, human, load_json, notify_operator, now_iso, probe,  # noqa: E402
                              run, save_json)
 
-TEST_RE = re.compile(r"vitest|node --test|jest|pytest|playwright test|turbo run|tsgo|dagger call")
+SHELL_COMMAND = re.compile(r"^(?:\S*/)?(?:bash|dash|sh|zsh)(?:\s+-[a-zA-Z]+)*?\s+-[a-zA-Z]*c[a-zA-Z]*\s+(.+)$", re.S)
+TEST_SCRIPT = re.compile(r"^(?:test|build|typecheck)(?::[\w:.-]+)?$")
+DIRECT_RUNNERS = {"vitest", "jest", "pytest", "py.test", "tsgo"}
 
 REMOTE = r'''
 set +e
@@ -195,6 +198,84 @@ def is_remote_dispatch(args):
     return bool(REMOTE_DISPATCH_RE.search(command) or CLOUD_DISPATCH_RE.match(command))
 
 
+def test_process(args):
+    """Classify executable positions in ps output, including shell command bodies."""
+    body = SHELL_COMMAND.match(args.strip())
+    if body:
+        script = body[1]
+        if script[0] == script[-1] and script[0] in "\x22\x27":
+            script = script[1:-1]
+        return any(check_argv(argv) for argv in shell_commands(script))
+    try:
+        return check_argv(shlex.split(args))
+    except ValueError:
+        return False
+
+
+def shell_commands(script):
+    lexer = shlex.shlex(script, posix=False, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    argv = []
+    try:
+        for token in lexer:
+            if token and all(char in ";&|()" for char in token):
+                yield argv
+                argv = []
+            else:
+                argv.append(token)
+        yield argv
+    except ValueError:
+        return
+
+
+def check_argv(argv):
+    """Interpret wrappers by their own syntax, never scan an arbitrary command's arguments."""
+    while argv:
+        program = os.path.basename(argv[0].strip("\x22\x27"))
+        rest = iter(argv[1:])
+        if program in DIRECT_RUNNERS:
+            return True
+        if program in {"playwright", "turbo", "dagger"}:
+            return next(rest, "") == {"playwright": "test", "turbo": "run", "dagger": "call"}[program]
+        if program == "node":
+            for arg in rest:
+                if arg in {"--test", "-m"}:
+                    return arg == "--test"
+                if arg in {"-e", "--eval", "-p", "--print"} or arg.startswith(("--eval=", "--print=")):
+                    return False
+                if arg in {"-r", "--require", "--import", "--loader", "--experimental-loader"}:
+                    next(rest, None)
+                elif not arg.startswith("-"):
+                    return os.path.basename(arg).split(".")[0] in {"vitest", "jest", "tsgo"}
+            return False
+        if program in {"npm", "pnpm", "uv"}:
+            for arg in rest:
+                if arg in {"--dir", "-C", "--prefix", "--filter", "-F", "--project", "--package", "--directory"}:
+                    next(rest, None)
+                elif not arg.startswith("-"):
+                    break
+            else:
+                return False
+            if program == "uv" and arg == "run":
+                argv = [item for item in rest if not item.startswith("-")]
+                continue
+            if program in {"npm", "pnpm"}:
+                if arg in {"exec", "dlx"}:
+                    argv = list(rest)
+                    if argv[:1] == ["--"]:
+                        argv = argv[1:]
+                    continue
+                script = next(rest, "") if arg in {"run", "run-script"} else arg
+                return bool(TEST_SCRIPT.fullmatch(script)) or script in DIRECT_RUNNERS
+            return False
+        if program in {"exec", "env", "command"} or re.match(r"^[a-zA-Z_][\w]*=", argv[0]):
+            argv = list(rest)
+            continue
+        return False
+    return False
+
+
 def writer_liveness(ps_ok, pid, ever_seen):
     """seen | exited | absent | unknown. A failed ps probe makes liveness unknown, never exited."""
     if not ps_ok:
@@ -315,7 +396,7 @@ def cycle(cfg, dry):
     writers.update((w[0], w) for line in cfg.all("WRITER") if len(w := Config.parts(line)) >= 2)
     writers = list(writers.values())
     wts = {w[0]: Config.path(w[2]) for w in writers if len(w) > 2}
-    tests = [r for r in rows if TEST_RE.search(r["args"]) and "fleetops" not in r["args"] and not is_remote_dispatch(r["args"])]
+    tests = [r for r in rows if not is_remote_dispatch(r["args"]) and test_process(r["args"])]
     tcwd = probe("local:test-cwds", lambda: cwds([r["pid"] for r in tests]))
     obs.append(tcwd)
     owned = {}
