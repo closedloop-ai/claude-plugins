@@ -868,6 +868,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const path = (await import("node:path")).default;
   const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { reporterFiles } = await import("./cloud-outcome-instruction.mjs");
+  const { cloudToolModules } = await import("./cloud-tool-modules.mjs");
   const { TOOL_REPO } = await import("./cloud-validation-environment.mjs");
   const { toolingRoot } = await import("./cloud-validation-recipes.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
@@ -884,7 +885,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const tools = path.join(fixture.root, "tools");
   git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
   git(tools, ["config", "uploadpack.allowAnySHA1InWant", "true"], fixture.home);
-  for (const name of [...new Set([...reporterFiles, "cloud-validation-host.mjs", "cloud-host-lifecycle.mjs", "file-tail.mjs"])]) {
+  for (const name of cloudToolModules(["cloud-validation-host.mjs", ...reporterFiles], file => readFileSync(new URL(file, import.meta.url), "utf8")).keys()) {
     const file = path.join(tools, toolingRoot, "lib/vibe/scripts", name);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, readFileSync(new URL(name, import.meta.url)));

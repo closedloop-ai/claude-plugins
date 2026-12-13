@@ -3,12 +3,12 @@ import { capturedJson } from "./captured-json.mjs";
 import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, renameSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { TERMINAL } from "./cloud-receipts.mjs";
-import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, routeArgv } from "./cloud-validation-host.mjs";
+import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, HOST_SETUP_WARNING, routeArgv } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
 import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, claudeIdentity } from "./cloud-account-pin.mjs";
@@ -18,6 +18,7 @@ import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
 import { HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 export const CLOUD_PORT_RANGE_UNAVAILABLE = "CLOUD_PORT_RANGE_UNAVAILABLE";
 export const CLOUD_LANES_UNAVAILABLE = "CLOUD_LANES_UNAVAILABLE";
@@ -32,6 +33,7 @@ const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium12
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
+export const HOST_MODULE = "cloud-validation-host.mjs";
 const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const INTERRUPTED_OUTPUT_PROTOCOL = /^export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;$/m;
 const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
@@ -324,11 +326,6 @@ export function supportsHostBatches(source) {
   return new RegExp(BATCH_PROTOCOL, "m").test(source);
 }
 
-/** Detect the log-tail dependency while keeping older pinned runners usable. */
-export function hostReadsFileTail(source) {
-  return source.includes('"./file-tail.mjs"');
-}
-
 /** New hosts can use a checkpointed phase for a single ordinary lane. */
 export function supportsInterruptedOutput(source) {
   return supportsHostBatches(source) && INTERRUPTED_OUTPUT_PROTOCOL.test(source);
@@ -350,8 +347,9 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
     try { return read(root + file); }
     catch (error) { fail(`${file} could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
   };
-  const host = source("cloud-validation-host.mjs");
-  if (hostReadsFileTail(host)) source("file-tail.mjs");
+  const sources = cloudToolModules([HOST_MODULE], source);
+  const modules = [...sources.keys()].slice(1);
+  const host = sources.get(HOST_MODULE);
   const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
   const batch = supportsHostBatches(host);
   const recoverInterrupted = supportsInterruptedOutput(host);
@@ -363,18 +361,9 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
         suggest: `GitHub Actions workflow ${step.file}, job ${step.job}, at the validation commit` });
     }
   }
-  if (ciRuntime) {
-    source("cloud-validation-container.mjs");
-    source("cloud-docker-daemon.mjs");
-    source("workflow-lane-definitions.mjs");
-  }
-  if (batch || managedReporter || web) source("cloud-redaction.mjs");
   if (recipeProvider) {
     try { read(`${toolingRoot}/provider/provider.json`); }
     catch (error) { fail(`the pinned provider recipe could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
-  }
-  if (web || recoverInterrupted || (batch && lanes.filter(lane => !lane.prerequisite).length > 1)) {
-    source("cloud-host-lifecycle.mjs");
   }
   if (web) {
     for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
@@ -384,11 +373,11 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
         lanes.some(lane => isManagedWebLane(lane) && !["e2e/run-containerized.sh -- --list", "pnpm e2e:containerized"].includes(lane.command))) {
       fail("the host lacks HOST_CI_SELECTION_PROTOCOL = 1 for this web selection");
     }
-    source("cloud-docker-daemon.mjs");
-    source("cloud-validation-container.mjs");
   }
-  if (reporter && managedReporter) for (const file of reporter.files) source(file);
-  return { batch, reporter: managedReporter, ...(ciRuntime ? { ciRuntime } : {}), ...(recoverInterrupted ? { recoverInterrupted } : {}) };
+  const reporterModules = reporter && managedReporter
+    ? [...cloudToolModules(["cloud-outcome-writer.mjs"], source).keys()] : undefined;
+  return { batch, modules, reporter: managedReporter, reporterModules,
+    ...(ciRuntime ? { ciRuntime } : {}), ...(recoverInterrupted ? { recoverInterrupted } : {}) };
 }
 
 /** Save measured capability output in the current account without treating a different login as evidence. */
@@ -408,7 +397,9 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 }
 
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
-export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime }, { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
+export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime, reporterModules,
+  modules = [...cloudToolModules([HOST_MODULE], name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()].slice(1) },
+{ lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
   const managedWeb = lanes.some(isManagedWebLane);
   const batches = hostLaneBatches(lanes, laneSeconds);
@@ -419,20 +410,13 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
-    ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter } } : {}),
+    ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter, files: reporterModules ?? reporter.files } } : {}),
   };
   const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
   const fetch = `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
-  const files = [...new Set([
-    ...(managedWeb || ciRuntime ? ["cloud-validation-container.mjs", "cloud-docker-daemon.mjs"] : []),
-    ...(managedWeb || plan.batches ? ["cloud-host-lifecycle.mjs"] : []),
-    ...(ciRuntime ? ["workflow-lane-definitions.mjs"] : []),
-  ])];
-  const modules = files.length ? ` && for f in ${files.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
+  const stage = modules.length ? ` && for f in ${modules.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
   const prepare = [
-    `${fetch}${modules} && git show ${tool.commit}:${RUNNER} > ${target}`,
-    // Older pinned runners may be self-contained. Stage the helpers present at the selected commit.
-    `for f in cloud-redaction.mjs file-tail.mjs; do if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; fi; done`,
+    `${fetch}${stage} && git show ${tool.commit}:${RUNNER} > ${target}`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
   ];
   return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit });
@@ -451,6 +435,7 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     `node ${target} ${quoted(JSON.stringify(plan))}`,
     ...phases.map(phase => `node ${target} ${phase}`),
+    `Keep setup warnings in the run log. If the runner output mentions ${HOST_SETUP_WARNING}, read the matching lines alone from its .out files.`,
     ...(batches ? [
       `Run each command above as its own Bash call, in order. If the tooling check fails, stop and preserve its exact stderr and exit code in your final message. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
       `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, read the ${HOST_LANE_PROGRESS} lines from ${target}.progress, then run \`node ${target} report-interrupted\` once instead of the remaining phases. The checkpoints and the recovered report are partial results. Keep them in the run log, and keep raw lane output private. Do not kill, restart or replace any runner call.`,
@@ -631,7 +616,7 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       hostSha: finished.hostSha ?? result.hostSha ?? null,
       ...(finished.hostSourceSha256 ? { hostSourceSha256: finished.hostSourceSha256 } : {}),
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
-      ...(warnings.length ? { warnings } : {}), ...(laneWarnings.length ? { laneWarnings } : {}),
+      ...(warnings.length ? { warnings: [...new Set([...warnings, ...(result.warnings ?? [])])] } : {}), ...(laneWarnings.length ? { laneWarnings } : {}),
       ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
 }

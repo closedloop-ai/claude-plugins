@@ -10,11 +10,13 @@ import { fakeDpkg, git, makeCheckout, makeHome, privateSudoers } from "../../../
 import { validationWorkflowWarnings, validateCommit, validationBrief, validationLanes } from "./cloud-worker.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { reporterFiles } from "./cloud-outcome-instruction.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 import { compactWorkflowBrief, WORKFLOW_BRIEF_UNAVAILABLE } from "./cloud-workflow-brief.mjs";
 import { decodeOutcomes, outcomeRecords } from "./cloud-outcome-artifact.mjs";
 
 const tools="plugins/vibe/lib/vibe/scripts";
-const fixtureFiles=["cloud-workflow-plan.mjs","workflow-lane-definitions.mjs","cloud-receipts.mjs","cloud-validation-host.mjs","file-tail.mjs","cloud-workflow-runner.mjs", "fetched-default.mjs",...reporterFiles];
+const fixtureFiles = [...cloudToolModules(["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", ...reporterFiles],
+  name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()];
 const checksum=value=>createHash("sha256").update(value).digest("hex");
 const workflowPath=".github/workflows/ci.yml";
 // The refusal's route to the managed pnpm lanes, as a pattern (team-lead ruling (b), 2026-11-25).
