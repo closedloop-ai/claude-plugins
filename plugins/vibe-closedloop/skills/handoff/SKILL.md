@@ -283,18 +283,19 @@ use the backend checks from then on and update the internal checklist.
 Its `serverOnly` true skips step 4, Desktop runs and visual QA (record why).
 A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and include its inventory disclosure in the PR body.
 
-Stop when `blocking.forbiddenPaths` is false. Send other diff findings to the same writer for
-repair or the change log line the finding names. For `frozen-render`, run
+Stop when `blocking.forbiddenPaths` is false. When `blocking.diffRulesClear` is false,
+send its findings to the same writer for repair or the change log line the finding names.
+For `frozen-render`, run
 `node scripts/frozen-render-gate.mjs --repo <worktree>` on its own (it takes the heavy slot).
 It compares with the merge base of the verified default branch. `FROZEN PASS` records the unchanged line.
 On `FROZEN BLOCK`, inspect the diffs and plays in `results.json`. For required pixel changes, record
 `runs.frozenRender` with `status: accepted-change`, `base`, `commit`, `ticket`, `ticketVersion`, `criterion`,
 `reason`, `results` ({path, sha256}) and `stories` ([{id, diff: {path, sha256}}]). Use canonical paths.
 Report the recorded acceptance alongside `FROZEN BLOCK`.
-For an uncaused `baseBrokenCandidate`, rerun with `--base-broken <story-id> --base-broken-reason "<evidence>"`.
+For an uncaused `baseBrokenCandidate`, use `--base-broken <story-id> --base-broken-reason "<evidence>"`.
 Report a reproduced base-only failure with identical pixels in Engineering review.
 Retry `FROZEN BUSY` when capacity is available and fix setup on `FROZEN ERROR`.
-Rerun when `qa-impact.mjs` names a compared state or the frozen-render input digest changes.
+Reuse the recorded verdict while `qa-impact.mjs` leaves the compared states alone and the input digest matches.
 On a host barred from heavy work, pin that merge base and run
 `frozen-render-gate.mjs --repo <worktree> --base <sha> --export-remote-selection`.
 Run the shipped `handoff/scripts/frozen-render-gate.mjs` through
