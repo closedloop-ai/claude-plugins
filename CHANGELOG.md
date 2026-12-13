@@ -25,7 +25,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-14742: Resolve package-relative test diagnostics using the workspace's package declarations.
+- ISS-14742: Resolve package-relative test diagnostics using the workspace's package declarations, including newly declared package roots.
 
 ### vibe v1.1.165
 
