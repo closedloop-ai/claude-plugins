@@ -157,6 +157,7 @@ test("ISS-14883 AC-7 the gate binds the ticket bytes a citation was read from, s
   let bound;
   const runScript = (command, args, options) => {
     bound ??= new Map(JSON.parse(options.input)).get(path.resolve(ticket)).sha256;
+    if (args[0].endsWith("criteria-audit.mjs")) return { status: 0, stdout: JSON.stringify({ ok: true, problems: [] }), stderr: "" };
     return { status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" };
   };
   const read = evidenceFingerprint(ticket).sha256;

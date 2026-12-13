@@ -88,8 +88,10 @@ test("save accepts an empty criteria list and an unquestioned product-impacting 
     assert.equal(checked.status, 0, checked.stdout);
     assert.deepEqual(JSON.parse(checked.stdout).wouldBlock, ["A-2"]);
     const on = spawnSync("node", [SCRIPT, "check", file, "--checkpoint"], { encoding: "utf8", env });
-    assert.equal(on.status, 1);
+    assert.equal(on.status, 0, on.stderr);
     assert.deepEqual(JSON.parse(on.stdout).blocking, ["A-2"]);
+    assert.equal(JSON.parse(on.stdout).ok, false);
+    assertPolicyAdvisory(on.stderr, "SPEC_CARD_UNVERIFIED", /A-2/, /fill the missing fields/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

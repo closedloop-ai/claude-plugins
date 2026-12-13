@@ -1273,11 +1273,12 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     if (error.missingPublication) return withoutReport(error);
     throw unpublishedResult(error, text);
   }
-  if (outcomeTransport === MACHINE_OUTCOMES && !machine) return withoutReport(new Error("this validation launch requires machine outcome evidence, which is missing"));
+  const missingMachine = outcomeTransport === MACHINE_OUTCOMES && !machine
+    ? new Error("this validation launch requires machine outcome evidence, which is missing") : null;
   let result = machine;
   if (!result) {
     try { result = validationReportSummary(text); }
-    catch (error) { if (error.code === "MISSING_VALIDATION_REPORT") return withoutReport(error); throw error; }
+    catch (error) { if (error.code === "MISSING_VALIDATION_REPORT") return withoutReport(missingMachine ?? error); throw error; }
   }
   if (result?.commit !== request.commit) throw new Error(`cloud validation ran commit ${result?.commit}, not the requested ${request.commit}; result refused`);
   const unproven = provenanceProblem(result.provenance, { repository: requireRepository(request), commit: request.commit });
@@ -1286,6 +1287,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       (provenance?.origin && githubRepository(provenance.origin)?.toLowerCase() !== requireRepository(request).toLowerCase())) {
     throw new Error(`cloud validation provenance identifies a different repository or commit: ${unproven ?? "identity mismatch"}`);
   }
+  if (missingMachine) return withoutReport(missingMachine);
   const statusProblem = !Array.isArray(result.status) ? "cloud validation result has no git status"
     : result.status.length ? `cloud validation changed files (${result.status.join(", ")})` : null;
   const reportGaps = [unproven, statusProblem].filter(Boolean);

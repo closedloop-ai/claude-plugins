@@ -339,7 +339,8 @@ async function selectCarryRequest(values, request, base, head, lanes) {
   const files = git(values.worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean).sort();
   const repo = githubRepository(git(values.worktree, ["config", "--get", "remote.origin.url"]));
   if (!repo) throw new Error("graph lane selection needs the checkout's GitHub origin");
-  const graphSelector = providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null) ?? "code_tests_for_changes";
+  const graphSelector = providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null);
+  if (!graphSelector) throw new Error(`the bound provider does not name a graph selector for ${files.join(", ")}`);
   const query = `${graphSelector}(${JSON.stringify({ repo, files })})`;
   const native = values["graph-session"] && values["graph-turn"];
   if ((!native && !values["graph-launcher-result"]) || (native && values["graph-launcher-result"])) {

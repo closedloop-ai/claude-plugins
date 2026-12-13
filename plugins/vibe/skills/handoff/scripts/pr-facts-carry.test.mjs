@@ -305,7 +305,7 @@ test("every lane pnpm test:lanes names needs a passing run of its own command, n
     testRuns: [{ path: TEST, cases: ["limits"], command: "vitest run", status: "passed", commit }, ...testRuns], rerunCycles: [],
   });
   assert.match(targetedEvidenceProblems(evidence([lane], []), commit).join(), /lane app: no passing run/);
-  assert.match(targetedEvidenceProblems(evidence([lane], []), commit).join(), /record --result main-preexisting; only a dated human targeted-tests ruling leaves it not run/,
+  assert.match(targetedEvidenceProblems(evidence([lane], []), commit).join(), /verified comparison with captured main; only a dated human targeted-tests ruling leaves it not run/,
     "the refusal names the supported records for a lane red on main or trimmed by a ruling (ISS-14387)");
   assert.match(targetedEvidenceProblems(evidence([lane], [{ lane: "app", command: "vitest run capability-parity", status: "passed", commit }]), commit).join(), /hand-picked/);
   assert.deepEqual(targetedEvidenceProblems(evidence([lane], [{ lane: "app", command: lane.command, status: "passed", commit, laneKey: "8".repeat(16) }]), commit), [], "current-head provenance needs no carry key");

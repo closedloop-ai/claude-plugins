@@ -402,7 +402,7 @@ class RemoteDispatchNotLocalLoad(unittest.TestCase):
             "codex exec 'run pnpm test and then playwright test'",
             "/bin/zsh -lc cd /repo && workflow-memory query --query 'pytest && vitest run'",
             "/bin/sh -c 'rg vitest . && gh pr list --search pytest'",
-            '/bin/sh -c workflow-memory query --query="look for (node --test && pytest)"',
+            '/bin/sh -c memory-tool query --query="look for (node --test && pytest)"',
             '/bin/sh -c printf "%s" "vitest run; pytest"',
             "/bin/sh -c cat <<'EOF'\nexample && pytest\nEOF",
             "/bin/sh -c cat <<-EOF\n\tvitest run\n\tEOF",

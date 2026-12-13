@@ -1015,5 +1015,15 @@
  "93c986b1e37cd279add6": "ISS-15850 round 4 turns the writer-start placement refusal into a warning. plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.test.mjs now asserts exit 0, the WRITER_PLACEMENT_UNRECORDED warning naming the missing decision or the cloud-placed ticket, and the PLACEMENT row in board status.",
  "0a07eb87c4bedda26a20": "ISS-15850 round 4 turns the writer-start placement refusal into a warning. plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.test.mjs now asserts exit 0, the WRITER_PLACEMENT_UNRECORDED warning naming the missing decision or the cloud-placed ticket, and the PLACEMENT row in board status.",
  "274b28da19a018735d49": "verify-run no longer blocks every check when the worktree is off the named head or has modified tracked files; it warns, records the advisory and verifies the source actually there. verify-run.test.mjs now checks that warning, the recorded head and uncommitted paths, and that the cache is not used, and a separate case keeps a --head that is not a SHA blocked.",
- "a233167d611249b1b431": "The never-block ruling (2026-12-11) turns the rulings check refusal into a recorded warning. The same PLN-2212-shaped plan test in plugins/vibe/skills/handoff/scripts/rulings-check.test.mjs is renamed from fails to warns and still checks all seven problems."
+ "a233167d611249b1b431": "The never-block ruling (2026-12-11) turns the rulings check refusal into a recorded warning. The same PLN-2212-shaped plan test in plugins/vibe/skills/handoff/scripts/rulings-check.test.mjs is renamed from fails to warns and still checks all seven problems.",
+ "d766e9931f952f479a55": "criteria-audit.test.mjs now requires the open-ticket finding, recorded advisory and successful exit.",
+ "4d04432100b8346e89da": "criteria-audit.test.mjs retains the status mismatch as an advisory finding when the passing-on state is requested.",
+ "2837afc1a2da39b6b28e": "executed-check.test.mjs requires the unmatched ticket and plan exclusion to be reported without blocking.",
+ "000a23eea276dc0275a5": "handoff-gate-members.test.mjs retains the grouped ticket fixture and asserts findings in the returned result.",
+ "2ddf5345f4dadd30b383": "handoff-gate-members.test.mjs requires the missing member criterion in the unverified audit and continued inventory.",
+ "bbff2db368a087ae68cf": "handoff-gate-members.test.mjs continues through inventory and retains the missing member body finding.",
+ "7d6ffa4215f0e59b012c": "handoff-gate-members.test.mjs checks the member audit findings and rejects a crashed or malformed subprocess report.",
+ "f2c1a2f329c5b870b45a": "handoff-gate-members.test.mjs preserves missing review coverage as an audit finding without recording a passing review.",
+ "0a86e919082684639c59": "handoff-gate-members.test.mjs retains the grouped acceptance case and verifies the passing review state separately.",
+ "a9b13dbcdeccf7307ba0": "flag-keys.test.mjs verifies the pending flag read warning and preserved inventory."
 }

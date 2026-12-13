@@ -386,7 +386,7 @@ test('a validate request starts a Claude session bound to the branch and the exa
   assert.equal(JSON.parse(readFileSync(result.receipt, 'utf8')).commit, COMMIT);
 });
 
-test('a final provider success without publication fails validation and saves its partial checkpoints', async (t) => {
+test('a final provider success without publication saves an unverified result and partial checkpoints', async (t) => {
   const worktree = checkout(t);
   const request = validationRequest(worktree);
   const key = createHash('sha256').update(JSON.stringify(request)).digest('hex');
@@ -396,13 +396,17 @@ test('a final provider success without publication fails validation and saves it
     '[2026-12-10T03:02:35Z] result: success is_error=false turns=12 duration=3289s: The lane runner was stopped at the 30-minute background limit before it finished, so there is no result record.',
   ].join('\n');
   const { remote } = fakeRemote(log);
-  await assert.rejects(validateCommit(request, { home: homeOf(worktree), remote, executor: NO_EXECUTOR,
-    sleep: async () => assert.fail('the final provider event should settle the poll') }),
-  /provider ended without a verified final publication\. 2 lane checkpoint/);
+  const stderr = capturePolicyStderr(t);
+  const result = await validateCommit(request, { home: homeOf(worktree), remote, executor: NO_EXECUTOR,
+    sleep: async () => assert.fail('the final provider event should settle the poll') });
+  assert.equal(result.verification, "unverified");
+  assert.equal(result.passed, false);
+  assert.equal(result.missingPublication, true);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /requires machine outcome evidence/, /rerun the missing validation/);
   const receipt = JSON.parse(readFileSync(path.join(worktree, '.git', validationReceiptName(request.commit, key)), 'utf8'));
-  assert.equal(receipt.validationReport, undefined);
   assert.deepEqual(receipt.laneProgress.map(({ name, exitCode, seconds }) => [name, exitCode, seconds]), [['node', 1, 391], ['pytest', 1, 588]]);
-  assert.deepEqual(receipt.partialValidation, { status: 'partial', passed: false, lanes: receipt.laneProgress });
+  assert.deepEqual(receipt.validationReport.laneProgress, receipt.laneProgress);
+  assert.equal(receipt.validationReport.verification, "unverified");
 });
 
 for (const batch of [true, false]) {

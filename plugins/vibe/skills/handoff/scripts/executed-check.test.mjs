@@ -107,7 +107,10 @@ test("a ticket is DONE only when every acceptance criterion is checked, followed
   assert.equal(refused.status, 0, refused.stderr);
   assert.equal(refused.json.problems.length, 1);
   writeFileSync(file, TICKET.replace("- [ ] Moves", "- [x] Moves"));
-  assert.equal(runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-77", "--prd", "PRD-5"], home.home).status, 0, "report-only when the exclusion names neither this ticket nor its PRD");
+  const wrongScope = runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-77", "--prd", "PRD-5"], home.home);
+  assert.equal(wrongScope.status, 0, wrongScope.stderr);
+  assert.match(wrongScope.json.problems.join("\n"), /is unchecked.*names ISS-77 or PRD-5/);
+  assertPolicyAdvisory(wrongScope.stderr, "EXECUTED_UNVERIFIED", /names ISS-77 or PRD-5/, /record the missing execution evidence/);
   assert.equal(runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-12001"], home.home).status, 0);
 });
 

@@ -47,7 +47,12 @@ test("ISS-15068 a missing outcomes branch imports only matching inline evidence 
     "the results branch artifact's lane diagnostics reach the local validate result");
   assert.throws(() => parse(inline, { requestKey: "f".repeat(64) }), /different request/);
   assert.throws(() => parse("VIBE_OUTCOME_PUBLICATION push-denied"), /cloud session.*push.*denied/);
-  assert.throws(() => parse("assistant: done"), /publication.*may have been skipped.*The session's last output line: assistant: done/);
+  const stderr = capturePolicyStderr(t);
+  const unpublished = parse("assistant: done");
+  assert.equal(unpublished.verification, "unverified");
+  assert.equal(unpublished.missingPublication, true);
+  assert.equal(unpublished.passed, false);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /publication.*may have been skipped.*The session's last output line: assistant: done/, /recover the outcome/);
   assert.throws(() => parse(inline, { artifactReader: () => ({ result: { version: 99 } }) }), /allowlisted versioned report/);
 });
 

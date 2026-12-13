@@ -14,7 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-14776: Carry verified lane results across committed trees when the repository selector, graph tests, and E2E references agree the lane is unaffected. Show the selection and tree evidence in the PR test plan.
+- ISS-14776: Carry verified lane results across committed trees when the repository selector, graph tests, and E2E references agree the lane is unaffected. Show the selection and tree evidence in the PR test plan. Additions to a single Turbo task's inputs rerun that task and the Turbo inputs guard.
 - ISS-15232: Compare branch and main failures by diagnostic or test identity, message, and occurrence count. Report new failures and record an advisory when the comparison cannot be verified.
 - ISS-14225: Create a preview using recorded remote validation for the exact published head when the local validation transaction is absent.
 - ISS-14742: Bind wrapped and JSON test output to the exact failing case and discover test roots from the workspace configuration.

@@ -271,9 +271,7 @@ test("ISS-14023 the machine report prioritizes a redacted executable diagnosis o
   const { rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { parseValidationResult, validateCommit } = await import("./cloud-worker.mjs");
-  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
-  const { assertPolicyAdvisory, capturePolicyStderr } = await import("../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-cloud-exec-format-");
@@ -1199,7 +1197,9 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { parseValidationResult, validateCommit } = await import("./cloud-worker.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { assertPolicyAdvisory, capturePolicyStderr } = await import("../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { hostReporter, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
   const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");

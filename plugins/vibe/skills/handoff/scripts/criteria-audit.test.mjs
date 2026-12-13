@@ -205,8 +205,14 @@ test("the CLI reads --passing-on and --ticket-status and prints the waiting crit
     const passedOn = run("--passing-on", "--ticket-status", "ISS-9=TODO");
     assert.equal(passedOn.status, 0, passedOn.stdout + passedOn.stderr);
     assert.deepEqual(JSON.parse(passedOn.stdout).waiting, ["AC-1 waits on ISS-9"]);
-    assert.equal(run("--ticket-status", "ISS-9=TODO").status, 0, "the pull request path refuses it");
-    assert.equal(run("--passing-on", "--ticket-status", "ISS-9=DONE").status, 0);
+    const beforePullRequest = run("--ticket-status", "ISS-9=TODO");
+    assert.equal(beforePullRequest.status, 0, beforePullRequest.stderr);
+    assert.match(JSON.parse(beforePullRequest.stdout).problems.join("\n"), /AC-1: waits on ISS-9/);
+    assertPolicyAdvisory(beforePullRequest.stderr, "CRITERIA_UNVERIFIED", /waits on ISS-9/, /update the criteria audit/);
+    const completedDependency = run("--passing-on", "--ticket-status", "ISS-9=DONE");
+    assert.equal(completedDependency.status, 0, completedDependency.stderr);
+    assert.match(JSON.parse(completedDependency.stdout).problems.join("\n"), /ISS-9, which is DONE/);
+    assertPolicyAdvisory(completedDependency.stderr, "CRITERIA_UNVERIFIED", /ISS-9, which is DONE/, /update the criteria audit/);
 
     const noProviderHome = path.join(dir, "no-provider-home");
     execFileSync("mkdir", ["-p", noProviderHome]);

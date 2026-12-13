@@ -494,7 +494,7 @@ test("a stale body is recorded and cleared only after pr-update saves a refreshe
   const staleShow = ok({ ok: true, session: { baseCommit: "b".repeat(40), vercel: {}, prBodyStale: stale } });
   const pushCalls = [];
   const notes = advisoryFixture(t);
-  const pushed = createEnvCtl({ ...BOUND, ...notes, run: router(publishRoutes({ show: staleShow }), pushCalls) }).publish({ stdin: CTX, worktree: "/wt" });
+  const pushed = createEnvCtl({ ...BOUND, ...notes, run: router(publishRoutes({ show: staleShow, status: ok("") }), pushCalls) }).publish({ stdin: CTX, worktree: "/wt" });
   assert.equal(pushed.status, Status.Done);
   notes.saw("PR_BODY_STALE");
   assert.ok(pushCalls.some((call) => call.line.includes("main-sync-push")));

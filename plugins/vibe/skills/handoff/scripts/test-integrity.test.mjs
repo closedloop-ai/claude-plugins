@@ -1510,9 +1510,9 @@ test("ISS-13846 AC-5 PR evidence CLI rejects a tampered raw Storybook receipt", 
   const commit = "f".repeat(40);
   const candidate = "absence:apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:3";
   const command = "pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
-  const raw = [" FAIL  stories/surfaces-v2/v2-documents-list.stories.tsx > Live",
+  const raw = [" FAIL  apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx > Live",
     "AssertionError: expected <span>Loading</span> to be null",
-    " ❯ stories/surfaces-v2/v2-documents-list.stories.tsx:3:49",
+    " ❯ apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:3:49",
     '     3|     await expect(canvas.queryByRole("status")).toBeNull();'].join("\n");
   const receipt = { candidate, command, mutationExit: 1, mutationOutput: raw, restoredExit: 0,
     restoredOutput: "1 passed", head: commit, beforeSha256: "a".repeat(64), mutatedSha256: "b".repeat(64) };

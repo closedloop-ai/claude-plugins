@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { lanesTouchedSince } from "./pre-pr-lanes.mjs";
-import { desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
+import { bindProvider, desktopHarnessFixture, git, makeHome, passingPnpmPath, witnessArgs } from "./test-fixtures.mjs";
 
 // A suite run from a launched reviewer or verifier must not hand that role to the scripts it spawns.
 delete process.env.VIBE_LAUNCHED_AGENT;
@@ -45,7 +45,7 @@ function fixture(t) {
       committedSelection: { base: boundary, head, complete: true, testSelection } }));
     return file;
   };
-  return { root, home, worktree, commit, report, run, pass, request };
+  return { root, home, worktree, commit, report, run, pass, request, env };
 }
 
 function mkdirpSync(dir) {
@@ -53,7 +53,7 @@ function mkdirpSync(dir) {
 }
 
 test("the real check builds a committed carry from the repository selector and a saved graph turn", t => {
-  const { root, home, worktree, commit, report, run, pass } = fixture(t);
+  const { root, home, worktree, commit, report, run, pass, env } = fixture(t);
   const first = commit("source and repository selector", {
     "src/feature.ts": "export const value = 1;\n",
     "checks/lint.test.ts": "export {};\n",
@@ -77,7 +77,13 @@ test("the real check builds a committed carry from the repository selector and a
   writeFileSync(request, JSON.stringify({ lastQa: { boundary: first }, evidence: { screens: [] } }));
   writeFileSync(launcher, JSON.stringify({ runtime: "claude", status: "DONE", sessionId: "saved",
     source: sourceIdentity(worktree, head), tracePath: trace }));
-  const check = (...extra) => run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request, ...extra);
+  const checkArgs = ["check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request];
+  const unbound = run(...checkArgs);
+  assert.match(unbound.stdout, /does not name a graph selector for src\/feature\.ts/);
+  assert.doesNotMatch(unbound.stdout, /^CACHED-LANE/m);
+  writeFileSync(path.join(root, "bin", "pnpm"), '#!/bin/sh\nif [ "$1" = exec ] && [ "$2" = node ] && [ "$3" = --import ] && [ "$4" = tsx/esm ]; then\n  shift 4\n  exec node "$@"\nfi\nexit 0\n');
+  const bound = { ...env, ...bindProvider(home) };
+  const check = (...extra) => spawnSync(process.execPath, [SCRIPT, ...checkArgs, ...extra], { encoding: "utf8", env: bound });
   const missing = check();
   assert.match(missing.stdout, /code_tests_for_changes\(\{"repo":"fixture\/widgets","files":\["src\/feature\.ts"\]\}\)/);
   assert.doesNotMatch(missing.stdout, /^CACHED-LANE/m);
@@ -225,15 +231,12 @@ test("an amend keeps the lanes the amended delta does not reach, and a dirty tre
 const escaped = (text) => text.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
 
 test("AC-14 AC-15 a test-file-only fix after review reports the reused lanes as cached and asks only for the affected lanes and roles", (t) => {
-  const { root, worktree, commit, report, run, pass } = fixture(t);
+  const { worktree, commit, report, run, pass, request } = fixture(t);
   const first = commit("reviewed", { "apps/api/a.ts": "export const a = 1;\n", "apps/api/a.test.ts": "test('a', () => {});\n", "apps/web/b.ts": "export const b = 1;\n" });
   for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
   commit("test fix", { "apps/api/a.test.ts": "test('a', () => { expect(1).toBe(1); });\n" });
-  const request = path.join(root, "impact.json");
-  writeFileSync(request, JSON.stringify({ lastQa: { boundary: first }, evidence: { screens: [] },
-    laneSelections: { files: { "apps/api/a.ts": [UNIT], "apps/api/a.test.ts": [UNIT], "apps/web/b.ts": [LINT] } },
-    graphImporters: { importers: [{ file: "apps/api/a.test.ts", importers: [] }] } }));
-  const plan = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", request);
+  const evidence = request(first, { "apps/api/a.ts": [UNIT], "apps/api/a.test.ts": [UNIT], "apps/web/b.ts": [LINT] });
+  const plan = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", evidence);
   assert.equal(plan.status, 1, plan.stdout + plan.stderr);
   assert.match(plan.stdout, new RegExp(`^CACHED-LANE ${escaped(LINT)} \\(reused from ${first.slice(0, 12)}: nothing changed since touches this lane; not a fresh run\\)$`, "m"));
   assert.deepEqual([...plan.stdout.matchAll(/^MISSING-LANE (.*?): /gm)].map((match) => match[1]), [UNIT], "only the lane the test file selects runs again");

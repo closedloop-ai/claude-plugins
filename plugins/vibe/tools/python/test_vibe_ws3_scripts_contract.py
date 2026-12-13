@@ -239,7 +239,8 @@ def test_req_gather_lists_missing_queries_and_cannot_make_them() -> None:
     row = next(line for line in graph.split("\n") if line.startswith("| `vibe-requirements-worker`"))
     for query in ("query_collisions", "code_symbols", "blast_radius_tickets", "search_nodes"):
         assert query in row, query
-    assert "return evidence.queries.missing.length === 0 ? 0 : 3;" in code
+    assert 'if (evidence.queries.missing.length) policyAdvisory({ code: "RESEARCH_UNVERIFIED"' in code
+    assert "found: evidence.queries.missing.join" in code
     worker = flat(agent("vibe-requirements-worker"))
     assert "a brief must not be written as if it had been made" in worker
     assert "fetch(" not in code and "process.env" not in code

@@ -63,21 +63,27 @@ test("ISS-14694 AC-5: at the gate a review's disposition counts only from the re
   const cite = (file) => writeFileSync(reviewed, JSON.stringify({ ...JSON.parse(readFileSync(reviewed, "utf8")), dispositions: [{ criterion: "ISS-124:AC-1", rulings: file, line: 2 }] }));
   const run = (named) => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(ids), matrix: matrix(ids),
     members: [`ISS-124=${member}`], title: TITLE, review: reviewed, rulings: named }, { runScript });
+  const unverified = (named, reason) => {
+    assert.match(run(named).criteriaProblems.join("\n"), reason);
+    assert.equal(JSON.parse(readFileSync(gatePath(worktree), "utf8")).unitReviewPassed, false);
+  };
   for (const named of [undefined, rulings, copy]) {
     if (named) cite(named);
-    assert.throws(() => run(named), /disposition refused: .*\(no program is known/, "no registered program: --rulings names nothing by itself");
+    unverified(named, /disposition refused: .*\(no program is known/);
   }
   const own = path.join(program, "rulings.md");
   writeFileSync(own, words);
   writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: { w: { worktree } } }));
   for (const [cited, named] of [[rulings, rulings], [own, rulings], [rulings, own], [copy, copy]]) {
     cite(cited);
-    assert.throws(() => run(named), /disposition refused: .*\(.* is not the program's rulings file .*example\/rulings\.md\)/, `${cited} cited, --rulings ${named}`);
+    unverified(named, /disposition refused: .*\(.* is not the program's rulings file .*example\/rulings\.md\)/);
   }
   cite(own);
-  assert.throws(() => run(undefined), /disposition refused: .*Missing authenticated handoff input/, "the gate binds the program's file as --rulings");
+  unverified(undefined, /disposition refused: .*Missing authenticated handoff input/);
   run(own);
-  assert.deepEqual(JSON.parse(readFileSync(gatePath(worktree), "utf8")).evidence.rulings, evidenceFingerprint(own));
+  const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
+  assert.equal(witness.unitReviewPassed, true);
+  assert.deepEqual(witness.evidence.rulings, evidenceFingerprint(own));
 });
 
 test("verifier evidence rejects duplicate importer keys before JSON parsing can overwrite them", (t) => {
