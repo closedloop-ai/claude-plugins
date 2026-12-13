@@ -236,6 +236,8 @@ test("AC-14 AC-15 a test-file-only fix after review reports the reused lanes as 
   for (const lane of [UNIT, LINT]) assert.equal(pass(first, lane).status, 0);
   commit("test fix", { "apps/api/a.test.ts": "test('a', () => { expect(1).toBe(1); });\n" });
   const evidence = request(first, { "apps/api/a.ts": [UNIT], "apps/api/a.test.ts": [UNIT], "apps/web/b.ts": [LINT] });
+  writeFileSync(evidence, JSON.stringify({ ...JSON.parse(readFileSync(evidence, "utf8")),
+    graphImporters: { importers: [{ file: "apps/api/a.test.ts", importers: [] }] } }));
   const plan = run("check", "--worktree", worktree, "--report", report, "--reuse-unaffected", evidence);
   assert.equal(plan.status, 1, plan.stdout + plan.stderr);
   assert.match(plan.stdout, new RegExp(`^CACHED-LANE ${escaped(LINT)} \\(reused from ${first.slice(0, 12)}: nothing changed since touches this lane; not a fresh run\\)$`, "m"));
@@ -253,7 +255,7 @@ test("AC-15 a change outside any lane's selections still reruns every lane and e
   assert.equal(plan.status, 1, plan.stdout + plan.stderr);
   assert.deepEqual([...plan.stdout.matchAll(/^MISSING-LANE (.*?): /gm)].map((match) => match[1]), [UNIT, LINT]);
   assert.doesNotMatch(plan.stdout, /^CACHED-LANE /m);
-  assert.match(plan.stdout, /^REUSE-NONE \(laneSelections must name at least one lane for changed non-safe files: apps\/other\/c\.ts\): every lane and every reviewer role runs again$/m);
+  assert.match(plan.stdout, /^REUSE-NONE \(repository lane selector did not classify apps\/other\/c\.ts\): every lane and every reviewer role runs again$/m);
   assert.match(plan.stdout, /^REVIEW-ROLES vibe-guardrails-reviewer, vibe-adversarial-reviewer, vibe-storybook-decomposer, vibe-verify-worker \(.*no earlier review still holds\)$/m);
 });
 

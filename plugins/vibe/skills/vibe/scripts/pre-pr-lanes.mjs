@@ -141,7 +141,7 @@ export { laneWriteRefusal, readRecords };
 import { compareLaneFailures, laneFailures, matchesRecordedMainFailures, sharedMainFailures } from "./pre-pr-lanes-failures.mjs";
 export { sharedMainFailures } from "./pre-pr-lanes-failures.mjs";
 import { carryLaneCommand, observedCarrySelection, repositoryCarrySelection } from "./pre-pr-lanes-selection.mjs";
-import { E2E_SPEC, observedGraphSelection, relativePath } from "./lane-graph.mjs";
+import { E2E_SPEC, graphSelectorFor, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
 import { commandOnPath, electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
 import { declaredEnvironment, remoteRun, remoteRunLog, streamFleetLane, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
@@ -339,7 +339,7 @@ async function selectCarryRequest(values, request, base, head, lanes) {
   const files = git(values.worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean).sort();
   const repo = githubRepository(git(values.worktree, ["config", "--get", "remote.origin.url"]));
   if (!repo) throw new Error("graph lane selection needs the checkout's GitHub origin");
-  const graphSelector = providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null);
+  const graphSelector = graphSelectorFor(values.worktree);
   if (!graphSelector) throw new Error(`the bound provider does not name a graph selector for ${files.join(", ")}`);
   const query = `${graphSelector}(${JSON.stringify({ repo, files })})`;
   const native = values["graph-session"] && values["graph-turn"];

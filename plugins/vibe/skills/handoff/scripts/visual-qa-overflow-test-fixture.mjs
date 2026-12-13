@@ -148,7 +148,11 @@ export function overflowSession(t, { gate: gated = false } = {}) {
     const gateBody = path.join(root, "gate-body.md");
     const named = ["ISS-123", ...members.map((entry) => entry.slice(0, entry.indexOf("=")))].join(", ");
     writeFileSync(gateBody, `Delivers ${named}.\n\n${bodySection.trim()}\n`);
-    const runScript = () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" });
+    const runScript = (_command, [script]) => ({
+      status: 0,
+      stdout: JSON.stringify(script.endsWith("criteria-audit.mjs") ? { ok: true, problems: [] } : { ok: true, blocking: { prBody: true, prEvidence: true } }),
+      stderr: "",
+    });
     // The gate's proof check reads the live ticket's body; the criteria audit itself is the simulated script's.
     const ticket = path.join(root, "ticket.md");
     writeFileSync(ticket, ticketText);

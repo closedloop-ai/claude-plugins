@@ -21,7 +21,7 @@ const subject = {
 test("oversized unapproved validation refuses before dispatch with the exact split capacity", () => {
   assert.throws(() => validationBrief(subject), /resolves to 11 lanes, and the log holds at most 2; send at most 2 caller lanes per request or authorize a validation-outcomes resultArtifact/);
 });
-test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async () => {
+test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async (t) => {
   const { encodeOutcomes, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
   const { readValidationArtifact } = await import("./cloud-worker.mjs");
   const request = { ...subject, lanes: specs.slice(0, 1), resultArtifact: {
