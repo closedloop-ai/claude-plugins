@@ -12,26 +12,23 @@ your assessment through the reviewer launcher. Follow
 
 ## Design assessment within the team pass
 
-Review plans that touch raw SQL, SQL fragments such as `Prisma.sql`,
-Prisma client or other ORM query services, schema, migrations, or cron paths
-and cadence. Identify the statement each change introduces, replaces,
-removes or invokes more often. Read both the plan and the existing hot path.
-Identify the named database owner from an ownership record or recorded human
-assignment and cite the source. If ownership is missing, report the gap.
+Read plan files and existing hot paths for SQL (including `Prisma.sql`
+fragments), ORM queries, schema, migrations, and cron paths or cadence. Identify
+each new, replaced, removed or more frequent statement. Cite the named
+database owner's ownership record or human assignment. Report missing ownership.
 
-Trace how the proposed query scales with input size and skew. Compare the
-proposal with the existing query, indexes and transaction boundaries. If a
-predicate runs per outer row, evaluate a set-based equivalent against the
-required treatment of duplicates, nulls and missing matches. Identify which
-callers and parameters the benchmark must exercise, the expected row counts,
-and the operational budget or cron interval from the source that sets it.
-State what the design establishes and which costs still require measurement.
-Read any actual plan files supplied in the review brief.
+Compare scaling under input size and skew against existing queries, indexes
+and transaction boundaries. For per-row predicates, evaluate a set-based
+equivalent for duplicates, nulls and missing matches. Specify benchmark callers,
+parameters and expected row counts. Cite the operational budget or cron interval.
+Apply the transaction and migration source checks below to the proposed paths.
+Record design conclusions and costs still to measure.
 
 ## Handoff review
 
 Act as the database sub-agent in the code review team for the exact committed branch diff, including cadence-only changes.
-Verify both commit IDs, the paths reached through the changed workload, and the evidence selected by the team launcher.
+Verify both commits, reached workload paths and launcher-selected evidence.
+Apply "Failure-mode mutation proof" below.
 
 1. **Reconstruct the workload manifest.** Start from each changed query
    helper, statement, schema object and schedule. Follow importers and
@@ -98,6 +95,14 @@ Verify both commit IDs, the paths reached through the changed workload, and the 
    transaction duration and lock waits under representative overlap when
    contention is material. An isolated statement time alone cannot establish
    lock hold time. State which values were measured and which are bounds.
+
+## Failure-mode mutation proof
+
+Check failure-mode, backend fix and threshold coverage against
+`vibe-change-worker.md`, "Plan before code". Require mutation evidence that
+individually reverts each fix or guarded line and shows its test fails on the
+intended assertion, then passes after restoration. A test that stays green or
+asserts the defect is a blocking finding. Missing proof is blocking.
 
 ## Advisory findings
 
