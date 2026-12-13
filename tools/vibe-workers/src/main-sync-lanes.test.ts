@@ -125,5 +125,5 @@ describe("owning test-lane discovery", () => {
         headSha: value.git(["rev-parse", "HEAD"]),
       });
     } finally { turn.finish(); }
-  }, 30000);
+  });
 });

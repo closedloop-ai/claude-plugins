@@ -358,5 +358,5 @@ describe("main-sync route advice", () => {
       process.env.PATH = oldPath;
       value.cleanup();
     }
-  }, 30000);
+  });
 });
