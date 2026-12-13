@@ -111,9 +111,9 @@ test("the generic walk's deterministic steps leave an empty blocker ledger", asy
   });
   await step("D15 handoff paths without a declaration", () =>
     DEFAULT_PATH_POLICY.allowedPrefixes.includes("") ? null : "the default path policy classifies nothing");
-  await step("D20 fleet units are local work ids", () => {
+  await step("D20 fleet work-item syntax accepts portable references", () => {
     const item = workItem(root);
-    return item.test("#12") && !item.test("ISS-12") ? null : `work item ${item}`;
+    return item.test("#12") && item.test("ISS-12") && !item.test("not a work item") ? null : `work item ${item}`;
   });
   await step("D22 cloud dispatch attaches no connector", () => {
     const rules = cloudRules(null);

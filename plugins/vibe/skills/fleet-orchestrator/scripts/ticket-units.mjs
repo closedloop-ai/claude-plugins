@@ -68,7 +68,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { requirementsKey, trackerKey } from "../../vibe/scripts/tracker-key.mjs";
+import { requirementsKey, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -77,7 +77,7 @@ const { memberNameProblems } = await vibeCore("lib/handoff/scripts/handoff-gate-
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 // The bound tracker's ticket key; ticket units exist only with a tracker bound.
-const slugPattern = () => new RegExp(`^${trackerKey()}$`);
+const slugPattern = workItem;
 const requirementsPattern = () => new RegExp(`^${requirementsKey()}$`);
 
 /** The board's open units (closed ones are finished), its writer rows, and every unit name already used. */
@@ -263,7 +263,7 @@ export function validTickets(candidates, ticketPattern = slugPattern()) {
         throw new Error(`${slug} needs ${key} as an array of strings`);
       }
     }
-    if (ticket.blockers !== undefined && (!Array.isArray(ticket.blockers) || ticket.blockers.some((blocker) => !slugPattern().test(blocker?.slug ?? "") || typeof blocker.met !== "boolean"))) {
+    if (ticket.blockers !== undefined && (!Array.isArray(ticket.blockers) || ticket.blockers.some((blocker) => !ticketPattern.test(blocker?.slug ?? "") || typeof blocker.met !== "boolean"))) {
       throw new Error(`${slug} needs blockers as an array of {"slug", "met": true|false}`);
     }
     if (ticket.prd !== undefined && !requirementsPattern().test(ticket.prd ?? "")) throw new Error(`${slug} names prd ${JSON.stringify(ticket.prd)}, not a requirements document key`);

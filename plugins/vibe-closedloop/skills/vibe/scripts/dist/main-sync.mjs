@@ -7340,7 +7340,7 @@ var require_dist = __commonJS({
 
 // node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
-  "node_modules/picomatch/lib/constants.js"(exports, module12) {
+  "node_modules/picomatch/lib/constants.js"(exports, module14) {
     "use strict";
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
@@ -7411,7 +7411,7 @@ var require_constants = __commonJS({
       word: "A-Za-z0-9_",
       xdigit: "A-Fa-f0-9"
     };
-    module12.exports = {
+    module14.exports = {
       DEFAULT_MAX_EXTGLOB_RECURSION,
       MAX_LENGTH: 1024 * 64,
       POSIX_REGEX_SOURCE,
@@ -7606,7 +7606,7 @@ var require_utils = __commonJS({
 
 // node_modules/picomatch/lib/scan.js
 var require_scan = __commonJS({
-  "node_modules/picomatch/lib/scan.js"(exports, module12) {
+  "node_modules/picomatch/lib/scan.js"(exports, module14) {
     "use strict";
     var utils = require_utils();
     var {
@@ -7938,13 +7938,13 @@ var require_scan = __commonJS({
       }
       return state;
     };
-    module12.exports = scan;
+    module14.exports = scan;
   }
 });
 
 // node_modules/picomatch/lib/parse.js
 var require_parse = __commonJS({
-  "node_modules/picomatch/lib/parse.js"(exports, module12) {
+  "node_modules/picomatch/lib/parse.js"(exports, module14) {
     "use strict";
     var constants = require_constants();
     var utils = require_utils();
@@ -8953,13 +8953,13 @@ var require_parse = __commonJS({
       }
       return source;
     };
-    module12.exports = parse5;
+    module14.exports = parse5;
   }
 });
 
 // node_modules/picomatch/lib/picomatch.js
 var require_picomatch = __commonJS({
-  "node_modules/picomatch/lib/picomatch.js"(exports, module12) {
+  "node_modules/picomatch/lib/picomatch.js"(exports, module14) {
     "use strict";
     var scan = require_scan();
     var parse5 = require_parse();
@@ -9093,13 +9093,13 @@ var require_picomatch = __commonJS({
       }
     };
     picomatch4.constants = constants;
-    module12.exports = picomatch4;
+    module14.exports = picomatch4;
   }
 });
 
 // node_modules/picomatch/index.js
 var require_picomatch2 = __commonJS({
-  "node_modules/picomatch/index.js"(exports, module12) {
+  "node_modules/picomatch/index.js"(exports, module14) {
     "use strict";
     var pico = require_picomatch();
     var utils = require_utils();
@@ -9110,7 +9110,7 @@ var require_picomatch2 = __commonJS({
       return pico(glob, options, returnState);
     }
     Object.assign(picomatch4, pico);
-    module12.exports = picomatch4;
+    module14.exports = picomatch4;
   }
 });
 
@@ -13272,9 +13272,17 @@ var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exp
 var module4 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");
 var { fleetConfig, heavyWorkBarred } = module4;
 
+// vibe-core:lib/fleet-orchestrator/scripts/chat-binding.mjs
+var module5 = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+var { OwningFleetBoardError, ambiguousHome, bindChat, bindingHome, bindingInHome, boundPrograms, boundWriterProgram, canonicalHome, canonicalProgram, captureBinding, chatBinding, chatHome, commandChat, currentProgram, fleetWriterRegistrations, programChats, programFor, programWorktrees, pruneChatBindings, readFleetBoard, reclaimStaleLock, refuseHeld, releaseLeftoverClaims, restoreBinding, takenOver, unbindChat, unboundLine, validChat, worktreePrograms } = module5;
+
+// vibe-core:lib/vibe/scripts/policy-advisory.mjs
+var module6 = await vibeCore("lib/vibe/scripts/policy-advisory.mjs");
+var { POLICY_ADVISORIES_FILE, policyAdvisory } = module6;
+
 // vibe-core:lib/vibe/scripts/provider.mjs
-var module5 = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module5;
+var module7 = await vibeCore("lib/vibe/scripts/provider.mjs");
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module7;
 
 // ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
 var { providerDataOr: providerDataOr2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -13502,8 +13510,8 @@ import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync4, re
 import { basename as basename2, dirname as dirname2, isAbsolute, join as join3 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/test-state-isolation.mjs
-var module6 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
-var { assertIsolatedTestRead } = module6;
+var module8 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
+var { assertIsolatedTestRead } = module8;
 
 // src/definition.ts
 import { createHash } from "node:crypto";
@@ -13511,8 +13519,8 @@ import { readFileSync as readFileSync3, realpathSync as realpathSync3 } from "no
 import { join as join2 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/agent-frontmatter.mjs
-var module7 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
-var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module7;
+var module9 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
+var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module9;
 
 // src/plugin-root.ts
 import { existsSync, readFileSync as readFileSync2, realpathSync as realpathSync2 } from "node:fs";
@@ -14373,8 +14381,8 @@ import { existsSync as existsSync4, readFileSync as readFileSync6 } from "node:f
 import { join as join5, posix } from "node:path";
 
 // vibe-core:lib/vibe/scripts/repository-commands.mjs
-var module8 = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
-var { LOCKFILE_INSTALLS, agentsTestCommand } = module8;
+var module10 = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
+var { LOCKFILE_INSTALLS, agentsTestCommand } = module10;
 
 // src/main-sync-recipe.ts
 var argvSchema = external_exports.array(external_exports.string().min(1)).min(1).max(256);
@@ -14465,8 +14473,8 @@ function uncheckedReason(purpose, commandCount) {
 }
 
 // vibe-core:lib/vibe/scripts/github-remote.mjs
-var module9 = await vibeCore("lib/vibe/scripts/github-remote.mjs");
-var { githubRepository } = module9;
+var module11 = await vibeCore("lib/vibe/scripts/github-remote.mjs");
+var { githubRepository } = module11;
 
 // src/workspace-packages.ts
 var import_yaml = __toESM(require_dist(), 1);
@@ -14691,8 +14699,8 @@ function apiText(root, path4, logs = false) {
 import { spawnSync as spawnSync2 } from "node:child_process";
 
 // vibe-core:lib/vibe/scripts/git-inventory.mjs
-var module10 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
-var { readGitInventory } = module10;
+var module12 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
+var { readGitInventory } = module12;
 
 // src/main-sync-report-execution.ts
 var REPLAY = /(?:^|[\s=])--(?:merge-reports|last-failed)(?:\b|=)|(?:^|[\s/])assert-e2e-results(?:\.mjs)?\b/;
@@ -14738,8 +14746,8 @@ import os from "node:os";
 import path3 from "node:path";
 
 // vibe-core:lib/vibe/scripts/local-plan-arguments.mjs
-var module11 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
-var { localPlanArguments } = module11;
+var module13 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
+var { localPlanArguments } = module13;
 
 // ../../plugins/vibe/skills/vibe/scripts/local-plans.mjs
 var { absoluteGitDir: absoluteGitDir2, git: git4, readSessionRecord: readSessionRecord3, readSessionRecordFile: readSessionRecordFile2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -15165,8 +15173,8 @@ function builtin(expression, names) {
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration2 = localDeclaration(expression);
     if (!declaration2 || !import_typescript.default.isImportSpecifier(declaration2)) return false;
-    const module12 = declaration2.parent.parent.parent;
-    return import_typescript.default.isImportDeclaration(module12) && import_typescript.default.isStringLiteral(module12.moduleSpecifier) && names.includes(module12.moduleSpecifier.text);
+    const module14 = declaration2.parent.parent.parent;
+    return import_typescript.default.isImportDeclaration(module14) && import_typescript.default.isStringLiteral(module14.moduleSpecifier) && names.includes(module14.moduleSpecifier.text);
   }
   if (!import_typescript.default.isPropertyAccessExpression(expression) || !import_typescript.default.isIdentifier(expression.expression)) return false;
   const declaration = localDeclaration(expression.expression);
@@ -15483,8 +15491,8 @@ function importedConstant(root, source, declaration, environment) {
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
     if (!existsSync6(join7(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
-    const module12 = readInputModule(root, file, environment);
-    for (const statement of module12.statements) {
+    const module14 = readInputModule(root, file, environment);
+    for (const statement of module14.statements) {
       if (!import_typescript.default.isVariableStatement(statement) || !statement.modifiers?.some((modifier) => modifier.kind === import_typescript.default.SyntaxKind.ExportKeyword) || !(statement.declarationList.flags & import_typescript.default.NodeFlags.Const)) continue;
       const item = statement.declarationList.declarations.find((item2) => import_typescript.default.isIdentifier(item2.name) && item2.name.text === name);
       if (item?.initializer) return { expression: item.initializer, file };
@@ -16114,8 +16122,8 @@ function constant(node) {
 function declares(statement, declaration) {
   return Boolean(statement && import_typescript2.default.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 && statement.declarationList.declarations[0] === declaration);
 }
-function nativeCall(node, name, module12) {
-  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module12}`, module12]);
+function nativeCall(node, name, module14) {
+  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module14}`, module14]);
 }
 function sameIdentifier(expression, declaration) {
   return Boolean(expression && import_typescript2.default.isIdentifier(expression) && inputDeclaration(expression) === declaration);
@@ -16428,12 +16436,14 @@ var laneSchema = external_exports.object({
   suites: external_exports.string().optional(),
   widenReason: external_exports.string().optional(),
   env: external_exports.record(external_exports.string()).optional(),
-  e2e: external_exports.literal(true).optional()
-}).strict();
+  e2e: external_exports.literal(true).optional(),
+  surface: external_exports.enum(["desktop", "web"]).optional()
+});
+var harnessSchema = external_exports.object({ run: external_exports.string().min(1), dir: external_exports.string().min(1) });
 var discoverySchema = external_exports.object({
   commands: external_exports.array(laneSchema).max(128),
-  desktopHarness: external_exports.object({ run: external_exports.string().min(1), dir: external_exports.string().min(1) }).strict().optional()
-}).strict();
+  desktopHarness: harnessSchema.optional()
+});
 var DISCOVERY_MODULES = [
   "scripts/lint/affected-test-lanes.ts",
   "scripts/lint/report-test-lanes.ts",
@@ -16492,6 +16502,21 @@ function discoverRequiredE2eLanes(root, receipt) {
     throw new MainSyncError(`Structured owning test-lane discovery requires the laneCiCommand export from ${DISCOVERY_MODULES[1]}`);
   }
   const selected = discoverySchema.parse(output);
+  const input = output;
+  const extras = [
+    unknownFields(input, discoverySchema.shape, "lane discovery"),
+    unknownFields(input.desktopHarness, harnessSchema.shape, "Desktop harness"),
+    ...selected.commands.map((lane, index) => {
+      const label = [lane.dir, lane.script].filter((part) => typeof part === "string" && /^[\w@][\w./:@-]{0,99}$/.test(part)).join(" ");
+      return unknownFields(input.commands[index], laneSchema.shape, label || `lane ${index + 1}`);
+    })
+  ].filter(Boolean);
+  if (extras.length) policyAdvisory({
+    code: "MAIN_SYNC_LANE_FIELDS_IGNORED",
+    worktree: root,
+    found: `Ignored unknown lane discovery fields (${extras.join("; ")})`,
+    suggest: "Update the lane contract if a new field must affect validation"
+  });
   const limitations = [];
   for (const lane of selected.commands) {
     const bindings = { ...lane.env, ...lane.suites === void 0 ? {} : { AFFECTED_SCRIPT_SUITES: lane.suites } };
@@ -16520,6 +16545,10 @@ function discoverRequiredE2eLanes(root, receipt) {
     }
   }
   return limitations;
+}
+function unknownFields(value, shape, label) {
+  const keys = Object.keys(value ?? {}).filter((key) => !Object.hasOwn(shape, key));
+  return keys.length ? `${label}: ${keys.map((key) => JSON.stringify(key.slice(0, 64))).join(", ")}` : null;
 }
 function displaylessPrerequisites(root) {
   const result = spawnSync2(
@@ -18486,6 +18515,34 @@ function readFleetMainSyncReport(file) {
   if (lines.length !== 1) throw new MainSyncError("The fleet check returned no unique exact-tree report", "NEEDS_CHANGE");
   return mainSyncRemoteInputSchema.shape.report.parse(JSON.parse(lines[0].slice(REPORT_PREFIX.length + 1)));
 }
+function fleetRouteFor(worktree, options) {
+  if (options.fleetDir && options.owner) return options;
+  const matches = fleetWriterRegistrations().filter(({ program, name, writer }) => {
+    if (!writer?.worktree || writer.retiredAt || writer.where === "remote" || String(writer.status ?? "").trim().toUpperCase() === "DONE" || options.fleetDir && options.fleetDir !== program || options.owner && options.owner !== name) return false;
+    try {
+      return realpathSync13(writer.worktree) === worktree;
+    } catch {
+      return false;
+    }
+  });
+  const match = matches.length === 1 ? matches[0] : void 0;
+  return { ...options, fleetDir: options.fleetDir ?? match?.program, owner: options.owner ?? match?.name };
+}
+function completeFleetRoute(route) {
+  return Boolean(route.fleetDir && isAbsolute6(route.fleetDir) && route.owner && /^[a-zA-Z0-9_.-]+$/.test(route.owner) && route.proofWorktree && isAbsolute6(route.proofWorktree));
+}
+function adviseFleetRoute(worktree, options, operation) {
+  const route = fleetRouteFor(worktree, options);
+  const quote = (value) => "'" + value.replaceAll("'", `'"'"'`) + "'";
+  const command = `vibe-sessions.mjs ${operation} --worktree ${quote(worktree)} --fleet-dir ${quote(route.fleetDir ?? "<program>")} --fleet-owner ${quote(route.owner ?? "<owner>")} --proof-worktree ${quote(route.proofWorktree ?? "<proof-worktree>")}`;
+  policyAdvisory({
+    code: "MAIN_SYNC_REMOTE_ROUTE",
+    worktree,
+    found: "Heavy work is barred on this host",
+    suggest: `Run ${command} with the same granted context on stdin`
+  });
+  return completeFleetRoute(route) ? route : null;
+}
 function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
   if (!isAbsolute6(fleetDir) || !isAbsolute6(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
     throw new MainSyncError("Main-sync fleet validation needs an absolute program and proof path and a fleet owner");
@@ -18493,7 +18550,15 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
   const input = mainSyncInputSchema.parse(raw);
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!heavyWorkBarred(process.env, value.place.root)) throw new MainSyncError("Run canonical validation in this checkout", "NEEDS_CHANGE");
+  if (!heavyWorkBarred(process.env, value.place.root)) {
+    policyAdvisory({
+      code: "MAIN_SYNC_LOCAL_ROUTE",
+      worktree: value.place.root,
+      found: "This host can run canonical validation",
+      suggest: "Use vibe-sessions.mjs main-sync-validate in this checkout"
+    });
+    return validateMainSync(raw);
+  }
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
   const recipe = selectedRecipe(value, receipt, identity);
@@ -18545,8 +18610,15 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     rmSync6(temporary, { recursive: true, force: true });
   }
 }
-function prepareMainSyncInputs(raw, capture) {
+function prepareMainSyncInputs(raw, capture, fleet = {}) {
   const value = syncContext(raw, "inputs");
+  if (!capture) {
+    const route = heavyWorkBarred(process.env, value.place.root) ? adviseFleetRoute(value.place.root, fleet, "main-sync-inputs") : completeFleetRoute(fleet) ? fleet : null;
+    if (route) return runFleetPristineInputs(raw, route);
+  }
+  return prepareMainSyncInputState(raw, value, capture);
+}
+function prepareMainSyncInputState(raw, value, capture) {
   const identity = inspectInputInventory(value.place.root);
   const file = join22(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync13(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : void 0;
@@ -18597,7 +18669,7 @@ function runFleetPristineInputs(raw, { fleetDir, owner, proofWorktree }) {
   const value = syncContext(raw, "inputs");
   const root = value.place.root;
   const fleet = fileURLToPath5(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
-  return prepareMainSyncInputs(raw, (request) => {
+  return prepareMainSyncInputState(raw, value, (request) => {
     const leadProvider = portableLeadProvider(sessionBinding(root));
     const encoded = Buffer.from(JSON.stringify({ request, leadProvider })).toString("base64");
     const execution = spawnSync10(
@@ -18780,16 +18852,22 @@ function prepareMainSync(raw) {
     mainMergeReason: decision.reason
   };
 }
-function validateMainSync(raw) {
+function validateMainSync(raw, fleet = {}) {
   const value = syncContext(raw, "validate");
   const receipt = requireSyncReceipt(value);
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   let identity = committedInputs(value.place.root);
-  const recipe = selectedRecipe(value, receipt, identity);
   let validation = receipt.validation;
-  if (!value.context.mainSyncCiRun || !validation || !validationMatches(value, receipt, identity)) {
-    validation = executeChecks(value, receipt, recipe);
+  const reuse = validation && validationMatches(value, receipt, identity) && (value.context.mainSyncCiRun || validation.commands.some((command) => command.remote));
+  if (!validation || !reuse) {
+    if (heavyWorkBarred(process.env, value.place.root)) {
+      const route = adviseFleetRoute(value.place.root, fleet, "main-sync-record-remote");
+      if (route) return runFleetMainSync(raw, route);
+    }
+    validation = executeChecks(value, receipt, selectedRecipe(value, receipt, identity));
     identity = { headSha: validation.headSha, treeSha: validation.treeSha, inputSha256: validation.inputSha256 };
+  } else {
+    selectedRecipe(value, receipt, identity);
   }
   let ciEvidence = receipt.ciEvidence;
   if (ciEvidence && (ciEvidence.checkoutSha !== identity.headSha || ciEvidence.treeSha !== identity.treeSha || ciEvidence.inputSha256 !== identity.inputSha256)) ciEvidence = void 0;

@@ -198,5 +198,20 @@
   "path": "plugins/vibe/skills/vibe/scripts/plugin-version.mjs",
   "text": "const CONNECTION_ALIASES = Object.freeze({ closedloop: \"tracker\", graph: \"graph\" });",
   "reason": "Compatibility alias: the 1.1.86 check flags, still passed by provider text, older chats and vibe-bench."
+ },
+ {
+  "path": "plugins/vibe/skills/fleetops/scripts/test_fleetops_monitor.py",
+  "text": "\"workflow-memory query --query 'vitest pytest node --test'\",",
+  "reason": "Test input for a read-only command whose query mentions test tools. The fixture is excluded from the built edition."
+ },
+ {
+  "path": "plugins/vibe/skills/fleetops/scripts/test_fleetops_monitor.py",
+  "text": "\"/bin/zsh -lc cd /repo && workflow-memory query --query 'pytest && vitest run'\",",
+  "reason": "Test input for a read-only command with a quoted query in a shell body. The fixture is excluded from the built edition."
+ },
+ {
+  "path": "plugins/vibe/skills/vibe/scripts/tracker-key.mjs",
+  "text": "const PORTABLE_KEY = String.raw`(?:[A-Z]+-\\d+|#\\d+)`;",
+  "reason": "Provider-neutral work item syntax for unbound bookkeeping. The pattern names no provider or fixed ticket prefix and grants no tracker access."
  }
 ]

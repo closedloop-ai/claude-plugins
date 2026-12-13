@@ -116,7 +116,7 @@ import { listQueryGaps, listQueryShapeProblems, measuredMissing } from "./list-q
 import { readOperatorRuling, rulingNamesScope } from "./rulings-check.mjs";
 import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readBoard } from "../../fleet-orchestrator/scripts/ticket-units.mjs";
-import { trackerKey } from "../../vibe/scripts/tracker-key.mjs";
+import { workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -133,7 +133,7 @@ export const Part = Object.freeze({ Code: "code", Visual: "visual", Measured: "m
 export const Origin = Object.freeze({ Ticket: "ticket", Prd: "prd" });
 
 // The bound tracker's ticket key and document slug prefixes (provider data); none match without a tracker.
-const slugPattern = () => new RegExp(`^${trackerKey()}$`);
+const slugPattern = workItem;
 const documentPrefix = () => new RegExp(providerDataOr(sessionBinding(null), "tickets", "documentPrefix", "(?!)"));
 const ID_LINE = /^\s*(?:[-*]\s+(?:\[[ xX]\]\s*)?)?(?:\*\*)?([A-Z]{1,6}-\d+(?:[-.]\d+)*)\.?(?:\*\*)?[.:]?\s+(\S.*)$/;
 export const NOT_VISIBLE = "NOT-VISIBLE";
@@ -681,7 +681,7 @@ function defaultLookups(worktree) {
 export function reviewUnit({ worktree, ticket, review, body, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, lookups, rulings, record, advisoryCode = false, read = file => readFileSync(file, "utf8") }) {
   const session = anchorSlug(worktree);
   const anchor = slug ?? session.slug;
-  if (!anchor || !slugPattern().test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
+  if (!anchor || !slugPattern(worktree).test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
   // A board unit supplies its own membership. Session members only default a standalone session review.
   const recorded = unitTickets === undefined && anchor === session.slug ? session.members : [];
   const { criteria, problems: criteriaProblems } = unitCriteria({ slug: anchor, ticket: read(ticket), members, prds, plans, recorded, read });
