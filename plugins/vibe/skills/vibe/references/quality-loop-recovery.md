@@ -127,7 +127,7 @@ capability change.
 
 Continue the same request on `MCP_STARTUP_TIMEOUT`.
 Other binding/read/identity errors stay `BLOCKED`.
-Never migrate to bypass a recoverable refusal or create parallel authors. If migration fails,
+Never migrate around a refusal the recorded writer can still settle, or to create parallel authors. If migration fails,
 retain the ledger and stop the unused held Codex worker without source writes.
 New sessions bind the current release.
 <!-- end: migration-steps -->

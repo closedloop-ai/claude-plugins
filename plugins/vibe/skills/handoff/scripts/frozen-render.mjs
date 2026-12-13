@@ -69,7 +69,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism } from "node:os";
+import { machineSlotLockDir } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { readTail } from "../../../lib/vibe/scripts/file-tail.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -246,7 +247,10 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
   const descriptors = [];
   let diagnostics = {};
   try {
-    logs = mkdtempSync(path.join(tmpdir(), "vibe-storybook-build-"));
+    // Keep short-lived build streams in the same owned state root as the build slot.
+    const slotRoot = machineSlotLockDir(env);
+    mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
+    logs = mkdtempSync(path.join(slotRoot, "vibe-storybook-build-"));
     for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(logs, channel), "wx+", 0o600));
     const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors] };
     result = jobs.length === 1

@@ -1,4 +1,4 @@
-"""Contract checks for ISS-13317: frozen-render evidence comes from the shipped command.
+"""Contract checks for ISS-13317: the frozen-render gate is settled only by the shipped command.
 
 A product manager's session could never clear `frozen-render`: main's own render of a story varied between
 runs and vibe shipped no deterministic capture, so the session wrote its own loop. The command now renders
