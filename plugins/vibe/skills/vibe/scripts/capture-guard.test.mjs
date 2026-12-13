@@ -564,18 +564,20 @@ test("AC-3 AC-4 override (j): lines split where the Ruling matcher splits them, 
   assert.equal(crlf.status, 0, `a CRLF rulings file grants an honest override: ${crlf.stderr}`);
 });
 
-test("without a tracker bound a ticket is a GitHub issue number, and a tracker key is refused", TIMEOUT, () => {
+test("without a tracker bound a capture accepts a tracker slug or GitHub issue number", TIMEOUT, () => {
   const r = repository();
   const unbound = makeHome("capture-guard-unbound-");
   try {
     const env = { ...process.env, HOME: unbound.home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
     const run = (ticket) => spawnSync(process.execPath, [GUARD, "begin", "--spec", spec(r, { ref: "origin/main", ticket }), "--repo", r.worktree,
       "--ledger", r.ledger], { encoding: "utf8", env });
-    assert.equal(run("ISS-1").status, 2, "a tracker key with no tracker bound is a usage error");
+    const tracker = run("ISS-1");
+    assert.equal(tracker.status, 0, tracker.stderr);
     const issue = run("#42");
     assert.equal(issue.status, 0, issue.stderr);
     assert.equal(existsSync(join(r.ledger, "#42.json")), true);
-    assert.equal(existsSync(join(r.ledger, "ISS-1.json")), false);
+    assert.equal(existsSync(join(r.ledger, "ISS-1.json")), true);
+    assert.match(run("not a work item").stderr, /invalid ticket/);
   } finally {
     unbound.cleanup();
   }
