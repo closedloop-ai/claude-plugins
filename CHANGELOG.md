@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Fixed
 
-- ISS-15845: Repair and verify the pinned pnpm launcher for direct execution in cloud lanes. Report an unrepairable launcher and continue running the lanes.
+- ISS-15845: Repair and verify the pinned pnpm launcher for direct execution in cloud lanes. Preserve working pnpm 9 through 11 launchers. Report an unrepairable launcher and continue running the lanes.
 - ISS-15845: Stage the cloud host's modules from the selected tooling commit, including dependencies introduced after the launcher shipped.
 
 ### vibe v1.1.166
