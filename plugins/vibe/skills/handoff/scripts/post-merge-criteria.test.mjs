@@ -98,9 +98,14 @@ test("criteria CLI reads the deployed tracker envelope and ignores arbitrary rul
       encoding: "utf8", env: { ...process.env, HOME: fixture.home, ...bindProvider(fixture.home), CLOSEDLOOP_API_KEY: "test-token" },
     });
   };
-  const rejected = run("");
-  assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
-  assert.match(rejected.stdout, /needs a sourced post-merge operator ruling/);
+  const unverified = run("");
+  assert.equal(unverified.status, 0, unverified.stdout + unverified.stderr);
+  const missing = JSON.parse(unverified.stdout);
+  assert.equal(missing.ok, false);
+  assert.match(missing.problems.join("\n"), /needs a sourced post-merge operator ruling/);
+  assert.match(unverified.stderr, /^VIBE_POLICY_ADVISORY .*"code":"CRITERIA_UNVERIFIED".*"recorded":true/m);
   const accepted = run(original);
   assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  assert.equal(JSON.parse(accepted.stdout).ok, true);
+  assert.doesNotMatch(accepted.stderr, /CRITERIA_UNVERIFIED/);
 });

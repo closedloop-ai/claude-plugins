@@ -578,7 +578,7 @@ process.stderr.write('unexpected '+args.join(' '));process.exit(9);
   }
 });
 
-test("E2E lock refuses a Dagger e-2-e build below 64 GB after taking its lock", () => {
+test("E2E lock records a low-disk warning and runs the Dagger e-2-e build", () => {
   const dir = path.join(root, "e2e-low-disk");
   const bin = path.join(dir, "bin");
   mkdirSync(bin, { recursive: true });
@@ -604,10 +604,11 @@ printf ran > "${marker}"
   delete env.COMPOSE_PROJECT_NAME;
   const result = spawnSync(process.execPath, [SCRIPT, "run", "--head", SHA, "--lock-dir", path.join(dir, "lock"),
     dagger, "call", "e-2-e"], { encoding: "utf8", env });
-  assert.notEqual(result.status, 0, "the low-disk build must be refused");
-  assert.match(result.stderr, /64,000,000,000|64000000000/);
-  assert.equal(existsSync(marker), false, "Dagger never started");
-  assert.equal(existsSync(path.join(dir, "lock")), false, "the admission releases the E2E lock");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Warning \[DOCKER_DISK_LOW\]: Docker has 63999998976 bytes free; recommended headroom is 64000000000 bytes/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"DOCKER_DISK_LOW".*"recorded":true/m);
+  assert.equal(readFileSync(marker, "utf8"), "ran");
+  assert.equal(existsSync(path.join(dir, "lock")), false, "the completed build releases the E2E lock");
 });
 
 test("mixed GHCR overlay still requires its one local build tag while cleanup retains the persistent builder", () => {

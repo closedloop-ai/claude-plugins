@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { alive, fixture, HAS_MAC_BASH32, pinMacBash, remoteConfig, startFleet, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 import { bindProvider, copyVibe } from '../../vibe/scripts/test-fixtures.mjs';
+import { assertPolicyAdvisory } from '../../vibe/scripts/policy-refusal-guard-test-support.mjs';
 
 /** A fleet fixture whose node runs capture-guard.mjs for real, with a capture worktree cloned from a bare origin. */
 function captureFixture() {
@@ -37,7 +38,7 @@ function captureFixture() {
   return { ...f, wt, spec, entries, git, bound, run: (args, env = {}) => f.run(args, { ...bound, ...env }) };
 }
 
-test('AC-3 a local --capture slot refuses a main ref already captured for the ticket before any slot or command', TIMEOUT, () => {
+test('AC-3 a local --capture warns on a repeated baseline and still checks slot load', TIMEOUT, () => {
   const f = captureFixture();
   const first = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch first-ran']);
   assert.equal(first.status, 0, first.stderr);
@@ -45,11 +46,17 @@ test('AC-3 a local --capture slot refuses a main ref already captured for the ti
   assert.deepEqual(f.entries().map((entry) => [entry.status, entry.main, entry.owner]), [['ok', true, 'w1 shots']]);
   const again = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch second-ran'],
     { FLEET_TEST_LOAD: '1000' });
-  assert.equal(again.status, 79, again.stderr);
-  assert.doesNotMatch(again.stderr, /load-check/, 'the guard refuses before the load check runs');
-  assert.match(again.stderr, /^capture-guard: refused: [0-9a-f]{40} is a main commit already captured for ISS-1; reuse that baseline\./);
-  assert.equal(existsSync(join(f.wt, 'second-ran')), false, 'a refused capture never runs');
-  assert.equal(f.entries().length, 1, 'a refused capture records nothing');
+  assert.equal(again.status, 4, again.stderr);
+  const repeated = /[0-9a-f]{40} is a main commit already captured for ISS-1/;
+  assertPolicyAdvisory(again.stderr, 'CAPTURE_LIMIT', repeated, /reuse the recorded main baseline/);
+  assert.match(again.stderr, /load-check: .*over the hard ceiling/);
+  assert.equal(existsSync(join(f.wt, 'second-ran')), false, 'the hard load ceiling still holds');
+  assert.deepEqual(f.entries().map(entry => entry.status), ['ok', 'failed']);
+  const retry = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch second-ran']);
+  assert.equal(retry.status, 0, retry.stderr);
+  assertPolicyAdvisory(retry.stderr, 'CAPTURE_LIMIT', repeated, /reuse the recorded main baseline/);
+  assert.ok(existsSync(join(f.wt, 'second-ran')));
+  assert.deepEqual(f.entries().map(entry => entry.status), ['ok', 'failed', 'ok']);
   const undeclared = f.run(['local', 'slot', 'heavy', 'w1 tests', f.wt, 'bash', '-c', 'touch undeclared-ran']);
   assert.equal(undeclared.status, 0, undeclared.stderr);
   assert.ok(existsSync(join(f.wt, 'undeclared-ran')), 'a slot without --capture is unchanged');
@@ -101,26 +108,23 @@ test('a local capture closes Codex positional prompt stdin and preserves explici
   }
 });
 
-test('AC-4 a remote --capture slot refuses an over-budget capture before the remote slot runs', TIMEOUT, () => {
+test('AC-4 a remote --capture reports a budget warning and runs the remote slot', TIMEOUT, () => {
   const f = captureFixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   const over = f.run(['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({ pages: 25, states: 10 }), 'bash', '-c', 'touch remote-ran']);
-  assert.equal(over.status, 79, over.stderr);
-  assert.match(over.stderr, /capture-guard: refused: 25 pages x 10 states is 250 shots, over the 240 shot budget for one capture/);
-  assert.equal(existsSync(join(f.wt, 'remote-ran')), false, 'a refused capture never reaches the remote slot');
-  const lastRemoteCall = readFileSync(join(f.root, 'ssh-args'), 'utf8');
-  assert.match(lastRemoteCall, /capture-guard\.mjs(?:\\)? facts/);
-  assert.doesNotMatch(lastRemoteCall, /slot-lock\.sh/);
-  const admitted = f.run(['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch remote-ran']);
-  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(over.status, 0, over.stderr);
+  assertPolicyAdvisory(over.stderr, 'CAPTURE_LIMIT', /25 pages x 10 states is 250 shots, over the 240 shot budget/, /capture only the reachable states/);
+  assert.match(readFileSync(join(f.root, 'ssh-args'), 'utf8'), /capture-guard\.mjs(?:\\)? mirror-main/);
   assert.ok(existsSync(join(f.wt, 'remote-ran')));
   assert.deepEqual(f.entries().map((entry) => [entry.status, entry.main]), [['ok', true]], 'the program ledger on the orchestrator host records the remote capture');
   assert.ok(Number.isInteger(f.entries()[0].seconds), 'the remote command time comes back');
   const rebaseline = f.run(['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'true']);
-  assert.equal(rebaseline.status, 79, rebaseline.stderr);
+  assert.equal(rebaseline.status, 0, rebaseline.stderr);
+  assertPolicyAdvisory(rebaseline.stderr, 'CAPTURE_LIMIT', /main commit already captured/, /reuse the recorded main baseline/);
+  assert.deepEqual(f.entries().map((entry) => entry.status), ['ok', 'ok']);
 });
 
-test('AC-4 a fleet capture records the seconds its command ran, and the measured rate refuses a later one over 20 minutes', { timeout: 40_000 }, () => {
+test('AC-4 a fleet capture records its run time and warns when the measured rate projects over 20 minutes', { timeout: 40_000 }, () => {
   const f = captureFixture();
   f.git(f.wt, 'checkout', '-q', '-b', 'feature');
   writeFileSync(join(f.wt, 'branch.txt'), 'branch\n');
@@ -132,9 +136,10 @@ test('AC-4 a fleet capture records the seconds its command ran, and the measured
   assert.equal(entry.status, 'ok');
   assert.ok(Number.isInteger(entry.seconds) && entry.seconds >= 6, `seconds recorded: ${entry.seconds}`);
   const longer = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({ ref: 'HEAD', pages: 21, states: 10 }), 'bash', '-c', 'touch longer-ran']);
-  assert.equal(longer.status, 79, longer.stderr);
-  assert.match(longer.stderr, /capture-guard: refused: 210 shots at \d+ s each is about \d+ minutes, over the 20 minute budget for one capture/);
-  assert.equal(existsSync(join(f.wt, 'longer-ran')), false);
+  assert.equal(longer.status, 0, longer.stderr);
+  assertPolicyAdvisory(longer.stderr, 'CAPTURE_LIMIT', /210 shots at \d+ s each is about \d+ minutes, over the 20 minute budget/, /capture only the reachable states/);
+  assert.ok(existsSync(join(f.wt, 'longer-ran')));
+  assert.deepEqual(f.entries().map((entry) => entry.status), ['ok', 'ok']);
 });
 
 async function sigtermLocalCapture(macBash) {
@@ -164,15 +169,18 @@ test('a SIGTERM to a --capture slot stops its command, frees the slot and record
 test('under macOS /bin/bash 3.2, a SIGTERM to a --capture slot stops its command, frees the slot and records the capture failed',
   { timeout: 40_000, skip: !HAS_MAC_BASH32 && 'needs macOS /bin/bash 3.2' }, () => sigtermLocalCapture(true));
 
-test('AC-3 AC-4 a fleet capture is overridden only by a ruling in the program rulings.md', { timeout: 30_000 }, () => {
+test('AC-3 AC-4 a fleet capture records an override only with a matching program ruling', { timeout: 30_000 }, () => {
   const f = captureFixture();
   assert.equal(f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'true']).status, 0);
   const repeat = f.spec({ override: { quote: 'retake the baseline capture' } });
-  const refusedRun = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', repeat, 'bash', '-c', 'true']);
-  assert.equal(refusedRun.status, 79, 'no rulings.md line yet');
+  const missingRuling = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', repeat, 'bash', '-c', 'true']);
+  assert.equal(missingRuling.status, 0, missingRuling.stderr);
+  assertPolicyAdvisory(missingRuling.stderr, 'CAPTURE_LIMIT', /no Ruling line naming ISS-1 matches the supplied quote/, /reuse the recorded main baseline/);
+  assert.equal(f.entries().at(-1).override, undefined);
   writeFileSync(join(f.orch, 'rulings.md'), '- Ruling 2026-11-13 (operator): "retake the baseline capture" ISS-1 capture-guard override: baseline\n');
   const allowed = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', repeat, 'bash', '-c', 'true']);
   assert.equal(allowed.status, 0, allowed.stderr);
+  assert.doesNotMatch(allowed.stderr, /CAPTURE_LIMIT/);
   assert.equal(f.entries().at(-1).override.rulings, 'rulings.md');
 });
 

@@ -208,6 +208,8 @@ const vitestJson = (name, status, file = wrappedFile) => JSON.stringify({
 
 test("ISS-14742 reads a Dagger assertion behind its exit line and rejects unrelated and infrastructure output", () => {
   assert.deepEqual(runProof(dagger(failed())), []);
+  assert.deepEqual(runProof(dagger([...failed("other suite > loading > hides the row", false), ...failed()])), [],
+    "the named assertion can follow another failing case");
   assert.match(runProof(dagger(failed("other suite > loading > hides the row"))).join("\n"), /does not prove the named Vitest assertion/);
   assert.match(runProof(dagger(["container image failed to start"])).join("\n"), /contains no Vitest case failure/);
   assert.deepEqual(runProof(failed().join("\n")), [], "plain Vitest frame");

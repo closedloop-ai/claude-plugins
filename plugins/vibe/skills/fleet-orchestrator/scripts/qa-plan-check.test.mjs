@@ -42,7 +42,7 @@ test('the command reports all unverified checkpoints and continues with the agen
   writeFileSync(plan, record([["C1", "AGENT_VERIFIED: compared with the reference"],
     ["C2", "whether the spacing looks right"], ["C3", "ask someone"], ["C4", ""], ["C5", "real device"]]));
   const unverified = spawnSync(process.execPath, [path.join(HERE, "qa-plan-check.mjs"), "--plan", plan], { cwd: dir, env: { ...process.env, HOME: dir }, encoding: "utf8" });
-  // ISS-15850: missing routing is reported without stopping the QA workflow.
+  // Missing routing is reported without stopping the QA workflow.
   assert.equal(unverified.status, 0, unverified.stderr);
   for (const finding of [/C2: a visual judgment/, /C3: no reason an agent cannot cover/, /C4: no Routing line/]) {
     assertPolicyAdvisory(unverified.stderr, "QA_ROUTING_UNVERIFIED", finding, /record agent evidence or the human-only reason/);

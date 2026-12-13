@@ -18,7 +18,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-15232: Compare branch and main failures by diagnostic or test identity, message, and occurrence count. Report new failures and record an advisory when the comparison cannot be verified.
 - ISS-14225: Create a preview using recorded remote validation for the exact published head when the local validation transaction is absent. Discover the proof checkout from the recorded fleet route.
 - ISS-14742: Bind wrapped and JSON test output to the exact failing case and discover test roots from the workspace configuration.
-- ISS-15850: Record missing process evidence as advisories and continue. Preserve partial cloud observations and recover missing outcomes on a subsequent validation request.
+- ISS-15850: Record missing process evidence, capture-budget findings, and low Docker build headroom as advisories and continue. Preserve partial cloud observations and recover missing outcomes on a subsequent validation request.
 - Fleet monitoring reads remote writer status across plugin updates and distinguishes actual test processes from commands that only mention tests.
 
 ### vibe v1.1.165

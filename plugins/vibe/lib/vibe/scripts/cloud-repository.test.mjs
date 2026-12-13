@@ -10,6 +10,7 @@ import { githubRepository } from './github-remote.mjs';
 import { LANE_DISCIPLINE, parseValidationResult, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief } from './cloud-worker.mjs';
 import { git, makeHome } from '../../../../vibe/skills/vibe/scripts/test-fixtures.mjs';
 import { bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -152,17 +153,27 @@ test('Codex cloud is refused without a Codex environment configured for the repo
   assert.deepEqual(calls[0].slice(0, 5), ['codex', 'cloud', 'exec', '--env', 'local-fork']);
 });
 
-test('a validation result must prove where it ran: a cloud session, the requested repository and the commit', () => {
-  const request = validation('/tmp/checkout', { repository: 'acme/LocalFork' });
+test('validation reports incomplete provenance and rejects conflicting repository and commit identities', (t) => {
+  const request = validation(checkout(t, 'https://github.com/acme/LocalFork'), { repository: 'acme/LocalFork' });
   assert.ok(validationBrief(request).includes(PROVENANCE_COMMAND), 'the brief has the cloud print its provenance');
   const line = (provenance) => `VIBE_VALIDATION_RESULT ${JSON.stringify({ commit: COMMIT, ...(provenance === undefined ? {} : { provenance }), lanes: [{ name: LANE.name, exitCode: 0 }], status: [] })}`;
   const cloud = { host: 'vm', remote: 'true', origin: 'git@github.com:Acme/LocalFork.git', commit: COMMIT };
   assert.deepEqual(parseValidationResult(line(cloud), request).provenance, { host: 'vm', remote: 'true', origin: cloud.origin, commit: COMMIT });
-  for (const [provenance, refusal] of [
-    [undefined, /reported no provenance; result refused/],
-    [{ ...cloud, remote: '' }, /reported no CLAUDE_CODE_REMOTE marker, so it did not run in a Claude cloud session; result refused/],
+  const stderr = capturePolicyStderr(t);
+  for (const [provenance, reason] of [
+    [undefined, /reported no provenance/],
+    [{ ...cloud, remote: '' }, /reported no CLAUDE_CODE_REMOTE marker/],
     [{ ...cloud, host: '' }, /reported no provenance host/],
-    [{ ...cloud, origin: 'https://github.com/acme/other' }, /ran in https:\/\/github\.com\/acme\/other, not acme\/LocalFork; result refused/],
+  ]) {
+    const report = parseValidationResult(line(provenance), request);
+    assert.equal(report.verification, 'unverified');
+    assert.equal(report.passed, false);
+    assert.deepEqual(report.lanes.map(lane => [lane.exitCode, lane.passed]), [[0, false]]);
+    assert.match(report.verificationReasons.join('\n'), reason);
+    assertPolicyAdvisory(stderr(), 'CLOUD_VALIDATION_UNVERIFIED', reason, /rerun the missing validation/);
+  }
+  for (const [provenance, refusal] of [
+    [{ ...cloud, origin: 'https://github.com/acme/other' }, /ran in https:\/\/github\.com\/acme\/other, not acme\/LocalFork/],
     [{ ...cloud, origin: '/srv/git/LocalFork.git' }, /ran in \/srv\/git\/LocalFork\.git, not acme\/LocalFork/],
     [{ ...cloud, commit: '182af94e9c6c3362f2eb8a1cc33f9ca55da6d0f7' }, /reported provenance commit 182af94e9c6c3362f2eb8a1cc33f9ca55da6d0f7, not a85ef364/],
   ]) {

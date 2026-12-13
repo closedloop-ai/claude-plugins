@@ -248,6 +248,9 @@ test("unsupported service shapes name the exact route and a service-free lint st
   assert.equal(lint.warning, undefined);
   assert.equal(unit.warning, undefined);
   assert.equal(unit.ciRuntime.services, false);
+  const [withoutRuntime] = resolve([{ name: "unit", command: "pnpm --filter=api test:unit" }], null);
+  assert.equal(withoutRuntime.ciRuntime, undefined);
+  assert.equal(withoutRuntime.warning, undefined, "an unrelated service step must not trigger a warning for this command");
 });
 
 test("a failed CI runtime does not stop subsequent lanes and releases its own service", t => {
@@ -274,7 +277,8 @@ test("interrupted CI streams retain timing and redact credentials in the publish
   const f = makeHome("cloud-ci-streams-");
   t.after(f.cleanup);
   const stdout = path.join(f.root, "lane.out"), stderr = path.join(f.root, "lane.err");
-  writeFileSync(stdout, "test: 1 passed, 0 failed; true\nprivate-fixture-password\n");
+  const ordinaryOutput = "test: 1 passed, 0 failed; CI=1 CI_ZERO=0 FEATURE=true NODE_ENV=test";
+  writeFileSync(stdout, ordinaryOutput + "\nprivate-fixture-password\n");
   writeFileSync(stderr, "secret-fixture-token\n");
   const clean = ciSecretRedactor({
     CI: "1", CI_ZERO: "0", FEATURE: "true", NODE_ENV: "test",
@@ -287,6 +291,7 @@ test("interrupted CI streams retain timing and redact credentials in the publish
   for (const file of ["0.stdout", "0.stderr", "0.json"]) {
     assert.doesNotMatch(readFileSync(path.join(directory, file), "utf8"), /private-fixture-password|secret-fixture-token/);
   }
-  assert.match(result.stdoutTail, /test: 1 passed, 0 failed; true/);
+  assert.equal(result.stdoutTail.split("\n")[0], ordinaryOutput);
+  assert.equal(readFileSync(path.join(directory, "0.stdout"), "utf8").split("\n")[0], ordinaryOutput);
   assert.equal(result.seconds, 12);
 });

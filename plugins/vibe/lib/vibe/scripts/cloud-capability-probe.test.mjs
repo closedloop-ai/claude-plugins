@@ -460,9 +460,9 @@ test("ISS-15030 AC-3 a cloud-capabilities validate request without repository ta
   assert.doesNotThrow(() => validateValidationRequest(request), "the header says repository is optional");
   assert.match(validationBrief(request), /cloud-capability-probe\.mjs/);
   const { abandonValidation } = await import("./cloud-worker.mjs");
-  // Abandoning the same request resolves its repository the same way and reaches the pin check, not the lane refusal.
+  // The same inferred repository is used to look up the exact request's task and reservation.
   await assert.rejects(abandonValidation({ ...request, claudeEnvironment: "env_01Fixture" }, { home: f.home, remote: () => { throw new Error("no remote call expected"); } }),
-    /requires a verified account and environment pin/);
+    /no cloud task exists to poll and no queue reservation holds this request/);
   const other = path.join(f.root, "other");
   checkout(other, "https://github.com/example-org/other-repo");
   assert.throws(() => validateValidationRequest({ ...request, worktree: other, commit: git(other, ["rev-parse", "HEAD"], f.home) }),
