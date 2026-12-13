@@ -72,7 +72,7 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   env.TMPDIR = path.join(realpathSync(f.root), "cloud-tmp");
   mkdirSync(env.TMPDIR);
   const runner = path.join(worktree, ".git", "cloud-validation-host.mjs");
-  for (const name of ["cloud-validation-host.mjs", "cloud-host-lifecycle.mjs", "cloud-redaction.mjs"]) {
+  for (const name of ["cloud-validation-host.mjs", "file-tail.mjs", "cloud-host-lifecycle.mjs", "cloud-redaction.mjs"]) {
     writeFileSync(path.join(worktree, ".git", name), readFileSync(new URL(name, import.meta.url)));
   }
   const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
