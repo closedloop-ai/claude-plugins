@@ -63,29 +63,49 @@ test("board status is readable while provider connections await probes", t => {
   assert.match(result.stdout, /^board: 0 writers/m);
 });
 
-test('AC 11 writer and fold read the tracker and refuse until each assigned ticket can start', t => {
+test('AC 11 writer and fold warn, record and proceed with unverified tracker status', t => {
   const dir = tempDir(t);
   placeLocal(t, dir, 'ISS-2');
   const file = path.join(dir, 'status-audit.json');
   const pull = { url: 'https://github.com/o/r/pull/7', state: 'OPEN' };
   const snapshot = (first, second, pr = pull) => writeFileSync(file, JSON.stringify({ prds: [{ children: [
-    { slug: 'ISS-1', status: first, pullRequests: [pr] }, { slug: 'ISS-2', status: second, pullRequests: [pr] },
+    ...(first ? [{ slug: 'ISS-1', status: first, pullRequests: [pr] }] : []),
+    { slug: 'ISS-2', status: second, pullRequests: [pr] },
   ] }] }));
   const start = () => run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--repo', 'o/r', '--pr', '7']);
   const fold = () => run([dir, 'unit', 'one', '--tickets', 'ISS-1,ISS-2', '--writer', 'w1']);
+  const board = () => JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  const warned = (result, slug, status) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, new RegExp(`^Warning \\[ASSIGNMENT_STATUS_UNVERIFIED\\]: ${slug} is ${status}.*IN_PROGRESS`, 'm'));
+    const last = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').at(-1);
+    assert.match(JSON.parse(last).found, new RegExp(`^${slug} is ${status}`));
+    assert.equal(JSON.parse(last).code, 'ASSIGNMENT_STATUS_UNVERIFIED');
+  };
+  // The 2026-12-11 advisory ruling replaces the old tracker admission failures.
+  snapshot(null, 'IN_PROGRESS');
+  warned(start(), 'ISS-1', 'unread');
+  assert.deepEqual(board().writers.w1.tickets, ['ISS-1']);
   for (const status of ['TRIAGE', 'BACKLOG', 'TODO', 'BLOCKED']) {
     snapshot(status, 'IN_PROGRESS');
-    assert.match(start().stderr, new RegExp('ISS-1.*' + status + '.*IN_PROGRESS'));
+    warned(start(), 'ISS-1', status);
   }
   snapshot('IN_REVIEW', 'TODO', { ...pull, state: 'CLOSED' });
-  assert.match(start().stderr, /ISS-1.*IN_REVIEW.*IN_PROGRESS/);
+  warned(start(), 'ISS-1', 'IN_REVIEW');
   snapshot('IN_REVIEW', 'TODO', { ...pull, url: 'https://github.com/other/r/pull/8' });
-  assert.equal(start().status, 0);
-  assert.match(fold().stderr, /ISS-2.*TODO.*IN_PROGRESS/);
+  assert.doesNotMatch(start().stderr, /ASSIGNMENT_STATUS_UNVERIFIED/);
+  const boardFile = path.join(dir, 'board.json');
+  const beforeFold = readFileSync(boardFile, 'utf8');
+  warned(fold(), 'ISS-2', 'TODO');
+  assert.deepEqual(board().units.one.tickets, ['ISS-1', 'ISS-2']);
+  writeFileSync(boardFile, beforeFold);
   snapshot('IN_PROGRESS', 'IN_REVIEW', { ...pull, state: 'MERGED' });
-  assert.match(fold().stderr, /ISS-2.*IN_REVIEW.*IN_PROGRESS/);
+  warned(fold(), 'ISS-2', 'IN_REVIEW');
+  writeFileSync(boardFile, beforeFold);
   snapshot('IN_PROGRESS', 'IN_REVIEW');
-  assert.equal(fold().status, 0);
+  const admitted = fold();
+  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.doesNotMatch(admitted.stderr, /ASSIGNMENT_STATUS_UNVERIFIED/);
   for (const status of ['TRIAGE', 'BACKLOG', 'TODO']) {
     snapshot('IN_PROGRESS', status);
     const line = new RegExp('^TICKET-NOT-IN-PROGRESS ISS-2 ' + status, 'm');
@@ -94,9 +114,9 @@ test('AC 11 writer and fold read the tracker and refuse until each assigned tick
     assert.match(audit.stdout, line);
   }
   rmSync(file);
-  assert.match(start().stderr, /ISS-1.*unread.*IN_PROGRESS/);
+  warned(start(), 'ISS-1', 'unread');
   writeFileSync(file, "{");
-  assert.match(start().stderr, /ISS-1.*unread.*IN_PROGRESS/);
+  warned(start(), 'ISS-1', 'unread');
   assert.equal(run([dir, 'retire', 'w1', '--reason', 'work ended']).status, 0);
   snapshot('BACKLOG', 'TODO');
   assert.doesNotMatch(run([dir, 'status', '--pushed', 'w1=abc']).stdout, /TICKET-NOT-IN-PROGRESS/);
@@ -357,7 +377,7 @@ test('a separate writer can cite a complete operator ruling line for its ticket'
   assert.equal(withoutLocator.status, 0, withoutLocator.stderr);
 });
 
-test('DT 08 AC-8 refuses overlapping board admission, records a separate reason, and allows a fold', (t) => {
+test('DT 08 AC-8 advises on overlapping board admission, records a separate reason, and allows a fold', (t) => {
   for (const kind of ['files', 'surfaces', 'collisions', 'historyFiles', 'prd']) {
     const dir = tempDir(t, { initializedRulings: true });
     placeLocal(t, dir, 'ISS-2');
@@ -368,25 +388,27 @@ test('DT 08 AC-8 refuses overlapping board admission, records a separate reason,
     writeFileSync(candidates, JSON.stringify({ tickets, collisions: kind === 'collisions' ? [{ a: 'ISS-1', b: 'ISS-2' }] : [] }));
     assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-1', '--writer', 'primary']).status, 0);
     const second = [dir, 'writer', 'other', '--tickets', 'ISS-2', '--candidates', candidates];
-    const denied = run(second);
-    assert.equal(denied.status, 2);
-    assert.match(denied.stderr, /fold into unit sessions/i);
-    if (kind === 'files') {
-      const first = run([dir, 'unit', 'sessions', '--tickets', 'ISS-1', '--candidates', candidates]);
-      assert.equal(first.status, 0, first.stderr);
-      const refresh = path.join(dir, 'partial.json');
-      writeFileSync(refresh, JSON.stringify({ tickets: [{ slug: 'ISS-2', repo: 'a/b' }] }));
-      assert.match(run([dir, 'writer', 'other', '--tickets', 'ISS-2', '--candidates', refresh]).stderr, /fold into unit sessions/);
-      const brief = path.join(dir, 'first-turn.md');
-      writeFileSync(brief, '$vibe ISS-2\nImplement this ticket.');
-      const launch = spawnSync('bash', [path.join(HERE, 'fleet.sh'), dir, 'local', 'session', 'turn', 'other',
-        '--ticket', 'ISS-2', '--prompt-file', brief, '--cwd', path.join(dir, 'future'), '--model', 'test-model', '--effort', 'high'], { encoding: 'utf8' });
-      assert.notEqual(launch.status, 0);
-      assert.match(launch.stderr, /fold into unit sessions/);
-      assert.equal(existsSync(path.join(dir, 'sessions', 'other.json')), false);
-    }
-    assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-2', '--candidates', candidates]).status, 0, 'folding is allowed');
     const boardFile = path.join(dir, 'board.json');
+    const before = readFileSync(boardFile, 'utf8');
+    // The 2026-12-11 advisory ruling replaces the previous overlap refusal.
+    const warned = run(second);
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.match(warned.stderr, /^Warning \[ASSIGNMENT_OVERLAP_UNVERIFIED\]: .*fold into unit sessions/m);
+    assert.match(warned.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"ASSIGNMENT_OVERLAP_UNVERIFIED".*"recorded":true/m);
+    assert.deepEqual(JSON.parse(readFileSync(boardFile, 'utf8')).writers.other.tickets, ['ISS-2']);
+    writeFileSync(boardFile, before);
+    if (kind === 'files') {
+      const incomplete = JSON.parse(before);
+      delete incomplete.surfaces['ISS-2'];
+      writeFileSync(boardFile, JSON.stringify(incomplete));
+      const missing = run([dir, 'writer', 'other', '--tickets', 'ISS-2']);
+      assert.equal(missing.status, 0, missing.stderr);
+      assert.match(missing.stderr, /check overlap of ISS-2 and ISS-1 with --candidates/);
+      const saved = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').at(-1);
+      assert.match(JSON.parse(saved).found, /check overlap of ISS-2 and ISS-1/);
+      assert.deepEqual(JSON.parse(readFileSync(boardFile, 'utf8')).writers.other.tickets, ['ISS-2']);
+      writeFileSync(boardFile, before);
+    }
     const unmatched = () => {
       const before = readFileSync(boardFile, 'utf8');
       const result = run([...second, '--separate-reason', 'Separate release date']);
@@ -406,6 +428,8 @@ test('DT 08 AC-8 refuses overlapping board admission, records a separate reason,
     assert.doesNotMatch(verified.stderr, /SEPARATE_REASON_UNMATCHED/);
     const saved = JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1);
     assert.deepEqual([saved.reason, saved.source.source, saved.unverified], ['Separate release date', 'chat', undefined]);
+    writeFileSync(boardFile, before);
+    assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-2', '--candidates', candidates]).status, 0, 'folding is allowed');
   }
 });
 
@@ -488,13 +512,17 @@ test('DT 09 AC-9 concurrent owners cannot both claim an unowned ticket', async t
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'))).duties.monitor.owner, 'independent');
 });
 
-test('F05 an active standalone legacy PR needs ticket reconciliation before another writer starts', t => {
+test('F05 an active standalone legacy PR warns that its tickets need reconciliation', t => {
   const dir = tempDir(t);
   const state = path.join(dir, 'board.json');
   const board = JSON.parse(readFileSync(state));
   board.writers.legacy = { repo: 'o/r', pr: '123' };
   writeFileSync(state, JSON.stringify(board));
-  assert.match(run([dir, 'writer', 'next', '--tickets', 'ISS-1', '--repo', 'o/r']).stderr, /reconcile the tickets of writer legacy/);
+  const result = run([dir, 'writer', 'next', '--tickets', 'ISS-1', '--repo', 'o/r']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^Warning \[ASSIGNMENT_OVERLAP_UNVERIFIED\]: reconcile the tickets of writer legacy/m);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY \{.*"recorded":true/m);
+  assert.deepEqual(JSON.parse(readFileSync(state)).writers.next.tickets, ['ISS-1']);
 });
 
 test('scope delivery accepts stale loaded instructions and warns, records and delivers a brief naming deleted plugin scripts', (t) => {

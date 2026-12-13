@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { markdownTextBlocks } from "../../vibe/scripts/markdown-blocks.mjs";
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
+import { fencedLineRanges, markdownTextBlocks } from "../../vibe/scripts/markdown-blocks.mjs";
 import { isAgentAttribution, readOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -40,13 +41,17 @@ function* rulingSkills(ruling) {
 }
 
 const IDS_MARKER = /^\s*<!-- vibe-skill-ids: (.*?) -->\s*$/;
+const CAPTURE_MARKER = /^<!-- vibe-skill-ids-for: ([a-f0-9]{64}) (.*?) -->$/;
 const QUALIFIED_ID = new RegExp(`^${QUALIFIED_SKILL}$`);
 
 function recordedIds(line) {
   const match = IDS_MARKER.exec(line ?? "");
-  if (!match) return null;
+  return match ? parseIds(match[1]) : null;
+}
+
+function parseIds(value) {
   try {
-    const ids = JSON.parse(match[1]);
+    const ids = JSON.parse(value);
     if (Array.isArray(ids) && ids.every(id => typeof id === "string" && QUALIFIED_ID.test(id))) return ids;
   } catch { /* An unfinished metadata line grants no skills. */ }
   return [];
@@ -69,12 +74,45 @@ function legacyIds({ raw, visible }) {
   return [...new Set(rulingSkills(ruling))];
 }
 
-/** Read approved skill IDs from ruling metadata. Older unannotated records remain readable during migration. */
+function rulingKey(entry) {
+  return createHash("sha256").update(entry).digest("hex");
+}
+
+function capturedIds(lines) {
+  const records = new Map();
+  const fences = fencedLineRanges(lines.join("\n"));
+  for (const [index, line] of lines.entries()) {
+    if (fences.some(([from, to]) => index >= from && index < to)) continue;
+    const match = CAPTURE_MARKER.exec(line);
+    if (match && !records.has(match[1])) records.set(match[1], parseIds(match[2]));
+  }
+  return records;
+}
+
+/** Read approved IDs first. Unannotated legacy records remain readable during migration. */
 export function* approvedRulingSkillIds(source) {
   const lines = source.split(/\r\n|\n|\r/);
+  const captured = capturedIds(lines);
   for (const record of operatorRecords(source, lines)) {
-    yield* recordedIds(lines[record.line + 1]) ?? legacyIds(record);
+    yield* captured.get(rulingKey(record.raw)) ?? recordedIds(lines[record.line + 1]) ?? legacyIds(record);
   }
+}
+
+/** Append structured IDs for a verified answer. The key keeps the receipt tied to that exact ruling across appends. */
+export function captureRulingSkillIds(file, lineNumber, answer) {
+  const lines = readFileSync(file, "utf8").split(/\r\n|\n|\r/);
+  const entry = lines[lineNumber - 1];
+  const record = entry && operatorRecords(entry, [entry]).next().value;
+  if (!record || readOperatorRuling(entry).ruling?.quote !== answer) return;
+  const ids = legacyIds(record);
+  if (!ids.length) return;
+  const key = rulingKey(entry);
+  if (capturedIds(lines).has(key)) return;
+  appendFileSync(file, `\n<!-- vibe-skill-ids-for: ${key} ${JSON.stringify(ids)} -->\n`);
+}
+
+function skillIdsMarker(ids) {
+  return `<!-- vibe-skill-ids: ${JSON.stringify(ids)} -->`;
 }
 
 /** Annotate older operator records without changing the human-readable ruling or a recorded answer. */
@@ -82,10 +120,11 @@ export function migrateRulingSkillIds(source) {
   const newline = source.match(/\r\n|\n|\r/)?.[0] ?? "\n";
   const lines = source.split(/\r\n|\n|\r/);
   const annotations = new Map();
+  const captured = capturedIds(lines);
   for (const record of operatorRecords(source, lines)) {
-    if (recordedIds(lines[record.line + 1]) !== null) continue;
+    if (captured.has(rulingKey(record.raw)) || recordedIds(lines[record.line + 1]) !== null) continue;
     const ids = legacyIds(record);
-    if (ids.length) annotations.set(record.line, `<!-- vibe-skill-ids: ${JSON.stringify(ids)} -->`);
+    if (ids.length) annotations.set(record.line, skillIdsMarker(ids));
   }
   return lines.flatMap((line, index) => annotations.has(index) ? [line, annotations.get(index)] : [line]).join(newline);
 }

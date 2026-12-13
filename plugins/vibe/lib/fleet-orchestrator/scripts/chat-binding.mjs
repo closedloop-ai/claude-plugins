@@ -18,7 +18,8 @@
 // program's lock file, created exclusively, so of two chats claiming one
 // program at the same moment exactly one wins and the other gets HELD. A lock
 // whose owning process has exited is reclaimed. A claim whose holder has since
-// bound another program is stale and is replaced. A chat taken over keeps a
+// bound another program is stale and is replaced. A resumable chat keeps its binding
+// after its holders exit, but yields the claim to a new chat. A chat taken over keeps a
 // note under fleet-binding/taken/, so its scripts given the home path are
 // refused (TAKEN-OVER) instead of resolving `current`. The chat is the harness
 // conversation (harness-identity.mjs for a command; a hook passes its event's
@@ -35,6 +36,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { processStartStatus, readProcessStart } from "../../../shared/process-identity.mjs";
 import { harnessActor } from "../../vibe/scripts/harness-identity.mjs";
 
 const CHAT = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -219,8 +221,8 @@ function takenFile(chat, env) {
 }
 
 /**
- * `{ chat, home, program, takenBy, at }` when another chat took `chat`'s program, still holds it, and `chat` has
- * bound nothing since, else null.
+ * A takeover record while the taker owns the claim. An automatically displaced chat keeps
+ * the record until it binds again, even if the taker later leaves the program.
  */
 export function takenOver(chat, env = process.env) {
   if (!validChat(chat)) return null;
@@ -232,7 +234,8 @@ export function takenOver(chat, env = process.env) {
   }
   if (record?.chat !== chat || typeof record.home !== "string" || typeof record.program !== "string"
     || (Object.hasOwn(record, "homeId") && !HOME_ID.test(record.homeId))) return null;
-  return claimForRecord(record, env)?.chat === record.takenBy ? record : null;
+  if (record.replacedEnded === true) return chatBinding(chat, env) ? null : record;
+  return claimedBinding(record, env)?.chat === record.takenBy ? record : null;
 }
 
 function claimsDir(env) {
@@ -355,6 +358,11 @@ function claimHolder(home, program, env) {
 }
 
 function claimForRecord(record, env) {
+  const holder = claimedBinding(record, env);
+  return holder && bindingHolderStatus(holder.binding) !== "gone" ? holder : null;
+}
+
+function claimedBinding(record, env) {
   const claim = readBindingFile(recordedClaim(record, env));
   if (!claim) return null;
   const binding = readBindingFile(bindingFile(claim.chat, env));
@@ -388,6 +396,63 @@ function releaseClaim(file, chat) {
   if (readBindingFile(file)?.chat === chat) unlinkSync(file);
 }
 
+/** A complete native process snapshot, or null when ownership is unreadable. */
+function claudeHolderSnapshot(directory) {
+  try {
+    const byChat = new Map();
+    for (const name of readdirSync(directory).filter(name => /^\d+\.json$/.test(name))) {
+      const file = path.join(directory, name);
+      let holder;
+      try {
+        if (!lstatSync(file).isFile()) return null;
+        holder = JSON.parse(readFileSync(file, "utf8"));
+      } catch (error) {
+        if (error.code === "ENOENT") continue; // The native registry removes receipts during exit.
+        return null;
+      }
+      if (!validChat(holder?.sessionId)) return null;
+      if (!byChat.has(holder.sessionId)) byChat.set(holder.sessionId, []);
+      const valid = holder.pidDomain === process.platform && `${holder.pid}.json` === name &&
+        Number.isSafeInteger(holder.pid) && holder.pid > 1 && typeof holder.procStart === "string" &&
+        /^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(holder.procStart);
+      byChat.get(holder.sessionId).push(valid ? { pid: holder.pid, start: holder.procStart.replace(/ +/g, " ") } : {});
+    }
+    return byChat;
+  } catch {
+    return null;
+  }
+}
+
+function claudeRegistry(env) {
+  return path.resolve(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), ".claude"), "sessions");
+}
+
+/** Compare with Claude's UTC birth times even when the invoking shell uses a different timezone. */
+function claudeProcessStatus(holder) {
+  return processStartStatus(holder?.pid, holder?.start, {
+    startOf: pid => readProcessStart(pid, { env: { ...process.env, TZ: "UTC" } })?.replace(/ +/g, " "),
+  });
+}
+
+function claudeBindingEvidence(chat, directory, snapshot = claudeHolderSnapshot(directory)) {
+  const holders = snapshot?.get(chat)?.filter(holder => claudeProcessStatus(holder) === "live");
+  return holders?.length ? { directory, holders } : undefined;
+}
+
+/** Classify the binding independently of whether the chat's transcript can still be resumed. */
+function bindingHolderStatus(binding) {
+  const evidence = binding.claude;
+  if (!evidence) return "held";
+  if (typeof evidence.directory !== "string" || !Array.isArray(evidence.holders) || !evidence.holders.length) return "ambiguous";
+  const recorded = evidence.holders.map(claudeProcessStatus);
+  if (recorded.every(status => status === "live")) return "held";
+  const snapshot = claudeHolderSnapshot(evidence.directory);
+  const current = snapshot?.get(binding.chat) ?? [];
+  // A resumed chat may have an entirely different set of holder processes.
+  return snapshot && recorded.every(status => status === "dead") && current.every(holder => claudeProcessStatus(holder) === "dead")
+    ? "gone" : "ambiguous";
+}
+
 /**
  * Binds `chat` to `program` in `home`; returns the other chats it was taken from. A null chat binds nothing.
  * Throws `HELD ...` when another chat holds the program, unless `takeover`. The check and every write run under
@@ -402,16 +467,20 @@ export function bindChat(chat, home, program, env = process.env, { now = new Dat
   const homeId = ensureHomeKey(realHome, env);
   const location = { home: resolved, realHome, program, homeId };
   const bound = withProgramLock(location, env, () => {
-    const others = heldAgainst(chat, location, env, { now, takeover, onTakeover });
-    // Order matters if this process dies between writes: each chat taken over loses its binding (and gets its note)
-    // before the claim changes hands, and the claim is written before this chat's binding, so a crash leaves at
-    // worst a program nobody holds, never a binding beside another chat's claim.
+    const { others, replacedEnded } = heldAgainst(chat, location, env, { now, takeover, onTakeover });
+    // A displaced chat loses its binding before the claim changes hands. Write the note first
+    // so a crash after removing an ended chat's binding cannot make it fall through to current.
     for (const other of others) {
       const record = chatBinding(other, env);
-      if (sameProgram(record, location, env)) unlinkSync(bindingFile(other, env));
-      writeAtomic(takenFile(other, env), `${JSON.stringify({ chat: other, ...location, takenBy: chat, at: now.toISOString() })}\n`);
+      if (!sameProgram(record, location, env)) continue;
+      const note = `${JSON.stringify({ chat: other, ...location, takenBy: chat, at: now.toISOString(),
+        ...(replacedEnded ? { replacedEnded: true } : {}) })}\n`;
+      if (replacedEnded) writeAtomic(takenFile(other, env), note);
+      unlinkSync(bindingFile(other, env));
+      if (!replacedEnded) writeAtomic(takenFile(other, env), note);
     }
-    const record = `${JSON.stringify({ chat, ...location, boundAt: now.toISOString() })}\n`;
+    const claude = env.CLAUDE_CODE_SESSION_ID === chat && commandChat(env) === chat ? claudeBindingEvidence(chat, claudeRegistry(env)) : undefined;
+    const record = `${JSON.stringify({ chat, ...location, boundAt: now.toISOString(), claude })}\n`;
     writeAtomic(recordedClaim(location, env), record);
     writeAtomic(file, record);
     try { unlinkSync(takenFile(chat, env)); } catch {}
@@ -565,13 +634,16 @@ function writeAtomic(file, text) {
 }
 
 /** Removes `chat`'s binding and its claim; returns the binding it had, or null. */
-export function unbindChat(chat, env = process.env, record = chatBinding(chat, env)) {
+export function unbindChat(chat, env = process.env, record = chatBinding(chat, env), confirm = () => true) {
   if (!record) return null;
   const removed = withProgramLock(record, env, () => {
     // Read again under the lock, since a takeover may have removed the binding. The binding goes before the claim,
     // so a crash between them leaves a stale claim, never an unclaimed binding.
     const current = chatBinding(chat, env);
     if (!sameProgram(current, record, env) || current.boundAt !== record.boundAt) return null;
+    if (!confirm(current)) return null;
+    const confirmed = chatBinding(chat, env);
+    if (!sameProgram(confirmed, current, env) || confirmed.boundAt !== current.boundAt) return null;
     unlinkSync(bindingFile(chat, env));
     releaseClaim(recordedClaim(record, env), chat);
     return record;
@@ -581,12 +653,49 @@ export function unbindChat(chat, env = process.env, record = chatBinding(chat, e
 }
 
 /** Remove confirmed-ended chats and orphaned claims across homes. Idle transcripts can still belong to live chats. */
-export function pruneChatBindings(endedChats, env = process.env) {
+export function pruneChatBindings(endedChats, env = process.env, { automatic = false } = {}) {
   const ended = new Set(endedChats);
   if ([...ended].some((chat) => !validChat(chat))) throw new Error("Expected confirmed-ended chat IDs");
   const removed = [];
   for (const chat of ended) {
     if (unbindChat(chat, env)) removed.push(chat);
+  }
+  const ambiguous = [];
+  if (automatic) {
+    const directory = claudeRegistry(env);
+    const observed = claudeHolderSnapshot(directory);
+    for (const name of listDir(bindingDir(env))) {
+      if (!name.endsWith(".json")) continue;
+      const chat = name.slice(0, -5);
+      const record = chatBinding(chat, env);
+      if (ended.has(chat) || !record) continue;
+      if (!record.claude) {
+        // Older bindings gain evidence when the monitor observes their chat running.
+        const claude = claudeBindingEvidence(chat, directory, observed);
+        if (claude) withProgramLock(record, env, () => {
+          const current = chatBinding(chat, env);
+          if (sameProgram(current, record, env) && current.boundAt === record.boundAt && !current.claude) {
+            writeAtomic(bindingFile(chat, env), `${JSON.stringify({ ...current, claude })}\n`);
+          }
+        });
+        continue;
+      }
+      if (bindingHolderStatus(record) === "held") continue;
+      const confirmed = unbindChat(chat, env, record, current => {
+        const status = bindingHolderStatus(current);
+        if (status === "ambiguous") ambiguous.push(chat);
+        if (status !== "gone") return false;
+        const transcript = claudeTranscriptTime(chat, path.join(path.dirname(current.claude.directory), "projects"));
+        if (transcript !== null) {
+          if (transcript === undefined) ambiguous.push(chat);
+          return false;
+        }
+        const latest = bindingHolderStatus(current);
+        if (latest !== "gone") ambiguous.push(chat);
+        return latest === "gone";
+      });
+      if (confirmed) removed.push(chat);
+    }
   }
   let claims = 0;
   for (const name of listDir(claimsDir(env))) {
@@ -602,7 +711,7 @@ export function pruneChatBindings(endedChats, env = process.env) {
       claims++;
     });
   }
-  return { bindings: removed, orphanedClaims: claims };
+  return { bindings: removed, orphanedClaims: claims, ...(automatic ? { ambiguous } : {}) };
 }
 
 /**
@@ -687,11 +796,11 @@ export function restoreBinding(snapshot, env = process.env) {
   });
 }
 
-/** The home a chat works in: FLEET_HOME when set, else its binding's home, else ~/fleet-orchestrator. */
+/** A chat's fleet home comes from FLEET_HOME, its binding or takeover record, then the default home. */
 export function chatHome(chat, env = process.env) {
   if (env.FLEET_HOME) return path.resolve(env.FLEET_HOME);
-  const binding = chatBinding(chat, env);
-  const home = binding && bindingHome(binding);
+  const location = chatBinding(chat, env) ?? takenOver(chat, env);
+  const home = location && bindingHome(location);
   if (home && isDir(path.join(home, "programs"))) return path.resolve(home);
   return path.join(env.HOME || os.homedir(), "fleet-orchestrator");
 }
@@ -708,7 +817,9 @@ export function programFor(home, chat, env = process.env) {
     return { program: canonicalProgram(resolved, binding.program), source: "bound" };
   }
   const taken = takenOver(chat, env);
-  if (bindingInHome(taken, resolved)) return { program: null, current: taken.program, owners: [taken.takenBy] };
+  if (bindingInHome(taken, resolved)) {
+    return { program: null, current: taken.program, owners: programHolders(resolved, taken.program, chat, env) };
+  }
   const current = currentProgram(resolved);
   if (!current) return { program: null, current: null };
   const owners = programHolders(resolved, current, chat, env);
@@ -724,46 +835,55 @@ export function currentProgram(home) {
 
 /** The other chats holding `program` in `home`; throws `HELD ...` when there are any and `takeover` is not set. */
 export function refuseHeld(chat, home, program, env = process.env, { now = new Date(), takeover = false, onTakeover } = {}) {
-  return heldAgainst(chat, { home, program }, env, { now, takeover, onTakeover });
+  const { others, replacedEnded } = heldAgainst(chat, { home, program }, env, { now, takeover, onTakeover });
+  return replacedEnded ? [] : others;
 }
 
 function heldAgainst(chat, location, env, { now, takeover, onTakeover }) {
-  const holder = claimForRecord(location, env);
+  const holder = claimedBinding(location, env);
   const others = holder && holder.chat !== chat ? [holder.chat] : [];
+  if (!others.length) return { others, replacedEnded: false };
+  if (bindingHolderStatus(holder.binding) === "gone") return { others, replacedEnded: true };
   const { program } = location;
-  if (others.length === 0) return others;
   const holders = describeHolders(others, env, now);
   // Ownership check (orchestrator ruling 2026-12-11): name the holder and offer one explicit takeover, which is recorded.
   if (takeover) onTakeover?.({ home: location.home, program, holders });
   else throw new Error(`HELD ${program} is bound to ${holders}. Pass --takeover only if that chat has finished; it is then told it has no program, and its scripts given the home path are refused`);
-  return others;
+  return { others, replacedEnded: false };
 }
 
 /** Each holder chat, when it bound and, for a Claude Code chat, when its transcript was last written and whether it looks finished. */
 function describeHolders(others, env, now = new Date()) {
   return others.map((other) => {
-    const boundAt = chatBinding(other, env)?.boundAt ?? "an unknown time";
-    const written = claudeTranscriptTime(other, env);
-    if (written === null) return `chat ${other} (bound ${boundAt})`;
+    const binding = chatBinding(other, env);
+    const boundAt = binding?.boundAt ?? "an unknown time";
+    const projects = path.join(path.dirname(binding?.claude?.directory ?? claudeRegistry(env)), "projects");
+    const written = claudeTranscriptTime(other, projects);
+    if (!written) return `chat ${other} (bound ${boundAt})`;
     const stale = now.getTime() - written.getTime() > STALE_TRANSCRIPT_MS ? "; it looks stale" : "";
     return `chat ${other} (bound ${boundAt}; its transcript was last written ${written.toISOString()}${stale})`;
   }).join(" and ");
 }
 
-/** When the Claude Code transcript of `chat` was last written (~/.claude/projects/<project>/<chat>.jsonl), or null. */
-function claudeTranscriptTime(chat, env) {
-  const projects = path.join(env.HOME || os.homedir(), ".claude", "projects");
+/** Transcript mtime, null if absent, or undefined if the native project directory cannot be read. */
+function claudeTranscriptTime(chat, projects) {
+  let entries;
+  try { entries = readdirSync(projects, { withFileTypes: true }); }
+  catch (error) { return error.code === "ENOENT" ? null : undefined; }
+  const name = `${chat}.jsonl`;
   try {
-    for (const project of readdirSync(projects)) {
-      const file = path.join(projects, project, `${chat}.jsonl`);
-      if (existsSync(file)) return statSync(file).mtime;
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const project = path.join(projects, entry.name);
+      if (readdirSync(project).includes(name)) return statSync(path.join(project, name)).mtime;
     }
-  } catch {}
+  } catch { return undefined; }
   return null;
 }
 
 /** The line telling a chat with no program of its own how to bind one. */
 export function unboundLine(home, resolved, env = process.env) {
+  if (!resolved.owners.length) return `UNBOUND: this chat no longer holds ${resolved.current}. Run fleet-home.mjs resume ${resolved.current} or start a new program`;
   return `UNBOUND: this chat has no fleet program in ${home}; its current program ${resolved.current} is bound to ${describeHolders(resolved.owners, env)}. If that chat has finished, take the program over with fleet-home.mjs resume ${resolved.current} --takeover; otherwise start your own with fleet-home.mjs start <slug>. Write no program state before either`;
 }
 

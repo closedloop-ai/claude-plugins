@@ -17,6 +17,8 @@
 // writers found a half-fixed thread, six broken tests and a 10 s per insert trigger behind "done" claims.
 // `last` prints the thread's status line and its last <n> agent messages (default 1).
 // The state file is the one codex-fleet-monitor reads for a `local|remote <name>` session line.
+import { localPlanFiles } from "../../vibe/scripts/session-plan.mjs";
+import { fencedLineRanges } from "../../../lib/vibe/scripts/markdown-blocks.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { assertRecoveryWorktree, followSessionWork } from "../../vibe/scripts/vibe-session-worktrees.mjs";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -647,8 +649,33 @@ async function interruptSession(client, options, state, { wait = delay, attempts
  */
 export const ORCHESTRATOR_PROVENANCE = 'From the fleet orchestrator, not the operator: its own directions are operational and are recorded as `(orchestrator)`, never as a human ruling; only operator words it quotes, with their source, are rulings.';
 
+/** Choose the first phase with unfinished task checkboxes in the session's bound plan. */
+function nextPlanPhase(worktree, ticket, previous) {
+  const file = previous?.ticket === ticket && previous?.file ? previous.file : localPlanFiles(worktree).at(-1);
+  if (!file) return null;
+  const fullPath = resolve(worktree, file);
+  if (!lstatSync(fullPath).isFile()) return null;
+  const text = readFileSync(fullPath, 'utf8');
+  const fences = fencedLineRanges(text);
+  let phase = null;
+  let phased = false;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (fences.some(([from, to]) => index >= from && index < to)) continue;
+    const heading = /^ {0,3}#{1,6}\s+(Phase\s+\d+\b.*)$/i.exec(line);
+    if (heading) {
+      phase = heading[1].trim();
+      phased = true;
+    } else if (/^ {0,3}#{1,3}\s/.test(line)) {
+      phase = null;
+    } else if (phase && /^\s*[-*+]\s+\[ \]/.test(line)) {
+      return { file, ticket, phase };
+    }
+  }
+  return phased ? { file, ticket, phase: null } : null;
+}
+
 /** Bind the private brief to this writer's session and the program supplied by its fleet launcher. */
-export function fleetBrief(prompt, options, saved) {
+export function fleetBrief(prompt, options, saved, plan) {
   const { program, remoteHost } = options.fleetContext;
   const worktree = saved?.cwd ?? options.cwd;
   const record = worktree && existsSync(worktree) ? readSessionRecord(worktree) : null;
@@ -663,6 +690,8 @@ export function fleetBrief(prompt, options, saved) {
     ticket && `Ticket: ${ticket}`,
     worktree && `Worktree: ${worktree}`,
     branch && `Branch: ${branch}`,
+    plan && `Bound plan: ${plan.file}`,
+    plan?.phase && `Next unfinished phase: ${plan.phase}. It bounds the work only when the brief asks to build from the plan.`,
   ].filter(Boolean).map(line => line.replace(/[\r\n]/g, ' '));
   return `${prompt.trimEnd()}\n\n${context.join('\n')}`;
 }
@@ -918,7 +947,8 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
   }
   const replacement = { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox,
     ticket: saved.ticket, threadId: journal.threadId, loadedSkill: journal.loadedSkill,
-    turns: [{ turnId: turn.id, kind: "turn", promptFile: journal.promptFile }] };
+    turns: [{ turnId: turn.id, kind: "turn", promptFile: journal.promptFile }],
+    ...(journal.dispatchPlan !== undefined ? { dispatchPlan: journal.dispatchPlan } : {}) };
   saveState(options.stateDir, options.name, replacement);
   if (saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);
   rmSync(file);
@@ -973,7 +1003,22 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   }
   const promptFile = resolve(options.promptFile);
   if (options.command === 'turn') nextState(saved, options); // validate identity/options before queue persistence
-  if (options.fleetContext && (options.command === 'turn' || fresh) && !isSkillReload(prompt)) prompt = fleetBrief(prompt, options, saved);
+  let plan;
+  if (options.fleetContext && (options.command === 'turn' || fresh) && !isSkillReload(prompt)) {
+    const worktree = saved?.cwd ?? options.cwd;
+    const ticket = briefTicket(prompt) ?? options.ticket ?? saved?.ticket;
+    if (worktree && existsSync(worktree) && readSessionRecord(worktree)) {
+      try {
+        plan = nextPlanPhase(worktree, ticket, saved?.dispatchPlan);
+      } catch {
+        plan = saved?.dispatchPlan?.ticket === ticket ? saved?.dispatchPlan : null;
+        adviseBrief(options, dependencies, 'DISPATCH_PLAN_UNREADABLE', 'could not read the bound plan',
+          'check the session plan and its task checkboxes');
+      }
+    }
+    prompt = fleetBrief(prompt, options, saved, plan);
+    if (saved && plan !== undefined) saved = { ...saved, dispatchPlan: plan };
+  }
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
   if (options.command === 'turn' && saved?.reload && !isSkillReload(prompt)) {
     if (dependencies.dispatchBriefAfterReload && !saved.ended) {
@@ -1054,7 +1099,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (journalPath && !launcherIdentity) throw new Error('remote launcher process identity is unavailable; writer not started');
   const launch = journalPath ? { phase: 'prepared', cwd: saved?.cwd ?? options.cwd, createdAt: new Date().toISOString(),
     launcher: { pid: process.pid, identity: launcherIdentity },
-    ...(fresh ? { replacesThreadId: saved.threadId, promptFile } : {}) } : null;
+    ...(fresh ? { replacesThreadId: saved.threadId, promptFile, dispatchPlan: plan ?? saved.dispatchPlan } : {}) } : null;
   if (journalPath) writeAtomic(journalPath, launch, { exclusive: true });
   let launchRecord = launch;
   let launchPhase = 'prepared';
@@ -1087,6 +1132,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   // A fresh thread reads the installed skill on its first $vibe turn; this records that definition
   // at spawn, which is not an observation of the read.
   if (!saved || fresh) state.loadedSkill = loadedSkillEvidence(state.threadId, 'codex', options.pluginRoot ?? PLUGIN_ROOT, 'vibe', LoadBasis.InstalledAtSpawn);
+  if (plan !== undefined) state.dispatchPlan = plan;
   if (mechanicalDispatch) state.reload.turnId = state.turns.at(-1).turnId;
   saveState(options.stateDir, options.name, state);
   if (fresh && saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);

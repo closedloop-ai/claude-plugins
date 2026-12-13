@@ -120,6 +120,32 @@ test('local turn, steer and reload send the target Codex installed root to skill
   assert.deepEqual(f.argv(unresolved), []);
 });
 
+test('fleet session turn records missing overlap evidence and dispatches the new writer', TIMEOUT, (t) => {
+  const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const shim = join(f.root, 'bin', 'node');
+  const text = readFileSync(shim, 'utf8');
+  writeFileSync(shim, text.replace('case "$1" in ', 'case "$1" in *board.mjs) exec ' + JSON.stringify(process.execPath) + ' "$@";; '));
+  const program = join(f.orch, 'programs', 'example');
+  mkdirSync(program, { recursive: true });
+  writeFileSync(join(f.orch, 'current'), 'example\n');
+  writeFileSync(join(program, 'plugin-version.json'), readFileSync(join(f.orch, 'plugin-version.json')));
+  const board = join(program, 'board.json');
+  writeFileSync(board, JSON.stringify({ writers: { prior: { tickets: ['ISS-2'], repo: 'example/repo', pr: '7' } } }));
+  const result = f.run(['local', 'session', 'turn', 'w1', '--ticket', 'ISS-1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^Warning \[ASSIGNMENT_OVERLAP_UNVERIFIED\]: check overlap of ISS-1 and ISS-2/m);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"ASSIGNMENT_OVERLAP_UNVERIFIED".*"recorded":true/m);
+  assert.deepEqual(JSON.parse(readFileSync(board, 'utf8')).writers.w1.tickets, ['ISS-1']);
+  assert.match(readFileSync(join(program, 'vibe-policy-advisories.jsonl'), 'utf8'), /check overlap of ISS-1 and ISS-2/);
+  assert.equal(f.argv(result)[1], 'turn');
+
+  const duplicate = f.run(['local', 'session', 'turn', 'w2', '--ticket', 'ISS-1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(duplicate.status, 2, duplicate.stderr);
+  assert.match(duplicate.stderr, /ISS-1 already belongs to writer w1/);
+  assert.deepEqual(f.argv(duplicate), []);
+});
+
 test('turn takes model and effort from config unless given; other commands get neither', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), `LOCAL_STATE_DIR=${f.root}/state\nCODEX_MODEL=main-model\nCODEX_EFFORT=high\n`);

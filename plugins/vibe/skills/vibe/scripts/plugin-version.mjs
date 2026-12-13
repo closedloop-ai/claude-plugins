@@ -82,6 +82,7 @@
 // `vibe-sessions.mjs new` refuses to create a session while this
 // conversation's record is outdated with no choice.
 
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -365,12 +366,7 @@ export function localMarketplaceProblem(outdated) {
   }
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] }).trim();
   try {
-    let base = "main";
-    try {
-      base = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").replace(/^origin\//, "");
-    } catch {
-      // No remote HEAD recorded; main is the marketplace's branch.
-    }
+    const base = defaultBranchName(git);
     const branch = git("rev-parse", "--abbrev-ref", "HEAD");
     if (branch !== base) {
       return `the local marketplace ${root} is on ${branch}, not ${base}; it was left alone, so switch it to ${base} or update it yourself`;

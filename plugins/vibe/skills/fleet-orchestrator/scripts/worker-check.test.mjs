@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { workerCheckHeartbeat } from '../../../lib/fleet-orchestrator/scripts/worker-check-schedule.mjs';
-import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
+import { once } from 'node:events';
+import { bindChat, chatBinding, chatHome, programChats, programFor, refuseHeld, takenOver, unbindChat, unboundLine } from '../../../lib/fleet-orchestrator/scripts/chat-binding.mjs';
 import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 import { acquireLoopLock, foldProblem, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
 
@@ -258,6 +260,102 @@ test('AC 18 the loop takes the lock, runs while its program is open and releases
   assert.equal(await workerCheckLoop(dir, { passes: 1, env }), 0);
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).passes, 1);
   assert.equal(existsSync(path.join(dir, 'worker-check.lock')), false);
+});
+
+test('recurring pruning preserves resumable chats, enables takeover, and deletes only confirmed absent sessions', async (t) => {
+  const priorTimezone = process.env.TZ;
+  process.env.TZ = 'Etc/GMT+6';
+  t.after(() => {
+    if (priorTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = priorTimezone;
+  });
+  const { home, dir, env } = program(t);
+  env.CLAUDE_CONFIG_DIR = path.join(env.HOME, '.claude');
+  const registry = path.join(env.CLAUDE_CONFIG_DIR, 'sessions');
+  mkdirSync(registry, { recursive: true });
+  const receipt = (pid, sessionId, directory = registry) => {
+    const procStart = readProcessStart(pid, { env: { ...env, TZ: 'UTC' } });
+    assert.ok(procStart, 'the holder has an observable process birth time');
+    const file = path.join(directory, `${pid}.json`);
+    writeFileSync(file, JSON.stringify({ pid, procStart, pidDomain: process.platform, sessionId }));
+    return file;
+  };
+  const child = async () => {
+    const holder = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+    t.after(() => holder.stdin.end());
+    await once(holder, 'spawn');
+    return holder;
+  };
+  const ended = await child();
+  const former = await child();
+  const resumed = await child();
+  const endedFile = receipt(ended.pid, 'ended-chat');
+  const formerFile = receipt(former.pid, 'shared-chat');
+  receipt(process.pid, 'live-chat');
+  for (const [name, chat] of [['p1', 'ended-chat'], ['shared', 'shared-chat'], ['live', 'live-chat']]) {
+    mkdirSync(path.join(home, 'programs', name), { recursive: true });
+    bindChat(chat, home, name, { ...env, CLAUDE_CODE_SESSION_ID: chat });
+  }
+  const defaultHome = path.join(env.HOME, 'fleet-orchestrator');
+  const secondHome = path.join(env.HOME, 'second-fleet');
+  mkdirSync(path.join(defaultHome, 'programs', 'other'), { recursive: true });
+  writeFileSync(path.join(defaultHome, 'current'), 'other\n');
+  mkdirSync(path.join(secondHome, 'programs', 'mine'), { recursive: true });
+  writeFileSync(path.join(secondHome, 'current'), 'mine\n');
+  const project = path.join(env.CLAUDE_CONFIG_DIR, 'projects', 'fixture');
+  mkdirSync(project, { recursive: true });
+  writeFileSync(path.join(project, 'chat-a.jsonl'), '{}\n');
+  receipt(ended.pid, 'chat-a');
+  bindChat('chat-a', secondHome, 'mine', { ...env, CLAUDE_CODE_SESSION_ID: 'chat-a' });
+  const chatAProgram = () => programFor(chatHome('chat-a', env), 'chat-a', env);
+  assert.equal(chatHome('chat-a', env), secondHome);
+  assert.deepEqual(chatAProgram(), { program: 'mine', source: 'bound' });
+
+  const unreadableConfig = path.join(env.HOME, 'unreadable-config');
+  const unreadableRegistry = path.join(unreadableConfig, 'sessions');
+  mkdirSync(unreadableRegistry, { recursive: true });
+  writeFileSync(path.join(unreadableConfig, 'projects'), 'not a directory');
+  mkdirSync(path.join(home, 'programs', 'unknown'), { recursive: true });
+  const unreadableFile = receipt(former.pid, 'unreadable-chat', unreadableRegistry);
+  bindChat('unreadable-chat', home, 'unknown', { ...env, CLAUDE_CONFIG_DIR: unreadableConfig, CLAUDE_CODE_SESSION_ID: 'unreadable-chat' });
+
+  const resumedFile = receipt(resumed.pid, 'shared-chat'); // A second process resumed the same session.
+  for (const [holder, files] of [[ended, [endedFile]], [former, [formerFile, unreadableFile]]]) {
+    const exited = once(holder, 'exit');
+    holder.stdin.end();
+    await exited;
+    for (const file of files) rmSync(file);
+  }
+
+  assert.equal(await workerCheckLoop(dir, { passes: 1, env: { ...env, CLAUDE_CODE_SESSION_ID: 'ended-chat' } }), 0);
+  assert.deepEqual(programChats(home, 'p1', env), []);
+  assert.equal(chatBinding('ended-chat', env), null, 'an absent transcript permits deletion');
+  assert.deepEqual(programChats(home, 'live', env), ['live-chat']);
+  assert.deepEqual(programChats(home, 'shared', env), ['shared-chat']);
+  assert.equal(chatBinding('unreadable-chat', env)?.program, 'unknown', 'an unreadable transcript directory preserves the binding');
+  const report = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8');
+  assert.match(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*shared-chat/);
+  assert.match(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*unreadable-chat/);
+
+  assert.equal(chatHome('chat-a', env), secondHome);
+  assert.deepEqual(chatAProgram(), { program: 'mine', source: 'bound' }, 'resume keeps its own program in the second home');
+  assert.deepEqual(programChats(secondHome, 'mine', env), []);
+  assert.deepEqual(refuseHeld('chat-b', secondHome, 'mine', env), []);
+  assert.deepEqual(programFor(secondHome, 'chat-b', env), { program: 'mine', source: 'current' }, 'the ended chat is not listed as a holder');
+  receipt(resumed.pid, 'chat-a');
+  assert.deepEqual(programChats(secondHome, 'mine', env), ['chat-a'], 'a new live process reactivates its hold');
+  assert.throws(() => refuseHeld('chat-b', secondHome, 'mine', env), /HELD.*chat-a/);
+  const resumedExit = once(resumed, 'exit');
+  resumed.stdin.end();
+  await resumedExit;
+  rmSync(resumedFile);
+  assert.deepEqual(bindChat('chat-b', secondHome, 'mine', env), ['chat-a'], 'ended holders can be replaced without a takeover flag');
+  assert.equal(takenOver('chat-a', env)?.takenBy, 'chat-b');
+  assert.equal(chatHome('chat-a', env), secondHome);
+  assert.deepEqual(chatAProgram(), { program: null, current: 'mine', owners: ['chat-b'] });
+  assert.match(unboundLine(secondHome, chatAProgram(), env), /^UNBOUND: .*is bound to chat chat-b /);
+  unbindChat('chat-b', env);
+  assert.match(unboundLine(secondHome, chatAProgram(), env), /^UNBOUND: this chat no longer holds mine/);
 });
 
 test('AC 18 the loop stops on its own once its program is closed, and a second loop leaves a live one alone', async (t) => {
