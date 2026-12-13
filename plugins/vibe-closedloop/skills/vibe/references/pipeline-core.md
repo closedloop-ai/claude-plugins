@@ -2,10 +2,8 @@
 
 Steps in this file written for symphony-alpha apply only in a repository that commits `.closedloop-ai/vibe-recipes.json`.
 
-The rules every class pipeline shares, each written once, here. A class
-pipeline skill (`vibe-pipeline-trivial-ui`, `-ui-feature`, `-backend`,
-`-docs-config`) cites them by id and restates none of them. The manifest and its
-classes are in `references/triage.md`.
+Class pipeline skills cite these shared rules by ID without restating them. See
+`references/triage.md` for the manifest and classes.
 
 ## PC-1 Policy steps
 
@@ -22,6 +20,8 @@ Acceptance criteria before ready and the session decision table
 (`references/quality-loop.md`), the handoff review of the final diff, and the
 lane check (`scripts/pre-pr-lanes.mjs check`) apply to every class. A class
 changes who reads the diff, never whether it is read.
+For failure-mode planning, see `../../../agents/vibe-change-worker.md`,
+"Plan before code".
 
 ## PC-3 Lanes and end-to-end specs
 

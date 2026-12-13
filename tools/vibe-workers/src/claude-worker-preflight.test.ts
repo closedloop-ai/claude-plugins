@@ -220,13 +220,14 @@ describe("launcher sign-in and connection prechecks (operator ruling, 2026-10-15
     expect(String(refused.json.summary)).toContain("settings.local.json sets disableAllHooks");
     expect(proofCount(value)).toBe(0);
   });
-  it("ISS-13563 refuses a graph that stays pending within the startup bound", () => {
+  it.each(["pending on every attempt", "pending then no retry init"])("reports an MCP startup timeout with %s", (scenario) => {
     const value = setup();
     const result = launch(value, { agentRoot: value.agentRoot, input: "Build it",
-      timeoutMs: 2500 }, { FAKE_CLAUDE_PENDING_FOREVER: "1" });
+      timeoutMs: 2500 }, scenario === "pending on every attempt"
+      ? { FAKE_CLAUDE_PENDING_FOREVER: "1" } : { FAKE_CLAUDE_PENDING_ONCE: "stall-retry" });
     expect(result.status).toBe(1);
-    expect(result.json.code).toBe("MCP_TOOLS_MISSING");
-    expect(String(result.json.summary)).toContain("pending");
+    expect(result.json.code).toBe("MCP_STARTUP_TIMEOUT");
+    expect(String(result.json.summary)).toMatch(/timed out.*Retry request .* with continuation/);
     expect(String(result.json.summary)).toMatch(/custom_graph \(still pending after \d+ launch attempts? over \d+ s/);
     expect(result.json.pendingConnections).toEqual(["custom_graph"]);
     expect(proofCount(value)).toBe(0);
@@ -245,11 +246,12 @@ describe("launcher sign-in and connection prechecks (operator ruling, 2026-10-15
     expect(worker.childMcpStartupWaitMs(1_800_000, 30_000)).toBe(25_000);
     expect(worker.childMcpStartupWaitMs(3_000, null)).toBe(0);
   });
-  it("ISS-14116 retains an MCP_TOOLS_MISSING request and teaches the same-ID continuation", () => {
+  it("ISS-13900 retains an MCP_STARTUP_TIMEOUT request and teaches the same-ID continuation", () => {
     const value = setup();
     const first = launch(value, { agentRoot: value.agentRoot, input: "Build it", timeoutMs: 1000 },
       { FAKE_CLAUDE_PENDING_FOREVER: "1" });
-    expect(first.json.code).toBe("MCP_TOOLS_MISSING");
+    expect(first.json.code).toBe("MCP_STARTUP_TIMEOUT");
+    expect(String(first.json.summary)).toMatch(/Retry request first with continuation/);
     const duplicate = launch(value, { agentRoot: value.agentRoot, input: "Retry the same request" });
     expect(duplicate.json.code).toBe("REQUEST_ID_EXISTS");
     expect(String(duplicate.json.summary)).toContain("continuation");

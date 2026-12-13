@@ -59,8 +59,12 @@ Only the operator's explicit approval for a specific additional review authorize
 
 For every PR, check database publication on the exact committed comparison:
 `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>" --body "<pr-body>"`.
-For a database change, measure cost on a production-scale seed and give the
-team's database reviewer the workload manifest, cost receipt and check report.
+For database reviews, follow "Repository database gates" in
+`../../../agents/vibe-database-reviewer.md`. The coordinator runs discovered
+checks the reviewer sandbox cannot run and includes command, exact revision and
+result in the existing review brief.
+Follow the disposable database rule. Measure handoff costs on a production-scale
+seed and include the workload manifest, cost receipt and publication check report.
 
 After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --body <pr-body> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
 The command checks the exact head and warns if database publication evidence is missing or unclear.

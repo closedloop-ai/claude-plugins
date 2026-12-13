@@ -4,6 +4,28 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.165
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 269 words longer than v1.1.164. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-13900, ISS-14116, ISS-14154: Preserve completed reviews and verified cloud imports when source or handoff evidence changes. Report pending tool startups with retry guidance and keep denied-tool details with the result.
+- ISS-14325, ISS-14395: Reuse inventory scans, name stalled steps, and follow reachable lockfile resolutions when selecting frozen renders.
+- ISS-14799, ISS-15025: Report rejected publication values and retain grader failures and usage for nightly runs.
+- ISS-14036, ISS-14022, ISS-15236, ISS-14438: Keep verified resumed chats bound, use the fetched default branch, and carry approved skill IDs and phase-sized briefs into dispatch.
+- ISS-15850: Record remaining review and fleet assignment conditions as advisories.
+
+#### Changed
+
+- ISS-15870: Plan concurrency failure-mode coverage before implementation and record failing-first regressions within the existing test authority. V6 runs repository-defined database gates before the reviewer's assessment.
+
+### vibe-closedloop-provider v1.0.24
+
+#### Changed
+
+- Report missing graph coverage in managed review guidance.
+
 ### vibe v1.1.164
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.163. The count excludes the generated ClosedLoop edition.

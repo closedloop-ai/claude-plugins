@@ -334,14 +334,17 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     if (criteria.status !== 0) throw new Error(`acceptance criteria audit failed: ${criteria.stdout || criteria.stderr}`);
   }
   const args = [path.join(path.dirname(fileURLToPath(import.meta.url)), "handoff-inventory.mjs"),
-    "--bound-inputs", "--worktree", worktree, "--phase", "pull-request", "--body", body, "--runs", checkedRuns.fingerprint.path, "--runs-sha256", checkedRuns.fingerprint.sha256,
+    "--bound-inputs", "--report-steps", "--worktree", worktree, "--phase", "pull-request", "--body", body, "--runs", checkedRuns.fingerprint.path, "--runs-sha256", checkedRuns.fingerprint.sha256,
     "--commit", execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     ...(ticket ? ["--ticket", ticket] : []), ...(rulings ? ["--rulings", rulings] : []), ...members.flatMap((member) => ["--ticket", member.slice(member.indexOf("=") + 1)])];
   const result = runScript(process.execPath, args, { ...childOptions, maxBuffer: 64 * 1024 * 1024, timeout: INVENTORY_TIMEOUT_MS });
-  reportStepTimeout(result, "pull-request inventory", INVENTORY_TIMEOUT_MS);
+  const progress = (result.stderr ?? "").split("\n");
+  const lastStep = progress.findLast((line) => line.startsWith("inventory step: "))?.slice("inventory step: ".length);
+  const inventoryStep = lastStep ? "pull-request inventory (" + lastStep + ")" : "pull-request inventory";
+  reportStepTimeout(result, inventoryStep, INVENTORY_TIMEOUT_MS);
   let inventory;
   try { inventory = capturedJson(result.stdout); }
-  catch { throw new Error(`pull-request inventory failed: ${result.stderr || result.stdout}`); }
+  catch { throw new Error(`${inventoryStep} failed: ${progress.filter((line) => !line.startsWith("inventory step: ")).join("\n").trim() || result.stdout || result.error?.message}`); }
   const overridden = result.status === 1 && allowDiffRuleOverride && onlyDiffRulesBlocked(inventory);
   if (result.status !== 0 && !overridden) {
     const blocking = Object.entries(inventory?.blocking ?? {}).filter(([, passed]) => passed === false).map(([check]) => check);
@@ -375,14 +378,16 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   }
   const citationProblem = pathCitationProblem(worktree, inventory.pathCitations, inventory.pathCitationEvidence);
   if (citationProblem) throw new Error(citationProblem);
+  const frozenRenderDisposition = inventory.diffRules?.frozenRenderDisposition;
+  const frozenRender = frozenRenderDisposition?.verdict ? { frozenRenderDisposition } : {};
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts, verifiedReviewReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
     visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
     prBodyPassed: true, prEvidencePassed: true, reviewPassed, ...(reviewWarnings.length ? { reviewWarnings } : {}),
-    proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
+    ...frozenRender, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
   if (!proofs.length) recordGatePass(worktree, source);
-  return { branch, source };
+  return { branch, source, ...frozenRender };
 }
 
 if (isEntryPoint(import.meta.url)) {

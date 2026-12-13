@@ -13,7 +13,7 @@ import path from "node:path";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
 import { reviewReceiptProblems } from "./review-receipts.mjs";
-import { missingTicketNames } from "./ticket-names.mjs";
+import { memberNameProblems } from "./ticket-names.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { BodyFileError, readPrBodyFile } from "./gate-override.mjs";
 import { decisionTableProblems } from "./decision-table-gate.mjs";
@@ -215,9 +215,4 @@ export function sessionMembers(worktree) {
   return [...(readSessionRecord(worktree)?.memberTickets ?? [])].sort();
 }
 
-/** Every recorded member ticket the PR body leaves unnamed; the title is required only so the gate can bind it. */
-export function memberNameProblems(memberTickets, title, bodyText) {
-  if (memberTickets.length === 0) return [];
-  if (typeof title !== "string") return [`the session delivers member tickets ${memberTickets.join(", ")}; pass --title so the gate checks the PR names them`];
-  return missingTicketNames(bodyText, memberTickets).map((slug) => `the PR body does not name member ticket ${slug}`);
-}
+export { memberNameProblems };

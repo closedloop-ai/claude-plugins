@@ -89,12 +89,12 @@ const mcpWait = process.env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS;
 // FAKE_CLAUDE_PENDING_TIMES=<n>: the connection stays pending for the first n starts, then connects.
 const pendingTimes = Number(process.env.FAKE_CLAUDE_PENDING_TIMES || 0);
 const trackStartup = process.env.FAKE_CLAUDE_PENDING_FOREVER === '1' || pendingUnlessWaited || pendingTimes > 0
-  || process.env.FAKE_CLAUDE_PENDING_ONCE === '1' || process.env.FAKE_CLAUDE_FAILED_SERVER === '1';
+  || ['1', 'stall-retry'].includes(process.env.FAKE_CLAUDE_PENDING_ONCE) || process.env.FAKE_CLAUDE_FAILED_SERVER === '1';
 const starts = trackStartup && fs.existsSync(startsFile)
   ? fs.readFileSync(startsFile, 'utf8').trim().split('\n').filter(Boolean).length : 0;
 // Models a connection that is slower than Claude's default startup hold but within a held wait (ISS-14394).
 const pending = process.env.FAKE_CLAUDE_PENDING_FOREVER === '1'
-  || (process.env.FAKE_CLAUDE_PENDING_ONCE === '1' && starts === 0)
+  || (['1', 'stall-retry'].includes(process.env.FAKE_CLAUDE_PENDING_ONCE) && starts === 0)
   || starts < pendingTimes
   || (pendingUnlessWaited && !(Number(mcpWait) >= 30000));
 const failedServer = process.env.FAKE_CLAUDE_FAILED_SERVER === '1';
@@ -108,6 +108,10 @@ if (process.env.FAKE_CLAUDE_HYPHENATE_MCP === '1') {
 }
 if (process.env.FAKE_CLAUDE_NORMALIZE_MCP === '1') {
   initTools = [...new Set(initTools.map(tool => tool.startsWith('mcp__') ? tool.replaceAll('-', '_') : tool))];
+}
+if (process.env.FAKE_CLAUDE_PENDING_ONCE === 'stall-retry' && args.includes('--resume')) {
+  setInterval(() => {}, 1000);
+  return;
 }
 const mcpStatus = pending ? 'pending' : failedServer ? 'failed' : dropped.includes('custom_graph') ? null : 'connected';
 process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: id, tools: initTools,
@@ -229,7 +233,12 @@ process.stdin.on('end', () => {
   if (discardReceipt) compact.data.discardReceipt = discardReceipt;
   const result = { type: 'result', session_id: reportedId, is_error: false,
     result: JSON.stringify(compact) };
-  if (payload.input.includes('PERMISSION_DENIAL')) result.permission_denials = [{ tool_name: 'Bash' }];
+  if (payload.input.includes('PERMISSION_DENIAL')) {
+    result.subtype = 'success';
+    result.terminal_reason = 'completed';
+    result.structured_output = compact;
+    result.permission_denials = [{ tool_name: 'Bash', tool_input: 'private denial input' }];
+  }
   if (payload.input.includes('TOOL_USE_STOP')) result.stop_reason = 'tool_use';
   if (payload.input.includes('REVIEW_SOURCE_CHANGE')) {
     const cp = require('node:child_process');

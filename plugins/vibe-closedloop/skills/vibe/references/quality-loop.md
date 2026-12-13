@@ -272,10 +272,8 @@ historical evidence; a table made now is not proof it existed before.
 Once the writer has begun a scoped request, every session-scoped worker brief
 includes the same path, current request, affected and interacting prior row IDs,
 and current findings; operational helpers do not author its rows.
-A large plan is easier to resume when the writer gets one executable phase
-at a time. Include the bound plan path, phase heading, row IDs, and the
-evidence that completes that phase. Start the next request from the saved
-checkpoint and the same plan and table.
+For phased plans, include one phase, its plan path, row IDs, and completion evidence.
+Resume from the same plan, table, and checkpoint.
 Read the actual table before code, advice or review; a returned path, checkbox
 or placeholder is not evidence that it exists or represents the behavior.
 Only the writer authors/extends it. Before session creation, requirements and

@@ -159,9 +159,25 @@ carries a Cost Scaling table with the columns and rules in
 `../skills/cl-execute/references/planning-and-gates.md`, "Cost Scaling".
 Consolidated transactions measure limit, duration, effective/ambient timeout
 and lock hold; set/dedupe/collapse tests order, case, duplicates and whitespace.
+For changes to concurrency, transactions, locks, cron or background jobs,
+cross-release compatibility, or crash recovery, inventory failures in the plan.
+List overlapping workers, an older release running alongside, a crash or
+timeout at each step, expiry during a lock wait, cleanup progress, and readers
+seeing intermediate state. Map one failing-first integration test to each
+applicable mode.
+Before building, apply `vibe-database-reviewer.md`'s "Design assessment within
+the team pass" checklist to your own plan and record the assessment with the
+inventory.
+
+For every new size or path threshold, plan tests at threshold minus one, at the
+threshold, plus one, and a multiple for each governed table or input.
+Exercise production path selection for every case.
+
 The plan gets no review: build in the same turn right after it
-(`quality-loop.md`, "Lean build loop"). No technical plan goes to the person
-running the session for approval.
+(`quality-loop.md`, "Lean build loop"). Keep technical plans internal.
+You may suggest a separate design review. For that run, follow the
+explicit-approval rule in `../skills/handoff/references/handoff-pr.md`.
+Use the same reference for briefing the database reviewer.
 
 For a replacement, new version or parallel capability, copy the requirements
 worker's flag into `Architecture Fit` and write its `Existing path comparison`
@@ -393,10 +409,16 @@ Before attributing a failure on copied or production-like data to this change,
 read and record what main does on the same data under `quality-loop.md`,
 "Failures already on main".
 
-Record proof as you build, not only at handoff (`../lib/handoff/scripts/proof-receipts.mjs`;
-`refresh` reruns commands and expired mutants on the final tree, then `inventory` writes the table's Mutant Inventory): `classify` the work as the ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`; build a bug's
-reproduction first, red before the fix, whenever the means exist (`repro`, else `cannot-reproduce`);
-prove each new test can fail as you write it (`mutation --grant`, again in a review-fix turn); run every operator-facing command as written (`command`).
+Record proof as you build, not only at handoff
+(`../lib/handoff/scripts/proof-receipts.mjs`). Use it to `classify` the work as the
+ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`.
+To build a bug's reproduction first, red before the fix, whenever the means
+exist, use `repro`. Otherwise use `cannot-reproduce`. With test-authoring
+authorization, write each failure-mode integration test first. Record red on the
+pre-fix code, then green on the fix. Use `mutation --grant` to prove each new test
+can fail as you write it, and again in a review-fix turn. Use `command` to run
+every operator-facing command as written. On the final tree, `refresh` reruns
+commands and expired mutants, then `inventory` writes the table's Mutant Inventory.
 Only a program line accepts a cannot-reproduce reason, a feature kind over a bug report, or a ticket command that is only quoted (`accept`, `quoted`, `--ruling <file>:<line>`): the operator's in `rulings.md`, the orchestrator's in `orchestrator-decisions.md`.
 
 Before publication/main-sync, read `environment.md`, "Main-sync before

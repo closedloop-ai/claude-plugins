@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { tmpdir as osTmpDir } from "node:os";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
@@ -71,7 +72,7 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   env.TMPDIR = path.join(realpathSync(f.root), "cloud-tmp");
   mkdirSync(env.TMPDIR);
   const runner = path.join(worktree, ".git", "cloud-validation-host.mjs");
-  for (const name of ["cloud-validation-host.mjs", "cloud-host-lifecycle.mjs", "cloud-redaction.mjs"]) {
+  for (const name of ["cloud-validation-host.mjs", "file-tail.mjs", "cloud-host-lifecycle.mjs", "cloud-redaction.mjs"]) {
     writeFileSync(path.join(worktree, ".git", name), readFileSync(new URL(name, import.meta.url)));
   }
   const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
@@ -1022,6 +1023,88 @@ test("ISS-14476 the host runner runs the shipped reporter from the exact tool co
     { ...reporter, files: [...reporter.files, "../escape.mjs"] }, { ...reporter, root: "../plugins" }, { ...reporter, key: "short" }]) {
     assert.throws(() => runHostReporter(checkout, { ...plan, reporter: bad }, lanes), /valid shipped reporter|cannot read reporter file/);
   }
+});
+
+test("ISS-14799 the managed brief's reporter publishes one exact file from a shallow checkout", async (t) => {
+  const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");
+  const { hostReporter, reporterFiles } = await import("./cloud-outcome-instruction.mjs");
+  const { artifactPointer, checkOutcomeArtifact, MISSING_RESULT_BRANCH, readOutcomeReport } = await import("./cloud-outcome-artifact.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const { toolingRoot } = await import("./cloud-validation-recipes.mjs");
+  const f = makeHome("vibe-brief-publish-");
+  t.after(f.cleanup);
+  const repository = "example/widgets";
+  const remote = `ssh://git@github.com/${repository}.git`;
+  const source = path.join(f.root, "source");
+  const files = Object.fromEntries(reporterFiles.map((name) =>
+    [`${toolingRoot}/lib/vibe/scripts/${name}`, readFileSync(new URL(name, import.meta.url))]));
+  const { origin } = makeCheckout({ ...f, checkout: source, remoteUrl: remote, files });
+  git(source, ["commit", "--allow-empty", "-m", "validated"], f.home);
+  git(source, ["push", origin, "HEAD:main"], f.home);
+  const worktree = path.join(f.root, "shallow");
+  git(f.root, ["clone", "--quiet", "--depth", "1", "file://" + origin, worktree], f.home);
+  const inCloud = (...args) => git(worktree, args, f.home);
+  const inOrigin = (...args) => git(origin, args, f.home);
+  assert.equal(inCloud("rev-parse", "--is-shallow-repository"), "true");
+  inCloud("remote", "set-url", "origin", remote);
+  inCloud("remote", "set-url", "--push", "origin", origin);
+  // Keep the real GitHub-shaped fetch URL for the provenance check. Local SSH serves the bare repo's real refs.
+  writeFileSync(path.join(worktree, ".git", "fixture-upload-pack"), "#!/usr/bin/env node\n" +
+    `require("node:child_process").execFileSync("git", ["upload-pack", ${JSON.stringify(origin)}], { stdio: "inherit" });\n`,
+    { mode: 0o700 });
+
+  const commit = inCloud("rev-parse", "HEAD"), key = "a".repeat(64);
+  const tool = { commit, ref: "refs/heads/main" };
+  const lanes = ["one", "two", "three"].map((name) => ({ name, command: "node --version" }));
+  const emptyStream = path.join(f.root, "empty-stream");
+  writeFileSync(emptyStream, "");
+  const directory = writeHostLaneFiles(realpathSync(osTmpDir()), lanes.map(({ name }) => ({
+    name, exitCode: 0, stdoutTail: "", stderrTail: "", diagnosis: "",
+    streamFiles: { stdout: emptyStream, stderr: emptyStream },
+  })));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const publishFromBrief = (resultArtifact) => {
+    const request = { repository, commit, resultArtifact };
+    const brief = cloudHostInstruction({ tool, affected: [] }, {
+      lanes, commit, reporter: hostReporter(request, lanes, key),
+    });
+    const command = brief.split("\n").find((line) => /^node \.git\/[^ ]+ '\{/.test(line));
+    assert.ok(command, "the managed brief has a shell-quoted reporter plan");
+    // Let the shell parse exactly the arguments the brief hands to Node, without running host provisioning.
+    const parsed = spawnSync("bash", ["-c", 'node() { printf "%s" "$2"; }; ' + command], { encoding: "utf8" });
+    assert.equal(parsed.status, 0, parsed.stderr);
+    const plan = JSON.parse(parsed.stdout);
+    return runHostReporter(worktree, plan, directory, (binary, args, options) => spawnSync(binary, args, {
+      ...options, env: { ...gitEnv(f.home), CLAUDE_CODE_REMOTE: "true", GIT_SSH_VARIANT: "simple",
+        GIT_SSH_COMMAND: ".git/fixture-upload-pack" },
+    }));
+  };
+  const artifact = { kind: "validation-outcomes", branch: "vibe-validation-results/brief-fixture",
+    path: ".vibe-validation-outcomes-0123456789abcdef.json" };
+  const report = publishFromBrief(artifact);
+  assert.equal(report.exitCode, 0, report.stderrTail);
+  const pointer = artifactPointer(report.stdoutTail, { resultArtifact: artifact });
+  assert.ok(pointer.commit, report.stdoutTail);
+  assert.equal(inOrigin("rev-parse", "refs/heads/" + artifact.branch), pointer.commit);
+  assert.equal(inOrigin("rev-list", "--parents", "-n", "1", pointer.commit), pointer.commit + " " + commit);
+  assert.equal(inOrigin("diff-tree", "--no-commit-id", "--name-only", "-r", pointer.commit), artifact.path);
+  const bytes = inOrigin("cat-file", "blob", pointer.commit + ":" + artifact.path) + "\n";
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), pointer.sha256);
+  assert.equal(JSON.parse(bytes).version, 1);
+  assert.equal(inCloud("status", "--porcelain"), "");
+
+  const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const wrong = { ...artifact, branch: "refs/heads/" + artifact.branch + " ", path: artifact.path + "\t" + secret };
+  const rejected = publishFromBrief(wrong);
+  assert.equal(rejected.exitCode, 1);
+  const expected = /branch="refs\/heads\/vibe-validation-results\/brief-fixture " path="\.vibe-validation-outcomes-0123456789abcdef\.json\\t<redacted>"/;
+  assert.throws(() => checkOutcomeArtifact({ resultArtifact: wrong }), expected);
+  assert.throws(() => checkOutcomeArtifact({ resultArtifact: { ...artifact, branch: artifact.branch + "\n" } }), /\\n"/);
+  assert.ok(!rejected.stdoutTail.includes(secret));
+  assert.throws(() => readOutcomeReport(rejected.stdoutTail, { resultArtifact: artifact }, { key, names: lanes.map(({ name }) => name) },
+    () => { throw Object.assign(new Error("fixture branch missing"), { code: MISSING_RESULT_BRANCH }); }), expected);
+  assert.equal(inOrigin("for-each-ref", "--format=%(refname)", "refs/heads/vibe-validation-results"), "refs/heads/" + artifact.branch);
+  assert.equal(inOrigin("rev-parse", "refs/heads/" + artifact.branch), pointer.commit);
 });
 
 test("ISS-14476 the runner prints the reporter line before the lane pointer, so a cut tool result keeps the record", () => {

@@ -55,6 +55,7 @@ test("current managed tooling checkpoints a one-lane request", () => {
     { lanes: [lane], commit: TOOL.commit });
   assert.match(brief, /"batches":\[\[0\]\]/);
   assert.match(brief, /cloud-host-lifecycle\.mjs/);
+  assert.match(brief, /file-tail\.mjs/);
   assert.match(brief, /report-interrupted/);
 });
 

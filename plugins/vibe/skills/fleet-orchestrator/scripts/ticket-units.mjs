@@ -73,7 +73,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
-const { memberNameProblems } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
+const { memberNameProblems } = await vibeCore("lib/handoff/scripts/ticket-names.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 // The bound tracker's ticket key; ticket units exist only with a tracker bound.

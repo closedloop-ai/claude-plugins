@@ -47,6 +47,7 @@ test("ISS-13760 Claude terminal evidence keeps typed diagnostics and redacts pri
       ["sandbox approval required", "SANDBOX_REFUSAL"],
       ["timed out", "TIMEOUT"],
       ["MCP_TOOLS_MISSING", "INSTALL_INVALID"],
+      ["MCP_STARTUP_TIMEOUT", "TIMEOUT"],
       ["eval-stateful-version-status-invalid:file:///private/tmp/plugin.json",
         "INSTALL_INVALID eval-stateful-version-status-invalid"],
       ["eval-stateful-load-contract-invalid", "INSTALL_INVALID eval-stateful-load-contract-invalid"],

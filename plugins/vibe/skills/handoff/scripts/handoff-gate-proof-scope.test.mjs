@@ -45,12 +45,28 @@ function fixture(t) {
 
 const unproved = (name) => `import test from "node:test";\n\ntest("${name}", () => {});\n`;
 
-test("ISS-14325 the handoff gate names a timed-out pull-request inventory", (t) => {
+test("ISS-14325 handoff names the active rule when the inventory times out", (t) => {
   const f = fixture(t);
   f.commit("source.txt", "changed\n");
   const error = Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" });
   assert.throws(() => f.mark(() => {}, { status: null, stdout: "", stderr: "", error }),
     /pull-request inventory timed out after \d+s/);
+  const stderr = "inventory step: read diff\ninventory step: checkStoryStateCoverage\n";
+  assert.throws(() => f.mark(() => {}, { status: null, stdout: "", stderr, error }),
+    /pull-request inventory \(checkStoryStateCoverage\) timed out after \d+s/);
+  assert.throws(() => f.mark(() => {}, { status: 1, stdout: "", stderr: stderr + "rule failed\n" }),
+    /pull-request inventory \(checkStoryStateCoverage\) failed: rule failed/);
+});
+
+test("handoff keeps the frozen render verdict alongside the writer's acceptance", (t) => {
+  const f = fixture(t);
+  const commit = f.commit("source.txt", "changed\n");
+  const frozenRenderDisposition = { status: "accepted-change", verdict: "FROZEN BLOCK", commit,
+    criterion: "AC-1", stories: [{ id: "table--default" }] };
+  const inventory = { status: 0, stderr: "", stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true },
+    diffRules: { frozenRenderDisposition } }) };
+  assert.deepEqual(f.mark(() => {}, inventory).frozenRenderDisposition, frozenRenderDisposition);
+  assert.deepEqual(JSON.parse(readFileSync(gatePath(f.worktree), "utf8")).frozenRenderDisposition, frozenRenderDisposition);
 });
 
 test("the handoff gate asks about a case pushed by a redeploy after its last pass; PR create reads the passed heads the gate counted", (t) => {

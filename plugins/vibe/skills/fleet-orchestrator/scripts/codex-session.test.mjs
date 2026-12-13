@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { lastMessages, loadState, nextState, ORCHESTRATOR_PROVENANCE, parseCli, run, saveState } from './codex-session.mjs';
+import { localPlanPaths } from '../../vibe/scripts/local-plans.mjs';
 import { FLEET_SECTION_NAME, WORKER_THREAD_SOURCE } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
-import { endClient, isolateSessionTests, stubClient, workDir } from "./codex-session-test-support.mjs";
+import { endClient, isolateSessionTests, linkedVibeWorktreeFixture, stubClient, workDir } from "./codex-session-test-support.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 
@@ -143,6 +144,40 @@ test('AC-3: turn on a saved session resumes its thread with the saved options', 
   assert.equal(client.calls[1].params.effort, 'medium');
   assert.deepEqual(client.calls[1].params.sandboxPolicy, { type: 'dangerFullAccess' });
   assert.equal(loadState(dir, 'w1').turns.length, 1);
+});
+
+test('fleet turns keep the bound plan and advance only after its current phase is checked off', async (t) => {
+  const { dir, worktree, record, recordPath } = linkedVibeWorktreeFixture(t);
+  const promptFile = join(dir, 'prompt.md');
+  writeFileSync(promptFile, '$vibe resume the session for the ticket.\nProvider: none\n');
+  writeFileSync(recordPath, JSON.stringify(record));
+  const paths = localPlanPaths(worktree, { requestId: '01-plan' });
+  mkdirSync(paths.plans, { recursive: true });
+  const plan = '# Implementation Plan: Example\n\n## Tasks\n\n### Phase 1: Prepare\n\n- [x] **T-1.1**: Prepare\n\n' +
+    '### Phase 2: Deliver\n\n- [ ] **T-2.1**: Deliver\n\n### Phase 3: Verify\n\n- [ ] **T-3.1**: Verify\n';
+  writeFileSync(paths.plan, plan);
+  const turn = async (id) => {
+    const client = stubClient({ ...SIDEBAR, 'thread/start': { thread: { id: 'T1' } }, 'thread/resume': {}, 'turn/start': { turn: { id } } });
+    const options = parseCli(['turn', dir, 'w1', '--prompt-file', promptFile, '--cwd', worktree, '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
+    await run(client, { ...options, fleetContext: { program: 'example', remoteHost: null } });
+    return client.calls.find(call => call.method === 'turn/start').params.input[0].text;
+  };
+  assert.match(await turn('U1'), /Next unfinished phase: Phase 2: Deliver/);
+  assert.equal(resolve(worktree, loadState(dir, 'w1').dispatchPlan.file), paths.plan);
+
+  writeFileSync(join(paths.plans, '02-other.md'), plan.replace('Phase 2: Deliver', 'Phase 2: Other request'));
+  assert.match(await turn('U2'), /Next unfinished phase: Phase 2: Deliver/);
+  writeFileSync(paths.plan, plan.replace('- [ ] **T-2.1**', '- [x] **T-2.1**'));
+  assert.match(await turn('U3'), /Next unfinished phase: Phase 3: Verify/);
+  assert.equal(loadState(dir, 'w1').dispatchPlan.phase, 'Phase 3: Verify');
+  writeFileSync(promptFile, 'Commit the changes already made.');
+  const commitBrief = await turn('U4');
+  assert.match(commitBrief, /^Commit the changes already made\./);
+  assert.match(commitBrief, /^Next unfinished phase: Phase 3: Verify\. It bounds the work only when the brief asks to build from the plan\.$/m);
+  assert.doesNotMatch(commitBrief, /Work only on this phase/);
+
+  writeFileSync(paths.plan, plan.replaceAll('- [ ]', '- [x]'));
+  assert.doesNotMatch(await turn('U5'), /Next unfinished phase|no unfinished phase/);
 });
 
 test('a failed turn/start leaves the state file unchanged', async () => {

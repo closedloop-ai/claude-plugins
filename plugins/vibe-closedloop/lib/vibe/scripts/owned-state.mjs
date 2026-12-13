@@ -12,8 +12,8 @@ import { processAncestorRecords } from './harness-identity.mjs';
 export const OWNERSHIP_VERSION = 1;
 
 /** Existing machine slot root, shared with slot-lock.sh; no additional configuration contract. */
-export function machineSlotLockDir() {
-  const root = process.env.SLOT_LOCK_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'fleet-orchestrator/locks');
+export function machineSlotLockDir(env = process.env) {
+  const root = env.SLOT_LOCK_DIR || path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local/state'), 'fleet-orchestrator/locks');
   if (!path.isAbsolute(root)) throw new Error('machine slot lock root must be absolute so worktrees share one admission fence');
   return root;
 }

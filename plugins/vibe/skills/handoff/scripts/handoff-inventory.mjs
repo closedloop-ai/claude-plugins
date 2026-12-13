@@ -100,7 +100,7 @@ import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { laneSourceBootstrap } from "./ci-job-shape.mjs";
 import { laneSourceShapeProblems } from "./pr-evidence-schema.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { prototypeRecipe, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
@@ -129,6 +129,8 @@ import {
   storyMetaTitle,
 } from "./storybook-taxonomy.mjs";
 import { localFixPaths } from "./local-fix-paths.mjs";
+import { acceptedFrozenRender } from "./frozen-render-acceptance.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { frozenStoryMoves, storyRenames } from "./frozen-story-moves.mjs";
 import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -176,6 +178,7 @@ const { values } = parseArgs({
     runs: { type: "string" },
     "runs-sha256": { type: "string" },
     "bound-inputs": { type: "boolean" },
+    "report-steps": { type: "boolean" },
     commit: { type: "string" },
     "body-only": { type: "boolean" },
     out: { type: "string" },
@@ -198,7 +201,14 @@ const proof = values["proof-session"];
 const lead = values["lead-provider"];
 if ((proof === undefined) !== (lead === undefined)) fail("--proof-session and --lead-provider must be used together.");
 const verifiedProof = proof === undefined ? null : useProofBinding(worktree, JSON.parse(proof), parseLeadBinding(lead));
+/** Write progress separately from the single JSON result, before a synchronous step can stall. */
+function reportStep(step) {
+  if (values["report-steps"]) writeSync(2, "inventory step: " + step + "\n");
+}
+
+reportStep("read handoff evidence");
 const inputs = readInputs();
+reportStep("read source");
 
 const result = withStableSource(worktree, (source) => {
   // A heavy-host proof worktree at the session's exact commit stands for the session's branch (session-record.mjs proofSession).
@@ -242,6 +252,7 @@ const result = withStableSource(worktree, (source) => {
   const retiredFiles = wholeRetiredTestPaths(retiredRecord);
   const changedStatus = new Map(changedFiles.map((file) => [file.path, file.status]));
   const retiredTests = retiredRecord.map((entry) => ({ ...entry, status: changedStatus.get(entry.path) ?? null }));
+  reportStep("classify changed paths");
   const shrinkOnlyAllowlists = changedFiles.filter((file) => isShrinkOnlyEdit(file));
   const shrinkOnlyPaths = new Set(shrinkOnlyAllowlists.map((file) => file.path));
   const classifications = new Map(changedFiles.map((file) => [file.path, classifyPath(file)]));
@@ -270,6 +281,7 @@ const result = withStableSource(worktree, (source) => {
   const backendFiles = changedFiles.filter((file) => isBackend(file.path));
   const gitDir = path.dirname(sessionRecordPath(worktree));
   // Ticket-authorized moves and retirements of frozen v1.0 stories lift those files' frozen blocks (frozen-story-moves.mjs).
+  reportStep("resolve frozen story moves");
   const frozenMoves = frozenStoryMoves(worktree, baseCommit, record);
   const movedFrozen = new Set(frozenMoves.moves.map((move) => move.path));
   const cacheKey = inventoryCacheKey();
@@ -290,6 +302,7 @@ const result = withStableSource(worktree, (source) => {
       ...prFacts,
     };
   }
+  reportStep("inspect story files and taxonomy");
   const componentsWithoutStories = findComponentsWithoutStories(changedFiles);
   const movedStories = findMovedStories();
   const groupOrder = storyGroupOrderPath();
@@ -302,23 +315,28 @@ const result = withStableSource(worktree, (source) => {
   const computed = cached ?? {
     diffRules: runDiffRules({ worktree, base: baseCommit, exclude: new Set(localFixTickets.keys()), isFrozenStory: isV1Story,
       storyReplacements: new Set((Array.isArray(record?.storyReplacements) ? record.storyReplacements : []).map((entry) => entry?.path)),
-      frozenStoryMoves: movedFrozen, phase: values.phase, fileRuleCache: localFindings,
+      frozenStoryMoves: movedFrozen, phase: values.phase, fileRuleCache: localFindings, reportStep,
     }),
     ...(values.phase === "build" ? {} : { bundle: buildBundle() }),
   };
   let inventoryCacheProblem;
   if (!cached) {
+    reportStep("save inventory cache");
     try { localFindings.save(); writeInventoryCache(gitDir, cacheKey, computed); }
     catch (error) { inventoryCacheProblem = `the inventory could not be cached: ${error.code ?? error.message}`; }
   }
   const { diffRules } = computed;
+  reportStep("check pull request evidence");
   const prFacts = values.phase === "build" ? null : readPullRequestFacts(diffRules);
+  reportStep("record frozen render disposition");
   const frozenDisposition = frozenRenderDisposition(diffRules.frozenRenderFiles);
   const deferredToHandoff = values.phase === "build" ? diffRules.blocking.filter((finding) => HANDOFF_ONLY_RULES.has(finding.rule)) : [];
   const diffRulesBlocking = diffRules.blocking.filter((finding) => !deferredToHandoff.includes(finding) &&
-    !(frozenDisposition?.disclosure && finding.rule === "frozen-render"));
+    !((frozenDisposition?.disclosure || frozenDisposition?.verdict) && finding.rule === "frozen-render"));
+  reportStep("check decision tables");
   const decisionTables = decisionTableProblems(worktree);
   // Item 144 (AC-91): an undeclared git-ignored executable a run left in the recipe's run scope; main sync passes it.
+  reportStep("find run leftovers");
   const leftovers = runLeftovers(worktree);
 
   const blocking = {
@@ -397,6 +415,12 @@ const result = withStableSource(worktree, (source) => {
   function frozenRenderDisposition(storyFiles) {
     const row = inputs.runs?.frozenRender;
     if (values.phase !== "pull-request" || !storyFiles?.length || !row) return undefined;
+    if (row.status === "accepted-change") {
+      const acceptance = acceptedFrozenRender(row, { worktree, record, base: baseCommit, head: source.head, storyFiles });
+      if (acceptance.problem) policyAdvisory({ worktree, code: "FROZEN_RENDER_ACCEPTANCE", found: acceptance.problem,
+        suggest: "record the current ticket criterion, frozen render result and its changed stories and diffs" });
+      return acceptance;
+    }
     const problem = (message) => ({ problem: message });
     const { id, problems } = targetedTestsRuling(inputs.runs, {
       ticketText: inputs.tickets.join("\n"), rulingsText: inputs.rulings, frozenRender: true,
@@ -839,6 +863,7 @@ const result = withStableSource(worktree, (source) => {
 
   /** The summarizer's prebuilt evidence (inventory-bundle.mjs) over the session's tracked changes; never fails the inventory. */
   function buildBundle() {
+    reportStep("build inventory bundle");
     const excluded = [...localFixTickets.keys()].map((file) => `:(exclude)${file}`);
     return buildInventoryBundle({
       worktree,

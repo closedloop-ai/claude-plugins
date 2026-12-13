@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { rebuildStatics, writeSubsetConfig } from "./frozen-render.mjs";
@@ -98,7 +99,7 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
   }
 });
 
-test("the parallel builds really run side by side, may print megabytes, and one failed build fails the step", (t) => {
+test("single and parallel builds stream noisy output to private logs and keep bounded failure tails", (t) => {
   const { root, cleanup } = makeHome("vibe-frozen-subset-parallel-");
   t.after(cleanup);
   const base = worktree(root, "base", [FIRST]);
@@ -114,22 +115,43 @@ out=
 for arg in "$@"; do out="$arg"; done
 touch "${marks}/$(basename "$(dirname "$(dirname "$PWD")")")"
 # A real Storybook build prints well over spawnSync's default 1 MB buffer.
+printf "discard this leading output\\n"
 head -c 2000000 /dev/zero | tr '\\0' x
+if [ -f "${root}/parallel" ]; then
 for i in $(seq 1 100); do [ "$(ls "${marks}" | wc -l)" -ge 2 ] && break; sleep 0.05; done
 [ "$(ls "${marks}" | wc -l)" -ge 2 ] || { echo builds-not-parallel >&2; exit 44; }
-[ -f "$FAIL_IN/$(basename "$(dirname "$(dirname "$PWD")")")" ] && exit 45
+fi
+[ -f "$FAIL_IN/$(basename "$(dirname "$(dirname "$PWD")")")" ] && { printf "last stdout line\\n"; printf "last stderr line\\n" >&2; exit 45; }
 mkdir -p "$out"
 printf fresh >"$out/index.html"
 printf '{"v":5,"entries":{"s--0":{"type":"story","importPath":"./stories/first.stories.tsx"}}}' >"$out/index.json"
 `);
   chmodSync(fakePnpm, 0o700);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SLOT_LOCK_DIR: path.join(root, "locks"), SLOT_LOCK_POLL_SECONDS: "0.01", FAIL_IN: path.join(root, "fail") };
-  rebuildStatics([base, head], { env, storyFiles: [FIRST] });
-  for (const dir of [base, head]) assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), "fresh");
+  const run = (command, args, options) => {
+    for (const fd of options.stdio.slice(1)) assert.equal(fstatSync(fd).mode & 0o777, 0o600);
+    // A tight capture budget would kill a build if stdout/stderr were connected to pipes again.
+    return spawnSync(command, args, { ...options, maxBuffer: 1024 });
+  };
+  for (const dirs of [[head], [base, head]]) {
+    for (const name of readdirSync(marks)) rmSync(path.join(marks, name));
+    if (dirs.length > 1) writeFileSync(path.join(root, "parallel"), "");
+    const options = { run, env, storyFiles: [FIRST] };
+    rebuildStatics(dirs, options);
+    for (const dir of dirs) {
+      assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), "fresh");
+    }
+  }
   mkdirSync(path.join(root, "fail"));
   writeFileSync(path.join(root, "fail", "head"), "");
-  for (const name of readdirSync(marks)) writeFileSync(path.join(marks, name), "");
-  assert.throws(() => rebuildStatics([base, head], { env, storyFiles: [FIRST] }), /Storybook static build failed/);
+  for (const dirs of [[head], [base, head]]) {
+    for (const name of readdirSync(marks)) rmSync(path.join(marks, name));
+    if (dirs.length > 1) writeFileSync(path.join(root, "parallel"), "");
+    else rmSync(path.join(root, "parallel"), { force: true });
+    assert.throws(() => rebuildStatics(dirs, { run, env, storyFiles: [FIRST] }),
+      (error) => /last stdout line.*last stderr line/s.test(error.message) &&
+        !error.message.includes("discard this leading output") && error.message.length < 4_200);
+  }
   assert.equal(readFileSync(path.join(base, "apps", "storybook", "storybook-static", "index.html"), "utf8"), "fresh", "no output is replaced when either build fails");
 });
 
@@ -169,7 +191,11 @@ test("a heavy-slot admission timeout is reported as busy, and a failed build nam
   t.after(home.cleanup);
   const dir = worktree(home.root, "head", [FIRST]);
   const calls = [];
-  const busy = (command, args) => { calls.push([command, ...args]); return { status: 75, stdout: "", stderr: "slot-lock: admission deadline exceeded for heavy after 900 s\n" }; };
+  const busy = (command, args, options) => {
+    calls.push([command, ...args]);
+    writeFileSync(options.stdio[2], "slot-lock: admission deadline exceeded for heavy after 900 s\n");
+    return { status: 75 };
+  };
   assert.throws(() => rebuildStatics([dir], { run: busy, env: {} }), (error) => error instanceof FrozenSlotBusy && /waiting for a heavy slot/.test(error.message));
   // The build's own 600 s bound starts inside the admitted command, so time spent waiting for a slot never shortens it.
   const [argv] = calls;
@@ -178,7 +204,11 @@ test("a heavy-slot admission timeout is reported as busy, and a failed build nam
   assert.deepEqual([argv[admitted + 1].endsWith("run-bounded.mjs"), argv[admitted + 2], argv[admitted + 3]], [true, "600", "pnpm"], argv.join(" "));
   const other75 = () => ({ status: 75, stdout: "", stderr: "a different temporary failure" });
   assert.throws(() => rebuildStatics([dir], { run: other75, env: {} }), (error) => !(error instanceof FrozenSlotBusy) && /Storybook static build failed/.test(error.message));
-  const failed = () => ({ status: 1, stdout: "vite built 3 chunks\nlast stdout line", stderr: "Error: cannot resolve ./missing\nlast stderr line" });
+  const failed = (_command, _args, options) => {
+    writeFileSync(options.stdio[1], "vite built 3 chunks\nlast stdout line");
+    writeFileSync(options.stdio[2], "Error: cannot resolve ./missing\nlast stderr line");
+    return { status: 1 };
+  };
   assert.throws(() => rebuildStatics([dir], { run: failed, env: {} }),
     (error) => /stdout: [^|]*last stdout line \| stderr: [^|]*last stderr line$/.test(error.message));
 });

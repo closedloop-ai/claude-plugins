@@ -26,6 +26,7 @@
 // the command when a story file or a listed path changes, so the evidence gate
 // needs a passing run of each on the published commit.
 
+import { lineIndex } from "./line-index.mjs";
 import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { pathMatcher } from "./path-gates.mjs";
@@ -354,9 +355,10 @@ function checkTagRoots(file, head, tagRootPatterns, logged, add) {
   const storyTags = file.added.flatMap((entry) => [...entry.text.matchAll(TAG_LIST)])
     .flatMap((list) => [...list[1].matchAll(STRING_LITERAL)].map((found) => found[2]));
   const tags = new Set([...(storyMetaTags(head) ?? []), ...storyTags].filter((tag) => !tag.startsWith("!")));
+  const line = lineOf(head, "tags:");
   for (const [tag, roots] of tagRootPatterns.filter(([name, pattern]) => pattern && tags.has(name))) {
     if (!roots.test(title)) {
-      add("story-tag-root", file.path, lineOf(head, "tags:"), `tags a story ${tag} under ${title}, outside the roots that tag is for (${roots.source})`, `use the tag the repo's taxonomy gives this root, or record \`Story tag: <path>: <ruling>\``);
+      add("story-tag-root", file.path, line, `tags a story ${tag} under ${title}, outside the roots that tag is for (${roots.source})`, `use the tag the repo's taxonomy gives this root, or record \`Story tag: <path>: <ruling>\``);
     }
   }
 }
@@ -451,10 +453,11 @@ function resolveLocalString(source, expression) {
 
 function requestedViewportNames(source) {
   const requested = [];
+  const lineAt = lineIndex(source);
   for (const viewport of viewportBlocks(source)) {
     for (const match of viewport.text.matchAll(/\b(value|defaultViewport)\s*:\s*((?:"[^"]+"|'[^']+'|`[^`]+`|[A-Za-z_$][\w$]*))/g)) {
       const name = resolveLocalString(source, match[2]);
-      if (name) requested.push({ name, line: source.slice(0, viewport.open + match.index).split("\n").length });
+      if (name) requested.push({ name, line: lineAt(viewport.open + match.index) });
     }
   }
   return requested;

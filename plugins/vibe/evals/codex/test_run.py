@@ -405,7 +405,7 @@ def test_claude_eval_uses_an_identified_uncommitted_snapshot(tmp_path: Path) -> 
 
 def test_one_case_per_claude_prompt_and_role_names() -> None:
     found = runner.cases()
-    assert len(found) == 126
+    assert len(found) == 127
     assert len({c["name"] for c in found}) == len(found)
     assert all(c["name"].startswith(("executive-", "product-manager-", "orchestrator-")) for c in found)
     for case in found:
@@ -419,15 +419,21 @@ def test_one_case_per_claude_prompt_and_role_names() -> None:
     )
 
 
-def test_takeover_prompts_rewrite_the_installed_codex_skill() -> None:
-    prompts = sorted(runner.EVALS.glob("orch-pr-takeover-*/prompt.md"))
-    assert len(prompts) == 6
+@pytest.mark.parametrize(("skill", "prompt_glob", "count"), [
+    ("pr-takeover", "orch-pr-takeover-*/prompt.md", 6),
+    ("pixel-parity", "pm-pixel-parity-changed-targets/prompt.md", 1),
+])
+def test_case_prompts_rewrite_the_installed_codex_skill(
+    skill: str, prompt_glob: str, count: int,
+) -> None:
+    prompts = sorted(runner.EVALS.glob(prompt_glob))
+    assert len(prompts) == count
     for path in prompts:
         original = path.read_text()
-        assert "(`vibe:pr-takeover`)" in original, path
+        assert f"(`vibe:{skill}`)" in original, path
         converted = runner.rewrite_skill_invocations(original)
-        assert "(`$pr-takeover`)" in converted, path
-        assert "(`vibe:pr-takeover`)" not in converted, path
+        assert f"(`${skill}`)" in converted, path
+        assert f"(`vibe:{skill}`)" not in converted, path
 
 
 def test_run_source_identity_comes_from_the_copied_vibe_payload() -> None:

@@ -1,3 +1,4 @@
+import { localMarketplaceProblem } from "./plugin-version.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -393,6 +394,15 @@ test("a Codex local folder marketplace is pulled instead of upgraded", async (t)
   assert.equal(result.commands[0], `git -C '${checkout}' pull --ff-only`);
   assert.equal(JSON.parse(readFileSync(manifest(checkout), "utf8")).version, "1.0.53");
   assert.deepEqual(codex.state().calls.slice(1), ["plugin add vibe@closedloop-ai", "plugin list --json"]);
+});
+
+test("an explicit marketplace base works without a remote HEAD", (t) => {
+  const { root } = sandbox(t);
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "master");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base", "--allow-empty");
+  git("config", "vibe.baseRef", "refs/heads/master");
+  assert.equal(localMarketplaceProblem([{ marketplace: { type: "local", root } }]), null);
 });
 
 // PR #350 review: a local marketplace is often someone's own checkout on a feature branch.

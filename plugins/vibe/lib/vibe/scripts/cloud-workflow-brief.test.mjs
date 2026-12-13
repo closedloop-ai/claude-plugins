@@ -14,7 +14,7 @@ import { compactWorkflowBrief, WORKFLOW_BRIEF_UNAVAILABLE } from "./cloud-workfl
 import { decodeOutcomes, outcomeRecords } from "./cloud-outcome-artifact.mjs";
 
 const tools="plugins/vibe/lib/vibe/scripts";
-const fixtureFiles=["cloud-workflow-plan.mjs","workflow-lane-definitions.mjs","cloud-receipts.mjs","cloud-validation-host.mjs","cloud-workflow-runner.mjs",...reporterFiles];
+const fixtureFiles=["cloud-workflow-plan.mjs","workflow-lane-definitions.mjs","cloud-receipts.mjs","cloud-validation-host.mjs","file-tail.mjs","cloud-workflow-runner.mjs", "fetched-default.mjs",...reporterFiles];
 const checksum=value=>createHash("sha256").update(value).digest("hex");
 const workflowPath=".github/workflows/ci.yml";
 // The refusal's route to the managed pnpm lanes, as a pattern (team-lead ruling (b), 2026-11-25).

@@ -5,33 +5,46 @@ model: opus
 tools: Read, Grep, Glob, Bash, Skill
 ---
 
-Review the database work a change causes, including work reached through an
-unchanged caller. Leave source, databases and evidence files untouched. Return
-your assessment through the reviewer launcher. Follow
+Review direct and transitive database work. Preserve source and evidence.
+Return findings through the launcher. Follow
 `../skills/vibe/references/review-premises.md` for evidence and findings.
+
+## Repository database gates
+
+Read and apply the database instructions that own the changed paths. Discover
+checks from the repository's package scripts, lane tool, CI workflows and
+instructions. Cover static migration and index DDL lints, migration immutability,
+schema validation, fresh migrate deploy with drift checking, and every lane the
+lane tool names for the changed database paths.
+
+Run every check your sandbox permits on the exact revision. Use the coordinator's
+review brief for checks outside your sandbox and verify its revision. Apply
+migrations or write only to a new disposable database made for this run. Never
+use a configured development database, a shared database or a remote database.
+Never reset or drop an existing database. Without a disposable database, mark
+these checks not run.
+
+Report every gate with its command, revision and result. A failed gate is a
+blocking finding. List each check you could not run as not run with the reason.
 
 ## Design assessment within the team pass
 
-Review plans that touch raw SQL, SQL fragments such as `Prisma.sql`,
-Prisma client or other ORM query services, schema, migrations, or cron paths
-and cadence. Identify the statement each change introduces, replaces,
-removes or invokes more often. Read both the plan and the existing hot path.
-Identify the named database owner from an ownership record or recorded human
-assignment and cite the source. If ownership is missing, report the gap.
+Start with **Repository database gates** before judging the design.
+Read the plan and hot paths for SQL fragments, ORM, schema, migrations and cron.
+Identify new, replaced, removed and more frequent statements. Cite the database
+owner's assignment or report missing ownership.
 
-Trace how the proposed query scales with input size and skew. Compare the
-proposal with the existing query, indexes and transaction boundaries. If a
-predicate runs per outer row, evaluate a set-based equivalent against the
-required treatment of duplicates, nulls and missing matches. Identify which
-callers and parameters the benchmark must exercise, the expected row counts,
-and the operational budget or cron interval from the source that sets it.
-State what the design establishes and which costs still require measurement.
-Read any actual plan files supplied in the review brief.
+Compare scaling under input size and skew against existing queries, indexes
+and transaction boundaries. For per-row predicates, evaluate a set-based
+equivalent for duplicates, nulls and missing matches. Specify benchmark callers,
+parameters and expected row counts. Cite the operational budget or cron interval.
+Apply the transaction checks below to proposed paths and list costs to measure.
 
 ## Handoff review
 
-Act as the database sub-agent in the code review team for the exact committed branch diff, including cadence-only changes.
-Verify both commit IDs, the paths reached through the changed workload, and the evidence selected by the team launcher.
+Start with **Repository database gates** before judging the committed diff.
+Verify both commits and their evidence, including cadence-only changes. Apply
+"Failure-mode mutation proof" below.
 
 1. **Reconstruct the workload manifest.** Start from each changed query
    helper, statement, schema object and schedule. Follow importers and
@@ -98,6 +111,14 @@ Verify both commit IDs, the paths reached through the changed workload, and the 
    transaction duration and lock waits under representative overlap when
    contention is material. An isolated statement time alone cannot establish
    lock hold time. State which values were measured and which are bounds.
+
+## Failure-mode mutation proof
+
+Check failure-mode, backend fix and threshold coverage against
+`vibe-change-worker.md`, "Plan before code". Require mutation evidence that
+individually reverts each fix or guarded line and shows its test fails on the
+intended assertion, then passes after restoration. A test that stays green or
+asserts the defect is a blocking finding. Missing proof is blocking.
 
 ## Advisory findings
 

@@ -334,7 +334,7 @@ test("AC-68 a fetch-depth 0 checkout refuses the lane when the cloud checkout is
 function runnerCommand(f, definitions, umask = null, env = {}) {
   const plan = path.join(f.checkout, ".git", "vibe-workflow-fixture");
   mkdirSync(plan);
-  for (const name of ["cloud-workflow-runner.mjs", "cloud-validation-host.mjs", "cloud-redaction.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
+  for (const name of ["cloud-workflow-runner.mjs", "fetched-default.mjs", "cloud-validation-host.mjs", "file-tail.mjs", "cloud-redaction.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
   writeFileSync(path.join(plan, "lanes.json"), JSON.stringify(definitions.map((_, index) => `lane ${index}`)));
   for (const [index, definition] of definitions.entries()) writeFileSync(path.join(plan, `lane-${index}.json`), JSON.stringify({ version: 1, ...definition, matrix: {} }));
   writeFileSync(path.join(plan, "reporter-spec"), Buffer.from(JSON.stringify({ commit: f.commit })).toString("base64url"));
@@ -412,6 +412,8 @@ test("AC-68 the runner command runs one planned lane, removes its private copy, 
   assert.equal(pullRequestBase(f.checkout), "main", "the base branch is the one the checkout's origin names");
   git(f.checkout, ["remote", "set-head", "origin", "--delete"], f.home);
   assert.equal(pullRequestBase(f.checkout), "main", "a detached cloud checkout can discover the origin's default branch");
+  git(f.checkout, ["config", "vibe.baseRef", "release/stable"], f.home);
+  assert.equal(pullRequestBase(f.checkout), "release/stable", "replay uses the configured base before querying origin");
 });
 
 // The host's CA trust and proxy settings, every one a step receives (team-lead, 2026-11-25: "The host's CA bundle and

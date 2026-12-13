@@ -283,30 +283,19 @@ use the backend checks from then on and update the internal checklist.
 Its `serverOnly` true skips step 4, Desktop runs and visual QA (record why).
 A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and include its inventory disclosure in the PR body.
 
-The checklist stops immediately when `blocking.forbiddenPaths` is false
-(every `forbidden` or `outsideAllowed` path; only inventory-proven
-`shrinkOnlyAllowlists` entries are exempt) or `blocking.diffRulesClear` is
-false: each `diffRules` finding goes to the SAME writer, which fixes it or
-records the change log line it names. A `frozen-render` finding is settled
-only by one shell step that launches no agent:
-When `main` is the default branch, `node scripts/frozen-render-gate.mjs --repo <worktree>` fetches GitHub main.
-The comparison defaults to the branch's merge base with the verified default branch.
-Run it as its own step, never inside `fleet.sh … slot heavy`: its builds take the
-heavy lock themselves. `FROZEN PASS` has already recorded the `Frozen render
-unchanged` line. On `FROZEN BLOCK`, read the cropped diff or the screenshots
-and play errors named in the blocking entries in `results.json`. A base-only
-play failure gets a longer render and play retry on the comparison base.
-For an entry marked `baseBrokenCandidate`, check the story and its dependencies
-against the branch diff. If the branch did not cause the failure, rerun the same
-gate with `--base-broken <story-id> --base-broken-reason "<code and evidence>"`.
-The gate accepts it only when the fresh run reproduces the base-only failure
-with identical pixels and records it as `base-broken`. Include that evidence
-in Engineering review. This path needs no operator override.
-`FROZEN BUSY` waits for available capacity on retry. `FROZEN ERROR` needs a setup fix. Nobody captures
-frozen stories any other way. The line names the session files it rendered
-and counts only while their story states and dependency inputs are
-unchanged. A later commit or main merge reruns it only when `qa-impact.mjs`
-names one of those states or the frozen-render dependency digest changes.
+Stop when `blocking.forbiddenPaths` is false. When `blocking.diffRulesClear` is false,
+send its findings to the same writer for repair or the change log line the finding names.
+For `frozen-render`, run
+`node scripts/frozen-render-gate.mjs --repo <worktree>` on its own (it takes the heavy slot).
+It compares with the merge base of the verified default branch. `FROZEN PASS` records the unchanged line.
+On `FROZEN BLOCK`, inspect the diffs and plays in `results.json`. For required pixel changes, record
+`runs.frozenRender` with `status: accepted-change`, `base`, `commit`, `ticket`, `ticketVersion`, `criterion`,
+`reason`, `results` ({path, sha256}) and `stories` ([{id, diff: {path, sha256}}]). Use canonical paths.
+Report the recorded acceptance alongside `FROZEN BLOCK`.
+For an uncaused `baseBrokenCandidate`, use `--base-broken <story-id> --base-broken-reason "<evidence>"`.
+Report a reproduced base-only failure with identical pixels in Engineering review.
+Retry `FROZEN BUSY` when capacity is available and fix setup on `FROZEN ERROR`.
+Reuse the recorded verdict while `qa-impact.mjs` leaves the compared states alone and the input digest matches.
 On a host barred from heavy work, pin that merge base and run
 `frozen-render-gate.mjs --repo <worktree> --base <sha> --export-remote-selection`.
 Run the shipped `handoff/scripts/frozen-render-gate.mjs` through

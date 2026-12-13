@@ -9,9 +9,10 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { EVENT_PREFIX, parseGenericCallback } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evidence.mjs";
 import { absoluteGitDir, git } from "../../vibe/scripts/session-record.mjs";
-import { sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { premiseProblems } from "./review-premises.mjs";
 import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
 import { advisoryCriticQuestions, reviewQuestions, unmatchedQuestionProblems } from "./review-context.mjs";
@@ -63,6 +64,14 @@ export function graphCalls(result, trace) {
   return trace.toolCalls.filter(name => result.graphToolAliases.includes(name));
 }
 
+/** Report graph coverage without invalidating authenticated review evidence. */
+export function reviewGraphAdvisory({ role, worktree, problem, recorded = false }) {
+  const finding = { code: "GRAPH_EVIDENCE_REQUIRED",
+    found: problem ?? `${role}: graph capability was available but no graph call appears in trace`,
+    suggest: "use the granted graph when checking any remaining findings" };
+  return recorded ? finding : policyAdvisory({ ...finding, worktree });
+}
+
 /** Capture one mandatory reviewer's actual launcher result and graph trace. */
 export function captureReviewReceipt({ worktree, resultFile, outFile, role, takeover: expected }) {
   if (!SUPPORTED_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
@@ -78,10 +87,19 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   if (result.worktree !== realpathSync(worktree)) throw new Error(`${role}: launcher worktree differs from captured worktree`);
   const takeover = takeoverBinding(role, result, worktree, expected);
   const trace = readEvidence(result.tracePath);
+  if (result.traceSha256 !== undefined && trace.fingerprint.sha256 !== result.traceSha256) {
+    throw new Error(`${role}: trace changed since the launcher completed`);
+  }
   const facts = reviewTraceFacts(trace.text);
-  if (facts.sessionId !== result.sessionId) throw new Error(`${role}: trace completion identity differs from launcher result`);
+  if ((result.workerId !== undefined && result.workerId !== result.sessionId) || facts.sessionId !== result.sessionId) throw new Error(`${role}: trace completion identity differs from launcher result`);
   const usedGraphCalls = graphCalls(result, facts);
-  if (result.graphToolAliases.length > 0 && usedGraphCalls.length === 0) throw new Error(`${role}: graph capability was available but no graph call appears in trace`);
+  const reviewWarnings = (result.advisories ?? []).map((advisory) => advisory.found);
+  const graphMissing = result.graphToolAliases.length > 0 && usedGraphCalls.length === 0;
+  if (graphMissing) {
+    const warning = reviewGraphAdvisory({ role, worktree,
+      recorded: result.advisories?.some((advisory) => advisory.code === "GRAPH_EVIDENCE_REQUIRED") });
+    if (!reviewWarnings.includes(warning.found)) reviewWarnings.push(warning.found);
+  }
   const source = result.source;
   const reviewPass = recordedReviewPass(worktree, result.reviewPass, role, result.requestId, source);
   // Launcher output usually lives in scratch the writer later deletes; the receipt verifies against copies kept with it.
@@ -91,7 +109,8 @@ export function captureReviewReceipt({ worktree, resultFile, outFile, role, take
   const kept = (evidence, suffix) => keepEvidence(evidence,
     path.join(keptDir, `review-${receiptKey}.${evidence.fingerprint.sha256}.${suffix}`));
   const receipt = { role, runtime: result.runtime, worktree: realpathSync(worktree), source, result: kept(resultEvidence, "result.json"), trace: kept(trace, "trace.jsonl"), sessionId: result.sessionId,
-    requestId: result.requestId, ...(reviewPass ? { reviewPass } : {}), graphStatus: result.graphToolAliases.length === 0 ? "unavailable" : "used",
+    requestId: result.requestId, ...(reviewPass ? { reviewPass } : {}), graphStatus: graphMissing ? "missing" : result.graphToolAliases.length === 0 ? "unavailable" : "used",
+    ...(reviewWarnings.length ? { reviewWarnings } : {}),
     graphCalls: usedGraphCalls, findings: result.data?.findings, ...(result.data?.questions ? { questions: result.data.questions } : {}), model: facts.model, ...(takeover ? { takeover } : {}) };
   writeFileSync(outFile, `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
   return receipt;
@@ -168,18 +187,20 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     throw new Error(`${role}: managed App Server turn did not finish with readable tool items`);
   }
   const aliases = graphAliases(evidenceArray(evidence.capabilities));
-  const setupProblem = codexGraphSetupProblem(runtime, aliases);
-  if (setupProblem) throw new Error(`${role}: ${setupProblem}`);
   const usedGraphCalls = runtime.toolCalls.filter(name => aliases.includes(name));
-  if (aliases.length > 0 && usedGraphCalls.length === 0) throw new Error(`${role}: recorded graph capability has no observed tool call`);
+  const graphMissing = aliases.length > 0 && usedGraphCalls.length === 0;
+  const setupProblem = codexGraphSetupProblem(runtime, aliases);
+  const graphWarning = graphMissing || setupProblem
+    ? reviewGraphAdvisory({ role, worktree, problem: setupProblem ?? undefined }) : null;
+  const reviewWarnings = [...(result.reviewWarnings ?? []), ...(graphWarning ? [graphWarning.found] : [])];
   const reviewPass = recordedReviewPass(worktree, passFile ?? helper.reviewPass, role, helperName, report.source);
   const receipt = { kind: "native-final", role, runtime: "codex", workerId: helper.workerId,
     helperName, orchDir: realpathSync(orchDir), worktree: realpathSync(worktree), source: report.source,
     result: evidence.record.fingerprint, trace: evidence.deliverable.fingerprint,
     capabilities: evidence.capabilities.fingerprint, sessionId: report.completion.sessionId,
-    requestId: report.completion.turnId, graphStatus: aliases.length === 0 ? "unavailable" : "used",
+    requestId: report.completion.turnId, graphStatus: graphMissing ? "missing" : aliases.length === 0 ? "unavailable" : "used",
     graphCalls: usedGraphCalls, ...(reviewPass ? { reviewPass } : {}), findings: result.findings,
-    ...(result.questions ? { questions: result.questions } : {}), ...(result.reviewWarnings ? { reviewWarnings: result.reviewWarnings } : {}) };
+    ...(result.questions ? { questions: result.questions } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}) };
   const unlock = await acquireLedgerLock(orchDir);
   try {
     const ledger = readHelpers(orchDir);
@@ -294,7 +315,6 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
         const result = nativeReviewResult(evidence.lines, helper, evidence.report.completion);
         const runtime = evidenceObject(readEvidence(helper.runtimeEvidence.path, helper.runtimeEvidence));
         if (!runtime.cwd || realpathSync(runtime.cwd) !== realpathSync(helper.worktree)) throw new Error("native runtime worktree differs");
-        const aliases = graphAliases(evidenceArray(evidence.capabilities));
         if (result.runtime !== "codex" || result.role !== role || result.workerId !== helper.workerId
           || result.completion?.status !== "completed" || result.completion?.sessionId !== receipt.sessionId
           || result.completion?.turnId !== receipt.requestId || !sameSource(result.source ?? {}, receipt.source ?? {})
@@ -302,8 +322,7 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
           || JSON.stringify(result.findings) !== JSON.stringify(receipt.findings)
           || JSON.stringify(result.questions) !== JSON.stringify(receipt.questions)
           || runtime.sessionId !== helper.workerId || runtime.turnId !== receipt.requestId || runtime.status !== "completed"
-          || !Array.isArray(runtime.toolCalls)
-          || (aliases.length > 0 && !runtime.toolCalls.some(name => aliases.includes(name)))) problems.push(`${role}: native FINAL content or capability evidence differs`);
+          || !Array.isArray(runtime.toolCalls)) problems.push(`${role}: native FINAL content or capability evidence differs`);
       } catch (error) {
         problems.push(error.message === OWNER_CHANGED ? `${role}: ${OWNER_CHANGED}` : `${role}: native FINAL evidence cannot be read: ${error.message}`);
       }
@@ -324,8 +343,7 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
       if (receipt.reviewPass && receipt.reviewPass !== result.reviewPass) problems.push(`${role}: review pass differs from launcher output`);
       if (receipt.model !== undefined && receipt.model !== trace.model) problems.push(`${role}: recorded model differs from its trace`);
       if (JSON.stringify(result.data?.questions) !== JSON.stringify(receipt.questions)) problems.push(`${role}: questions differ from launcher output`);
-      const usedGraphCalls = graphCalls(result, trace);
-      if (result.graphToolAliases.length > 0 && usedGraphCalls.length === 0) problems.push(`${role}: graph calls missing`);
+      graphCalls(result, trace);
       if (JSON.stringify(result.data?.findings) !== JSON.stringify(receipt.findings)) problems.push(`${role}: findings differ from launcher output`);
     } catch (error) {
       const detail = error.message.startsWith("Evidence changed:") ? "launcher output or trace changed" : "launcher evidence could not be read";
@@ -345,11 +363,13 @@ export function reviewCoverageWarning(receipt) {
  * The model a Claude launcher receipt proves, re-read from its fingerprinted trace; null for a Codex receipt, a
  * receipt with no recorded model, a changed trace, or a recorded model the trace does not show.
  */
-export function verifiedReviewModel(receipt) {
+export function verifiedReviewModel(receipt, { requireOptIn = false } = {}) {
   if (receipt?.runtime !== "claude" || receipt.kind === "native-final" || typeof receipt.model !== "string") return null;
   try {
     const { model } = reviewTraceFacts(readEvidence(receipt.trace.path, receipt.trace).text);
-    return model === receipt.model ? model : null;
+    if (model !== receipt.model) return null;
+    if (requireOptIn && evidenceObject(readEvidence(receipt.result.path, receipt.result)).reviewModelOptIn !== model) return null;
+    return model;
   } catch { return null; }
 }
 
@@ -364,7 +384,7 @@ function traceModel(events) {
 
 /**
  * A PR takeover review runs with no vibe session; the launcher binds it to the PR URL, head commit and takeover
- * worktree, and the receipt keeps that binding only while the reviewed source is still that head.
+ * worktree. A result for the exact PR commit keeps that binding after the checkout advances.
  */
 function takeoverBinding(role, result, worktree, expected) {
   const bound = result.takeover;
@@ -372,10 +392,9 @@ function takeoverBinding(role, result, worktree, expected) {
     if (expected) throw new Error(`${role}: launcher result has no takeover binding for ${expected.prUrl}`);
     return undefined;
   }
-  const current = sourceIdentity(worktree);
   if (typeof bound?.prUrl !== "string" || !/^[0-9a-f]{40}$/.test(bound?.headSha ?? "") || typeof bound?.worktree !== "string"
-    || realpathSync(bound.worktree) !== realpathSync(worktree) || result.source.head !== bound.headSha || current.head !== bound.headSha
-    || result.source.treeSha256 !== current.treeSha256) {
+    || realpathSync(bound.worktree) !== realpathSync(worktree) || result.source.head !== bound.headSha
+    || (!sameSource(result.source, sourceIdentity(worktree)) && !sameSource(result.source, committedSourceIdentity(worktree, bound.headSha)))) {
     throw new Error(`${role}: takeover binding differs from the reviewed pull request head or worktree`);
   }
   if (expected && (expected.prUrl !== bound.prUrl || expected.headSha !== bound.headSha)) {

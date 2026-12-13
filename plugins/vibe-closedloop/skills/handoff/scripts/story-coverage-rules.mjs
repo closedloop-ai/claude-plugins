@@ -1,3 +1,4 @@
+import { lineIndex } from "./line-index.mjs";
 import path from "node:path";
 import { storyFlagBindings, exportedStoryRenderer, registeredStoryNames, storyCollectionGlobs, storyFlagArms } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 // Reconcile new flag arms and explicit current release-history claims with story source.
@@ -139,10 +140,11 @@ function checkVersionHistoryStates(files, repo, add, collected) {
     statesByTitle.set(title, new Set([...(statesByTitle.get(title) ?? []), ...names]));
   }
   const normalize = (text) => text.toLowerCase().replace(/[^\w]/g, "");
+  const lineOf = lineIndex(history.prefix);
   for (const match of named) {
     const {title,state} = match;
     if ([...(statesByTitle.get(title) ?? [])].some((name) => normalize(name) === normalize(state))) continue;
-    const line = history.prefix.slice(0, history.offset + match.index).split("\n").length;
+    const line = lineOf(history.offset + match.index);
     add("storybook-history-state", history.file, line, "current Version History claims an unregistered story state: " + title + " / " + state,
       "register and validate that state in the owning story, or correct the release claim");
   }

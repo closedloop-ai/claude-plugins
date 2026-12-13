@@ -794,6 +794,14 @@ describe("production Claude CLI adapter", () => {
     expect(existsSync(join(value.metadata, "vibe-session.json"))).toBe(false);
     expect(existsSync(join(value.metadata, "vibe-writer.json"))).toBe(false);
   });
+  it("captures a takeover review on its original head after the checkout advances", () => {
+    const { value, headSha, prUrl } = takeoverFixture();
+    const { capture } = launchTakeoverReview(value, "vibe-adversarial-reviewer", headSha, prUrl);
+    execFileSync("git", ["commit", "--allow-empty", "-m", "Advance checkout"], { cwd: value.worktree });
+    const receipt = capture(headSha);
+    expect(receipt.status, receipt.stderr).toBe(0);
+    expect(JSON.parse(receipt.stdout).source.head).toBe(headSha);
+  });
   it("refuses a takeover review receipt for any head but the one the review was bound to", () => {
     const { value, headSha, prUrl } = takeoverFixture();
     const other = launchTakeoverReview(value, "vibe-guardrails-reviewer", headSha, prUrl).capture("0".repeat(40));
@@ -1309,16 +1317,47 @@ describe("production Claude CLI adapter", () => {
     expect(JSON.parse(duplicate.stdout).summary).toContain("continuation");
     expect(run(value, { continuation: "finish active work" }).status).toBe(0);
   });
-  it("accepts valid structured output with denied calls or a tool-use stop and names source drift precisely", () => {
-    const denials = setup();
-    expect(run(denials, { input: "PERMISSION_DENIAL TOOL_USE_STOP" }).status).toBe(0);
-
-    const changed = setup();
-    const review = run(changed, { agentName: "vibe-guardrails-reviewer", input: "REVIEW_SOURCE_CHANGE" });
-    expect(review.status).toBe(1);
+  it("retains completed review output, sanitized denials and the starting tree through receipt capture", () => {
+    const value = setup();
+    const role = "vibe-guardrails-reviewer";
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: value.worktree, encoding: "utf8" }).trim();
+    const review = run(value, { agentName: role, model: "claude-fable-5-2", input: "REVIEW_RECEIPT PERMISSION_DENIAL TOOL_USE_STOP REVIEW_SOURCE_CHANGE" });
+    expect(review.status, review.stdout + review.stderr).toBe(0);
     const result = JSON.parse(review.stdout);
-    expect(result.code).toBe("REVIEWER_SOURCE_CHANGED");
-    expect(result.summary).toMatch(/from .* to .*Finish preparing the source before the code review team starts/);
+    expect(result.status).toBe("DONE");
+    expect(result.permissionDenials).toEqual({ count: 1, tools: ["Bash"] });
+    expect(result.reviewModelOptIn).toBe("claude-fable-5-2");
+    expect(review.stdout).not.toContain("private denial input");
+    expect(result.source.head).toBe(head);
+    const end = execFileSync("git", ["rev-parse", "HEAD"], { cwd: value.worktree, encoding: "utf8" }).trim();
+    expect(end).not.toBe(head);
+    const drift = result.advisories.find((advisory: { code: string }) => advisory.code === "REVIEWER_SOURCE_CHANGED");
+    expect(drift.found).toContain(head);
+    expect(drift.found).toContain(end);
+    expect(review.stderr).toContain("Warning [REVIEWER_SOURCE_CHANGED]");
+    expect(readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8")).toContain("REVIEWER_SOURCE_CHANGED");
+
+    const resultFile = join(value.base, "result.json");
+    writeFileSync(resultFile, review.stdout);
+    const capture = () => spawnSync(process.execPath, [join(bundleDirectory, "../../../handoff/scripts/review-receipts.mjs"),
+      "--worktree", value.worktree, "--role", role, "--result", resultFile, "--out", join(value.base, "receipt.json")], { encoding: "utf8" });
+    const receipt = capture();
+    expect(receipt.status, receipt.stderr).toBe(0);
+    expect(JSON.parse(receipt.stdout)).toMatchObject({ source: result.source, reviewWarnings: [drift.found] });
+    writeFileSync(result.tracePath, readFileSync(result.tracePath, "utf8") + "\n");
+    const forged = capture();
+    expect(forged.status).toBe(1);
+    expect(forged.stderr).toContain("trace changed since the launcher completed");
+  });
+
+  it("returns a completed decomposition when its graph call is missing", () => {
+    const value = setup();
+    writeAgent(value.agentRoot, "vibe-storybook-decomposer", "Read, Grep, Glob, Bash, Skill");
+    const launched = run(value, { agentName: "vibe-storybook-decomposer", input: "Review the story" });
+    expect(launched.status, launched.stdout + launched.stderr).toBe(0);
+    expect(JSON.parse(launched.stdout)).toMatchObject({ status: "DONE", advisories: [{ code: "GRAPH_EVIDENCE_REQUIRED" }] });
+    expect(launched.stderr).toContain("Warning [GRAPH_EVIDENCE_REQUIRED]");
+    expect(readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8")).toContain("GRAPH_EVIDENCE_REQUIRED");
   });
   it("offers advisory findings without requiring them in structured output", () => {
     const reviewer = workerResultJsonSchemaFor("vibe-guardrails-reviewer");

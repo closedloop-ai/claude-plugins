@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Dispatch a code-only Vibe ticket to a cloud worker and bring its result back
- * to the original Vibe worktree. The existing handoff gate remains the PR gate.
+ * to the original Vibe worktree with advisory handoff evidence.
  *
  * Usage: cloud-worker.mjs record-evidence|brief|dispatch|poll|import|followup|refresh-import|ready|validate|abandon|retire-uncreated --request <json>
  *        refresh-import and ready also take --title <PR title>
@@ -19,7 +19,7 @@
  * what they would change and exit 1. `complete-from-commit` marks a Claude receipt completed when poll could not (it
  * stopped at its time limit, or a probe abandoned it) from its cloud branch's verified tip; `import-from-git` records
  * the import witness for that commit when it was brought into the worktree by git instead of `import`.
- * Request fields: worktree, ticket, provider, model, reservedVersion, branch,
+ * Request fields: worktree, ticket, provider, optional model, reservedVersion, branch,
  * placement {codeOnly, needsRunningApp, localEvidence[]}, criteria
  * [{id, source, text}], graph {ownership, collisions, blastRadius},
  * validationCommands[], connectorAllowlist[], optional repository (else the
@@ -92,6 +92,8 @@ import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem,
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
 import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
+import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
+import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { defaultBranchName } from "./fetched-default.mjs";
 import { INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
@@ -206,12 +208,24 @@ export function cloudRules(binding) {
 
 const requestRules = (request) => cloudRules(sessionBinding(typeof request?.worktree === "string" ? request.worktree : null));
 
+/** Pin the implementation writer's model before a request is digested or sent to the cloud. */
+function cloudWriterModel(request) {
+  if (request.model !== undefined) return request.model;
+  if (request.provider === "codex") return ticketOwnerModel();
+  if (request.provider === "claude") {
+    const role = "vibe-change-worker";
+    return resolveWorkerModel("claude", role, defaultClaudeAgentModel(role)).model;
+  }
+  return undefined;
+}
+
 /** Validate all inputs the cloud sandbox cannot discover on its own. */
 export function validateRequest(request, rules = requestRules(request)) {
   if (!request || typeof request !== "object") throw new Error("structured cloud request is required");
   if (!rules.ticket?.test(request.ticket ?? "")) throw new Error("a live tracker ticket is required");
   if (!["claude", "codex"].includes(request.provider)) throw new Error("provider must be claude or codex");
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]+$/.test(request.model ?? "")) throw new Error("a pinned model is required");
+  const model = cloudWriterModel(request);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]+$/.test(model ?? "")) throw new Error("a pinned model is required");
   if (!/^\d+\.\d+\.\d+$/.test(request.reservedVersion ?? "")) throw new Error("a reserved semantic version is required");
   if (!/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(request.branch ?? "")) throw new Error("a named cloud branch is required");
   if (request.repository !== undefined) resolveRepository(request.repository, null);
@@ -230,7 +244,7 @@ export function validateRequest(request, rules = requestRules(request)) {
   checkPollingBounds(request);
   const placement = decideCloudPlacement(request.placement);
   if (placement.placement !== "cloud") throw new Error(`cloud dispatch refused: ${placement.reason}`);
-  return request;
+  return request.model === model ? request : { ...request, model };
 }
 
 function checkPollingBounds(request) {
@@ -240,7 +254,7 @@ function checkPollingBounds(request) {
 
 /** Render the same sourced input for either remote harness. */
 export function generateBrief(request, record, rules = requestRules(request)) {
-  validateRequest(request, rules);
+  request = validateRequest(request, rules);
   const criteria = request.criteria.map((item) => `- ${item.id} (${item.source}): ${item.text}`).join("\n");
   const research = [["ownership", "Local graph ownership research"], ["collisions", "Local graph collision research"], ["blastRadius", "Local graph blast-radius research"]]
     .filter(([field]) => request.graph?.[field]).map(([field, heading]) => `${heading}:\n${request.graph[field]}`);
@@ -658,7 +672,10 @@ export function recordCloudEvidence(request, source) {
     const phase = typeof source.plan.phase === "string" ? source.plan.phase.trim() : "";
     plan = { path: planPath, text: bytes.toString("utf8"), sha256: sha256(bytes), ...(phase ? { phase } : {}) };
   }
+  // An omitted writer model is resolved once, alongside the other immutable request inputs.
+  const model = request.provider && request.model === undefined ? cloudWriterModel(request) : undefined;
   const evidence = {
+    ...(model ? { modelPin: { provider: request.provider, model } } : {}),
     schema: "vibe.cloud-evidence/1", ticket: request.ticket, session: { slug: record.slug, branch: record.branch, baseCommit: record.baseCommit },
     source: sourceIdentity(request.worktree), cardSha256: sha256(cardBytes),
     criteria: card.criteria.map(({ id, text, source: criterionSource }) => ({ id, text, source: criterionSource })),
@@ -671,7 +688,8 @@ export function recordCloudEvidence(request, source) {
   if (existsSync(file)) {
     if (readFileSync(file, "utf8") !== bytes) throw new Error("recorded cloud evidence path changed");
   } else writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
-  return { evidenceSha256: digest, criteria: evidence.criteria, graph: evidence.graph, validationCommands: evidence.validationCommands };
+  return { evidenceSha256: digest, criteria: evidence.criteria, graph: evidence.graph, validationCommands: evidence.validationCommands,
+    ...(evidence.modelPin ? { model: evidence.modelPin.model } : {}) };
 }
 
 /** Load immutable local evidence and refuse caller substitutions or stale dispatch source. */
@@ -693,7 +711,16 @@ export function hydrateCloudRequest(request, { requireCurrentSource = true } = {
     if (sha256(readFileSync(path.join(request.worktree, item.path))) !== item.sha256) throw new Error(`validation source ${item.path} changed`);
   }
   if (requireCurrentSource && !sameSource(evidence.source, sourceIdentity(request.worktree))) throw new Error("local source changed after cloud evidence was recorded");
-  return validateRequest({ ...request, criteria: evidence.criteria, graph: evidence.graph, validationCommands: evidence.validationCommands,
+  const pin = evidence.modelPin;
+  if (pin && (pin.provider !== request.provider || (request.model !== undefined && request.model !== pin.model))) {
+    throw new Error("request provider or model differs from recorded cloud evidence");
+  }
+  const saved = !pin && request.model === undefined && existsSync(receiptPath(request.worktree, request.ticket))
+    ? readReceipt(request.worktree, request.ticket) : null;
+  const model = pin?.model ?? request.model ?? (saved?.provider === request.provider ? saved?.model : undefined);
+  const pinned = { ...request };
+  if (pin) delete pinned.model; // Keep the digest stable if the caller adds the pinned default to its request file.
+  return validateRequest({ ...pinned, ...(model === undefined ? {} : { model }), criteria: evidence.criteria, graph: evidence.graph, validationCommands: evidence.validationCommands,
     ...(evidence.plan ? { plan: evidence.plan } : {}) });
 }
 /** The GitHub repository to clone: the requested one, checked against the worktree's origin, or the origin's. */
@@ -829,7 +856,7 @@ export async function runCloudDispatch(action, request, { sessionId, message, st
       if (remote) sweepDispatchBranches(request, remote);
       let recorded = false;
       const recordDispatch = (started) => {
-        saved = { ...started, requestDigest: digest, resultBranch: branch, resultRepository, reservedVersion: request.reservedVersion, followups: 0,
+        saved = { ...started, model: request.model, requestDigest: digest, resultBranch: branch, resultRepository, reservedVersion: request.reservedVersion, followups: 0,
           ...(nonce ? { resultNonce: nonce } : {}),
           ...(replacesRun ? { replacesRun } : {}),
           ...(following ? { retryFollowup: followupKey } : {}) };

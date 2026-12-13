@@ -248,10 +248,11 @@ function withCodexModel(artifact: EvalBaselineArtifact, model: string): EvalBase
 test("case skills come from actual invocations", () => {
   const vibeDir = join(import.meta.dirname, "../../../plugins/vibe");
   const catalog = evalCaseCatalog(vibeDir);
-  assert.equal(catalog.length, 128);
-  assert.deepEqual(Object.fromEntries(["vibe", "handoff", "fleet-orchestrator", "pr-takeover"].map((skill) =>
+  assert.equal(catalog.length, 129);
+  assert.deepEqual(Object.fromEntries(["vibe", "handoff", "fleet-orchestrator", "pr-takeover", "pixel-parity"].map((skill) =>
     [skill, catalog.filter((item) => item.skill === skill).length])),
-  { vibe: 78, handoff: 32, "fleet-orchestrator": 12, "pr-takeover": 6 });
+  { vibe: 78, handoff: 32, "fleet-orchestrator": 12, "pr-takeover": 6, "pixel-parity": 1 });
+  assert.equal(catalog.find((item) => item.id === "pm-pixel-parity-changed-targets")?.skill, "pixel-parity");
   assert.throws(() => skillFromPrompt("no invocation"), /skill-invocation-invalid/);
 });
 

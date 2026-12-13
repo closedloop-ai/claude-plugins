@@ -322,6 +322,11 @@ export function supportsHostBatches(source) {
   return new RegExp(BATCH_PROTOCOL, "m").test(source);
 }
 
+/** Detect the log-tail dependency while keeping older pinned runners usable. */
+export function hostReadsFileTail(source) {
+  return source.includes('"./file-tail.mjs"');
+}
+
 /** New hosts can use a checkpointed phase for a single ordinary lane. */
 export function supportsInterruptedOutput(source) {
   return supportsHostBatches(source) && INTERRUPTED_OUTPUT_PROTOCOL.test(source);
@@ -344,6 +349,7 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
     catch (error) { fail(`${file} could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
   };
   const host = source("cloud-validation-host.mjs");
+  if (hostReadsFileTail(host)) source("file-tail.mjs");
   const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
   const batch = supportsHostBatches(host);
   const recoverInterrupted = supportsInterruptedOutput(host);
@@ -407,8 +413,8 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted }, { l
   const modules = files.length ? ` && for f in ${files.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
   const prepare = [
     `${fetch}${modules} && git show ${tool.commit}:${RUNNER} > ${target}`,
-    // An older pinned host runner is self-contained. Newer runners load the shared secret redactor beside this file.
-    `if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/cloud-redaction.mjs > .git/cloud-redaction.mjs; fi`,
+    // Older pinned runners may be self-contained. Stage the helpers present at the selected commit.
+    `for f in cloud-redaction.mjs file-tail.mjs; do if git cat-file -e ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f 2>/dev/null; then git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; fi; done`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
   ];
   return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit });

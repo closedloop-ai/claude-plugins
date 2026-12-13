@@ -84,6 +84,33 @@ test('ISS-14438 a recorded plan and selected phase reach both cloud briefs', (t)
   }
   assert.throws(() => hydrateCloudRequest({ ...request, evidenceSha256, plan: { text: 'different' } }),
     /plan differs from recorded cloud evidence/);
+  const { model: suppliedModel, ...withoutModel } = request;
+  const source = { graph, validationCommands: ['node --test widget.test.mjs'], validationSources: ['package.json'] };
+  assert.equal(validateRequest({ ...hydrateCloudRequest({ ...request, evidenceSha256 }), model: undefined }, rules).model, 'opus');
+  const pinnedClaude = recordCloudEvidence(withoutModel, source);
+  assert.equal(pinnedClaude.model, 'opus');
+  const hydratedClaude = hydrateCloudRequest({ ...withoutModel, evidenceSha256: pinnedClaude.evidenceSha256 });
+  assert.equal(hydratedClaude.model, 'opus');
+  assert.equal(requestDigest(hydratedClaude), requestDigest(hydrateCloudRequest({
+    model: pinnedClaude.model, ...withoutModel, evidenceSha256: pinnedClaude.evidenceSha256,
+  })));
+  assert.throws(() => hydrateCloudRequest({ ...request, evidenceSha256: pinnedClaude.evidenceSha256 }), /provider or model differs/);
+  assert.equal(hydrateCloudRequest({ ...request, evidenceSha256 }).model, suppliedModel);
+  const codex = { ...withoutModel, provider: 'codex', codexEnvironment: 'fixture' };
+  const pinnedCodex = recordCloudEvidence(codex, source);
+  assert.equal(pinnedCodex.model, 'gpt-6.2-sol');
+  assert.equal(hydrateCloudRequest({ ...codex, evidenceSha256: pinnedCodex.evidenceSha256 }).model, pinnedCodex.model);
+  const overrides = path.join(home, 'models.json');
+  writeFileSync(overrides, JSON.stringify({ claude: { roles: { writer: 'claude-opus-fixture' } } }));
+  const previousOverrides = process.env.VIBE_MODELS_FILE;
+  process.env.VIBE_MODELS_FILE = overrides;
+  try {
+    assert.equal(recordCloudEvidence(withoutModel, source).model, 'claude-opus-fixture');
+    assert.equal(hydrateCloudRequest({ ...withoutModel, evidenceSha256: pinnedClaude.evidenceSha256 }).model, 'opus');
+  } finally {
+    if (previousOverrides === undefined) delete process.env.VIBE_MODELS_FILE;
+    else process.env.VIBE_MODELS_FILE = previousOverrides;
+  }
   const file = evidencePath(worktree, evidenceSha256);
   writeFileSync(file, readFileSync(file, 'utf8').replace('Start with parser coverage.', 'Do something else.'));
   assert.throws(() => hydrateCloudRequest({ ...request, evidenceSha256 }), /evidence digest changed/);
@@ -424,7 +451,8 @@ for (const batch of [true, false]) {
       const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
       assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
       assert.ok(install.includes(`git show ${tool.commit}:`));
-      const modules = ['cloud-redaction.mjs', ...(batch ? ['cloud-host-lifecycle.mjs'] : [])];
+      const modules = ['cloud-redaction.mjs', ...(suppliedHost.includes('"./file-tail.mjs"') ? ['file-tail.mjs'] : []),
+        ...(batch ? ['cloud-host-lifecycle.mjs'] : [])];
       const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
       assert.equal(brief.includes('"batches":'), batch);

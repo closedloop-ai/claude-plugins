@@ -427,7 +427,7 @@ function addClosureToStagedCase(caseDir: string, closureDirs: () => string[]): v
 }
 
 const SYSTEM_PROMPT_LINE = /^append_system_prompt:[ \t]*(.*)$/;
-const CLAUDE_EVAL_SKILLS = ["pr-takeover", "fleet-orchestrator", "handoff", "vibe"] as const;
+const CLAUDE_EVAL_SKILLS = ["pr-takeover", "fleet-orchestrator", "handoff", "pixel-parity", "vibe"] as const;
 
 /**
  * The skill-use line for one staged Claude case, the parity of the Codex
