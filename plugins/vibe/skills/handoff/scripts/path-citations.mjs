@@ -1,0 +1,139 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { boundProgramRulingsFile, currentTrackerBody, hasObservedTrackerRead } from "./ruling-evidence.mjs";
+import { verifiedPathRuling } from "../../vibe/scripts/session-questions.mjs";
+import { ticketCriteria, unreadCriteriaProblems, visibleMarkdownLines } from "./criteria-list.mjs";
+import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
+import { CARD_FILE, cardProblems } from "../../vibe/scripts/spec-card.mjs";
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+import { absoluteGitDir, sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
+
+/**
+ * Whether `text` names `file`, a literal repository-relative path, as a complete token. A disclosure is possible only
+ * then; frozen-story-moves.mjs applies the same test to a story ID.
+ */
+export function namesFile(text, file) {
+  return fileMentionIndex(text, file) >= 0;
+}
+
+/** Where `text` first names `file` as a complete token (namesFile), as the index of its first character; -1 when it does not. */
+export function fileMentionIndex(text, file) {
+  if (typeof file !== "string" || !file || file.trim() !== file || path.posix.isAbsolute(file)
+      || /[\\`*?{}<>\x00-\x1f]/u.test(file) || file.split("/").some(part => !part || part === "." || part === "..")) return -1;
+  const escaped = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp("(?:^|[\\s(`'\"“])" + escaped + "(?=$|[\\s)`'\"”,;:]|[.!](?=\\s|$))", "u").exec(text);
+  return match ? match.index + match[0].length - file.length : -1;
+}
+
+/** Accept numbered ticket criteria as well as the normal tracker checklist, without inferring files from commands. */
+export function citedCriteria(body) {
+  // Join literal prose continuations only while still inside the same list item.
+  const lines = [];
+  let itemIndent = -1;
+  for (const line of visibleMarkdownLines(body)) {
+    const item = /^(\s*)(?:[-*] \[[ xX]\]|(?:AC[- ]?)?\d+[.):])\s+/u.exec(line);
+    const continuation = itemIndent >= 0 && line.trim() && line.search(/\S/u) > itemIndent && !/^\s*(?:[-*+#>]|\d+[.)])\s/u.test(line);
+    if (!item && continuation) lines[lines.length - 1] += " " + line.trim();
+    else {
+      lines.push(line);
+      itemIndent = item ? item[1].length : -1;
+    }
+  }
+  const text = lines.join("\n");
+  const rows = ticketCriteria(text);
+  if (unreadCriteriaProblems(text).length) return [];
+  let inCriteria = false;
+  for (const line of lines) {
+    if (/^#{1,6}\s/.test(line)) inCriteria = /^#{1,6}\s+(?:Scope and )?Acceptance criteria\s*:?\s*$/i.test(line);
+    if (inCriteria) {
+      const numbered = /^ {0,3}(?:AC[- ]?)?(\d+)[.):]\s+(?!\s*\[[ xX]\])(.+)$/.exec(line);
+      if (numbered) rows.push({ id: "AC-" + numbered[1], text: numbered[2] });
+    }
+  }
+  return rows;
+}
+
+/** A reader that records each file's evidence fingerprint in `evidence` and refuses a file that changed while read. */
+export function fingerprintedReader(evidence) {
+  return file => {
+    const fingerprint = evidenceFingerprint(file);
+    const bytes = readFileSync(file);
+    if (createHash("sha256").update(bytes).digest("hex") !== fingerprint.sha256) throw new Error("Citation evidence changed");
+    evidence.push(fingerprint);
+    return bytes.toString("utf8");
+  };
+}
+
+/**
+ * The ticket worker's latest complete read of the bound `ticket` (session-plan.mjs paths), read through `read`, with
+ * its criteria; null when the saved body is not that read (or differs from `primaryBody`). A missing file throws.
+ */
+export function currentLiveTicket(worktree, ticket, read, primaryBody) {
+  const paths = sessionPlanEvidencePaths(worktree);
+  const doc = JSON.parse(read(paths.liveTicketDocument));
+  const body = read(paths.liveTicket);
+  if (currentTrackerBody(doc, ticket) !== body || (primaryBody !== undefined && primaryBody !== body)) return null;
+  return { doc, body, criteria: citedCriteria(body) };
+}
+
+/** Match an exact protected path to both the live read and the CLI's verified operator reply. */
+function protectedPathRuling(worktree, current, criterion, candidate, evidence) {
+  try {
+    const program = boundProgramRulingsFile(undefined, undefined, worktree);
+    if (!program) return null;
+    const fingerprints = [];
+    const read = fingerprintedReader(fingerprints);
+    const ruling = verifiedPathRuling(worktree, program, current.doc.slug, criterion, candidate, read);
+    if (!ruling || !hasObservedTrackerRead(worktree, current, read)) return null;
+    for (const fingerprint of fingerprints) if (!evidence.some(entry => entry.path === fingerprint.path)) evidence.push(fingerprint);
+    return ruling;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the writer's path citations against the ticket worker's latest complete read of the bound ticket. */
+export function pathCitationAuthority(worktree, record, { requested, primaryBody } = {}) {
+  const empty = { citations: [], evidence: [] };
+  const ticket = sessionLiveTicket(record ?? {});
+  if (!ticket || record.status !== "active") return empty;
+  try {
+    const cardPath = path.join(absoluteGitDir(worktree), CARD_FILE);
+    const evidence = [];
+    const read = fingerprintedReader(evidence);
+    const card = existsSync(cardPath) ? JSON.parse(read(cardPath)) : null;
+    const claims = [];
+    if (card?.stage === "locked" && card.plan?.justifications?.length && !cardProblems(card, "locked").problems.length) {
+      for (const row of card.plan.justifications) {
+        const item = card.criteria.find(entry => entry.id === row.cites);
+        if (item && item.source.split(" ")[0] === ticket) claims.push({ ...row, text: item.text, source: item.source });
+      }
+    }
+    for (const row of record.pathCitations ?? []) {
+      if (row.ticket === ticket) claims.push({ ...row, source: "session" });
+    }
+    if (requested) claims.push({ ...requested, source: "request" });
+    if (!claims.length) return empty;
+    const current = currentLiveTicket(worktree, ticket, read, primaryBody);
+    if (!current) return empty;
+    const { doc, criteria } = current;
+    const citations = [];
+    for (const { path: file, cites, text, source } of claims) {
+      const matching = criteria.filter(row => row.id === cites);
+      if (matching.length !== 1 || (source !== "request" && matching[0].text !== text) || !namesFile(matching[0].text, file)) continue;
+      if (!["session", "request", ticket].includes(source)) {
+        const origin = /^(\S+) v([1-9]\d*)$/.exec(source);
+        if (origin?.[1] !== ticket || Number(origin[2]) > doc.latestVersion) continue;
+      }
+      const ruling = protectedPathRuling(worktree, current, cites, file, evidence);
+      citations.push({ path: file, criterion: cites, ticket, version: doc.latestVersion, text: matching[0].text, source,
+        ...(ruling ? { ruling } : {}),
+        disclosure: "Path authorization: `" + file + "` (" + ticket + " " + cites + ")." });
+    }
+    return citations.length ? { citations, evidence } : empty;
+  } catch {
+    // Missing, unreadable or partial private evidence grants no paths.
+    return empty;
+  }
+}

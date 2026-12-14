@@ -1,21 +1,26 @@
 // The prebuilt evidence bundle `handoff-inventory.mjs` adds in the handoff and
-// pull-request phases (PRD-823, WS3 D7, ISS-13349), so `vibe-handoff-summarizer`
+// pull-request phases, so `vibe-handoff-summarizer`
 // writes prose over data instead of deriving it: the backend paths grouped by
 // kind, the guard predicates and feature flag reads on the changed lines, the
 // session's flag keys, the Storybook links to each changed story, and a blast
-// bundle (owner, importing hosts, tests, stories, FEATURE_MAP ids) for each
+// bundle (owner, importing hosts, tests, stories, feature map ids) for each
 // changed source file. Every field is read from the diff, the session record
 // or the worktree; none is invented, and a field with nothing to say is an
-// empty list, never a claim. The closedloop-graph tools (`code_callers`,
-// `blast_radius_tickets`) are not called here: `blastBundle.source` says it is
-// worktree evidence and the summarizer's graph calls stay owed.
+// empty list, never a claim. A bound graph's tools are not called here:
+// `blastBundle.source` says it is worktree evidence and the summarizer's graph
+// calls stay owed.
 
 import { createGraphPack } from "../../vibe/scripts/graph-pack.mjs";
 import { execCommand } from "../../vibe/scripts/ws3-exec.mjs";
-import { isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+
+const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { fixedTestWaits } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { parseUnifiedDiff, storyId } from "./diff-rules.mjs";
 import { renameLines } from "./guardrails-gate.mjs";
 import { storyExportNames, storyMetaTitle } from "./storybook-taxonomy.mjs";
+import { changedLineRange, lineIndex } from "./line-index.mjs";
 
 const SOURCE = /\.(?:tsx?|jsx?|mjs|cjs)$/;
 const STORY = /\.stories\.[jt]sx?$/;
@@ -28,23 +33,28 @@ const FLAG_MODULE_PATHSPECS = ["*-flag.ts", "*-flags.ts", "*/feature-flags.ts", 
 const GUARD = /\b(?:withAnyAuth|requireRole|requireOrg|requireAuth|assertOrg|assertCan|isAdmin|hasRole|hasPermission|canManage|can\()|\b(?:orgId|organizationId)\b.*(?:!==|===)|\bif\s*\(\s*!\s*(?:user|session|org|auth|isAdmin|canEdit|isOwner)\w*/;
 const FLAG_NAME = /\bfeature[- ]?flag\w*|\buseFeatureFlag\w*|\bFeatureFlagged\b|\bisFlagEnabled\b/i;
 
-/** Backend files grouped by what they are: routes, services, schema, migrations, shared types, desktop main, other. */
-export function backendGroups(backendFiles) {
+/**
+ * Backend files grouped by what they are: routes, services, schema, migrations, shared types, desktop main, other.
+ * `groups` are the repository's folders for each (the provider's `recipes.areas.backendGroups`); the file name
+ * shapes apply in any repository.
+ */
+export function backendGroups(backendFiles, groups = providerDataOr(sessionBinding(), "recipes", "areas", null)?.backendGroups ?? {}) {
+  const under = (file, name) => (groups[name] ?? []).some((prefix) => file.startsWith(prefix));
   const kind = (file) => {
     if (/\/migrations\/|\/prisma\/migrations\//.test(`/${file}`)) return "migrations";
-    if (/(?:^|\/)schema\.prisma$/.test(file) || file.startsWith("packages/database/")) return "schema";
-    if (/\/route\.tsx?$/.test(file) || /^apps\/api\/app\//.test(file)) return "routes";
+    if (/(?:^|\/)schema\.prisma$/.test(file) || under(file, "schema")) return "schema";
+    if (/\/route\.tsx?$/.test(file) || under(file, "routes")) return "routes";
     if (/\/(?:lib|services?)\//.test(file) || /service[^/]*\.tsx?$/.test(file)) return "services";
-    if (file.startsWith("packages/api/")) return "sharedTypes";
-    if (file.startsWith("apps/desktop/")) return "desktopMain";
+    if (under(file, "sharedTypes")) return "sharedTypes";
+    if (under(file, "desktopMain")) return "desktopMain";
     return "other";
   };
-  const groups = {};
+  const grouped = {};
   for (const entry of backendFiles) {
     const file = typeof entry === "string" ? entry : entry.path;
-    (groups[kind(file)] ??= []).push(file);
+    (grouped[kind(file)] ??= []).push(file);
   }
-  return Object.fromEntries(Object.entries(groups).map(([name, list]) => [name, list.sort()]));
+  return Object.fromEntries(Object.entries(grouped).map(([name, list]) => [name, list.sort()]));
 }
 
 /** Added lines in changed source files that read a guard (auth, role, org match) or a feature flag; import lines and comments are not predicates. */
@@ -83,15 +93,19 @@ export function flagKeys(files, record, readHead = () => undefined, lookup = () 
   const sources = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path));
   const texts = sources.map((entry) => readHead(entry.path)).filter((text) => typeof text === "string");
   for (const file of sources) {
-    const added = new Set(file.added.map((entry) => entry.line));
+    const added = file.added.map((entry) => entry.line).sort((a, b) => a - b);
     const head = readHead(file.path);
     const scanned = typeof head === "string" ? head : file.added.map((entry) => entry.text).join("\n");
-    const lineOf = typeof head === "string" ? (index) => head.slice(0, index).split("\n").length : (index) => file.added[scanned.slice(0, index).split("\n").length - 1]?.line ?? 0;
+    const offsetToLine = lineIndex(scanned);
+    const lineOf = typeof head === "string" ? offsetToLine : (index) => file.added[offsetToLine(index) - 1]?.line ?? 0;
+    let changed = 0;
     for (const match of scanned.matchAll(FLAG_CALL)) {
       const line = lineOf(match.index);
+      while (added[changed] < line) changed++;
+      if (changed === added.length) break;
       const close = scanned.indexOf(match[0].startsWith("<") ? ">" : ")", match.index + match[0].length);
       const endLine = close === -1 ? line : lineOf(close);
-      if (![...added].some((at) => at >= line && at <= Math.max(line, endLine))) continue;
+      if (added[changed] > Math.max(line, endLine)) continue;
       const literal = match[1] ?? match[3] ?? match[4];
       const constant = match[2] ?? match[5];
       if (literal) { reads.push({ key: literal, file: file.path, line }); continue; }
@@ -128,7 +142,29 @@ export function storybookLinks(files, record, readHead) {
   return { base, source: record?.vercel?.storybookUrl ? "verified Vercel storybookUrl" : record?.stack?.storybookUrl ? "local storybookUrl on the stack" : null, stories: stories.slice(0, MAX_ITEMS * 2), total: stories.length };
 }
 
-/** Owner, importing hosts, tests, stories and FEATURE_MAP ids for each changed source file, from the worktree. */
+/** Advisory findings on added lines in E2E specs, helpers and Storybook files. */
+export function testTimingAdvice(files, readHead) {
+  const findings = [];
+  for (const file of files) {
+    if (file.status === "D" || !file.added.length || !SOURCE.test(file.path)
+      || (!isE2ePath(file.path) && !STORY.test(file.path))) continue;
+    const text = readHead(file.path);
+    if (typeof text !== "string" || !text.includes("waitForTimeout")) continue;
+    const lineOf = lineIndex(text);
+    const rangeTouched = changedLineRange(file.added.map(entry => entry.line));
+    for (const wait of fixedTestWaits(file.path, text)) {
+      const line = lineOf(wait.start);
+      const end = lineOf(wait.end);
+      if (!rangeTouched(line, end)) continue;
+      findings.push({ file: file.path, line, kind: wait.kind, advice: wait.kind === "fixed-hold"
+        ? "Use the repository's gesture helper and wait for the expected state before releasing."
+        : "Wait for the visible element, settled request or stable value the next step needs." });
+    }
+  }
+  return findings;
+}
+
+/** Owner, importing hosts, tests, stories and feature map ids for each changed source file, from the worktree. */
 export function blastBundle(worktree, files, pack = createGraphPack()) {
   const paths = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path) && !STORY.test(entry.path)).map((entry) => entry.path);
   const result = pack.pack({ worktree, paths: paths.slice(0, MAX_BLAST_FILES), terms: [] });
@@ -149,6 +185,7 @@ export function buildInventoryBundle({ worktree, diffText, backendFiles, record,
       guards: guardPredicates(files, readHead),
       flagKeys: flagKeys(files, record, readHead, lookup ?? flagModuleLookup(worktree)),
       storybookLinks: storybookLinks(files, record, readHead),
+      testTimingAdvice: testTimingAdvice(files, readHead),
       blastBundle: blastBundle(worktree, files, pack),
     };
   } catch (error) {

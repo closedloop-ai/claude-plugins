@@ -5,24 +5,25 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 import { startCodexAppServer } from "../../shared/codex-app-server-client.mjs";
 import type { CodexAppServerClient } from "../../shared/codex-app-server-client.mjs";
 import { labelWorkerThread, WORKER_THREAD_SOURCE } from
   "../../shared/thread-sidebar.mjs";
-import type { EvalCaseResult, EvalSuiteResult } from "./eval-collector.ts";
+import type { EvalCaseResult, EvalSuiteResult, ExpectedEvalPlugin } from "./eval-collector.ts";
+import { evalPluginClosure } from "./eval-plugin-closure.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
 import type { EvalCaseDefinition, ReleaseReference, UpgradeTransition } from "./eval-selection.ts";
-import { archivePluginRelease, archiveSnapshotTarget, snapshotPluginVersion } from "./plugin-snapshot.ts";
+import { archivePluginRelease, archiveSnapshotTarget, providerVibeDir, snapshotPluginVersion } from "./plugin-snapshot.ts";
 import type { PluginReleaseArchive } from "./plugin-snapshot.ts";
 import type { PluginSnapshot } from "./plugin-snapshot.ts";
 import { runOwnedProcess } from "./owned-process.ts";
 import { privateReplyDestination, writePrivateReply } from
   "./private-artifact.ts";
-import { writeBenchmarkSessionRecord } from "./session-preflight.ts";
+import { vibeHelper, writeBenchmarkSessionRecord } from "./session-preflight.ts";
 import { createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
 import { evidenceTrace as statefulClaudeEvidenceTrace,
   failureDiagnostic as normalizedClaudeFailureDiagnostic,
@@ -36,13 +37,9 @@ export const APP_SERVER_COMMAND_TIMEOUT_MS = 120_000;
 export const CODEX_STATEFUL_ROOT_TIMEOUT_MS = 1_800_000;
 
 const CODEX_MARKETPLACE = "closedloop-ai";
-const CODEX_PLUGIN_SELECTOR = `vibe@${CODEX_MARKETPLACE}`;
-const CODEX_CORE_SELECTOR = `closedloop-core@${CODEX_MARKETPLACE}`;
+const VIBE_PLUGIN = "vibe";
+const CODEX_PLUGIN_SELECTOR = `${VIBE_PLUGIN}@${CODEX_MARKETPLACE}`;
 const PROOF_FILE = "upgrade-resume-proof.txt";
-const statefulCodexModelInstruction = () =>
-  `In this isolated evaluation, pass model ${EVAL_POLICY.codexModel} for every spawned ` +
-  `Codex subagent, including the writer. Preserve each role's existing reasoning effort. ` +
-  `This instruction changes only the model selection in the loaded skill.`;
 
 const REQUIRED_GRAPH_OPERATIONS = ["get_routing_protocol", "code_projects", "code_symbols",
   "code_callers", "code_importers", "blast_radius_tickets", "code_grep", "code_snippet",
@@ -727,6 +724,7 @@ export function claudeUpgradeRootArgs(input: { release: PluginReleaseArchive; se
   if (!/^[0-9a-f-]{36}$/.test(input.rootSessionId)) throw new Error("eval-stateful-claude-session-invalid");
   return ["--print", "--output-format", "stream-json", "--verbose", "--setting-sources", "",
     "--settings", input.settings, "--plugin-dir", input.release.claudeCoreRoot,
+    ...(input.release.claudeHooksRoot ? ["--plugin-dir", input.release.claudeHooksRoot] : []),
     "--plugin-dir", input.release.claudeVibeRoot, "--model", "claude-sonnet-5-5",
     "--permission-mode", "acceptEdits", "--permission-prompts", "none", "--name",
     `vibe upgrade resume · ${input.caseId}`, "--allowedTools", "Bash",
@@ -770,17 +768,25 @@ export function upgradeCasePasses(input: { runtime: EvalRuntime; definition: "un
     input.proofLines.join("\n") === "turn-one\nturn-two" && terminalAccepted;
 }
 
-async function fixtureVersionServer(latest: PluginReleaseArchive): Promise<{
+/** Vibe and every plugin it declares, as one archived release ships them. */
+function releasePlugins(release: PluginReleaseArchive): ExpectedEvalPlugin[] {
+  return evalPluginClosure(dirname(release.vibeDir), VIBE_PLUGIN, basename(release.vibeDir));
+}
+
+export async function fixtureVersionServer(latest: PluginReleaseArchive): Promise<{
   url: string;
   close(): Promise<void>;
 }> {
-  const files = new Map([
-    ["/.claude-plugin/marketplace.json", join(latest.archiveRoot, ".claude-plugin/marketplace.json")],
-    ["/plugins/vibe/.claude-plugin/plugin.json",
-      join(latest.vibeDir, ".claude-plugin/plugin.json")],
-    ["/plugins/closedloop-core/.claude-plugin/plugin.json",
-      join(latest.coreDir, ".claude-plugin/plugin.json")],
-  ]);
+  const marketplace = join(latest.archiveRoot, ".claude-plugin/marketplace.json");
+  const plugins = releasePlugins(latest);
+  // The version check reads each plugin's manifest at the path the marketplace declares for it.
+  const declared = (JSON.parse(readFileSync(marketplace, "utf8")) as { plugins: { name: string; source: string }[] }).plugins;
+  const files = new Map([["/.claude-plugin/marketplace.json", marketplace],
+    ...declared.flatMap(({ name, source }): [string, string][] => {
+      const plugin = plugins.find((item) => item.name === name);
+      return plugin ? [[`/${source.replace(/^\.\//, "")}/.claude-plugin/plugin.json`,
+        join(plugin.path, ".claude-plugin/plugin.json")]] : [];
+    })]);
   const server = createServer((request, response) => {
     const file = files.get(request.url ?? "");
     if (!file) { response.writeHead(404).end("not found"); return; }
@@ -861,7 +867,7 @@ async function writeClaudeVersionRecord(input: { release: PluginReleaseArchive;
   home?: string; env?: NodeJS.ProcessEnv }): Promise<string> {
   const scripts = join(input.release.claudeVibeRoot, "skills/vibe/scripts");
   const pluginVersion = realpathSync(join(scripts, "plugin-version.mjs"));
-  const loadedSkill = join(scripts, "loaded-skill.mjs");
+  const loadedSkill = vibeHelper(input.release.claudeVibeRoot, "loaded-skill.mjs");
   const hasLoadedSkill = existsSync(loadedSkill);
   const home = input.home ?? homedir();
   const startup = join(home, ".codex/vibe/plugin-version", `${input.rootSessionId}.json`);
@@ -883,14 +889,12 @@ async function writeClaudeVersionRecord(input: { release: PluginReleaseArchive;
         input.release.claudeVibeRoot, "vibe", loadedModule.LoadBasis.HookObserved) }, null, 2)}\n`,
     { mode: 0o600 });
   }
-  const coreVersion = JSON.parse(readFileSync(join(input.release.coreDir,
-    ".claude-plugin/plugin.json"), "utf8")) as { version: string };
+  const listed = releasePlugins(input.release).map(({ name, version }) =>
+    ({ id: `${name}@${CODEX_MARKETPLACE}`, version, scope: "user", enabled: true }));
   const stub = join(input.root, `claude-list-${input.release.version}.mjs`);
   writeFileSync(stub, `#!/usr/bin/env node
 const args=process.argv.slice(2);
-if(args[0]==='plugin'&&args[1]==='list'&&args[2]==='--json')process.stdout.write(JSON.stringify([
-{id:'closedloop-core@closedloop-ai',version:${JSON.stringify(coreVersion.version)},scope:'user',enabled:true},
-{id:'vibe@closedloop-ai',version:${JSON.stringify(input.release.version)},scope:'user',enabled:true}]));
+if(args[0]==='plugin'&&args[1]==='list'&&args[2]==='--json')process.stdout.write(${JSON.stringify(JSON.stringify(listed))});
 else if(args[0]==='--version')process.stdout.write('fixture Claude Code\\n');
 else process.exit(2);\n`, { mode: 0o700 });
   chmodSync(stub, 0o700);
@@ -1001,6 +1005,7 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
   const settings = writeClaudeRootSettings(input.root, prepared.worktree, [prior, target]);
   const rootSessionId = randomUUID();
   const processTrace: string[] = [];
+  let stage = "prior version setup";
   let finalReply = "";
   const isolation = createClaudeEvalIsolation(join(input.root, "isolated-mcp"),
     input.claudeExecutable, UPGRADE_GRAPH_CAPABILITIES);
@@ -1015,6 +1020,7 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
   try {
     processTrace.push(await prepareClaudeVersionRecord({ release: prior,
       latestBase: versionServer.url, root: input.root, rootSessionId }));
+    stage = "prior writer turn";
     const first = await invoke(prior, `/vibe:vibe\n\n${rootPrompt({ fixture: prepared,
       requestId: prepared.requestOne, marker: "turn-one", continuation: false,
       vibeRoot: prior.claudeVibeRoot, runtime: "claude" })}`, false);
@@ -1030,8 +1036,10 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
     enqueueUpgradeRequest(prior.claudeVibeRoot, { worktree: prepared.worktree,
       workerId: before.workerId, requestId: prepared.requestTwo,
       text: `Append exactly "turn-two" plus one newline to ${PROOF_FILE}.` });
+    stage = "target version setup";
     processTrace.push(await prepareClaudeVersionRecord({ release: target,
       latestBase: versionServer.url, root: input.root, rootSessionId, refresh: true }));
+    stage = "target writer resume";
     let targetTurn = await invoke(target, `/vibe:vibe\n\n${rootPrompt({ fixture: prepared,
       requestId: prepared.requestTwo, marker: "turn-two", continuation: true,
       vibeRoot: target.claudeVibeRoot, runtime: "claude",
@@ -1096,7 +1104,8 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
       rootSessionId, previousWriterId: ledger?.workerId ?? null, finalWriterId: ledger?.workerId ?? null,
       migrationCount: Array.isArray(ledger?.migrations) ? ledger.migrations.length : 0,
       trace: statefulClaudeEvidenceTrace(
-        [...processTrace, normalizedClaudeFailureDiagnostic(error, classifyUpgradeFailure)], finalReply),
+        [...processTrace, `Claude upgrade failed during ${stage}`,
+          normalizedClaudeFailureDiagnostic(error, classifyUpgradeFailure)], finalReply),
       ...(finalReply ? { privateReply: finalReply } : {}) };
     await versionServer.close().catch(() => {}); cleanupClaudeVersionRecords(input.root, rootSessionId);
     return evidence;
@@ -1146,13 +1155,16 @@ export function validateCodexInstalledPlugin(input: { home: string; release: Plu
   return realpathSync(expected);
 }
 
-function codexInstall(input: { codex: string; env: NodeJS.ProcessEnv; marketplace: string;
+/** Installs one release into the case's Codex home: vibe's declared plugins first, then vibe. */
+export function codexInstall(input: { codex: string; env: NodeJS.ProcessEnv; marketplace: string;
   release: PluginReleaseArchive; addMarketplace: boolean }): { installedPath: string } {
   replaceMarketplace(input.marketplace, input.release);
   const run = (...args: string[]) => execFileSync(input.codex, args,
     { env: input.env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   if (input.addMarketplace) run("plugin", "marketplace", "add", input.marketplace, "--json");
-  run("plugin", "add", CODEX_CORE_SELECTOR, "--json");
+  for (const { name } of releasePlugins(input.release)) {
+    if (name !== VIBE_PLUGIN) run("plugin", "add", `${name}@${CODEX_MARKETPLACE}`, "--json");
+  }
   const result = JSON.parse(run("plugin", "add", CODEX_PLUGIN_SELECTOR, "--json")) as {
     installedPath?: unknown; version?: unknown;
   };
@@ -1167,6 +1179,14 @@ export function linkCodexAuth(home: string,
   const source = join(sourceHome, "auth.json");
   if (!existsSync(source)) throw new Error("AUTH_UNAVAILABLE Codex auth.json is missing");
   symlinkSync(realpathSync(source), join(home, "auth.json"));
+}
+
+/** Configure a new stateful cell's isolated home before either plugin installation or App Server startup. */
+export function prepareStatefulCodexHome(home: string, sourceHome?: string): void {
+  linkCodexAuth(home, sourceHome);
+  writeFileSync(join(home, "config.toml"),
+    `[agents]\ndefault_subagent_model = ${JSON.stringify(EVAL_POLICY.codexModel)}\n`,
+    { mode: 0o600, flag: "wx" });
 }
 
 /** Sum the final cumulative token total for each distinct App Server thread. */
@@ -1356,13 +1376,12 @@ export async function appServerTurn(client: CodexAppServerClient, input: { threa
   try {
     const created = input.threadId ? null : await client.request("thread/start", { cwd: input.cwd,
       model: EVAL_POLICY.codexModel,
-      developerInstructions: statefulCodexModelInstruction(),
       approvalPolicy: "never", sandbox: "danger-full-access", threadSource: WORKER_THREAD_SOURCE });
     const threadId = input.threadId ?? created.thread.id;
     if (created) await labelWorkerThread(client, threadId, "vibe upgrade resume");
     await client.request("turn/start", { threadId, cwd: input.cwd,
       model: EVAL_POLICY.codexModel,
-      input: [{ type: "text", text: `${statefulCodexModelInstruction()}\n\n${input.prompt}`,
+      input: [{ type: "text", text: input.prompt,
         text_elements: [] },
         { type: "skill", name: "vibe:vibe", path: input.skill }] });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1402,8 +1421,7 @@ export async function appServerTurn(client: CodexAppServerClient, input: { threa
 /** Reassert the stateful eval model when the exact root resumes after upgrade. */
 export async function resumeStatefulCodexThread(client: CodexAppServerClient,
   threadId: string, cwd: string): Promise<void> {
-  const resumed = await client.resumeThread(threadId, cwd, { model: EVAL_POLICY.codexModel,
-    developerInstructions: statefulCodexModelInstruction() });
+  const resumed = await client.resumeThread(threadId, cwd, { model: EVAL_POLICY.codexModel });
   if (resumed.id !== threadId) throw new Error("WRONG_SESSION Codex resumed another root");
   if (resumed.model !== EVAL_POLICY.codexModel) throw new Error("eval-stateful-codex-model-mismatch");
 }
@@ -1446,7 +1464,7 @@ async function runCodexCase(input: { repo: string; root: string; item: EvalCaseD
   let before: Record<string, any> | null = null;
   const trace: string[] = [];
   try {
-    linkCodexAuth(home);
+    prepareStatefulCodexHome(home);
     env.CODEX_HOME = realpathSync(home);
     const oldInstall = codexInstall({ codex: input.codexExecutable, env, marketplace, release: prior,
       addMarketplace: true });
@@ -1587,7 +1605,7 @@ export async function runUpgradeResumeCases(input: UpgradeResumeRunInput): Promi
     currentSnapshot: input.currentSnapshot });
   const availabilities = new Map<string, UpgradeCaseAvailability>();
   if (targetRef === input.pluginSha) {
-    const targetDigest = writerDefinitionDigest(input.currentSnapshot.vibeDir);
+    const targetDigest = writerDefinitionDigest(providerVibeDir(input.currentSnapshot));
     for (const item of input.cases) {
       const priorReference = item.nightlyPrior;
       if (!priorReference) throw new Error(`eval-stateful-nightly-prior-missing:${item.id}`);

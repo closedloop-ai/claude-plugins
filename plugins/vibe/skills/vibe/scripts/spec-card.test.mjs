@@ -1,11 +1,16 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { assumptionsText, budgetReport, cardProblems, checkpointEnabled, auditSkeleton, lockedChangeProblems } from "./spec-card.mjs";
+import { bindProviderInProcess } from "./test-fixtures.mjs";
+
+// Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
+bindProviderInProcess(after);
 
 const SCRIPT = fileURLToPath(new URL("./spec-card.mjs", import.meta.url));
 const OPTIONS = [{ label: "A", summary: "one end-to-end way" }, { label: "B", summary: "another end-to-end way" }];
@@ -83,8 +88,10 @@ test("save accepts an empty criteria list and an unquestioned product-impacting 
     assert.equal(checked.status, 0, checked.stdout);
     assert.deepEqual(JSON.parse(checked.stdout).wouldBlock, ["A-2"]);
     const on = spawnSync("node", [SCRIPT, "check", file, "--checkpoint"], { encoding: "utf8", env });
-    assert.equal(on.status, 1);
+    assert.equal(on.status, 0, on.stderr);
     assert.deepEqual(JSON.parse(on.stdout).blocking, ["A-2"]);
+    assert.equal(JSON.parse(on.stdout).ok, false);
+    assertPolicyAdvisory(on.stderr, "SPEC_CARD_UNVERIFIED", /A-2/, /fill the missing fields/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -97,7 +104,7 @@ test("the fork checkpoint is off unless the flag or the environment switch turns
   assert.equal(checkpointEnabled(undefined, { VIBE_FORK_CHECKPOINT: "1" }), true);
 });
 
-test("check exits 0 with the checkpoint off and 1 when it is on and a question is open", () => {
+test("check records open questions when the checkpoint is enabled", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "spec-card-"));
   try {
     const file = path.join(dir, "card.json");
@@ -109,10 +116,12 @@ test("check exits 0 with the checkpoint off and 1 when it is on and a question i
     assert.deepEqual(JSON.parse(off.stdout).blocking, []);
     assert.deepEqual(JSON.parse(off.stdout).wouldBlock, ["Q-1"]);
     const flag = spawnSync("node", [SCRIPT, "check", file, "--stage", "locked", "--checkpoint"], { encoding: "utf8", env });
-    assert.equal(flag.status, 1);
+    assert.equal(flag.status, 0);
+    assertPolicyAdvisory(flag.stderr, "SPEC_CARD_UNVERIFIED", /Q-1/, /record assumptions/);
     assert.deepEqual(JSON.parse(flag.stdout).blocking, ["Q-1"]);
     const viaEnv = spawnSync("node", [SCRIPT, "check", file, "--stage", "locked"], { encoding: "utf8", env: { ...env, VIBE_FORK_CHECKPOINT: "1" } });
-    assert.equal(viaEnv.status, 1);
+    assert.equal(viaEnv.status, 0);
+    assertPolicyAdvisory(viaEnv.stderr, "SPEC_CARD_UNVERIFIED", /Q-1/, /record assumptions/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

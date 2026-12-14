@@ -15,18 +15,23 @@
 // reference link). `attached` decodes the images the person attached to their
 // latest chat message (`--all`: every message) from this harness's own
 // transcript: the Codex rollout for CODEX_THREAD_ID, or the Claude Code
-// transcript for CLAUDE_CODE_SESSION_ID; `--transcript` names the file.
+// transcript for CLAUDE_CODE_SESSION_ID, whichever harness owns this command
+// (harness-identity.mjs); `--transcript` names the file.
 // Files are content-addressed, so saving the same image twice records it once.
 // Every command prints one JSON object on stdout; errors print
 // {"ok":false,"error":...} and exit non-zero.
 
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { git, readSessionRecord, writeSessionRecord } from "./session-record.mjs";
+import { codexUserMessage } from "../../../hooks/skill-transcript.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { Harness, harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
+const { git, readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 
 export const REFERENCE_DIR = "vibe-reference-images";
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -114,22 +119,23 @@ export function attachedImageGroups(transcriptText) {
   return groups;
 }
 
-/** The current harness's own transcript file, from its session or thread id. */
-export function findTranscript(env = process.env) {
-  if (env.CODEX_THREAD_ID) {
+/**
+ * The current harness's own transcript file, from the conversation harness-identity.mjs
+ * resolves; never the other harness's transcript under an inherited id.
+ */
+export function findTranscript(env = process.env, harness = {}) {
+  const actor = harnessActor(env, harness);
+  let found = null;
+  if (actor?.runtime === Harness.Codex) {
     const codexHome = env.CODEX_HOME || path.join(os.homedir(), ".codex");
-    const found = findFile(path.join(codexHome, "sessions"), (name) =>
-      name.startsWith("rollout-") && name.endsWith(`${env.CODEX_THREAD_ID}.jsonl`), 4);
-    if (found) {
-      return found;
-    }
-  }
-  if (env.CLAUDE_CODE_SESSION_ID) {
+    found = findFile(path.join(codexHome, "sessions"), (name) =>
+      name.startsWith("rollout-") && name.endsWith(`${actor.id}.jsonl`), 4);
+  } else if (actor?.runtime === Harness.Claude) {
     const claudeHome = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-    const found = findFile(path.join(claudeHome, "projects"), (name) => name === `${env.CLAUDE_CODE_SESSION_ID}.jsonl`, 1);
-    if (found) {
-      return found;
-    }
+    found = findFile(path.join(claudeHome, "projects"), (name) => name === `${actor.id}.jsonl`, 1);
+  }
+  if (found) {
+    return found;
   }
   throw new Error("No transcript found for this harness session; pass --transcript.");
 }
@@ -144,14 +150,15 @@ function claudeUserImages(item) {
 }
 
 function codexUserImages(item) {
-  const payload = item?.payload;
-  if (item?.type === "response_item" && payload?.type === "message" && payload.role === "user" && Array.isArray(payload.content)) {
-    return payload.content
+  const message = codexUserMessage(item);
+  if (message?.content) {
+    return message.content
       .filter((part) => part?.type === "input_image" && typeof part.image_url === "string")
       .map((part) => dataUrlImage(part.image_url))
       .filter(Boolean);
   }
-  if (item?.type === "event_msg" && payload?.type === "user_message") {
+  const payload = message?.event;
+  if (payload) {
     const inline = (payload.images ?? []).filter((url) => typeof url === "string").map(dataUrlImage).filter(Boolean);
     const local = (payload.local_images ?? [])
       .map((entry) => (typeof entry === "string" ? entry : entry?.path))
@@ -233,7 +240,7 @@ function run(command, values) {
   throw new Error("Unknown command. Use one of: save, attached, list.");
 }
 
-if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
+if (isEntryPoint(import.meta.url)) {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {

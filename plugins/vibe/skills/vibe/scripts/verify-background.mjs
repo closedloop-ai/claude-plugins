@@ -1,4 +1,4 @@
-// Background verify runs (PRD-823, WS8 load-aware execution, W3, ISS-13586). The CPU-bound lane
+// Background verify runs (load-aware execution). The CPU-bound lane
 // run starts in the background and returns a run id at once, so the model-bound handoff work
 // (reviews, summary, ticket and plan work) proceeds while it runs; a join before Final Alignment
 // reads the result. verify-run.mjs wires these into `--background`, `--status <id>` and `--wait <id>`.
@@ -93,6 +93,9 @@ export function readRun({ gitDir, id, currentHead, expectedHead, fs = realFs, al
   const classify = (observed) => {
     const base = { id, head: observed.head, evidenceHead: observed.evidenceHead ?? null, startedAt: observed.startedAt, finishedAt: observed.finishedAt ?? null, progress: observed.progress ?? [], evidenceFile: observed.evidenceFile, statusFile: file };
     if (observed.state === "finished") {
+      if (observed.unverified) {
+        return { base, terminal: { ...base, state: RunState.HeadMoved, summary: observed.summary ?? null, reason: `Warning: ${observed.unverified}; start a new run at the clean commit under review` } };
+      }
       if (!observed.ok) return { base, terminal: { ...base, state: RunState.Failed, summary: observed.summary ?? null, reason: observed.reason ?? "at least one required check did not pass" } };
       const wanted = (expectedHead ?? observed.head ?? "").toLowerCase();
       const matches = (head) => Boolean(head) && Boolean(wanted) && (head.startsWith(wanted) || wanted.startsWith(head));

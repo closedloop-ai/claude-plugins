@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The mechanical sequence of `vibe-prototype-worker` share mode (PRD-823, WS3
-// D8, ISS-13350), with no model: the committed-plan check, the main-sync share
+// The mechanical sequence of `vibe-prototype-worker` share mode, with no
+// model: the committed-plan check, the main-sync share
 // admission, the exact-SHA push, the wait for that SHA's `prototypes`
 // deployment, and the recording of the immutable preview URL. It wraps
 // `local-plans.mjs` and the `vibe-sessions.mjs` subcommands `main-sync-share`,
@@ -24,11 +24,13 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { execCommand, parseJson, printedStdout, stdoutOf, tailLines } from "./ws3-exec.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-export const REPO = "closedloop-ai/symphony-alpha";
+const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 export const READY = "success";
 export const STOP_STATES = new Set(["failure", "error", "inactive"]);
 const PENDING_STATES = new Set(["pending", "queued", "in_progress"]);
@@ -63,20 +65,53 @@ export function previewUrlFor(environmentUrl, slug) {
   }
 }
 
+/** Check the intended viewer's HTTPS access without authenticating or following redirect URLs. */
+export async function prototypeViewerAccess(url, probe = fetch) {
+  try {
+    const response = await probe(url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(8_000) });
+    if (response.ok) return "public";
+    const location = response.headers.get("location");
+    if (location) {
+      const redirect = new URL(location, url);
+      if (redirect.hostname === "vercel.com" && redirect.pathname.startsWith("/sso-api")) return "vercel-team";
+    }
+    return "unverified";
+  } catch {
+    return "unverified";
+  }
+}
+
+/** The access instruction to share with the intended viewer. */
+function accessNote(access) {
+  if (access === "vercel-team") return "To open this preview, sign in to Vercel with the team's account. Ask the team for access if you don't have it.";
+  return access === "unverified" ? "I could not verify whether a teammate can open this preview. Check that they have access before sharing it." : undefined;
+}
+
 export function createPrototypeShare({
   run = execCommand,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
-  repo = REPO,
+  checkAccess,
+  progress = () => {},
+  repo = null,
   write = (file, text) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); },
 } = {}) {
   const sessions = (args, options) => parseJson(printedStdout(run(process.execPath, [script("vibe-sessions.mjs"), ...args], options), "vibe-sessions"), {});
   const gh = (args) => run("gh", args);
 
+  // The repository the deployments are read from: the injected one, else the worktree's GitHub `origin`.
+  let activeRepo = repo;
+  const useWorktree = (worktree) => {
+    if (repo) return true;
+    const origin = run("git", ["-C", worktree, "config", "--get", "remote.origin.url"]);
+    activeRepo = origin.status === 0 ? githubRepository(origin.stdout.trim()) : null;
+    return Boolean(activeRepo);
+  };
+
   function deploymentsFor(sha) {
     const found = [];
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const response = gh(["api", `repos/${repo}/deployments?sha=${sha}&per_page=${PAGE_SIZE}&page=${page}`]);
+      const response = gh(["api", `repos/${activeRepo}/deployments?sha=${sha}&per_page=${PAGE_SIZE}&page=${page}`]);
       if (response.status !== 0) return { error: tailLines(response.stderr, 2) };
       const batch = parseJson(response.stdout, []);
       found.push(...batch);
@@ -88,12 +123,17 @@ export function createPrototypeShare({
   /** Waits for the exact SHA's prototypes deployment to be ready: `{ ready, environmentUrl, deploymentId }` or `{ blocked, ... }`. */
   async function waitReady({ sha, pollSeconds, deadlineMs }) {
     let evidence = { reason: "no prototypes deployment for the SHA appeared" };
+    let nextUpdate = now();
     for (;;) {
+      if (now() >= nextUpdate) {
+        progress("I'm waiting for the preview to be ready.");
+        nextUpdate = now() + 60_000;
+      }
       const listed = deploymentsFor(sha);
       if (listed.error) return { blocked: "reading deployments failed", evidence: { detail: listed.error } };
       const deployment = prototypesDeployment(listed.deployments);
       if (deployment) {
-        const statusResponse = gh(["api", `repos/${repo}/deployments/${deployment.id}/statuses`]);
+        const statusResponse = gh(["api", `repos/${activeRepo}/deployments/${deployment.id}/statuses`]);
         if (statusResponse.status !== 0) return { blocked: "reading deployment statuses failed", evidence: { deploymentId: deployment.id, detail: tailLines(statusResponse.stderr, 2) } };
         const status = newestStatus(parseJson(statusResponse.stdout, []));
         evidence = { deploymentId: deployment.id, state: status?.state ?? "none" };
@@ -107,15 +147,23 @@ export function createPrototypeShare({
   }
 
   async function share({ worktree, pollSeconds = 15, deadlineMinutes = 20, stdin }) {
+    if (!useWorktree(worktree)) return { status: Status.Blocked, error: "the worktree's origin is not a GitHub repository" };
     const plans = parseJson(printedStdout(run(process.execPath, [script("local-plans.mjs"), "--worktree", worktree]), "local-plans"), {});
-    if (plans.ok !== true) return { status: Status.Blocked, problems: plans.committedLocalPlans ?? [plans.error ?? "committed local plans"] };
+    if (plans.ok !== true) return { status: Status.Blocked, problems: plans.committedLocalPlans ?? [plans.error ?? "could not verify the commit is free of private local plans"] };
     const admitted = sessions(["main-sync-share", "--worktree", worktree], { input: stdin });
     if (admitted.ok !== true) return { status: admitted.status ?? Status.Blocked, error: admitted.error ?? "main-sync-share refused" };
-    if (admitted.mainSync?.alreadyPublished === true) return { status: Status.Done, alreadyPublished: true, pushed: false, requested: false };
+    if (admitted.mainSync?.alreadyPublished === true) {
+      const saved = sessions(["show", "--worktree", worktree]);
+      const publication = (saved.session ?? saved).prototype;
+      if (!publication?.previewUrl) return { status: Status.Done, alreadyPublished: true, pushed: false, requested: false };
+      const access = checkAccess ? await checkAccess(publication.previewUrl) : publication.access;
+      return { status: Status.Done, alreadyPublished: true, pushed: false, requested: false, ...publication,
+        ...(access ? { access, accessNote: accessNote(access) } : {}) };
+    }
     const pushed = sessions(["main-sync-push", "--worktree", worktree], { input: stdin });
     if (pushed.ok !== true) return { status: pushed.status ?? Status.Blocked, error: pushed.error ?? "main-sync-push refused" };
     const pushedAt = now();
-    const sha = stdoutOf(run("git", ["-C", worktree, "rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
+    const sha = pushed.mainSync?.headSha;
     const record = sessions(["show", "--worktree", worktree]);
     const slug = (record.session ?? record).slug;
     if (!/^[0-9a-f]{40}$/.test(sha) || !slug) return { status: Status.Blocked, error: "could not read the full HEAD SHA or the session slug" };
@@ -125,10 +173,12 @@ export function createPrototypeShare({
     if (!previewUrl) return { status: Status.Blocked, error: "the ready deployment has no usable environment_url", deployedCommit: sha, deploymentId: waited.deploymentId };
     const gitDir = stdoutOf(run("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"]), "git rev-parse --absolute-git-dir").trim();
     const file = path.join(gitDir, "vibe-prototype-result.json");
-    write(file, `${JSON.stringify({ slug, previewUrl, deployedCommit: sha, verifiedAt: new Date(now()).toISOString() }, null, 2)}\n`);
+    const access = checkAccess ? await checkAccess(previewUrl) : undefined;
+    write(file, `${JSON.stringify({ slug, previewUrl, deployedCommit: sha, verifiedAt: new Date(now()).toISOString(), ...(access ? { access } : {}) }, null, 2)}\n`);
     const recorded = sessions(["prototype-result", "--worktree", worktree, "--file", file]);
     if (recorded.ok !== true) return { status: Status.Blocked, error: recorded.error ?? "prototype-result refused the result", deployedCommit: sha, previewUrl };
-    return { status: Status.Done, previewUrl, deployedCommit: sha, slug, deploymentId: waited.deploymentId };
+    return { status: Status.Done, previewUrl, deployedCommit: sha, slug, deploymentId: waited.deploymentId,
+      ...(access ? { access, accessNote: accessNote(access) } : {}) };
   }
 
   return { share, waitReady };
@@ -138,14 +188,17 @@ async function main(argv) {
   const { values } = parseArgs({ args: argv, options: { worktree: { type: "string" }, "poll-seconds": { type: "string" }, "deadline-minutes": { type: "string" } } });
   if (!values.worktree) throw new Error("--worktree is required.");
   const stdin = process.stdin.isTTY ? undefined : readFileSync(0, "utf8");
-  return createPrototypeShare().share({
+  return createPrototypeShare({
+    checkAccess: prototypeViewerAccess,
+    progress: (message) => process.stderr.write(`${message}\n`),
+  }).share({
     worktree: path.resolve(values.worktree), stdin,
     ...(values["poll-seconds"] ? { pollSeconds: Number(values["poll-seconds"]) } : {}),
     ...(values["deadline-minutes"] ? { deadlineMinutes: Number(values["deadline-minutes"]) } : {}),
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (result) => {
       process.stdout.write(`${JSON.stringify(result)}\n`);

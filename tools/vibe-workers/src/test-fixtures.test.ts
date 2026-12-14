@@ -38,7 +38,18 @@ describe("disposable Git fixture lifetime", () => {
       const maintenance = events.filter(event => event.event === "child_start"
         && event.argv?.[0] === "git" && event.argv[1] === "maintenance");
       expect(maintenance.length).toBeGreaterThan(0);
-      for (const event of maintenance) expect(event.argv).toContain("--no-detach");
+      for (const event of maintenance) {
+        if (event.argv?.some(arg => arg === "--detach" || arg === "--no-detach")) {
+          expect(event.argv).toContain("--no-detach");
+          continue;
+        }
+        // An older Git (2.39 measured) passes neither flag: `git gc --auto` inside maintenance decides from gc.autoDetach,
+        // which each fixture repository sets over the host's.
+        for (const repository of [join(value.base, "session"), join(value.base, "origin.git")].filter(existsSync)) {
+          expect(execFileSync("git", ["config", "--get", "gc.autoDetach"], { cwd: repository, encoding: "utf8" }).trim(),
+            repository).toBe("false");
+        }
+      }
 
       value.cleanup();
       fixtures.pop();

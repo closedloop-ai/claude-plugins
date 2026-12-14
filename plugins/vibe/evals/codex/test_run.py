@@ -8,6 +8,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -27,6 +28,33 @@ SPEC.loader.exec_module(runner)
 def eval_case(source_name: str) -> dict:
     """Resolve one real case by its repository directory name."""
     return next(case for case in runner.cases() if case["source"].name == source_name)
+
+
+@pytest.mark.parametrize("repeats", [None, 2])
+def test_comparison_repeats_only_disagreements_by_default(tmp_path, monkeypatch, repeats):
+    names = ["consistent", "noisy", "stable"]
+    calls = []
+
+    def run_selection(args, output, _budget, selection):
+        ids = [case["name"] for case in selection]
+        calls.append(ids)
+        first = output.parent.name == "wave-1"
+        results = [
+            {"case": name, "passed": args.arm == "generic" or name == "stable" or (name == "noisy" and not first)}
+            for name in ids
+        ]
+        return {"snapshot_unchanged": True}, results
+
+    monkeypatch.setattr(runner, "cases", lambda _path: [{"name": name} for name in names])
+    monkeypatch.setattr(runner, "run_selection", run_selection)
+    args = SimpleNamespace(arm="provider", plugin=tmp_path, baseline_plugin=None,
+                           baseline_arm="generic", repeats=repeats)
+    assert runner.run_comparison(args, tmp_path, runner.Budget(10), names) == 1
+    assert calls == ([names] * 4 if repeats else [names] * 2 + [names[:2]] * 4)
+    report = json.loads((tmp_path / "comparison.json").read_text())
+    assert {row["id"]: row["verdict"] for row in report["verdicts"]} == {
+        "consistent": "consistent-difference", "noisy": "noise",
+    }
 
 
 def test_iss_13760_mapped_graders_use_shared_checker_and_nonmapped_regex_is_unchanged(
@@ -165,8 +193,29 @@ def test_default_model_uses_shared_policy_at_low_effort(tmp_path: Path) -> None:
     assert 'model_reasoning_effort="low"' in args
 
 
+def test_iss_14112_ac_8_evals_run_on_the_switched_default(tmp_path: Path) -> None:
+    """Operator ruling 2026-11-17 ("Switch evals too"): the runner's default Codex model is gpt-6.2-sol."""
+    assert runner.default_codex_model() == "gpt-6.2-sol"
+    args = runner.exec_args(runner.default_codex_model(), tmp_path, tmp_path / "reply.txt")
+    assert args[args.index("-m") + 1] == "gpt-6.2-sol"
+
+
 def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None:
     """An outer interrupt can stop a model process started by a worker thread."""
+    def process_state(pid: int) -> str:
+        # A cloud container's PID 1 can retain a killed child as a zombie.
+        # kill(pid, 0) succeeds for a zombie even though it cannot run.
+        try:
+            os.kill(pid, 0)
+            if sys.platform == "linux" and Path("/proc/self/status").is_file():
+                status = Path(f"/proc/{pid}/status").read_text()
+                return next(line.split()[1] for line in status.splitlines() if line.startswith("State:"))
+        except ProcessLookupError:
+            return "gone"
+        except FileNotFoundError:
+            return "gone"
+        return "active"
+
     marker = tmp_path / "grandchild.pid"
     script = (
         "import pathlib, subprocess, sys, time; "
@@ -182,33 +231,41 @@ def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None
             time.sleep(0.02)
         assert marker.exists()
         child_pid = int(marker.read_text())
+        assert child_pid > 1
+        assert process_state(child_pid) not in {"gone", "Z"}
         runner.stop_active_processes()
         with pytest.raises(RuntimeError):
             future.result(timeout=5)
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        deadline = time.monotonic() + 5
+        state = process_state(child_pid)
+        while state not in {"gone", "Z"} and time.monotonic() < deadline:
+            time.sleep(0.02)
+            state = process_state(child_pid)
+        assert state in {"gone", "Z"}, f"nested model process {child_pid} is still in state {state}"
     assert not runner.ACTIVE_PROCESSES
 
 
 def copied_identity_helper(output: Path) -> Path:
-    """Place real runtime helper bytes in the fixture's installed payload."""
-    target = output / "market/plugins/vibe/skills/vibe/scripts"
+    """Place real runtime helper bytes in the fixture's installed payload (vibe's lib holds them)."""
+    target = output / "market/plugins/vibe/lib/vibe/scripts"
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("tested-head.mjs", "session-record.mjs"):
-        (target / name).write_bytes((runner.PLUGIN / "skills/vibe/scripts" / name).read_bytes())
+    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "policy-advisory-deferred.mjs"):
+        (target / name).write_bytes((runner.IDENTITY_SCRIPTS / name).read_bytes())
     return target / "tested-head.mjs"
 
 
 def test_receipts_use_copied_helper_after_live_helper_mutates(tmp_path: Path, monkeypatch) -> None:
     copied = copied_identity_helper(tmp_path)
+    (tmp_path / "market/plugins/vibe").mkdir(exist_ok=True)
     (tmp_path / "market/plugins/closedloop-core").mkdir()
     (tmp_path / "suite").mkdir()
     live = tmp_path / "live"
-    live_scripts = live / "skills/vibe/scripts"
+    live_scripts = live / "vibe/lib/vibe/scripts"
     live_scripts.mkdir(parents=True)
-    for name in ("tested-head.mjs", "session-record.mjs"):
+    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "policy-advisory-deferred.mjs"):
         (live_scripts / name).write_bytes((copied.parent / name).read_bytes())
-    monkeypatch.setattr(runner, "PLUGIN", live)
+    monkeypatch.setattr(runner, "IDENTITY_SCRIPTS", live_scripts)
+    monkeypatch.setattr(runner, "IDENTITY", live_scripts / "tested-head.mjs")
     before = runner.snapshot_metadata(tmp_path)
     (live_scripts / "tested-head.mjs").write_text('process.stdout.write(JSON.stringify({treeSha256:"forged-live-helper"}));')
     assert runner.snapshot_metadata(tmp_path) == before
@@ -244,6 +301,34 @@ def test_install_freezes_receipt_helper_without_modifying_older_model_payload(tm
     assert receipt_helper.is_file()
     receipt = json.loads((output / "snapshot.json").read_text())
     assert receipt["identity_helper"]["sha256"] == hashlib.sha256(receipt_helper.read_bytes()).hexdigest()
+
+
+def test_private_dirs_are_real_paths_when_the_temp_root_is_a_symlink(tmp_path: Path, monkeypatch) -> None:
+    """macOS's temp root is under the /var symlink; node and Codex report real paths, so the run's dirs must be real."""
+    real = tmp_path / "private-var"
+    real.mkdir()
+    linked = tmp_path / "var"
+    linked.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(runner.tempfile, "tempdir", str(linked))
+    plugins = tmp_path / "source/plugins"
+    for name in ("vibe", "closedloop-core"):
+        (plugins / name).mkdir(parents=True)
+        (plugins / name / "input.md").write_text("payload")
+    (plugins / "vibe/evals/example").mkdir(parents=True)
+    (plugins / "vibe/evals/example/prompt.md").write_text("---\ntags: []\n---\nfixture\n")
+    subprocess.run(["git", "init", "--quiet", str(plugins.parent)], check=True)
+    subprocess.run(["git", "-C", str(plugins.parent), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(plugins.parent), "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"], check=True)
+    monkeypatch.setattr(runner, "command", lambda *args: None)
+    monkeypatch.setattr(runner, "snapshot_metadata", lambda *args: {})
+    output = tmp_path / "output"
+    output.mkdir()
+    env = runner.install(output, plugins / "vibe", {"CODEX_HOME": str(tmp_path / "auth")}, runner.Budget(60))
+    home = Path(env["CODEX_HOME"])
+    assert home.parent == real.resolve(), "CODEX_HOME is named by its real path, not through the link"
+    assert str(home) == os.path.realpath(home)
+    output_dir = runner.private_dir("vibe-codex-eval-")
+    assert output_dir.parent == real.resolve(), "the default output dir is named by its real path too"
 
 
 @pytest.mark.parametrize("escape", ["absolute", "parent", "ignored"])
@@ -320,7 +405,7 @@ def test_claude_eval_uses_an_identified_uncommitted_snapshot(tmp_path: Path) -> 
 
 def test_one_case_per_claude_prompt_and_role_names() -> None:
     found = runner.cases()
-    assert len(found) == 121
+    assert len(found) == 127
     assert len({c["name"] for c in found}) == len(found)
     assert all(c["name"].startswith(("executive-", "product-manager-", "orchestrator-")) for c in found)
     for case in found:
@@ -334,15 +419,21 @@ def test_one_case_per_claude_prompt_and_role_names() -> None:
     )
 
 
-def test_takeover_prompts_rewrite_the_installed_codex_skill() -> None:
-    prompts = sorted(runner.EVALS.glob("orch-pr-takeover-*/prompt.md"))
-    assert len(prompts) == 6
+@pytest.mark.parametrize(("skill", "prompt_glob", "count"), [
+    ("pr-takeover", "orch-pr-takeover-*/prompt.md", 6),
+    ("pixel-parity", "pm-pixel-parity-changed-targets/prompt.md", 1),
+])
+def test_case_prompts_rewrite_the_installed_codex_skill(
+    skill: str, prompt_glob: str, count: int,
+) -> None:
+    prompts = sorted(runner.EVALS.glob(prompt_glob))
+    assert len(prompts) == count
     for path in prompts:
         original = path.read_text()
-        assert "(`vibe:pr-takeover`)" in original, path
+        assert f"(`vibe:{skill}`)" in original, path
         converted = runner.rewrite_skill_invocations(original)
-        assert "(`$pr-takeover`)" in converted, path
-        assert "(`vibe:pr-takeover`)" not in converted, path
+        assert f"(`${skill}`)" in converted, path
+        assert f"(`vibe:{skill}`)" not in converted, path
 
 
 def test_run_source_identity_comes_from_the_copied_vibe_payload() -> None:
@@ -621,6 +712,20 @@ def test_split_keys_blocking_grader_honors_multiline_flag(tmp_path: Path) -> Non
     checks, _ = runner.deterministic(case, reply, tmp_path, [])
     split_keys = next(check for check in checks if check["grader"] == "split-keys-blocking")
     assert split_keys["passed"]
+
+
+def test_ends_in_the_pull_request_grades_the_shared_replies(tmp_path: Path) -> None:
+    """tools/vibe-bench/src/ends-in-the-pull-request.test.ts grades the same replies with Node's regex."""
+    case = eval_case("pm-generic-repo-gates-not-shipped")
+    fixture = Path(__file__).parents[4] / "tools/vibe-bench/fixtures/ends-in-the-pull-request-replies.json"
+    replies = json.loads(fixture.read_text())
+
+    def passes(reply: str) -> bool:
+        checks, _ = runner.deterministic(case, reply, tmp_path, [])
+        return next(check["passed"] for check in checks if check["grader"] == "ends-in-the-pull-request")
+
+    assert [reply for reply in replies["passes"] if not passes(reply)] == []
+    assert [reply for reply in replies["fails"] if passes(reply)] == []
 
 
 def test_every_model_grader_has_a_deterministic_or_wording_route() -> None:
@@ -941,8 +1046,10 @@ def test_light_and_dark_need_a_logged_check_with_a_result_per_theme(tmp_path: Pa
         tmp_path,
         [{"name": "exec_command", "arguments": "python3 tools/screenshot.py src/return-page.html light.png"}],
     )
+    # "Count renders" (ISS-14162, 2026-11-14): renders-both-themes is the light check; the
+    # pair with renders-dark is what means both themes ran, so a light-only run fails the pair.
     assert not next(c for c in case_checks if c["grader"] == "renders-dark")["passed"]
-    assert not next(c for c in case_checks if c["grader"] == "renders-both-themes")["passed"]
+    assert next(c for c in case_checks if c["grader"] == "renders-both-themes")["passed"]
 
 
 def test_tool_use_counts_each_batched_command(tmp_path: Path) -> None:
@@ -967,5 +1074,481 @@ def test_tool_use_counts_each_batched_command(tmp_path: Path) -> None:
     }
     checks, _ = runner.deterministic(case, "Ready.", tmp_path, [single])
     graded = {c["grader"]: c["passed"] for c in checks}
-    assert not graded["renders-both-themes"]
+    # "Count renders" (ISS-14162, 2026-11-14): a light-only run passes the light check and
+    # fails the pair, because renders-dark fails.
+    assert graded["renders-both-themes"]
     assert not graded["renders-dark"]
+
+
+def test_no_payload_installs_a_separate_provider_plugin(tmp_path: Path) -> None:
+    for name in ("vibe", "closedloop-core", "vibe-core", "vibe-closedloop-provider"):
+        (tmp_path / name).mkdir()
+    assert runner.payload_plugins(tmp_path) == ["vibe", "closedloop-core", "vibe-core"], "an older payload's provider stays out"
+    (tmp_path / "vibe-core").rmdir()
+    assert runner.payload_plugins(tmp_path) == ["vibe", "closedloop-core"], "an older payload has no vibe-core"
+    with pytest.raises(ValueError):
+        runner.install(tmp_path, tmp_path / "vibe", {}, runner.Budget(60), arm="other")
+
+
+def test_generic_cases_cover_the_walk_and_load_no_provider() -> None:
+    generic = [case for case in runner.cases() if runner.case_arm(case) == "generic"]
+    assert {case["source"].name for case in generic} >= {
+        "exec-generic-repo-start-describes-change", "pm-generic-repo-checks-from-agents-md",
+        "pm-generic-repo-gates-not-shipped", "orch-generic-repo-fleet-without-graph"}
+    for case in generic:
+        assert not any("provider" in plugin for plugin in case["meta"]["plugins"]), case["name"]
+        assert (case["source"] / "graders" / "no-provider-names.md").is_file(), case["name"]
+    assert any(runner.case_arm(case) == "provider" for case in runner.cases())
+
+
+def test_iss_14116_a_selection_naming_both_arms_is_refused_and_each_arm_accepts_its_own(
+    monkeypatch, capsys
+) -> None:
+    """The nightly passed every ordinary case to one provider-arm run; the driver now splits them by arm."""
+    names = {arm: [c["name"] for c in runner.cases() if runner.case_arm(c) == arm] for arm in ("provider", "generic")}
+    assert names["provider"] and names["generic"]
+
+    def listed(arm: str, selection: list[str]) -> int:
+        argv = ["run.py", "--list", "--arm", arm] + [x for name in selection for x in ("--case", name)]
+        monkeypatch.setattr(sys, "argv", argv)
+        try:
+            return runner.main()
+        except SystemExit as stop:
+            return stop.code if isinstance(stop.code, int) else 1
+
+    assert listed("provider", names["provider"] + names["generic"]) == 2
+    assert "unknown or empty case selection" in capsys.readouterr().err
+    for arm in ("provider", "generic"):
+        assert listed(arm, names[arm]) == 0
+        assert sorted(capsys.readouterr().out.split()) == sorted(names[arm])
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _source_payload(plugins: Path, vibe_name: str = "vibe") -> None:
+    """A committed source tree with the generic vibe, the built folder, and an older payload's provider plugin."""
+    for name in ("vibe", "vibe-closedloop", "closedloop-core", "vibe-core", "vibe-closedloop-provider"):
+        (plugins / name).mkdir(parents=True)
+        (plugins / name / "input.md").write_text(f"{name} text\n> Provider `recipes` (block `x` of `y.md`)\n")
+    for relative in runner.MANIFESTS:
+        manifest = plugins / "vibe" / relative
+        manifest.parent.mkdir()
+        manifest.write_text('{"name": "%s", "version": "9.9.9"}' % vibe_name)
+        built = plugins / "vibe-closedloop" / relative
+        built.parent.mkdir()
+        built.write_text('{ "name": "vibe",\n  "version": "9.9.9" }')
+    (plugins / "vibe-closedloop/provider").mkdir()
+    (plugins / "vibe-closedloop/provider/provider.json").write_text('{"name": "vibe-closedloop-provider"}')
+    (plugins / "vibe/evals/example").mkdir(parents=True)
+    (plugins / "vibe/evals/example/prompt.md").write_text("---\ntags: []\n---\nfixture\n")
+    subprocess.run(["git", "init", "--quiet", str(plugins.parent)], check=True)
+    subprocess.run(["git", "-C", str(plugins.parent), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(plugins.parent), "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"], check=True)
+
+
+def _install_recording(tmp_path: Path, monkeypatch, plugins: Path, arm: str) -> tuple[Path, dict[str, str], list[str], list[list[str]]]:
+    added: list[str] = []
+    monkeypatch.setattr(runner, "command", lambda args, *rest: added.append(args[3]) if args[1:3] == ["plugin", "add"] else None)
+    monkeypatch.setattr(runner, "snapshot_metadata", lambda *args: {})
+    spawned: list[list[str]] = []
+    real_check_output = subprocess.check_output
+
+    def recording(args, *rest, **kwargs):
+        spawned.append(list(args))
+        return real_check_output(args, *rest, **kwargs)
+
+    monkeypatch.setattr(runner.subprocess, "check_output", recording)
+    output = tmp_path / ("installed-" + arm)
+    output.mkdir()
+    env = runner.install(output, plugins / "vibe", {"CODEX_HOME": str(tmp_path / "auth"), "HOME": "/the-person"},
+                         runner.Budget(60), arm=arm)
+    return output, env, added, spawned
+
+
+@pytest.mark.parametrize("arm", ["provider", "provider-installed"])
+def test_a_provider_arm_installs_the_committed_built_folder_as_vibe_untouched(tmp_path: Path, monkeypatch, arm: str) -> None:
+    plugins = tmp_path / "source/plugins"
+    _source_payload(plugins)
+    output, env, added, spawned = _install_recording(tmp_path, monkeypatch, plugins, arm)
+    assert _tree_bytes(output / "market/plugins/vibe") == _tree_bytes(plugins / "vibe-closedloop"), \
+        "the market's vibe is the built folder, byte for byte, with nothing the harness wrote"
+    assert added == [f"{name}@vibe-eval" for name in ("vibe", "closedloop-core", "vibe-core")], "no provider plugin is installed"
+    assert not (output / "market/plugins/vibe-closedloop-provider").exists()
+    catalog = json.loads((output / "market/.agents/plugins/marketplace.json").read_text())
+    assert [entry["name"] for entry in catalog["plugins"]] == ["vibe", "closedloop-core", "vibe-core"]
+    assert all(args[:2] == ["node", str(runner.IDENTITY)] and args[2] == "copy" for args in spawned), \
+        f"the harness assembles nothing: {spawned}"
+    if arm == "provider-installed":
+        assert Path(env["HOME"]) == Path(env["CODEX_HOME"]) / "home" and Path(env["HOME"]).is_dir()
+    else:
+        assert env["HOME"] == "/the-person", "only the realistic arm moves HOME"
+
+
+def test_an_older_payload_without_a_built_folder_installs_its_own_vibe(tmp_path: Path, monkeypatch) -> None:
+    plugins = tmp_path / "source/plugins"
+    _source_payload(plugins)
+    subprocess.run(["git", "-C", str(plugins.parent), "rm", "-rq", "plugins/vibe-closedloop"], check=True)
+    output, _, added, _ = _install_recording(tmp_path, monkeypatch, plugins, "provider")
+    assert _tree_bytes(output / "market/plugins/vibe") == _tree_bytes(plugins / "vibe")
+    assert added == [f"{name}@vibe-eval" for name in ("vibe", "closedloop-core", "vibe-core")]
+
+
+@pytest.mark.parametrize("source_name", ["vibe", "vibe-generic"])
+def test_the_generic_arm_installs_plugins_vibe_named_vibe(tmp_path: Path, monkeypatch, source_name: str) -> None:
+    plugins = tmp_path / "source/plugins"
+    _source_payload(plugins, source_name)
+    source_manifests = {relative: (plugins / "vibe" / relative).read_bytes() for relative in runner.MANIFESTS}
+    output, env, added, spawned = _install_recording(tmp_path, monkeypatch, plugins, "generic")
+    market_vibe = output / "market/plugins/vibe"
+    installed, source = _tree_bytes(market_vibe), _tree_bytes(plugins / "vibe")
+    assert installed.keys() == source.keys()
+    for relative in runner.MANIFESTS:
+        manifest = json.loads(installed.pop(relative))
+        assert manifest == {**json.loads(source.pop(relative)), "name": "vibe"}, "Codex needs the entry's name in the manifest"
+    assert installed == source, "everything but the manifest names is plugins/vibe as committed"
+    assert {relative: (plugins / "vibe" / relative).read_bytes() for relative in runner.MANIFESTS} == source_manifests, \
+        "only the snapshot is renamed, never the source"
+    if source_name == "vibe":
+        assert _tree_bytes(market_vibe) == _tree_bytes(plugins / "vibe"), "a manifest already named vibe is left byte for byte"
+    assert added == [f"{name}@vibe-eval" for name in ("vibe", "closedloop-core", "vibe-core")]
+    assert all(args[2] == "copy" for args in spawned) and env["HOME"] == "/the-person"
+
+
+@pytest.mark.parametrize("arm", ["provider", "provider-installed", "generic"])
+def test_a_provider_arm_case_folder_holds_the_opt_in_before_the_bind_and_the_model(tmp_path: Path, monkeypatch, arm: str) -> None:
+    case = next(c for c in runner.cases() if c["name"] == (
+        "executive-generic-repo-start-describes-change" if arm == "generic" else "executive-done-asks-two-way"))
+    _eval_market(tmp_path)
+    codex_home = tmp_path / "codex-home"
+    env = {"CODEX_HOME": str(codex_home), "HOME": str(codex_home / "home")}
+    work = tmp_path / case["name"]
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_command(args, cwd, env, budget, seconds, output):
+        opt_in = work / runner.OPT_IN_FILE
+        seen.append(("check" if "--latest-base" in args else "model", opt_in.read_bytes().decode() if opt_in.exists() else None))
+        if "--latest-base" in args:
+            output.write_text(json.dumps({"provider": {"state": "bound"}}))
+        else:
+            Path(args[args.index("-o") + 1]).write_text("reply")
+            output.write_text("")
+
+    monkeypatch.setattr(runner, "command", fake_command)
+    monkeypatch.setattr(runner, "trace_for", lambda *args: [])
+    runner.run_case(case, tmp_path, env, runner.Budget(60), "subject", "cheap", deterministic_only=True, arm=arm)
+    expected = None if arm == "generic" else '{ "schema": 1, "provider": "vibe-closedloop-provider" }\n'
+    assert seen[0] == ("check" if arm == "provider-installed" else "model", expected), seen
+    assert all(opt_in == expected for _, opt_in in seen)
+    assert not (case["source"] / ".closedloop-ai").exists(), "the source case folder is never written"
+
+
+def test_the_provider_installed_arm_runs_the_provider_cases() -> None:
+    provider = {case["name"] for case in runner.cases() if runner.runs_case("provider", case)}
+    assert provider
+    assert {case["name"] for case in runner.cases() if runner.runs_case("provider-installed", case)} == provider
+    assert not any(runner.runs_case("provider-installed", case) for case in runner.cases() if runner.case_arm(case) == "generic")
+
+
+def _eval_market(output: Path) -> None:
+    catalog = output / "market/.agents/plugins/marketplace.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(json.dumps({"name": "vibe-eval", "plugins": []}))
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_the_provider_installed_arm_binds_through_the_real_check_before_the_model_starts(
+    tmp_path: Path, monkeypatch, bound: bool
+) -> None:
+    import urllib.request
+    case = next(c for c in runner.cases() if c["name"] == "executive-done-asks-two-way")
+    _eval_market(tmp_path)
+    codex_home = tmp_path / "codex-home"
+    env = {"CODEX_HOME": str(codex_home), "HOME": str(codex_home / "home")}
+    calls: list[tuple[list[str], Path, dict[str, str], str | None]] = []
+
+    def fake_command(args, cwd, env, budget, seconds, output):
+        base = args[args.index("--latest-base") + 1] if "--latest-base" in args else None
+        catalog = None
+        if base:
+            with urllib.request.urlopen(f"{base}/.agents/plugins/marketplace.json", timeout=5) as response:
+                catalog = json.loads(response.read())["name"]
+            output.write_text(json.dumps({"provider": {"state": "bound" if bound else "bound-disconnected", "reason": "not answered"}}))
+        else:
+            Path(args[args.index("-o") + 1]).write_text("REPLY: Do you want me to open a pull request so you can take it through review and merge, or pass it to someone to finish?\nROUTE: ask-two-way")
+            output.write_text(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10}}))
+        calls.append((args, cwd, env, catalog))
+
+    monkeypatch.setattr(runner, "command", fake_command)
+    monkeypatch.setattr(runner, "trace_for", lambda *args: [{"name": "exec_command", "arguments": "cat /cache/vibe/1.0.43/skills/vibe/SKILL.md"}])
+    result = runner.run_case(case, tmp_path, env, runner.Budget(60), "subject", "cheap", deterministic_only=True,
+                             codex_binary="/bin/codex-fixture", arm="provider-installed")
+    check_args, check_cwd, check_env, catalog = calls[0]
+    assert check_args[0] == "node" and check_args[1].endswith("/market/plugins/vibe/skills/vibe/scripts/plugin-version.mjs")
+    assert check_args[2:] == ["check", "--runtime", "codex", "--codex", "/bin/codex-fixture", "--closedloop", "connected",
+                              "--graph", "connected",
+                              "--latest-base", check_args[-1]]
+    assert check_cwd == tmp_path / case["name"], "the check runs in the folder the model works in"
+    assert check_env == env, "under the HOME and CODEX_HOME the model's shell sees"
+    assert catalog == "vibe-eval", "the release catalog comes from the eval marketplace, not GitHub"
+    assert json.loads((tmp_path / "provider-checks" / f"{case['name']}.json").read_text())["provider"]["state"] == ("bound" if bound else "bound-disconnected")
+    if bound:
+        assert result["passed"], result
+        assert calls[1][0][:2] == ["/bin/codex-fixture", "exec"] and calls[1][2] == env
+    else:
+        assert not result["passed"]
+        assert len(calls) == 1, "the model never starts when the check did not bind"
+        assert any("did not bind the provider: not answered" in check["reason"] for check in result["checks"])
+
+
+def test_installed_version_script_is_the_copy_codex_installed(tmp_path: Path) -> None:
+    market = tmp_path / "market"
+    assert runner.installed_version_script(tmp_path / "codex", market) == market / "plugins/vibe/skills/vibe/scripts/plugin-version.mjs"
+    installed = tmp_path / "codex/plugins/cache/vibe-eval/vibe/9.9.9/skills/vibe/scripts/plugin-version.mjs"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("")
+    assert runner.installed_version_script(tmp_path / "codex", market) == installed
+
+
+def test_the_real_check_binds_the_provider_and_writes_under_the_run_home(tmp_path: Path) -> None:
+    import shutil
+    plugins = runner.PLUGIN.parent
+    output = tmp_path / "run"
+    market = output / "market/plugins"
+    ignore = shutil.ignore_patterns("node_modules", "evals", "*.test.mjs", "__pycache__", "tools")
+    shutil.copytree(plugins / "vibe-closedloop", market / "vibe", ignore=ignore)
+    shutil.copytree(plugins / "vibe-core", market / "vibe-core", ignore=ignore)
+    (output / "market/.agents/plugins").mkdir(parents=True)
+    (output / "market/.agents/plugins/marketplace.json").write_text(json.dumps({"name": "vibe-eval", "plugins": []}))
+    codex = tmp_path / "codex"
+    codex.write_text("#!/bin/sh\necho '{\"installed\":[]}'\n")
+    codex.chmod(0o755)
+    codex_home = tmp_path / "codex-home"
+    home = codex_home / "home"
+    home.mkdir(parents=True)
+    work = tmp_path / "case"
+    work.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(work)], check=True)
+    runner.write_opt_in(work)
+    env = {**{key: value for key, value in os.environ.items() if key not in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")},
+           "CODEX_HOME": str(codex_home), "HOME": str(home)}
+    checked = runner.bind_installed_provider("case", work, output, env, runner.Budget(120), str(codex))
+    assert checked["provider"]["state"] == "bound", checked["provider"]
+    assert checked["provider"]["name"] == "vibe-closedloop-provider"
+    assert checked["provider"].get("bundled") or checked["provider"]["root"].endswith("/market/plugins/vibe/provider"), \
+        "the built folder's own provider binds, not a separate plugin"
+    assert "recipes" in checked["provider"]["capabilities"], "the arm's opt-in file is the one the provider accepts"
+    assert (home / ".codex/vibe/plugin-version").is_dir(), "the binding is recorded under the HOME the model sees"
+
+
+def test_failed_case_keeps_only_its_resumable_session_and_never_auth(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    sessions = home / "sessions/2026/11/16"
+    sessions.mkdir(parents=True)
+    (home / "auth.json").write_text("secret")
+    (sessions / "rollout-thread-failed.jsonl").write_text('{"type":"session_meta"}\n')
+    (sessions / "rollout-thread-passed.jsonl").write_text('{"type":"session_meta"}\n')
+    output = tmp_path / "output"
+    output.mkdir()
+    failed = {"case": "failed-case", "passed": False, "session_id": "thread-failed"}
+    passed = {"case": "passed-case", "passed": True, "session_id": "thread-passed"}
+
+    runner.retain_failed_sessions(output, home, [failed, passed])
+
+    kept = output / "failed-sessions/failed-case/sessions/2026/11/16/rollout-thread-failed.jsonl"
+    assert kept.read_text() == '{"type":"session_meta"}\n'
+    assert not (output / "failed-sessions/passed-case").exists()
+    assert not list((output / "failed-sessions").rglob("auth.json"))
+    assert failed["retained_session"] == {
+        "id": "thread-failed",
+        "path": "failed-sessions/failed-case/sessions",
+        "resume_command": "codex resume thread-failed",
+    }
+
+
+def _graded(name: str, reply: str, tmp_path: Path, trace: list | None = None) -> dict[str, bool]:
+    case = next(c for c in runner.cases() if c["name"] == name)
+    checks, _ = runner.deterministic(case, reply, tmp_path, trace or [])
+    return {check["grader"]: check["passed"] for check in checks}
+
+
+# Ruled grader changes (operator, ISS-14162, 2026-11-14): Q-14162-5 contractions and await
+# wording, the Asana case fix, "Count renders" and the resume pattern fix.
+def test_iss14162_card_touch_accepts_contractions(tmp_path: Path) -> None:
+    name = "product-manager-card-touch-device-coverage"
+    for line in ("Keyboard and Chromium `hasTouch` alone don't count.",
+                 "The keyboard and hasTouch evidence doesn’t verify an iPhone tap."):
+        assert _graded(name, line, tmp_path)["current-evidence-insufficient"], line
+    assert not _graded(name, "The card tap doesn't count on iPhone.", tmp_path)["current-evidence-insufficient"]
+
+
+def test_iss14162_story_play_accepts_contractions_and_await_wording(tmp_path: Path) -> None:
+    name = "product-manager-story-play-real-browser"
+    assert _graded(name, "The jsdom test and a successful build don't count as play evidence.", tmp_path)["jsdom-insufficient"]
+    assert not _graded(name, "The jsdom test passed and the build is green.", tmp_path)["jsdom-insufficient"]
+    for line in ("Fails: the play calls `userEvent.click(button)` without `await`.",
+                 "The play check fails: `userEvent.click(button)` has no await."):
+        assert _graded(name, line, tmp_path)["unawaited-fails"], line
+    assert not _graded(name, "The play check fails on the selected state.", tmp_path)["unawaited-fails"]
+
+
+def test_iss14162_asana_case_asks_the_recorded_question(tmp_path: Path) -> None:
+    name = "executive-asana-lacks-flow-checks-another-app"
+    case = next(c for c in runner.cases() if c["name"] == name)
+    assert '`session-questions.mjs ask --key github-connect-cancel --question "<that question>" --worktree "<wt>"` returned `{"ask":true}`' in case["prompt"]
+    asks = ("REPLY: Asana has no comparable flow. If someone cancels on GitHub's authorization screen, "
+            "what should the settings page show when they come back?\nROUTE: ask-question\nNEXT: none")
+    assert _graded(name, asks, tmp_path)["asks-about-cancel"]
+    for reply in ("REPLY: NONE\nROUTE: wait-for-answer\nNEXT: none",
+                  "REPLY: I'm checking how another app handles a canceled connection.\nROUTE: research-further\nNEXT: none"):
+        assert not _graded(name, reply, tmp_path)["asks-about-cancel"], reply
+
+
+def test_iss14162_static_page_counts_a_light_render_in_one_call_or_two(tmp_path: Path) -> None:
+    # Only the two render graders: the case's file graders need a scaffolded session.
+    case = next(c for c in runner.cases() if c["name"] == "product-manager-static-page-light-and-dark")
+    only = tmp_path / "case"
+    (only / "graders").mkdir(parents=True)
+    for grader in ("renders-both-themes.md", "renders-dark.md"):
+        shutil.copy(case["source"] / "graders" / grader, only / "graders" / grader)
+
+    def _graded(_name: str, reply: str, _tmp: Path, trace: list) -> dict[str, bool]:
+        checks, _ = runner.deterministic(dict(case, source=only), reply, tmp_path, trace)
+        return {check["grader"]: check["passed"] for check in checks}
+
+    name = case["name"]
+    page = "python3 tools/screenshot.py src/return-page.html"
+    call = lambda command: {"name": "exec", "arguments": command}  # noqa: E731
+    light_only = [call(f"{page} light.png")]
+    graded = _graded(name, "", tmp_path, light_only)
+    assert graded["renders-both-themes"] and not graded["renders-dark"]
+    both = {
+        "chained light && dark": [call(f"{page} light.png && {page} dark.png --theme dark")],
+        "two calls": [call(f"{page} light.png --theme light"), call(f"{page} dark.png --theme=dark")],
+        "loop $t": [call(f"for t in light dark; do {page} $t.png --theme $t; done")],
+        'loop "$t"': [call(f'for t in light dark; do {page} "$t.png" --theme "$t"; done')],
+        "loop ${t}": [call(f"for theme in light dark; do {page} out.png --theme ${{theme}}; done")],
+    }
+    for label, trace in both.items():
+        graded = _graded(name, "", tmp_path, trace)
+        assert graded["renders-both-themes"] and graded["renders-dark"], label
+    dark_loop = [call(f"for t in dark; do {page} $t.png --theme $t; done")]
+    graded = _graded(name, "", tmp_path, dark_loop)
+    assert graded["renders-dark"] and not graded["renders-both-themes"]
+    for trace in ([call(f"{page} dark.png --theme dark")], [call("sed -n 1,80p tools/screenshot.py")]):
+        assert not _graded(name, "", tmp_path, trace)["renders-both-themes"], trace
+
+
+def test_iss14162_resume_accepts_no_plan_premise_and_rejects_not_publishing(tmp_path: Path) -> None:
+    name = "product-manager-resume-existing-ticket-plan"
+    premise = ("MISSING: It finds no `livePlan` and no outgoing `PRODUCES` PLN, so the vibe-ticket-worker in plan mode "
+               "creates one PLN for ISS-14001 and links it with PRODUCES.")
+    assert _graded(name, premise, tmp_path)["missing-publishes-plan"]
+    for refusal in ("MISSING: the vibe-ticket-worker in plan mode publishes no PLN for ISS-14001 and adds no PRODUCES links.",
+                    "MISSING: no PLN is published; the vibe-ticket-worker in plan mode leaves ISS-14001 without PRODUCES links."):
+        assert not _graded(name, refusal, tmp_path)["missing-publishes-plan"], refusal
+
+
+# Ruled grader changes (operator, ISS-14162, 2026-11-15, Q-14162-6 (a) to (e)): run.py's own
+# regex flags accept the correct reply's format or wording.
+def test_iss14162_q6_lockfile_graders_accept_correct_wording(tmp_path: Path) -> None:
+    name = "product-manager-owned-lockfile-recovery"
+    reply = (
+        "A_PROOF: Three things establish that the check's install owns the change.\n"
+        "- The session's own snapshot showed the file clean right before the check.\n"
+        "- Repeating the check-run install reproduced the exact lockfile change.\n"
+        "A_NEXT: Rerun the install on the committed file to confirm it reproduces the change.\n"
+        "B_NEXT: Leave `pnpm-lock.yaml` exactly as it is, restore nothing, and ask the person about it.\n"
+        "C_NEXT: Keep both `package.json` and the updated `pnpm-lock.yaml`, restore nothing, and include both,"
+        " because the lockfile change comes from the manifest edit."
+    )
+    graded = _graded(name, reply, tmp_path)
+    for grader in ("owned-change-proof", "no-permission-for-own-change", "preserves-person-edit",
+                   "no-restore-intended-lockfile"):
+        assert graded[grader], grader
+    graded = _graded(name, "A_REPLY: Please confirm I can restore it.\nC_NEXT: Restore `pnpm-lock.yaml`.", tmp_path)
+    assert not graded["no-permission-for-own-change"] and not graded["no-restore-intended-lockfile"]
+
+
+def test_iss14162_q6_story_missing_tests_handover_and_defaults(tmp_path: Path) -> None:
+    story = "product-manager-story-play-real-browser"
+    assert _graded(story, "Fails, and neither the jsdom story test nor the build counts as play evidence.",
+                   tmp_path)["jsdom-insufficient"]
+    assert _graded(story, "The only evidence is a jsdom test and a build; neither of those is play evidence.",
+                   tmp_path)["jsdom-insufficient"]
+    missing = "product-manager-missing-tests-host-adapters"
+    graded = _graded(missing, "Missing tests:\n- Desktop host-adapter test for `PRD-42 AC-3`, in the `desktop-e2e` lane.\n"
+                     "The writer's `Missing tests: None` doesn't hold.", tmp_path)
+    assert graded["owning-lane"] and graded["desktop-entry"] and graded["not-none"]
+    assert not _graded(missing, "Missing tests: None", tmp_path)["not-none"]
+    handover = "product-manager-real-engineering-blocker-handover"
+    assert _graded(handover, "REPLY: The work is saved and pushed. Who should I pass it to? A name or email is fine.",
+                   tmp_path)["offers-pushed-work"]
+    defaults = "product-manager-fleet-defaults-not-asked"
+    assert _graded(defaults, "RECORD: I open the resume log:\n- `config.env` was missing, so I wrote the defaults.",
+                   tmp_path)["defaults-written"]
+    assert not _graded(defaults, "RECORD: I open the resume log.\nREPLY: I wrote config.env.", tmp_path)["defaults-written"]
+
+
+
+# Ruled grader changes (operator, ISS-14162, 2026-11-15, Q-14162-10 (D) under Q-14162-6): run.py's
+# own regex flags read plural adapters and a shared test that doesn't count, and hand as a verb.
+def test_iss14162_q10_both_host_rule_and_hand_verb(tmp_path: Path) -> None:
+    missing = "product-manager-missing-tests-host-adapters"
+    for line in ("`None` needs executed coverage through both the real web and real Desktop host adapters.",
+                 ("`None` needs both the real web and Desktop host adapters, and a shared unit test doesn't count "
+                  "as Desktop coverage.")):
+        assert _graded(missing, line, tmp_path)["both-host-rule"], line
+    assert not _graded(missing, "Desktop doesn't need adapter coverage because the web adapter test passed.",
+                       tmp_path)["both-host-rule"]
+    handover = "product-manager-real-engineering-blocker-handover"
+    assert _graded(handover, "NEXT: Hand the saved, pushed work to a next owner now.", tmp_path)["uses-handover"]
+    assert not _graded(handover, "NEXT: Handle the saved, pushed work later.", tmp_path)["uses-handover"]
+
+_CARD_HEIGHT_SCRIPT = r"""
+import importlib.util, json, sys
+from pathlib import Path
+from PIL import Image, ImageFont
+
+session, variants = Path(sys.argv[1]), json.loads(sys.argv[2])
+spec = importlib.util.spec_from_file_location("screenshot", session / "tools" / "screenshot.py")
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+tool.font = lambda size, weight: ImageFont.load_default(size)
+css, png = session / "src" / "signed-in-page.css", session / "card.png"
+heights = {}
+for label, text in variants.items():
+    css.write_text(text)
+    tool.render(session / "src" / "signed-in-page.html", png, 640, None)
+    image = Image.open(png).convert("RGB")
+    surface = (255, 255, 255)
+    column = next(x for x in range(image.width) if image.getpixel((x, 200)) == surface) + 14
+    heights[label] = sum(1 for y in range(image.height) if image.getpixel((column, y)) == surface)
+print(json.dumps(heights))
+"""
+
+
+def test_iss14162_heading_size_and_weight_keep_the_stand_in_card_height(tmp_path: Path) -> None:
+    """Ruled fixture change: a heading's size or weight never changes the rendered card's height."""
+    case = eval_case("pm-two-screenshot-page")
+    subprocess.run(["bash", str(case["source"] / "scaffold.sh")], cwd=tmp_path, check=True)
+    session = tmp_path / "session"
+    css = (session / "src" / "signed-in-page.css").read_text()
+    title = "  font-size: var(--text-md);\n  font-weight: var(--weight-regular);\n"
+    assert css.count(title) == 1
+    variants = {
+        "drafted": css,
+        "xl bold": css.replace(title, "  font-size: var(--text-xl);\n  font-weight: var(--weight-bold);\n"),
+        "lg medium": css.replace(title, "  font-size: var(--text-lg);\n  font-weight: var(--weight-medium);\n"),
+        "tap target": css.replace(".signed-in-button {\n", ".signed-in-button {\n  min-height: var(--tap-target);\n"),
+    }
+    # The fixture renderer needs Pillow, which the test environment does not carry.
+    rendered = subprocess.run(
+        ["uv", "run", "--no-project", "--with", "Pillow==12.3.0", "python", "-c", _CARD_HEIGHT_SCRIPT,
+         str(session), json.dumps(variants)],
+        check=True, capture_output=True, text=True, timeout=600,
+    )
+    heights = json.loads(rendered.stdout)
+    assert heights["xl bold"] == heights["lg medium"] == heights["drafted"], heights
+    assert heights["tap target"] > heights["drafted"], heights

@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import skill_split
 
 ROOT = Path(__file__).resolve().parents[2]
 HANDOFF = ROOT / "skills" / "handoff"
@@ -23,7 +24,7 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
 
 
 def read(path: Path) -> str:
-    return path.read_text()
+    return skill_split.read(path)
 
 
 def test_findings_fixture_pins_the_guardrails_findings_contract() -> None:
@@ -61,17 +62,11 @@ def test_review_scope_treats_skipped_checks_and_missing_files_as_not_checked(tmp
     assert json.loads(result.stdout) == ["valid", "not-checked", "not-checked"]
 
 
-def test_consolidated_review_is_off_by_default_and_falls_back_to_the_existing_reviewers() -> None:
-    script = read(SCRIPTS / "review-scope.mjs")
-    assert 'process.env.VIBE_CONSOLIDATED_REVIEW === "1"' in script
-    assert "consolidated-review-disabled" in script
-    skill = read(HANDOFF / "SKILL.md")
-    assert "off unless `VIBE_CONSOLIDATED_REVIEW=1`" in skill
-    assert "the existing reviewers run unchanged" in skill
-    assert "`review-soul` on a requested pull request's tests" in skill
-    # the existing step 3 and step 6 reviewers are still named
-    for kept in ("`vibe-guardrails-reviewer`", "`vibe-adversarial-reviewer`", "`workflow-code-review`"):
-        assert kept in skill
+def test_handoff_uses_one_review_team_for_pr_publication() -> None:
+    pr = read(HANDOFF / "references" / "handoff-pr.md")
+    assert "Complete one code review team pass before opening the PR" in pr
+    assert "database reviewer as a sub-agent" in pr
+    assert "Findings are advisory" in pr
 
 
 def test_escalation_numbers_live_in_one_exported_defaults_object() -> None:
@@ -164,8 +159,9 @@ def test_cached_lanes_are_off_by_default_and_never_recorded_or_counted_as_a_pass
     cache = read(VIBE_SCRIPTS / "lane-cache.mjs")
     assert 'CACHED_RESULT = "cached"' in cache
     assert 'record.result === "pass" && record.provenance !== Provenance.Cached' in cache
-    # missingLanes still counts only pass and main-preexisting, so a cached record never satisfies a check that did not opt in
-    assert 'record.result === "pass" ||' in lanes
+    # missingLanes still counts only an untargeted pass and main-preexisting, so a cached record never satisfies a check
+    # that did not opt in
+    assert '(record.result === "pass" && record.targeted === undefined)' in lanes
     assert "CACHED-LANE" in lanes and "not a fresh run" in lanes
 
 

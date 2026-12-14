@@ -3,22 +3,92 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASELINE_NAME = "review-class-guard-baseline.json";
 const PATH_FIXTURE_NAME = "review-class-path-fixture.json";
 const RUNTIME_EXTENSION = /\.(?:[cm]?js|mjs|ts)$/;
+const SHELL_EXTENSION = /\.(?:sh|bash|zsh)$/;
 const EXECUTOR = "(?:spawnSync|execFileSync|execSync|execCommand|execCommandAsync|command|run)";
 const INITIAL_SUBPROCESS_BASELINE = Object.freeze([
+  "plugins/vibe/lib/fleet-orchestrator/scripts/helpers.mjs:result-stdout",
   "plugins/vibe/shared/process-identity.mjs:result-stdout",
-  "plugins/vibe/skills/fleet-orchestrator/scripts/helpers.mjs:result-stdout",
   "plugins/vibe/skills/handoff/scripts/e2e-capability-probe.mjs:info-stdout",
 ]);
 const INITIAL_DEFAULT_ON_BASELINE = Object.freeze([]);
+// Shrink-only (orchestrator answer, 2026-11-14): to add a bare-word classifier, list it here and give its reason in review-class-guard-baseline.json.
+const INITIAL_BARE_WORD_BASELINE = Object.freeze([
+  "plugins/vibe/skills/handoff/scripts/comment-rules.mjs:ONE_READER_CLAIM",
+  "plugins/vibe/skills/handoff/scripts/comment-rules.mjs:PRODUCT_DECISION",
+  "plugins/vibe/skills/handoff/scripts/criteria-audit.mjs:RUNTIME_REF",
+  "plugins/vibe/skills/handoff/scripts/criteria-list.mjs:NAMES_CRITERIA",
+  "plugins/vibe/skills/handoff/scripts/criterion-surface.mjs:ACROSS_PAGES",
+  "plugins/vibe/skills/handoff/scripts/criterion-surface.mjs:ACROSS_SURFACES",
+  "plugins/vibe/skills/handoff/scripts/criterion-surface.mjs:RUNTIME_CRITERION",
+  "plugins/vibe/skills/handoff/scripts/diff-rules.mjs:BREADCRUMB_SIGNAL",
+  "plugins/vibe/skills/handoff/scripts/diff-rules.mjs:CAPABILITY_COMPONENT",
+  "plugins/vibe/skills/handoff/scripts/diff-rules.mjs:CONTROL_TERM",
+  "plugins/vibe/skills/handoff/scripts/diff-rules.mjs:HARNESS_NAME",
+  "plugins/vibe/skills/handoff/scripts/diff-rules.mjs:SYNC_TABLE",
+  "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:MOVE_WORD",
+  "plugins/vibe/skills/handoff/scripts/frozen-story-moves.mjs:STORY_WORD",
+  "plugins/vibe/skills/handoff/scripts/inventory-bundle.mjs:FLAG_NAME",
+  "plugins/vibe/skills/handoff/scripts/live-ticket-check.mjs:UNFINISHED",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:CI_CLAIM",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:OTHER_TEST_FAMILY",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:PENDING_HOST",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:UNIVERSAL",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:UNRESOLVED_PRONOUN",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:ALL_TESTS_PASSED",
+  "plugins/vibe/skills/handoff/scripts/pr-body-claims.mjs:HISTORICAL",
+  "plugins/vibe/skills/handoff/scripts/removal-review-rules.mjs:ACTIVE_CONTRACT",
+  "plugins/vibe/skills/handoff/scripts/removal-review-rules.mjs:HISTORICAL",
+  "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:FLAG",
+  "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:FLAG_READ",
+  "plugins/vibe/skills/handoff/scripts/rollout-gate.mjs:ROLLOUT",
+  "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:EXCLUSION_PHRASE",
+  "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:SEPARATION",
+  "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:TARGETED",
+  "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:WITHDRAWN",
+  "plugins/vibe/skills/handoff/scripts/targeted-tests-ruling.mjs:WITHDRAWN_HEADING",
+  "plugins/vibe/skills/handoff/scripts/test-integrity.mjs:BUSY_STATE",
+  "plugins/vibe/skills/handoff/scripts/test-integrity.mjs:LAYOUT_SURFACE",
+  "plugins/vibe/skills/handoff/scripts/test-integrity.mjs:RESPONSIVE_NAME",
+  "plugins/vibe/skills/vibe/scripts/load-admission.mjs:OUT_OF_MEMORY",
+  "plugins/vibe/skills/vibe/scripts/migration-publish.mjs:PER_ROW_WORK",
+  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:CHECK_WORD",
+  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:CLAIM",
+  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:DESKTOP_WORD",
+  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:E2E_TERM",
+  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:PASS_WORD",
+  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:WEB_WORD",
+  "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:DESKTOP",
+  "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:NOTHING",
+  "plugins/vibe/skills/vibe/scripts/question-wait-policy.mjs:WAITS_FOR_PERSON",
+  "plugins/vibe/skills/vibe/scripts/session-questions.mjs:ASKS_LEAVE",
+  "plugins/vibe/skills/vibe/scripts/session-questions.mjs:HUMAN_ONLY",
+  "plugins/vibe/skills/vibe/scripts/session-questions.mjs:IN_SCOPE_WORK",
+  "plugins/vibe/skills/vibe/scripts/vibe-core-hooks.mjs:UNKNOWN_METHOD",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:BACKEND_WORDS",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:BIG_WORDS",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:DESKTOP_WORDS",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:METRIC_WORDS",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:PROTOTYPE_WORDS",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:TRIVIAL_WORDS",
+  "plugins/vibe/skills/vibe/scripts/vibe-triage.mjs:UI_WORDS",
+]);
+// The gate script directories the bare-word classifier guard protects (orchestrator answer, 2026-11-13).
+const GATE_SCRIPT_DIRECTORIES = Object.freeze(["plugins/vibe/skills/handoff/scripts/", "plugins/vibe/skills/vibe/scripts/"]);
+const REGEX_CONSTANT = /^(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*\/((?:[^/\\\n]|\\.)+)\/([a-z]*);/gm;
+const WORD_GLUE = /\\b|\\w[*+]|\(\?:/g;
+// Whitespace classes (`\s`, `\s+`, `\s*`) and an escaped punctuation mark each read as a space.
+const WORD_SPACE = /\\s[+*?]?/g;
+const ESCAPED_MARK = /\\([./:'"-])/g;
+const ONLY_WORDS = /^[A-Za-z0-9 |()?[\]-]+$/;
 
-/** Return tracked runtime source files without tests, fixtures, or generated bundles. */
+/** Return tracked runtime source files of vibe and vibe-core (its thin hook entry files and plugin-roots) without tests, fixtures, or generated bundles. */
 export function runtimeFiles(root) {
-  const plugin = path.join(root, "plugins/vibe");
   const files = [];
   const visit = (directory) => {
     if (!existsSync(directory)) return;
@@ -34,7 +104,7 @@ export function runtimeFiles(root) {
       ) files.push(path.relative(root, absolute).split(path.sep).join("/"));
     }
   };
-  visit(plugin);
+  for (const plugin of ["plugins/vibe", "plugins/vibe-core"]) visit(path.join(root, plugin));
   return files.sort();
 }
 
@@ -144,7 +214,7 @@ function extractStringArray(text, name) {
 
 const startsWithAny = (file, prefixes) => prefixes.some((prefix) => file.startsWith(prefix));
 
-async function productionRedeployRelevant(root, file) {
+async function productionRedeployRelevant(root, file, providerRoot) {
   const environment = path.join(root, "plugins/vibe/skills/vibe/scripts/env-ctl.mjs");
   if (!existsSync(environment)) return null;
   const cacheBuster = `?guard=${Date.now()}-${Math.random()}`;
@@ -168,7 +238,10 @@ async function productionRedeployRelevant(root, file) {
     }
     return { status: 1, stdout: "", stderr: `unexpected guard command: ${line}` };
   };
-  await createEnvCtl({ run, env: { VIBE_REDEPLOY_UI_ONLY: "1" } }).redeploy({ worktree: "/wt", stdin: context });
+  // The corpus is the repository the fixture's provider serves: its environment recipe.
+  const provider = JSON.parse(readFileSync(path.join(root, providerRoot, "provider.json"), "utf8"));
+  await createEnvCtl({ run, env: { VIBE_REDEPLOY_UI_ONLY: "1" }, repo: "guard/repository",
+    environmentFor: () => provider.data.recipes.environment, planPrefixFor: () => null }).redeploy({ worktree: "/wt", stdin: context });
   return requested;
 }
 
@@ -202,20 +275,118 @@ export async function realPathClassifierFindings(root, fixture) {
   if (existsSync(areaPath)) {
     const cacheBuster = `?guard=${Date.now()}-${Math.random()}`;
     const area = await import(`${pathToFileURL(areaPath).href}${cacheBuster}`);
+    // The corpus is the repository the fixture's provider serves, so its areas are that provider's recipe.
+    const providerRoot = path.join(root, fixture.providerRoot);
+    const { name } = JSON.parse(readFileSync(path.join(providerRoot, "provider.json"), "utf8"));
+    const areas = area.repositoryAreas({ state: "bound", name, root: providerRoot, capabilities: ["recipes"] });
     for (const item of fixture.paths.filter((entry) => entry.backend)) {
-      area.BACKEND_PATH.lastIndex = 0;
-      if (!area.BACKEND_PATH.test(item.path)) findings.push(`area-backend:${item.id}:${item.path}`);
+      if (!areas.backend.test(item.path)) findings.push(`area-backend:${item.id}:${item.path}`);
     }
     for (const item of fixture.paths.filter((entry) => entry.ui)) {
-      if (!startsWithAny(item.path, area.UI_PREFIXES)) findings.push(`area-ui:${item.id}:${item.path}`);
+      if (!startsWithAny(item.path, areas.ui)) findings.push(`area-ui:${item.id}:${item.path}`);
     }
 
     if (existsSync(path.join(root, "plugins/vibe/skills/vibe/scripts/env-ctl.mjs"))) {
       for (const item of fixture.paths.filter((entry) => entry.deployRelevant)) {
-        const relevant = await productionRedeployRelevant(root, item.path);
+        const relevant = await productionRedeployRelevant(root, item.path, fixture.providerRoot);
         if (!relevant) findings.push(`deploy-relevant:${item.id}:${item.path}`);
       }
     }
+  }
+  return findings.sort();
+}
+
+/**
+ * Find module-level regular expression constants in the gate script directories that are nothing but
+ * plain words matched in any letter case: alternations, word boundaries, optional letters and spaces,
+ * with no anchor, separator or other structure. An exact-case pattern names identifiers of a fixed
+ * grammar and is left alone. A gate that decides from such a constant classifies by a bare word: a criterion
+ * that says "Desktop" was sent to visual QA although it had no screen. IDs are `<file>:<NAME>`.
+ */
+export function bareWordClassifierFindings(root) {
+  const findings = [];
+  for (const relative of runtimeFiles(root).filter((file) => GATE_SCRIPT_DIRECTORIES.some((directory) => file.startsWith(directory)))) {
+    const text = readFileSync(path.join(root, relative), "utf8");
+    for (const match of text.matchAll(REGEX_CONSTANT)) {
+      const words = match[2].replace(WORD_GLUE, "").replace(WORD_SPACE, " ").replace(ESCAPED_MARK, " ");
+      if (match[3].includes("i") && ONLY_WORDS.test(words) && /[A-Za-z]{3}/.test(words)) findings.push(`${relative}:${match[1]}`);
+    }
+  }
+  return [...new Set(findings)].sort();
+}
+
+/**
+ * The bare-word classifiers against the baseline, the way the sibling baselines work: a new one fails as
+ * new, a gone one as stale, and a JSON key outside the list frozen in code as baseline-grew. Each entry
+ * keeps its reason in the JSON, and a blank reason fails.
+ */
+export function bareWordClassifierProblems(actual, baseline = {}, initial = INITIAL_BARE_WORD_BASELINE) {
+  const problems = shrinkOnlyProblems("bare-word-classifier", actual, Object.keys(baseline), initial);
+  for (const [item, reason] of Object.entries(baseline)) {
+    if (typeof reason !== "string" || !reason.trim()) problems.push(`bare-word-classifier:no-reason:${item}`);
+  }
+  return problems;
+}
+
+// A password holding every character a narrowed rewrite once stopped at (review defect classes 5 and 6), in the shapes
+// a lane's output and proxy settings carry. No part of it may survive any exported redaction function.
+const PASSWORD = "Sx7#Qp?Zr@Kd/Wm";
+const PASSWORD_PARTS = ["Sx7", "Qp?Zr", "Kd/Wm"];
+const CREDENTIAL_CORPUS = Object.freeze([
+  `https://user:${PASSWORD}@proxy.internal:3128/path`,
+  `git clone https://x-access-token:${PASSWORD}@github.com/o/r`,
+  `HTTPS_PROXY=http://user:${PASSWORD}@proxy.internal:3128`,
+  `dial tcp: proxy user:${PASSWORD}@proxy.internal:3128 refused`,
+]);
+const REDACTION_EXPORT = /\bexport\s+(?:async\s+)?function\s+(redact\w*)\s*\(/g;
+
+/**
+ * Run the credential corpus through every exported `redact*` function in vibe's runtime files. A finding is
+ * `<file>:<function>:<corpus index>` for an input whose output still holds part of the password.
+ */
+export async function redactionFindings(root) {
+  const findings = [];
+  for (const relative of runtimeFiles(root).filter((file) => file.endsWith(".mjs"))) {
+    const names = [...readFileSync(path.join(root, relative), "utf8").matchAll(REDACTION_EXPORT)].map((match) => match[1]);
+    if (names.length === 0) continue;
+    const module = await import(pathToFileURL(path.join(root, relative)).href);
+    for (const name of names) {
+      CREDENTIAL_CORPUS.forEach((input, index) => {
+        const output = String(module[name](input));
+        if (PASSWORD_PARTS.some((part) => output.includes(part))) findings.push(`${relative}:${name}:${index}`);
+      });
+    }
+  }
+  return findings.sort();
+}
+
+const WILDCARD_TRUST = /safe\.directory["'`]?\s*(?:[,=:]|\s)\s*(?:\w+\s*:\s*)?["'`]?\*(?![\w/])/;
+const COMMENT_LINE = /^\s*(?:\/\/|\*|\/\*|#)/;
+
+/**
+ * Lines of vibe's runtime and shell files that tell Git to trust every directory (`safe.directory` set to `*`),
+ * past a criterion that names one checkout (review defect class 7). Comment lines are skipped. IDs are `<file>:<line>`.
+ */
+export function wildcardTrustFindings(root) {
+  const findings = [];
+  const shell = [];
+  const visit = (directory) => {
+    if (!existsSync(directory)) return;
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (["dist", "fixtures", "node_modules"].includes(entry.name)) continue;
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(absolute);
+      else if (SHELL_EXTENSION.test(entry.name)) shell.push(path.relative(root, absolute).split(path.sep).join("/"));
+    }
+  };
+  for (const plugin of ["plugins/vibe", "plugins/vibe-core"]) visit(path.join(root, plugin));
+  for (const relative of [...runtimeFiles(root), ...shell]) {
+    readFileSync(path.join(root, relative), "utf8").split("\n").forEach((line, index) => {
+      const next = line.replace(/GIT_CONFIG_VALUE_\w*/g, "safe.directory");
+      if (!COMMENT_LINE.test(line) && (WILDCARD_TRUST.test(line) || (/safe\.directory/.test(line) && WILDCARD_TRUST.test(next)))) {
+        findings.push(`${relative}:${index + 1}`);
+      }
+    });
   }
   return findings.sort();
 }
@@ -224,10 +395,14 @@ export const ALWAYS_LOADED_RULES = Object.freeze([
   { id: "writer-acceptance-gate", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /A writer starts only once its plan holds a numbered acceptance-criteria list/ },
   { id: "running-app-check", file: "plugins/vibe/skills/handoff/SKILL.md", pattern: /^### Running app verification$/m },
   { id: "never-force-push", file: "plugins/vibe/skills/vibe/SKILL.md", pattern: /Never force-push; this covers every remote/ },
-  { id: "push-ready-protocol", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /Push only a declared push-ready head/ },
+  { id: "fleet-ready-head-reporting", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /`writer --ready <sha>`[^\n]*`UNREADY-COMMIT`[^\n]*`PUSH-READY-UNKNOWN`/ },
   { id: "kill-guard", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /kill-guard\.mjs` refuses the rest/ },
   { id: "heavy-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /Run heavy checks .* slot heavy/s },
   { id: "e2e-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /shared e2e stack .* machine-wide e2e lock/s },
+  // Review defect classes 11, 1 and 9: judgment no text check can encode, kept in the reviewer that attacks every changed guard.
+  { id: "guard-unreadable-input", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /An unreadable, failed or missing read/ },
+  { id: "guard-added-source", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /a second source keeps the refusal of a missing value/ },
+  { id: "guard-caller-evidence", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /evidence binds to the run or head it describes/ },
 ]);
 
 /** Verify critical rules in raw skill files, never pytest's assembled content. */
@@ -255,21 +430,27 @@ function shrinkOnlyProblems(name, actual, baseline, initial) {
 /** Run every review-class guard and return stable diagnostics. */
 export async function reviewClassGuard(root, options = {}) {
   const baselinePath = options.baselinePath ?? path.join(root, "plugins/vibe/skills/vibe/scripts", BASELINE_NAME);
-  const fixturePath = options.fixturePath ?? path.join(root, "plugins/vibe/skills/vibe/scripts", PATH_FIXTURE_NAME);
+  const fixturePath = options.fixturePath ?? path.join(root, "plugins/vibe/skills/vibe/scripts/fixtures", PATH_FIXTURE_NAME);
   const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
   const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
   const subprocess = subprocessStatusFindings(root);
   const environment = environmentInventory(root, baseline);
   const classifiers = await realPathClassifierFindings(root, fixture);
   const rules = alwaysLoadedRuleFindings(root);
+  const redaction = await redactionFindings(root);
+  const wildcardTrust = wildcardTrustFindings(root);
+  const bareWords = bareWordClassifierFindings(root);
   const problems = [
     ...shrinkOnlyProblems("subprocess-status", subprocess, baseline.subprocessStatus, INITIAL_SUBPROCESS_BASELINE),
     ...shrinkOnlyProblems("default-on-switch", environment.filter((entry) => entry.classification === "known-default-on").map((entry) => entry.name), baseline.defaultOnSwitches, INITIAL_DEFAULT_ON_BASELINE),
     ...environment.filter((entry) => entry.classification === "unreviewed-default-on").map((entry) => `default-on-switch:unreviewed:${entry.name}:${entry.locations.join(",")}`),
     ...classifiers.map((entry) => `real-path:${entry}`),
     ...rules.map((entry) => `always-loaded:${entry}`),
+    ...redaction.map((entry) => `redaction:${entry}`),
+    ...wildcardTrust.map((entry) => `wildcard-trust:${entry}`),
+    ...bareWordClassifierProblems(bareWords, baseline.bareWordClassifiers),
   ];
-  return { ok: problems.length === 0, problems, inventory: { environment, subprocess, classifiers, rules } };
+  return { ok: problems.length === 0, problems, inventory: { environment, subprocess, classifiers, rules, bareWords, redaction, wildcardTrust } };
 }
 
 async function main() {
@@ -280,4 +461,4 @@ async function main() {
   if (!result.ok) process.exitCode = 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (isEntryPoint(import.meta.url)) await main();

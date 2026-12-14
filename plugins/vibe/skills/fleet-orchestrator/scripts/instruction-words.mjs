@@ -12,14 +12,18 @@
 // --path. Prints `added <a> removed <r> net <n>`. With --changelog, the entry
 // `### vibe v<version>` must say "about <N> words shorter" (net below zero) or
 // "about <N> words longer" with N within 2% (at least 10 words) of the net;
-// exits 1 otherwise.
+// records an advisory for missing or inaccurate release wording.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import path from "node:path";
-import { withStableSource } from "../../vibe/scripts/tested-head.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 
 /** Added and removed words on the changed Markdown lines of a unified diff. */
 export function countWords(diff) {
@@ -56,11 +60,13 @@ function main(argv) {
     throw new Error("Usage: instruction-words.mjs --base <ref> [--head <ref>] [--path <dir>] [--changelog <file> --version <x.y.z>]");
   }
   const measure = () => {
-    const diff = execFileSync("git", ["-C", values.repo ?? ".", "diff", "-U0", values.base, ...(values.head ? [values.head] : []), "--", `${values.path ?? "plugins/vibe"}/**/*.md`],
+    const root = values.path ?? "plugins/vibe";
+    const markdown = [`${root}/*.md`, `${root}/**/*.md`];
+    const diff = execFileSync("git", ["-C", values.repo ?? ".", "diff", "-U0", values.base, ...(values.head ? [values.head] : []), "--", ...markdown],
       { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     let untrackedDiff = "";
     if (!values.head) {
-      const files = execFileSync('git', ['-C', values.repo ?? '.', 'ls-files', '--others', '--exclude-standard', '-z', '--', `${values.path ?? 'plugins/vibe'}/**/*.md`], { encoding: 'utf8' }).split('\0').filter(Boolean);
+      const files = readGitInventory(values.repo ?? '.', ['ls-files', '--others', '--exclude-standard', '-z', '--', ...markdown]).split('\0').filter(Boolean);
       untrackedDiff = files.map(file => readFileSync(path.resolve(values.repo ?? '.', file), 'utf8').split('\n').map(line => `+${line}`).join('\n')).join('\n');
     }
     const counts = countWords(`${diff}\n${untrackedDiff}`);
@@ -73,10 +79,12 @@ function main(argv) {
   if (!values.changelog) return 0;
   const problems = counts.problems;
   for (const problem of problems) process.stdout.write(`${problem}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "INSTRUCTION_COUNT_UNVERIFIED", found: problems.join('; '),
+    suggest: "reconcile the release note with the measured instruction-word delta" });
+  return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {

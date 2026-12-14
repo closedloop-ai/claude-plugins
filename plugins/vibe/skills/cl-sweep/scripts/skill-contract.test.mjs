@@ -265,14 +265,19 @@ test('no skill carries one-off exceptions for merged tickets (ISS-9294 / PR #705
   }
 });
 
-test('new sweep ticket workers use gpt-6-sol and replace legacy owners after recovery', () => {
+test('ISS-14112 AC-4: new sweep ticket workers use gpt-6.2-sol, and a saved session on another model is replaced at idle, never refused', () => {
   const surfaces = read('cl-sweep/references/execution-surfaces.md');
   const sweep = read('cl-sweep/SKILL.md');
   const protocol = read('cl-sweep/references/cli-worker-protocol.md');
   for (const source of [surfaces, sweep, protocol]) {
-    assert.match(source, /gpt-6-sol/i);
-    assert.match(source, /gpt-5\.5/i);
-    assert.match(source, /gpt-5\.6-\*/i);
+    assert.match(source, /gpt-6\.2-sol/i);
+    assert.doesNotMatch(source, /gpt-6-sol/i);
+    // One rule for every saved model: never refused, replaced at idle when it is not this machine's resolved model.
+    assert.doesNotMatch(source, /gpt-5\.5|gpt-5\.6-\*|legacy[- ]model|legacy (?:binding|turn|fallback)/i);
+    assert.match(source, /never\s+refused\s+for\s+its\s+model/i);
+    assert.match(source, /differs\s+from\s+the\s+model\s+resolved\s+for\s+that\s+session\s+\(an\s+explicitly\s+requested\s+model,\s+else\s+this\s+machine's\s+override,\s+else\s+the\s+default\)/i);
+    // A session keeps an explicitly requested model, so the rule is never stated against this machine's model alone.
+    assert.doesNotMatch(source, /resolved\s+for\s+this\s+machine/i);
     assert.match(source, /idle/i);
     assert.match(source, /replace/i);
   }
@@ -330,13 +335,13 @@ test('sweep support model routing reserves luna for bounded deterministic lower-
   const protocol = read('cl-sweep/references/cli-worker-protocol.md');
   const sweep = read('cl-sweep/SKILL.md');
   for (const source of [surfaces, protocol, sweep]) {
-    assert.match(source, /gpt-6-sol/i);
+    assert.match(source, /gpt-6\.2-sol/i);
     assert.match(source, /gpt-6-luna/i);
     assert.match(source, /bounded[\s\S]{0,100}deterministic|deterministic[\s\S]{0,100}lower-risk/i);
   }
   for (const source of [surfaces, protocol]) {
     assert.match(source, /gpt-6-luna[\s\S]{0,140}(?:low|deterministic)|(?:deterministic|inventory)[\s\S]{0,180}gpt-6-luna/i);
-    assert.match(source, /gpt-6-sol[\s\S]{0,220}(?:high|xhigh|planning|correctness)|(?:planning|correctness)[\s\S]{0,220}gpt-6-sol/i);
+    assert.match(source, /gpt-6\.2-sol[\s\S]{0,220}(?:high|xhigh|planning|correctness)|(?:planning|correctness)[\s\S]{0,220}gpt-6\.2-sol/i);
     assert.match(source, /never own[\s\S]{0,160}(?:orchestration|ticket work|coding\/planning|final judgment|mutation)/i);
   }
   assert.match(surfaces, /token-savings claim/i);
@@ -394,55 +399,20 @@ test('healthy detached monitors suppress redundant parent GitHub polling', () =>
   assert.match(skill, /do not repeat reads, inspect logs, discover\/enrich comments, or diagnose/i);
 });
 
-test('required repair pushes may bundle unresolved valid comments without reopening review', () => {
+test('review feedback follows its owning worker through verification and remediation', () => {
   const sweep = read('cl-sweep/SKILL.md');
   const lifecycle = read('cl-sweep/references/open-pr-lifecycle.md');
   const execute = readExecuteContract();
 
-  // The parent keeps only the orchestrator-level cutoff it enforces.
-  assert.match(sweep, /one ordinary review-remediation push[\s\S]{0,180}default review-driven code cutoff/i);
-  assert.match(sweep, /automatic CI failure/i);
-  assert.match(sweep, /source conflict/i);
-  assert.match(sweep, /queue\/base failure/i);
-  assert.match(sweep, /validation regression/i);
-  assert.match(sweep, /independently requires another source\s+commit\/push/i);
-  assert.match(sweep, /later comments alone never justify a\s+push/i);
-  assert.match(sweep, /only when\s+another independently required repair\s+commit exists/i);
-  assert.match(sweep, /bundles valid fixes[\s\S]{0,120}follows\s+`\$cl-execute`'s review rules/i);
-  assert.match(sweep, /comment-only\/review-only\s+push/i);
-  assert.match(sweep, /manual review\/CI trigger/i);
-
-  // How the worker triages and bundles review comments lives only in cl-execute.
-  assert.match(execute, /single ordinary review-remediation push/i);
-  assert.match(execute, /comment-only\/review-only pushes/i);
-  assert.match(execute, /Later comments alone never justify a push/i);
-  assert.match(execute, /another independently\s+required source repair commit exists/i);
-  assert.match(execute, /first push made in response to\s+comments on the open PR, not the initial PR-opening push/i);
-  assert.match(execute, /fetch and classify every\s+currently unresolved PR thread\s+once/i);
-  assert.match(execute, /every valid,\s*in-scope\s+comment fix[\s\S]{0,220}same required\s+commit\/push/i);
-  assert.match(execute, /unrelated\s+to the triggering failure/i);
-  assert.match(execute, /original review-remediation push[\s\S]{0,180}already\s+(?:been\s+)?consumed/i);
-  assert.match(execute, /does\s+not start another coordinated review generation, authorize a manual\s+review\/CI trigger/i);
-  assert.match(execute, /Reject invalid, non-actionable, supportive-only, or PRD-conflicting comments\s+with evidence/i);
-  assert.match(execute, /pre-cutoff finding missed or only partially fixed/i);
-  assert.match(execute, /`DEFERRED_REVIEW_FINDINGS`\s+classification the parent requests/i);
-
-  assert.doesNotMatch(sweep, /absolute review-driven code cutoff/i);
-  assert.doesNotMatch(execute, /absolute review-driven code cutoff/i);
-
-  assert.match(sweep, /worker's blocker label or `parent_action` is event evidence, not authority/i);
-  assert.match(sweep, /first\s+PR-comment remediation push has already been consumed[\s\S]{0,260}review-remediation cutoff/i);
-  assert.match(sweep, /DEFERRED_REVIEW_FINDINGS[\s\S]{0,220}acceptance\/requirements\/security\/\s+data-integrity\/compatibility violation/i);
-  assert.match(sweep, /do not ask for second-push authorization/i);
-  assert.match(sweep, /resume the exact\s+worker for bounded cutoff classification/i);
-
-  assert.match(lifecycle, /Parent coordinators must enforce this cutoff/i);
-  assert.match(lifecycle, /MANUAL_INTERVENTION_REQUIRED[\s\S]{0,120}REVIEW_BLOCKED[\s\S]{0,120}`parent_action` asking\s+for second-push authorization/i);
-  assert.match(lifecycle, /Treat that callback as evidence to validate, not\s+as the final routing decision/i);
-  assert.match(lifecycle, /automatic CI failure, source\s+conflict, queue\/base failure, or validation regression/i);
-  assert.match(lifecycle, /worker-produced `DEFERRED_REVIEW_FINDINGS` classification/i);
-  assert.match(lifecycle, /resume or steer the\s+same worker for bounded post-cutoff classification/i);
-  assert.match(lifecycle, /Do not collapse this state\s+to "authorize a second push, replan, or close"/i);
+  assert.match(sweep, /Route review findings to the owning worker/);
+  assert.match(lifecycle, /Resume the owning worker with the comment evidence/);
+  assert.match(lifecycle, /worker fixes verified in-scope defects and revalidates/);
+  assert.match(execute, /Apply the same triage to later findings/);
+  assert.match(execute, /Never manually trigger or retrigger automated review or CI/);
+  assert.match(execute, /Reject invalid, non-actionable, supportive-only, or PRD-conflicting comments/);
+  for (const source of [sweep, lifecycle, execute]) {
+    assert.doesNotMatch(source, /review-remediation cutoff|single ordinary review-remediation push|Later comments alone never justify a push/i);
+  }
 });
 
 test('cl-sweep points at cl-execute for code-review rules instead of restating them', () => {
@@ -462,7 +432,7 @@ test('cl-sweep points at cl-execute for code-review rules instead of restating t
   const lifecycle = read('cl-sweep/references/open-pr-lifecycle.md');
   assert.match(lifecycle, /cl-execute\/references\/implementation-review-pr\.md/);
   const execute = readExecuteContract();
-  assert.match(execute, /Run exactly two coordinated `\$workflow-code-review` generations/);
+  assert.match(execute, /Run two coordinated `\$workflow-code-review` generations/);
 });
 
 test('parent verifies unresolved review threads before accepting PR readiness', () => {
@@ -503,7 +473,7 @@ test('bounded post-PR remediation reuses valid evidence and hands off replacemen
   assert.match(execute, /return\s+`PR_MONITORING_HANDOFF`/i);
   assert.match(execute, /When standalone, launch exactly one `\$gh-monitor-pr` detached monitor/i);
   assert.match(execute, /never manually trigger CI or review/i);
-  assert.match(execute, /valid in-scope comment fixes only when another independently\s+required source repair commit exists/i);
+  assert.match(execute, /Group\s+validated in-scope fixes in a source repair and revalidate the affected checks/i);
 });
 
 test('bounded remediation preserves broader-validation and required-QA safety gates', () => {
@@ -585,10 +555,10 @@ test('cl-execute reviews with same-family lanes inside exactly two generations',
   assert.match(gates, /same-family\s+reviewer with a fresh context/);
   assert.match(gates, /Design it twice[\s\S]{0,200}read-only same-family sub-agent with a fresh context/);
 
-  // Two generations of the default lane set for code, never a third.
-  assert.match(execute, /Run exactly two coordinated `\$workflow-code-review` generations/);
+  // Two standard generations of the default review lanes.
+  assert.match(execute, /Run two coordinated `\$workflow-code-review` generations/);
   assert.match(review, /launch the skill's full default\s+seven-lane reviewer cohort concurrently in one fan-out/);
-  assert.match(review, /Never rerun, replace, restart, or add a third coordinated review pass/);
+  assert.match(review, /further author-side review as needed/);
 
   // The gen-2 decision-log audit rides on an existing lane (M10 pins the shared packet questions).
   assert.match(review, /In `review_generation_2` only, also give\s+the Guardrail \/ Validation lane the ticket's private decision log/);
@@ -628,7 +598,7 @@ test('cl-execute gives a plan exactly one independent review', () => {
   const review = read('cl-execute/references/implementation-review-pr.md');
 
   assert.match(gates, /A plan gets exactly one independent plan review/);
-  assert.match(gates, /Two review generations\s+are for finished code before the PR, not for plans/);
+  assert.match(gates, /The coordinated code review applies to finished code/);
   assert.match(gates, /verify each finding against the code before acting on it/);
   assert.match(gates, /Fix\s+outline-level findings in the plan: a wrong premise or root cause, a\s+missing outcome or acceptance criterion, an unjustified scope exclusion, a\s+guardrail violation, or a stated detail that is wrong/);
   assert.match(gates, /Put detail-level\s+suggestions into the plan's `## Implementation Notes` section/);
@@ -879,7 +849,7 @@ test('manual QA still compares stable patch-id before scenario carry-forward (IS
   assert.match(manualQa, /git diff --binary \$\(git merge-base origin\/main <head>\) <head> \| git patch-id --stable/);
   assert.match(manualQa, /load `guided-manual-qa`\s+by name/);
   assert.match(manualQa, /\/closedloop-core:guided-manual-qa/);
-  assert.match(manualQa, /loaded guided QA skill's `references\/plan-methodology\.md`\s+"Rebind results after a head change"/);
+  assert.match(manualQa, /loaded guided QA skill's `references\/plan-methodology\.md`,\s+with `origin\/main` as the base/);
   assert.doesNotMatch(manualQa, /Patch-id unchanged:|Patch-id changed:/);
   assert.match(manualQa, /never substitutes for the patch-id comparison/);
   assert.match(manualQa, /Update the owned comment in place with the new\s+head, both patch-ids, invalidated scenarios, carry-forward justifications/);
@@ -989,9 +959,8 @@ test('review fixes every site of an accepted defect and briefs generation 2 on g
   assert.match(implementation, /`code_callers` and `code_importers`; `code_grep` for a repeated string or\s+call pattern/);
   assert.match(implementation, /a defect a lane reported as a note, nit, or low severity is still a\s+finding/);
   assert.match(implementation, /Give\s+`review_generation_2` the same packet plus a one-line list of the defect\s+classes accepted in generation 1/);
-  // Still exactly two generations.
-  assert.match(execute, /Run exactly two coordinated `\$workflow-code-review` generations/);
-  assert.doesNotMatch(execute, /third coordinated review generation is (?:allowed|required)/i);
+  assert.match(execute, /Run two coordinated `\$workflow-code-review` generations/);
+  assert.match(execute, /Run further author-side review as needed/);
 });
 
 test('resumes reconstruct state first and pauses stop at a safe boundary', () => {
@@ -999,8 +968,9 @@ test('resumes reconstruct state first and pauses stop at a safe boundary', () =>
   const intake = skill.slice(skill.indexOf('## Intake'), skill.indexOf('## Discovery Routes'));
   assert.match(intake, /On any resume, replacement, adoption, or post-compaction turn/);
   assert.match(intake, /Read the decision log's last rows first and append its\s+`start` row/);
-  assert.match(intake, /review generations used, the pre-PR visual-QA\s+pass, the ordinary review-remediation push, and manual-QA scenarios with\s+their tested heads/);
-  assert.match(intake, /never start a third review generation or a second visual-QA\s+pass/);
+  assert.match(intake, /review generations used, the pre-PR visual-QA\s+pass, PR remediation, and manual-QA scenarios with\s+their tested heads/);
+  assert.match(intake, /Resume at the next unfinished phase/);
+  assert.match(intake, /Do not repeat the visual-QA pass/);
   assert.match(intake, /Verify each inherited claim[\s\S]{0,120}against live\s+state/);
   assert.match(skill, /On an explicit pause or stop, finish or back out of the current atomic step/);
   assert.match(skill, /in-flight\s+coordinated review generation completes/);
@@ -1168,14 +1138,16 @@ test('a new data direction needs a traced decision in cl-execute and cl-analyze'
   assert.match(gateResult, /^- Data direction: <PASS \| BLOCKED \| UNKNOWN \| NOT_APPLICABLE> - </m);
 });
 
-test('Codex lanes take models from the one policy: high by default, explorers on gpt-5.6-terra', async () => {
+test('ISS-14112 AC-4: Codex lanes take models from the one policy: high by default, explorers on gpt-5.6-terra', async () => {
   const policy = await import('./model-policy.mjs');
   const known = new Set([
-    policy.TICKET_OWNER_MODEL, policy.EXPLORER_MODEL, policy.MECHANICAL_SUPPORT_MODEL, policy.LEGACY_UNVERSIONED_MODEL,
+    policy.TICKET_OWNER_MODEL, policy.EXPLORER_MODEL, policy.MECHANICAL_SUPPORT_MODEL, policy.HIGH_COMPLEXITY_REVIEW_MODEL,
   ]);
+  // Operator ruling 2026-11-17 (ISS-14112): a planning or review lane takes gpt-6.2-astra when cl-analyze graded HIGH.
+  assert.equal(policy.HIGH_COMPLEXITY_REVIEW_MODEL, 'gpt-6.2-astra');
   assert.equal(policy.DEFAULT_REASONING_EFFORT, 'high');
   assert.equal(policy.codexBindingForRole('explorer').model, 'gpt-5.6-terra');
-  assert.equal(policy.codexBindingForRole('writer').model, 'gpt-6-sol');
+  assert.equal(policy.codexBindingForRole('writer').model, 'gpt-6.2-sol');
   const sources = {
     surfaces: read('cl-sweep/references/execution-surfaces.md'),
     protocol: read('cl-sweep/references/cli-worker-protocol.md'),
@@ -1188,6 +1160,9 @@ test('Codex lanes take models from the one policy: high by default, explorers on
       assert.ok(known.has(model), `${name} names ${model}, which is not in model-policy.mjs`);
     }
     assert.doesNotMatch(source, /effort: "?xhigh"? on|`high` or `xhigh`|"high"` or `"xhigh"` as the/i, name);
+  }
+  for (const name of ['surfaces', 'protocol', 'sweep', 'lanes', 'planReview']) {
+    assert.match(sources[name], /model-policy\.mjs`? lane\s+reviewer --complexity <grade>/, name);
   }
   for (const name of ['surfaces', 'protocol', 'sweep', 'lanes']) {
     assert.match(sources[name], /gpt-5\.6-terra/, name);

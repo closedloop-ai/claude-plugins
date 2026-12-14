@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from vibe_contract_text import agent, flat
+import skill_split
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = PLUGIN_ROOT / "skills" / "vibe" / "scripts"
@@ -26,7 +27,7 @@ DEFAULT_KEYS = ("targetUtilisation", "minWorkers", "maxWaitSeconds", "pollSecond
 
 
 def source(name: str) -> str:
-    return (SCRIPTS / name).read_text()
+    return skill_split.read(SCRIPTS / name)
 
 
 def headings(text: str) -> list[tuple[int, str, int]]:
@@ -120,13 +121,19 @@ def test_background_runs_never_read_a_dead_or_stale_run_as_passed() -> None:
 
 
 def test_handoff_starts_the_lane_run_before_the_reviews_and_joins_it_before_alignment() -> None:
-    text = HANDOFF_SKILL.read_text()
+    text = skill_split.read(HANDOFF_SKILL)
     start_title = "Start the lane run in the background"
     join_title = "Join the background lane run"
-    titles = [name for _, name, _ in headings(text)]
+    review_title = "6. Independent integrated review"
+    audit_title = "6. Candidate audit and running-app verification"
+    all_headings = headings(text)
+    titles = [name for _, name, _ in all_headings]
     assert parent_of(text, start_title) == "1. Internal checklist"
-    assert parent_of(text, join_title) == "6. Independent integrated review"
-    order = [titles.index(name) for name in (start_title, "2. Summarize internally", "3. Guardrail check", "6. Independent integrated review", join_title)]
+    assert parent_of(text, join_title) == audit_title
+    # The candidate audit continues step 6, so the join remains inside the independent review step.
+    steps = [name for level, name, _ in all_headings if level == 2]
+    assert steps[steps.index(review_title) + 1] == audit_title
+    order = [titles.index(name) for name in (start_title, "2. Summarize internally", "3. Guardrail check", review_title, audit_title, join_title)]
     assert order == sorted(order), "start must precede the summary and guardrail steps; the join sits in step 6"
     start = flat(body_of(text, start_title))
     for needle in ("verify-run.mjs", "--background", "run id", "never skipped"):
@@ -148,10 +155,48 @@ def test_the_flags_the_skill_uses_exist_in_verify_run_and_the_worker_can_join() 
 
 
 def test_current_version_and_prior_release_notes() -> None:
+    version = "1.1.167"
     for manifest in (".claude-plugin", ".codex-plugin"):
-        assert json.loads((PLUGIN_ROOT / manifest / "plugin.json").read_text())["version"] == "1.1.63", manifest
-    assert "Version `1.1.63`" in (PLUGIN_ROOT / "README.md").read_text()
-    changelog = (PLUGIN_ROOT.parents[1] / "CHANGELOG.md").read_text()
+        assert json.loads(skill_split.read(PLUGIN_ROOT / manifest / "plugin.json"))["version"] == version, manifest
+    assert f"Version `{version}`" in skill_split.read(PLUGIN_ROOT / "README.md")
+    changelog = skill_split.read(PLUGIN_ROOT.parents[1] / "CHANGELOG.md")
+    assert f"### vibe v{version}" in changelog
+    assert "### vibe v1.1.166" in changelog
+    assert "### vibe v1.1.165" in changelog
+    assert "### vibe v1.1.163" in changelog
+    assert "### vibe v1.1.162" in changelog
+    assert "### vibe v1.1.161" in changelog
+    assert "### vibe v1.1.160" in changelog
+    assert "### vibe v1.1.159" in changelog
+    assert "### vibe v1.1.158" in changelog
+    assert "### vibe v1.1.157" in changelog
+    assert "### vibe v1.1.156" in changelog
+    assert "### vibe v1.1.155" in changelog
+    assert "### vibe v1.1.154" in changelog
+    assert "### vibe v1.1.153" in changelog
+    assert "### vibe v1.1.152" in changelog
+    assert "### vibe v1.1.151" in changelog
+    assert "### vibe v1.1.150" in changelog
+    assert "### vibe v1.1.149" in changelog
+    assert "### vibe v1.1.148" in changelog
+    assert "### vibe v1.1.145" in changelog
+    assert "### vibe v1.1.146" in changelog
+    assert "### vibe v1.1.143" in changelog
+    assert "### vibe v1.1.138" in changelog
+    assert "### vibe v1.1.137" in changelog
+    assert "### vibe v1.1.136" in changelog
+    assert "### vibe v1.1.134" in changelog
+    assert "### vibe v1.1.133" in changelog
+    assert "### vibe v1.1.132" in changelog
+    assert "### vibe v1.1.131" in changelog
+    assert "### vibe v1.1.130" in changelog
+    assert "### vibe v1.1.129" in changelog
+    assert "### vibe v1.1.128" in changelog
+    assert "### vibe v1.1.127" in changelog
+    assert "### vibe v1.1.126" in changelog
+    assert "### vibe v1.1.124" in changelog
+    assert "### vibe v1.1.121" in changelog
+    assert "### vibe v1.1.76" in changelog
     assert "### vibe v1.1.61" in changelog
     assert "### vibe v1.1.54" in changelog
     assert "Load-aware execution" in changelog

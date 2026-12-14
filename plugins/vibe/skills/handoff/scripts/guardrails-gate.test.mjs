@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { after } from "node:test";
 import {
-  Check, createGuardrailsGate, exitCodeFor, findingId, findingsProblems, FINDINGS_SCHEMA, fromDiffRule, fromGateOutput, REVIEWER_CHECKS, scanConventions,
+  addFindings, Check, createGuardrailsGate, exitCodeFor, findingId, findingsProblems, FINDINGS_SCHEMA, fromDiffRule, fromGateOutput, REVIEWER_CHECKS, scanConventions,
   scanTestRepairs, scanTokens, Severity,
 } from "./guardrails-gate.mjs";
 import { parseUnifiedDiff } from "./diff-rules.mjs";
+import { bindProviderInProcess, git, makeCheckout, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
+
+// Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
+bindProviderInProcess(after);
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -54,6 +60,19 @@ test("tokens: a fragment link and a deleted file are not colors", () => {
   assert.deepEqual(scanTokens(files(diff("apps/app/b.tsx", [], ["const c = \"#ff0000\";"], { status: "M" }))), []);
 });
 
+test("ISS-14128: issue numbers in strings are not colors, while CSS, Tailwind, and style values remain findings", () => {
+  const testTitles = scanTokens(files(diff("apps/app/a.test.tsx", [
+    'it("keeps the row (PR #9898)", () => {});',
+    'test("regression from #123 and #1234", () => {});',
+  ])));
+  assert.deepEqual(testTitles, []);
+  const styles = scanTokens(files(
+    diff("apps/app/a.tsx", ['const a = <div className="bg-[#fff]" />;', 'const b = <div style={{ color: "#ff0000" }} />;']),
+    diff("apps/app/a.css", [".a { color: #fff; }"]),
+  ));
+  assert.equal(styles.filter((item) => item.message.startsWith("hardcoded color")).length, 3);
+});
+
 test("conventions: enum, as cast, console, raw anchor and inline import; import renames, as const and test console are not", () => {
   const found = scanConventions(files(
     diff("packages/app/a.tsx", [
@@ -75,6 +94,18 @@ test("conventions: enum, as cast, console, raw anchor and inline import; import 
     "raw internal `<a href>`; use the navigation Link",
   ]);
   assert.equal(found.find((item) => item.message.startsWith("TypeScript enum")).severity, Severity.High);
+});
+
+test("ISS-14128: dynamic imports inside vi.mock factories are allowed, but other dynamic imports still block", () => {
+  const source = [
+    'vi.mock("./x", async () => {',
+    '  const actual = await import("./x");',
+    "  return actual;",
+    "});",
+    'const lazy = await import("./lazy");',
+  ].join("\n");
+  const found = scanConventions(files(diff("packages/app/a.test.ts", source.split("\n"))), () => source);
+  assert.deepEqual(found.filter((item) => item.message.startsWith("inline import")).map((item) => item.line), [5]);
 });
 
 const repairFile = (path = "apps/app/a.test.tsx") => files(diff(path, ["x"]));
@@ -189,6 +220,28 @@ test("a finding id is stable for the same check, place and message and differs w
   assert.match(findingId("tokens", "a.tsx", null, "m"), /^tokens:[0-9a-f]{10}$/);
 });
 
+test("the guardrails gate scans untracked additions and tracked edits but excludes ignored build output", (t) => {
+  const fixture = makeHome("guardrails-new-files-");
+  t.after(fixture.cleanup);
+  const checkout = join(fixture.root, "checkout");
+  const tracked = "apps/app/tracked.tsx";
+  const untracked = "apps/app/new.tsx";
+  const ignored = "apps/app/build/ignored.tsx";
+  makeCheckout({ ...fixture, checkout, files: { ".gitignore": "apps/app/build/\n", [tracked]: "export const value = null;\n" } });
+  const base = git(checkout, ["rev-parse", "HEAD"], fixture.home);
+  const violation = 'export const value = <div className="text-[#ff0000]" />;\n';
+  mkdirSync(join(checkout, "apps/app/build"), { recursive: true });
+  writeFileSync(join(checkout, untracked), violation);
+  writeFileSync(join(checkout, ignored), violation);
+  const gate = createGuardrailsGate();
+  const findings = () => gate.gate({ worktree: checkout, base }).findings;
+  const tokenFiles = () => [...new Set(findings().filter(item => item.check === Check.Tokens).map(item => item.file))].sort();
+  assert.deepEqual(tokenFiles(), [untracked]);
+  writeFileSync(join(checkout, tracked), violation);
+  assert.deepEqual(tokenFiles(), [untracked, tracked].sort());
+  assert.ok(findings().every(item => item.file !== ignored));
+});
+
 test("a diff-rules finding keeps its rule in the message and its fix as evidence", () => {
   const item = fromDiffRule({ rule: "shared-path", file: "apps/api/lib/a.ts", line: 4, problem: "changes a shared path", fix: "record the evidence" });
   assert.equal(item.check, Check.DiffRules);
@@ -210,7 +263,7 @@ test("a failing wrapped gate gives one finding per file:line it names, or one fo
 
 test("the full gate: exact shape, wrapped gates run bounded in the worktree, diff-rules wrapped, reviewer checks listed as skipped", () => {
   const { gate, calls } = gateFor({
-    diffText: diff("apps/app/a.tsx", ["const c = \"#ff0000\";"]),
+    diffText: diff("apps/app/a.tsx", ['const c = <div style={{ color: "#ff0000" }} />;']),
     routes: [["pnpm check:source-gates", { status: 1, stdout: "", stderr: "gate rule failed at apps/app/a.tsx:5" }]],
     diffRulesFn: () => ({ blocking: [{ rule: "env-dump", file: "scripts/x.mjs", line: 2, problem: "dumps env", fix: "name keys" }] }),
   });
@@ -328,4 +381,32 @@ test("conventions: a TypeScript file whose head text cannot be read makes the ch
   const report = gateFor({ diffText: diff("apps/app/a.tsx", ["const a = 1;"]), readable: false }).gate.gate({ worktree: "/wt" });
   assert.ok(!report.checks_run.includes(Check.Conventions));
   assert.match(report.checks_skipped.find((entry) => entry.name === Check.Conventions).reason, /^partial: .*apps\/app\/a\.tsx/);
+});
+
+test("with no verify recipe bound, the formatter and source gates are skipped with one reason each and never run", (t) => {
+  const saved = { claude: process.env.CLAUDE_CODE_SESSION_ID, codex: process.env.CODEX_THREAD_ID };
+  t.after(() => {
+    for (const [key, value] of [["CLAUDE_CODE_SESSION_ID", saved.claude], ["CODEX_THREAD_ID", saved.codex]]) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = value;
+    }
+  });
+  process.env.CLAUDE_CODE_SESSION_ID = "";
+  process.env.CODEX_THREAD_ID = "";
+  const { gate, calls } = gateFor({ diffText: diff("src/app.ts", ["export const a = 1;"]) });
+  const report = gate.gate({ worktree: "/wt" });
+  const reason = (name) => report.checks_skipped.find((entry) => entry.name === name)?.reason;
+  assert.equal(reason(Check.Biome), "the repository's recipe names no formatter");
+  assert.equal(reason(Check.SourceGates), "the repository's recipe names no source gates");
+  assert.ok(!calls.some((call) => /biome|check:source-gates/.test(call.line)));
+});
+
+test("findings that share an id keep unique ids: an exact repeat is dropped and a different one is numbered", () => {
+  const item = (evidence) => ({ id: findingId(Check.TestRepair, "a.test.ts", 4, "an assertion was removed"), check: Check.TestRepair,
+    file: "a.test.ts", line: 4, severity: Severity.High, message: "an assertion was removed", evidence });
+  const findings = [];
+  addFindings(findings, [item("-expect(a)"), item("-expect(a)"), item("-expect(b)")]);
+  assert.deepEqual(findings.map(({ id, evidence }) => [id.endsWith("~2"), evidence]), [[false, "-expect(a)"], [true, "-expect(b)"]]);
+  const report = { schema: FINDINGS_SCHEMA, head: "h", base: "b", findings, checks_run: [Check.TestRepair], checks_skipped: [] };
+  assert.deepEqual(findingsProblems(report), []);
 });

@@ -4,7 +4,23 @@
 // and open children had no writer; the operator noticed each one first.
 // Run it at every merge and every writer assignment.
 //
-// Usage: status-audit.mjs --snapshot <snapshot.json> [--at assignment|merge|report]
+// Usage: status-audit.mjs --snapshot <snapshot.json> [--at assignment|merge|report] [--board <orchDir>]
+//
+// With `--board`, each open unit on the board (board.mjs unit; closed units
+// are skipped) is delivered by one PR, the one on its writer's board row. Each
+// member is judged against that PR alone, found by number among the members'
+// pullRequests: IN_PROGRESS while the writer has no PR, IN_REVIEW while it is
+// open, DONE once it merges and the member's own criteria are checked. The
+// orchestrator makes those moves through the tracker; this audit finds the
+// drift. A member missing from the snapshot prints `UNREAD-MEMBER <slug>`
+// (put a member with no PRD under `{"slug": null}`). `UNIT-PR-UNREAD <unit>`,
+// with the unit's members left unjudged, means the writer's PR is in no
+// member's pullRequests, or the writer row has no PR while a member lists an
+// open one. IN_REVIEW and DONE also need the unit's passing recorded review
+// (handoff's unit-review.mjs --record: every member and PRD criterion passed
+// code review and visual QA on each page and surface it names). Until then
+// every member is expected IN_PROGRESS, and one at IN_REVIEW or DONE prints
+// `UNIT-UNREVIEWED <slug> <status>`; move it back.
 //
 // `--at report` with FLEET_TRIM_STATUS_AUDIT=1 (off by default) prints
 // `status audit: skipped at report` and exits 0 without reading the snapshot, so the
@@ -17,8 +33,8 @@
 //     "body": "<the ticket's latest text>", "plans": [{"slug", "status"}],
 //     "absorbedBy": {"slug", "status"} (the umbrella ticket that absorbed it)}]}],
 //    "outOfScope": [{"slug", "reason": "<who ruled it out, and where>"}],
-//    "programRulings": "<current rulings.md>", "pullRequestTickets": {"123": "ISS-1"},
-//    "artifactLinks": [{"source": "ISS-1", "target": "ISS-2", "linkType": "BLOCKS"}]}
+//    "programRulings": "<current rulings.md>", "pullRequestTickets": {"123": "<slug>"},
+//    "artifactLinks": [{"source": "<slug>", "target": "<slug>", "linkType": "BLOCKS"}]}
 // For each child: a merged pull request means DONE; an open pull request or an
 // assigned writer means IN_PROGRESS or IN_REVIEW; not DONE or CANCELED with
 // neither means UNOWNED. A merged pull request is not DONE on its own: a child
@@ -42,15 +58,23 @@
 // It also prints SEQUENCING-UNRESOLVED or SEQUENCING-BLOCKS-MISSING when a
 // sourced human sequencing ruling cannot be resolved or lacks its graph edge.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ticketProblems } from "../../handoff/scripts/executed-check.mjs";
 import { rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
+import { readBoard } from "./ticket-units.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
+const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const ACTIVE = ["IN_PROGRESS", "IN_REVIEW"];
 const FINISHED = new Set(["DONE", "CANCELED"]);
 const PLAN_CLOSED = new Set(["EXECUTED", "OBSOLETE"]);
+const REVIEWED_STATUSES = new Set(["IN_REVIEW", "DONE"]);
 
 export const TRIM_ENV = "FLEET_TRIM_STATUS_AUDIT";
 export const AuditPoint = Object.freeze({ Assignment: "assignment", Merge: "merge", Report: "report" });
@@ -83,10 +107,20 @@ export function childFinding(child, prdSlug) {
     const criteria = criteriaFinding(child, prdSlug);
     if (criteria) return criteria;
   }
+  // Until the unit's review passes its members stay IN_PROGRESS; applyUnits reports a moved one as UNIT-UNREVIEWED.
+  if (child?.unitHeld) return null;
   if (merged) {
     return child.status === "DONE" ? null : { kind: "MISMATCH", expected: "DONE", evidence: `${merged.url ?? "a pull request"} merged` };
   }
   const open = pulls.find((pull) => pull?.state === "OPEN");
+  if (child?.unit && (open || child.writer)) {
+    const expected = open ? "IN_REVIEW" : "IN_PROGRESS";
+    return child.status === expected ? null : {
+      kind: "MISMATCH",
+      expected,
+      evidence: open ? `${open.url ?? "a pull request"} open for unit ${child.unit}` : `writer ${child.writer} started unit ${child.unit}`,
+    };
+  }
   if (open || child?.writer) {
     return ACTIVE.includes(child.status) ? null : {
       kind: "MISMATCH",
@@ -106,24 +140,112 @@ function criteriaFinding(child, prdSlug) {
   return unchecked.length === 0 ? null : { kind: "UNCHECKED", criteria: unchecked.map((problem) => problem.split(" ")[0]).join(", ") };
 }
 
+/** Each unit member is judged by the unit writer's PR and writer; members the snapshot lacks are UNREAD-MEMBER. */
+export function applyUnits(children, units, writers = {}, reviewProblem = () => null) {
+  const findings = [];
+  for (const [name, unit] of Object.entries(units)) {
+    const members = children.filter(({ child }) => unit.tickets.includes(child?.slug));
+
+    for (const slug of unit.tickets.filter((ticket) => !members.some(({ child }) => child.slug === ticket))) {
+      findings.push({ slug, status: "?", kind: "UNREAD-MEMBER", unit: name });
+    }
+    const row = writers[unit.writer] ?? {};
+    const listed = members.flatMap(({ child }) => (Array.isArray(child.pullRequests) ? child.pullRequests : []));
+    let pulls = [];
+    let unread = null;
+    if (row.pr) {
+      const match = listed.find((pull) => isWriterPull(pull?.url, row));
+      if (match) pulls = [match];
+      else unread = `no member lists the writer's PR ${row.repo ?? ""}#${row.pr}; add its state to the snapshot`;
+    } else {
+      // A member's own merged PR from before it folded in is not the unit's; only an open one can be.
+      const live = listed.filter((pull) => pull?.state === "OPEN").map((pull) => pull.url ?? "a pull request");
+      if (live.length) unread = `the writer row records no PR, but members list open ${[...new Set(live)].join(", ")}; record the unit's PR with board.mjs writer ${unit.writer ?? "<writer>"} --pr <n>`;
+    }
+    // Without the unit's PR state, judging would push members backwards; report it instead.
+    if (unread) findings.push({ slug: name, status: "?", kind: "UNIT-PR-UNREAD", unit: name, why: unread });
+    const moved = members.filter(({ child }) => REVIEWED_STATUSES.has(child.status));
+    const held = moved.length > 0 || pulls.length > 0 ? reviewProblem(name, unit) : null;
+    for (const { child } of held ? moved : []) findings.push({ slug: child.slug, status: child.status, kind: "UNIT-UNREVIEWED", unit: name, why: held });
+    for (const entry of members) {
+      entry.child = { ...entry.child, unit: name, pullRequests: pulls, writer: entry.child.writer ?? unit.writer ?? null, ...(unread ? { unitUnread: true } : {}), ...(held ? { unitHeld: true } : {}) };
+    }
+  }
+  return findings;
+}
+
+/** Whether a pull request URL is the writer row's PR: its number, and its repository when the row names one. */
+function isWriterPull(url, row) {
+  const match = /\/([^/]+\/[^/]+)\/pull\/(\d+)(?:$|[/?#])/.exec(url ?? "");
+  return Boolean(match) && match[2] === String(row.pr) && (!row.repo || match[1] === row.repo);
+}
+
+/** Read the tracker and code host snapshot used by both the sweep and assignment. */
+export function readStatusSnapshot(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) { if (error.code === "ENOENT") return null; throw error; }
+}
+
+function snapshotChildren(snapshot) {
+  return (Array.isArray(snapshot?.prds) ? snapshot.prds : [])
+    .flatMap((prd) => (Array.isArray(prd?.children) ? prd.children : []).map((child) => ({ child, prdSlug: prd?.slug })));
+}
+
+/** Admission uses current tracker status and can recognize any open linked delivery. */
+export function assignmentStatusProblems(snapshot, tickets) {
+  const children = snapshotChildren(snapshot);
+  return tickets.flatMap(slug => {
+    const reads = children.filter(({ child }) => child?.slug === slug).map(({ child }) => child);
+    const valid = row => row.status === "IN_PROGRESS" || (row.status === "IN_REVIEW" &&
+      Array.isArray(row.pullRequests) && row.pullRequests.some(pr => pr?.state === "OPEN" &&
+        /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pr.url ?? "")));
+    if (reads.length && reads.every(valid)) return [];
+    const status = [...new Set(reads.map(row => row.status ?? "unread"))].join(", ") || "unread";
+    return [`${slug} is ${status}; set the ticket to IN_PROGRESS and refresh status-audit.json, or verify an open delivering PR for IN_REVIEW`];
+  });
+}
+
+/** Report a pre-start tracker status for every ticket still held by a live board writer. */
+export function liveTicketStatusFindings(snapshot, units, writers) {
+  const held = new Set();
+  for (const [name, row] of Object.entries(writers ?? {})) {
+    if (row.retiredAt) continue;
+    const assigned = Object.values(units).filter(unit => unit.writer === name);
+    for (const slug of row.tickets ?? []) {
+      if (!assigned.some(unit => unit.closed && unit.tickets.includes(slug))) held.add(slug);
+    }
+    for (const unit of assigned.filter(unit => !unit.closed)) for (const slug of unit.tickets) held.add(slug);
+  }
+  const found = new Map();
+  for (const { child } of snapshotChildren(snapshot)) {
+    if ((held.has(child.slug) || (!writers && child.writer)) && ["TRIAGE", "BACKLOG", "TODO"].includes(child.status)) {
+      found.set(child.slug, { kind: "TICKET-NOT-IN-PROGRESS", slug: child.slug, status: child.status });
+    }
+  }
+  return [...found.values()];
+}
+
+export const ticketStatusLine = finding => `TICKET-NOT-IN-PROGRESS ${finding.slug} ${finding.status}: set the assigned ticket to IN_PROGRESS`;
+
 /** Every child that disagrees with its evidence, and every one ruled out of scope. */
-export function auditStatuses(snapshot) {
+export function auditStatuses(snapshot, units = {}, writers, reviewProblem = () => null) {
   const ruled = new Map((Array.isArray(snapshot?.outOfScope) ? snapshot.outOfScope : [])
     .filter((entry) => typeof entry?.slug === "string" && typeof entry.reason === "string" && entry.reason.trim() !== "")
     .map((entry) => [entry.slug, entry.reason.trim()]));
-  const children = (Array.isArray(snapshot?.prds) ? snapshot.prds : [])
-    .flatMap((prd) => (Array.isArray(prd?.children) ? prd.children : []).map((child) => ({ child, prdSlug: prd?.slug })));
-  const findings = sequencingFindings(snapshot);
+  const children = snapshotChildren(snapshot);
+  const held = liveTicketStatusFindings(snapshot, units, writers);
+  const findings = [...sequencingFindings(snapshot), ...applyUnits(children, units, writers ?? {}, reviewProblem)];
   const outOfScope = [];
   for (const { child, prdSlug } of children) {
     findings.push(...sweepFindings(child).map((found) => ({ slug: child.slug, status: child.status, ...found })));
-    const finding = childFinding(child, prdSlug);
+    const finding = child?.unitUnread ? null : childFinding(child, prdSlug);
     if (!finding) continue;
     const reason = ruled.get(child.slug);
     if (reason && rulingNamesScope(reason, [child.slug, prdSlug])) outOfScope.push({ slug: child.slug, reason });
     else if (reason) findings.push({ slug: child.slug, status: child.status, kind: "UNSCOPED", reason });
     else findings.push({ slug: child.slug, status: child.status, ...finding });
   }
+  findings.push(...held);
   return { children: children.length, findings, outOfScope };
 }
 
@@ -142,7 +264,7 @@ function sequencingFindings(snapshot) {
 }
 
 function main(argv) {
-  const { values } = parseArgs({ args: argv, options: { snapshot: { type: "string" }, at: { type: "string" } } });
+  const { values } = parseArgs({ args: argv, options: { snapshot: { type: "string" }, at: { type: "string" }, board: { type: "string" } } });
   if (!values.snapshot) {
     throw new Error("Usage: status-audit.mjs --snapshot <snapshot.json> [--at assignment|merge|report]");
   }
@@ -150,12 +272,20 @@ function main(argv) {
     process.stdout.write("status audit: skipped at report\n");
     return 0;
   }
-  const { children, findings, outOfScope } = auditStatuses(JSON.parse(readFileSync(values.snapshot, "utf8")));
+  const board = values.board ? readBoard(resolveWorkDir(values.board).dir) : { units: {}, writers: {} };
+  const reviewProblem = values.board ? (name, unit) => unitReviewProblem(values.board, name, unit) : () => null;
+  const snapshot = readStatusSnapshot(values.snapshot);
+  if (!snapshot) throw new Error("The tracker status snapshot is missing");
+  const { children, findings, outOfScope } = auditStatuses(snapshot, board.units, values.board ? board.writers : undefined, reviewProblem);
   const lines = {
+    "TICKET-NOT-IN-PROGRESS": ticketStatusLine,
     UNOWNED: (finding) => `UNOWNED ${finding.slug} ${finding.status}`,
     "PLAN-OPEN": (finding) => `PLAN-OPEN ${finding.slug}: ${finding.plan} is ${finding.planStatus}; a DONE ticket's plan is EXECUTED`,
     "ABSORBED-OPEN": (finding) => `ABSORBED-OPEN ${finding.slug} ${finding.status}: absorbed by ${finding.umbrella}, which is DONE; close it in the same step with that merge as evidence`,
     UNSCOPED: (finding) => `UNSCOPED ${finding.slug} ${finding.status}: the out-of-scope ruling "${finding.reason.slice(0, 120)}" names neither the ticket nor its PRD`,
+    "UNIT-PR-UNREAD": (finding) => `UNIT-PR-UNREAD ${finding.unit}: ${finding.why}; its members are not judged until then`,
+    "UNIT-UNREVIEWED": (finding) => `UNIT-UNREVIEWED ${finding.slug} ${finding.status}: ${finding.why}; a unit ticket stays IN_PROGRESS until every member and PRD criterion passes code review and visual QA`,
+    "UNREAD-MEMBER": (finding) => `UNREAD-MEMBER ${finding.slug}: a ticket of unit ${finding.unit} is not in the snapshot; add it so its status moves with the unit`,
     UNREAD: (finding) => `UNREAD ${finding.slug} ${finding.status}: no ticket body in the snapshot; read it so its acceptance criteria are checked`,
     UNCHECKED: (finding) => `UNCHECKED ${finding.slug} ${finding.status}: ${finding.criteria}; check each against the merged code, or name its follow-up or human exclusion, before DONE (executed-check.mjs --kind ticket)`,
     MISMATCH: (finding) => `MISMATCH ${finding.slug} ${finding.status}, expected ${finding.expected} (${finding.evidence})`,
@@ -165,15 +295,16 @@ function main(argv) {
   for (const finding of findings) process.stdout.write(`${lines[finding.kind](finding)}\n`);
   for (const entry of outOfScope) process.stdout.write(`OUT-OF-SCOPE ${entry.slug}: ${entry.reason}\n`);
   const count = (kind) => findings.filter((finding) => finding.kind === kind).length;
-  process.stdout.write(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open\n`);
-  return findings.length === 0 ? 0 : 1;
+  process.stdout.write(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED") + count("UNREAD-MEMBER") + count("UNIT-PR-UNREAD") + count("UNIT-UNREVIEWED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open\n`);
+  if (findings.length) policyAdvisory({ code: "TICKET_STATUS_UNVERIFIED", found: findings.map(({ kind, slug }) => `${kind} ${slug}`).join(", "),
+    suggest: "check the reported ticket status and evidence against the merged work" });
+  return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

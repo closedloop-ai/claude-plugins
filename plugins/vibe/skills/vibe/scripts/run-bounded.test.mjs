@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
+import { processGone } from "./process-gone-test-support.mjs";
 import { fileURLToPath } from "node:url";
 import { runBounded, TIMED_OUT_EXIT } from "./run-bounded.mjs";
 
@@ -36,17 +37,7 @@ test("the stopped command's whole process group is gone after a time out", async
   assert.match(result.stderr, /stopped after 1s/);
   const grandchild = Number(result.stdout.trim());
   assert.ok(grandchild > 1);
-  // A killed grandchild whose parent already exited still answers a liveness probe until it is reaped, so wait, bounded, for it to go.
-  const gone = () => {
-    try {
-      process.kill(grandchild, 0);
-      return false;
-    } catch (error) {
-      return error?.code === "ESRCH";
-    }
-  };
-  for (let waited = 0; waited < 5000 && !gone(); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.throws(() => process.kill(grandchild, 0), { code: "ESRCH" });
+  assert.ok(await processGone(grandchild));
 });
 
 test("a missing limit or command is refused instead of running unbounded", () => {
@@ -87,5 +78,5 @@ test("a SIGTERM to run-bounded reaches the child's process group instead of orph
   const childPid = Number(await new Promise((resolve) => wrapper.stdout.once("data", (chunk) => resolve(String(chunk).trim()))));
   wrapper.kill("SIGTERM");
   await once(wrapper, "close");
-  assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" }, "the child is gone once its wrapper was terminated");
+  assert.ok(await processGone(childPid), "the child is gone once its wrapper was terminated");
 });

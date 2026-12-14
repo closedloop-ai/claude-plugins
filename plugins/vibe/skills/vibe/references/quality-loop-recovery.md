@@ -6,16 +6,18 @@ Moved out of `quality-loop.md`, which says when to read it; later edits to that 
 1. Read `status` and the bounded binding facts from the private ledger. Wait
    for source and record turns to finish with actual stopped-turn evidence;
    a short-lived CLI PID exiting does not release an owned turn. While the
-   recorded definition is present, resolve any writer refusal in the original
-   request first. Never migrate around a refusal the recorded writer can still
-   settle. Once the recorded definition is missing, that writer can never run
-   again, so a `BLOCKED` request of any reason is carried over unchanged as the
-   active request and the new writer settles it before any other work (step 5).
+   recorded definition is compatible with the installed release, resolve any
+   writer refusal in the original request first. Never migrate around a refusal
+   the recorded writer can still settle. When the recorded definition is missing,
+   or it is intact in an older cached release but differs from the proven newer
+   installed definition, the launcher cannot run that writer. A `BLOCKED` request
+   of any reason is carried over unchanged as the active request and the new writer
+   settles it before any other work (step 5).
    That is the recovery `guardrails.md` promises for a turn stranded by a
-   plugin upgrade, not a bypass. Migration rejects `BLOCKED`
-   (except a removed definition, below) while the recorded definition is
-   present, running leases, matching definitions, unproven upgrades and stale
-   identity.
+   plugin upgrade, not a bypass. Migration rejects `BLOCKED` (except a removed
+   definition, below) while the recorded definition is present, compatible,
+   leased or unchanged, and also rejects unproven upgrades and stale
+   identity. On the unavailable-definition path, a `BLOCKED` request of any reason is carried over unchanged as the active request.
 2. Codex: spawn one current canonical `vibe-change-worker` with a read-only
    hold brief and obtain its actual native ID. No source/test/record writes
    until migration succeeds. Claude: the command allocates the new session ID;
@@ -27,9 +29,12 @@ Moved out of `quality-loop.md`, which says when to read it; later edits to that 
       "capabilities": <exact parent-discovered capabilities> }`.
    For Codex add `"workerId": "<new held native ID>"`; omit it for Claude.
    Leave `capabilities` out to keep the recorded binding's capabilities. When
-   given, it is at most 48 ClosedLoop graph reads, ClosedLoop live reads and
+   given, it is at most 48 graph reads, tracker reads and
    the five record writes (`writer-state.mjs help` lists the bindable
-   operations); anything else is refused.
+   operations); anything else is refused. A capability the recorded binding
+   lacks is accepted only when the current definition declares it (a read the
+   provider offers, or a record write a change-worker action declares); any
+   other addition is refused.
    The command independently reads the current definition from its own plugin
    root and verifies the old definition with its recorded capabilities.
 4. The atomic ledger update appends `migrations`: old writer ID, full old
@@ -99,16 +104,30 @@ session records:
 
 1. Finish its turn `"status": "FAILED"` with `"state": "failed"` evidence.
 2. Run `migrate` with step 3's JSON (recorded `"runtime": "codex"`, no
-   `workerId`) plus this field:
+   `workerId`), its `capabilities` as the parent discovered them in Claude
+   Code's tool names (never the recorded Codex spellings), plus this field:
    `"harnessSwitch": { "to": "claude", "cause": "usage-limit", "evidence": "<error line>" }`
-3. Continue at step 5.
+3. Continue at step 5, launching with exactly the `capabilities` the result
+   returns.
 
 The command refuses running turns, retained grants, a `BLOCKED`
-writer and a same-runtime switch, and records the switch in `migrations`.
+writer and a same-runtime switch. It also refuses a switch with no
+`capabilities` and one whose `capabilities` drop one the new runtime declares. As in step 3, a capability
+the recorded binding lacks under either name is accepted only when the current
+definition declares it; any other addition is refused. It
+records the switch in `migrations`. The new binding keeps every read and only
+the record writes some change-worker action declares, which is all the
+Claude launcher admits. A Claude writer still bound to the old runtime's
+names (`WRITER_BINDING_CHANGED` with Claude's names, `MCP_TOOLS_MISSING`
+with the recorded ones) or to record writes it does not declare
+(`RECORD_CAPABILITY_UNDECLARED`) is rebound by `migrate` with `"runtime":
+"claude"`, no `harnessSwitch` and the same capabilities in Claude's names,
+less those writes. It records reason `capability-names` and refuses any other
+capability change.
 
-Any other binding/read/identity error remains `BLOCKED` internally. Never
-migrate around a refusal the recorded writer can still settle, or to create
-parallel authors. If migration fails,
+Continue the same request on `MCP_STARTUP_TIMEOUT`.
+Other binding/read/identity errors stay `BLOCKED`.
+Never migrate around a refusal the recorded writer can still settle, or to create parallel authors. If migration fails,
 retain the ledger and stop the unused held Codex worker without source writes.
 New sessions bind the current release.
 <!-- end: migration-steps -->

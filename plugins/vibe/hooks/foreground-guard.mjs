@@ -29,7 +29,7 @@ export function foregroundProblem(input) {
   if (input?.run_in_background === true) return null;
   const timeout = Number(input?.timeout);
   if (!Number.isFinite(timeout) || timeout <= MAX_FOREGROUND_MS) return null;
-  return `a foreground command may wait at most 5 minutes in a vibe session (timeout ${timeout} ms): run it with run_in_background and end the turn while it runs, so messages reach you between turns`;
+  return `a foreground command may wait at most 5 minutes in a vibe session (timeout ${timeout} ms)`;
 }
 
 /** The PreToolUse result for a Bash call: a deny for a long foreground wait inside a vibe session, or null. */

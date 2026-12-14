@@ -25,6 +25,8 @@ SPLIT = {
     ("vibe/SKILL.md", "references/vibe-mockup.md", "mockup-flow"),
     ("vibe/references/quality-loop.md", "references/quality-loop-recovery.md", "migration-steps"),
     ("vibe/references/quality-loop.md", "references/quality-loop-visual-qa.md", "visual-qa-body"),
+    ("vibe/references/quality-loop.md", "references/quality-loop-visual-qa.md", "when-to-capture"),
+    ("fleet-orchestrator/references/fleet-qa-gate.md", "../vibe/references/quality-loop-visual-qa.md", "when-to-capture"),
     ("vibe/references/guardrails.md", "references/guardrails-ui.md", "ui-rules"),
     ("fleet-orchestrator/SKILL.md", "references/fleet-qa-gate.md", "qa-gate-rules"),
     ("fleet-orchestrator/SKILL.md", "references/fleet-recovery.md", "recovery-rules"),
@@ -42,7 +44,7 @@ HEADINGS = {
 
 # What stays in the always-loaded file because it decides whether the moved text applies.
 DECIDERS = {
-    "handoff/SKILL.md": ["I'll get the PR merged", "raise a PR", "any `awaitingReply` thread starts section 10", "please fix the review comments", "Its `serverOnly` true skips step 4"],
+    "handoff/SKILL.md": ["I'll get the PR merged", "raise a PR", "unresolved thread starts section 10", "please fix the review comments", "Its `serverOnly` true skips step 4"],
     "vibe/SKILL.md": ["Codex reads files through shell output", "Use `--runtime codex` on every preflight call in Codex", "If they clearly want a mockup"],
     "vibe/references/quality-loop.md": ["When the recorded definition is missing (`ENOENT`)", "The persistent system binding is phase-neutral"],
     "vibe/references/guardrails.md": ["## Where code goes", "## Reuse first", "## Feature docs at handoff"],
@@ -95,7 +97,7 @@ def test_every_substantial_moved_line_lives_in_one_file() -> None:
 
 def test_assembling_a_split_file_keeps_every_heading_it_had() -> None:
     for source, headings in HEADINGS.items():
-        text = skill_split.assembled(SKILLS / source)
+        text = skill_split.built(SKILLS / source)
         for heading in headings:
             assert re.search(rf"^{re.escape(heading)}$", text, re.MULTILINE), (source, heading)
 
@@ -124,12 +126,13 @@ def test_the_loader_conditions_name_inventory_flags_and_classes_that_exist() -> 
 
 
 def test_server_only_work_keeps_the_ui_text_one_read_away() -> None:
-    assembled = flat(skill_split.assembled(SKILLS / "handoff" / "SKILL.md"))
-    assert "## 4. Storybook" in skill_split.assembled(SKILLS / "handoff" / "SKILL.md")
+    handoff = skill_split.built(SKILLS / "handoff" / "SKILL.md")
+    assembled = flat(handoff)
+    assert "## 4. Storybook" in handoff
     assert "Every new story follows the repo's `apps/storybook/TAXONOMY.md`" in assembled
 
 
 def test_the_split_files_are_smaller_than_the_text_they_replace() -> None:
     for source in {entry[0] for entry in SPLIT}:
         path = SKILLS / source
-        assert len(skill_split.raw(path)) < len(skill_split.assembled(path)), source
+        assert len(skill_split.raw(path)) < len(skill_split.built(path)), source

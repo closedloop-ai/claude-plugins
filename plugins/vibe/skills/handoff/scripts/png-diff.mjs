@@ -1,4 +1,4 @@
-// Exact PNG comparison for frozen-render.mjs (ISS-13317), with node built-ins
+// Exact PNG comparison for frozen-render.mjs, with node built-ins
 // only. Reads the 8-bit, non-interlaced RGB or RGBA PNGs Chromium screenshots
 // produce and refuses anything else. The comparison has no threshold: two
 // screenshots are the same only when every decoded pixel is. The cropped diff
@@ -17,10 +17,15 @@ const CHANNELS = Object.freeze({ 2: 3, 6: 4 });
 const HIGHLIGHT = Object.freeze([255, 0, 64, 255]);
 const WHITE = Object.freeze([255, 255, 255, 255]);
 
+/** Whether bytes start with the PNG signature. */
+export function hasPngSignature(bytes) {
+  return Buffer.isBuffer(bytes) && bytes.subarray(0, SIGNATURE.length).equals(SIGNATURE);
+}
+
 /** `{width, height, data}` with `data` as row-major RGBA bytes. */
 export function decodePng(file) {
   const bytes = Buffer.from(file);
-  if (!bytes.subarray(0, SIGNATURE.length).equals(SIGNATURE)) {
+  if (!hasPngSignature(bytes)) {
     throw new Error("not a PNG file");
   }
   let header = null;
@@ -88,7 +93,9 @@ export function diffImages(before, after) {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      if (a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2] && a[i + 3] === b[i + 3]) {
+      const onBefore = x < before.width && y < before.height;
+      const onAfter = x < after.width && y < after.height;
+      if (onBefore === onAfter && a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2] && a[i + 3] === b[i + 3]) {
         const faded = Math.round(255 - (255 - (0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2])) * 0.2);
         diff.set([faded, faded, faded, 255], i);
         continue;
@@ -114,7 +121,11 @@ export function diffImages(before, after) {
  * CROP_MAX_WIDTH wide. Null when every pixel matches.
  */
 export function cropDiffPng(beforePng, afterPng) {
-  const result = diffImages(decodePng(beforePng), decodePng(afterPng));
+  return cropComparedImages(diffImages(decodePng(beforePng), decodePng(afterPng)));
+}
+
+/** Build a viewing crop from an already computed full-resolution comparison. */
+export function cropComparedImages(result) {
   if (!result.bounds) {
     return null;
   }

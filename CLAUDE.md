@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-A monorepo of open-source Claude Code plugins by ClosedLoop. Seven plugins (`bootstrap`, `closedloop-core`, `code`, `code-review`, `platform`, `self-learning`, `vibe`), each under `plugins/<name>/` with a standard layout: `.claude-plugin/plugin.json`, `agents/`, `commands/`, `skills/`, `hooks/`, `tools/python/`, `scripts/`.
+A monorepo of open-source Claude Code plugins by ClosedLoop. Eight plugins (`bootstrap`, `closedloop-core`, `code`, `code-review`, `platform`, `self-learning`, `vibe`, `vibe-core`), each under `plugins/<name>/` with a standard layout: `.claude-plugin/plugin.json`, `agents/`, `commands/`, `skills/`, `hooks/`, `tools/python/`, `scripts/`.
 
 ## Commands
 
@@ -38,7 +38,9 @@ npm run build      # rebuild committed dist/*.mjs (written to plugins/code/skill
 
 ### Plugin Structure
 
-Each plugin's manifest lives at `plugins/<name>/.claude-plugin/plugin.json` with `name`, `description`, `version`, and `author` fields. The `.claude-plugin/marketplace.json` at repo root registers all seven plugins.
+Each plugin's manifest lives at `plugins/<name>/.claude-plugin/plugin.json` with `name`, `description`, `version`, and `author` fields. The `.claude-plugin/marketplace.json` at repo root registers all eight plugins.
+
+Where a vibe change goes: generic behavior goes in `plugins/vibe` (published as `vibe-generic`) and carries no ClosedLoop or symphony-alpha words, which `plugins/vibe/tools/python/vibe_generic_scan.py check` (`test_vibe_generic_scan.py`) enforces. ClosedLoop text and data go in `plugins/vibe-closedloop-provider` (provider blocks, `provider.json`, `build.json`). `plugins/vibe-closedloop` (published as `vibe`) is the output of `npm run build` in `tools/vibe-closedloop-build`: never edit it by hand; rebuild and commit it, and CI's `TypeScript (vibe-closedloop-build)` job fails when it differs from the build.
 
 ### Agent Definitions
 

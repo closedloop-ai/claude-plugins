@@ -1,10 +1,14 @@
+import { approvedRulingSkillIds } from "../../../lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { askQuestion, asksLeaveForInScopeWork, waitsForPerson } from "./session-questions.mjs";
-import { makeCheckout, makeHome, mainSyncRecipeFiles, runNode } from "./test-fixtures.mjs";
+import { makeCheckout, makeHome, mainSyncRecipeFiles, nativeHomeFixture, runNode } from "./test-fixtures.mjs";
+import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { recordHookSkill } from "../../../hooks/hook-session-scope.mjs";
+import { resumedCodexReply } from "../../../hooks/codex-reply-test-fixtures.mjs";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const QUESTIONS = path.join(DIR, "session-questions.mjs");
@@ -81,9 +85,11 @@ test("an answer needs a recorded question and keys stay plain identifiers", () =
     answer: null, answeredAt: null }]);
 });
 
-test("a product question is refused until it cites the code or data model checked first", () => {
+test("a product question without cited code or data model is asked and marked, and one with the citation keeps it", () => {
   const fallback = { fallback: "allow it, as the schema does", deadlineMinutes: "30" };
-  assert.throws(() => askQuestion([], { key: "bulk-owner", question: "Can owners change in bulk?", product: true, ...fallback }), /--code-evidence/);
+  const uncited = askQuestion([], { key: "bulk-owner", question: "Can owners change in bulk?", product: true, ...fallback });
+  assert.equal(uncited.result.ask, true);
+  assert.deepEqual([uncited.result.codeEvidence, uncited.result.codeEvidenceMissing], [null, true]);
   const { questions } = askQuestion([], {
     key: "bulk-owner", question: "Can owners change in bulk?", product: true, codeEvidence: "packages/branches/schema.ts:42", ...fallback,
   });
@@ -153,4 +159,92 @@ test("a question never holds a pull request (#9118)", () => {
     assert.throws(() => askQuestion([], { key: "board-sort", question, ...fallback }), /never holds a pull request/, question);
   }
   assert.equal(askQuestion([], { key: "board-sort", question: "Sort by rank or updated? The PR ships with rank; the other order is a follow-up.", ...fallback }).result.ask, true);
+});
+
+
+function checkOperatorRuling(t, { resumed = false, skills = false } = {}) {
+  const fixture = makeHome("ruling-question-");
+  t.after(fixture.cleanup);
+  const { home } = fixture;
+  const chat = "ruling-question-chat";
+  const fleet = path.join(home, "fleet");
+  const program = path.join(fleet, "programs", "delivery");
+  const rulings = path.join(program, "rulings.md");
+  mkdirSync(program, { recursive: true });
+  bindChat(chat, fleet, "delivery", { HOME: home });
+  recordHookSkill(chat, "vibe:fleet-orchestrator", home);
+  writeFileSync(rulings, "# Rulings\n");
+  const directory = path.join(home, ".codex", "sessions", "2026", "12", "07");
+  mkdirSync(directory, { recursive: true });
+  const transcript = path.join(directory, "rollout-2026-12-07T11-00-00-" + chat + ".jsonl");
+  const append = row => writeFileSync(transcript, JSON.stringify(row) + "\n", { flag: "a" });
+  append({ type: "session_meta", payload: { id: chat } });
+  const answer = skills ? "Use /review-kit:verify but not $other-review." : "Authorize writer: ISS-15204";
+  const row = (type, message) => ({ timestamp: "2026-12-07T11:10:00Z", type: "event_msg", payload: { type, message } });
+  append(row("user_message", answer));
+  const env = { HOME: home, CODEX_THREAD_ID: chat, CLAUDE_CODE_SESSION_ID: "", CODEX_HOME: "", ...nativeHomeFixture(home) };
+  const cli = (...args) => runNode(QUESTIONS, args, home, env);
+  const alternate = path.join(home, "caller-store", "sessions", path.basename(transcript));
+  mkdirSync(path.dirname(alternate), { recursive: true });
+  writeFileSync(alternate, readFileSync(transcript));
+  const redirected = runNode(QUESTIONS, ["ask", "--key", "redirected", "--question", "Authorize a plain writer for ISS-15204?",
+    "--default", "keep the launch blocked", "--deadline-minutes", "5", "--transcript", alternate],
+  home, { ...env, CODEX_HOME: path.dirname(path.dirname(alternate)) });
+  assert.equal(redirected.status, 0, redirected.stderr);
+  assert.match(redirected.stderr, /^Warning \[QUESTION_TRANSCRIPT_UNVERIFIED\]: question redirected is saved without its operator chat transcript: Use the native transcript/m);
+  assert.match(redirected.stderr, /^VIBE_POLICY_ADVISORY \{"code":"QUESTION_TRANSCRIPT_UNVERIFIED".*"recorded":true\}$/m);
+  assert.equal(redirected.json.rulingTranscript, undefined);
+  const ask = cli("ask", "--key", "writer", "--question", "Authorize a plain writer for ISS-15204?",
+    "--default", "keep the launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
+  const other = cli("ask", "--key", "other", "--question", "Authorize a different writer for ISS-15204?",
+    "--default", "keep the other launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
+  assert.equal(other.json.ask, true);
+  const record = () => cli("record-ruling", "--key", "writer", "--ticket", "ISS-15204", "--answer", answer);
+  const unverified = (result, key, message) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual([result.json.recorded, result.json.answer], [false, answer], message);
+    assert.match(result.stderr, new RegExp(`^Warning \\[RULING_REPLY_UNVERIFIED\\]: the answer to ${key} for ISS-15204 has no verified operator reply: no operator reply starting "Question: ${key}" gives this answer`, "m"), message);
+    assert.match(result.stderr, /^VIBE_POLICY_ADVISORY \{"code":"RULING_REPLY_UNVERIFIED".*"recorded":true\}$/m, message);
+    assert.equal(readFileSync(rulings, "utf8"), "# Rulings\n", `${message}: nothing unverified reaches rulings.md`);
+  };
+  unverified(record(), "writer", "a reply before the question does not count");
+  append(row("agent_message", answer));
+  unverified(record(), "writer", "orchestrator text does not count");
+  append(row("user_message", answer));
+  unverified(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer), "other", "an unkeyed answer does not verify the other question");
+  unverified(record(), "writer", "an unkeyed answer cannot resolve either registered question");
+  const keyedReply = `Question: writer\n${answer}`;
+  const replyRecords = resumed ? resumedCodexReply(keyedReply) : [row("user_message", keyedReply)];
+  replyRecords.forEach(append);
+  unverified(cli("record-ruling", "--key", "other", "--ticket", "ISS-15204", "--answer", answer), "other", "a reply keyed to another question does not verify this one");
+  const kept = cli("list").json.questions.find((entry) => entry.key === "other");
+  assert.equal(kept.answer, answer, "the unverified answer is kept on its question");
+  const recorded = record();
+  assert.equal(ask.status, 0, ask.json.error);
+  assert.equal(recorded.status, 0, recorded.json.error);
+  const saved = readFileSync(rulings, "utf8");
+  if (skills) {
+    assert.match(saved, /^- Ruling .*: Answer: "Use \/review-kit:verify but not \$other-review\."; Question: /m);
+    assert.match(saved, /^<!-- vibe-skill-ids-for: [a-f0-9]{64} \["review-kit:verify"\] -->$/m);
+    assert.deepEqual([...approvedRulingSkillIds(saved)], ["review-kit:verify"]);
+    assert.deepEqual([...approvedRulingSkillIds(saved.replace('["review-kit:verify"]', "[]"))], [],
+      "resume obeys the structured record even when the human wording names a skill");
+  } else {
+    assert.match(saved, /operator message: chat.*"Authorize writer: ISS-15204"/);
+    assert.doesNotMatch(saved, /vibe-skill-ids-for:/, "an answer without approved skills needs no receipt");
+  }
+  assert.equal(record().status, 0);
+  assert.equal(readFileSync(rulings, "utf8"), saved, "retry is idempotent");
+}
+
+test("ISS-15204 records only the operator's actual writer authorization from the question chat", (t) => {
+  checkOperatorRuling(t);
+});
+
+test("the ruling CLI records a keyed response-only reply in a resumed Codex rollout", (t) => {
+  checkOperatorRuling(t, { resumed: true });
+});
+
+test("a verified operator reply preserves its wording and records the approved skill IDs at capture", (t) => {
+  checkOperatorRuling(t, { skills: true });
 });

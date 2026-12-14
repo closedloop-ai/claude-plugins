@@ -51,7 +51,8 @@ function shareRoutes({ statuses = [{ state: "success", environment_url: "https:/
     ...extra,
     ["local-plans.mjs", ok({ ok: true, committedLocalPlans: [] })],
     ["main-sync-share", ok({ ok: true, mainSync: { status: "DONE" } })],
-    ["main-sync-push", ok({ ok: true, mainSync: { pushed: true } })],
+    ["main-sync-push", ok({ ok: true, mainSync: { pushed: true, headSha: SHA } })],
+    ["config --get remote.origin.url", ok("git@github.com:acme/widgets.git\n")],
     ["rev-parse HEAD", ok(`${SHA}\n`)],
     ["rev-parse --absolute-git-dir", ok("/gd\n")],
     ["vibe-sessions.mjs show", ok({ ok: true, session: { slug: "bulk-bar" } })],
@@ -70,7 +71,9 @@ test("share checks plans, admits, pushes, waits for the exact SHA's deployment a
   const order = ["local-plans.mjs", "main-sync-share", "main-sync-push", "deployments?sha=", "prototype-result"].map((part) => calls.findIndex((call) => call.line.includes(part)));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   assert.ok(calls.find((call) => call.line.includes("main-sync-push")).options.input === "{\"ctx\":1}");
-  assert.ok(calls.some((call) => call.line.includes(`deployments?sha=${SHA}`)));
+  assert.ok(calls.some((call) => call.line.includes(`repos/acme/widgets/deployments?sha=${SHA}`)));
+  assert.ok(!calls.some((call) => call.line.includes("rev-parse HEAD")), "the pushed receipt pins the SHA queried for deployment");
+  assert.ok(calls.some((call) => call.line.includes("repos/acme/widgets/deployments/3/statuses")));
   const recorded = JSON.parse(written["/gd/vibe-prototype-result.json"]);
   assert.equal(recorded.deployedCommit, SHA);
   assert.equal(recorded.slug, "bulk-bar");
@@ -107,6 +110,19 @@ test("the deadline stops the wait, blocked and never done; no deployment at all 
   assert.equal(none.reason, "no prototypes deployment for the SHA appeared");
 });
 
+test("a long preview wait relays one plain progress line each minute until it ends", async () => {
+  const time = clock();
+  const relayed = [];
+  const pending = await createPrototypeShare({ run: router(shareRoutes({ statuses: [{ state: "in_progress" }] })), ...time, write: () => {},
+    progress: (message) => relayed.push([time.now(), message]) }).share({ worktree: "/wt", pollSeconds: 15, deadlineMinutes: 3 });
+  assert.equal(pending.status, Status.Blocked);
+  const start = relayed[0]?.[0];
+  assert.deepEqual(relayed.map(([at, message]) => [at - start, message]), [0, 60_000, 120_000, 180_000].map((at) => [at, "I'm waiting for the preview to be ready."]));
+  const quick = [];
+  await createPrototypeShare({ run: router(shareRoutes()), ...clock(), write: () => {}, progress: (message) => quick.push(message) }).share({ worktree: "/wt" });
+  assert.deepEqual(quick, ["I'm waiting for the preview to be ready."], "a wait that ends at once relays only its first line");
+});
+
 test("a committed plan, a refused admission or a refused push stops before anything later runs", async () => {
   const calls = [];
   const plans = await createPrototypeShare({ run: router(shareRoutes({ extra: [["local-plans.mjs", ok({ ok: false, committedLocalPlans: [".closedloop-ai/vibe-plans/a.md"] })]] }), calls), ...clock() }).share({ worktree: "/wt" });
@@ -141,4 +157,32 @@ test("a read failure from GitHub is BLOCKED naming the read, not retried into a 
   assert.equal(result.status, Status.Blocked);
   assert.equal(result.error, "reading deployments failed");
   assert.equal(result.detail, "HTTP 502");
+});
+
+test("the deployments are read from the worktree's GitHub origin; an injected repository wins, and a non-GitHub origin is BLOCKED before any push", async () => {
+  const injected = [];
+  await createPrototypeShare({ run: router(shareRoutes(), injected), repo: "other/repo", ...clock(), write: () => {} }).share({ worktree: "/wt" });
+  assert.ok(injected.some((call) => call.line.includes("repos/other/repo/deployments?sha=")));
+  assert.ok(!injected.some((call) => call.line.includes("remote.origin.url")));
+  const calls = [];
+  const routes = shareRoutes({ extra: [["config --get remote.origin.url", ok("https://gitlab.example/acme/widgets.git\n")]] });
+  const result = await createPrototypeShare({ run: router(routes, calls), ...clock() }).share({ worktree: "/wt" });
+  assert.deepEqual(result, { status: Status.Blocked, error: "the worktree's origin is not a GitHub repository" });
+  assert.ok(!calls.some((call) => call.line.includes("main-sync") || call.line.includes("local-plans")));
+});
+
+test("an already published preview returns its saved URL with the access the person must report, rechecking access when asked", async () => {
+  const saved = { previewUrl: "https://prototypes-abc123.preview.example.test/demo", deployedCommit: SHA, access: "vercel-team" };
+  const routes = (extra = []) => shareRoutes({ extra: [...extra, ["main-sync-share", ok({ ok: true, mainSync: { alreadyPublished: true } })],
+    ["vibe-sessions.mjs show", ok({ ok: true, session: { slug: "demo", prototype: saved } })]] });
+  const kept = await createPrototypeShare({ run: router(routes()), ...clock() }).share({ worktree: "/wt" });
+  assert.equal(kept.previewUrl, saved.previewUrl);
+  assert.equal(kept.access, "vercel-team");
+  assert.equal(kept.accessNote, "To open this preview, sign in to Vercel with the team's account. Ask the team for access if you don't have it.");
+  const rechecked = await createPrototypeShare({ run: router(routes()), ...clock(), checkAccess: async () => "unverified" }).share({ worktree: "/wt" });
+  assert.equal(rechecked.access, "unverified");
+  assert.equal(rechecked.accessNote, "I could not verify whether a teammate can open this preview. Check that they have access before sharing it.");
+  const open = await createPrototypeShare({ run: router(routes()), ...clock(), checkAccess: async () => "public" }).share({ worktree: "/wt" });
+  assert.equal(open.access, "public");
+  assert.equal(open.accessNote, undefined, "a public preview needs no access note");
 });

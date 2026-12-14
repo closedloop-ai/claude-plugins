@@ -1,57 +1,27 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { LoadBasis, loadedSkillEvidence } from '../../vibe/scripts/loaded-skill.mjs';
 import { writeLoopbackSsh, writeRemoteCodexStub } from '../../fleet-orchestrator/scripts/fleet-test-support.mjs';
+import { writeLedgerProcessStub } from '../../vibe/scripts/test-fixtures.mjs';
+import { vibeCore } from "../../../shared/vibe-core.mjs";
 
-const SNAPSHOT = fileURLToPath(new URL('./snapshot.sh', import.meta.url));
+import { snapshotFixture, SNAPSHOT } from './snapshot-test-fixture.mjs';
+
+const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
+
 const PLUGIN_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const TIMEOUT = { timeout: 60_000 };
 
-// A fake gh: answers each call snapshot.sh makes while <root>/gh-mode says ok, prints nothing and fails otherwise.
-const FAKE_GH = `#!/bin/sh
-[ "$(cat "$FAKE_ROOT/gh-mode")" = ok ] || exit 1
-case "$*" in
-  "api user"*) echo me ;;
-  "api graphql"*) cat "$FAKE_ROOT/threads" 2>/dev/null || echo 0 ;;
-  "pr list"*--author*) cat "$FAKE_ROOT/mine" 2>/dev/null ;;
-  "pr list"*) printf '5\\n7\\n' ;;
-  "pr view"*isDraft*) cat "$FAKE_ROOT/push-$3" 2>/dev/null || cat "$FAKE_ROOT/push" 2>/dev/null || echo "false $(date -u +%Y-%m-%dT%H:%M:%SZ)" ;;
-  "pr view"*) cat "$FAKE_ROOT/view-$3" 2>/dev/null || cat "$FAKE_ROOT/view" 2>/dev/null || echo "OPEN abcdef12 APPROVED MERGEABLE" ;;
-  "pr checks"*) printf 'build\\tpass\\t1m\\nlint\\tpass\\t1m\\n' ;;
-  *"/issues/"*) echo 2 ;;
-  *"/reviews"*) echo 1 ;;
-  *"/comments"*) echo 3 ;;
-  *) exit 1 ;;
-esac
-`;
-
-function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'fleet-snapshot-'));
-  const bin = join(root, 'bin');
-  const work = join(root, 'work');
-  mkdirSync(bin);
-  mkdirSync(work);
-  writeFileSync(join(bin, 'gh'), FAKE_GH);
-  // No App Server here: codex fails, so the usage line reads READFAIL on every run.
-  writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 1\n');
-  writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat "${root}/claude-usage" 2>/dev/null || exit 1\n`);
-  for (const name of ['gh', 'codex', 'claude']) chmodSync(join(bin, name), 0o755);
-  writeFileSync(join(work, 'config.env'), 'WATCH_NEW_PR_REPOS="acme/app"\n');
-  writeFileSync(join(work, 'prs.txt'), 'acme/app 42\n');
-  const env = { ...process.env, FAKE_ROOT: root, PATH: `${bin}:${process.env.PATH}`, FLEET_SUPERVISOR_LOCK: join(root, 'supervisor.lock') };
-  const run = (mode) => {
-    writeFileSync(join(root, 'gh-mode'), mode);
-    const result = spawnSync('zsh', [SNAPSHOT, work], { env, encoding: 'utf8', timeout: 50_000 });
+function fixture(options) {
+  return snapshotFixture({ ...options, inspect(result) {
     assert.equal(result.status, 0, result.stderr);
-    return result.stdout;
-  };
-  return { root, work, run };
+  } });
 }
+
+const { readUsageReadings, usageStatuses } = await import('./usage-state.mjs');
 
 const withoutUsageReadMetadata = (text) => text.replace(/ read=[^\s]+ source=[^\s]+/g, '');
 
@@ -107,7 +77,7 @@ test('AC-005 remote watcher ships its checker imports and compares the owning ho
   writeFileSync(join(state, 'w1.json'), JSON.stringify({ threadId: 'T1', cwd: '/remote/worktree', loadedSkill: { ...loaded, version: '1.1.38' } }));
   const output = f.run('ok');
   assert.ok(output.split('\n').includes(`SKILL-STALE w1 1.1.38 -> ${loaded.version}`), output);
-  assert.ok(existsSync(join(state, '.fleet-monitor/vibe/scripts/loaded-skill.mjs')));
+  assert.ok(existsSync(join(state, '.fleet-monitor/plugins/vibe/lib/vibe/scripts/loaded-skill.mjs')));
   assert.doesNotMatch(output, /^(?:PATH|HOME|SHELL)=/m, 'a remote env wrapper must execute a command, never print the environment');
 });
 
@@ -120,10 +90,25 @@ test('GR-002 idle remote usage ships no freshness dependency bytes', TIMEOUT, ()
   writeFileSync(join(f.work, 'sessions.txt'), ''); writeFileSync(join(f.work, 'prs.txt'), '');
   f.run('ok');
   const entries = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', timeout: 5000 }).trim().split('\n');
-  assert.deepEqual(entries, ['liveness.mjs', 'ratelimit.mjs', 'recover.mjs', 'usage-state.mjs', 'work-dir.mjs']);
-  const baseline = execFileSync('tar', ['-C', fileURLToPath(new URL('.', import.meta.url)), '-cf', '-', ...entries],
-    { timeout: 5000, env: { ...process.env, COPYFILE_DISABLE: '1' } });
-  assert.equal(readFileSync(archive).byteLength, baseline.byteLength, 'zero additional idle transfer bytes');
+  // The usage scripts and what they load, from vibe alone laid out as a checkout; no freshness checker.
+  assert.deepEqual(entries, [
+    'plugins/vibe/.claude-plugin/plugin.json', 'plugins/vibe/.codex-plugin/plugin.json',
+    // liveness.mjs reads a Claude writer's turns itself (ISS-15852), with the process identity of its runner.
+    'plugins/vibe/lib/codex-fleet-monitor/scripts/claude-turns.mjs',
+    'plugins/vibe/lib/codex-fleet-monitor/scripts/liveness.mjs', 'plugins/vibe/lib/codex-fleet-monitor/scripts/work-dir.mjs',
+    // work-dir.mjs resolves a chat's bound program (ISS-14028).
+    'plugins/vibe/lib/fleet-orchestrator/scripts/chat-binding.mjs', 'plugins/vibe/lib/vibe/scripts/captured-json.mjs', 'plugins/vibe/lib/vibe/scripts/harness-identity.mjs',
+    'plugins/vibe/shared/plugin-roots.mjs', 'plugins/vibe/shared/process-identity.mjs', 'plugins/vibe/shared/vibe-core.mjs',
+    'plugins/vibe/skills/codex-fleet-monitor/scripts/liveness.mjs', 'plugins/vibe/skills/codex-fleet-monitor/scripts/ratelimit.mjs',
+    'plugins/vibe/skills/codex-fleet-monitor/scripts/recover.mjs', 'plugins/vibe/skills/codex-fleet-monitor/scripts/usage-state.mjs',
+    'plugins/vibe/skills/codex-fleet-monitor/scripts/work-dir.mjs', 'plugins/vibe/skills/vibe/scripts/question-wait-policy.mjs',
+  ]);
+  for (const checker of ['skill-freshness.mjs', 'loaded-skill.mjs', 'plugin-script-references.mjs']) {
+    assert.ok(!entries.some((entry) => entry.endsWith(`/${checker}`)), checker);
+  }
+  const baseline = execFileSync('tar', ['-C', fileURLToPath(new URL('../../../..', import.meta.url)), '-cf', '-',
+    ...entries.map((entry) => entry.slice('plugins/'.length))], { timeout: 5000, env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  assert.equal(readFileSync(archive).byteLength, baseline.byteLength, 'zero idle transfer bytes beyond those files');
 });
 
 /** A work dir with one local session and no PRs; its heartbeat file and supervisor lock are the fixture's to write. */
@@ -173,38 +158,52 @@ test('state files of a PR that left prs.txt are removed; those of a watched PR s
   }
 });
 
+// Check the action in place and return the rest of that same PR status line for the status assertions.
+function checkAndStripThreadResolutionAction(snapshot) {
+  const match = snapshot.match(
+    /^(pr [^\r\n]+ BLOCKED\(unresolved threads\)) ACTION\(verify replies and resolve eligible threads\)( STALE-PR\([^\r\n]+\))?$/m,
+  );
+  assert.ok(match, 'the blocked PR tells the writer to verify replies and resolve eligible threads');
+  return match[1] + (match[2] ?? '');
+}
+
 test('an approved PR with unresolved review threads is BLOCKED, apart from its reviews and checks', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.root, 'threads'), '2\n');
-  const blocked = f.run('ok');
+  const snapshot = f.run('ok');
+  const blocked = checkAndStripThreadResolutionAction(snapshot);
   assert.match(blocked, /^pr acme\/app#42 OPEN abcdef12 APPROVED MERGEABLE comments=2 reviews=1 inline=3 threads=2 checks=.*pass.* BLOCKED\(unresolved threads\)$/m);
-  assert.equal(withoutUsageReadMetadata(f.run('fail')), withoutUsageReadMetadata(blocked), 'a failed read keeps the block');
+  assert.equal(withoutUsageReadMetadata(f.run('fail')), withoutUsageReadMetadata(snapshot), 'a failed read keeps the block');
   writeFileSync(join(f.root, 'threads'), '0\n');
   const clear = f.run('ok');
   assert.match(clear, /^pr acme\/app#42 .* threads=0 checks=/m);
-  assert.doesNotMatch(clear, /BLOCKED/);
+  assert.doesNotMatch(clear, /BLOCKED|ACTION\(verify replies and resolve eligible threads\)/);
 });
 
 test('an open PR needing its writer with no push for 45 minutes is STALE-PR, however busy the writer looks (#9123)', TIMEOUT, () => {
-  const f = fixture();
+  const { root, run } = fixture();
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  writeFileSync(join(f.root, 'threads'), '5\n');
-  writeFileSync(join(f.root, 'push'), `false ${ago(46)}\n`);
+  writeFileSync(join(root, 'threads'), '5\n');
+  writeFileSync(join(root, 'push'), `false ${ago(46)}\n`);
+  const f = { run: (mode) => checkAndStripThreadResolutionAction(run(mode)) };
   assert.match(f.run('ok'), /^pr acme\/app#42 .* threads=5 .*BLOCKED\(unresolved threads\) STALE-PR\(no push for 2700s\+\)$/m);
-  writeFileSync(join(f.root, 'push'), `false ${ago(30)}\n`);
-  assert.doesNotMatch(f.run('ok'), /STALE-PR/, 'a push within 45 minutes is fresh');
-  writeFileSync(join(f.root, 'threads'), '0\n');
-  writeFileSync(join(f.root, 'push'), `false ${ago(300)}\n`);
-  assert.doesNotMatch(f.run('ok'), /STALE-PR/, 'an old PR with nothing for its writer to do is not stale');
-  writeFileSync(join(f.root, 'push'), `true ${ago(60)}\n`);
-  assert.match(f.run('ok'), /STALE-PR/, 'a draft needs its writer');
-  writeFileSync(join(f.root, 'push'), `false ${ago(60)}\n`);
-  writeFileSync(join(f.root, 'view'), 'OPEN abcdef12 APPROVED CONFLICTING\n');
-  assert.match(f.run('ok'), /STALE-PR/, 'a conflict needs its writer');
+  writeFileSync(join(root, 'push'), `false ${ago(30)}\n`);
+  assert.doesNotMatch(run('ok'), /STALE-PR/, 'a push within 45 minutes is fresh');
+  writeFileSync(join(root, 'threads'), '0\n');
+  writeFileSync(join(root, 'push'), `false ${ago(300)}\n`);
+  assert.doesNotMatch(run('ok'), /STALE-PR/, 'an old PR with nothing for its writer to do is not stale');
+  writeFileSync(join(root, 'push'), `true ${ago(60)}\n`);
+  assert.match(run('ok'), /STALE-PR/, 'a draft needs its writer');
+  writeFileSync(join(root, 'push'), `false ${ago(60)}\n`);
+  writeFileSync(join(root, 'view'), 'OPEN abcdef12 APPROVED CONFLICTING\n');
+  assert.match(run('ok'), /STALE-PR/, 'a conflict needs its writer');
 });
 
 test('the Claude usage line reads claude -p /usage on the Codex bands, at most once per CLAUDE_USAGE_SECONDS', TIMEOUT, () => {
   const f = fixture();
+  const config = join(f.work, 'config.env');
+  writeFileSync(config, readFileSync(config, 'utf8') + 'CLAUDE_USAGE_TIMEOUT_SECONDS=3\n');
+  writeFileSync(join(f.root, 'bin', 'claude'), `#!/bin/sh\n[ "$CLAUDE_USAGE_TIMEOUT_SECONDS" = 3 ] || exit 1\ncat "${f.root}/claude-usage"\n`);
   writeFileSync(join(f.root, 'claude-usage'), 'Current session: 51% used \u00b7 resets Oct 22 at 12:39pm (America/Chicago)\nCurrent week (all models): 69% used \u00b7 resets Oct 27 at 9am (America/Chicago)\n');
   assert.match(f.run('ok'), /^claude-usage local session=under80% week=under80% read=\S+ source=snapshot$/m);
   writeFileSync(join(f.root, 'claude-usage'), 'Current session: 91% used \u00b7 resets Oct 22 at 12:39pm (America/Chicago)\nCurrent week (all models): 69% used\n');
@@ -259,8 +258,12 @@ test('a PR another chat owns is never added or reported: prs-ignore.txt, or anot
   assert.match(mine, /^acme\/app 9058$/m);
 });
 
-test('board lines are snapshot lines: a scope change the writer has not acknowledged wakes the watcher (2026-10-26)', TIMEOUT, () => {
-  const f = fixture();
+test('board lines are snapshot lines: a scope change the writer has not acknowledged wakes the watcher (2026-10-26)', TIMEOUT, (t) => {
+  const f = fixture({ fleetHome: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  // Use a generic work item and a deterministic process witness for the board ledger lock.
+  Object.assign(f.env, { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' });
+  writeLedgerProcessStub(f.bin);
   assert.doesNotMatch(f.run('ok'), /^board /m, 'no board, no board lines');
   const board = fileURLToPath(new URL('../../fleet-orchestrator/scripts/board.mjs', import.meta.url));
   const tree = join(f.root, 'tree');
@@ -274,19 +277,73 @@ test('board lines are snapshot lines: a scope change the writer has not acknowle
   git('commit', '--quiet', '--allow-empty', '-m', 'base');
   git('branch', 'pushed');
   git('branch', '--set-upstream-to=pushed');
-  const boardRun = (...args) => spawnSync(process.execPath, [board, f.work, ...args], { encoding: 'utf8' });
-  assert.equal(boardRun('writer', 'w1', '--worktree', tree).status, 0);
+  const boardRun = (...args) => {
+    const run = spawnSync(process.execPath, [board, f.work, ...args], { encoding: 'utf8', env: f.env });
+    assert.equal(run.status, 0, `board ${args[0]}: ${run.stderr || run.stdout}`);
+  };
+  writeFileSync(join(f.root, 'placement.json'), JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: [] }));
+  boardRun('placement', '#1', '--evidence', join(f.root, 'placement.json'));
+  boardRun('writer', 'w1', '--tickets', '#1', '--worktree', tree);
   writeFileSync(join(f.work, 'plugin-version.json'), JSON.stringify({
     status: 'current',
     loadedSkill: loadedSkillEvidence('snapshot-orchestrator', 'claude', PLUGIN_ROOT, 'fleet-orchestrator', LoadBasis.HookObserved),
   }));
-  assert.equal(boardRun('deliver', 'item-4', '--kind', 'scope', '--to', 'w1', '--text', 'match legacy Archived Projects').status, 0);
-  assert.equal(boardRun('told', 'item-4', 'w1', '--now', new Date(Date.now() - 20 * 60_000).toISOString()).status, 0);
+  boardRun('deliver', 'item-4', '--kind', 'scope', '--to', 'w1', '--text', 'match legacy Archived Projects');
+  boardRun('told', 'item-4', 'w1', '--now', new Date(Date.now() - 20 * 60_000).toISOString());
   assert.match(f.run('ok'), /^board UNACKED-SCOPE item-4 w1$/m);
-  assert.equal(boardRun('ack', 'w1', '--id', 'item-4').status, 0);
+  boardRun('ack', 'w1', '--id', 'item-4');
   assert.doesNotMatch(f.run('ok'), /^board /m);
   git('commit', '--quiet', '--allow-empty', '-m', 'undeclared grader tweak');
   assert.match(f.run('ok'), /^board UNREADY-COMMIT w1 /m);
-  assert.equal(boardRun('writer', 'w1', '--ready', git('rev-parse', 'HEAD')).status, 0);
+  boardRun('writer', 'w1', '--ready', git('rev-parse', 'HEAD'));
   assert.doesNotMatch(f.run('ok'), /^board /m);
+});
+
+test('AC-7 AC-8: each machine prints one docker-disk line: UNREADABLE on a failed probe, ok at 80,000,000,000 free bytes, LOW under it', TIMEOUT, () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote');
+  const dockerRoot = join(f.root, 'docker-root-dir');
+  mkdirSync(remote);
+  mkdirSync(dockerRoot);
+  writeLoopbackSsh(join(f.root, 'bin'), join(f.root, 'ssh-args'));
+  writeRemoteCodexStub(join(f.root, 'bin'), PLUGIN_ROOT);
+  // df answers in 1024-byte blocks, as docker-disk-admission.mjs reads it.
+  writeFileSync(join(f.root, 'bin', 'df'), '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 1 1 $(cat "$FAKE_ROOT/df-available") 1% /"\n', { mode: 0o755 });
+  writeFileSync(join(f.work, 'config.env'), `REMOTE_HOST=loopback\nREMOTE_STATE_DIR=${remote}\nREMOTE_SHELL="bash -c"\nCLAUDE_USAGE=0\n`);
+  writeFileSync(join(f.work, 'prs.txt'), '');
+  const disk = (output) => output.split('\n').filter((line) => line.startsWith('docker-disk '));
+  assert.deepEqual(disk(f.run('ok')), [
+    'docker-disk local UNREADABLE(docker probe is unreadable: no daemon)',
+    'docker-disk remote UNREADABLE(docker probe is unreadable: no daemon)',
+  ]);
+  writeFileSync(join(f.root, 'docker-root'), `${dockerRoot}\n`);
+  writeFileSync(join(f.root, 'df-available'), '78125000');
+  assert.deepEqual(disk(f.run('ok')), ['docker-disk local ok free=80000000000', 'docker-disk remote ok free=80000000000']);
+  writeFileSync(join(f.root, 'df-available'), '78124999');
+  assert.deepEqual(disk(f.run('ok')), [
+    'docker-disk local LOW free=79999998976 threshold=80000000000',
+    'docker-disk remote LOW free=79999998976 threshold=80000000000',
+  ]);
+});
+
+test('ISS-15852 each configured machine reports its own Claude usage, and a failed remote read is recorded here', TIMEOUT, () => {
+  const f = fixture();
+  const remote = join(f.root, 'remote');
+  mkdirSync(remote);
+  writeLoopbackSsh(join(f.root, 'bin'), join(f.root, 'ssh-args'));
+  writeFileSync(join(f.work, 'config.env'), `REMOTE_HOST=loopback\nREMOTE_STATE_DIR=${remote}\nREMOTE_SHELL="bash -c"\n`);
+  writeFileSync(join(f.work, 'prs.txt'), '');
+  writeFileSync(join(f.root, 'claude-usage'), 'Current session: 51% used · resets Oct 22 at 12:39pm (America/Chicago)\nCurrent week (all models): 69% used · resets Oct 27 at 9am (America/Chicago)\n');
+  const output = f.run('ok');
+  assert.match(output, /^claude-usage local session=under80% week=under80% read=\S+ source=snapshot$/m);
+  assert.match(output, /^claude-usage remote session=under80% week=under80% read=\S+ source=snapshot$/m);
+  const claude = (machine) => usageStatuses(readUsageReadings(f.work)).find((row) => row.runtime === 'claude' && row.machine === machine);
+  assert.equal(claude('remote').status, 'ok');
+  // The remote host's Claude stops answering once its cached reading is gone: this program records the failure.
+  rmSync(join(f.root, 'claude-usage'));
+  rmSync(join(remote, 'claude-usage.txt'));
+  const failed = f.run('ok');
+  assert.match(failed, /^claude-usage remote session=under80% week=under80% read=\S+ source=snapshot failed=\S+$/m);
+  assert.equal(claude('remote').status, 'readfail');
+  assert.equal(claude('local').status, 'ok', 'the local reading is still cached');
 });

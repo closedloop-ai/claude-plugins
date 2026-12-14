@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// The frozen-render check for handoff and pull-request phases (ISS-13291,
-// ISS-13317). The inventory's `frozen-render` finding lists frozen v1.0 story
+// The frozen-render check for handoff and pull-request phases. The inventory's `frozen-render` finding lists frozen v1.0 story
 // files whose rendered dependencies the session changed. This renders every
-// story in those files twice on a Storybook serving the base and once on one
-// serving the branch, waits for each play to finish, judges the play with
+// story in those files once on a Storybook serving the base and once on one
+// serving the branch, and once more on the base only when those two differ,
+// with --workers browsers rendering stories side by side (half the cores, at
+// most 8, by default). It waits for each play to finish, judges the play with
 // story-play-verdict.mjs and compares the screenshots pixel for pixel, with
 // no threshold (png-diff.mjs). Its CLI owns both Storybook servers through
 // verify-storybook-process.mjs, including failure cleanup. Sessions never
@@ -14,7 +15,7 @@
 //                     --base-dir <prepared base worktree>
 //                     --story-file <repo-relative story path> [--story-file ...]
 //                     --out <dir> [--viewport 1280x800] [--timeout-ms 20000]
-//                     [--now <ISO time>]
+//                     [--now <ISO time>] [--workers N] [--cache-dir <dir> | --no-cache]
 //   frozen-render.mjs prepare-base --repo <session worktree> --base <base commit>
 //                     --story-file <path> [--story-file ...] --dir <new worktree>
 //
@@ -40,7 +41,7 @@
 // Story IDs come from each file's base text. Playwright is loaded from the
 // session repo (`playwright` or `@playwright/test`). Each story gets one
 // outcome:
-//   identical         the play passes on all three renders and the pixels match
+//   identical         the play passes on every render and the pixels match
 //   unstable-on-base  the two base renders differ, so pixels are not compared
 //                     with the branch; the branch's play outcome (verdict and
 //                     error text) must still match a base one. Does not block;
@@ -53,36 +54,69 @@
 //                     Before it is reported the story is rendered twice more
 //                     on the base and judged again over every base render, so
 //                     a base that only matched itself by chance ends up
-//                     unstable-on-base. A cropped diff goes under --out when
-//                     the pixels differ.
-// Prints one line per story, a summary line and, when nothing blocks, the
-// `Frozen render unchanged: all N story files (M stories): frozen-render.mjs`
-// line handoff's diff rules accept. Full screenshots and results.json stay
-// under --out; read only the cropped diffs. Exits 0 when nothing blocks, 1
-// when something does, 2 on a usage or setup error.
+//                     unstable-on-base. When the branch's play outcome is one
+//                     no base render had, the branch is rendered twice more
+//                     too, and the story blocks only if one of those
+//                     reproduces it; otherwise it is judged against a branch
+//                     render whose play a base render had. A cropped diff goes
+//                     under --out when the pixels differ.
+// Prints per-story outcomes and records unchanged frozen renders for handoff on a pass.
+// Artifacts stay under --out. Exit 1 blocks; exit 2 is a usage or setup error.
 
-import { withStableSource } from "../../vibe/scripts/tested-head.mjs";
+import { parseNameStatus, readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
+import { availableParallelism } from "node:os";
+import { machineSlotLockDir } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { readTail } from "../../../lib/vibe/scripts/file-tail.mjs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { PLAY_EVENT_RECORDER, playVerdicts } from "../../vibe/scripts/story-play-verdict.mjs";
 import { withVerifyStorybook } from "../../vibe/scripts/verify-storybook-process.mjs";
 import { storyId } from "./diff-rules.mjs";
-import { cropDiffPng, decodePng, pixelHash, pngHash } from "./png-diff.mjs";
+import { decodePng, pixelHash, pngHash } from "./png-diff.mjs";
 import { semanticSourceText } from "./qa-impact.mjs";
 import { createImportClosure, SOURCE_FILE } from "./source-imports.mjs";
-import { keepsStoryIdentity, storyExportNames, storyMetaTitle } from "./storybook-taxonomy.mjs";
+import { lockfileChangesImporterResolution } from "./lockfile-manifest.mjs";
+import { frozenLocalInputPredicate, gitBaseReader, PNPM_LOCKFILE, renderRelevantManifest, renderRelevantPackageFields, SELECTION_MAX_BUFFER, storybookImporters } from "./frozen-render-base.mjs";
+import { installStaticBuild, subsetFilesMissing, writeSubsetConfig } from "./frozen-build-output.mjs";
+import { baseRenderCache, defaultCacheDir, environmentDigest } from "./frozen-render-cache.mjs";
+import { confirmParallelFrozenBlocks, describePlay, FrozenOutcome, playOutcome, repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
+import { classifyStory, frozenStoryEvidence, reportCleanBasePlays, saveScreenshot } from "./frozen-story-verdict.mjs";
+import { attachFrozenPlay, captureSettledFrozenScreenshot, frozenPixelBlock, recordFrozenPixelBlock } from "./frozen-render-settlement.mjs";
+import { isUnversionedStory, keepsStoryIdentity, storyExportNames, storyGroupOrderPath, storybookSchemeOf, storyMetaTitle } from "./storybook-taxonomy.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { fleetHeavyPolicy } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 
 const SLOT_LOCK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/slot-lock.sh", import.meta.url));
 const RUN_BOUNDED = fileURLToPath(new URL("../../vibe/scripts/run-bounded.mjs", import.meta.url));
+// Runs `<node> <run-bounded> 600 pnpm <args...>` in each `<cwd> <count> <args...>` group at once; fails when any build fails.
+const PARALLEL_BUILDS = [
+  'node=$1; bounded=$2; shift 2; pids=()',
+  'while [ "$#" -gt 0 ]; do',
+  '  cwd=$1; count=$2; shift 2',
+  '  args=("${@:1:$count}"); shift "$count"',
+  '  (cd "$cwd" && exec "$node" "$bounded" 600 pnpm "${args[@]}") &',
+  '  pids+=("$!")',
+  'done',
+  'status=0',
+  'for pid in "${pids[@]}"; do wait "$pid" || status=1; done',
+  'exit "$status"',
+].join("\n");
+const SLOT_WAIT_SECONDS = "1800";
+const DIAGNOSTIC_TAIL = 2000;
 
-export const FrozenOutcome = Object.freeze({ Identical: "identical", UnstableOnBase: "unstable-on-base", SameFailure: "same-failure", Blocking: "blocking" });
-/** Software rasterizing on one thread with fixed color and font handling, as the ISS-13164 capture launches Chromium. */
+export { classifyStory, FrozenOutcome, writeSubsetConfig };
+/** Software rasterizing on one thread with fixed color and font handling, as the frozen capture launches Chromium. */
 export const DETERMINISTIC_CHROMIUM_ARGS = Object.freeze([
   "--disable-gpu", "--disable-gpu-rasterization", "--disable-partial-raster", "--num-raster-threads=1",
   "--force-color-profile=srgb", "--font-render-hinting=none", "--disable-lcd-text",
@@ -92,35 +126,67 @@ export const DEFAULT_NOW = "2026-01-01T12:00:00.000Z";
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 const DEFAULT_TIMEOUT_MS = 20_000;
 const VIEWPORT = /^(\d{2,5})x(\d{2,5})$/;
-const WHITESPACE_RUN = /\s+/g;
 const FINISH_EVENTS = Object.freeze(["storyFinished", "storyThrewException", "storyErrored", "playFunctionThrewException", "storyMissing", "unhandledErrorsWhilePlaying"]);
-const Side = Object.freeze({ Base: "base", BaseAgain: "base-again", Head: "head", BaseConfirm: "base-confirm" });
+const Side = Object.freeze({ Base: "base", BaseAgain: "base-again", Head: "head", BaseConfirm: "base-confirm", HeadConfirm: "head-confirm", BaseExtended: "base-extended" });
 /** Extra base renders a blocking story gets before its verdict is reported. */
 export const CONFIRM_RENDERS = 2;
+const MAX_DEFAULT_WORKERS = 8;
 export const StoryFileChange = Object.freeze({ Unchanged: "unchanged", Repaired: "repaired", Changed: "changed" });
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
+// The base story files worth reading for a frozen title or tag.
+export const FROZEN_CANDIDATE = String.raw`v1\.0|deprecated`;
 const STYLESHEET = /\.(?:css|scss|sass|less)$/i;
-const PREVIEW_ENTRY = /^apps\/storybook\/\.storybook\/preview\.[cm]?[jt]sx?$/i;
+// The repository's Storybook preview entry, globals and render manifests (the provider's layout recipe; none without one).
+const layoutPattern = (key, flags = "") => (repositoryLayout()[key] ? new RegExp(repositoryLayout()[key], flags) : null);
 const TOKEN_OR_THEME = /(?:^|\/)(?:tokens?|themes?)(?:\/|\.|-)/i;
 const TAILWIND_CONFIG = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
-const STORYBOOK_GLOBAL = /^apps\/storybook\/(?:\.storybook\/(?:preview-head\.html|main\.ts)$|public\/)/;
-const GLOBAL_MANIFESTS = new Set(["apps/storybook/package.json", "packages/design-system/package.json", "packages/app/package.json", "pnpm-lock.yaml"]);
 
 /** Preview dependencies from both revisions, with extension resolution confined to each revision's files. */
 export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt) {
   const walk = (files, textAt) => {
     const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])));
-    return closure([...files].filter((file) => PREVIEW_ENTRY.test(file)));
+    const preview = layoutPattern("storybookPreviewEntry", "i");
+    return closure([...files].filter((file) => preview?.test(file)));
   };
   return new Set([...walk(baseFiles, baseTextAt), ...walk(headFiles, headTextAt)]);
 }
 
 /** Global inputs that can affect every frozen story without a direct story import. */
 export function isFrozenGlobalInput(file, previewClosure = new Set()) {
+  return frozenGlobalInputPredicate(previewClosure)(file);
+}
+
+/**
+ * `isFrozenGlobalInput` for many files: the provider layout is read and its patterns compiled once, where a call per
+ * file reads the layout again each time.
+ */
+export function frozenGlobalInputPredicate(previewClosure = new Set(), layout = repositoryLayout()) {
+  const pattern = (key, flags = "") => (layout[key] ? new RegExp(layout[key], flags) : null);
+  const preview = pattern("storybookPreviewEntry", "i");
+  const globals = pattern("storybookGlobals");
+  const manifests = new Set(layout.renderManifests ?? []);
   // Storybook's static build has no manualChunks; one would load CSS outside its importer's graph.
-  return PREVIEW_ENTRY.test(file) || TOKEN_OR_THEME.test(file) || TAILWIND_CONFIG.test(file)
-    || STORYBOOK_GLOBAL.test(file) || GLOBAL_MANIFESTS.has(file)
-    || (STYLESHEET.test(file) && previewClosure.has(file));
+  return (file) => Boolean(preview?.test(file)) || TOKEN_OR_THEME.test(file) || TAILWIND_CONFIG.test(file)
+    || Boolean(globals?.test(file)) || manifests.has(file) || (STYLESHEET.test(file) && previewClosure.has(file));
+}
+
+/**
+ * A render manifest whose only JSON change is its release version or its dependency specifiers cannot alter any
+ * frozen render: what those specifiers resolve to is the lockfile's, and a pnpm lockfile change counts only when it
+ * changes what the render manifests' importers resolve.
+ */
+export function frozenGlobalInputAffectsRender(file, previewClosure, before, after, warn = console.warn) {
+  if (!isFrozenGlobalInput(file, previewClosure)) return false;
+  const manifests = repositoryLayout().renderManifests ?? [];
+  if (!manifests.includes(file) || before === null || after === null) return true;
+  if (PNPM_LOCKFILE.test(file)) {
+    return lockfileChangesImporterResolution(before, after, storybookImporters(file, manifests), { warn: message => warn(message, file) });
+  }
+  try {
+    return JSON.stringify(renderRelevantPackageFields(before)) !== JSON.stringify(renderRelevantPackageFields(after));
+  } catch {
+    return true;
+  }
 }
 
 /** Pick separate loopback ports; the verifier still refuses a port already recorded by a peer. */
@@ -137,36 +203,91 @@ async function freePort(exclude) {
 }
 
 /** Rebuild a static Storybook under the fleet heavy lock, preserving the prior output until success. */
-export function rebuildStatic(worktree, { run = spawnSync, env = process.env } = {}) {
-  const output = path.join(worktree, "apps", "storybook", "storybook-static");
-  const token = randomUUID();
-  const staging = `${output}.vibe-build-${token}`;
-  const previous = `${output}.vibe-previous-${token}`;
-  const slots = String(env.HEAVY_SLOTS || "1");
-  const result = run("bash", [SLOT_LOCK, "--slots", slots, "heavy", `frozen-render ${path.basename(worktree)}`,
-    process.execPath, RUN_BOUNDED, "600", "pnpm", "exec", "storybook", "build", "--output-dir", staging], {
-    cwd: path.join(worktree, "apps", "storybook"), encoding: "utf8", env,
+export function rebuildStatic(worktree, options = {}) {
+  rebuildStatics([worktree], options);
+}
+
+/** The frozen-render callers share the fleet program's host-local slot and heavy-work policy. */
+export function frozenHeavySlots(env = process.env, fleetDir = env.FLEET_HOME, worktree = null) {
+  const { barred, config } = fleetHeavyPolicy(env, fleetDir, worktree);
+  if (barred) {
+    throw new Error("the fleet config bars heavy work on this host; run frozen rendering on the heavy host: "
+      + "fleet.sh <orchDir> remote slot frozen <owner> <proof worktree> --shipped-plugin-script handoff/scripts/frozen-render-gate.mjs "
+      + "--repo <proof worktree> --lead-provider '<provider binding JSON>' --remote-selection '<export JSON>' --emit-remote-result. "
+      + "Use --export-remote-selection here first, then --remote-result <file> --base <same pinned SHA> to import the pass.");
+  }
+  const slots = config.HEAVY_SLOTS || env.HEAVY_SLOTS || "1";
+  if (!/^[1-9][0-9]*$/.test(slots)) throw new Error("HEAVY_SLOTS must be a positive decimal integer");
+  return slots;
+}
+
+/** Admission expired before any static build started. */
+export class FrozenSlotBusy extends Error {}
+
+/**
+ * Rebuild the static Storybook of every worktree in `worktrees` side by side under one fleet heavy slot, each
+ * preserving its prior output until its build succeeds. With `storyFiles`, each build collects only those of them its
+ * worktree has, through a generated config directory beside `.storybook` that reuses its main and preview
+ * (`writeSubsetConfig`); story IDs come from the files' own titles, so they match a full build's.
+ */
+export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, storyFiles = null, fleetDir, worktree = worktrees.at(-1) } = {}) {
+  const slots = frozenHeavySlots(env, fleetDir, worktree);
+  const jobs = worktrees.map((worktree) => {
+    const storybook = path.join(worktree, "apps", "storybook");
+    const output = path.join(storybook, "storybook-static");
+    const token = randomUUID();
+    const present = storyFiles?.filter((file) => existsSync(path.join(worktree, file))) ?? [];
+    return { worktree, storybook, output, token, present, staging: `${output}.vibe-build-${token}`, previous: `${output}.vibe-previous-${token}`,
+      configDir: present.length ? writeSubsetConfig(worktree, present, token) : null };
   });
-  if (result.error || result.status !== 0 || !existsSync(path.join(staging, "index.html"))) {
-    rmSync(staging, { recursive: true, force: true });
-    throw new Error(`Storybook static build failed for the named checkout: ${result.error?.message ?? result.stderr ?? "missing index"}`);
-  }
-  let movedPrevious = false;
-  let installedStaging = false;
+  const buildArgs = (job) => ["exec", "storybook", "build", ...(job.configDir ? ["--config-dir", job.configDir] : []), "--output-dir", job.staging];
+  const label = `frozen-render ${worktrees.map((worktree) => path.basename(worktree)).join(" ")}`;
+  const admission = [SLOT_LOCK, "--slots", slots, "--wait-seconds", SLOT_WAIT_SECONDS, "heavy", label];
+  let result, logs;
+  const descriptors = [];
+  let diagnostics = {};
   try {
-    if (existsSync(output)) {
-      renameSync(output, previous);
-      movedPrevious = true;
+    // Keep short-lived build streams in the same owned state root as the build slot.
+    const slotRoot = machineSlotLockDir(env);
+    mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
+    logs = mkdtempSync(path.join(slotRoot, "vibe-storybook-build-"));
+    for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(logs, channel), "wx+", 0o600));
+    const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors] };
+    result = jobs.length === 1
+      ? run("bash", [...admission, process.execPath, RUN_BOUNDED, "600", "pnpm", ...buildArgs(jobs[0])],
+        options)
+      : run("bash", [...admission, "bash", "-c", PARALLEL_BUILDS, "frozen-render-builds", process.execPath, RUN_BOUNDED,
+        ...jobs.flatMap((job) => [job.storybook, String(buildArgs(job).length), ...buildArgs(job)])], options);
+    if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
+      diagnostics = { stdout: readTail(descriptors[0], DIAGNOSTIC_TAIL), stderr: readTail(descriptors[1], DIAGNOSTIC_TAIL) };
     }
-    renameSync(staging, output);
-    installedStaging = true;
-    rmSync(previous, { recursive: true, force: true });
   } catch (error) {
-    if (installedStaging) rmSync(output, { recursive: true, force: true });
-    if (movedPrevious && existsSync(previous)) renameSync(previous, output);
-    rmSync(staging, { recursive: true, force: true });
-    throw error;
+    result = { error };
+  } finally {
+    for (const fd of descriptors) closeSync(fd);
+    if (logs) rmSync(logs, { recursive: true, force: true });
+    for (const job of jobs) if (job.configDir) rmSync(job.configDir, { recursive: true, force: true });
   }
+  if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
+    for (const job of jobs) rmSync(job.staging, { recursive: true, force: true });
+    if (result.status === 75 && diagnostics.stderr?.includes("slot-lock: admission deadline exceeded for heavy")) {
+      throw new FrozenSlotBusy("the Storybook build is waiting for a heavy slot; retry when one is free");
+    }
+    const output = ["stdout", "stderr"].flatMap((name) => {
+      const tail = diagnostics[name]?.trim();
+      return tail ? [`${name}: ${tail}`] : [];
+    });
+    const reason = [result.error?.message, ...output].filter(Boolean).join(" | ") || "missing index";
+    throw new Error(`Storybook static build failed for the named checkout: ${reason}`);
+  }
+  // Storybook reads each story entry as a glob, so a path it cannot match is left out with no error; a story the
+  // build does not hold would then fail the same way on both sides and pass.
+  const unindexed = jobs.filter((job) => job.configDir).flatMap((job) => subsetFilesMissing(job).map((file) => `${file} (${path.basename(job.worktree)})`));
+  if (unindexed.length) {
+    for (const job of jobs) rmSync(job.staging, { recursive: true, force: true });
+    throw new Error(`Storybook subset build did not index ${unindexed.join(", ")}`);
+  }
+  for (const job of jobs) installStaticBuild(job);
 }
 
 function currentHead(worktree) {
@@ -177,16 +298,16 @@ function resolveCommit(worktree, ref) {
   return execFileSync("git", ["-C", worktree, "rev-parse", `${ref}^{commit}`], { encoding: "utf8" }).trim();
 }
 
-/** Own both comparison servers and the browser for the whole render, including failures. */
-export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles, out, viewport, timeoutMs, now },
+/** Own both comparison servers and the `workers` browsers for the whole render, including failures. */
+export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles, out, viewport, timeoutMs, now, workers = 1, staticBuild = false, cacheDir = null, fleetDir, baseBroken, withCleanBase },
   { withServer = withVerifyStorybook, nextPort = freePort, launch, compare = frozenStoryFiles,
-    headOf = currentHead, resolveCommit: resolve = resolveCommit, buildStatic = rebuildStatic } = {}) {
+    headOf = currentHead, resolveCommit: resolve = resolveCommit, buildStatic = rebuildStatics } = {}) {
   const basePort = await nextPort();
   const headPort = await nextPort(basePort);
   const baseStatic = path.join(baseDir, "apps", "storybook", "storybook-static");
   const headStatic = path.join(repo, "apps", "storybook", "storybook-static");
-  const useStatic = existsSync(baseStatic) && existsSync(headStatic);
-  if (existsSync(baseStatic) !== existsSync(headStatic)) {
+  const useStatic = staticBuild || (existsSync(baseStatic) && existsSync(headStatic));
+  if (!staticBuild && existsSync(baseStatic) !== existsSync(headStatic)) {
     throw new Error("Frozen render needs both Storybook builds or neither; one side has no build.");
   }
   let comparisonBase = base;
@@ -195,18 +316,33 @@ export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles
     const baseHead = headOf(baseDir);
     const head = headOf(repo);
     if (baseHead !== comparisonBase) throw new Error("Prepared base checkout does not match the named base commit.");
-    await buildStatic(baseDir, baseHead);
-    await buildStatic(repo, head);
+    await buildStatic([baseDir, repo], { storyFiles, worktree: repo, ...(fleetDir ? { fleetDir } : {}) });
     if (headOf(baseDir) !== baseHead || headOf(repo) !== head) {
       throw new Error("Storybook checkout head moved during its static build; comparison refused.");
     }
   }
   return withServer(baseDir, basePort, (baseUrl) => withServer(repo, headPort, async (headUrl) => {
-    const browser = await launch();
+    const browsers = [];
     try {
-      return await compare({ repo, base: comparisonBase, storyFiles, out, viewport, timeoutMs, now, baseUrl, headUrl, browser });
+      for (let n = 0; n < workers; n++) browsers.push(await launch());
+      const renderMain = withCleanBase && ((stories) => withCleanBase(async (clean) => {
+        if (headOf(clean) !== comparisonBase) throw new Error("Clean Storybook checkout does not match the comparison commit");
+        await buildStatic([clean], { storyFiles: stories.map((story) => story.overlay), worktree: repo, ...(fleetDir ? { fleetDir } : {}) });
+        return withServer(clean, await nextPort(headPort), async (mainUrl) => {
+          const outcomes = new Map();
+          for (const story of stories) {
+            try {
+              const render = await renderStory(browsers[0], mainUrl, story.storyId, { viewport, now, timeoutMs: story.timeoutMs, extended: true });
+              outcomes.set(story.storyId, { verdict: render.verdict, play: describePlay(render) });
+            } catch (error) { outcomes.set(story.storyId, { verdict: "UNAVAILABLE", play: error.message }); }
+          }
+          return outcomes;
+        }, { staticDir: path.join(clean, "apps", "storybook", "storybook-static") });
+      }));
+      return await compare({ repo, base: comparisonBase, storyFiles, out, viewport, timeoutMs, now, baseUrl, headUrl, browser: browsers[0], browsers, cacheDir,
+        ...(baseBroken ? { baseBroken } : {}), ...(renderMain ? { renderMain } : {}) });
     } finally {
-      await browser.close();
+      await Promise.all(browsers.map((browser) => browser.close()));
     }
   }, useStatic ? { staticDir: headStatic } : {}),
   useStatic ? { staticDir: baseStatic } : {});
@@ -236,10 +372,9 @@ async function measurePhase(timings, phase, action) {
 
 /**
  * Renders one story in a fresh browser context and returns its play result, screenshot and phase timings.
- * Direct callers receive its exact pixel hash. `deferPixels` lets `frozenRenders` avoid every decode when raw PNGs match;
- * `dependencies.reference` preserves the pairwise short circuit, and the remaining dependencies exist for focused tests.
+ * Direct callers get the exact pixel hash. Deferred and referenced results keep the encoded-PNG short circuit.
  */
-export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPORT, timeoutMs = DEFAULT_TIMEOUT_MS, now = DEFAULT_NOW } = {}, dependencies = {}) {
+export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPORT, timeoutMs = DEFAULT_TIMEOUT_MS, now = DEFAULT_NOW, extended = false } = {}, dependencies = {}) {
   const timingsMs = { contextCreation: 0, pageLoad: 0, playWait: 0, fonts: 0, screenshot: 0, decode: 0, hash: 0 };
   const decode = dependencies.decodePng ?? decodePng;
   const hashPixels = dependencies.pixelHash ?? pixelHash;
@@ -262,7 +397,12 @@ export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPOR
     }
     const events = (await page.evaluate(() => window.__vibePlayEvents ?? [])).map((event) => ({ ...event, storyId: event.storyId ?? id }));
     await measurePhase(timingsMs, "fonts", () => page.evaluate(() => document.fonts.ready.then(() => undefined)));
-    const screenshot = await measurePhase(timingsMs, "screenshot", () => page.screenshot({ animations: "disabled", caret: "hide", scale: "css", fullPage: true }));
+    const verdict = finished ? playVerdicts(events, [id])[0]
+      : { storyId: id, verdict: "FAIL", reason: `the play did not finish within ${timeoutMs} ms` };
+    const cause = events.find((event) => event.storyId === id && FINISH_EVENTS.includes(event.type) && event.type !== "storyFinished");
+    const failure = cause ? { type: cause.type, message: cause.message ?? null } : null;
+    const screenshot = await measurePhase(timingsMs, "screenshot", () => captureSettledFrozenScreenshot(page, timeoutMs, { extended }))
+      .catch((error) => attachFrozenPlay(error, { verdict: verdict.verdict, reason: verdict.reason, failure, events, timingsMs }));
     const hash = async (action) => {
       const before = timingsMs.hash;
       const result = await measurePhase(timingsMs, "hash", action);
@@ -282,10 +422,7 @@ export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPOR
     if (!dependencies.deferPixels) {
       pixels = reference?.rawPngHash === rawPngHash ? reference.pixels : await decodePixels();
     }
-    const verdict = finished ? playVerdicts(events, [id])[0]
-      : { storyId: id, verdict: "FAIL", reason: `the play did not finish within ${timeoutMs} ms` };
-    const failure = events.find((event) => event.storyId === id && FINISH_EVENTS.includes(event.type) && event.type !== "storyFinished");
-    return { verdict: verdict.verdict, reason: verdict.reason, failure: failure ? { type: failure.type, message: failure.message ?? null } : null,
+    return { verdict: verdict.verdict, reason: verdict.reason, failure,
       pixels, rawPngHash, decodePixels, screenshot, events, timingsMs };
   } finally {
     await context.close();
@@ -296,9 +433,9 @@ export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPOR
  * Resolves the pixel identities needed by `classifyStory`. One raw-PNG group needs no decode; multiple groups decode
  * one representative each so differently encoded screenshots still compare by their exact decoded pixels.
  */
-async function resolvePixelHashes(renders) {
+async function resolvePixelHashes(renders, { exact = false } = {}) {
   const groups = Map.groupBy(renders, (render) => render.rawPngHash);
-  if (groups.size === 1) {
+  if (groups.size === 1 && !exact) {
     for (const render of renders) {
       render.pixels = render.rawPngHash;
       render.pixelsDecoded = false;
@@ -314,77 +451,177 @@ async function resolvePixelHashes(renders) {
   }
 }
 
-/**
- * The outcome for one story from its base renders (two, or more after a confirmation) and its branch render. `diff`
- * names the two renders whose cropped diff is owed.
- */
-export function classifyStory(bases, head) {
-  const [base] = bases;
-  const basePlays = new Set(bases.map(playOutcome));
-  const renders = bases.length === 2 ? "the two base renders" : `the ${bases.length} base renders`;
-  if (!basePlays.has(playOutcome(head))) {
-    return { outcome: FrozenOutcome.Blocking, reason: playChange(bases, head, renders), diff: [base, head] };
-  }
-  if (basePlays.size > 1) {
-    return { outcome: FrozenOutcome.UnstableOnBase, reason: `the play's outcome differs between ${renders}; the branch matches one of them`,
-      diff: [base, bases.find((render) => playOutcome(render) !== playOutcome(base))] };
-  }
-  if (base.verdict === "FAIL") {
-    return { outcome: FrozenOutcome.SameFailure, reason: `fails the same way on the base: ${describePlay(base)}` };
-  }
-  const varied = bases.find((render) => render.pixels !== base.pixels);
-  if (varied) {
-    return { outcome: FrozenOutcome.UnstableOnBase, reason: `${renders} differ`, diff: [base, varied] };
-  }
-  if (base.pixels !== head.pixels) {
-    return { outcome: FrozenOutcome.Blocking, reason: "the render changed", diff: [base, head] };
-  }
-  return { outcome: FrozenOutcome.Identical };
-}
-
-/** Renders every story twice on the base and once on the branch. */
-export async function frozenRenders({ ids, fileCount, baseUrl, headUrl, browser, out, viewport, timeoutMs, now, command, head, inputs, repairedIds = new Map(), refused = [] }, renderDependencies = {}) {
-  const stories = [];
+/** Compare stories in parallel, then isolate blocking candidates after every worker drains. Results keep ID order. */
+export async function frozenRenders({ ids, fileCount, baseUrl, headUrl, browser, browsers = [browser], out, viewport, timeoutMs, now, command, base, head, inputs, repairedIds = new Map(), refused = [], baseCache = null, baseBroken = new Map(), renderMain }, renderDependencies = {}) {
   const options = { viewport, timeoutMs, now };
-  for (const id of ids) {
-    const baseRender = await renderStory(browser, baseUrl, id, options, { ...renderDependencies, deferPixels: true });
-    const renders = {
-      [Side.Base]: baseRender,
-      [Side.BaseAgain]: await renderStory(browser, baseUrl, id, options, { ...renderDependencies, deferPixels: true }),
-      [Side.Head]: await renderStory(browser, headUrl, id, options, { ...renderDependencies, deferPixels: true }),
-    };
-    for (const [side, render] of Object.entries(renders)) {
-      saveScreenshot(out, side, id, render);
-    }
-    await resolvePixelHashes(Object.values(renders));
-    let { diff, ...result } = classifyStory([renders[Side.Base], renders[Side.BaseAgain]], renders[Side.Head]);
-    if (result.outcome === FrozenOutcome.Blocking) {
-      // A base that matched itself twice can still vary (ISS-13167): a blocking verdict stands only after more base renders agree.
-      for (let n = 1; n <= CONFIRM_RENDERS; n++) {
-        renders[`${Side.BaseConfirm}-${n}`] = await renderStory(browser, baseUrl, id, options, { ...renderDependencies, deferPixels: true });
-        saveScreenshot(out, `${Side.BaseConfirm}-${n}`, id, renders[`${Side.BaseConfirm}-${n}`]);
-      }
-      await resolvePixelHashes(Object.values(renders));
-      const bases = Object.entries(renders).filter(([side]) => side !== Side.Head).map(([, render]) => render);
-      ({ diff, ...result } = classifyStory(bases, renders[Side.Head]));
-      result.confirmRenders = CONFIRM_RENDERS;
-      if (result.outcome !== FrozenOutcome.Blocking) {
-        result.reason = `${result.reason} (found by ${CONFIRM_RENDERS} more base renders after a blocking first comparison)`;
+  const storyVerdict = (worker, id) => frozenStory(worker, id,
+    { baseUrl, headUrl, out, options, repairedIds, renderDependencies, baseCache, base, parallelPrimary: browsers.length > 1 }).catch(frozenPixelBlock);
+  const stories = new Array(ids.length);
+  const assignedBrowsers = new Array(ids.length);
+  let next = 0;
+  let failed = false;
+  // Every worker finishes its current story before a failure is reported, so no render outlives the browsers.
+  const settled = await Promise.allSettled(browsers.map(async (worker) => {
+    while (!failed && next < ids.length) {
+      const index = next++;
+      assignedBrowsers[index] = worker;
+      try {
+        stories[index] = await storyVerdict(worker, ids[index]);
+      } catch (error) {
+        failed = true;
+        throw error;
       }
     }
-    const crop = diff ? writeCrop(out, id, diff[0].screenshot, diff[1].screenshot) : null;
-    stories.push({ storyId: id, ...result, ...(crop ? { crop } : {}), ...(repairedIds.has(id) ? { headStoryFile: repairedIds.get(id) } : {}),
-      renders: Object.fromEntries(Object.entries(renders).map(([side, { screenshot, rawPngHash, decodePixels, pixelsDecoded, ...rest }]) => [side, rest])) });
+  }));
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
+  if (browsers.length > 1) {
+    await confirmParallelFrozenBlocks(stories, out, (id, output, index) =>
+      frozenStory(assignedBrowsers[index], id, { baseUrl, headUrl, out: output, options, repairedIds, renderDependencies, pairOnly: true }),
+    { base, head, inputs, now: now ?? DEFAULT_NOW, viewport: viewport ?? DEFAULT_VIEWPORT });
   }
   stories.push(...refused.map((story) => ({ ...story, outcome: FrozenOutcome.Blocking })));
-  return summarize(stories, { fileCount, out, command, head, inputs });
+  await reportCleanBasePlays(stories, renderMain);
+  for (const [id, reason] of baseBroken) {
+    const story = stories.find((entry) => entry.storyId === id);
+    if (!story?.baseBrokenCandidate) throw new Error(`${id} does not have a confirmed base-only failure with unchanged pixels`);
+    story.outcome = FrozenOutcome.BaseBroken;
+    story.baseBrokenReason = reason;
+  }
+  return summarize(stories, { fileCount, out, command, base, head, inputs });
+}
+
+/** One story's renders and outcome, as `frozenRenders` records it. */
+async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repairedIds, renderDependencies, baseCache, base, pairOnly = false, parallelPrimary = false }) {
+  const renders = {};
+  const render = async (side, url, settings = options) => {
+    renders[side] = await renderStory(browser, url, id, settings, { ...renderDependencies, deferPixels: true })
+      .catch((error) => recordFrozenPixelBlock(error, { id, side, renders, save: (frame) => saveScreenshot(out, side, id, frame),
+        evidence: () => frozenStoryEvidence(out, id, renders) }));
+    saveScreenshot(out, side, id, renders[side]);
+  };
+  const baseRenders = () => Object.entries(renders).filter(([side]) => side.startsWith(Side.Base)).map(([, rendered]) => rendered);
+  const cached = baseCache?.get(id);
+  if (cached) {
+    renders[Side.Base] = cachedBaseRender(cached, renderDependencies);
+    saveScreenshot(out, Side.Base, id, renders[Side.Base]);
+  } else {
+    await render(Side.Base, baseUrl);
+    baseCache?.set(id, renders[Side.Base]);
+  }
+  await render(Side.Head, headUrl);
+  await resolvePixelHashes(Object.values(renders), { exact: pairOnly });
+  let { diff, ...result } = classifyStory(baseRenders(), renders[Side.Head]);
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking) {
+    await render(Side.BaseAgain, baseUrl);
+    await resolvePixelHashes(Object.values(renders));
+    if (renders[Side.Base].cached && !sameRender(renders[Side.Base], renders[Side.BaseAgain])) {
+      // A cached base a fresh one does not reproduce is stale, never evidence the base varies: judge on fresh renders.
+      renders[Side.Base] = renders[Side.BaseAgain];
+      delete renders[Side.BaseAgain];
+      saveScreenshot(out, Side.Base, id, renders[Side.Base]);
+      baseCache.set(id, renders[Side.Base]);
+      ({ diff, ...result } = classifyStory(baseRenders(), renders[Side.Head]));
+      if (!pairOnly && result.outcome === FrozenOutcome.Blocking) {
+        await render(Side.BaseAgain, baseUrl);
+        await resolvePixelHashes(Object.values(renders));
+      }
+    }
+    ({ diff, ...result } = classifyStory(baseRenders(), renders[Side.Head]));
+  }
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking) {
+    // A base that matched itself twice can still vary: a blocking verdict stands only after more base renders agree.
+    for (let n = 1; n <= CONFIRM_RENDERS; n++) await render(`${Side.BaseConfirm}-${n}`, baseUrl);
+    await resolvePixelHashes(Object.values(renders));
+    ({ diff, ...result } = classifyStory(baseRenders(), renders[Side.Head]));
+    result.confirmRenders = CONFIRM_RENDERS;
+    if (result.outcome !== FrozenOutcome.Blocking) {
+      result.reason = `${result.reason} (found by ${CONFIRM_RENDERS} more base renders after a blocking first comparison)`;
+    }
+  }
+  const first = renders[Side.Head];
+  const confirmedBases = baseRenders();
+  const basePlays = new Set(confirmedBases.map(playOutcome));
+  const firstPlay = playOutcome(first);
+  const changedPlay = !basePlays.has(firstPlay);
+  // Keep parallel pixel differences provisional for the assigned worker's post-drain pairs.
+  const confirmPixels = !parallelPrimary && first.verdict === "PASS" && basePlays.size === 1 && !changedPlay;
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && (confirmPixels || changedPlay)) {
+    for (let n = 1; n <= CONFIRM_RENDERS; n++) await render(`${Side.HeadConfirm}-${n}`, headUrl);
+    await resolvePixelHashes(Object.values(renders));
+    const confirms = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm)).map(([, rendered]) => rendered);
+    result.headConfirmRenders = CONFIRM_RENDERS;
+    if (confirmPixels) {
+      // Clear a single transient head frame only when both follow-up renders match the stable base.
+      if (confirms.every((confirm) => sameRender(confirm, renders[Side.Base]))) {
+        diff = undefined;
+        result = { ...result, outcome: FrozenOutcome.Identical, reason: "both branch confirmation renders match the stable base" };
+      }
+    } else {
+      const reproduced = confirms.some((confirm) => playOutcome(confirm) === firstPlay);
+      const settled = confirms.find((confirm) => basePlays.has(playOutcome(confirm)));
+      const proof = repeatedFailureState(confirmedBases, [first, ...confirms]);
+      if (!reproduced && settled && !proof.basePassed && !proof.novelHead) {
+        const { headConfirmRenders, confirmRenders } = result;
+        ({ diff, ...result } = classifyStory(confirmedBases, settled));
+        Object.assign(result, { headConfirmRenders, ...(confirmRenders ? { confirmRenders } : {}) });
+        result.reason = `${result.reason ? `${result.reason}; ` : ""}the branch's first play (${first.verdict}: ${describePlay(first)}) did not reproduce in ${CONFIRM_RENDERS} more branch renders`;
+      }
+    }
+  }
+  let baseRetry;
+  let baseBrokenCandidate;
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && renders[Side.Head].verdict === "PASS" &&
+      baseRenders().every((frame) => frame.verdict === "FAIL")) {
+    const timeoutMs = (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) * 2;
+    const originalFailure = playOutcome(renders[Side.Base]);
+    await render(Side.BaseExtended, baseUrl, { ...options, timeoutMs, extended: true });
+    await resolvePixelHashes(Object.values(renders));
+    const retried = renders[Side.BaseExtended];
+    baseRetry = { commit: base, timeoutMs, verdict: retried.verdict, play: describePlay(retried),
+      ...(repairedIds.has(id) ? { overlay: repairedIds.get(id) } : {}) };
+    if (retried.verdict === "PASS") {
+      const revised = classifyStory([retried], renders[Side.Head]);
+      ({ diff, ...result } = { confirmRenders: result.confirmRenders, ...revised });
+    } else {
+      diff = [retried, renders[Side.Head]];
+      const confirmingHead = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm));
+      baseBrokenCandidate = !baseRetry.overlay && baseRenders().every((frame) => playOutcome(frame) === originalFailure && frame.pixels === renders[Side.Head].pixels) &&
+        confirmingHead.length === CONFIRM_RENDERS && confirmingHead.every(([, frame]) => frame.verdict === "PASS" && frame.pixels === retried.pixels);
+    }
+  }
+  const failedHead = parallelPrimary && result.outcome === FrozenOutcome.Blocking && renders[Side.Head].failure?.message;
+  const parallelFailurePixels = failedHead ? await renders[Side.Head].decodePixels() : null;
+  const evidence = diff || result.outcome === FrozenOutcome.Blocking ? frozenStoryEvidence(out, id, renders, diff) : {};
+  const order = [Side.Base, Side.BaseAgain, Side.Head, ...Object.keys(renders).filter((side) =>
+    side.startsWith(Side.BaseConfirm) || side.startsWith(Side.HeadConfirm) || side === Side.BaseExtended)];
+  return { storyId: id, ...result, ...evidence, ...(baseRetry ? { baseRetry } : {}), ...(baseBrokenCandidate ? { baseBrokenCandidate } : {}),
+    ...(parallelFailurePixels ? { parallelFailurePixels } : {}), ...(repairedIds.has(id) ? { headStoryFile: repairedIds.get(id) } : {}),
+    renders: Object.fromEntries(order.filter((side) => renders[side]).map((side) => {
+      const { screenshot, rawPngHash, decodePixels, pixelsDecoded, ...rest } = renders[side];
+      return [side, rest];
+    })) };
+}
+
+/** Whether two renders, their pixel hashes resolved, have the same play outcome and pixels. */
+function sameRender(first, second) {
+  return playOutcome(first) === playOutcome(second) && first.pixels === second.pixels;
+}
+
+/** A cached first base render in `renderStory`'s shape, marked `cached`, with no render time of its own. */
+function cachedBaseRender(cached, dependencies) {
+  const decode = dependencies.decodePng ?? decodePng;
+  const hashPixels = dependencies.pixelHash ?? pixelHash;
+  return { verdict: cached.verdict, reason: cached.reason, failure: cached.failure, events: cached.events, rawPngHash: cached.rawPngHash,
+    screenshot: cached.screenshot, cached: true, decodePixels: async () => hashPixels(decode(cached.screenshot)),
+    timingsMs: { contextCreation: 0, pageLoad: 0, playWait: 0, fonts: 0, screenshot: 0, decode: 0, hash: 0 } };
 }
 
 /**
  * What the CLI runs: every story in `storyFiles` (read at `base`), with the line counting story files and
  * their stories in parentheses. It pins HEAD before rendering and withholds the line if HEAD changes.
  */
-export async function frozenStoryFiles({ repo, base, storyFiles, ...render }) {
+export async function frozenStoryFiles({ repo, base, storyFiles, cacheDir = null, ...render }) {
   try {
     return await withStableSource(repo, async source => {
       const files = [...new Set(storyFiles)];
@@ -399,11 +636,14 @@ export async function frozenStoryFiles({ repo, base, storyFiles, ...render }) {
       const command = `frozen-render.mjs --base ${base} --story-file ${files.join(" --story-file ")}`;
       const head = source.head;
       const inputs = frozenInputs(repo, base, files);
-      const summary = await frozenRenders({ ...render, ids: compared.flatMap(idsOf), fileCount: files.length, command, head, inputs, repairedIds, refused });
+      const baseCache = cacheDir ? baseCacheFor({ repo, base, cacheDir, compared, idsOf, render }) : null;
+      const summary = await frozenRenders({ ...render, ids: compared.flatMap(idsOf), fileCount: files.length, command, base, head, inputs, repairedIds, refused, baseCache });
       // A source edit during rendering can make the comparison internally inconsistent.
-      if (summary.changeLogLine && frozenInputs(repo, base, files) !== inputs) {
+      if (frozenInputs(repo, base, files) !== inputs) {
         const { changeLogLine, ...rest } = summary;
-        return { ...rest, ok: false, lines: [...rest.lines, "the session's files changed during the run; run it again"] };
+        const invalid = { ...rest, ok: false, inputs: null, lines: [...rest.lines, "the session's files changed during the run; run it again"] };
+        writeFileSync(path.join(render.out, "results.json"), JSON.stringify(invalid) + "\n");
+        return invalid;
       }
       return summary;
     });
@@ -414,52 +654,157 @@ export async function frozenStoryFiles({ repo, base, storyFiles, ...render }) {
 }
 
 /**
+ * The per-story base render cache for one run: each story ID keyed by its story file's base inputs
+ * (`frozenBaseInputDigests`, with a compile-only repaired file's head text as its overlay) and by this run's
+ * rendering machine and settings (`environmentDigest`).
+ */
+function baseCacheFor({ repo, base, cacheDir, compared, idsOf, render }) {
+  const overlays = new Map(compared.filter((change) => change.change === StoryFileChange.Repaired).map((change) => [change.file, change.headText]));
+  const digests = frozenBaseInputDigests(repo, base, compared.map((change) => change.file), overlays);
+  const fileOf = new Map(compared.flatMap((change) => idsOf(change).map((id) => [id, change.file])));
+  const environment = environmentDigest({ chromiumVersion: render.browser?.version?.() ?? "unknown", viewport: render.viewport ?? DEFAULT_VIEWPORT,
+    now: render.now ?? DEFAULT_NOW, timeoutMs: render.timeoutMs ?? DEFAULT_TIMEOUT_MS });
+  const store = baseRenderCache(cacheDir, environment);
+  return { get: (id) => store.get(id, digests.get(fileOf.get(id))), set: (id, rendered) => store.set(id, digests.get(fileOf.get(id)), rendered) };
+}
+
+/**
+ * What each story file's base render depends on, as one digest per file: the git blob of every file in its base
+ * import closure and of every global render input at `base`, a render manifest by only its render-relevant content
+ * (so a version-only bump or an unrelated lockfile edit on the base keeps the digest), and the head text prepare-base
+ * overlays on a compile-only repaired story file.
+ */
+export function frozenBaseInputDigests(repo, base, storyFiles, overlays = new Map()) {
+  const { baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
+  const blobIds = new Map(readGitInventory(repo, ["ls-tree", "-r", "-z", base], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean).map((line) => {
+    const [meta, file] = line.split("\t");
+    return [file, meta.split(" ")[2]];
+  }));
+  const manifests = repositoryLayout().renderManifests ?? [];
+  const token = (file) => {
+    if (!manifests.includes(file)) return blobIds.get(file) ?? "absent";
+    const relevant = renderRelevantManifest(file, baseText(file), manifests);
+    return relevant === null ? blobIds.get(file) ?? "absent" : createHash("sha256").update(relevant).digest("hex");
+  };
+  const previewClosure = storybookPreviewImportClosure(baseFiles, baseFiles, baseText, baseText);
+  const isGlobal = frozenGlobalInputPredicate(previewClosure);
+  const localInput = frozenLocalInputPredicate(manifests, baseText);
+  const globals = [...baseFiles].filter((file) => isGlobal(file) || localInput(file)).sort().map((file) => `${file}\0${token(file)}`).join("\n");
+  const closure = createImportClosure(baseFiles, baseBlobs);
+  return new Map(storyFiles.map((storyFile) => {
+    const hash = createHash("sha256").update(globals);
+    for (const file of [...closure([storyFile])].sort()) hash.update(`\n${file}\0${token(file)}`);
+    if (overlays.has(storyFile)) hash.update(`\noverlay\0${createHash("sha256").update(overlays.get(storyFile)).digest("hex")}`);
+    return [storyFile, hash.digest("hex")];
+  }));
+}
+
+/**
  * What the named stories rendered: a digest of their base and branch import
  * closure. Comments and formatting are excluded because they cannot alter a
  * render. Unrelated commits therefore preserve this screen and state evidence.
  */
 export function frozenInputs(repo, base, storyFiles = []) {
   const run = (args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
-  const baseFiles = new Set(run(["ls-tree", "-r", "--name-only", base]).split("\n").filter(Boolean));
-  const headFiles = new Set(run(["ls-files", "--cached", "--others", "--exclude-standard"]).split("\n").filter(Boolean));
+  // Base files come through one `git cat-file --batch` per request, not a `git show` per file.
+  const { baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
+  const headFiles = new Set(readGitInventory(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean));
   const changed = [...new Set([
     ...run(["diff", "--name-only", "--no-renames", "-z", base]).split("\0"),
-    ...run(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
+    ...readGitInventory(repo, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
   ].filter(Boolean))];
-  const texts = new Map();
-  const textAt = (file, ref) => {
-    const key = `${ref}:${file}`;
-    if (texts.has(key)) return texts.get(key);
-    let text;
-    if (ref === "head") {
+  const headTexts = new Map();
+  const headText = (file) => {
+    if (!headTexts.has(file)) {
       const absolute = path.join(repo, file);
-      text = existsSync(absolute) ? readFileSync(absolute, "utf8") : null;
-    } else {
-      try {
-        text = run(["show", `${base}:${file}`]);
-      } catch {
-        text = null;
-      }
+      headTexts.set(file, existsSync(absolute) ? readFileSync(absolute, "utf8") : null);
     }
-    texts.set(key, text);
-    return text;
+    return headTexts.get(file);
   };
-  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles,
-    (file) => textAt(file, "base"), (file) => textAt(file, "head"));
-  const globalInput = (file) => isFrozenGlobalInput(file, previewClosure);
-  const roots = [...new Set([...(storyFiles.length ? storyFiles : changed), ...changed.filter(globalInput)])];
-  const walk = (files, ref) => createImportClosure(files,
-    (paths) => new Map(paths.map((file) => [file, textAt(file, ref)])),
-    (file) => SOURCE_FILE.test(file) || globalInput(file))(roots);
-  const closure = new Set([...walk(baseFiles, "base"), ...walk(headFiles, "head")]);
+  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
+  const isGlobal = frozenGlobalInputPredicate(previewClosure);
+  const localInput = frozenLocalInputPredicate(repositoryLayout().renderManifests ?? [], baseText, headText);
+  const globalInput = (file) => localInput(file) ||
+    isGlobal(file) && frozenGlobalInputAffectsRender(file, previewClosure, baseText(file), headText(file));
+  const roots = [...new Set([...(storyFiles.length ? storyFiles : changed), ...changed.filter(globalInput),
+    ...[...baseFiles, ...headFiles].filter(localInput)])];
+  const walk = (files, readMany) => createImportClosure(files, readMany, (file) => SOURCE_FILE.test(file) || globalInput(file))(roots);
+  const readHead = (paths) => new Map(paths.map((file) => [file, headText(file)]));
+  const closure = new Set([...walk(baseFiles, baseBlobs), ...walk(headFiles, readHead)]);
   const hash = createHash("sha256");
   for (const file of [...closure].sort()) {
     const absolute = path.join(repo, file);
     const bytes = existsSync(absolute) ? readFileSync(absolute) : null;
-    const semantic = bytes && semanticSourceText(file, bytes.toString("utf8"));
+    const semantic = bytes && !localInput(file) ? semanticSourceText(file, bytes.toString("utf8")) : null;
     hash.update(`${file}\0${bytes === null ? "deleted" : createHash("sha256").update(semantic ?? bytes).digest("hex")}\n`);
   }
   return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * The frozen story files whose rendered dependency closure the diff changed: all of them when a global render input
+ * changed, otherwise each whose base or head import closure holds a changed file other than itself. The closures
+ * follow value imports only: a type-only edge cannot change what a story renders. `changed` holds
+ * `{ path, oldPath }` entries; `baseText` and `headText` read one file (null when absent); `baseBlobs` optionally reads
+ * many base files at once.
+ */
+export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFiles, baseText, headText, baseBlobs, warn }) {
+  if (stories.length === 0) return [];
+  const paths = (entry) => [entry.path, entry.oldPath].filter(Boolean);
+  const changedFiles = new Set(changed.flatMap(paths));
+  const readAll = (read) => (files) => new Map(files.map((file) => [file, read(file)]));
+  const valueOnly = { valueOnly: true };
+  const baseClosure = createImportClosure(baseFiles, baseBlobs ?? readAll(baseText), undefined, valueOnly);
+  const headClosure = createImportClosure(headFiles, readAll(headText), undefined, valueOnly);
+  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
+  const globalInput = frozenGlobalInputPredicate(previewClosure);
+  const localInput = frozenLocalInputPredicate(repositoryLayout().renderManifests ?? [],
+    (file) => baseFiles.has(file) ? baseText(file) : null, (file) => headFiles.has(file) ? headText(file) : null);
+  if ([...changedFiles].some(localInput)) return [...stories];
+  const globalChanged = changed.some((entry) => {
+    // An unrelated path can be a large generated file. Only read changed blobs
+    // for the global-input check when a path belongs to that scope.
+    const candidates = paths(entry).filter(globalInput);
+    if (!candidates.length) return false;
+    const before = baseText(entry.oldPath ?? entry.path);
+    const after = headText(entry.path);
+    return candidates.some(candidate => frozenGlobalInputAffectsRender(candidate, previewClosure, before, after, warn));
+  });
+  if (globalChanged) return [...stories];
+  return stories.filter((story) => [...baseClosure([story]), ...headClosure([story])].some((file) => file !== story && changedFiles.has(file)));
+}
+
+/**
+ * What the handoff `frozen-render` rule selects for the worktree `repo` against `base`, read from git: the base's
+ * frozen story files (by the base's Storybook scheme) that `frozenAffectedStoryFiles` finds affected by the
+ * working-tree diff, untracked files included, leaving out every path in `exclude` (the session's local fixes, as
+ * the inventory leaves them out of the diff rules).
+ */
+export function selectFrozenStoryFiles(repo, base, exclude = new Set()) {
+  const { run, list, baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
+  const headFiles = new Set(readGitInventory(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean));
+  const changed = parseNameStatus(list(["diff", "--name-status", "-M", "-z", base]));
+  changed.push(...readGitInventory(repo, ["ls-files", "-z", "--others", "--exclude-standard"], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean).map((file) => ({ path: file, oldPath: null })));
+  const session = changed.filter((entry) => !exclude.has(entry.path));
+  const headText = (file) => {
+    const absolute = path.join(repo, file);
+    return existsSync(absolute) ? readFileSync(absolute, "utf8") : null;
+  };
+  const order = storyGroupOrderPath();
+  const scheme = storybookSchemeOf(order ? baseText(order) : null);
+  let candidates = [];
+  try {
+    candidates = run(["grep", "-l", "-E", FROZEN_CANDIDATE, base, "--", "*.stories.tsx", "*.stories.ts"]).split("\n").filter(Boolean)
+      .map((hit) => hit.slice(base.length + 1));
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+  const texts = baseBlobs(candidates);
+  const stories = candidates.filter((story) => {
+    const text = texts.get(story) ?? "";
+    return !isUnversionedStory(text) && (scheme.frozenTitle(text) || scheme.frozenTag(text));
+  });
+  return frozenAffectedStoryFiles({ changed: session, stories, baseFiles, headFiles, baseText, headText, baseBlobs });
 }
 
 /**
@@ -499,7 +844,9 @@ export function prepareBase({ repo, base, storyFiles, dir }) {
 /** One line per story, as the CLI prints it. */
 export function storyLine(story) {
   const repaired = story.headStoryFile ? `; head story file on both sides (compile-only repair of ${story.headStoryFile})` : "";
-  return `${story.outcome} ${story.storyId}${story.reason ? `: ${story.reason}` : ""}${repaired}${story.crop ? `; diff ${story.crop}` : ""}`;
+  const retry = story.baseRetry ? `; ${story.baseRetry.overlay ? "overlaid" : "base"} Storybook play ${story.baseRetry.verdict} with ${story.baseRetry.timeoutMs} ms` : "";
+  const main = story.baseRetry?.main ? `; clean main Storybook play ${story.baseRetry.main.verdict} with ${story.baseRetry.timeoutMs} ms` : "";
+  return `${story.outcome} ${story.storyId}${story.reason ? `: ${story.reason}` : ""}${repaired}${retry}${main}${story.crop ? `; diff ${story.crop}` : ""}`;
 }
 
 /** Playwright's chromium from the session repo, so the plugin ships no browser dependency. */
@@ -515,65 +862,34 @@ export function loadChromium(repo) {
   throw new Error(`Playwright is not installed in ${repo}; run the repo's bootstrap first`);
 }
 
-/** The verdict, reason and failure text that must match for two plays to count as the same outcome. */
-function playOutcome(render) {
-  return JSON.stringify([render.verdict, render.reason, render.failure?.type ?? null, render.failure?.message ?? null]);
-}
-
 function baseText(repo, base, file) {
   return execFileSync("git", ["-C", repo, "show", `${base}:${file}`], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
 }
 
-/** The verdict reason and failure text on one line, so each story stays one line of output. */
-function describePlay(render) {
-  return `${render.reason}${render.failure?.message ? `: ${render.failure.message.replace(WHITESPACE_RUN, " ").trim()}` : ""}`;
-}
-
-function playChange(bases, head, renders) {
-  const [base] = bases;
-  if (new Set(bases.map(playOutcome)).size > 1) {
-    return `the play's outcome differs between ${renders} and the branch matches none of them: branch ${head.verdict} (${describePlay(head)})`;
-  }
-  if (base.verdict !== head.verdict) {
-    return `play ${base.verdict} on the base, ${head.verdict} on the branch${head.verdict === "FAIL" ? ` (${describePlay(head)})` : ""}`;
-  }
-  return `the failure changed: base ${describePlay(base)}, branch ${describePlay(head)}`;
-}
-
-function saveScreenshot(out, side, id, render) {
-  mkdirSync(path.join(out, side), { recursive: true });
-  writeFileSync(path.join(out, side, `${id}.png`), render.screenshot);
-}
-
-/** The cropped side-by-side diff of two screenshots under `out/diffs`, or null when their pixels match. */
-function writeCrop(out, id, before, after) {
-  const cropped = cropDiffPng(before, after);
-  if (!cropped) {
-    return null;
-  }
-  const file = path.join(out, "diffs", `${id}.png`);
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, cropped.png);
-  return file;
-}
-
-function summarize(stories, { fileCount, out, command, inputs }) {
+function summarize(stories, { fileCount, out, command, base, head, inputs }) {
   const pick = (outcome) => stories.filter((story) => story.outcome === outcome);
-  const entry = ({ storyId: id, reason, crop }) => ({ storyId: id, reason, ...(crop ? { crop } : {}) });
+  const entry = ({ storyId: id, reason, crop, evidence, baseRetry, baseBrokenCandidate, baseBrokenReason }) =>
+    ({ storyId: id, reason, ...(crop ? { crop } : {}), ...(evidence ? { evidence } : {}), ...(baseRetry ? { baseRetry } : {}),
+      ...(baseBrokenCandidate ? { baseBrokenCandidate } : {}), ...(baseBrokenReason ? { baseBrokenReason } : {}) });
   const identical = pick(FrozenOutcome.Identical).length;
   const unstableOnBase = pick(FrozenOutcome.UnstableOnBase).map(entry);
   const sameFailure = pick(FrozenOutcome.SameFailure).map(entry);
+  const baseBroken = pick(FrozenOutcome.BaseBroken).map(entry);
   const blocking = pick(FrozenOutcome.Blocking).map(entry);
   const results = path.join(out, "results.json");
   const named = (list) => (list.length ? ` (${list.map((story) => story.storyId).join(", ")})` : "");
-  const counts = `${identical} identical, ${unstableOnBase.length} unstable on base${named(unstableOnBase)}, ${sameFailure.length} same failure${named(sameFailure)}, ${blocking.length} blocking`;
+  const counts = `${identical} identical, ${unstableOnBase.length} unstable on base${named(unstableOnBase)}, ${sameFailure.length} same failure${named(sameFailure)}, ${blocking.length} blocking${baseBroken.length ? `, ${baseBroken.length} base-broken${named(baseBroken)}` : ""}`;
   const ok = blocking.length === 0 && stories.length > 0;
   const headFiles = [...new Set(stories.map((story) => story.headStoryFile).filter(Boolean))];
   const repaired = headFiles.length ? `; head story file on both sides for ${headFiles.length} compile-only repaired story files (${headFiles.join(", ")})` : "";
   const states = stories.map((story) => story.storyId).join(",");
+  const repetitionReport = stories.flatMap(repeatedFailureLines);
   const summary = {
     ok, storyFiles: fileCount, stories: stories.length, identical, unstableOnBase, sameFailure, blocking,
-    lines: [...stories.map(storyLine), `summary: ${stories.length} stories in ${fileCount} story files: ${counts}${repaired}; results ${results}`],
+    ...(base ? { base } : {}), ...(head ? { head } : {}),
+    ...(baseBroken.length ? { baseBroken } : {}), ...(inputs ? { inputs } : {}),
+    ...(repetitionReport.length ? { repetitionReport } : {}),
+    lines: [...stories.map(storyLine), ...repetitionReport, `summary: ${stories.length} stories in ${fileCount} story files: ${counts}${repaired}; results ${results}`],
     ...(ok ? { changeLogLine: `Frozen render unchanged: all ${fileCount} story files (${stories.length} stories): ${command}: ${counts}${repaired}; states ${states}${inputs ? `; inputs ${inputs}` : ""}; ${results}` } : {}),
   };
   mkdirSync(out, { recursive: true });
@@ -592,11 +908,16 @@ function parseViewport(text) {
   return { width: Number(match[1]), height: Number(match[2]) };
 }
 
+/** Browsers rendering at once: half the cores, at most MAX_DEFAULT_WORKERS, at least one. */
+export function defaultWorkers(cores = availableParallelism()) {
+  return Math.max(1, Math.min(MAX_DEFAULT_WORKERS, Math.floor(cores / 2)));
+}
+
 async function main(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     repo: { type: "string" }, base: { type: "string" }, "base-dir": { type: "string" },
     "story-file": { type: "string", multiple: true }, out: { type: "string" }, viewport: { type: "string" }, "timeout-ms": { type: "string" },
-    now: { type: "string" }, dir: { type: "string" },
+    now: { type: "string" }, dir: { type: "string" }, workers: { type: "string" }, "cache-dir": { type: "string" }, "no-cache": { type: "boolean" },
   } });
   if (positionals[0] === "prepare-base") {
     if (!values.repo || !values.base || !values["story-file"]?.length || !values.dir || positionals.length > 1) {
@@ -609,8 +930,14 @@ async function main(argv) {
     throw new Error(`unknown command ${positionals[0]}; the only command is prepare-base`);
   }
   if (!values.repo || !values.base || !values["base-dir"] || !values["story-file"]?.length || !values.out) {
-    throw new Error("Usage: frozen-render.mjs --repo <worktree> --base <commit> --base-dir <prepared worktree> --story-file <path> [--story-file ...] --out <dir> [--viewport WxH] [--timeout-ms N] [--now <ISO time>]");
+    throw new Error("Usage: frozen-render.mjs --repo <worktree> --base <commit> --base-dir <prepared worktree> --story-file <path> [--story-file ...] --out <dir> [--viewport WxH] [--timeout-ms N] [--now <ISO time>] [--workers N] [--cache-dir <dir> | --no-cache]");
   }
+  return runOwnedFrozenComparison({ repo: values.repo, baseDir: values["base-dir"], base: values.base,
+    storyFiles: values["story-file"], out: path.resolve(values.out), ...renderOptions(values) }, { launch: chromiumLauncher(values.repo) });
+}
+
+/** The parsed `--viewport`, `--timeout-ms`, `--now`, `--workers`, `--cache-dir` and `--no-cache` values, with their defaults. */
+export function renderOptions(values) {
   const timeoutMs = values["timeout-ms"] === undefined ? DEFAULT_TIMEOUT_MS : Number(values["timeout-ms"]);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000) {
     throw new Error("--timeout-ms must be a whole number of at least 1000");
@@ -619,20 +946,26 @@ async function main(argv) {
   if (Number.isNaN(Date.parse(now))) {
     throw new Error("--now must be an ISO time, such as 2026-01-01T12:00:00.000Z");
   }
-  const viewport = parseViewport(values.viewport);
-  const chromium = loadChromium(values.repo);
-  return runOwnedFrozenComparison({ repo: values.repo, baseDir: values["base-dir"], base: values.base,
-    storyFiles: values["story-file"], out: path.resolve(values.out), viewport, timeoutMs, now },
-  { launch: () => chromium.launch({ args: [...DETERMINISTIC_CHROMIUM_ARGS], handleSIGINT: false, handleSIGTERM: false }) });
+  const workers = values.workers === undefined ? defaultWorkers() : Number(values.workers);
+  if (!Number.isInteger(workers) || workers < 1) {
+    throw new Error("--workers must be a whole number of at least 1");
+  }
+  return { viewport: parseViewport(values.viewport), timeoutMs, now, workers, cacheDir: values["no-cache"] ? null : path.resolve(values["cache-dir"] ?? defaultCacheDir()) };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+/** Launches the session repo's Chromium with the deterministic rasterizing flags. */
+export function chromiumLauncher(repo) {
+  const chromium = loadChromium(repo);
+  return () => chromium.launch({ args: [...DETERMINISTIC_CHROMIUM_ARGS], handleSIGINT: false, handleSIGTERM: false });
+}
+
+if (isEntryPoint(import.meta.url)) {
   try {
     const summary = await main(process.argv.slice(2));
     process.stdout.write(`${[...summary.lines, ...(summary.changeLogLine ? [summary.changeLogLine] : [])].join("\n")}\n`);
     process.exitCode = summary.ok ? 0 : 1;
   } catch (error) {
     process.stdout.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
-    if (process.exitCode !== 130 && process.exitCode !== 143) process.exitCode = 2;
+    if (process.exitCode !== 130 && process.exitCode !== 143) process.exitCode = scriptExitCode(error, 2);
   }
 }

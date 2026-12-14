@@ -5,6 +5,8 @@ const DEPENDENCY_FIELDS = new Set([
   "configDependencies", "packageManagerDependencies",
 ]);
 const RESOLVED_DEPENDENCY_FIELDS = new Set(["dependencies", "optionalDependencies"]);
+// Importer fields whose entries resolve packages; every other importer field is compared as written.
+const IMPORTER_RESOLVED_FIELDS = new Set(["dependencies", "devDependencies", "optionalDependencies"]);
 const PACKAGE_METADATA_FIELDS = new Map([
   ["resolution", "resolution"], ["engines", "mapping"], ["peerDependencies", "mapping"],
   ["peerDependenciesMeta", "peer-meta"], ["hasBin", "boolean"],
@@ -495,6 +497,7 @@ function rootReference(name, entry) {
 }
 
 function aliasedReference(name, version) {
+  if (version.startsWith("file:")) return { name, version };
   const target = /^((?:@[^/]+\/)?[^/@(]+)@(.+)$/.exec(version.replace(/^npm:/, ""));
   return target ? { name: target[1], version: target[2] } : { name, version };
 }
@@ -506,7 +509,7 @@ function resolvedRefs(block) {
     for (const [name, dep] of nested(category, 6)) {
       const value = entryScalar(dep);
       if (!value) throw new Error("unsupported resolved dependency scalar");
-      if (value && !value.startsWith("link:") && !value.startsWith("file:")) refs.push(aliasedReference(name, value));
+      if (!value.startsWith("link:")) refs.push(aliasedReference(name, value));
     }
   }
   return refs;
@@ -517,6 +520,7 @@ function resolvedBodyParts(block, section) {
     if (hasUnsupportedYamlReference(block)) return null;
     const edges = [];
     const metadata = [];
+    let optionalMarker = false;
     for (const [field, category] of nested(block, 4)) {
       const text = category.lines.join("\n").trimEnd();
       if (RESOLVED_DEPENDENCY_FIELDS.has(field)) {
@@ -525,10 +529,14 @@ function resolvedBodyParts(block, section) {
         edges.push(text);
       } else {
         if (!validMetadata(section, field, category)) return null;
-        metadata.push(text);
+        if (section === "snapshots" && field === "optional" && text.trimStart() === "optional: true") {
+          optionalMarker = true;
+        } else {
+          metadata.push(text);
+        }
       }
     }
-    return { edges: JSON.stringify(edges.sort()), metadata: JSON.stringify(metadata.sort()) };
+    return { edges: JSON.stringify(edges.sort()), metadata: JSON.stringify(metadata.sort()), optionalMarker };
   } catch {
     return null;
   }
@@ -543,6 +551,69 @@ function resolvedKeys(lock, ref) {
   ];
 }
 
+/** Split a pnpm peer context into whole suffix groups, preserving nested peer variants. */
+function peerVariant(version) {
+  const start = version.indexOf("(");
+  if (start < 0) return { version, groups: new Set() };
+  if (start === 0) return null;
+  const groups = new Set();
+  let depth = 0;
+  let groupStart = start;
+  for (let index = start; index < version.length; index += 1) {
+    const character = version[index];
+    if (depth === 0 && character !== "(") return null;
+    if (character === "(") depth += 1;
+    if (character === ")") depth -= 1;
+    if (depth === 0) {
+      const group = version.slice(groupStart + 1, index);
+      if (!group || groups.has(group)) return null;
+      groups.add(group);
+      groupStart = index + 1;
+    }
+  }
+  return depth === 0 ? { version: version.slice(0, start), groups } : null;
+}
+
+function declaredPeers(lock, packageKey) {
+  const block = lock.packages.get(packageKey);
+  if (!supportedMappingHeader(block)) return null;
+  try {
+    const declared = nested(block, 4).get("peerDependencies");
+    const peers = declared && mappingEntries(declared, 6);
+    return peers && [...peers.values()].every((peer) => entryScalar(peer) !== null) ? peers : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An unchanged importer specifier can re-key only the peer resolutions proven by direct manifest changes. */
+function explainedPeerVariant(oldLock, newLock, oldRoot, newRoot, directChanges) {
+  if (oldRoot.name !== newRoot.name || oldRoot.version === newRoot.version) return false;
+  const before = peerVariant(oldRoot.version);
+  const after = peerVariant(newRoot.version);
+  if (!before || !after || before.version !== after.version ||
+      !oldLock.snapshots.has(`${oldRoot.name}@${oldRoot.version}`) ||
+      !newLock.snapshots.has(`${newRoot.name}@${newRoot.version}`)) return false;
+  const packageKey = `${oldRoot.name}@${before.version}`;
+  const oldPeers = declaredPeers(oldLock, packageKey);
+  const newPeers = declaredPeers(newLock, packageKey);
+  if (!oldPeers || !newPeers) return false;
+  const removed = new Set([...before.groups].filter((group) => !after.groups.has(group)));
+  const added = new Set([...after.groups].filter((group) => !before.groups.has(group)));
+  if (removed.size + added.size === 0) return false;
+  for (const [oldPeer, newPeer] of directChanges) {
+    const name = oldPeer?.name ?? newPeer.name;
+    if (!oldPeers.has(name) || !newPeers.has(name) || (newPeer && newPeer.name !== name)) continue;
+    const oldKey = oldPeer && `${name}@${oldPeer.version}`;
+    const newKey = newPeer && `${name}@${newPeer.version}`;
+    if ((oldKey && !removed.has(oldKey)) || (newKey && !added.has(newKey))) continue;
+    if (oldKey) removed.delete(oldKey);
+    if (newKey) added.delete(newKey);
+  }
+  return removed.size + added.size === 0;
+}
+
+/** Walk each lockfile's own graph, including dependencies that disappeared from the new graph. */
 function reachable(lock, roots) {
   const seen = new Set();
   const queue = [...roots];
@@ -561,7 +632,6 @@ function reachable(lock, roots) {
 /** Name every lockfile entry whose change is not attributable to an admitted manifest dependency edit. */
 export function unexplainedLockfileEntries({ before, after, manifests }) {
   if (before === null || after === null) return ["pnpm-lock.yaml (added or removed)"];
-  const documents = (text) => text.split(/^---\s*$/m).filter((part) => part.trim());
   const oldDocuments = documents(before);
   const newDocuments = documents(after);
   if (oldDocuments.length !== newDocuments.length) return ["pnpm-lock.yaml (document count changed)"];
@@ -611,6 +681,8 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
     const oldImporter = oldLock.importers.get(importer);
     const newImporter = newLock.importers.get(importer);
     const importerAddedOrRemoved = oldLock.importers.has(importer) !== newLock.importers.has(importer);
+    const directChanges = [];
+    const peerCandidates = [];
     let matchedDependencyChange = false;
     let oldCategories;
     let newCategories;
@@ -654,6 +726,11 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
         const newDependency = importerDependency(newEntry);
         const oldRoot = rootReference(name, oldDependency);
         const newRoot = rootReference(name, newDependency);
+        if (!change && IMPORTER_RESOLVED_FIELDS.has(field) && oldRoot && newRoot &&
+            oldDependency.specifier === newDependency.specifier) {
+          peerCandidates.push({ field, name, oldRoot, newRoot });
+          continue;
+        }
         if (!change || (oldDependency?.specifier ?? null) !== change.before ||
             (newDependency?.specifier ?? null) !== change.after ||
             (oldEntry && !oldRoot) || (newEntry && !newRoot)) {
@@ -661,10 +738,19 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
           continue;
         }
         matchedDependencyChange = true;
+        if (IMPORTER_RESOLVED_FIELDS.has(field) && (oldRoot || newRoot)) directChanges.push([oldRoot, newRoot]);
         if (oldRoot) oldRoots.push(oldRoot);
         if (newRoot) newRoots.push(newRoot);
       }
       if (changedEntries.length === 0) unexplained.push(`importers/${importer}/${field}`);
+    }
+    for (const { field, name, oldRoot, newRoot } of peerCandidates) {
+      if (directChanges.length > 0 && explainedPeerVariant(oldLock, newLock, oldRoot, newRoot, directChanges)) {
+        oldRoots.push(oldRoot);
+        newRoots.push(newRoot);
+      } else {
+        unexplained.push(`importers/${importer}/${field}/${name}`);
+      }
     }
     if (importerAddedOrRemoved && !matchedDependencyChange) unexplained.push(`importers/${importer}`);
     if (!supportedMappingHeader(oldImporter) || !supportedMappingHeader(newImporter) ||
@@ -681,8 +767,11 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
       if (!same(oldEntry, newEntry)) {
         const oldParts = oldEntry ? resolvedBodyParts(oldEntry, section) : null;
         const newParts = newEntry ? resolvedBodyParts(newEntry, section) : null;
-        const sameKeyUnexplained = oldEntry && newEntry &&
-          (oldParts?.metadata !== newParts?.metadata || oldParts?.edges === newParts?.edges);
+        // A reachable snapshot can gain or lose pnpm's optional marker independently of its dependency edges.
+        const sameEdges = oldParts?.edges === newParts?.edges;
+        const markerChanged = oldParts?.optionalMarker !== newParts?.optionalMarker;
+        const sameKeyUnexplained = oldParts && newParts &&
+          (oldParts.metadata !== newParts.metadata || (sameEdges && !markerChanged));
         if (!supportedMappingHeader(oldEntry) || !supportedMappingHeader(newEntry) ||
             oldEntry && !oldParts || newEntry && !newParts ||
             !explainedResolved.has(`${section}/${key}`) || sameKeyUnexplained) {
@@ -707,4 +796,99 @@ function unexplainedDocumentEntries({ before, after, manifests }) {
     }
   }
   return [...new Set(unexplained)].sort();
+}
+
+/**
+ * Whether the lockfile change from `before` to `after` changes anything the importers in `roots` (lockfile-relative
+ * importer paths) resolve: a resolved version, a patch, a package or snapshot body or a
+ * lockfile setting, reached directly, through workspace links or transitively. A specifier rewrite or an added
+ * workspace link changes nothing. An added or removed lockfile, an unreadable shape or no roots counts as a change.
+ */
+export function lockfileChangesImporterResolution(before, after, roots, { warn = console.warn } = {}) {
+  if (before === null || after === null || roots.length === 0) return true;
+  try {
+    const oldDocuments = documents(before);
+    const newDocuments = documents(after);
+    if (oldDocuments.length !== newDocuments.length) return true;
+    const warnings = new Set();
+    let changed = false;
+    for (const [index, text] of oldDocuments.entries()) {
+      const compare = input => importerResolution(input, roots, { warn: message => warnings.add(`document ${index + 1}: ${message}`) });
+      if (compare(text) !== compare(newDocuments[index])) changed = true;
+    }
+    for (const warning of warnings) warn(warning);
+    return changed;
+  } catch {
+    return true;
+  }
+}
+
+/** One lockfile document's resolution for `roots`, as one comparable string; throws on a shape it cannot read. */
+export function importerResolution(text, roots, { warn = console.warn, localFile = () => {} } = {}) {
+  const lock = parseLock(text);
+  const parts = ["lockfileVersion", "settings"].map(field => `${field} ${rawBlock(lock.sections.get(field))}`);
+  const patchBlock = lock.sections.get("patchedDependencies");
+  const supportedPatches = supportedMappingHeader(patchBlock);
+  if (!supportedPatches) {
+    warn("PNPM_PATCH_MAPPING_UNKNOWN: comparing the raw patchedDependencies block");
+    parts.push("patchedDependencies " + rawBlock(patchBlock));
+  }
+  const patches = supportedPatches ? nested(patchBlock, 2) : new Map();
+  const refs = [];
+  const seenImporters = new Set();
+  const importers = roots.filter((root) => lock.importers.has(root));
+  for (let index = 0; index < importers.length; index++) {
+    const importer = importers[index];
+    if (seenImporters.has(importer)) continue;
+    seenImporters.add(importer);
+    for (const [field, category] of nested(lock.importers.get(importer), 4)) {
+      if (!IMPORTER_RESOLVED_FIELDS.has(field)) {
+        parts.push(`importer ${importer} ${field} ${rawBlock(category)}`);
+        continue;
+      }
+      for (const [name, block] of nested(category, 6)) {
+        const entry = importerDependency(block);
+        if (!entry) throw new Error(`unsupported importer dependency ${importer} ${name}`);
+        if (entry.version.startsWith("link:")) {
+          const target = path.posix.normalize(path.posix.join(importer, entry.version.slice("link:".length)));
+          if (lock.importers.has(target)) importers.push(target);
+          continue;
+        }
+        const ref = rootReference(name, entry);
+        if (!ref) throw new Error(`unsupported importer alias ${importer} ${name}`);
+        parts.push(`importer ${importer} ${field} ${name} ${entry.version}`);
+        refs.push(ref);
+      }
+    }
+  }
+  const seen = new Set();
+  for (let index = 0; index < refs.length; index++) {
+    const ref = refs[index];
+    if (ref.version.startsWith("file:")) localFile(ref.version.slice("file:".length).split("(")[0]);
+    // pnpm keys a patch by package or package@version, outside the package and
+    // snapshot maps. Only include patches a reachable reference can use.
+    for (const patch of [ref.name, `${ref.name}@${ref.version.split("(")[0]}`]) {
+      if (patches.has(patch)) parts.push(`patch ${patch} ${rawBlock(patches.get(patch))}`);
+    }
+    const keys = resolvedKeys(lock, ref);
+    if (keys.length === 0) parts.push(`unresolved ${ref.name}@${ref.version}`);
+    for (const [section, key] of keys) {
+      const id = `${section}/${key}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const block = lock[section].get(key);
+      parts.push(`${id} ${rawBlock(block)}`);
+      refs.push(...resolvedRefs(block));
+    }
+  }
+  return [...new Set(parts)].sort().join("\n");
+}
+
+function documents(text) {
+  return text.split(/^---\s*$/m).filter((part) => part.trim());
+}
+
+/** A block's meaningful lines, so blank lines and trailing spaces between entries never count as a change. */
+function rawBlock(block) {
+  return block ? JSON.stringify(block.lines.map((line) => line.trimEnd()).filter((line) => line.trim() && !line.trimStart().startsWith("#"))) : "absent";
 }

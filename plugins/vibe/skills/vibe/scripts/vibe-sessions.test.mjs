@@ -1,17 +1,29 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { git, mainSyncAdmission, mainSyncRecipeFiles, makeCheckout, makeHome, runNode } from "./test-fixtures.mjs";
-import { LoadBasis, loadedSkillEvidence } from "./loaded-skill.mjs";
+import { bindProvider, git, mainSyncAdmission, mainSyncRecipeFiles, makeCheckout, makeHome,
+  runNode as runFixtureNode } from "./test-fixtures.mjs";
+import { readAssembled } from "./skill-split.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+
+const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "vibe-sessions.mjs");
 const PLUGIN_ROOT = path.resolve(path.dirname(SCRIPT), "..", "..", "..");
 const FLAG_KEYS = path.join(path.dirname(fileURLToPath(import.meta.url)), "flag-keys.mjs");
 const SPACED_CHECKOUT = ["Documents", "Closedloop.ai - Active Work", "symphony-alpha"];
 const OPERATOR_ARGS = ["--operator-id", "user-operator", "--operator-email", "operator@example.com", "--operator-name", "Sample Operator"];
+
+// The fixture runs sessions with the ClosedLoop provider bound; the generic tests pass `GENERIC` to run with none.
+const GENERIC = { CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
+// They run from the home folder, outside every checkout, so the remembered checkout is the one found.
+function runNode(script, args, home, extraEnv = {}, input, options = {}) {
+  return runFixtureNode(script, args, home, extraEnv, input, { cwd: home, ...options });
+}
 
 function rememberRepo(home, repo) {
   const dir = path.join(home, ".codex", "vibe");
@@ -62,6 +74,19 @@ test("repo, list, and new use the remembered checkout, including a path with spa
     listed.json.sessions.map((session) => [session.slug, session.localFixes]),
     [["board-chips", []]]
   );
+});
+
+test("the working directory's checkout wins over the remembered one, and a worktree names its main checkout", (t) => {
+  const { root, home, checkout } = setup(t);
+  const other = path.join(root, "elsewhere", "widgets");
+  makeCheckout({ root, home, checkout: other });
+  rememberRepo(home, checkout);
+  assert.equal(runNode(SCRIPT, ["repo"], home, {}, undefined, { cwd: path.join(other) }).json.repo, other);
+  const worktree = path.join(other, ".claude", "worktrees", "side");
+  git(other, ["worktree", "add", "-q", "-b", "side", worktree], home);
+  assert.equal(runNode(SCRIPT, ["repo"], home, {}, undefined, { cwd: worktree }).json.repo, other);
+  assert.equal(runNode(SCRIPT, ["repo", "--repo", checkout], home, {}, undefined, { cwd: other }).json.repo, checkout);
+  assert.equal(runNode(SCRIPT, ["repo"], home).json.repo, checkout);
 });
 
 test("--repo wins over the remembered checkout", (t) => {
@@ -125,7 +150,7 @@ test("local-fix rejects paths outside the worktree and missing inputs", (t) => {
     [["--ticket", "ISS-1", "--path", "../outside.ts"], /relative to the worktree/],
     [["--ticket", "ISS-1"], /--path is required/],
     [["--path", "scripts/a.sh"], /--ticket is required/],
-    [["--ticket", "not a slug", "--path", "scripts/a.sh"], /ClosedLoop slug/],
+    [["--ticket", "not a slug", "--path", "scripts/a.sh"], /tracker slug/],
   ];
   for (const [args, message] of cases) {
     const result = runNode(SCRIPT, ["local-fix", "--worktree", worktree, ...args], home);
@@ -168,12 +193,12 @@ function writeJson(file, value) {
   writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
 }
 
-test("new requires a seeded or blank mode and records the branch's Vercel URLs", (t) => {
+test("new defaults to blank mode and records the branch's Vercel URLs", (t) => {
   const { home, checkout } = setup(t);
   rememberRepo(home, checkout);
   const missing = runNode(SCRIPT, ["new", "--slug", "no-mode", "--summary", "x", ...OPERATOR_ARGS], home);
-  assert.equal(missing.status, 1);
-  assert.match(missing.json.error, /--mode is required/);
+  assert.equal(missing.status, 0, missing.json.error);
+  assert.equal(missing.json.session.mode, "blank");
   const wrong = runNode(
     SCRIPT,
     ["new", "--slug", "wrong-mode", "--summary", "x", "--mode", "local", ...OPERATOR_ARGS],
@@ -229,8 +254,8 @@ test("a session started from ISS-12820 binds that issue as its live ticket", (t)
   assert.equal(prd.json.session.ticket, "PRD-729");
   assert.equal(prd.json.session.liveTicket, null);
 
-  const skill = readFileSync(path.join(path.dirname(SCRIPT), "..", "SKILL.md"), "utf8");
-  const ticketWorker = readFileSync(path.join(path.dirname(SCRIPT), "..", "..", "..", "agents", "vibe-ticket-worker.md"), "utf8");
+  const skill = readAssembled(path.join(path.dirname(SCRIPT), "..", "SKILL.md"));
+  const ticketWorker = readAssembled(path.join(path.dirname(SCRIPT), "..", "..", "..", "agents", "vibe-ticket-worker.md"));
   assert.match(skill, /When the returned\s+`session\.liveTicket` is the originating issue,[\s\S]*do not dispatch\s+`vibe-ticket-worker`[\s\S]*never queue `create` mode/);
   assert.match(skill, /liveTicketCreatedBySession[\s\S]*leave the bound ticket's status and owner untouched/);
   assert.doesNotMatch(skill, /`vibe-ticket-worker` in `bind` mode/);
@@ -273,22 +298,29 @@ test("new records the person running the session and refuses to start without th
   assert.deepEqual(nameless.json.session.operator, { id: "user-second", email: "second+08252026@example.com", name: null });
 });
 
-test("new refuses while this conversation's plugin check is outdated and unanswered, and records the answer once given", (t) => {
+test("new warns, records and starts while this conversation's plugin check is outdated and unanswered, and records the answer once given", (t) => {
   const { home, checkout } = setup(t);
   rememberRepo(home, checkout);
   const env = { CLAUDE_CODE_SESSION_ID: "conversation-version", CODEX_THREAD_ID: "" };
   const startup = path.join(home, ".codex", "vibe", "plugin-version", "conversation-version.json");
-  const outdated = { status: "outdated", versions: "vibe: you have 1.0.84, the latest is 1.0.85", outdated: [{ harness: "codex", plugin: "vibe", installed: "1.0.84", latest: "1.0.85" }] };
+  bindProvider(home, { conversation: "conversation-version" });
+  const { provider } = JSON.parse(readFileSync(startup, "utf8"));
+  const outdated = { provider, status: "outdated", versions: "vibe: you have 1.0.84, the latest is 1.0.85", outdated: [{ harness: "codex", plugin: "vibe", installed: "1.0.84", latest: "1.0.85" }] };
   writeJson(startup, outdated);
   const args = ["new", "--slug", "version-gate", "--summary", "x", "--mode", "blank", ...OPERATOR_ARGS];
-  const refused = runNode(SCRIPT, args, home, env);
-  assert.equal(refused.status, 1);
-  assert.match(refused.json.error, /plugins are outdated \(vibe: you have 1\.0\.84, the latest is 1\.0\.85\) and the person has not chosen to update or to proceed/);
-  assert.equal(git(checkout, ["branch", "--list", "vibe/version-gate"], home), "", "a refused start creates nothing");
+  const unchosen = runNode(SCRIPT, args, home, env);
+  assert.equal(unchosen.status, 0, unchosen.stderr);
+  assert.match(unchosen.stderr, /^Warning \[SESSION_VERSION_UNCHOSEN\]: session version-gate starts while plugins are outdated \(vibe: you have 1\.0\.84, the latest is 1\.0\.85\) and the person has not chosen to update or to proceed\. Suggested route: ask the person/m);
+  assert.match(unchosen.stderr, /^VIBE_POLICY_ADVISORY \{"code":"SESSION_VERSION_UNCHOSEN".*"recorded":true\}$/m);
+  assert.notEqual(git(checkout, ["branch", "--list", "vibe/version-gate"], home), "", "the session starts");
+  const unchosenRecord = JSON.parse(readFileSync(recordFile(unchosen.json.session.worktree, home), "utf8"));
+  assert.equal(unchosenRecord.pluginVersion, undefined, "an unanswered check is never adopted onto the session as its answer");
+  assert.equal(unchosenRecord.provider.state, "bound");
 
   writeJson(startup, { ...outdated, loadedSkill: loadedSkillEvidence("conversation-version", "claude", PLUGIN_ROOT, "vibe", LoadBasis.HookObserved),
     choice: { choice: "proceed", by: "person", acceptedWorseResults: true } });
-  const created = runNode(SCRIPT, args, home, env);
+  const created = runNode(SCRIPT, [...args.slice(0, 2), "version-chosen", ...args.slice(3)], home, env);
+  assert.doesNotMatch(created.stderr, /SESSION_VERSION_UNCHOSEN/);
   assert.equal(created.status, 0, created.stderr);
   const record = JSON.parse(readFileSync(recordFile(created.json.session.worktree, home), "utf8"));
   assert.equal(record.pluginVersion.choice.choice, "proceed");
@@ -368,8 +400,8 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   assert.equal(alias.json.session.liveTicket, "ISS-11");
   const bad = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ticket 11"], home);
   assert.equal(bad.status, 1);
-
-  // A record written before the live ticket existed.
+  let listed = runNode(SCRIPT, ["list"], home);
+  assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
   const file = recordFile(worktree, home);
   const legacy = JSON.parse(readFileSync(file, "utf8"));
   for (const key of ["liveTicket", "mode", "vercel", "flagSnapshot", "codexSessions"]) {
@@ -377,10 +409,9 @@ test("touch records the live ticket, accepts the old --handoff-ticket name, and 
   }
   legacy.handoffTicket = "ISS-12";
   writeFileSync(file, JSON.stringify(legacy));
-  const listed = runNode(SCRIPT, ["list"], home);
+  listed = runNode(SCRIPT, ["list"], home);
   assert.equal(listed.json.sessions[0].liveTicket, "ISS-12");
-  assert.equal(listed.json.sessions[0].mode, null);
-  assert.equal(listed.json.sessions[0].vercel.appUrl, "https://app-stage-git-vibe-live-ticket.preview.closedloop-stage.ai");
+  assert.deepEqual([listed.json.sessions[0].mode, listed.json.sessions[0].vercel], [null, null]);
   const touched = runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "again"], home);
   assert.equal(touched.json.session.liveTicket, "ISS-12");
   assert.equal("handoffTicket" in JSON.parse(readFileSync(file, "utf8")), false);
@@ -752,10 +783,10 @@ test("dispatch-inputs writes the request workflow's inputs with a fresh request 
   assert.equal(seededInputs.person_email, "operator@example.com");
   assert.equal("clerk_org_id" in seededInputs, false);
 
-  const badOrgChoice = runNode(SCRIPT, ["touch", "--worktree", worktree, "--clerk-org-id", "Acme"], home);
+  const badOrgChoice = runNode(SCRIPT, ["touch", "--worktree", worktree, "--environment-org", "Acme"], home);
   assert.equal(badOrgChoice.status, 1);
   assert.match(badOrgChoice.json.error, /org_/);
-  runNode(SCRIPT, ["touch", "--worktree", worktree, "--clerk-org-id", "org_2abc"], home);
+  runNode(SCRIPT, ["touch", "--worktree", worktree, "--environment-org", "org_2abc"], home);
   const chosenOrg = request(["--person-email", "operator@example.com"]);
   assert.equal(chosenOrg.status, 0, chosenOrg.stderr);
   const chosenInputs = JSON.parse(readFileSync(out, "utf8"));
@@ -814,10 +845,13 @@ test("desktop-auth saves the profile's auth claim and every later request sends 
     gatewayId: "gw-1",
   });
 
+  // The option's earlier name still records the org.
   runNode(SCRIPT, ["touch", "--worktree", worktree, "--clerk-org-id", "org_2abc"], home);
+  const stored = JSON.parse(readFileSync(path.join(git(worktree, ["rev-parse", "--absolute-git-dir"], home), "vibe-session.json"), "utf8"));
+  assert.deepEqual([stored.environmentOrgId, stored.clerkOrgId], ["org_2abc", "org_2abc"], "an older vibe still reads the org under its earlier field");
   const blankOrg = request(["--person-email", "operator@example.com"]);
   assert.equal(blankOrg.status, 1);
-  assert.match(blankOrg.json.error, /Clerk org is only sent for a seeded session/);
+  assert.match(blankOrg.json.error, /environment org is only sent for a seeded session/);
 
   runNode(SCRIPT, ["touch", "--worktree", worktree, "--mode", "seeded"], home);
   const seeded = request(["--person-email", "operator@example.com"]);
@@ -986,7 +1020,7 @@ test("desktop-launched records the running launch and its Desktop tab URL, and d
   assert.deepEqual([open.json.running, open.json.url], [true, bridgeUrl(51229, BRIDGE_TOKEN_B)]);
 
   const sections = runNode(SCRIPT, ["ticket-sections", "--worktree", worktree], home);
-  assert.equal(sections.status, 0, sections.stderr);
+  assert.equal(sections.status, 0, JSON.stringify(sections.json));
   assert.equal(sections.json.markdown.includes(BRIDGE_TOKEN_B), false);
 
   runNode(SCRIPT, ["desktop-launched", "--worktree", worktree, "--pid", String(exitedPid()), "--log", log], home);
@@ -1099,4 +1133,175 @@ test("link builds the person's story and page links from the session record, and
     assert.equal(refused.status, 1, JSON.stringify(args));
     assert.match(refused.json.error, message);
   }
+});
+
+// ISS-13834: writers on claude-plugins tickets ran `new --worktree <claude-plugins path>` and
+// got a symphony-alpha session from the remembered checkout (ISS-13773, ISS-13846).
+const PLUGINS_REMOTE = "git@github.com:closedloop-ai/claude-plugins.git";
+
+function pluginsCheckout(root, home) {
+  const checkout = path.join(root, "Source", "claude-plugins");
+  makeCheckout({ root, home, checkout, remoteUrl: PLUGINS_REMOTE });
+  return checkout;
+}
+
+test("new derives the repository from a --worktree path in a different repository than the remembered checkout", (t) => {
+  const { root, home, checkout } = setup(t);
+  rememberRepo(home, checkout);
+  const plugins = pluginsCheckout(root, home);
+  const requested = path.join(plugins, ".claude", "worktrees", "vibe-nested-slot");
+  const created = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot",
+    "--worktree", requested, ...OPERATOR_ARGS], home);
+  assert.equal(created.status, 0, created.stderr || JSON.stringify(created.json));
+  assert.equal(created.json.session.worktree, requested);
+  assert.deepEqual([created.json.session.mode, created.json.session.vercel], [null, null]);
+  assert.equal(git(requested, ["config", "--get", "remote.origin.url"], home), PLUGINS_REMOTE);
+  assert.equal(existsSync(path.join(checkout, ".claude", "worktrees", "vibe-nested-slot")), false);
+  assert.equal(git(checkout, ["branch", "--list", "vibe/nested-slot"], home), "");
+});
+
+test("new refuses when --repo and the --worktree path name different repositories", (t) => {
+  const { root, home, checkout } = setup(t);
+  const plugins = pluginsCheckout(root, home);
+  const requested = path.join(plugins, ".claude", "worktrees", "vibe-nested-slot");
+  const refused = runNode(SCRIPT, ["new", "--repo", checkout, "--slug", "nested-slot", "--summary", "Nested slot",
+    "--mode", "blank", "--worktree", requested, ...OPERATOR_ARGS], home);
+  assert.equal(refused.status, 1);
+  assert.match(refused.json.error, /--repo .*symphony-alpha.* and --worktree .*claude-plugins.* are different repositories/s);
+  assert.equal(existsSync(requested), false);
+  assert.equal(existsSync(path.join(checkout, ".claude", "worktrees", "vibe-nested-slot")), false);
+});
+
+test("new refuses a --worktree that is not this slug's session path under a checkout", (t) => {
+  const { root, home, checkout } = setup(t);
+  rememberRepo(home, checkout);
+  const plugins = pluginsCheckout(root, home);
+  const otherSlug = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot", "--mode", "blank",
+    "--worktree", path.join(plugins, ".claude", "worktrees", "vibe-another"), ...OPERATOR_ARGS], home);
+  assert.equal(otherSlug.status, 1);
+  assert.match(otherSlug.json.error, /vibe-nested-slot/);
+  const nowhere = runNode(SCRIPT, ["new", "--slug", "nested-slot", "--summary", "Nested slot", "--mode", "blank",
+    "--worktree", path.join(root, "loose", ".claude", "worktrees", "vibe-nested-slot"), ...OPERATOR_ARGS], home);
+  assert.equal(nowhere.status, 1);
+  assert.match(nowhere.json.error, /not inside a git checkout/);
+});
+
+test("touch records a fleet unit's member tickets, only ever adding, and refuses a non-slug (ISS-13924)", (t) => {
+  const { home, worktree } = newSession(t, "unit-members");
+  assert.equal(runNode(SCRIPT, ["show", "--worktree", worktree], home).json.session.memberTickets, undefined);
+  const touched = runNode(SCRIPT, ["touch", "--worktree", worktree, "--member-ticket", "ISS-124", "--member-ticket", "ISS-125"], home);
+  assert.deepEqual(touched.json.session.memberTickets, ["ISS-124", "ISS-125"]);
+  runNode(SCRIPT, ["touch", "--worktree", worktree, "--member-ticket", "ISS-124", "--member-ticket", "ISS-126"], home);
+  runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "kept"], home);
+  assert.deepEqual(runNode(SCRIPT, ["show", "--worktree", worktree], home).json.session.memberTickets, ["ISS-124", "ISS-125", "ISS-126"]);
+  assert.notEqual(runNode(SCRIPT, ["touch", "--worktree", worktree, "--member-ticket", "iss-1"], home).status, 0);
+});
+
+test("with no provider bound a session has no hosted environment or tracker, and its operator is the GitHub user", (t) => {
+  const { root, home, checkout } = setup(t);
+  rememberRepo(home, checkout);
+  git(checkout, ["config", "user.email", "dev@example.com"], home);
+  const dir = path.join(root, "gh-user");
+  mkdirSync(dir);
+  const log = path.join(dir, "calls.log");
+  writeFileSync(path.join(dir, "gh"), `#!/bin/sh\necho "$*" >> "${log}"\n[ "$1 $2" = "api user" ] && printf '{"login":"dev-one","name":"Dev One"}'\nexit 0\n`,
+    { mode: 0o755 });
+  const env = { ...GENERIC, PATH: `${dir}${path.delimiter}${process.env.PATH}` };
+
+  const seeded = runNode(SCRIPT, ["new", "--slug", "plain", "--summary", "Plain", "--mode", "seeded"], home, env);
+  assert.equal(seeded.status, 1);
+  assert.match(seeded.json.error, /--mode needs a hosted environment/);
+
+  const created = runNode(SCRIPT, ["new", "--slug", "plain", "--summary", "Plain", "--ticket", "ISS-7"], home, env);
+  assert.equal(created.status, 0, JSON.stringify(created.json));
+  const { session } = created.json;
+  assert.equal(session.mode, null);
+  assert.equal(session.vercel, null);
+  assert.equal(session.liveTicket, null, "no tracker binds a live ticket");
+  assert.deepEqual(session.operator, { id: "dev-one", email: "dev@example.com", name: "Dev One" });
+  const worktree = session.worktree;
+  assert.equal(JSON.parse(readFileSync(recordFile(worktree, home), "utf8")).provider, undefined);
+  const exclude = path.join(git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"], home).trim(), "info", "exclude");
+  assert.ok(readFileSync(exclude, "utf8").split("\n").includes("/.claude/worktrees/"), "a repository that does not ignore session worktrees excludes them locally");
+  assert.equal(git(checkout, ["status", "--porcelain"], home).trim(), "", "the checkout never shows the session worktree");
+
+  const ticket = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-ticket", "ISS-7"], home, env);
+  assert.equal(ticket.status, 1);
+  assert.match(ticket.json.error, /--live-ticket needs a bound provider with tickets/);
+  const plan = runNode(SCRIPT, ["touch", "--worktree", worktree, "--live-plan", "PLN-7"], home, env);
+  assert.match(plan.json.error, /--live-plan needs a bound provider with plans/);
+  const org = runNode(SCRIPT, ["touch", "--worktree", worktree, "--environment-org", "org_2abc"], home, env);
+  assert.match(org.json.error, /needs a hosted environment/);
+
+  const fix = runNode(SCRIPT, ["local-fix", "--worktree", worktree, "--ticket", "#12", "--path", "scripts/a.sh"], home, env);
+  assert.equal(fix.status, 0, fix.stderr);
+  assert.deepEqual(fix.json.session.localFixes.map((entry) => entry.ticket), ["#12"]);
+  const spaced = runNode(SCRIPT, ["local-fix", "--worktree", worktree, "--ticket", "a bug", "--path", "scripts/a.sh"], home, env);
+  assert.match(spaced.json.error, /reference without spaces/);
+
+  const out = path.join(root, "inputs.json");
+  const request = runNode(SCRIPT, ["dispatch-inputs", "--worktree", worktree, "--out", out], home, env);
+  assert.equal(request.status, 1);
+  assert.match(request.json.error, /no hosted environment/);
+  assert.equal(existsSync(out), false);
+
+  const sections = runNode(SCRIPT, ["ticket-sections", "--worktree", worktree], home, env);
+  assert.equal(sections.status, 0, JSON.stringify(sections.json));
+
+  git(worktree, ["push", "--quiet", "-u", "origin", "vibe/plain"], home);
+  const done = runNode(SCRIPT, ["discard", "--worktree", worktree, "--confirm"], home, env);
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(done.json.schemaCleanupRequested, false);
+  assert.equal(done.json.remoteBranchDeleted, true);
+  assert.equal(readFileSync(log, "utf8").includes("workflow run"), false, "no cleanup workflow is requested without a recipe");
+});
+
+test("a bound tracker still requires the operator from its user lookup", (t) => {
+  const { home, checkout } = setup(t);
+  rememberRepo(home, checkout);
+  const refused = runNode(SCRIPT, ["new", "--slug", "needs-operator", "--summary", "x", "--mode", "blank"], home);
+  assert.equal(refused.status, 1);
+  assert.match(refused.json.error, /--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup/);
+});
+
+test("new warns, records and starts unbound while this chat's check left the installed provider unprobed, and starts bound once the check binds", (t) => {
+  const { home, checkout } = setup(t);
+  rememberRepo(home, checkout);
+  const env = bindProvider(home, { conversation: "conversation-unprobed" });
+  const startup = path.join(home, ".codex", "vibe", "plugin-version", "conversation-unprobed.json");
+  const bound = JSON.parse(readFileSync(startup, "utf8"));
+  writeJson(startup, { ...bound, provider: { state: "unprobed", name: "vibe-closedloop-provider", capabilities: [] } });
+  const args = ["new", "--slug", "unprobed-gate", "--summary", "x", "--mode", "blank", ...OPERATOR_ARGS];
+  const unprobed = runNode(SCRIPT, args.filter((arg) => arg !== "--mode" && arg !== "blank"), home, env);
+  assert.equal(unprobed.status, 0, JSON.stringify(unprobed.json) + unprobed.stderr);
+  assert.equal(unprobed.json.session.mode, null, "an unbound session has no hosted recipe, so it takes no data mode");
+  assert.match(unprobed.stderr, /^Warning \[SESSION_PROVIDER_UNPROBED\]: session unprobed-gate starts unbound from vibe-closedloop-provider: the plugin version check ran without connection states; make the calls it named and run it again first\. Suggested route: run plugin-version\.mjs check/m);
+  assert.match(unprobed.stderr, /^VIBE_POLICY_ADVISORY \{"code":"SESSION_PROVIDER_UNPROBED".*"recorded":true\}$/m);
+  const started = unprobed.json.session.worktree;
+  assert.notEqual(git(checkout, ["branch", "--list", "vibe/unprobed-gate"], home), "", "the session starts");
+  assert.equal(JSON.parse(readFileSync(recordFile(started, home), "utf8")).provider.state, "none", "an unprobed binding is never saved on the session");
+  const shown = runNode(SCRIPT, ["show", "--worktree", started], home, env);
+  assert.equal(shown.status, 0, shown.stderr);
+  const touched = runNode(SCRIPT, ["touch", "--worktree", started, "--summary", "still usable"], home, env);
+  assert.equal(touched.status, 0, touched.stderr);
+  assert.equal(touched.json.session.summary, "still usable");
+  writeJson(startup, bound);
+  const created = runNode(SCRIPT, [...args.slice(0, 2), "unprobed-bound", ...args.slice(3)], home, env);
+  assert.equal(created.status, 0, created.stderr);
+  assert.equal(JSON.parse(readFileSync(recordFile(created.json.session.worktree, home), "utf8")).provider.state, "bound");
+});
+
+test("a recorded scope change marks the pull request body stale until the refreshed body is saved", (t) => {
+  const { home, worktree } = newSession(t, "body-stale");
+  const marked = runNode(SCRIPT, ["touch", "--worktree", worktree, "--body-stale", "operator ruling: two more items join"], home).json.session;
+  assert.equal(marked.prBodyStale.reason, "operator ruling: two more items join");
+  assert.match(marked.prBodyStale.at, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--summary", "kept"], home).json.session.prBodyStale.reason, "operator ruling: two more items join");
+  for (const args of [["--body-stale", " "], ["--body-stale", "x", "--body-refreshed"]]) {
+    const result = runNode(SCRIPT, ["touch", "--worktree", worktree, ...args], home);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.json.session.prBodyStale.reason);
+    assertPolicyAdvisory(result.stderr, "PR_BODY_SCOPE_UNVERIFIED", /marker has no scope reason or also requests a refresh/, /clear the marker after refreshing/);
+  }
+  assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--body-refreshed"], home).json.session.prBodyStale, undefined);
 });

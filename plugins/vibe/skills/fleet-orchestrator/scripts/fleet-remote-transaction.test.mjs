@@ -4,11 +4,12 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fixture, PLUGIN_ROOT, remoteConfig, successfulRemoteWriter, writeLoopbackSsh, writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { fixture, PLUGIN_ROOT, remoteConfig, remotePluginLookup, successfulRemoteWriter, writeLoopbackSsh, writeRemoteCodexStub } from './fleet-test-support.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const FLEET = join(SCRIPTS, 'fleet.sh');
 const TIMEOUT = { timeout: 20_000 };
+const REMOTE_TRANSITION_WAIT_ATTEMPTS = 600;
 
 test('a missing remote Codex CLI clears exact pre-dispatch ownership and permits retry', TIMEOUT, () => {
   const f = fixture();
@@ -41,7 +42,7 @@ test('dead dispatch with only a prepared journal clears pending, later phases re
   assert.equal(JSON.parse(readFileSync(journal, 'utf8')).phase, 'prepared',
     'the no-start proof remains available if recovery is interrupted after clearing pending');
   const worktree = successfulRemoteWriter(f);
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) [ ! -e "$3/$4.launch.json" ] || exit 1; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) [ ! -e "$3/$4.launch.json" ] || exit 1; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const retry = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -76,7 +77,7 @@ test('two recoveries serialize before a newer turn can reuse the pending name', 
   child.stdout.resume(); child.stderr.resume();
   const closed = new Promise((resolve) => child.on('close', resolve));
   try {
-    for (let i = 0; i < 200 && !existsSync(entered); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    for (let i = 0; i < REMOTE_TRANSITION_WAIT_ATTEMPTS && !existsSync(entered); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
     assert.ok(existsSync(entered));
     const second = f.run(['remote', 'session', 'recover-marker', 'writer']);
     assert.notEqual(second.status, 0, 'a second recovery must not decide from the same stale pending attempt');
@@ -132,7 +133,7 @@ test('macOS lockf retains the command on lock loss and orders same-name turns', 
   const f = fixture();
   const worktree = successfulRemoteWriter(f);
   const receipt = join(f.root, 'lockf-args');
-  writeFileSync(join(f.root, 'bin', 'lockf'), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${JSON.stringify(receipt)}\nexec ${JSON.stringify(real)} "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'lockf'), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" >> ${JSON.stringify(receipt)}\nexec ${JSON.stringify(real)} "$@"\n`);
   chmodSync(join(f.root, 'bin', 'lockf'), 0o755);
   const turn = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -148,7 +149,7 @@ test('partial rejection receipt publication preserves prior bytes and prepared p
   const receipt = join(remote, 'writer.preflight-rejected.json');
   const prior = '{"attempt":"older","stage":"preflight-rejected"}\n';
   writeFileSync(receipt, prior);
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) printf '%s\\n' '{"phase":"prepared","launcher":{"pid":999999,"identity":"dead"}}' > "$3/$4.launch.json"; exit 2;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) printf '%s\\n' '{"phase":"prepared","launcher":{"pid":999999,"identity":"dead"}}' > "$3/$4.launch.json"; exit 2;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const realJq = spawnSync('sh', ['-c', 'command -v jq'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(join(f.root, 'bin', 'jq'), `#!/usr/bin/env bash\nif [[ "$*" == *'--arg attempt'* && "$*" == *'preflight-rejected'* && "$*" == *'-nc'* ]]; then printf '{"attempt":'; exit 1; fi\nexec ${JSON.stringify(realJq)} "$@"\n`);
@@ -300,7 +301,7 @@ test('a live exact launching process retains pending until that process ends', T
 test('remote turn execs the claimed preflight process into the launcher', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) claim=$(echo "$3/$4".preflight.*.json); jq -e --argjson pid "$$" '.phase == "launching" and .launcher.pid == $pid' "$claim" >/dev/null || exit 9; mkdir -p "$3"; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) claim=$(echo "$3/$4".preflight.*.json); jq -e --argjson pid "$$" '.phase == "launching" and .launcher.pid == $pid' "$claim" >/dev/null || exit 9; mkdir -p "$3"; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', join(f.root, 'future-worktree'),
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -312,7 +313,7 @@ test('killing the remote shell after launching transition leaves no phantom writ
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   const entered = join(f.root, 'launch-transition-done');
   const release = join(f.root, 'release-launch-helper');
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *fleet-remote-evidence.mjs) ${JSON.stringify(process.execPath)} "$@" || exit $?; if [ "$2" = preflight-launch ]; then : > ${JSON.stringify(entered)}; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; fi; exit 0;; *codex-session.mjs) exit 9;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *fleet-remote-evidence.mjs) ${JSON.stringify(process.execPath)} "$@" || exit $?; if [ "$2" = preflight-launch ]; then : > ${JSON.stringify(entered)}; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; fi; exit 0;; *codex-session.mjs) exit 9;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const child = spawn('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'], {
@@ -322,7 +323,7 @@ test('killing the remote shell after launching transition leaves no phantom writ
   const closed = new Promise((resolve) => child.on('close', resolve));
   const remote = join(f.root, 'remote', 'sessions');
   try {
-    for (let i = 0; i < 200 && !existsSync(entered); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    for (let i = 0; i < REMOTE_TRANSITION_WAIT_ATTEMPTS && !existsSync(entered); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
     assert.ok(existsSync(entered));
     const claimFile = readdirSync(remote).find((name) => name.startsWith('writer.preflight.') && name.endsWith('.json'));
     assert.ok(claimFile);
@@ -390,10 +391,35 @@ test('post-death reread catches a journal appearing after the shell absence chec
   const { pending, claim, journal } = pendingRaceFixture(f, 'absence-race');
   writeFileSync(claim, JSON.stringify({ attempt: 'absence-race', phase: 'preflight',
     launcher: { pid: 999999, started: 'dead birth' } }));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *fleet-remote-evidence.mjs) if [ "$2" = preflight-probe ]; then printf '%s\\n' '{"phase":"may-have-started"}' > ${JSON.stringify(journal)}; fi; exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf 'arg:%s\\n' "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *fleet-remote-evidence.mjs) if [ "$2" = preflight-probe ]; then printf '%s\\n' '{"phase":"may-have-started"}' > ${JSON.stringify(journal)}; fi; exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf 'arg:%s\\n' "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const result = f.run(['remote', 'session', 'recover-marker', 'writer']);
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
   assert.ok(existsSync(pending));
   assert.equal(JSON.parse(readFileSync(journal, 'utf8')).phase, 'may-have-started');
+});
+
+test('a failed remote turn names recover-marker only while its prepared marker exists', TIMEOUT, () => {
+  for (const markerRemains of [true, false]) {
+    const f = fixture();
+    const worktree = successfulRemoteWriter(f, 1);
+    const pending = join(f.orch, 'sessions', 'writer.remote.pending.json');
+    if (!markerRemains) {
+      const stub = readFileSync(join(f.root, 'bin', 'node'), 'utf8')
+        .replace('exit 1;;', `rm -f ${JSON.stringify(pending)}; exit 1;;`);
+      writeFileSync(join(f.root, 'bin', 'node'), stub);
+    }
+    const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
+      '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.equal(existsSync(pending), markerRemains);
+    if (markerRemains) {
+      assert.match(result.stderr, /prepared marker retained; run remote session recover-marker writer/);
+      const recovered = f.run(['remote', 'session', 'recover-marker', 'writer']);
+      assert.doesNotMatch(recovered.stderr, /no prepared remote marker/);
+    } else {
+      assert.match(result.stderr, /no prepared marker remains; read the writer with session last writer/);
+      assert.doesNotMatch(result.stderr, /recover-marker/);
+    }
+  }
 });

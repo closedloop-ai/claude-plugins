@@ -6,45 +6,44 @@
 //
 // Usage (hook): reads the PreToolUse JSON on stdin; prints one decision or context object, or nothing.
 
-import { agentGuard } from "./agent-guard.mjs";
+import { appBinaryGuard } from "./app-binary-guard.mjs";
 import { foregroundGuard } from "./foreground-guard.mjs";
-import { deny, isMain, mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
+import { deny, mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
+import { applyHookOverride } from "./hook-override.mjs";
 import { killGuard } from "./kill-guard.mjs";
 import { mergeGuard } from "./merge-guard.mjs";
 import { pauseGuard } from "./pause-guard.mjs";
-import { pluginVersionGuard, pluginVersionSkillStart } from "./plugin-version-guard.mjs";
-import { prCreateGuard } from "./pr-create-guard.mjs";
-import { QUESTION_TOOLS, questionGuard } from "./question-guard.mjs";
-import { shellSafetyGuard } from "./shell-safety-guard.mjs";
+import { observeSkillStart } from "./skill-start.mjs";
+import { runsE2eScript, shellSafetyGuard } from "./shell-safety-guard.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { commandSegments } from "./command-segments.mjs";
 import path from "node:path";
+import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
-/** The guards each tool runs, in order; hooks.json's PreToolUse matcher names exactly these tools. */
+
+/**
+ * The guards each tool runs, in order. A guard
+ * marked `activated` runs only in a chat that activated vibe (activation.mjs); the others check their own
+ * scope (a vibe worktree, a vibe or fleet conversation, or its startup record) before they act.
+ */
 export const PRE_TOOL_USE_ROUTES = Object.freeze({
   Bash: Object.freeze([
-    { name: "kill-guard", run: killGuard },
+    { name: "kill-guard", run: killGuard, activated: true },
     { name: "foreground-guard", run: foregroundGuard },
-    { name: "merge-guard", run: mergeGuard },
-    { name: "pr-create-guard", run: prCreateGuard },
-    { name: "shell-safety-guard", run: shellSafetyGuard },
+    { name: "merge-guard", run: mergeGuard, activated: true },
+    { name: "shell-safety-guard", run: shellSafetyGuard, activated: true, guards: runsE2eScript },
+    { name: "app-binary-guard", run: appBinaryGuard, activated: true },
     { name: "scratch-creation-guard", run: scratchCreationGuard },
-    { name: "plugin-version-guard", run: pluginVersionGuard },
   ]),
-  Agent: Object.freeze([
-    { name: "agent-guard", run: agentGuard },
-    { name: "plugin-version-guard", run: pluginVersionGuard },
-  ]),
-  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard }, { name: "plugin-version-guard", run: pluginVersionGuard }]),
-  Skill: Object.freeze([{ name: "plugin-version-start", run: pluginVersionSkillStart }]),
-  ...Object.fromEntries(QUESTION_TOOLS.map((tool) => [tool, Object.freeze([{ name: "question-guard", run: questionGuard }])])),
+  SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true }]),
+  Skill: Object.freeze([{ name: "skill-start", run: observeSkillStart }]),
 });
 
 /** The PreToolUse output for `event`, or null; `report(line)` receives each failing guard's error. */
-export function preToolUse(event, report) {
+export function preToolUse(event, report, _afterOutput, options) {
   const tool = event?.tool_name;
   const guards = typeof tool === "string" && Object.hasOwn(PRE_TOOL_USE_ROUTES, tool) ? PRE_TOOL_USE_ROUTES[tool] : [];
-  return mergeResults("PreToolUse", runGuards(guards, event, report));
+  return applyHookOverride(event, mergeResults("PreToolUse", runGuards(guards, event, report)), options);
 }
 
 /** Recognize a raw per-ticket PostgreSQL/perf/seed launch, never a Docker read. */
@@ -141,4 +140,11 @@ function scratchCreationGuard(event) {
   return problem ? deny(problem) : null;
 }
 
-if (isMain(import.meta.url)) runHookScript("pre-tool-use", preToolUse);
+if (isEntryPoint(import.meta.url)) runHookScript("pre-tool-use", preToolUse);
+
+/**
+ * tracker's, so any MCP tool named for a write that sets a status is refused, and reads that filter by status are not.
+ */
+function writesStatus(event) {
+  return typeof event?.tool_input?.status === "string" && WRITE_TOOL.test(String(event?.tool_name ?? ""));
+}

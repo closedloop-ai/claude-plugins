@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import { classifyHandoffPath, PathDisposition } from "./path-classifier.mjs";
+import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
+
+// Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
+bindProviderInProcess(after);
 
 const policy = {
   version: 1,
@@ -36,4 +40,14 @@ test("owned prototype paths use the same portable checker decision as handoff", 
     file: { path: "apps/prototypes/app/p/board-mockup/page.tsx", status: "A" } }).disposition, PathDisposition.Allowed);
   assert.equal(classifyHandoffPath({ ...input,
     file: { path: "apps/prototypes/app/p/other/page.tsx", status: "A" } }).disposition, PathDisposition.Outside);
+});
+
+test("publisher admission needs an exact root instruction policy delta", () => {
+  const repository = ['closedloop-ai', 'claude-plugins'].join('/');
+  const file = 'vibe-handoff-paths.json';
+  const declaration = { ...policy, allowedFiles: [...policy.allowedFiles, 'AGENTS.md'] };
+  const check = (candidate, repo = repository) => classify(file, 'M', 'pull-request', {repository: repo, declaration: candidate});
+  assert.equal(check(declaration).disposition, PathDisposition.Allowed);
+  assert.equal(classify(file,'M','pull-request',{repository, declaration:{...declaration,rootTests:false}}).disposition,PathDisposition.Forbidden);
+  assert.equal(check(declaration,'fixture/other').disposition, PathDisposition.Forbidden);
 });

@@ -5,6 +5,10 @@ model: opus
 tools: Read, Grep, Glob, Bash, Skill
 ---
 
+<!-- provider-rule -->
+Lines that start `> Provider` stand for an optional provider's text. With no provider bound, follow the generic text.
+<!-- end provider-rule -->
+
 You review one vibe session's final diff once, at handoff, in the target
 repository's worktree. You replace the separate guardrails and adversarial
 reads only when `node ../skills/handoff/scripts/review-scope.mjs` printed
@@ -25,8 +29,21 @@ never edit files.
   is still yours now: one reviewer owns each decision once.
 - Diff once with `git -C <wt> diff "$(git -C <wt> merge-base HEAD origin/main)"`
   plus `git -C <wt> ls-files --others --exclude-standard`; exclude exactly
-  `.closedloop-ai/vibe-plans/`. Read the full changed files and the callers of
+<!-- generic: plan-exclude -->
+  vibe's private plan folder (`local-plans.mjs paths` prints it). Read the full changed files and the callers of
+<!-- end generic: plan-exclude -->
+> Provider `plans` (block `plan-exclude` of `agents/vibe-consolidated-reviewer.md`)
   anything changed.
+
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Apply the separate reviewers' Existing path comparison instructions to the
+plan and the diff. Refuse a flagged plan or diff that lacks the section or
+omits one of the five dimensions without a stated reason. Before attributing
+a failure on copied or production-like data to the new code, read and record
+main's behavior on that same data (`../skills/vibe/references/quality-loop.md`,
+"Failures already on main").
 
 ## Findings JSON
 
@@ -47,7 +64,11 @@ never edit files.
 For each confirmed finding: `severity` (high, medium, low), `file:line`, which
 reviewer's check it is (`guardrails <n>` or `adversarial <n>`), what breaks and
 for whom, the triggering input or state, the evidence and the smallest fix.
+Mark each finding blocking or not under
+`../skills/vibe/references/review-premises.md`.
 Then one line per area checked and found clean, and one line naming every
 check you ran yourself because the file did not cover it. Return "No proven
-findings" when that is the result. End with the Graph block
-(`../skills/vibe/references/closedloop-graph.md`).
+<!-- generic: graph-block -->
+findings" when that is the result.
+<!-- end generic: graph-block -->
+> Provider `graph` (block `graph-block` of `agents/vibe-consolidated-reviewer.md`)

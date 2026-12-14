@@ -1,19 +1,23 @@
 #!/usr/bin/env node
-// The scriptable part of `vibe-verify-worker` (PRD-823, WS3 D5, ISS-13347):
-// run the repository's own required checks at an exact head, bounded, and write
-// ONE evidence JSON that keeps every outcome distinct. It runs nothing the
-// repository does not already define: Biome through `pnpm exec biome check` on
-// the changed files, `pnpm check:source-gates`, `pnpm typecheck:affected`, the
-// lanes `pnpm test:lanes` names (through `pre-pr-lanes.mjs`, which owns their
+// The scriptable part of `vibe-verify-worker`, for a repository whose bound
+// provider names its checks (`data.recipes.verify`): run the repository's own
+// required checks at an exact head, bounded, and write ONE evidence JSON that
+// keeps every outcome distinct. It runs nothing the repository does not already
+// define: the recipe's formatter on the changed files, each of its checks, the
+// lanes its lane report names (through `pre-pr-lanes.mjs`, which owns their
 // records, the not-run rules and main-preexisting), and the selected tests the
-// verify worker supplies. Every command goes through `run-bounded.mjs`.
+// verify worker supplies. A launched reviewer or verifier runs no lane: each
+// missing lane is `not-run`, owned by the session's writer, who runs,
+// witnesses and records it. Every command goes through `run-bounded.mjs`. With no
+// recipe every check is `blocked` with that reason, and the worker runs the
+// repository's documented checks by hand.
 //
 // Usage: verify-run.mjs --worktree <path> --head <sha> [--base <sha>] [--tests-file <file>]
 //                       [--out <file>] [--no-cache] [--no-lanes]
-//   --tests-file  [{ "file": "<source path>", "selector": "code_tests_for"|"related",
+//   --tests-file  [{ "file": "<source path>", "selector": "<the graph tool that selected them>"|"related",
 //                    "tests": ["<test path>"], "command": "<the package command that runs them>" }]
-//                 The graph's `code_tests_for` is an MCP tool this script cannot call, so
-//                 the worker supplies its result; an entry with no command is `not-run`.
+//                 A graph's test lookup is an MCP tool this script cannot call, so the
+//                 worker supplies its result; an entry with no command is `not-run`.
 //
 // Evidence statuses, never merged: `passed` (ran at this head and exited 0),
 // `failed`, `blocked` (could not run, or timed out on this machine),
@@ -22,7 +26,8 @@
 // captured main), `no-op` (the check has nothing to check on this diff, with
 // the reason), `skipped` and `not-run` (not executed here, with the reason and
 // who runs it). A skipped, no-op, cached or not-run entry is never a pass, and
-// `ok` is true only when every required check is `passed` or `cached`. The
+// `ok` is true only when every required check is `passed` or `cached` on the clean
+// commit named by --head; a run on another commit or a dirty tree says why in `unverified`. The
 // evidence lists what is left to the verify worker under `leftToWorker`:
 // E2E specs, story plays, touch flows and the control sweep run in a browser.
 //
@@ -32,31 +37,44 @@
 // A typecheck or other turbo run that replayed every task from its cache is
 // `cached` with `cachedFrom.kind` `turbo-cache`, never `passed`: the code did not run.
 //
-// Lanes are scheduled, never skipped (ISS-13587, lane-pool.mjs): pure script-suite lanes run in
+// Lanes are scheduled, never skipped (lane-pool.mjs): pure script-suite lanes run in
 // a pool sized from the worker budget (at most 2 by default), every other lane, and any lane the
 // pool list does not name, runs serially, and e2e lanes run under e2e-lock.mjs. The records come
 // back in lane-report order whatever finished first. `scheduling` in the evidence is additive.
 // Leaving VIBE_HEAVY_BUDGET unset (the default) or setting VIBE_VERIFY_POOL_SIZE=1 is the previous strictly serial path.
 //
-// Background (ISS-13586, verify-background.mjs): `--background` starts the same run detached and prints a
+// Background (verify-background.mjs): `--background` starts the same run detached and prints a
 // run id at once; `--status <id>` and `--wait <id>` (both need --worktree) read its record under
 // `<gitdir>/vibe-verify-runs/`. A run whose process is gone without a result is `orphaned`, a run
-// whose result is for another head than the worktree's (or `--head`) is `head-moved`; only `passed`
+// whose result is for another head than the worktree's (or `--head`), or is `unverified`, is `head-moved`; only `passed`
 // exits 0 (failed 1, unknown 2, orphaned 3, running 4, head-moved 5). Without these flags nothing changes.
 //
 // Exits 0 only when `ok`. Prints the evidence; with --out writes it too (by
 // default `<gitdir>/vibe-verify-evidence.json`).
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
+import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RESULT_PREFIX } from "./run-bounded.mjs";
+import { fileReaderTests } from "./graph-pack.mjs";
+import { isE2ePath } from "./test-files.mjs";
 import { reportLanes } from "./pre-pr-lanes.mjs";
+import { launchedReviewerOrVerifier } from "./agent-models.mjs";
 import { budgetDisabled, createBudget, resolveSettings } from "./heavy-budget.mjs";
 import { classifyLane, LaneKind, poolSizeFor, runScheduled } from "./lane-pool.mjs";
 import { readRun, RunExit, startBackground, waitForRun, writeRecord } from "./verify-background.mjs";
 import { execCommand, execCommandAsync, parseJson, stdoutOf, tailLines, toolDidNotRun } from "./ws3-exec.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const SCHEMA = "vibe.verify-evidence/1";
 export const Status = Object.freeze({
@@ -64,10 +82,10 @@ export const Status = Object.freeze({
   NoOp: "no-op", Skipped: "skipped", NotRun: "not-run",
 });
 // Fixed per-check limits: a check that outruns its limit is `blocked` on this machine, not failed and not passed.
-export const TIME_LIMITS = Object.freeze({ biome: 300, sourceGates: 600, typecheck: 900, lane: 1800, tests: 900, report: 300, laneCheck: 600 });
+export const TIME_LIMITS = Object.freeze({ lane: 1800, tests: 900, report: 300, laneCheck: 600 });
 const TIMED_OUT = 124;
-const BIOME_FILE = /\.(?:tsx?|jsx?|mjs|cjs|json|jsonc|css)$/;
-const BIOME_CHUNK = 200;
+const FORMATTER_CHUNK = 200;
+const NO_RECIPE = "the bound provider names no verify recipe for this repository, so the checks were not run here; the verify worker runs the repository's documented checks by hand";
 const LANE_CHECK_SUMMARY = /^pre-pr lanes: /m;
 export const LEFT_TO_WORKER = Object.freeze([
   { name: "e2e-specs", reason: "E2E specs run through the tier the capability probe selects, under the repository's lock" },
@@ -94,9 +112,14 @@ export function loadProvenance(stderr) {
 /** The lane report's lines this script acts on, from `pre-pr-lanes.mjs check`'s output. */
 export function parseLaneCheck(output) {
   const grab = (prefix, pattern) => output.split("\n").filter((line) => line.startsWith(prefix)).map((line) => pattern.exec(line)).filter(Boolean);
+  const engineering = grab("ENGINEERING-LANE ", /^ENGINEERING-LANE (.*)$/).map((match) => JSON.parse(match[1]));
+  const notRun = grab("NOT-RUN-LANE ", /^NOT-RUN-LANE (.*?) \((.*)\)$/).map((match) => {
+    const [ , lane, reason ] = match;
+    return engineering.find((entry) => entry.lane === lane && entry.reason === reason) ?? { lane, reason };
+  });
   return {
     missing: grab("MISSING-LANE ", /^MISSING-LANE (.*?): run it,? with/).map((match) => match[1]),
-    notRun: grab("NOT-RUN-LANE ", /^NOT-RUN-LANE (.*) \((.*)\)$/).map((match) => ({ lane: match[1], reason: match[2] })),
+    notRun,
     mainPreexisting: grab("MAIN-PREEXISTING-LANE ", /^MAIN-PREEXISTING-LANE (.*?) \(/).map((match) => match[1]),
     skipped: grab("SKIPPED-LANE ", /^SKIPPED-LANE (.*) \((.*)\)$/).map((match) => ({ lane: match[1], reason: match[2] })),
   };
@@ -146,7 +169,11 @@ export function createVerifyRun({
   budget = null,
   env = process.env,
   onProgress = () => {},
+  recipeFor = (worktree) => providerDataOr(sessionBinding(worktree), "recipes", "verify", null),
+  advise = deferredPolicyAdvisory,
+  identify = sourceIdentity,
 } = {}) {
+  const label = (command) => command.join(" ");
   /** One bounded command through run-bounded.mjs: its exit code, a time out as 124, and the output tail on failure. */
   function bounded(seconds, command, args, cwd) {
     const started = now();
@@ -199,29 +226,34 @@ export function createVerifyRun({
     return required(name, full, done.status, { exitCode: result.status, durationMs: result.durationMs, ...(done.reason ? { reason: done.reason } : {}), ...(done.evidenceTail ? { evidenceTail: done.evidenceTail } : {}), ...(result.load ? { load: result.load } : {}) });
   }
 
-  function biomeCheck({ files, worktree, head, cache, useCache }) {
-    const targets = files.filter((file) => BIOME_FILE.test(file) && exists(path.join(worktree, file)));
-    if (targets.length === 0) return required("biome", "pnpm exec biome check", Status.NoOp, { reason: "no changed file is one Biome checks" });
+  /** The recipe's formatter over the changed files it checks, in bounded chunks. */
+  function formatterCheck({ formatter, files, worktree, head, cache, useCache }) {
+    const checks = new RegExp(formatter.files);
+    const [command, ...args] = formatter.command;
+    const targets = files.filter((file) => checks.test(file) && exists(path.join(worktree, file)));
+    if (targets.length === 0) return required(formatter.name, label(formatter.command), Status.NoOp, { reason: formatter.noFiles });
     let last = null;
-    for (let at = 0; at < targets.length; at += BIOME_CHUNK) {
-      const chunk = targets.slice(at, at + BIOME_CHUNK);
-      last = repoCheck({ name: "biome", command: "pnpm", args: ["exec", "biome", "check", ...chunk], seconds: TIME_LIMITS.biome, worktree, head, cache, useCache });
+    for (let at = 0; at < targets.length; at += FORMATTER_CHUNK) {
+      const chunk = targets.slice(at, at + FORMATTER_CHUNK);
+      last = repoCheck({ name: formatter.name, command, args: [...args, ...chunk], seconds: formatter.seconds, worktree, head, cache, useCache });
       if (last.status !== Status.Passed && last.status !== Status.Cached) break;
     }
-    return { ...last, command: `pnpm exec biome check <${targets.length} changed files>`, files: targets.length };
+    return { ...last, command: `${label(formatter.command)} <${targets.length} changed files>`, files: targets.length };
   }
 
   /** The lane report, the lane check and the records that need no run; each lane still to run carries its key and its scheduling class. */
-  function planLanes({ worktree, head, cache, useCache, state }) {
+  function planLanes({ worktree, head, cache, useCache, state, recipe }) {
     const gitDir = stdoutOf(run("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"]), "git rev-parse --absolute-git-dir").trim();
-    const reportRun = bounded(TIME_LIMITS.report, "pnpm", ["test:lanes"], worktree);
+    const report = recipe.laneReport;
+    const reportLabel = label(report.command);
+    const reportRun = bounded(report.seconds ?? TIME_LIMITS.report, report.command[0], report.command.slice(1), worktree);
     if (reportRun.status !== 0) {
-      return { done: [required("lanes", "pnpm test:lanes", Status.Blocked, { reason: "the repository's lane report did not run", exitCode: reportRun.status, evidenceTail: tailLines(`${reportRun.stdout}\n${reportRun.stderr}`) })] };
+      return { done: [required("lanes", reportLabel, Status.Blocked, { reason: "the repository's lane report did not run", exitCode: reportRun.status, evidenceTail: tailLines(`${reportRun.stdout}\n${reportRun.stderr}`) })] };
     }
     state.coveredByNoLane = uncoveredPaths(reportRun.stdout);
     const lanes = reportLanes(reportRun.stdout);
-    if (lanes === null) return { done: [required("lanes", "pnpm test:lanes", Status.Blocked, { reason: "the lane report names no lane and does not say nothing changed" })] };
-    if (lanes.length === 0) return { done: [required("lanes", "pnpm test:lanes", Status.NoOp, { reason: "the lane report says there is nothing to cover on this diff" })] };
+    if (lanes === null) return { done: [required("lanes", reportLabel, Status.Blocked, { reason: "the lane report names no lane and does not say nothing changed" })] };
+    if (lanes.length === 0) return { done: [required("lanes", reportLabel, Status.NoOp, { reason: "the lane report says there is nothing to cover on this diff" })] };
     const reportFile = path.join(gitDir, "vibe-verify-lane-report.txt");
     write(reportFile, reportRun.stdout);
     const checkRun = run(process.execPath, [PRE_PR_LANES, "check", "--worktree", worktree, "--report", reportFile], { timeoutMs: TIME_LIMITS.laneCheck * 1000 });
@@ -232,23 +264,30 @@ export function createVerifyRun({
       return { done: lanes.map((lane) => required(`lane: ${lane}`, lane, Status.Blocked, { reason, exitCode: checkRun.status, evidenceTail })) };
     }
     const checked = parseLaneCheck(checkRun.stdout);
+    // A launched reviewer or verifier leaves every missing lane to the writer, who owns lane runs and records.
+    const readOnlyAgent = launchedReviewerOrVerifier(env);
     const entries = lanes.map((lane) => {
       const name = `lane: ${lane}`;
       const notRun = checked.notRun.find((item) => item.lane === lane);
-      if (notRun) return { record: required(name, lane, Status.NotRun, { reason: notRun.reason, owner: "ci" }) };
+      if (notRun) {
+        const { reason, engineeringCredential, commit, laneKey } = notRun;
+        const owner = engineeringCredential ? "engineering reviewer" : "ci";
+        return { record: required(name, lane, Status.NotRun, { reason, owner, ...(engineeringCredential ? { engineeringCredential, commit, laneKey } : {}) }) };
+      }
       if (checked.mainPreexisting.includes(lane)) return { record: required(name, lane, Status.MainPreexisting, { reason: "also fails on the captured main", owner: "known main failures" }) };
       if (!checked.missing.includes(lane)) return { record: required(name, lane, Status.Cached, { reason: "a passing record at this head exists from an earlier run" }) };
       const key = `${head}\u0000${lane}`;
       if (useCache && cache[key]) return { record: required(name, lane, Status.Cached, { cachedFrom: { head: cache[key].head, ranAt: cache[key].at } }) };
+      if (readOnlyAgent) return { record: required(name, lane, Status.NotRun, { reason: `${readOnlyAgent} cannot run or record lanes: the session's writer runs, witnesses and records it`, owner: "writer" }) };
       const schedule = classifyLane(lane, env);
       return { name, lane, key, worktree, head, reportFile, schedule };
     });
     return { entries };
   }
 
-  function laneCommand(entry, { locked }) {
+  function laneCommand(entry) {
     const inner = [process.execPath, PRE_PR_LANES, "run", "--worktree", entry.worktree, "--head", entry.head, "--command", entry.lane, "--report", entry.reportFile];
-    return locked && entry.schedule.e2e ? [process.execPath, [E2E_LOCK, "run", "--head", entry.head, ...inner]] : [inner[0], inner.slice(1)];
+    return entry.schedule.e2e && !containerizedIntent("sh", ["-c", entry.lane]) ? [process.execPath, [E2E_LOCK, "run", "--head", entry.head, ...inner]] : [inner[0], inner.slice(1)];
   }
 
   /** The record for a lane that ran, and the cache entry for a pass. */
@@ -263,7 +302,7 @@ export function createVerifyRun({
     if (plan.done) return plan.done;
     return plan.entries.map((entry) => {
       if (entry.record) return entry.record;
-      const [command, args] = laneCommand(entry, { locked: false });
+      const [command, args] = laneCommand(entry);
       const record = laneRecord(entry, bounded(TIME_LIMITS.lane, command, args, entry.worktree), context.cache);
       onProgress({ stage: "lane", name: entry.name, status: record.status });
       return record;
@@ -282,7 +321,7 @@ export function createVerifyRun({
     const results = await runScheduled(toRun.map((entry) => ({ entry, serial: entry.schedule.kind === LaneKind.Serial })), {
       size,
       run: ({ entry }) => {
-        const [command, args] = laneCommand(entry, { locked: true });
+        const [command, args] = laneCommand(entry);
         return boundedAsync(TIME_LIMITS.lane, command, args, entry.worktree).then((result) => {
           onProgress({ stage: "lane", name: entry.name, exitCode: result.status });
           return result;
@@ -301,13 +340,13 @@ export function createVerifyRun({
 
   function selectedTests({ entries, worktree }) {
     if (!Array.isArray(entries)) {
-      return [{ name: "selected-tests", command: null, status: Status.NotRun, required: false, owner: "verify-worker", reason: "no --tests-file: the graph's code_tests_for is an MCP tool this script cannot call" }];
+      return [{ name: "selected-tests", command: null, status: Status.NotRun, required: false, owner: "verify-worker", reason: "no --tests-file: a graph's test lookup is an MCP tool this script cannot call" }];
     }
     const byCommand = new Map();
     for (const entry of entries) {
       const command = typeof entry?.command === "string" ? entry.command.trim() : "";
-      const key = command || `no-command:${entry?.file}`;
-      const group = byCommand.get(key) ?? { command, files: [], tests: new Set(), selectors: new Set() };
+      const key = entry?.argv ? JSON.stringify(entry.argv) : command || `no-command:${entry?.file}`;
+      const group = byCommand.get(key) ?? { command, argv: entry?.argv, files: [], tests: new Set(), selectors: new Set() };
       group.files.push(entry?.file);
       for (const test of entry?.tests ?? []) group.tests.add(test);
       if (entry?.selector) group.selectors.add(entry.selector);
@@ -316,55 +355,85 @@ export function createVerifyRun({
     return [...byCommand.values()].map((group) => {
       const base = { name: `tests: ${group.command || group.files.join(", ")}`, required: false, files: group.files, tests: [...group.tests], selectors: [...group.selectors] };
       if (!group.command) return { ...base, command: null, status: Status.NotRun, owner: "verify-worker", reason: "the selection named no command to run its tests" };
-      const [command, ...args] = group.command.split(/\s+/);
+      const [command, ...args] = group.argv ?? group.command.split(/\s+/);
       const result = bounded(TIME_LIMITS.tests, command, args, worktree);
       const done = outcome(result, TIME_LIMITS.tests);
       return { ...base, command: group.command, status: done.status, exitCode: result.status, durationMs: result.durationMs, ...(done.reason ? { reason: done.reason } : {}), ...(done.evidenceTail ? { evidenceTail: done.evidenceTail } : {}), ...(result.load ? { load: result.load } : {}) };
     });
   }
 
-  /** Everything before the lanes. `done` is the finished evidence when the worktree is not at the intended head or is dirty. */
+  /** Everything before the lanes. `done` is the finished evidence when no recipe or no commit SHA was given. */
   function begin({ worktree, head, base, useCache = true }) {
     const gitDir = stdoutOf(run("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"]), "git rev-parse --absolute-git-dir").trim();
     const actual = stdoutOf(run("git", ["-C", worktree, "rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
     const dirty = stdoutOf(run("git", ["-C", worktree, "status", "--porcelain", "--untracked-files=no"]), "git status").trim();
     const evidence = { schema: SCHEMA, head: actual, base: base ?? null, ranAt: new Date(now()).toISOString(), checks: [], coveredByNoLane: null, leftToWorker: LEFT_TO_WORKER };
-    const intended = (head ?? "").toLowerCase();
-    if (!/^[0-9a-f]{7,40}$/.test(intended) || !actual.startsWith(intended) || dirty) {
-      const reason = !actual.startsWith(intended) ? `HEAD-MISMATCH the worktree is at ${actual.slice(0, 12)}, not ${head}` : `DIRTY-WORKTREE modified tracked files: ${dirty.split("\n").map((line) => line.replace(/^\s*\S+\s+/, "")).join(", ")}`;
-      evidence.checks = ["biome", "source-gates", "typecheck", "lanes"].map((name) => required(name, null, Status.Blocked, { reason }));
+    const recipe = recipeFor(worktree);
+    if (!recipe?.laneReport) {
+      evidence.checks = [required("verify", null, Status.Blocked, { reason: NO_RECIPE })];
+      onProgress({ stage: "checks", names: evidence.checks.map((check) => `${check.name}: ${check.status}`) });
       return { done: finish(evidence) };
+    }
+    const checkNames = [...(recipe.formatter ? [recipe.formatter.name] : []), ...(recipe.checks ?? []).map((check) => check.name), "lanes"];
+    const intended = (head ?? "").toLowerCase();
+    if (!/^[0-9a-f]{7,40}$/.test(intended)) {
+      evidence.checks = checkNames.map((name) => required(name, null, Status.Blocked, { reason: `name the commit to verify as a SHA (--head <sha>), not ${head}` }));
+      return { done: finish(evidence) };
+    }
+    if (!actual.startsWith(intended) || dirty) {
+      useCache = false;
+      const uncommittedPaths = dirty ? dirty.split("\n").map((line) => line.replace(/^\s*\S+\s+/, "")) : [];
+      const source = identify(worktree, actual);
+      evidence.requestedHead = head;
+      evidence.source = { ...source, uncommittedPaths };
+      const verified = `head ${source.head}, tree ${source.treeSha256}, diff ${source.diffSha256}, ${uncommittedPaths.length ? `uncommitted paths ${uncommittedPaths.join(", ")}` : "no uncommitted paths"}`;
+      evidence.unverified = `this run verified ${verified}, so it does not verify commit ${head}`;
+      advise({ code: actual.startsWith(intended) ? "DIRTY_WORKTREE" : "HEAD_MISMATCH", worktree,
+        found: `asked to verify ${head}; what is verified and recorded: ${verified}`,
+        suggest: "check out the commit to verify with no modified tracked files and run it again for that commit" });
     }
     const cacheFile = path.join(gitDir, "vibe-verify-cache.json");
     const cache = useCache ? loadCache(cacheFile) : {};
-    const baseRef = base ?? stdoutOf(run("git", ["-C", worktree, "merge-base", "HEAD", "origin/main"]), "git merge-base").trim();
+    const baseRef = base ?? stdoutOf(run("git", ["-C", worktree, "merge-base", "HEAD", comparisonRef((...args) => stdoutOf(run("git", ["-C", worktree, ...args]), "git comparison ref"))]), "git merge-base").trim();
     evidence.base = baseRef || null;
     const changed = stdoutOf(run("git", ["-C", worktree, "diff", "--name-only", "--diff-filter=AMR", `${baseRef}...HEAD`]), "git diff").split("\n").filter(Boolean);
     const state = { coveredByNoLane: null };
     const common = { worktree, head: actual, cache, useCache };
     evidence.checks.push(
-      biomeCheck({ files: changed, ...common }),
-      repoCheck({ name: "source-gates", scriptName: "check:source-gates", command: "pnpm", args: ["check:source-gates"], seconds: TIME_LIMITS.sourceGates, ...common }),
-      repoCheck({ name: "typecheck", scriptName: "typecheck:affected", command: "pnpm", args: ["typecheck:affected"], seconds: TIME_LIMITS.typecheck, ...common }),
+      ...(recipe.formatter ? [formatterCheck({ formatter: recipe.formatter, files: changed, ...common })] : []),
+      ...(recipe.checks ?? []).map((check) => repoCheck({ name: check.name, scriptName: check.script, command: check.command[0], args: check.command.slice(1),
+        seconds: check.seconds, ...common })),
     );
     onProgress({ stage: "checks", names: evidence.checks.map((check) => `${check.name}: ${check.status}`) });
-    return { evidence, common, state, cache, cacheFile, useCache };
+    return { evidence, common: { ...common, recipe }, changed, state, cache, cacheFile, useCache };
   }
 
-  function conclude({ evidence, state, cache, cacheFile, useCache }, { worktree, testsFile }) {
-    evidence.checks.push(...selectedTests({ entries: testsFile ? parseJson(read(testsFile), null) : null, worktree }));
+  function conclude({ evidence, changed, state, cache, cacheFile, useCache }, { worktree, testsFile }) {
+    const incoming = testsFile ? parseJson(read(testsFile), null) : null;
+    const entries = Array.isArray(incoming) ? [...incoming] : [];
+    const covered = new Set(entries.filter(entry => entry?.command).flatMap(entry => entry.tests ?? []));
+    const inventory = readGitInventory(worktree, ["ls-files", "-z"], { run });
+    const files = inventory.status === 0 ? inventory.stdout.split("\0").filter(Boolean) : [];
+    for (const [file, readers] of fileReaderTests(worktree, changed, files, read)) {
+      for (const { test, node } of readers) {
+        if (covered.has(test)) continue;
+        entries.push({ file, tests: [test], selector: "file-reader",
+          ...(node && !isE2ePath(test) ? { command: `node --test ${test}`, argv: [process.execPath, "--test", `./${test}`] } : {}) });
+      }
+    }
+    evidence.checks.push(...selectedTests({ entries: entries.length || Array.isArray(incoming) ? entries : null, worktree }));
     evidence.coveredByNoLane = state.coveredByNoLane;
     if (useCache) write(cacheFile, `${JSON.stringify(cache, null, 2)}\n`);
     return finish(evidence);
   }
 
-  const notRunLanes = () => [required("lanes", "pnpm test:lanes", Status.NotRun, { reason: "--no-lanes was given", owner: "verify-worker" })];
+  const notRunLanes = (recipe) => [required("lanes", label(recipe.laneReport.command), Status.NotRun, { reason: "--no-lanes was given", owner: "verify-worker" })];
 
   /** Runs every scriptable check at `head` and returns the evidence; lanes run one after another. */
   function verify(options) {
     const begun = begin(options);
     if (begun.done) return begun.done;
-    begun.evidence.checks.push(...(options.runLanes ?? true ? laneChecks({ ...begun.common, state: begun.state }) : notRunLanes()));
+    begun.evidence.checks.push(...(options.runLanes ?? true ? laneChecks({ ...begun.common, state: begun.state }) : notRunLanes(begun.common.recipe)));
     return conclude(begun, options);
   }
 
@@ -377,13 +446,13 @@ export function createVerifyRun({
       begun.evidence.checks.push(...checks);
       if (scheduling) begun.evidence.scheduling = scheduling;
     } else {
-      begun.evidence.checks.push(...notRunLanes());
+      begun.evidence.checks.push(...notRunLanes(begun.common.recipe));
     }
     return conclude(begun, options);
   }
 
   function finish(evidence) {
-    return { ...evidence, ok: evidenceOk(evidence.checks), summary: summarize(evidence.checks) };
+    return { ...evidence, ok: evidenceOk(evidence.checks) && !evidence.unverified, summary: summarize(evidence.checks) };
   }
 
   return { verify, verifyPooled };
@@ -456,17 +525,17 @@ async function main(argv) {
   const out = values.out ?? path.join(gitDir, "vibe-verify-evidence.json");
   mkdirSync(path.dirname(out), { recursive: true });
   writeFileSync(out, `${JSON.stringify(evidence, null, 2)}\n`);
-  record({ state: "finished", ok: evidence.ok, summary: evidence.summary, evidenceHead: evidence.head, evidenceFile: out, finishedAt: new Date().toISOString() });
+  record({ state: "finished", ok: evidence.ok, summary: evidence.summary, evidenceHead: evidence.head, ...(evidence.unverified ? { unverified: evidence.unverified } : {}),
+    evidenceFile: out, finishedAt: new Date().toISOString() });
   process.stdout.write(`${JSON.stringify({ ...evidence, evidenceFile: out }, null, 2)}\n`);
   return evidence.ok ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error) => {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-      process.exit(2);
+      process.exit(failScript(error, 2));
     },
   );
 }

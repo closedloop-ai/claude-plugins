@@ -1,44 +1,90 @@
 #!/usr/bin/env node
-// One context pack for the writer and the Spec Card (PRD-823, WS3 D3,
-// ISS-13345): for each file or directory a request will touch, the owner,
-// the importing hosts, the tests and stories that cover it, the FEATURE_MAP
-// entries that name it, and the precedents for the request's terms, read from
-// the worktree in one pass. It replaces the three advisor launches that each
-// searched for the same things (`vibe-backend-worker`, `vibe-primitive-worker`,
-// `vibe-storybook-decomposer` placement mode), and it is exactly the evidence
-// `closedloop-graph.md` names as the fallback ("searched with rg and
-// FEATURE_MAP") when the graph is unreachable.
+// One context pack for the writer and the Spec Card: for each file or directory a request will touch, the owner,
+// the importing hosts, the tests and stories that cover it, the feature map
+// entries that name it (when the bound provider's recipe names the
+// repository's feature map file), and the precedents for the request's terms,
+// read from the worktree in one pass. It replaces the three advisor launches
+// that each searched for the same things (`vibe-backend-worker`,
+// `vibe-primitive-worker`, `vibe-storybook-decomposer` placement mode), and it
+// is the evidence a session without a graph reads in its place.
 //
-// It is worktree evidence, not graph evidence: the closedloop-graph tools are
-// MCP calls this script cannot make, so the pack lists them under
-// `graphCallsStillOwed`, and the writer's required Graph block is not
-// satisfied by it. In-flight tickets (`blast_radius_tickets`, `query_wip`)
-// are only in the graph and are owed the same way.
+// It is worktree evidence, not graph evidence: a bound graph provider's tools
+// are MCP calls this script cannot make, so the pack lists them under
+// `graphCallsStillOwed` (the provider's `data.graph.packCallsOwed`; none
+// without one), and a required Graph block is not satisfied by it.
 //
 // Usage: graph-pack.mjs --worktree <path> --paths <a,b,...> [--terms <t1,t2,...>] [--out <file>]
 // Prints the pack JSON (`vibe.graph-pack/1`); with --out writes it too. Reads
-// only: `git ls-files`, `git grep`, the CODEOWNERS and FEATURE_MAP files.
+// only: `git ls-files`, `git grep`, the CODEOWNERS and feature map files.
 
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { escapeRegExp, IMPORT_SPECIFIER, resolveImport, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
-import { isTestFile } from "./test-files.mjs";
+import { isCollectedTestFile, isTestFile } from "./test-files.mjs";
 import { execCommand } from "./ws3-exec.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const PACK_SCHEMA = "vibe.graph-pack/1";
-export const GRAPH_CALLS_STILL_OWED = Object.freeze([
-  "query_collisions", "code_symbols", "code_callers", "code_importers", "code_tests_for", "blast_radius_tickets",
-]);
 const STORY = /\.stories\.[jt]sx?$/;
 const COMPONENT = /\.[jt]sx$/;
-const FEATURE_MAP = /(?:^|\/)FEATURE_MAP\.md$/;
+const WORKTREE_SOURCE = "worktree: git ls-files, git grep and CODEOWNERS";
 const CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 const MAX_LIST = 25;
 const MAX_PRECEDENTS = 10;
 const MIN_TERM = 3;
 const MIN_TOKEN = 8;
+
+const FILE_READ = /\b(?:readFileSync|readFile)\s*\(/;
+const DIRECTORY_SCAN = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
+const MODULE_URL = /\bnew URL\(\s*['"]([^'"\n]+)['"]\s*,\s*import\.meta\.url\s*\)/g;
+const READ_LITERAL = /\b(?:readFileSync|readFile|readdirSync|readdir|opendirSync|opendir)\s*\(\s*['"]([^'"\n]+)['"]/g;
+
+/** A file reader can declare a dynamic dependency with a repo-relative
+ * `@vibe-test-reads path/` comment. Use a trailing slash for a directory. */
+export function fileReadDependencies(test, text) {
+  const scans = DIRECTORY_SCAN.test(text);
+  const dependencies = [...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
+    .map(([, target]) => ({ target, directory: target.endsWith("/") }));
+  if (scans || FILE_READ.test(text)) {
+    for (const [, target] of text.matchAll(MODULE_URL)) {
+      if (target.startsWith(".")) dependencies.push({
+        target: path.posix.join(path.posix.dirname(test), target),
+        directory: scans,
+      });
+    }
+    for (const [call, target] of text.matchAll(READ_LITERAL)) {
+      dependencies.push({ target, directory: DIRECTORY_SCAN.test(call) });
+    }
+  }
+  return dependencies.flatMap(({ target, directory }) => {
+    const resolved = path.posix.normalize(target).replace(/\/$/, "");
+    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
+      ? [] : [{ target: resolved, directory }];
+  });
+}
+
+/** Map changed paths to collected tests that read them without importing them. */
+export function fileReaderTests(worktree, files, tracked, read = (file) => readFileSync(file, "utf8")) {
+  const byFile = new Map(files.map(file => [file, []]));
+  for (const test of [...tracked].filter(isCollectedTestFile).sort()) {
+    let text;
+    try { text = read(path.join(worktree, test)); } catch { continue; }
+    const dependencies = fileReadDependencies(test, text);
+    for (const [file, matches] of byFile) {
+      if (test !== file && dependencies.some(({ target, directory }) =>
+        file === target || (directory && (target === "." || file.startsWith(`${target}/`))))) {
+        matches.push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
+      }
+    }
+  }
+  return byFile;
+}
 
 /** The CODEOWNERS pattern as a RegExp, or null for one it cannot express. */
 export function ownersPattern(pattern) {
@@ -63,7 +109,7 @@ export function codeowners(text, file) {
   return owners;
 }
 
-/** The FEATURE_MAP entry ids whose block names `file`, or a folder holding it, in backticks. */
+/** The feature map entry ids whose block names `file`, or a folder holding it, in backticks. */
 export function featureMapIds(text, file) {
   const ids = [];
   for (const block of text.split(/^### /m).slice(1)) {
@@ -75,11 +121,20 @@ export function featureMapIds(text, file) {
   return ids;
 }
 
-export function createGraphPack({ run = execCommand, read = (file) => readFileSync(file, "utf8") } = {}) {
+/** The graph calls a pack leaves owed for `binding`: the bound graph provider's, or none. */
+export function graphCallsStillOwed(binding) {
+  return Object.freeze([...providerDataOr(binding, "graph", "packCallsOwed", [])]);
+}
+
+/**
+ * `binding` is the session's provider binding (by default the one recorded for the worktree each pack reads).
+ */
+export function createGraphPack({ run = execCommand, read = (file) => readFileSync(file, "utf8"), binding } = {}) {
   const git = (worktree, args) => run("git", ["-C", worktree, ...args]);
 
   function trackedFiles(worktree) {
-    return new Set(git(worktree, ["ls-files"]).stdout.split("\n").filter(Boolean));
+    const result = readGitInventory(worktree, ["ls-files"], { run });
+    return new Set(result.status === 0 ? result.stdout.split("\n").filter(Boolean) : []);
   }
 
   /** The nearest tracked AGENTS.md at or above `file`'s folder, and the nearest package.json name. */
@@ -129,7 +184,7 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     return [...tracked].filter((candidate) => path.posix.dirname(candidate) === directory && path.posix.basename(candidate).startsWith(`${stem}.stories.`)).sort();
   }
 
-  function describePath(worktree, file, tracked, texts) {
+  function describePath(worktree, file, tracked, texts, readers) {
     const normalized = file.replace(/^\.\//, "").replace(/\/$/, "");
     const isFile = tracked.has(normalized);
     const entry = { path: normalized, tracked: isFile || [...tracked].some((candidate) => candidate.startsWith(`${normalized}/`)), kind: isFile ? "file" : "directory" };
@@ -139,6 +194,7 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     entry.featureMap = texts.featureMap ? featureMapIds(texts.featureMap, normalized) : [];
     if (!isFile) return { ...entry, importers: null, tests: null, stories: null };
     const all = importers(worktree, normalized, tracked);
+    const fileReaders = (readers.get(normalized) ?? []).map(({ test }) => test);
     const tests = [...new Set([...all.filter((item) => isTestFile(item)), ...siblingTests(normalized, tracked)])].sort();
     const stories = [...new Set([...all.filter((item) => STORY.test(item)), ...siblingStories(normalized, tracked)])].sort();
     const hosts = all.filter((item) => !isTestFile(item) && !STORY.test(item));
@@ -149,7 +205,7 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
         other: hosts.filter((item) => !COMPONENT.test(item)).slice(0, MAX_LIST),
         total: hosts.length,
       },
-      tests: tests.slice(0, MAX_LIST),
+      tests: [...new Set([...tests.slice(0, MAX_LIST), ...fileReaders])].sort(),
       stories: stories.slice(0, MAX_LIST),
     };
   }
@@ -161,6 +217,8 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
   }
 
   function pack({ worktree, paths, terms = [] }) {
+    const bound = binding === undefined ? sessionBinding(worktree) : binding;
+    const featureMap = providerDataOr(bound, "recipes", "featureMap", null);
     const tracked = trackedFiles(worktree);
     const readIf = (candidates) => {
       const found = candidates.find((file) => tracked.has(file));
@@ -168,15 +226,16 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     };
     const texts = {
       codeowners: readIf(CODEOWNERS_PATHS),
-      featureMap: readIf([...tracked].filter((file) => FEATURE_MAP.test(file)).slice(0, 1)),
+      featureMap: featureMap ? readIf([...tracked].filter((file) => new RegExp(featureMap).test(file)).slice(0, 1)) : null,
     };
+    const readers = fileReaderTests(worktree, paths.map(file => file.replace(/^\.\//, "")), tracked, read);
     return {
       schema: PACK_SCHEMA,
       head: git(worktree, ["rev-parse", "HEAD"]).stdout.trim(),
-      source: "worktree: git ls-files, git grep, CODEOWNERS and FEATURE_MAP.md; not the closedloop-graph",
-      paths: paths.map((file) => describePath(worktree, file, tracked, texts)),
+      source: providerDataOr(bound, "graph", "packSource", WORKTREE_SOURCE),
+      paths: paths.map((file) => describePath(worktree, file, tracked, texts, readers)),
       precedents: terms.filter((term) => term.length >= MIN_TERM).map((term) => precedents(worktree, term)),
-      graphCallsStillOwed: GRAPH_CALLS_STILL_OWED,
+      graphCallsStillOwed: graphCallsStillOwed(bound),
     };
   }
 
@@ -197,11 +256,10 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

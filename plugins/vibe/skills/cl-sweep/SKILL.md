@@ -160,7 +160,7 @@ identity and callback ownership, not ticket-domain policy or surface selection.
 - Every ticket-owned planning/review/VQA/logical-QA/audit/search/status, or
   validation-artifact support request must follow the
   [Read-Only Support-Lane Contract](references/execution-surfaces.md). That
-  reference owns `fork_turns: "none"`, role-bounded `gpt-6-sol` /
+  reference owns `fork_turns: "none"`, role-bounded `gpt-6.2-sol` (or `gpt-6.2-astra`) /
   `gpt-5.6-terra` / `gpt-6-luna` selection, reasoning effort tiers,
   self-contained packet requirements, visual-QA repo-memory preflight, result
   artifact handoff, and root-owned fallback limits.
@@ -266,31 +266,15 @@ identity and callback ownership, not ticket-domain policy or surface selection.
   the operator's exception, or return the exact blocker; do not present the PR as
   waiting only on CI or manual merge. Later changes do not add another
   visual-QA pass unless the operator explicitly asks.
-- The one ordinary review-remediation push is the default review-driven code cutoff
-  for parent escalation too. Later comments alone never justify a push:
-  unresolved review findings may be source-fixed after that cutoff only when
-  another independently required repair commit exists, such as when an automatic CI failure,
-  source conflict, queue/base failure, or validation regression independently requires another source commit/push.
-  How the worker triages comments and bundles valid fixes into that commit
-  follows `$cl-execute`'s review rules; the parent never restates them and never
-  authorizes a comment-only/review-only push or a manual review/CI trigger.
-- A worker's blocker label or `parent_action` is event evidence, not authority
-  to ask the user for a second PR-comment repair push. When the first
-  PR-comment remediation push has already been consumed, the parent must apply
-  the review-remediation cutoff before surfacing a decision: require an
-  independent CI/source-conflict/queue-base/validation repair trigger, or
-  require the same worker to return a `DEFERRED_REVIEW_FINDINGS` classification
-  that states whether the comment is a current acceptance/requirements/security/
-  data-integrity/compatibility violation or a follow-up-ticket item. Without
-  one of those two evidence paths, do not ask for second-push authorization,
-  do not present replan/close as the only alternatives, and resume the exact
-  worker for bounded cutoff classification instead.
+- Route review findings to the owning worker under the [Open PR Lifecycle](references/open-pr-lifecycle.md#review-feedback).
+  The worker verifies the finding, fixes in-scope defects, and revalidates the
+  affected checks. Never manually trigger or retrigger automated review or CI.
 - If an unmerged PR cannot deliver its own approved acceptance and a proposed
   new ticket/PR would re-deliver that acceptance so the original ticket can be
   marked DONE, apply the [Cross-Ticket Replacement Gate](references/open-pr-lifecycle.md#cross-ticket-replacement-gate)
   before creating the replacement ticket, drafting its plan, changing feature
   ownership, or dispatching source work. This is not an ordinary follow-up for
-  genuinely out-of-scope work. Review-cutoff policy, a worker recommendation,
+  genuinely out-of-scope work. A worker recommendation,
   general sweep authority, and even approval of a plan that embeds the
   replacement are not separate operator approval of that delivery transfer.
 - Keep the existing parent compact routing envelope. The parent must not download
@@ -370,8 +354,8 @@ identity and callback ownership, not ticket-domain policy or surface selection.
   error when setup fails. visual_qa_web and visual_qa_desktop lanes must carry
   repo_memory_preflight.
 - Support lane model selection is role-bounded, never a fallback, and comes
-  from `scripts/model-policy.mjs`. Use `model: "gpt-6-sol"` at
-  `reasoning_effort: "high"` for planning, correctness-sensitive review,
+  from `scripts/model-policy.mjs`. A planning or review lane uses the `model` that `node scripts/model-policy.mjs lane reviewer --complexity <grade>` prints (`references/execution-surfaces.md`). Use `model: "gpt-6.2-sol"` at
+  `reasoning_effort: "high"` for other correctness-sensitive review,
   synthesis, or any other intelligent work where mistakes matter; `xhigh` only
   when raised explicitly. Explorer lanes (code/evidence exploration, graph
   lookups, requirements or precedent research, read-only search) use
@@ -408,7 +392,7 @@ identity and callback ownership, not ticket-domain policy or surface selection.
   [Worker Prompt Packets](references/worker-prompt-packets.md) in every current
   and future `$cl-execute` child prompt and checkpoint.
 - Open-PR terminal ownership, coverage failures, external gate failures, and
-  review-remediation cutoffs are governed by
+  review feedback are governed by
   [Open PR Lifecycle](references/open-pr-lifecycle.md). Apply those sections
   instead of duplicating PR rules in the parent thread.
 - An open sweep-owned PR is a nonterminal monitored obligation even when its child
@@ -596,11 +580,12 @@ remains unchanged when Desktop is complete.
 3. Use a managed App Server thread when its generated start/resume/turn/steer
    schemas prove exact thread, turn, worktree-cwd, and model binding. Initialize
    and operate it with `scripts/app-server-worker-session.mjs`; new sessions
-   persist `requestedModel: gpt-6-sol`, the generated protocol schema hash
-   proof, and the ticket-owner reasoning effort. An already-active persisted
-   `gpt-5.5` or `gpt-5.6-*` turn remains recoverable under its exact stored
-   binding; never rewrite the session file or interrupt the turn. At its next
-   authoritative idle boundary, replace its owner/session under the CLI lease
+   persist the resolved model as `requestedModel`, the generated protocol schema hash
+   proof, and the ticket-owner reasoning effort. A saved session is never
+   refused for its model: its already-active turn remains recoverable under its
+   exact stored binding; never rewrite the session file or interrupt the turn.
+   When its model differs from the model resolved for that session (an explicitly requested model, else this machine's override, else the default), replace its
+   owner/session at its next authoritative idle boundary under the CLI lease
    replacement protocol before any new turn. Pass the exact persisted model to
    thread resume during recovery; pass the session's persisted
    `requestedReasoningEffort` on every turn. New ticket-owner sessions persist
@@ -609,15 +594,16 @@ remains unchanged when Desktop is complete.
    only for explicitly classified deterministic narrow continuations. `turn/steer` has no model
    field and is valid only for an already-active turn under the proven binding.
    Reject missing, unproven, incompatible, or rerouted model bindings before
-   starting or resuming work. Never create a new legacy-model session, and allow
-   no implicit fallback or model-family reroute. Stream its turn
+   starting or resuming work. Allow
+   no fallback or model-family reroute other than the `init` or `replace` fallback in
+   `references/execution-surfaces.md`. Stream its turn
    events, steer active work directly, and reconcile the stored thread/turn
    after daemon or client interruption before any new turn. When a stored turn
    is absent from history, use `recover-absent-turn` only after exact-bound
    authoritative idle/no-active-turn proof, active lease validation, and
    detached-runner fencing; do not replace the worker before that recovery
    finishes. Use `scripts/cli-worker-session.mjs` and root-owned
-   `codex exec -C <worktree> -m gpt-6-sol` only after a
+   `codex exec -C <worktree> -m <resolved model>` only after a
    complete native App Server capability or daemon probe genuinely fails.
    Acquire a distinct lease for every selected nonterminal shipping execution
    member into its randomized
@@ -659,9 +645,9 @@ remains unchanged when Desktop is complete.
    For a malformed event from a completed turn, keep parsing fail closed,
    reconcile the exact session, clear only its stale completed `activeTurnId`,
    consume the runtime-generated `CHECKPOINT_READY` /
-   `CALLBACK_CORRECTION_REQUIRED` parent event. On a `gpt-6-sol` binding, run
+   `CALLBACK_CORRECTION_REQUIRED` parent event. On the resolved model, run
    one correction turn on the same thread/session and worktree without replacing
-   its lease or ticket generation. On a legacy model binding, first replace at
+   its lease or ticket generation. On any other saved model, first replace at
    the verified idle boundary, then issue the correction from the new session.
    A second malformed callback
    exhausts the one-turn correction budget. The worker-session runtime must

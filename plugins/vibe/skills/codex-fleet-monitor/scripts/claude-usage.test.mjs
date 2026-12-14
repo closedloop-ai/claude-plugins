@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { claudeUsageLine, parseUsage } from './claude-usage.mjs';
-import { readUsageReadings } from './usage-state.mjs';
+import { readUsageReadings, recordUsageReading, usageStatuses, usageWatchLines } from './usage-state.mjs';
 
 // The real `claude -p "/usage"` lines, as the operator's session printed them.
 const REAL = [
@@ -31,8 +31,9 @@ test('the line uses the Codex bands: one band below the threshold, HIGH with the
 });
 
 // A saved `/usage` transcript is imported into the Codex app's sidebar as an "Imported session" chat (ISS-13279).
-test('the usage probe runs claude without saving a session', () => {
+test('the usage probe runs claude without saving a session', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'claude-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = join(dir, 'claude');
   writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(join(dir, 'args.txt'))}\nprintf '%s\\n' ${JSON.stringify(REAL)}\n`);
   chmodSync(fake, 0o755);
@@ -45,4 +46,49 @@ test('the usage probe runs claude without saving a session', () => {
   assert.equal(persisted.runtime, 'claude');
   assert.equal(persisted.source, 'claude-usage');
   assert.ok(Number.isFinite(Date.parse(persisted.readAt)));
+});
+
+test('an expired cache reuses one recent success, with the original read time, then reports a repeat failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'claude');
+  const cache = join(dir, 'claude-usage.txt');
+  const script = fileURLToPath(new URL('./claude-usage.mjs', import.meta.url));
+  const run = (timeout) => spawnSync(process.execPath, [script, dir, 'local'], { encoding: 'utf8',
+    env: { ...process.env, CLAUDE_BIN: fake, CLAUDE_USAGE_SECONDS: '30', CLAUDE_USAGE_TIMEOUT_SECONDS: timeout ?? '' } });
+  const expire = () => utimesSync(cache, new Date(), new Date(Date.now() - 31_000));
+  writeFileSync(fake, "#!/bin/sh\nprintf '%s\\n' 'Current week (all models): 69% used'\n", { mode: 0o700 });
+  const good = run();
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /session=unknown week=under80%/);
+  writeFileSync(fake, '#!/bin/sh\nexec sleep 5\n');
+  assert.equal(run().stdout, good.stdout, 'the current mtime avoids another probe');
+  expire();
+  const fallback = run('1');
+  assert.equal(fallback.status, 0, fallback.stderr);
+  assert.match(fallback.stdout, / failed=\S+/);
+  assert.equal(fallback.stdout.split(' failed=')[0], good.stdout.trimEnd());
+  assert.deepEqual(usageWatchLines(usageStatuses(readUsageReadings(dir))), []);
+  expire();
+  writeFileSync(fake, '#!/bin/sh\nexit 1\n');
+  assert.match(run().stdout, /unreadable READFAIL/);
+  assert.match(usageWatchLines(usageStatuses(readUsageReadings(dir)))[0], /READFAIL/);
+});
+
+test('a good reading already older than twice the interval cannot mask a failure', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'claude');
+  const cache = join(dir, 'claude-usage.txt');
+  const old = new Date(Date.now() - 61_000);
+  const line = `claude-usage local session=unknown week=under80% read=${old.toISOString()} source=cli`;
+  recordUsageReading(dir, { runtime: 'claude', machine: 'local', status: 'ok', source: 'cli', readAt: old.toISOString(), line });
+  writeFileSync(cache, line);
+  utimesSync(cache, old, old);
+  writeFileSync(fake, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const script = fileURLToPath(new URL('./claude-usage.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, dir], { encoding: 'utf8',
+    env: { ...process.env, CLAUDE_BIN: fake, CLAUDE_USAGE_SECONDS: '30' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /unreadable READFAIL/);
 });

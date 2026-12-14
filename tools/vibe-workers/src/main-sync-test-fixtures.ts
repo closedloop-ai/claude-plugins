@@ -4,8 +4,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join, resolve } from "node:path";
 import { acquireNativeRecord, releaseNativeRecord } from "./native-record.js";
 import { changeWriter, registerWriter } from "./ledger.js";
-import { bundleDirectory, fixture, graph, keepFixtureMaintenanceForeground, writeAgent } from "./test-fixtures.js";
+import { bundleDirectory, fixture, graph, keepFixtureMaintenanceForeground, PROVIDER_BINDING, writeAgent } from "./test-fixtures.js";
 import type { RequestContinuation } from "./record-context.js";
+import { checkRecipe, committedInputs } from "./main-sync-checks.js";
+import { requireSyncReceipt, syncContext } from "./main-sync-state.js";
 import { z } from "zod";
 
 const producerFixtureSchema = z.object({ purpose: z.string(), origin: z.object({ repository: z.literal("closedloop-ai/symphony-alpha"),
@@ -29,7 +31,7 @@ export function probeNativeGit(value: Pick<ReturnType<typeof fixture>, "bin" | "
     } };
 }
 
-export function syncFixture(source = "committed-good") {
+export function syncFixture(source = "committed-good", filesOnMain: Record<string, string> = {}) {
   const value = fixture();
   const git = (args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c",
     "user.email=fixture@example.invalid", ...args], { cwd: value.worktree, encoding: "utf8", maxBuffer: 1024 * 1024 }).trim();
@@ -50,7 +52,7 @@ export async function loadOutOfGraphLanes() {return [{script:'test:skills', root
 export function lanesCoveringPaths(paths, lanes) {return lanes.flatMap(lane => {const found=paths.filter(path => path.startsWith('scripts/')); return found.length ? [{lane,paths:found}] : [];});}
 export function referencedLanes() {return [];}
 `);
-  write("scripts/lint/report-test-lanes.ts", "export function laneCiCommand(script) {return {script};}\nexport function execPlan(_, commands) {return commands;}\n");
+  write("scripts/lint/report-test-lanes.ts", "export function laneCiCommand(script) {return {script};}\n");
   write("scripts/lint/desktop-e2e-lane.ts", "export function desktopE2eLane(paths) {return paths.includes('apps/desktop/test/reveal-window.spec.ts') ? {ci:{script:'test:e2e',dir:'apps/desktop'},paths} : undefined;}\n");
   write("scripts/lint/workflow-shell-harness.ts", "export function loadWorkflowOrThrow() {return {jobs:{'desktop-e2e':{steps:[{name:'Run Electron e2e','working-directory':'apps/desktop',run:'unsupported bare Electron fixture'}]}}};}\n");
   write("scripts/affected-filter.sh", "#!/bin/sh\nset -eu\nbase=$(git merge-base origin/main HEAD)\nprintf '...[%s]\\n' \"$base\"\n");
@@ -63,16 +65,23 @@ export function referencedLanes() {return [];}
     "desktop-node": { "timeout-minutes": 30, strategy: { matrix: { shard: [1, 2, 3] } } },
     "desktop-renderer": { "timeout-minutes": 30 },
   } }));
+  for (const [file, content] of Object.entries(filesOnMain)) write(file, content);
   git(["add", "."]);
+  const mainFiles = Object.keys(filesOnMain);
+  if (mainFiles.length) git(["add", "-f", "--", ...mainFiles]);
   git(["commit", "-m", "Committed validation fixture"]);
   git(["branch", "main"]);
   const origin = join(value.base, "origin.git");
   git(["init", "--bare", "--initial-branch=main", origin]);
   keepFixtureMaintenanceForeground(origin);
-  git(["remote", "add", "origin", origin]);
+  // The modeled repository's GitHub origin, served by the local bare repository: config names the GitHub URL that
+  // CI evidence reads, and git rewrites it to the bare one for every fetch and push.
+  git(["remote", "add", "origin", "https://github.com/closedloop-ai/symphony-alpha.git"]);
+  git(["config", `url.${origin}.insteadOf`, "https://github.com/closedloop-ai/symphony-alpha.git"]);
   git(["push", "origin", "main"]);
   const baseCommit = git(["rev-parse", "HEAD"]);
-  const record = { worktree: value.worktree, branch: "vibe/test", slug: "test", status: "active", mode: "blank",
+  // The ClosedLoop provider bound, as in the repository these fixtures model (its plans stay in `.closedloop-ai/`).
+  const record = { worktree: value.worktree, branch: "vibe/test", slug: "test", status: "active", mode: "blank", provider: PROVIDER_BINDING,
     baseCommit, createdAt: "2026-10-09T00:00:00Z", operator: { id: "fixture-owner", email: "owner@example.invalid", name: "Fixture" },
     localFixes: [] as { ticket: string; paths: string[] }[], vercel: { lastDeployedCommit: null },
     flagSnapshot: { takenAt: "2026-10-09T00:00:00Z", distinctId: "fixture", flagCount: 0,
@@ -112,6 +121,16 @@ const mode = modes[key];
 const counter = path.join(gitDir, 'fixture-runs-' + key.replace(/[^a-z]/g, '-'));
 const runs = !linked && fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
 if (!linked) fs.writeFileSync(counter, String(runs + 1));
+if (mode === 'mixed') {
+  process.stderr.write('not ok 1 - existing case\nAssertionError: expected old value\n');
+  if (!linked) process.stderr.write('not ok 2 - branch-only case\nAssertionError: expected new value\n');
+  process.stderr.write('# fail ' + (linked ? 1 : 2) + '\n'); process.exit(1);
+}
+if (mode === 'diagnostic') {
+  process.stderr.write(path.resolve('apps/app/probe.ts') + (linked ? '(4,3)' : '(15,7)') +
+    ": error TS2322: Type 'string' is not assignable to type 'number'.\n");
+  process.exit(2);
+}
 if (mode === 'always' || (mode === 'session' && !linked) || (mode === 'once' && !linked && runs === 0)) {
   process.stderr.write('fixture failure for ' + command + '\n'); process.exit(1);
 }
@@ -125,7 +144,7 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
     const file = join(value.metadata, "vibe-main-sync.json");
     return existsSync(file) ? String(JSON.parse(readFileSync(file, "utf8")).transactionId) : undefined;
   };
-  const start = (action: "create" | "redeploy" | "flags" | "desktop" | "share", purpose?: "build" | "handoff",
+  const start = (action: "create" | "redeploy" | "flags" | "desktop" | "share", purpose: "build" | "handoff" | null = "build",
     agentRoot = value.agentRoot, options?: { requestId?: string; continuations?: RequestContinuation[] }) => {
     const number = ++sequence;
     const mainSyncTransactionId = transaction();
@@ -135,17 +154,24 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
       ...(purpose ? { publicationPurpose: purpose } : {}), ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
       ...(options?.continuations ? { mainSyncRequestContinuations: options.continuations } : {}) };
     const acquired = acquireNativeRecord(grant);
-    return { context: { runtime: "codex", worktree: value.worktree, agentName: grant.agentName,
+    return { grant, context: { runtime: "codex", worktree: value.worktree, agentName: grant.agentName,
       mode: grant.mode, recordAction: action, workerId: grant.workerId, requestId: grant.requestId,
       lease: acquired.lease, ...(purpose ? { publicationPurpose: purpose } : {}), ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
       ...(options?.continuations ? { mainSyncRequestContinuations: options.continuations } : {}) },
-      finish: () => releaseNativeRecord({ ...grant, lease: acquired.lease,
-        stoppedTurn: { runtime: "codex", workerId: grant.workerId, requestId: grant.requestId,
-          lease: acquired.lease, state: "completed" } }) };
+      finish: (result?: { status: string; data?: Record<string, unknown> }) => {
+        const file = join(value.metadata, "vibe-main-sync.json");
+        const captured = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined;
+        const returned = result ?? (captured?.preparationTurn?.lease === acquired.lease
+          ? { status: "DONE", data: { mainSyncResult: { mainSync: captured } } } : undefined);
+        return releaseNativeRecord({ ...grant, lease: acquired.lease,
+          stoppedTurn: { runtime: "codex", workerId: grant.workerId, requestId: grant.requestId,
+            lease: acquired.lease, state: "completed", result: returned } });
+      } };
   };
   let registered = false;
   const sourceTurn = (purpose?: "build" | "handoff", agentRoot = value.agentRoot,
-    options?: { ciRun?: { runId: number; attempt: number } }) => {
+    options?: { ciRun?: { runId: number; attempt: number };
+      validation?: import("./main-sync-validation-contracts.js").ValidationWitness }) => {
     if (!registered) {
       registerWriter({ worktree: value.worktree, runtime: "codex", workerId: "fixture-source",
         agentRoot: value.agentRoot, agentName: "vibe-change-worker", capabilities: graph });
@@ -162,11 +188,13 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
       recordAction: "progress" as const, exclusiveRecordTurn: true as const,
       primaryOwner: { workerId: source.workerId, lease }, ...(purpose ? { publicationPurpose: purpose } : {}),
       ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
+      ...(options?.validation ? { mainSyncValidation: options.validation } : {}),
       ...(options?.ciRun ? { mainSyncCiRun: options.ciRun } : {}) };
     const acquired = acquireNativeRecord(grant);
     return { context: { runtime: "codex", worktree: value.worktree, agentName: grant.agentName, mode: grant.mode,
       recordAction: grant.recordAction, workerId: source.workerId, requestId, lease: acquired.lease,
       ...(purpose ? { publicationPurpose: purpose } : {}), ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
+      ...(options?.validation ? { mainSyncValidation: options.validation } : {}),
       ...(options?.ciRun ? { mainSyncCiRun: options.ciRun } : {}) }, finish: () => {
         releaseNativeRecord({ ...grant, lease: acquired.lease,
           stoppedTurn: { runtime: "codex", workerId: source.workerId, requestId, lease: acquired.lease, state: "completed" } });
@@ -264,6 +292,44 @@ export function generatedBiomeFixture(value: ReturnType<typeof syncFixture>) {
   const output = derive();
   writeFileSync(artifact, output);
   return { artifact, config, output, derive };
+}
+
+/** Captures main once under a publisher grant, as the normal path does before validation or a remote record. */
+export function captureMain(value: ReturnType<typeof syncFixture>, purpose?: "build" | "handoff") {
+  const prepare = value.start("create", purpose);
+  try {
+    const result = invokeSync(value, "prepare", prepare.context);
+    if (result.status !== 0) throw new Error(result.stdout || result.stderr);
+  } finally { prepare.finish(); }
+}
+
+/**
+ * The validation the fleet's remote slot records for its own commit of this tree: the session's selected matrix, each
+ * check passing, with log digests from that machine. Its commit id is computed, never written here. Read under the
+ * same source writer's turn that then records it.
+ */
+export function remoteSlotReport(value: ReturnType<typeof syncFixture>, context: unknown) {
+  const sync = syncContext({ context }, "validate");
+  const receipt = requireSyncReceipt(sync);
+  const identity = committedInputs(sync.place.root);
+  const recipe = checkRecipe(sync, receipt);
+  const commit = execFileSync("git", ["hash-object", "-t", "commit", "--stdin"], { cwd: value.worktree, encoding: "utf8",
+    input: `tree ${identity.treeSha}\nparent ${value.baseCommit}\nauthor Remote <remote@example.invalid> 1760000000 +0000\n`
+      + "committer Remote <remote@example.invalid> 1760000000 +0000\n\nRemote slot commit\n" }).trim();
+  return { host: "fleet-remote", validation: { headSha: commit, treeSha: identity.treeSha, inputSha256: identity.inputSha256,
+    checkedAt: "2026-11-15T00:00:00.000Z", e2eLimitations: recipe.e2eLimitations,
+    commands: recipe.commands.map((command, index) => ({ ...command, exitCode: 0, log: `/remote/vibe-main-sync-${index}.log`,
+      sha256: createHash("sha256").update(`remote log ${index}`).digest("hex") })) } };
+}
+
+/**
+ * Moves origin's main one empty commit past the branch without a checkout, so preparation has a main to merge and
+ * proves the session's inputs first; a branch 0 behind main is never scanned there (ISS-14689 AC1).
+ */
+export function advanceMain(value: ReturnType<typeof syncFixture>) {
+  const commit = value.git(["commit-tree", "main^{tree}", "-p", "main", "-m", "Upstream moved on"]);
+  value.git(["update-ref", "refs/heads/main", commit]);
+  value.git(["push", "origin", "main"]);
 }
 
 /** Final-merge mode, set once QA passes: the next publication merges fresh main. */

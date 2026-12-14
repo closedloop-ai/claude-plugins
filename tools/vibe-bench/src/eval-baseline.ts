@@ -6,6 +6,7 @@ import type { EvalRuntime, EvalSkill } from "./eval-policy.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import type { LocalEvalResult } from "./eval-collector.ts";
 import { verifyLocalEvalHash } from "./eval-collector.ts";
+import { isClaudeNativeFailure } from "./eval-nightly-diagnostics.ts";
 
 /** Human-owned waiver for one runtime-case pair that is failing on main. */
 export interface EvalQuarantineEntry {
@@ -91,15 +92,21 @@ function hash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-/** Load the reviewed main-failure quarantine with its shared owner and deadline. */
-export function loadEvalQuarantine(): EvalQuarantineEntry[] {
-  const raw = JSON.parse(readFileSync(new URL("../eval-quarantine.json", import.meta.url), "utf8")) as {
+const EVAL_QUARANTINE_FILE = new URL("../eval-quarantine.json", import.meta.url);
+
+/**
+ * Load the reviewed main-failure quarantine with its shared owner and deadline.
+ * An empty entries list is valid (orchestrator ruling Q-14162-15 (A)): every
+ * case passed its bar. `file` is a test seam; callers use the committed file.
+ */
+export function loadEvalQuarantine(file: string | URL = EVAL_QUARANTINE_FILE): EvalQuarantineEntry[] {
+  const raw = JSON.parse(readFileSync(file, "utf8")) as {
     schemaVersion?: unknown; owner?: unknown; deadline?: unknown;
     entries?: Array<{ runtime?: unknown; case?: unknown; reason?: unknown }>;
   };
   if (raw.schemaVersion !== 1 || typeof raw.owner !== "string" || !raw.owner ||
       typeof raw.deadline !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.deadline) ||
-      !Array.isArray(raw.entries) || raw.entries.length === 0) {
+      !Array.isArray(raw.entries)) {
     throw new Error("eval-quarantine-invalid");
   }
   const entries = raw.entries.map((entry): EvalQuarantineEntry => {
@@ -116,9 +123,25 @@ export function loadEvalQuarantine(): EvalQuarantineEntry[] {
   return entries;
 }
 
+/**
+ * Name the runtime that was rejected and why, so the alert does not read as
+ * if no runtime produced a result. The reason stays one scheduler-safe token:
+ * a stateful infrastructure code such as AUTH_UNAVAILABLE is folded to
+ * auth-unavailable, and a reason with any other character is left out.
+ */
+function runtimeIncomplete(runtime: EvalRuntime, invalidReason: string | null | undefined): Error {
+  if (runtime === "claude" && invalidReason && isClaudeNativeFailure(invalidReason)) {
+    return new Error(`eval-baseline-runtime-incomplete:claude:${invalidReason}`);
+  }
+  const reason = (invalidReason || "eval-runtime-artifact-missing").toLowerCase().replaceAll("_", "-");
+  return new Error(/^[a-z0-9:-]+$/.test(reason)
+    ? `eval-baseline-runtime-incomplete:${runtime}:${reason}`
+    : `eval-baseline-runtime-incomplete:${runtime}`);
+}
+
 function runtimeCases(result: LocalEvalResult, runtime: EvalRuntime) {
   const record = result.runtimes.find((item) => item.runtime === runtime);
-  if (!record?.result || record.invalidReason) throw new Error("eval-baseline-runtime-incomplete");
+  if (!record?.result || record.invalidReason) throw runtimeIncomplete(runtime, record?.invalidReason);
   return new Map(record.result.cases.map((item) => [item.id, item]));
 }
 
@@ -165,7 +188,7 @@ export function buildEvalBaseline(input: {
     for (const result of input.results) {
       const record = result.runtimes.find((item) => item.runtime === runtime);
       if (!record) continue;
-      if (!record.result || record.invalidReason) throw new Error("eval-baseline-runtime-incomplete");
+      if (!record.result || record.invalidReason) throw runtimeIncomplete(runtime, record.invalidReason);
       for (const item of record.result.cases) {
         if (item.unavailableReason !== undefined) continue;
         const outcomes = prior.get(item.id) ?? [];
@@ -281,11 +304,11 @@ export function evalBaselineModelsMatchPolicy(result: EvalBaselineArtifact): boo
 }
 
 /** Load source-owned quarantine and identify entries whose waiver has expired. */
-export function evalQuarantineStatus(now = new Date()): {
+export function evalQuarantineStatus(now = new Date(), file: string | URL = EVAL_QUARANTINE_FILE): {
   entries: EvalQuarantineEntry[];
   expired: EvalQuarantineEntry[];
 } {
-  const entries = loadEvalQuarantine();
+  const entries = loadEvalQuarantine(file);
   const today = now.toISOString().slice(0, 10);
   return { entries, expired: entries.filter((entry) => entry.deadline < today) };
 }

@@ -16,11 +16,17 @@
 // audit-skeleton prints the audit table rows (criteria-audit.mjs) for the card's criteria, for the reviewer to fill in.
 // budget prints the justification report and always exits 0 on a readable card: it never blocks.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { sessionLocalPlanPrefix } from "./local-plans.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const EVIDENCE_TYPES = ["test", "script", "screenshot", "api-read", "source-trace"];
 export const ASSUMPTION_TAGS = ["grounded", "unverified"];
@@ -29,7 +35,6 @@ export const CHECKPOINT_ENV = "VIBE_FORK_CHECKPOINT";
 export const CARD_FILE = "vibe-spec-card.json";
 
 const CRITERION_ID = /^AC-\d+$/;
-const SESSION_ARTIFACTS = /^\.closedloop-ai\//;
 
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const list = (value) => (Array.isArray(value) ? value : []);
@@ -153,7 +158,7 @@ export function budgetReport(card, changedFiles) {
     .filter((entry) => isText(entry?.path) && justificationCites(entry, criterionIds))
     .map((entry) => [entry.path, entry.cites ?? entry.source]));
   const extra = changedFiles
-    .filter((file) => !isPlanned(file, ownerFiles) && !SESSION_ARTIFACTS.test(file))
+    .filter((file) => !isPlanned(file, ownerFiles) && !isLocalArtifact(file))
     .map((file) => ({ path: file, cites: cited.get(file) ?? null }));
   return {
     blocks: false,
@@ -226,7 +231,7 @@ function cardPath(worktree) {
 
 function changedFiles(worktree, base) {
   const lines = (output) => output.split("\n").filter(Boolean);
-  return [...new Set([...lines(git(worktree, ["diff", "--name-only", base])), ...lines(git(worktree, ["ls-files", "--others", "--exclude-standard"]))])];
+  return [...new Set([...lines(git(worktree, ["diff", "--name-only", base])), ...lines(readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard"]))])];
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
@@ -247,7 +252,9 @@ function main(argv) {
     const checkpoint = checkpointEnabled(values.checkpoint);
     const blocking = checkpoint ? result.wouldBlock : [];
     print({ ok: result.problems.length === 0 && blocking.length === 0, checkpoint, ...result, blocking });
-    return result.problems.length === 0 && blocking.length === 0 ? 0 : 1;
+    if (result.problems.length + blocking.length) policyAdvisory({ code: "SPEC_CARD_UNVERIFIED", found: [...result.problems, ...blocking].join('; '),
+      suggest: "fill the missing fields or record assumptions before citing the card" });
+    return 0;
   }
   if (command === "path" && values.worktree) {
     process.stdout.write(`${cardPath(values.worktree)}\n`);
@@ -285,11 +292,16 @@ function main(argv) {
   throw new Error(USAGE);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
+}
+
+/** Whether `file` is under the provider's in-worktree artifact root (local plans and decision tables); none without one. */
+function isLocalArtifact(file) {
+  const prefix = sessionLocalPlanPrefix(null);
+  return Boolean(prefix) && file.startsWith(prefix.slice(0, prefix.slice(0, -1).lastIndexOf("/") + 1));
 }

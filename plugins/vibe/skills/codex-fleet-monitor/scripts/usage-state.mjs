@@ -8,16 +8,23 @@
 //   usage-state.mjs status <workDir> [--stale-seconds <n>] [--now <iso>]
 //   usage-state.mjs watch-lines <workDir> [--stale-seconds <n>] [--now <iso>]
 //   usage-state.mjs record-json <workDir>   # reads one reading, or { reading }, from stdin
+//   usage-state.mjs route <workDir> --runtime codex|claude --machine <label> [--stale-seconds <n>] [--now <iso>]
+// `route` is the advice before a writer goes to that runtime on that machine (fleet.sh prints it before a Claude
+// turn): `usage-route ... OK` for a fresh good reading, else a WARN naming the failed or stale reading and a
+// recommended route among the fresh good ones. It always exits 0: a reading never blocks a move (2026-12-11 ruling).
 
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { readConfig, resolveWorkDir } from "./work-dir.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 
 export const DEFAULT_STALE_SECONDS = 30 * 60;
+export const DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS = 600;
 export const USAGE_HISTORY_LIMIT = 100;
 export const USAGE_READINGS_FILE = "usage-readings.json";
 const USAGE_LOCK_FILE = ".usage-readings.lock";
@@ -32,12 +39,12 @@ export function defaultUsageWorkDir() {
   return path.join(os.homedir(), ".codex", "vibe");
 }
 
-/** Persist one usage probe while retaining only the state the reader needs and a bounded recent history. */
-export function recordUsageReading(workDir, reading) {
+/** Persist a probe and optionally publish its display cache under the same lock. */
+export function recordUsageReading(workDir, reading, publish) {
   const normalized = normalizeReading(reading);
   const dir = resolveWorkDir(workDir).dir;
   mkdirSync(dir, { recursive: true });
-  withStateLock(dir, () => {
+  return withStateLock(dir, () => {
     const file = path.join(dir, USAGE_READINGS_FILE);
     const state = readUsageState(file);
     const key = `${normalized.runtime}:${normalized.machine}`;
@@ -46,9 +53,19 @@ export function recordUsageReading(workDir, reading) {
     const lastGood = normalized.status === "ok" ? newer(previous.lastGood, normalized) : previous.lastGood;
     const recent = [...previous.recent, normalized].slice(-USAGE_HISTORY_LIMIT);
     state.entries[key] = { latest, lastGood, recent };
-    writeUsageState(file, state);
+    writeUsageText(file, `${JSON.stringify(state)}\n`);
+    return publish ? publish({ latest, lastGood, recent }) : normalized;
   });
-  return normalized;
+}
+
+/** Allow one failed Claude probe to display the original recent success. */
+export function claudeFallback({ latest, lastGood, recent }, interval, now = Date.parse(latest.readAt)) {
+  if (latest.runtime !== "claude" || latest.status !== "readfail" || !lastGood) return null;
+  const age = now - Date.parse(lastGood.readAt);
+  if (age < 0 || age >= interval * 2000) return null;
+  const failures = recent.filter((row) => row.runtime === "claude" && row.machine === latest.machine
+    && row.status === "readfail" && row.readAt >= lastGood.readAt);
+  return failures.length === 1 ? lastGood : null;
 }
 
 /** Read the bounded recent probes plus separately retained latest and last-good readings. */
@@ -79,7 +96,8 @@ export function latestUsageReadings(readings) {
 }
 
 /** Structured freshness rows used by the CLI and board.mjs. */
-export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAULT_STALE_SECONDS } = {}) {
+export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAULT_STALE_SECONDS,
+  claudeIntervalSeconds = DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS } = {}) {
   requireStaleSeconds(staleSeconds);
   return latestUsageReadings(readings).map(({ latest, lastGood }) => {
     const readAgeSeconds = ageSeconds(latest.readAt, now);
@@ -91,6 +109,8 @@ export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAU
       lastGoodSource: lastGood?.source ?? null,
       lastGoodLine: lastGood?.line ?? null,
       lastGoodAgeSeconds: goodAgeSeconds,
+      usingClaudeFallback: Boolean(claudeFallback({ latest, lastGood, recent: readings },
+        claudeIntervalSeconds, now)),
       stale: goodAgeSeconds === null || goodAgeSeconds > staleSeconds,
       staleSeconds,
     };
@@ -108,7 +128,7 @@ export function formatUsageStatus(row) {
 
 /** Stable watcher flags. Read attempt times are deliberately absent so a failed retry is not an event every tick. */
 export function usageWatchLines(rows) {
-  return rows.filter((row) => row.stale || row.status === "readfail").map((row) => {
+  return rows.filter((row) => row.stale || (row.status === "readfail" && !row.usingClaudeFallback)).map((row) => {
     const flags = [row.status === "readfail" ? "READFAIL" : null, row.stale ? "STALE" : null].filter(Boolean).join(",");
     return `usage ${row.runtime} ${row.machine} ${flags} last-good=${row.lastGoodAt ?? "none"}`;
   });
@@ -126,6 +146,25 @@ export function usageProblems(rows) {
     }
     return problems;
   });
+}
+
+/**
+ * Advice for sending a writer to `runtime` on `machine`. A fresh good reading is OK. Otherwise the lines warn and
+ * recommend the first fresh good reading in this order: the same runtime on another machine, the other runtime on
+ * the same machine, then the other runtime elsewhere, a HIGH or LIMIT band last; with none, a re-read.
+ */
+export function routeAdvice(rows, { runtime, machine }) {
+  const usable = (row) => row.status === "ok" && !row.stale;
+  const target = rows.find((row) => row.runtime === runtime && row.machine === machine);
+  if (target && usable(target)) return [`usage-route ${runtime} ${machine} OK read=${target.readAt} source=${target.source}`];
+  const found = target ? `${[target.status === "readfail" ? "READFAIL" : null, target.stale ? "STALE" : null].filter(Boolean).join(",")} read=${target.readAt} source=${target.source} last-good=${target.lastGoodAt ?? "none"}` : "UNREAD no reading recorded";
+  const rank = (row) => (row.runtime === runtime ? 0 : row.machine === machine ? 1 : 2) + (/\b(?:HIGH|LIMIT)/.test(row.line) ? 3 : 0);
+  const [best] = rows.filter((row) => usable(row) && row !== target)
+    .sort((a, b) => rank(a) - rank(b) || Date.parse(b.readAt) - Date.parse(a.readAt));
+  const advice = best
+    ? `usage-route recommend ${best.runtime} on ${best.machine}: ${best.line.replace(/ read=\S+ source=\S+/, "")} read=${best.readAt} source=${best.source}`
+    : "usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading";
+  return [`usage-route WARN ${runtime} ${machine} ${found}; the move goes ahead`, advice];
 }
 
 /** Resolve the configured threshold. USAGE_STALE_SECONDS belongs in the fleet's config.env; absent means 1800. */
@@ -181,10 +220,11 @@ function readUsageState(file) {
   return { version: 1, entries };
 }
 
-function writeUsageState(file, state) {
+/** Publish usage state or its text cache without exposing a partial write. */
+export function writeUsageText(file, text) {
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    writeFileSync(temporary, text, { mode: 0o600 });
     chmodSync(temporary, 0o600);
     renameSync(temporary, file);
   } finally {
@@ -279,8 +319,8 @@ async function stdinText() {
 
 async function main(argv) {
   const [command, workDir, ...rest] = argv;
-  if (!workDir || !["status", "watch-lines", "record-json"].includes(command)) {
-    throw new Error("Usage: usage-state.mjs status|watch-lines|record-json <workDir> [options]");
+  if (!workDir || !["status", "watch-lines", "record-json", "route"].includes(command)) {
+    throw new Error("Usage: usage-state.mjs status|watch-lines|record-json|route <workDir> [options]");
   }
   if (command === "record-json") {
     const value = JSON.parse(await stdinText());
@@ -289,18 +329,22 @@ async function main(argv) {
   }
   const { values } = parseArgs({
     args: rest,
-    options: { "stale-seconds": { type: "string" }, now: { type: "string" } },
+    options: { "stale-seconds": { type: "string" }, now: { type: "string" }, runtime: { type: "string" }, machine: { type: "string" } },
   });
+  if (command === "route" && (!RUNTIMES.has(values.runtime) || !values.machine)) throw new Error("route needs --runtime codex|claude and --machine <label>");
   const now = values.now === undefined ? Date.now() : Date.parse(values.now);
   if (!Number.isFinite(now)) throw new Error("--now must be an ISO timestamp");
   const staleSeconds = configuredStaleSeconds(workDir, values["stale-seconds"]);
-  const rows = usageStatuses(readUsageReadings(workDir), { now, staleSeconds });
-  const lines = command === "status" ? rows.map(formatUsageStatus) : usageWatchLines(rows);
+  const interval = Number(readConfig(resolveWorkDir(workDir)).CLAUDE_USAGE_SECONDS ?? process.env.CLAUDE_USAGE_SECONDS);
+  const rows = usageStatuses(readUsageReadings(workDir), { now, staleSeconds,
+    claudeIntervalSeconds: Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS });
+  const lines = command === "route" ? routeAdvice(rows, { runtime: values.runtime, machine: values.machine })
+    : command === "status" ? rows.map(formatUsageStatus) : usageWatchLines(rows);
   if (lines.length) process.stdout.write(`${lines.join("\n")}\n`);
   return command === "status" && rows.some((row) => row.stale || row.status === "readfail") ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (error) => {

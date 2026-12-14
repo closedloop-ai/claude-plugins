@@ -11,21 +11,22 @@
 // declaration runs none. Viewport registration is the one intrinsic Storybook
 // contract: whenever the declaration exists it recognizes MINIMAL_VIEWPORTS,
 // standard preview config, and optional additional config paths below:
-//   {"release": {"versionFile": "apps/storybook/package.json", "versionField": "version",
-//                "historyFiles": ["apps/storybook/stories/start-here-version-history*"]},
+//   {"release": {"versionFile": "storybook/package.json", "versionField": "version",
+//                "historyFiles": ["storybook/stories/version-history*"]},
 //    "frozenRoots": {"titlePattern": "^[^/]+ v1\\.0/", "tags": ["deprecated"]},
 //    "tagRoots": {"preview": "(^|/)Labs(/|$)"},
 //    "noOpHandler": {"pattern": "\\bonUpdate\\w*:\\s*\\(\\)\\s*=>\\s*undefined", "exemptPaths": []},
 //    "handRolledCells": {"patterns": ["<td\\b"], "canonical": "TableTextCell from ..."},
 //    "controlsDecision": {"comment": "No controls:", "exemptTags": ["deprecated"], "allowlist": "..."},
 //    "literalOptions": true,
-//    "viewportOptions": {"configPaths": ["apps/storybook/config/**"]},
-//    "storySupportPaths": ["apps/storybook/stories/**"],
+//    "viewportOptions": {"configPaths": ["storybook/config/**"]},
+//    "storySupportPaths": ["storybook/stories/**"],
 //    "checks": [{"name": "validate-catalog", "command": "pnpm ...", "paths": ["..."]}]}
 // Paths are path-gates.mjs globs. `checks` become required tests whose path is
 // the command when a story file or a listed path changes, so the evidence gate
 // needs a passing run of each on the published commit.
 
+import { lineIndex } from "./line-index.mjs";
 import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { pathMatcher } from "./path-gates.mjs";
@@ -78,6 +79,11 @@ export function readStorybookRules(read) {
   } catch (error) {
     return { problem: `${STORYBOOK_RULES_FILE} cannot be used (${error instanceof Error ? error.message : String(error)})` };
   }
+}
+
+/** Story support paths, from the same declaration used to validate story-specific code. */
+export function isStorySupportFile(file, config) {
+  return config?.supportPaths ? config.supportPaths.some((matches) => matches(file)) : DEFAULT_SUPPORT_PATH.test(file);
 }
 
 /** Blocking findings for the declared rules; `repo` reads `head`, `base`, `headFiles` and `baseFiles`. */
@@ -147,7 +153,7 @@ function listed(keys) {
 
 /**
  * Adding, renaming, moving, promoting or removing stories is a release: a
- * removed or renamed story ID needs a major, a new entry (title) or a changed
+ * removed entry needs a major, a removed state, new entry (title) or changed
  * lifecycle tag a minor, a story added to an existing entry at least a patch,
  * and the release record names the new version exactly once.
  */
@@ -168,9 +174,13 @@ function checkRelease(files, stories, repo, release, logged, add) {
   const removed = [...before].filter((key) => !after.has(key));
   const added = [...after].filter((key) => !before.has(key));
   const titles = new Set([...before].map(titleOf));
+  const afterTitles = new Set([...after].map(titleOf));
+  const removedEntries = [...new Set(removed.map(titleOf))].filter((title) => !afterTitles.has(title));
+  const removedStates = removed.filter((key) => afterTitles.has(titleOf(key)));
   const entries = [...new Set(added.map(titleOf))].filter((title) => !titles.has(title));
-  const need = removed.length ? "major" : entries.length || retagged ? "minor" : added.length ? "patch" : null;
-  const what = removed.length ? `removes or renames ${listed(removed)}`
+  const need = removedEntries.length ? "major" : removedStates.length || entries.length || retagged ? "minor" : added.length ? "patch" : null;
+  const what = removedEntries.length ? `removes or renames the entries ${listed(removedEntries)}`
+    : removedStates.length ? `removes or renames the states ${listed(removedStates)}`
     : entries.length ? `adds the entries ${listed(entries)}`
     : retagged ? "changes a lifecycle tag" : `adds ${listed(added)}`;
   const field = release.versionField ?? "version";
@@ -345,9 +355,10 @@ function checkTagRoots(file, head, tagRootPatterns, logged, add) {
   const storyTags = file.added.flatMap((entry) => [...entry.text.matchAll(TAG_LIST)])
     .flatMap((list) => [...list[1].matchAll(STRING_LITERAL)].map((found) => found[2]));
   const tags = new Set([...(storyMetaTags(head) ?? []), ...storyTags].filter((tag) => !tag.startsWith("!")));
+  const line = lineOf(head, "tags:");
   for (const [tag, roots] of tagRootPatterns.filter(([name, pattern]) => pattern && tags.has(name))) {
     if (!roots.test(title)) {
-      add("story-tag-root", file.path, lineOf(head, "tags:"), `tags a story ${tag} under ${title}, outside the roots that tag is for (${roots.source})`, `use the tag the repo's taxonomy gives this root, or record \`Story tag: <path>: <ruling>\``);
+      add("story-tag-root", file.path, line, `tags a story ${tag} under ${title}, outside the roots that tag is for (${roots.source})`, `use the tag the repo's taxonomy gives this root, or record \`Story tag: <path>: <ruling>\``);
     }
   }
 }
@@ -442,10 +453,11 @@ function resolveLocalString(source, expression) {
 
 function requestedViewportNames(source) {
   const requested = [];
+  const lineAt = lineIndex(source);
   for (const viewport of viewportBlocks(source)) {
     for (const match of viewport.text.matchAll(/\b(value|defaultViewport)\s*:\s*((?:"[^"]+"|'[^']+'|`[^`]+`|[A-Za-z_$][\w$]*))/g)) {
       const name = resolveLocalString(source, match[2]);
-      if (name) requested.push({ name, line: source.slice(0, viewport.open + match.index).split("\n").length });
+      if (name) requested.push({ name, line: lineAt(viewport.open + match.index) });
     }
   }
   return requested;
@@ -478,8 +490,7 @@ function checkStoryCopies(files, repo, config, logged, add) {
   if (!deleted.length) {
     return;
   }
-  const isSupport = (file) => (config.supportPaths ? config.supportPaths.some((matches) => matches(file)) : DEFAULT_SUPPORT_PATH.test(file));
-  const added = files.filter((file) => file.status === "A" && SOURCE_FILE.test(file.path) && !isTestFile(file.path) && isSupport(file.path));
+  const added = files.filter((file) => file.status === "A" && SOURCE_FILE.test(file.path) && !isTestFile(file.path) && isStorySupportFile(file.path, config));
   for (const gone of deleted) {
     const stem = path.basename(gone.path).replace(/\.[^.]+$/, "");
     const names = [...(repo.base(gone.path) ?? "").matchAll(EXPORTED_NAME)].map((match) => match[1]);

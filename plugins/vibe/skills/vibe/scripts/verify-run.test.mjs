@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createVerifyRun, strictlySerial, evidenceOk, parseLaneCheck, Status, summarize, TIME_LIMITS, turboReplay, uncoveredPaths } from "./verify-run.mjs";
+import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
+
+// The ClosedLoop provider's verify recipe, as a session in the repository it serves reads it.
+const RECIPE = JSON.parse(readFileSync(new URL("../../../../vibe-closedloop-provider/provider.json", import.meta.url), "utf8")).data.recipes.verify;
+
+// A launched role in the environment running these tests would change what verify-run does with a missing lane.
+delete process.env.VIBE_LAUNCHED_AGENT;
 
 const HEAD = "a".repeat(40);
 const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
@@ -38,6 +46,7 @@ function harness({ installed = true, extra = [], files = { "package.json": PACKA
     ["pre-pr-lanes.mjs run", ok("recorded pass")],
   ];
   const controller = createVerifyRun({
+    recipeFor: () => RECIPE,
     run: router(routes, calls),
     read: (file) => { if (file in files) return files[file]; throw new Error(`no file ${file}`); },
     write: (file, text) => { written[file] = text; },
@@ -124,17 +133,61 @@ test("--no-cache reruns everything, so a stale cache can never stand in for a ru
   assert.ok(calls.some((call) => call.line.includes("check:source-gates")));
 });
 
-test("a worktree not at the named head, or with a modified tracked file, runs nothing and every required check is blocked", () => {
+test("a worktree not at the named head, or with a modified tracked file, warns, records and verifies the source actually there, without the cache, and never counts it as verification of the commit", () => {
   const files = { "/wt/package.json": PACKAGE };
   const calls = [];
-  const moved = harness({ files, calls, extra: [["rev-parse HEAD", ok(`${"c".repeat(40)}\n`)]] });
+  const advisories = [];
+  const actual = "c".repeat(40);
+  const identify = (worktree, head) => ({ head, treeSha256: "e".repeat(64), diffSha256: "f".repeat(64) });
+  const moved = harness({ files, calls, extra: [["rev-parse HEAD", ok(`${actual}\n`)]], controllerOptions: { advise: (event) => advisories.push(event), identify } });
   const first = moved.controller.verify({ worktree: "/wt", head: HEAD });
-  assert.ok(first.checks.every((check) => check.status === Status.Blocked && /HEAD-MISMATCH/.test(check.reason)));
+  assert.ok(!first.checks.some((check) => check.status === Status.Blocked));
+  assert.ok(calls.some((call) => call.line.includes("run-bounded")));
+  assert.equal(first.head, actual);
+  assert.equal(first.requestedHead, HEAD);
+  assert.equal(evidenceOk(first.checks), true);
   assert.equal(first.ok, false);
-  assert.ok(!calls.some((call) => call.line.includes("run-bounded")));
-  const dirty = harness({ files, extra: [["status --porcelain", ok(" M apps/app/a.tsx\n")]] });
+  assert.match(first.unverified, new RegExp(`does not verify commit ${HEAD}$`));
+  assert.deepEqual(first.source, { head: actual, treeSha256: "e".repeat(64), diffSha256: "f".repeat(64), uncommittedPaths: [] });
+  assert.equal(advisories.length, 1);
+  assert.equal(advisories[0].code, "HEAD_MISMATCH");
+  assert.match(advisories[0].found, new RegExp(`asked to verify ${HEAD}; what is verified and recorded: head ${actual}, tree ${"e".repeat(64)}, diff ${"f".repeat(64)}, no uncommitted paths`));
+  const dirtyCalls = [];
+  const seeded = { ...files, "/gd/vibe-verify-cache.json": JSON.stringify({ [`${HEAD}\u0000pnpm check:source-gates`]: { head: HEAD, at: "x" } }) };
+  const dirty = harness({ files: seeded, calls: dirtyCalls, controllerOptions: { advise: (event) => advisories.push(event), identify },
+    extra: [["status --porcelain", ok(" M apps/app/a.tsx\n")]] });
   const second = dirty.controller.verify({ worktree: "/wt", head: HEAD });
-  assert.match(second.checks[0].reason, /DIRTY-WORKTREE/);
+  assert.equal(advisories[1].code, "DIRTY_WORKTREE");
+  assert.match(advisories[1].found, /uncommitted paths apps\/app\/a\.tsx/);
+  assert.deepEqual(second.source.uncommittedPaths, ["apps/app/a.tsx"]);
+  assert.equal(second.source.head, HEAD);
+  assert.equal(evidenceOk(second.checks), true);
+  assert.equal(second.ok, false, "a pass on a dirty tree is not verification of the commit");
+  assert.match(second.unverified, new RegExp(`uncommitted paths apps/app/a\\.tsx, so it does not verify commit ${HEAD}$`));
+  assert.equal(find(second, "source-gates").status, Status.Passed);
+  assert.ok(dirtyCalls.some((call) => call.line.includes("check:source-gates")));
+  assert.ok(!("/gd/vibe-verify-cache.json" in dirty.written));
+});
+
+test("handoff's normal run, a clean worktree at the named full SHA, passes with no warning and no unverified mark", () => {
+  const advisories = [];
+  const { controller, written } = harness({ files: { "/wt/package.json": PACKAGE, "/wt/apps/app/a.tsx": "x" },
+    controllerOptions: { advise: (event) => advisories.push(event), identify: () => { throw new Error("a clean run at the named head needs no source identity"); } } });
+  const evidence = controller.verify({ worktree: "/wt", head: HEAD });
+  assert.equal(evidence.ok, true);
+  assert.equal(evidence.head, HEAD);
+  assert.equal(evidence.unverified, undefined);
+  assert.equal(evidence.requestedHead, undefined);
+  assert.deepEqual(advisories, []);
+  assert.ok("/gd/vibe-verify-cache.json" in written);
+});
+
+test("a --head that is not a commit SHA runs nothing and every required check is blocked", () => {
+  const calls = [];
+  const evidence = harness({ files: { "/wt/package.json": PACKAGE }, calls }).controller.verify({ worktree: "/wt", head: "main" });
+  assert.ok(evidence.checks.every((check) => check.status === Status.Blocked && /--head <sha>/.test(check.reason)));
+  assert.equal(evidence.ok, false);
+  assert.ok(!calls.some((call) => call.line.includes("run-bounded")));
 });
 
 test("lanes: a lane this machine cannot run is not-run with its reason, a main failure keeps its own status, a recorded pass is cached", () => {
@@ -157,8 +210,23 @@ test("lanes: a lane this machine cannot run is not-run with its reason, a main f
   assert.equal(find(evidence, lanes[0]).status, Status.Cached);
   assert.equal(find(evidence, lanes[1]).status, Status.NotRun);
   assert.equal(find(evidence, lanes[1]).reason, "no staging e2e identities");
+  assert.equal(find(evidence, lanes[1]).owner, "ci");
   assert.equal(find(evidence, lanes[2]).status, Status.MainPreexisting);
   assert.equal(find(evidence, lanes[3]).status, Status.Passed);
+  assert.equal(evidence.ok, false);
+});
+
+test("DT-07 F08 verifier carries the engineer-owned pending check through its evidence", () => {
+  const lane = "pnpm lane-a";
+  const reason = "(orchestrator) pnpm lane-a was not run because QA_TOKEN is unavailable. Engineering reviewer: provide the credential and run this check.";
+  const record = { lane, reason, commit: HEAD, laneKey: "fixture-key", engineeringCredential: "QA_TOKEN" };
+  const { controller } = harness({ files: { "/wt/package.json": PACKAGE, "/wt/apps/app/a.tsx": "x" }, extra: [
+    ["run-bounded.mjs 300 pnpm test:lanes", ok(`    ${lane}\n`)],
+    ["pre-pr-lanes.mjs check", ok(`NOT-RUN-LANE ${lane} (${reason})\nENGINEERING-LANE ${JSON.stringify(record)}\npre-pr lanes: 0 lanes, 0 missing\n`)],
+  ] });
+  const evidence = controller.verify({ worktree: "/wt", head: HEAD, useCache: false });
+  assert.deepEqual(find(evidence, lane), { name: `lane: ${lane}`, command: lane, required: true, status: Status.NotRun,
+    owner: "engineering reviewer", reason, commit: HEAD, laneKey: "fixture-key", engineeringCredential: "QA_TOKEN" });
   assert.equal(evidence.ok, false);
 });
 
@@ -368,6 +436,13 @@ test("pooled lanes: the records come back in lane-report order whatever finished
   assert.match(locked[0], /--command pnpm test:e2e/);
 });
 
+test("serial compose verification takes the same machine lock as pooled verification", () => {
+  const calls = [];
+  const fixture = harness({ files: POOL_FILES, calls, extra: [["run-bounded.mjs 300 pnpm test:lanes", ok(POOL_REPORT)], ["pre-pr-lanes.mjs check", ok(POOL_CHECK)]] });
+  fixture.controller.verify({ worktree: "/wt", head: HEAD, useCache: false });
+  assert.ok(calls.some(({line}) => line.includes("e2e-lock.mjs run --head") && line.includes("pnpm test:e2e")));
+});
+
 test("pooled and serial give the same checks and the same ok when the same lanes fail, and a failed lane makes ok false", async () => {
   const failing = { "pnpm test:ci": fail("1 failed", 1) };
   const pooled = await pooledHarness({ results: failing }).controller.verifyPooled({ worktree: "/wt", head: HEAD, useCache: false });
@@ -402,4 +477,31 @@ test("an unreadable lane report is blocked on the pooled path just as on the ser
   const evidence = await harnessed.controller.verifyPooled({ worktree: "/wt", head: HEAD, useCache: false });
   assert.equal(find(evidence, "lanes").status, Status.Blocked);
   assert.equal(evidence.ok, false);
+});
+
+test("with no verify recipe nothing runs and every check is blocked with the reason", () => {
+  const { controller, calls } = harness({ files: { "/wt/package.json": PACKAGE }, controllerOptions: { recipeFor: () => null } });
+  const evidence = controller.verify({ worktree: "/wt", head: HEAD, useCache: false });
+  assert.deepEqual(evidence.checks.map((check) => [check.name, check.status]), [["verify", Status.Blocked]]);
+  assert.match(evidence.checks[0].reason, /no verify recipe/);
+  assert.equal(evidence.ok, false);
+  assert.ok(!calls.some((call) => call.line.includes("run-bounded.mjs")), "no repository command ran");
+});
+
+test("AC-4 a launched verifier runs no lane and records none: each missing lane is not run, owned by the session's writer", async () => {
+  const files = { "/wt/package.json": PACKAGE, "/wt/apps/app/a.tsx": "x" };
+  const env = { VIBE_LAUNCHED_AGENT: "vibe-verify-worker" };
+  const serial = harness({ files, controllerOptions: { env } });
+  const evidence = serial.controller.verify({ worktree: "/wt", head: HEAD, useCache: false });
+  const lane = find(evidence, LANE);
+  assert.equal(lane.status, Status.NotRun, "AC-4: the verifier does not run the lane");
+  assert.equal(lane.owner, "writer");
+  assert.match(lane.reason, /vibe-verify-worker cannot run or record lanes.*writer/);
+  assert.ok(!serial.calls.some((call) => call.line.includes("pre-pr-lanes.mjs run")), "AC-4: no pre-pr-lanes run was started");
+  const pooled = harness({ files, controllerOptions: { env, budget: { snapshot: () => ({ available: 8 }) } } });
+  const pooledEvidence = await pooled.controller.verifyPooled({ worktree: "/wt", head: HEAD, useCache: false });
+  assert.equal(find(pooledEvidence, LANE).status, Status.NotRun, "AC-4: the pooled path leaves it to the writer too");
+  assert.ok(!pooled.calls.some((call) => call.line.includes("pre-pr-lanes.mjs run")), "AC-4: no pooled lane run was started");
+  const writer = harness({ files, controllerOptions: { env: { VIBE_LAUNCHED_AGENT: "vibe-change-worker" } } });
+  assert.equal(find(writer.controller.verify({ worktree: "/wt", head: HEAD, useCache: false }), LANE).status, Status.Passed, "the writer still runs it");
 });

@@ -10,20 +10,42 @@ const SHELLS = new Set(['bash', 'sh', 'zsh']);
 const CONTROL = new Set(['{', '}', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until',
   'for', 'case', 'esac']);
 const MAX_NESTED_SHELL_DEPTH = 64;
+const CHDIR_OPTIONS = Object.freeze({ env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] });
 const SSH_VALUED = new Set(['-p', '-i', '-o', '-J', '-F', '-l', '-S', '-W', '-L', '-R', '-D', '-b',
   '-E', '-B', '-I', '-w', '-c', '-e', '-m', '-O', '-P']);
+// Pathname glob characters, or a brace list (`{a,b}`, `{1..3}`), in a word's unquoted text.
+const EXPANDING = /[*?]|\[[^\]]*\]|\{[^{}]*(?:,|\.\.)[^{}]*\}/;
+// `${name...}` is parameter expansion, whose `?`, `*` or `,` the shell never globs.
+const PARAMETER = /\$\{[^}]*\}/g;
+const HEREDOC_MARKER = /\0h(\d+)\0/g;
+const EXPANSION_MARKER = /\0e([^\0]+)\0/g;
+const markExpansion = (source) => `\0e${encodeURIComponent(source)}\0`;
 const envSplit = value => {
   const quote = value[0];
   return shellWords((quote === '"' || quote === "'") && value.at(-1) === quote ? value.slice(1, -1) : value);
 };
 
-/** Peel executable wrappers and assignments at any shell boundary; return the first actual program and its environment. */
+/**
+ * Peel executable wrappers and assignments at any shell boundary; return the first actual program,
+ * its environment and, when `env -C` or `sudo -D` moves it, the directory it runs in.
+ */
 export function commandPrefix(words, start = 0) {
   const env = {};
+  let chdir;
+  const unset = new Set();
+  const appended = new Set();
+  let clearEnv = false;
   let index = start;
   while (index < words.length) {
     const assignment = ENV_ASSIGN.exec(words[index]);
-    if (assignment) { env[assignment[1]] = assignment[3]; index += 1; continue; }
+    if (assignment) {
+      const [,name,operator,value] = assignment;
+      unset.delete(name);
+      if (operator === "+=") appended.add(name); else appended.delete(name);
+      env[name] = value;
+      index++;
+      continue;
+    }
     const wrapper = path.basename(words[index]);
     if (!WRAPPERS.has(wrapper)) break;
     // command -v/-V only inspect names; they never execute the argument.
@@ -46,40 +68,89 @@ export function commandPrefix(words, start = 0) {
         const split = envSplit(word.slice('--split-string='.length));
         words.splice(index, 1, ...split);
         break;
-      } else if (boolean.includes(word)) index += 1;
-      else if (valued.includes(word)) index += 2;
-      else if (valued.some(option => option.startsWith('--') ? word.startsWith(`${option}=`) : word.startsWith(option) && word.length > option.length)) index += 1;
-      else if (wrapper === 'sudo' && word.startsWith('--')) index += 1;
+      } else if (boolean.includes(word)) {
+        if (wrapper === "env" && ["-i","--ignore-environment"].includes(word) || wrapper === "exec" && word === "-c") {
+          clearEnv = true;
+          for (const key of Object.keys(env)) delete env[key];
+        }
+        index++;
+      }
+      else if (valued.includes(word)) {
+        if (wrapper === "env" && ["-u","--unset"].includes(word)) {
+          unset.add(words[index + 1]); delete env[words[index + 1]];
+        }
+        if (CHDIR_OPTIONS[wrapper]?.includes(word)) chdir = words[index + 1] ?? '';
+        index += 2;
+      } else if (valued.some(option => attachedValue(word, option) !== null)) {
+        const removed = wrapper === "env" ? attachedValue(word,"--unset") ?? attachedValue(word,"-u") : null;
+        if (removed) { unset.add(removed); delete env[removed]; }
+        const option = CHDIR_OPTIONS[wrapper]?.find(name => attachedValue(word, name) !== null);
+        if (option) chdir = attachedValue(word, option);
+        index += 1;
+      } else if (wrapper === 'sudo' && word.startsWith('--')) index += 1;
       else break;
     }
   }
-  return { env, index };
+  return { env, index, ...(appended.size ? {appended:[...appended]} : {}), ...(chdir === undefined ? {} : {chdir}), ...(clearEnv ? {clearEnv} : {}), ...(unset.size ? {unset:[...unset]} : {}) };
 }
 
-/** Shell words with quoted whitespace preserved; operators are handled by commandSegments. */
-function shellWords(value) {
+/** The value `word` attaches to `option` (`--chdir=dir`, `-Cdir`), or null. */
+function attachedValue(word, option) {
+  if (option.startsWith('--')) return word.startsWith(`${option}=`) ? word.slice(option.length + 1) : null;
+  return word.startsWith(option) && word.length > option.length ? word.slice(option.length) : null;
+}
+
+/**
+ * Shell words with quoted whitespace preserved; operators are handled by commandSegments. With `globs`, each word
+ * whose unquoted text the shell expands as a pathname glob or a brace list is added to it.
+ */
+function shellWords(value, globs = null, argumentInfo = null) {
   const words = [];
   let word = '';
+  let bare = '';
   let quote = null;
   let started = false;
-  const finish = () => { if (started) words.push(word); word = ''; started = false; };
+  let literalExpansion = false;
+  let expandable = false;
+  const finish = () => {
+    if (started) {
+      words.push(word);
+      if (globs && EXPANDING.test(bare.replace(PARAMETER, ''))) globs.add(word);
+      argumentInfo?.push({ literalExpansion, expandable, bare });
+    }
+    word = '';
+    bare = '';
+    started = false;
+    literalExpansion = false;
+    expandable = false;
+  };
   for (let index = 0; index < value.length; index += 1) {
     const char = value[index];
+    if (char === '$' || char === '`') {
+      if (quote === "'") literalExpansion = true;
+      else expandable = true;
+    }
     if (quote) {
       if (char === quote) quote = null;
-      else if (char === '\\' && quote === '"' && index + 1 < value.length) word += value[++index];
+      else if (char === '\\' && quote === '"' && index + 1 < value.length) {
+        literalExpansion ||= /[$`]/.test(value[index + 1]);
+        word += value[++index];
+      }
       else word += char;
     } else if (char === '"' || char === "'") { quote = char; started = true; }
     else if (/\s/.test(char)) finish();
-    else if (char === '\\' && index + 1 < value.length) { word += value[++index]; started = true; }
-    else { word += char; started = true; }
+    else if (char === '\\' && index + 1 < value.length) {
+      literalExpansion ||= /[$`]/.test(value[index + 1]);
+      word += value[++index]; started = true;
+    }
+    else { word += char; bare += char; started = true; }
   }
   finish();
   return words;
 }
 
 /** Keep executable words while removing attached redirection operators and their targets. */
-function commandWords(segment) {
+function commandWords(segment, globs, argumentInfo) {
   let text = '';
   let quote = null;
   for (let index = 0; index < segment.length; index += 1) {
@@ -104,11 +175,11 @@ function commandWords(segment) {
       while (index + 1 < segment.length && !/[\s;|&()<>]/.test(segment[index + 1])) index += 1;
     }
   }
-  return shellWords(text);
+  return shellWords(text, globs, argumentInfo);
 }
 
 /** Ordered command and scope events; substitutions stay attached until their host command executes. */
-function splitCommandText(command) {
+function splitCommandText(command, trackArguments) {
   const events = [];
   let text = '';
   let quote = null;
@@ -125,19 +196,21 @@ function splitCommandText(command) {
       if (quote === '"' && command.slice(index, index + 3) === '$((') {
         const end = arithmeticEnd(command, index);
         substitutions.push(...arithmeticSubstitutions(command, index, end));
-        text += '0';
+        text += trackArguments ? markExpansion(command.slice(index, end + 1)) : '0';
         index = end;
         continue;
       }
       if (quote === '"' && pair === '$(') {
         const substitution = commandSubstitution(command, index + 2, ')');
         if (substitution.text.trim()) substitutions.push(substitution.text.trim());
+        if (trackArguments) text += markExpansion(command.slice(index, substitution.end + 1));
         index = substitution.end;
         continue;
       }
       if (quote === '"' && char === '`') {
         const substitution = commandSubstitution(command, index + 1, '`');
         if (substitution.text.trim()) substitutions.push(substitution.text.trim());
+        if (trackArguments) text += markExpansion(command.slice(index, substitution.end + 1));
         index = substitution.end;
         continue;
       }
@@ -151,7 +224,7 @@ function splitCommandText(command) {
     if (command.slice(index, index + 3) === '$((') {
       const end = arithmeticEnd(command, index);
       substitutions.push(...arithmeticSubstitutions(command, index, end));
-      text += '0';
+      text += trackArguments ? markExpansion(command.slice(index, end + 1)) : '0';
       index = end;
       continue;
     }
@@ -159,17 +232,19 @@ function splitCommandText(command) {
     if (pair === '$(' || char === '`') {
       const substitution = commandSubstitution(command, index + (pair === '$(' ? 2 : 1), pair === '$(' ? ')' : '`');
       if (substitution.text.trim()) substitutions.push(substitution.text.trim());
+      if (trackArguments) text += markExpansion(command.slice(index, substitution.end + 1));
       index = substitution.end;
       continue;
     }
-    if (pair === '&&' || pair === '||') { finish(); events.push({ kind: 'separator' }); index += 1; continue; }
+    if (pair === '&&' || pair === '||') { finish(); events.push({ kind: 'conditional', operator:pair }); index += 1; continue; }
+    if (pair === '&>') { text += '>'; index += 1; continue; }
     if (char === '(') { finish(); events.push({ kind: 'open' }); continue; }
     if (char === ')') { finish(); events.push({ kind: 'close' }); continue; }
     if (char === '|') { finish(); events.push({ kind: 'pipe' }); continue; }
     if (char === '&' && (command[index - 1] === '>' || command[index - 1] === '<')) {
       text += char; continue;
     }
-    if (';&\n'.includes(char)) { finish(); events.push({ kind: 'separator' }); continue; }
+    if (';&\n'.includes(char)) { finish(); events.push({ kind: char === '&' ? 'background' : 'separator' }); continue; }
     text += char;
   }
   finish();
@@ -222,9 +297,10 @@ function commandSubstitution(command, start, terminator) {
 }
 
 /** Remove here-document data while retaining substitutions that an unquoted delimiter executes. */
-function withoutHeredocBodies(command) {
+function withoutHeredocBodies(command, inspectShellStdin) {
   const pending = [];
   const output = [];
+  const documents = [];
   let quote = null;
   for (const line of command.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     if (pending.length) {
@@ -232,8 +308,9 @@ function withoutHeredocBodies(command) {
       const body = line.replace(/\n$/, '');
       const delimiterLine = current.stripTabs ? body.replace(/^\t+/, '') : body;
       if (delimiterLine === current.delimiter) pending.shift();
-      else if (!current.quoted) {
-        for (const executable of heredocSubstitutions(body)) {
+      else {
+        if (inspectShellStdin) current.body += `${delimiterLine}\n`;
+        for (const executable of current.quoted ? [] : heredocSubstitutions(body)) {
           const insertion = ` $(${executable})`;
           const owner = output[current.ownerIndex];
           output[current.ownerIndex] = owner.slice(0, current.insertionIndex) + insertion
@@ -288,13 +365,22 @@ function withoutHeredocBodies(command) {
         delimiter += marker; cursor += 1;
       }
       if (delimiter && !markerQuote) {
-        pending.push({ delimiter, stripTabs, quoted, ownerIndex: output.length, insertionIndex: cursor });
+        const document = { delimiter, stripTabs, quoted, ownerIndex: output.length, insertionIndex: cursor, body: '' };
+        pending.push(document);
+        if (inspectShellStdin && !/(?:^|\s)[1-9]\d*$/.test(line.slice(0, index))) documents.push(document);
         index = cursor - 1;
       }
     }
     output.push(visible);
   }
-  return normalizeContinuations(output.join(''));
+  if (inspectShellStdin) {
+    for (let index = documents.length - 1; index >= 0; index -= 1) {
+      const { ownerIndex, insertionIndex } = documents[index];
+      const owner = output[ownerIndex];
+      output[ownerIndex] = `${owner.slice(0, insertionIndex)} \0h${index}\0 ${owner.slice(insertionIndex)}`;
+    }
+  }
+  return { text: normalizeContinuations(output.join('')), documents };
 }
 
 /** Remove shell line continuations after heredoc data has already been discarded. */
@@ -329,21 +415,38 @@ function heredocSubstitutions(body) {
 
 /** Expand executable wrappers in their own scope, while eval retains the caller's scope. */
 function expandSegment(segment, depth, expandShellPayloads, remote, scope, childScope,
-  substitutions, inheritedSubstitution, functions, functionStack) {
+  substitutions, inheritedSubstitution, functions, functionStack, syntax, documents, stdin) {
+  const markers = [...segment.matchAll(HEREDOC_MARKER)];
+  if (markers.length) stdin = documents[Number(markers.at(-1)[1])]?.body;
+  if (markers.length) segment = segment.replace(HEREDOC_MARKER, '');
   const hasSubstitution = inheritedSubstitution || substitutions.length > 0;
-  const words = commandWords(segment);
+  const globWords = new Set();
+  const argumentInfo = syntax.trackArguments ? [] : null;
+  const words = commandWords(segment, globWords, argumentInfo);
+  const originalWords = argumentInfo ? [...words] : null;
   const prefix = commandPrefix(words);
   const current = words.slice(prefix.index);
   const controls = [];
   while (CONTROL.has(current[0])) controls.push(current.shift());
+  const argumentStart = prefix.index + controls.length;
+  const argsMatch = originalWords && current.every((word, index) => originalWords[argumentStart + index] === word);
+  const assignmentInfo = Object.create(null);
+  for (let index = 0; index < prefix.index && originalWords; index += 1) {
+    const name = ENV_ASSIGN.exec(originalWords[index] ?? '')?.[1];
+    if (name && Object.hasOwn(prefix.env, name)) assignmentInfo[name] = argumentInfo[index];
+  }
+  const moved = prefix.chdir === undefined ? {} : { chdir: prefix.chdir };
+  const entry = (extra = {}) => ({ env: prefix.env, words: current, globWords, controls, remote, scope, hasSubstitution,
+    substitutions, ...(syntax.inspectShellStdin && stdin !== undefined ? { stdin } : {}), ...(argsMatch ? { argumentInfo: argumentInfo.slice(argumentStart), assignmentInfo } : {}),
+    ...(prefix.appended ? {appended:prefix.appended} : {}), ...(prefix.clearEnv ? {clearEnv:true} : {}), ...(prefix.unset ? {unset:prefix.unset} : {}), ...moved, ...extra });
   if (current.length === 0) return controls.length || Object.keys(prefix.env).length
-    ? [{ env: prefix.env, words: current, controls, remote, scope, hasSubstitution, substitutions }] : [];
-  if (!expandShellPayloads) return [{ env: prefix.env, words: current, controls, remote, scope, hasSubstitution, substitutions }];
+    ? [entry()] : [];
+  if (!expandShellPayloads) return [entry()];
   const program = path.basename(current[0]);
   if (functions.has(program)) {
     if (functionStack.includes(program)) return [];
     return expandCommand(functions.get(program), depth, true, remote, scope, childScope,
-      hasSubstitution, functions, [...functionStack, program]);
+      hasSubstitution, functions, [...functionStack, program], syntax, stdin);
   }
   if (program === 'ssh') {
     let index = 1;
@@ -354,40 +457,53 @@ function expandSegment(segment, depth, expandShellPayloads, remote, scope, child
     }
     index += 1;
     const payload = current.slice(index).join(' ');
-    return payload ? expandCommand(payload, depth + 1, true, true, childScope(scope), childScope,
-      hasSubstitution, new Map(), [])
-      : [{ env: prefix.env, words: current, controls, remote, scope, hasSubstitution, substitutions }];
+    return payload || stdin ? expandCommand(payload || stdin, depth + 1, true, true, childScope(scope), childScope,
+      hasSubstitution, new Map(), [], syntax, payload ? stdin : undefined)
+      : [entry()];
   }
   if (SHELLS.has(program)) {
     let index = 1;
     let executes = false;
+    let readsStdin = false;
     while (/^[-+]/.test(current[index] ?? '')) {
       const option = current[index++];
-      if (/c/.test(option.replace(/^[-+]+/, ''))) executes = true;
+      if (option === '--') break;
+      if (/^-[a-z]+$/i.test(option)) {
+        executes ||= option.includes('c');
+        readsStdin ||= option.includes('s');
+      }
       if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(option)) index += 1;
     }
     if (executes) {
-      const payload = current[index] ?? '';
+      const payload = (current[index] ?? '').replace(EXPANSION_MARKER, '');
       if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(payload)
         || (!payload && substitutions.length)) {
-        return [{ env: prefix.env, words: current, controls, remote, scope, hasSubstitution, substitutions,
-          wrapperPayload: payload, wrapper: program }];
+        return [entry({ wrapperPayload: payload, wrapper: program })];
       }
-      if (payload) return expandCommand(payload, depth + 1, true, remote,
-        childScope(scope), childScope, hasSubstitution, new Map(), []);
+      if (payload) {
+        const inner = childScope(scope);
+        const nested = expandCommand(payload, depth + 1, true, remote, inner, childScope, hasSubstitution, new Map(), [], syntax);
+        for (const item of nested) item.processScopes = [inner,...(item.processScopes ?? [])];
+        if (prefix.clearEnv || prefix.unset || Object.keys(prefix.env).length || prefix.chdir !== undefined) {
+          return [entry({scope:inner,words:[],scopeEntry:true,processScopes:[inner]}), ...nested];
+        }
+        return nested;
+      }
+    }
+    if (stdin && !executes && (readsStdin || index === current.length)) {
+      return expandCommand(stdin, depth + 1, true, remote, childScope(scope), childScope, hasSubstitution, new Map(), [], syntax);
     }
   }
   if (program === 'eval' && (current.length > 1 || substitutions.length)) {
-    const payload = current.slice(current[1] === '--' ? 2 : 1).join(' ');
+    const payload = current.slice(current[1] === '--' ? 2 : 1).join(' ').replace(EXPANSION_MARKER, '');
     if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(payload)
       || (!payload && substitutions.length)) {
-      return [{ env: prefix.env, words: current, controls, remote, scope, hasSubstitution, substitutions,
-        evalPayload: payload }];
+      return [entry({ evalPayload: payload })];
     }
     return payload ? expandCommand(payload, depth + 1, true, remote, scope, childScope,
-      hasSubstitution, functions, functionStack) : [];
+      hasSubstitution, functions, functionStack, syntax) : [];
   }
-  return [{ env: prefix.env, words: current, controls, remote, scope, hasSubstitution, substitutions }];
+  return [entry()];
 }
 
 /** Replace literal function definitions with ordered registration markers, never executed bodies. */
@@ -458,24 +574,38 @@ function functionBraceEnd(command, open) {
 
 /** Emit execution order and isolate command substitutions, parentheses and pipeline stages. */
 function expandCommand(command, depth, expandShellPayloads, remote, rootScope, childScope,
-  inheritedSubstitution = false, functions = new Map(), functionStack = []) {
+  inheritedSubstitution = false, functions = new Map(), functionStack = [], syntax = {}, stdin) {
   if (depth > MAX_NESTED_SHELL_DEPTH) return [{ env: {}, words: [], controls: [], remote,
     scope: rootScope, hasSubstitution: inheritedSubstitution, substitutions: [],
     unresolvedExecutable: 'nested shell expansion depth exceeded' }];
-  const extracted = extractFunctions(withoutHeredocBodies(command));
-  const events = splitCommandText(extracted.text);
+  const { text, documents } = withoutHeredocBodies(command, syntax.inspectShellStdin);
+  const extracted = extractFunctions(text);
+  const events = splitCommandText(extracted.text, syntax.trackArguments);
   const scopes = [rootScope];
   const functionScopes = [functions];
   const segments = [];
+  let lastStatus;
+  const groups = [];
+  const skips = (operator,status) => operator === "&&" && status === false || operator === "||" && status === true;
+  // A conditional list returns either its left status or the status of the command/group it ran.
+  const joined = (operator,left,right) => !operator || left !== undefined ? right
+    : operator === "&&" && right === false ? false : operator === "||" && right === true ? true : undefined;
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index];
+    const connector=events[index-1]?.operator;
     if (event.kind === 'open') {
+      groups.push({skip:groups.at(-1)?.skip || skips(connector,lastStatus),connector,left:lastStatus});
+      lastStatus=undefined;
       scopes.push(childScope(scopes.at(-1)));
       functionScopes.push(new Map(functionScopes.at(-1)));
       continue;
     }
     if (event.kind === 'close') {
-      if (scopes.length > 1) { scopes.pop(); functionScopes.pop(); }
+      if (scopes.length > 1) {
+        scopes.pop(); functionScopes.pop();
+        const group=groups.pop();
+        lastStatus=group.skip ? group.left : joined(group.connector,group.left,lastStatus);
+      }
       continue;
     }
     if (event.kind !== 'command') continue;
@@ -483,25 +613,42 @@ function expandCommand(command, depth, expandShellPayloads, remote, rootScope, c
     const pipeline = events[index - 1]?.kind === 'pipe' || events[index + 1]?.kind === 'pipe';
     const scope = pipeline ? childScope(parent) : parent;
     const visibleFunctions = pipeline ? new Map(functionScopes.at(-1)) : functionScopes.at(-1);
+    const skip = groups.at(-1)?.skip || skips(connector,lastStatus);
     const definition = /^__VIBE_FUNC_DEF_(\d+)__$/.exec(event.text);
     if (definition) {
       const entry = extracted.definitions[Number(definition[1])];
-      if (entry) visibleFunctions.set(entry.name, entry.body);
+      if (entry && !skip) { visibleFunctions.set(entry.name, entry.body); lastStatus=joined(connector,lastStatus,true); }
       continue;
     }
+
+    const literal = event.text.trim();
+    const known = !visibleFunctions.has(literal) && ["true","false"].includes(literal) ? literal === "true" : undefined;
+    if (!skip) lastStatus=joined(connector,lastStatus,known);
     for (const payload of event.substitutions) {
-      segments.push(...expandCommand(payload, depth + 1, true, remote, childScope(scope), childScope,
-        false, new Map(visibleFunctions), functionStack));
+      const inner=expandCommand(payload, depth + 1, true, remote, childScope(scope), childScope,
+        false, new Map(visibleFunctions), functionStack, syntax);
+      for (const entry of inner) { if (skip) entry.unreachable=true; segments.push(entry); }
     }
-    segments.push(...expandSegment(event.text, depth, expandShellPayloads, remote, scope, childScope,
-      event.substitutions, inheritedSubstitution, visibleFunctions, functionStack));
+    const expanded = expandSegment(event.text, depth, expandShellPayloads, remote, scope, childScope,
+      event.substitutions, inheritedSubstitution, visibleFunctions, functionStack, syntax, documents, stdin);
+    for (const entry of expanded) {
+      if (skip) entry.unreachable = true;
+      if (events[index + 1]?.kind === "background") entry.background = true;
+      if (events[index - 1]?.kind === "conditional") entry.conditional = true;
+      segments.push(entry);
+    }
   }
   return segments;
 }
 
 /** Ordered executable commands with child scope and remote metadata for the guards. */
-export function commandSegments(command, { expandShellPayloads = false } = {}) {
+export function commandSegments(command, { expandShellPayloads = false, inspectShellStdin = false, trackArguments = false } = {}) {
   let sequence = 0;
   const childScope = (parent) => `${parent}/${++sequence}`;
-  return expandCommand(command, 0, expandShellPayloads, false, 'root', childScope);
+  return expandCommand(command, 0, expandShellPayloads, false, 'root', childScope, false, new Map(), [], { inspectShellStdin, trackArguments });
+}
+
+/** Recover the original spelling of shell substitutions for a refusal message. */
+export function shellArgumentSpelling(word) {
+  return word?.replace(EXPANSION_MARKER, (_, source) => decodeURIComponent(source));
 }

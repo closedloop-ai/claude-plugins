@@ -1,41 +1,54 @@
 #!/usr/bin/env node
-// Checks a vibe session's live ticket body (ISS-12057) is complete before
+// Checks a vibe session's live ticket body is complete before
 // handoff: every section is present and filled, no template placeholder or
 // `Pending.` marker is left, and the sections rendered from the session
 // record carry their URLs, flag table, keys to see the work, and session ids. With
 // `--base-commit` (the handoff inventory's `baseCommit`), the Environment
 // section must name that commit as the branch's base, so a branch that merged
 // main since the session started is not handed off with its old base.
-// With `--worktree`, a session that has local plans must have its PLN
+// With `--worktree`, a session that has local plans must have its plan document
 // recorded, and handoff must have left it APPROVED (operator ruling,
-// 2026-10-19); the ticket worker checks its links on ClosedLoop before this.
+// 2026-10-19); the ticket worker checks its links in the tracker before this.
 // It also needs the session's flag keys recorded, each proposed key approved
 // by the person for its current proposal and read by a file (operator ruling,
 // 2026-10-20).
 // With `--child-evidence <map>` (needs `--worktree` and `--base-commit`), it
-// also gates a source PRD's claimed children (vibe lessons ledger: symphony-alpha
-// #8947, #8953, #8958, #8959, #8960, #8963 and PRD-729 moved children to
-// IN_REVIEW with design review, device runs, hosted URLs or ledgers unbuilt,
+// also gates a source PRD's claimed children (vibe lessons ledger: earlier
+// sessions moved children to IN_REVIEW with design review, device runs, hosted URLs or ledgers unbuilt,
 // on the writer's own audit): only `children.inReview` may move to IN_REVIEW,
 // and only when the map names the delivering pull request (`pullRequest`); a
 // delivered child with none is `awaitingPullRequest` and keeps its status
 // (operator ruling, 2026-10-21: no IN_REVIEW without a pull request).
+// A fleet unit's member tickets (the session record's `memberTickets`) are reconciled the same way: each must be in the map, and a
+// session with members needs `--child-evidence`.
 // Prints one JSON object; exits 0 when complete and 1 otherwise. Changes
-// nothing. The sections are the headings of ../../vibe/references/ticket-template.md.
+// nothing. The sections are the headings of the tracker provider's live ticket
+// template (`provider:ticket-template.md`). A ticket vibe did not create (no
+// VIBE_TICKET_MARKER line, or the record says `liveTicketCreatedBySession: false`)
+// is human-authored and is checked only for APPENDED_SECTIONS.
 //
 // Usage: live-ticket-check.mjs --file <ticket body .md> [--base-commit <sha>] [--worktree <path>]
 //          [--child-evidence <map .json>] [--now <iso>]
 
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { flagKeyProblems } from "../../vibe/scripts/flag-keys.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../vibe/scripts/prototype-session.mjs";
 import { pointerProblems } from "../../vibe/scripts/publishable-text.mjs";
+import { sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
 import { localPlanFiles } from "../../vibe/scripts/session-plan.mjs";
-import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
+import { parseUnifiedDiff, touchesUiPath } from "./diff-rules.mjs";
+import { documentKey } from "../../vibe/scripts/tracker-key.mjs";
+import { settlementSources } from "./ruling-evidence.mjs";
+import { isAgentAttribution, settlementProblems } from "./rulings-check.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { git, readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { exitOnProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 /** Every section of the live ticket, in template order. */
 export const TICKET_SECTIONS = [
@@ -53,6 +66,11 @@ export const TICKET_SECTIONS = [
   "Engineering checklist",
 ];
 
+/** The template's own line, which only a ticket vibe created carries. */
+export const VIBE_TICKET_MARKER = "Built in a vibe session by";
+/** The sections vibe appends to a human-authored ticket it adopted; its other sections are never vibe's to rewrite. */
+export const APPENDED_SECTIONS = ["Sessions", "Handoff", "Grading"];
+
 const SECTION_HEADING = /^## (.+?)\s*$/;
 const PENDING_MARKER = /(^|\s)Pending\.\s*$/m;
 const PLACEHOLDER = /<[a-z][^<>\n]*>/i;
@@ -61,11 +79,18 @@ const INLINE_CODE = /`[^`\n]*`/g;
 const ENVIRONMENT_BASE = /^- Branch: .*\(base: [^)]* at `([0-9a-f]+)`\)/m;
 const SHORT_SHA_LENGTH = 10;
 const ORCHESTRATOR_LINE = /^- (Codex session|Claude Code session) \(orchestrator\): `([^`]+)`$/gm;
+const NO_ENVIRONMENT = /^- No environment:\s*(\S.*)$/m;
+function humanNoEnvironmentAuthority(value, rulingsText) {
+  const match = /^([^,]+),\s*(\d{4}-\d{2}-\d{2}),\s*(\S.*)$/.exec(value.trim());
+  if (!match || isAgentAttribution(match[1])) return false;
+  if (!/\b(?:AskUserQuestion|operator message|ticket|chat|session|PR #\d+|ruling)\b/i.test(match[3])) return false;
+  return typeof rulingsText === "string" && rulingsText.split("\n").some((line) => line.trim() === `- No environment: ${value.trim()}`);
+}
 const REQUIRED_CONTENT = {
   Environment: [
-    [/^- App: https:\/\/\S+/m, "has no App URL"],
-    [/^- API: https:\/\/\S+/m, "has no API URL"],
-    [/^- Storybook: https:\/\/\S+/m, "has no Storybook URL"],
+    [/^- App: (?![^\n]*\(not deployed\b)https:\/\/\S+/im, "has no App URL"],
+    [/^- API: (?![^\n]*\(not deployed\b)https:\/\/\S+/im, "has no API URL"],
+    [/^- Storybook: (?![^\n]*\(not deployed\b)https:\/\/\S+/im, "has no Storybook URL"],
   ],
   "Production flag snapshot": [
     [/^\| Flag \| Value \|$/m, "has no flag table"],
@@ -76,7 +101,8 @@ const REQUIRED_CONTENT = {
   Sessions: [[/^- (?:Codex session \(orchestrator\): `[A-Za-z0-9-]{8,100}`|Claude Code session \(orchestrator\): `[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)$/im, "lists no orchestrator session id"]],
   "Scope and acceptance criteria": [
     [/^- Newest ruling: (?:none found \(searched: [^)\n]+\)|.*\b\d{4}-\d{2}-\d{2}\b)/m, "has no Newest ruling line (a dated ruling, or none found with the searches run)"],
-    [/^- Prior removal: (?:none found \(searched: [^)\n]+\)|.*\b(?:ISS|PRD|PLN|FEA)-\d+)/m, "has no Prior removal line (the removing ticket, or none found with the searches run)"],
+    [{ test: (text) => new RegExp(String.raw`^- Prior removal: (?:none found \(searched: [^)\n]+\)|.*\b${documentKey()})`, "m").test(text) },
+      "has no Prior removal line (the removing ticket, or none found with the searches run)"],
   ],
 };
 
@@ -100,10 +126,24 @@ export function parseSections(body) {
   return sections;
 }
 
-export function checkLiveTicket(body, { baseCommit, record, headSha, branch, planCount = 0 } = {}) {
+export function checkLiveTicket(body, { baseCommit, record, headSha, branch, planCount = 0, planPrefix = null, diffFiles = null, rulingsText = null, rulingSources = [] } = {}) {
   const sections = parseSections(body);
   const problems = [];
   const prototype = isOwnedPrototypeSession(record);
+  const noEnvironmentMatch = NO_ENVIRONMENT.exec(sections.get("Environment") ?? "");
+  const noEnvironment = Boolean(noEnvironmentMatch && humanNoEnvironmentAuthority(noEnvironmentMatch[1], rulingsText));
+  const noUi = Array.isArray(diffFiles) && !touchesUiPath(diffFiles);
+  // A ticket the record says this session created is checked in full even when its editable marker line was removed.
+  const adopted = record?.liveTicketCreatedBySession === false
+    || (record?.liveTicketCreatedBySession !== true && !body.includes(VIBE_TICKET_MARKER));
+  if (noEnvironmentMatch && !noEnvironment) {
+    problems.push({ section: "Environment", problem: "a no-environment ruling needs a dated human identity and source copied exactly from the session's canonical private vibe-changes.md" });
+  }
+  if (noEnvironment && !noUi) {
+    problems.push({ section: "Environment", problem: Array.isArray(diffFiles)
+      ? "records a no-environment ruling, but the diff touches a UI path"
+      : "records a no-environment ruling without a classified diff" });
+  }
   if (prototype) {
     if (branch !== undefined && !isOwnedPrototypeSession(record, branch)) {
       problems.push({ section: "Environment", problem: "worktree is not on its owned prototype branch" });
@@ -111,13 +151,13 @@ export function checkLiveTicket(body, { baseCommit, record, headSha, branch, pla
     try { requirePrototypePublication(record, headSha); }
     catch (error) { problems.push({ section: "Environment", problem: error.message }); }
   }
-  for (const heading of TICKET_SECTIONS) {
+  for (const heading of adopted ? APPENDED_SECTIONS : TICKET_SECTIONS) {
     const content = sections.get(heading);
     if (content === undefined) {
       problems.push({ section: heading, problem: "missing" });
       continue;
     }
-    problems.push(...checkSection(heading, content, prototype));
+    problems.push(...checkSection(heading, content, prototype, noEnvironment && noUi));
     if (heading === "Sessions" && record && (record.codexSessions || record.claudeSessions)) {
       const expected = [
         ...(record.codexSessions?.orchestrators ?? []).map(({ id }) => `Codex session:${id}`),
@@ -144,21 +184,24 @@ export function checkLiveTicket(body, { baseCommit, record, headSha, branch, pla
       problems.push(...checkBaseCommit(content, baseCommit));
     }
   }
+  // An agent never settles an acceptance-criterion reading or a trade; each one quotes a human ruling (rulings-check.mjs).
+  const settled = adopted ? APPENDED_SECTIONS.map((heading) => sections.get(heading) ?? "").join("\n") : body;
+  problems.push(...settlementProblems(settled, rulingSources).map((problem) => ({ section: "Rulings", problem })));
   problems.push(...checkSessionPlan(record, planCount));
   // Operator ruling, 2026-10-20: no path on the operator's machine, and no plan pointed at by path.
-  problems.push(...pointerProblems(body).map(({ line, kind }) => ({ section: "Body", problem: `line ${line}: ${kind}` })));
+  problems.push(...pointerProblems(body, planPrefix).map(({ line, kind }) => ({ section: "Body", problem: `line ${line}: ${kind}` })));
   // Operator ruling, 2026-10-20: every proposed flag key needs the person's recorded yes.
   problems.push(...flagKeyProblems(record).map((problem) => ({ section: "Flag keys", problem })));
   return { ok: problems.length === 0, problems };
 }
 
-/** The session plan is published as a PLN and, once handoff runs, APPROVED (or EXECUTED after the merge). */
+/** The session plan is published as a plan document and, once handoff runs, APPROVED (or EXECUTED after the merge). */
 function checkSessionPlan(record, planCount) {
   if (!record || planCount === 0) {
     return [];
   }
   if (!record.livePlan) {
-    return [{ section: "Session plan", problem: "the session has a local plan but no PLN is recorded" }];
+    return [{ section: "Session plan", problem: "the session has a local plan but no plan document is recorded" }];
   }
   if (record.livePlanStatus !== "APPROVED" && record.livePlanStatus !== "EXECUTED") {
     return [{ section: "Session plan", problem: `${record.livePlan} is ${record.livePlanStatus ?? "unrecorded"}, not APPROVED` }];
@@ -166,7 +209,7 @@ function checkSessionPlan(record, planCount) {
   return [];
 }
 
-function checkSection(heading, content, prototype) {
+function checkSection(heading, content, prototype, noEnvironment) {
   if (content.trim() === "") {
     return [{ section: heading, problem: "empty" }];
   }
@@ -179,7 +222,8 @@ function checkSection(heading, content, prototype) {
   if (placeholder) {
     problems.push({ section: heading, problem: `still has the template placeholder ${placeholder[0].slice(0, 60)}` });
   }
-  const requirements = prototype && (heading === "Environment" || heading === "Production flag snapshot")
+  const environmentOptional = noEnvironment && (heading === "Environment" || heading === "Production flag snapshot");
+  const requirements = (prototype || environmentOptional) && (heading === "Environment" || heading === "Production flag snapshot")
     ? [] : REQUIRED_CONTENT[heading] ?? [];
   for (const [pattern, problem] of requirements) {
     if (!pattern.test(content)) {
@@ -217,16 +261,25 @@ function main() {
       throw new Error("--file is required.");
     }
     const record = values.worktree ? readSessionRecord(values.worktree) : undefined;
+    const rulingsFile = values.worktree ? path.join(git(values.worktree, ["rev-parse", "--absolute-git-dir"]), "vibe-changes.md") : null;
     const result = checkLiveTicket(readFileSync(path.resolve(values.file), "utf8"), {
       baseCommit: values["base-commit"],
+      rulingSources: settlementSources(values.worktree),
       record,
       branch: values.worktree ? git(values.worktree, ["rev-parse", "--abbrev-ref", "HEAD"]) : undefined,
       headSha: values.worktree ? git(values.worktree, ["rev-parse", "HEAD"]) : undefined,
       planCount: values.worktree ? localPlanFiles(path.resolve(values.worktree)).length : 0,
+      planPrefix: values.worktree ? sessionLocalPlanPrefix(path.resolve(values.worktree)) : null,
+      diffFiles: values.worktree && values["base-commit"]
+        ? parseUnifiedDiff(git(values.worktree, ["diff", "--unified=0", values["base-commit"], "--"])) : null,
+      rulingsText: rulingsFile && existsSync(rulingsFile) ? readFileSync(rulingsFile, "utf8") : null,
     });
     if (values["child-evidence"]) {
       result.children = checkChildren(values, record);
       result.ok = result.ok && result.children.ok;
+    } else if (record?.memberTickets?.length) {
+      result.children = { ok: false, problems: record.memberTickets.map((slug) => ({ slug, problem: "is a member ticket of this session; pass --child-evidence with it reconciled" })) };
+      result.ok = false;
     }
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exit(result.ok ? 0 : 1);
@@ -248,13 +301,14 @@ function checkChildren(values, record) {
     livePlan: record?.livePlan,
     operator: record?.operator?.email,
   });
-  return checkChildEvidence(JSON.parse(readFileSync(path.resolve(values["child-evidence"]), "utf8")), facts);
+  return checkChildEvidence(JSON.parse(readFileSync(path.resolve(values["child-evidence"]), "utf8")), facts, record?.memberTickets ?? []);
 }
 
 export const CLASSIFICATIONS = ["delivered", "active-elsewhere", "superseded", "uncovered"];
 export const EVIDENCE_KINDS = ["diff", "tracked", "merged-pr", "report"];
 const WRITER = "vibe-change-worker";
-const SLUG = /^(?:ISS|FEA|PRD|PLN)-\d+$/;
+// The bound tracker's document key; child tickets exist only with a tracker bound.
+const slugPattern = () => new RegExp(`^${documentKey()}$`);
 const PULL_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 const HTTPS_URL = /^https:\/\/\S+$/;
 const SHA = /^[0-9a-f]{7,40}$/;
@@ -264,7 +318,7 @@ const ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 /** Checks one evidence map against the worktree facts; pure apart from the injected `facts`. */
-export function checkChildEvidence(map, facts) {
+export function checkChildEvidence(map, facts, members = []) {
   const problems = [];
   const report = (slug, problem, item) => problems.push({ slug, ...(item ? { item } : {}), problem });
   const result = { inReview: [], awaitingPullRequest: [], activeElsewhere: [], superseded: [], uncovered: [] };
@@ -280,10 +334,13 @@ export function checkChildEvidence(map, facts) {
     report(null, "has no children array");
     return { ok: false, ...result, problems };
   }
+  for (const member of members.filter((slug) => !map.children.some((child) => child?.slug === slug))) {
+    report(member, "is a member ticket of this session and is missing from the map; reconcile it like a child");
+  }
   for (const child of map.children) {
     const slug = typeof child?.slug === "string" ? child.slug : null;
-    if (!slug || !SLUG.test(slug)) {
-      report(slug, "has no ClosedLoop slug");
+    if (!slug || !slugPattern().test(slug)) {
+      report(slug, "has no tracker slug");
       continue;
     }
     const before = problems.length;
@@ -417,7 +474,7 @@ export function readFacts(worktree, base, { now = Date.now(), liveTicket, livePl
   });
   return {
     addedLines: parseAddedLines(run(["diff", "-U0", "--no-color", "--no-renames", base])),
-    trackedPaths: new Set(run(["ls-files", "-z"]).split("\0").filter(Boolean)),
+    trackedPaths: new Set(readGitInventory(worktree, ["ls-files", "-z"]).split("\0").filter(Boolean)),
     head: run(["rev-parse", "HEAD"]).trim(),
     isAncestor: (commit) => {
       try {
@@ -456,6 +513,7 @@ export function parseAddedLines(diff) {
   return files;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
+  exitOnProviderBroken();
   main();
 }

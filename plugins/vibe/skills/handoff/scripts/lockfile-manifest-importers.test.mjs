@@ -117,6 +117,97 @@ test("AC-001: admitted dependency bump and removal explain their old and new res
   assert.equal(removed.json.blocking.forbiddenPaths, true, JSON.stringify(removed.json.unexplainedLockfileEntries));
 });
 
+const upgradeManifest = (version) => JSON.stringify({
+  devDependencies: { storybook: version, "@example/addon": "5.6.0", react: "19.0.0" },
+});
+
+/** A Storybook 10 addon variant pulls in docgen, and Storybook itself pulls in a legacy helper. */
+function upgradeLock(version, { addon = "5.6.0", react = "19.0.0", declaresStorybookPeer = true, storybookPeers = "" } = {}) {
+  const legacy = version === "10.6.10";
+  const addonKey = `@example/addon@${addon}`;
+  const storybook = `${version}${storybookPeers}`;
+  const peers = `(react@${react})(storybook@${storybook})`;
+  return `lockfileVersion: '9.0'
+importers:
+  apps/storybook:
+    devDependencies:
+      '@example/addon':
+        specifier: 5.6.0
+        version: ${addon}${peers}
+      react:
+        specifier: 19.0.0
+        version: 19.0.0
+      storybook:
+        specifier: ${version}
+        version: ${storybook}
+packages:
+  '${addonKey}':
+    peerDependencies: {react: '>=19', ${declaresStorybookPeer ? "storybook: '>=10'" : "other: '>=10'"}}
+  storybook@${version}: {}
+  react@19.0.0: {}
+${legacy ? `  docgen@2.0.0: {}
+  docgen-parser@3.0.0: {}
+  legacy-helper@1.0.0: {}
+` : ""}snapshots:
+  '${addonKey}${peers}':
+    dependencies:
+      react: ${react}
+      storybook: ${storybook}
+${legacy ? `      docgen: 2.0.0
+  storybook@${storybook}:
+    optionalDependencies:
+      legacy-helper: 1.0.0
+  docgen@2.0.0:
+    dependencies:
+      docgen-parser: 3.0.0
+  docgen-parser@3.0.0: {}
+  legacy-helper@1.0.0: {}
+` : `  storybook@${storybook}: {}
+`}  react@19.0.0: {}
+`;
+}
+
+test("ISS-15797: handoff explains a Storybook peer re-key and the old roots' removed dependencies", (t) => {
+  const manifestPath = "apps/storybook/package.json";
+  const before = upgradeLock("10.6.10");
+  const after = upgradeLock("11.0.1");
+  const f = setup(t, "lock-storybook-upgrade", {
+    [manifestPath]: upgradeManifest("10.6.10"),
+    "pnpm-lock.yaml": before,
+  });
+  write(f.worktree, manifestPath, upgradeManifest("11.0.1"));
+  write(f.worktree, "pnpm-lock.yaml", after);
+  const result = runNode(INVENTORY, ["--worktree", f.worktree, "--phase", "pull-request"], f.home);
+  assert.deepEqual(result.json.unexplainedLockfileEntries, []);
+  assert.equal(result.json.blocking.forbiddenPaths, true);
+
+  write(f.worktree, "pnpm-lock.yaml", after.replace("  react@19.0.0: {}", "  react@19.0.0:\n    hasBin: true"));
+  const mixed = runNode(INVENTORY, ["--worktree", f.worktree, "--phase", "pull-request"], f.home);
+  assert.deepEqual(mixed.json.unexplainedLockfileEntries, ["packages/react@19.0.0"]);
+  assert.equal(mixed.json.blocking.forbiddenPaths, false);
+});
+
+test("ISS-15797: a peer re-key must match an admitted upgrade and leave unrelated resolutions intact", () => {
+  const before = upgradeLock("10.6.10");
+  const after = upgradeLock("11.0.1");
+  const manifests = [{ file: "apps/storybook/package.json", before: upgradeManifest("10.6.10"), after: upgradeManifest("11.0.1") }];
+  const addon = "importers/apps/storybook/devDependencies/@example/addon";
+  const nested = { storybookPeers: "(react@19.0.0)" };
+  assert.deepEqual(unexplainedLockfileEntries({ before: upgradeLock("10.6.10", nested), after: upgradeLock("11.0.1", nested), manifests }), []);
+  const detached = "snapshots/orphan@1.0.0";
+  assert.deepEqual(unexplainedLockfileEntries({ before: `${before}  orphan@1.0.0: {}\n`, after, manifests }), [detached]);
+  assert.ok(unexplainedLockfileEntries({ before, after, manifests: [] }).includes(addon));
+  for (const altered of [
+    upgradeLock("11.0.1", { addon: "5.7.0" }),
+    upgradeLock("11.0.1", { react: "19.1.0" }),
+    upgradeLock("11.0.1", { declaresStorybookPeer: false }),
+    after.replaceAll("(storybook@11.0.1)", "(storybook@11.1.0)"),
+    after.replace("        specifier: 5.6.0", "        specifier: ^5.6.0"),
+  ]) {
+    assert.ok(unexplainedLockfileEntries({ before, after: altered, manifests }).includes(addon), altered);
+  }
+});
+
 test("AC-002/AC-003: mixed unrelated importer and resolved entry block with exact entry names", (t) => {
   const f = setup(t, "lock-mixed", { "apps/storybook/package.json": storybookManifest(false), "pnpm-lock.yaml": lockfile() });
   write(f.worktree, "apps/storybook/package.json", storybookManifest(true));

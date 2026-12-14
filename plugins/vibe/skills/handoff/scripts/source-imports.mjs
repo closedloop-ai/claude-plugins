@@ -2,6 +2,9 @@
 // and the route rule's e2e import graph. Text reads only.
 
 import path from "node:path";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+
+const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|css|scss|sass|less|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot)$/;
 export const IMPORT_SPECIFIER = /\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g;
@@ -121,7 +124,8 @@ function sassImports(source, start, indented) {
   return { values, end: index + (source[index] === ";" ? 1 : 0) };
 }
 
-function regexEnd(source, start) {
+/** The index after the regex literal opening at `start`, flags included; null when it is not one. */
+export function regexEnd(source, start) {
   let inClass = false;
   for (let index = start + 1; index < source.length; index += 1) {
     if (source[index] === "\\") index += 1;
@@ -135,7 +139,7 @@ function regexEnd(source, start) {
   return null;
 }
 
-function templateImports(file, source, start) {
+function templateImports(file, source, start, options) {
   const imports = [];
   for (let index = start + 1; index < source.length;) {
     if (source[index] === "\\") {
@@ -162,7 +166,7 @@ function templateImports(file, source, start) {
         }
       }
       if (depth !== 0) return { imports, end: source.length };
-      imports.push(...importSpecifiers(file, source.slice(expressionStart, index - 1)));
+      imports.push(...importSpecifiers(file, source.slice(expressionStart, index - 1), options));
     } else {
       index += 1;
     }
@@ -170,13 +174,37 @@ function templateImports(file, source, start) {
   return { imports, end: source.length };
 }
 
-/** Import specifiers in executable JS/TS or CSS, excluding comments and quoted source text. */
-export function importSpecifiers(file, source) {
+const TYPE_ONLY_CLAUSE = /^type(?:\s*[{*]|\s+[$_\p{ID_Start}])/u;
+const TYPE_ONLY_SPECIFIER = /^type\s+[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*(?:\s+as\s+[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*)?$/u;
+const VALUE_NAMED_TYPE = /^type\s+as\s+[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*$/u;
+
+/**
+ * Whether the clause between `import`/`export` and `from` is type-only: `type X`, `type { X }`, `type * as X`,
+ * `type *`, or braces whose every specifier is `type X` (`import type from`, `import type, { X } from` and
+ * `{ type as X }` name a value called `type`).
+ */
+function typeOnlyClause(clause) {
+  const text = clause.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ").trim();
+  if (TYPE_ONLY_CLAUSE.test(text)) return true;
+  const braces = /^\{([\s\S]*)\}$/.exec(text);
+  if (!braces) return false;
+  const specifiers = braces[1].split(",").map((part) => part.trim().replace(/\s+/g, " ")).filter(Boolean);
+  return specifiers.length > 0
+    && specifiers.every((part) => TYPE_ONLY_SPECIFIER.test(part) && !VALUE_NAMED_TYPE.test(part));
+}
+
+/**
+ * Import specifiers in executable JS/TS or CSS, excluding comments and quoted source text. With `valueOnly`, a
+ * type-only import or re-export (`import type`, `export type`, or braces of only `type` specifiers) is left out,
+ * since TypeScript erases it and it cannot change what the importer runs.
+ */
+export function importSpecifiers(file, source, options = {}) {
   if (!source) return [];
   const css = STYLESHEET.test(file);
   const sass = SASS_SOURCE.test(file);
   const found = [];
   let previous = "";
+  let clauseStart = null;
   for (let index = 0; index < source.length;) {
     const next = trivia(source, index, css && !sass);
     if (next !== index) {
@@ -185,7 +213,7 @@ export function importSpecifiers(file, source) {
     }
     const char = source[index];
     if (!css && char === "`") {
-      const template = templateImports(file, source, index);
+      const template = templateImports(file, source, index, options);
       found.push(...template.imports);
       index = template.end;
       previous = "literal";
@@ -239,13 +267,17 @@ export function importSpecifiers(file, source) {
         if (source[valueAt] === '"' || source[valueAt] === "'") {
           const imported = quoted(source, valueAt);
           if (imported) {
-            found.push(imported.value);
+            const typeOnly = options.valueOnly && word === "from" && clauseStart !== null
+              && typeOnlyClause(source.slice(clauseStart, index));
+            if (!typeOnly) found.push(imported.value);
+            clauseStart = null;
             index = imported.end;
             previous = "literal";
             continue;
           }
         }
       }
+      if ((word === "import" || word === "export") && previous !== ".") clauseStart = end;
       previous = word;
       index = end;
       continue;
@@ -277,14 +309,15 @@ function sassModule(stem, specifier, from, files) {
   return indexes[0];
 }
 
-/** An import specifier resolved to a file in `files` (relative or `@repo/`), or undefined. */
+/** An import specifier resolved to a file in `files` (relative, or a workspace alias the provider names), or undefined. */
 export function resolveImport(from, specifier, files) {
   const target = STYLESHEET.test(from) ? specifier.split(/[?#]/, 1)[0] : specifier;
   let stems;
   if (target.startsWith(".")) {
     stems = [path.posix.join(path.posix.dirname(from), target)];
-  } else if (target.startsWith("@repo/")) {
-    stems = [`packages/${target.slice("@repo/".length)}`];
+  } else if (workspaceAlias(target)) {
+    const [, pkg, ...rest] = target.split("/");
+    stems = workspaceAlias(target).bases.map((base) => base.replace("{package}", pkg).replace("{rest}", rest.join("/") || "index").replace(/\/index$/, ""));
   } else if (target.startsWith("@/")) {
     const suffix = target.slice(2);
     const appRoot = /^(apps\/[^/]+)\//.exec(from)?.[1];
@@ -304,8 +337,11 @@ export function resolveImport(from, specifier, files) {
     .find((candidate) => files.has(candidate) && SOURCE_FILE.test(candidate));
 }
 
-/** Build a reusable import walker for one revision's file set and source reader. */
-export function createImportClosure(files, readMany, include = () => true) {
+/**
+ * Build a reusable import walker for one revision's file set and source reader. `options.valueOnly` walks only
+ * edges that can change what runs (see importSpecifiers).
+ */
+export function createImportClosure(files, readMany, include = () => true, options = {}) {
   const imports = new Map();
   return (roots) => {
     const closure = new Set();
@@ -316,7 +352,7 @@ export function createImportClosure(files, readMany, include = () => true) {
       const unread = fresh.filter((file) => IMPORT_SOURCE.test(file) && !imports.has(file));
       const texts = readMany(unread);
       for (const file of unread) {
-        imports.set(file, importSpecifiers(file, texts.get(file))
+        imports.set(file, importSpecifiers(file, texts.get(file), options)
           .map((specifier) => resolveImport(file, specifier, files)).filter(Boolean));
       }
       const next = new Set();
@@ -332,4 +368,9 @@ export function createImportClosure(files, readMany, include = () => true) {
 
 export function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The workspace import alias (the provider's `recipes.prEvidence.workspaceAliases`) a specifier starts with, or undefined. */
+function workspaceAlias(specifier) {
+  return (providerDataOr(sessionBinding(), "recipes", "prEvidence", null)?.workspaceAliases ?? []).find((alias) => specifier.startsWith(alias.prefix));
 }

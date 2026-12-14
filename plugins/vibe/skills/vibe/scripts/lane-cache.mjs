@@ -1,4 +1,4 @@
-// Lane-evidence cache (ISS-13354, PRD-823, WS4 R3): a lane result is reused
+// Lane-evidence cache: a lane result is reused
 // only when the tree, the base, the config and the scope all match, and a
 // reused result is recorded and reported as `cached`, never as a fresh pass.
 //
@@ -17,8 +17,11 @@
 // This module changes no records itself: pre-pr-lanes.mjs applies it, behind
 // `check --reuse-cache`.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { createHash } from "node:crypto";
-import { git } from "./session-record.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+
+const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 
 export const LANE_CACHE_VERSION = 1;
 export const Provenance = { Fresh: "fresh", Cached: "cached" };
@@ -43,7 +46,7 @@ export function scopeHash(worktree, base, head = "HEAD") {
 /** The key for `command` at the worktree's HEAD, or null when the base cannot be resolved (then nothing is cached or reused). */
 export function laneKeyFor(worktree, { command, base, config = [] }) {
   try {
-    const resolvedBase = base ?? git(worktree, ["merge-base", "HEAD", "origin/main"]);
+    const resolvedBase = base ?? git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args))]);
     return laneCacheKey({
       command, base: git(worktree, ["rev-parse", resolvedBase]), config,
       tree: git(worktree, ["rev-parse", "HEAD^{tree}"]), scope: scopeHash(worktree, resolvedBase),

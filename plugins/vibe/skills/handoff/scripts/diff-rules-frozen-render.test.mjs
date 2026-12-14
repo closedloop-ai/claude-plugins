@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { runDiffRules, storyId } from "./diff-rules.mjs";
 import { frozenInputs } from "./frozen-render.mjs";
 import { isFrozenStory, run } from "./diff-rules-test-fixture.mjs";
+import { PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
+
+// Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
+bindProviderInProcess(after);
 
 test("component styles stay in their story closure while preview styles reach every frozen story (ISS-13752)", (t) => {
   const first = "apps/storybook/stories/first.stories.tsx";
@@ -99,7 +104,7 @@ test("a recorded frozen line goes stale when CSS behind a story .ts/.tsx swap ch
     const inputs = frozenInputs(result.checkout, result.baseSha, [story]);
     const line = `Frozen render unchanged: all 1 story files (1 stories): frozen-render.mjs --base ${result.baseSha} --story-file ${story}: 1 identical, 0 unstable on base, 0 same failure, 0 blocking; states ${storyId("Composites v1.0/One", "Default")}; inputs ${inputs}; out/results.json\n`;
     writeFileSync(path.join(result.checkout, ".git", "vibe-changes.md"), line);
-    const findings = () => runDiffRules({ worktree: result.checkout, base: result.baseSha, isFrozenStory }).blocking.filter((entry) => entry.rule === "frozen-render");
+    const findings = () => runDiffRules({ worktree: result.checkout, base: result.baseSha, isFrozenStory, binding: PROVIDER_BINDING }).blocking.filter((entry) => entry.rule === "frozen-render");
     assert.deepEqual(findings(), [], `${baseExtension} → ${headExtension}: original line is current`);
     const changedCss = baseExtension === "ts" ? newCss : oldCss;
     writeFileSync(path.join(result.checkout, changedCss), ".changed { color: blue; }\n");
@@ -119,7 +124,7 @@ test("head .ts shadows an unchanged .tsx in frozen selection and makes a recorde
     "apps/storybook/stories/shared.ts": 'import "./head.css";\n',
     [headCss]: ".head { color: red; }\n",
   }, commit: true });
-  const findings = () => runDiffRules({ worktree: result.checkout, base: result.baseSha, isFrozenStory })
+  const findings = () => runDiffRules({ worktree: result.checkout, base: result.baseSha, isFrozenStory, binding: PROVIDER_BINDING })
     .blocking.filter((entry) => entry.rule === "frozen-render");
   assert.equal(findings().length, 1, "head-only .ts and CSS must select the frozen story");
   const inputs = frozenInputs(result.checkout, result.baseSha, [story]);
@@ -315,4 +320,42 @@ test("each explicit global input and a lockfile-only diff select every frozen st
   }
   const unrelated = run(t, { base, head: { "packages/other/package.json": "changed other\n" } });
   assert.equal(unrelated.blocking.some((entry) => entry.rule === "frozen-render"), false);
+});
+
+test("AC-49 the writer quick gate finds frozen stories from the base scheme when no predicate is passed", (t) => {
+  const first = "apps/storybook/stories/first.stories.tsx";
+  const componentCss = "packages/design-system/components/first.css";
+  // With no story-order file on the base, the version scheme applies: a story tagged v1.0 is frozen.
+  const result = run(t, { base: {
+    [first]: "import { First } from \"@repo/design-system/components/first\";\nexport default { title: \"Composites/First\", tags: [\"v1.0\"] };\nexport const Default = {};\n",
+    "packages/design-system/components/first.tsx": "import \"./first.css\";\nexport const First = 1;\n",
+    [componentCss]: ".first { color: red; }\n",
+  }, head: { [componentCss]: ".first { color: blue; }\n" } });
+  const quick = runDiffRules({ worktree: result.checkout, base: result.baseSha, binding: PROVIDER_BINDING })
+    .blocking.filter((finding) => finding.rule === "frozen-render");
+  assert.equal(quick.length, 1, "the gate with no caller predicate still selects the frozen story");
+  assert.match(quick[0].problem, /1 frozen v1\.0 story files/);
+  assert.match(quick[0].problem, /first\.stories\.tsx/);
+});
+
+test("AC-13 AC-14: a story reached only through type-only imports is not selected; value and mixed imports of the same file are", (t) => {
+  const typeOnly = "apps/storybook/stories/type-only.stories.tsx";
+  const value = "apps/storybook/stories/value.stories.tsx";
+  const mixed = "apps/storybook/stories/mixed.stories.tsx";
+  const types = "packages/api/src/types/transcripts.ts";
+  const from = '"../../../packages/api/src/types/transcripts.js"';
+  const story = (name, imports) => `${imports}\nexport default { title: "Composites v1.0/${name}" };\nexport const Default = {};\n`;
+  const base = {
+    [typeOnly]: story("TypeOnly", `import type { Summary } from ${from};\nexport type { Other } from ${from};\nimport { type Third } from ${from};`),
+    [value]: story("Value", `import { summarize } from ${from};`),
+    [mixed]: story("Mixed", `import { type Summary, summarize } from ${from};`),
+    [types]: "export type Summary = { id: string };\nexport type Other = string;\nexport type Third = number;\nexport const summarize = () => 1;\n",
+  };
+  const result = run(t, { base, head: { [types]: `${base[types]}export type Added = { optional?: string };\n` } });
+  const frozen = result.blocking.filter((finding) => finding.rule === "frozen-render");
+  assert.equal(frozen.length, 1);
+  assert.match(frozen[0].problem, /2 frozen v1\.0 story files/);
+  assert.match(frozen[0].problem, /mixed\.stories\.tsx/);
+  assert.match(frozen[0].problem, /value\.stories\.tsx/);
+  assert.doesNotMatch(frozen[0].problem, /type-only\.stories\.tsx/);
 });

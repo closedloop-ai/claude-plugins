@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// The mechanical checks of `vibe-guardrails-reviewer` (PRD-823, WS3 D4,
-// ISS-13346), run before any model reads the diff, as one findings JSON the
-// consolidated reviewer (WS4 R1) reads instead of re-deriving them. It WRAPS the
+// The mechanical checks of `vibe-guardrails-reviewer`, run before any model reads the diff, as one findings JSON the
+// consolidated reviewer reads instead of re-deriving them. It WRAPS the
 // target repository's own gates and `diff-rules.mjs`; it re-implements neither:
 //
 //   biome         `pnpm exec biome check` on the changed files
-//   source-gates  `pnpm check:source-gates`
+//   source-gates  the repository's source gates (the provider verify recipe's `source-gates` check)
 //   diff-rules    `runDiffRules` (diff-rules.mjs), the same findings handoff-inventory reports
 //
 // and adds the added-line scans the reviewer's prose asked a model to do:
@@ -30,14 +29,27 @@
 // (the reviewer's judgment checks are always listed as skipped and do not
 // change the exit code; they are the reviewer's by design).
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { lineIndex } from "./line-index.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { execCommand, stdoutOf, tailLines, toolDidNotRun } from "../../vibe/scripts/ws3-exec.mjs";
+import { localPlanPaths, sessionChangeLog, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
-import { parseUnifiedDiff, runDiffRules } from "./diff-rules.mjs";
+import { readRetiredTests } from "../../vibe/scripts/retired-tests.mjs";
+import { assertionStatements, movedTestCases, regularTestText } from "./test-repair-moves.mjs";
+import { supersededAssertionSpans, testSupersessionApprovals } from "./test-supersession-evidence.mjs";
+import { isGeneratedFile, linguistGenerated } from "./generated-files.mjs";
+import { LINE_CEILING, lineCeilingFailure, sourceLineCount } from "./source-line-ceiling.mjs";
+import { parseUnifiedDiff, runDiffRules, untrackedAsAdded } from "./diff-rules.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const FINDINGS_SCHEMA = "vibe.guardrails-findings/1";
 export const Severity = Object.freeze({ High: "high", Medium: "medium", Low: "low" });
@@ -56,9 +68,11 @@ const REVIEWER_CHECK_NAMES = new Set(REVIEWER_CHECKS.map((entry) => entry.name))
 const UI_FILE = /\.(?:tsx|jsx|css|scss)$/;
 const SOURCE = /\.(?:tsx?|jsx?|mjs|cjs)$/;
 const TS_FILE = /\.tsx?$/;
-const BIOME_FILE = /\.(?:tsx?|jsx?|mjs|cjs|json|jsonc|css)$/;
 const COMMENT = /^\s*(?:\/\/|\/\*|\*|\{\/\*)/;
-const HEX_COLOR = /(?<=["'`\s(:,=])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b(?![\w-])/;
+const HEX_VALUE = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b(?![\w-])`;
+const CSS_HEX_COLOR = new RegExp(String.raw`(?:^|[;{]\s*)[\w-]+\s*:\s*${HEX_VALUE}`);
+const TAILWIND_HEX_COLOR = new RegExp(String.raw`\b(?:bg|text|border|outline|fill|stroke|shadow)-\[${HEX_VALUE}\]`);
+const STYLE_HEX_COLOR = new RegExp(String.raw`(?:\bstyle\s*=\s*\{\{|\b(?:color|backgroundColor|borderColor|outlineColor|fill|stroke)\s*:)\s*["']?${HEX_VALUE}`);
 const CUSTOM_PROPERTY = /^\s*--[\w-]+\s*:/;
 const ARBITRARY_PIXEL = /\[-?\d+(?:\.\d+)?px\]/;
 const INLINE_STYLE = /\bstyle=\{\{/;
@@ -70,7 +84,9 @@ const RENAME_STATEMENT = /^[ \t]*(?:import\b[^;]*?(?:\bfrom\s*)?["'][^"']+["']|e
 const CONSOLE_CALL = /\bconsole\.(?:log|warn|error|debug|info)\(/;
 const RAW_ANCHOR = /<a\s[^>]*href=["']\/(?!\/)/;
 const INLINE_IMPORT = /(?<![\w.])import\(/;
-const LINE_CEILING = 1000;
+const STORY_DEBT_REVIEW_START = Math.floor(LINE_CEILING * 0.9);
+const STORY = /\.stories\.[jt]sx?$/;
+const DEBT_LINE = /^\s*(?:[-*]\s+)?Debt: ([^;]+); added: ([^;]+); reused instead: ([^;]+); reason: (\S.+?)\s*$/;
 const ASSERTION = /\b(?:expect|assert\w*|should)\b[.(]|\.(?:toBe|toEqual|toStrictEqual|toMatch|toContain|toHaveBeenCalled\w*|toHave\w+|toThrow\w*|toBeTruthy|toBeFalsy|toBeNull|toBeDefined|toBeUndefined)\(/;
 const EXPORT_NAME = /^\s*export\s+(?:declare\s+)?(?:default\s+)?(?:async\s+)?(?:const|let|function\*?|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/;
 const MIN_EXPORT_NAME = 4;
@@ -118,7 +134,9 @@ export function scanTokens(files) {
   for (const file of files.filter((entry) => entry.status !== "D" && UI_FILE.test(entry.path))) {
     for (const { line, text } of file.added) {
       if (COMMENT.test(text) || CUSTOM_PROPERTY.test(text)) continue;
-      if (HEX_COLOR.test(text)) found.push(finding(Check.Tokens, file.path, line, Severity.Medium, "hardcoded color; use the token the surface bundles", text.trim()));
+      const hardcodedColor = /\.(?:css|scss)$/.test(file.path) ? CSS_HEX_COLOR.test(text)
+        : TAILWIND_HEX_COLOR.test(text) || STYLE_HEX_COLOR.test(text);
+      if (hardcodedColor) found.push(finding(Check.Tokens, file.path, line, Severity.Medium, "hardcoded color; use the token the surface bundles", text.trim()));
       if (ARBITRARY_PIXEL.test(text)) found.push(finding(Check.Tokens, file.path, line, Severity.Medium, "arbitrary pixel value; use the spacing or sizing token", text.trim()));
       if (INLINE_STYLE.test(text)) found.push(finding(Check.Tokens, file.path, line, Severity.Medium, "inline style; use the token classes", text.trim()));
     }
@@ -132,12 +150,40 @@ export function codeOnly(line) {
 }
 
 /** The 1-based lines of `text` inside an import statement, an export list or an export-from, where `as` renames. */
-export function renameLines(text) {
+export function renameLines(text, lineOf) {
   const lines = new Set();
   for (const match of text.matchAll(RENAME_STATEMENT)) {
-    const first = text.slice(0, match.index).split("\n").length;
-    const count = match[0].split("\n").length;
-    for (let at = 0; at < count; at += 1) lines.add(first + at);
+    lineOf ??= lineIndex(text);
+    const last = lineOf(match.index + match[0].length);
+    for (let line = lineOf(match.index); line <= last; line += 1) lines.add(line);
+  }
+  return lines;
+}
+
+function matchingCallEnd(source, open) {
+  let depth = 0;
+  let quote = null;
+  for (let index = open; index < source.length; index += 1) {
+    const char = source[index];
+    if (quote) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+    } else if (["\"", "'", "`"].includes(char)) quote = char;
+    else if (char === "(") depth += 1;
+    else if (char === ")" && --depth === 0) return index;
+  }
+  return source.length - 1;
+}
+
+/** Lines inside Vitest mock factories, where a dynamic import is the supported way to read the real module. */
+function mockFactoryLines(source, lineOf) {
+  const lines = new Set();
+  for (const match of source.matchAll(/\bvi\.(?:doMock|mock)\s*\(/g)) {
+    const open = source.indexOf("(", match.index);
+    const close = matchingCallEnd(source, open);
+    const first = lineOf(match.index);
+    const last = lineOf(close);
+    for (let line = first; line <= last; line += 1) lines.add(line);
   }
   return lines;
 }
@@ -148,7 +194,11 @@ export function scanConventions(files, readHead = () => undefined, unread = []) 
   for (const file of files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !/\.(?:mjs|cjs)$/.test(entry.path))) {
     const head = TS_FILE.test(file.path) ? readHead(file.path) : "";
     if (typeof head !== "string") unread.push(file.path);
-    const renames = renameLines(head ?? "");
+    const source = head ?? "";
+    let index;
+    const lineOf = (offset) => (index ??= lineIndex(source))(offset);
+    const renames = renameLines(source, lineOf);
+    const mockLines = isTestFile(file.path) ? mockFactoryLines(source, lineOf) : new Set();
     for (const { line, text } of file.added) {
       if (COMMENT.test(text)) continue;
       const code = codeOnly(text);
@@ -156,41 +206,13 @@ export function scanConventions(files, readHead = () => undefined, unread = []) 
       if (TS_FILE.test(file.path) && AS_CAST.test(code) && !renames.has(line) && !SPECIFIER_LINE.test(text) && !/^\s*import\b/.test(text)) found.push(finding(Check.Conventions, file.path, line, Severity.Medium, "`as` cast; narrow or type it instead", text.trim()));
       if (CONSOLE_CALL.test(text) && !isTestFile(file.path)) found.push(finding(Check.Conventions, file.path, line, Severity.Medium, "console call in source", text.trim()));
       if (RAW_ANCHOR.test(text)) found.push(finding(Check.Conventions, file.path, line, Severity.Medium, "raw internal `<a href>`; use the navigation Link", text.trim()));
-      if (INLINE_IMPORT.test(code)) found.push(finding(Check.Conventions, file.path, line, Severity.Medium, "inline import(); imports belong at the top of the file", text.trim()));
+      if (INLINE_IMPORT.test(code) && !mockLines.has(line)) found.push(finding(Check.Conventions, file.path, line, Severity.Medium, "inline import(); imports belong at the top of the file", text.trim()));
     }
   }
   return found;
 }
 
-const squash = (text) => text.replace(/\s+/g, " ").replace(/,\s*([)\]}])/g, "$1").replace(/\s*([()[\]{},;])\s*/g, "$1").replace(/;$/, "").trim();
-const ASSERTION_START = /\b(?:expect|assert[\w.]*)\s*[.(]/g;
-
-/** The assertion statements of `source` (`expect(...)...;` across lines), each with its starting line and whitespace-free form. */
-export function assertionStatements(source) {
-  const found = [];
-  let resume = 0;
-  for (const match of source.matchAll(ASSERTION_START)) {
-    if (match.index < resume) continue;
-    let depth = 0;
-    let quote = null;
-    let end = source.length;
-    for (let at = match.index; at < source.length; at += 1) {
-      const char = source[at];
-      if (quote) {
-        if (char === "\\") at += 1;
-        else if (char === quote) quote = null;
-      } else if (char === '"' || char === "'" || char === "`") quote = char;
-      else if ("([{".includes(char)) depth += 1;
-      else if (")]}".includes(char)) depth -= 1;
-      else if (depth === 0 && (char === ";" || (char === "\n" && /[)\]}]\s*$/.test(source.slice(match.index, at))))) { end = at; break; }
-      if (depth < 0) { end = at; break; }
-    }
-    const raw = source.slice(match.index, end);
-    found.push({ line: source.slice(0, match.index).split("\n").length, raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
-    resume = end;
-  }
-  return found;
-}
+export { assertionStatements };
 
 /** The words of `after` that are not in `before`, for the evidence of a changed assertion. */
 function changedWords(before, after) {
@@ -201,18 +223,24 @@ function changedWords(before, after) {
 /**
  * An edited test file may only be repaired so it compiles. Assertion statements (not lines, so a call split
  * across lines is one statement) of the base and the head are compared, whitespace and trailing commas ignored:
- * a changed, removed or added assertion is reported with the words that differ. A file whose base or head text
- * cannot be read is returned under `unevaluated`, never counted as clean.
+ * a changed, removed or added assertion is reported with the words that differ. An exact complete case moved
+ * to a unique added sibling is compared as a relocation. Unreadable base or head text is `unevaluated`.
  */
-export function scanTestRepairs(files, readBase, readHead) {
+export function scanTestRepairs(files, readBase, readHead, readMoveHead = readHead, supersessions = {}) {
   const found = [];
   const unevaluated = [];
-  for (const file of files.filter((entry) => (entry.status === "M" || entry.status === "R") && isTestFile(entry.path) && SOURCE.test(entry.path))) {
+  const tests = files.filter((entry) => isTestFile(entry.path) && SOURCE.test(entry.path));
+  for (const file of tests.filter((entry) => entry.status === "M" || entry.status === "R")) {
     const before = readBase(file.oldPath ?? file.path);
     const after = readHead(file.path);
     if (typeof before !== "string" || typeof after !== "string") { unevaluated.push(file.path); continue; }
-    const base = assertionStatements(before);
-    const head = assertionStatements(after);
+    const moves = movedTestCases(file, before, readMoveHead(file.path), tests, readMoveHead);
+    const changes = supersededAssertionSpans(file, before, after, supersessions);
+    // Mask only exact proved spans without changing any surrounding assertion offsets.
+    const mask = (text, spans) => spans.reduce((value, { start, end }) =>
+      value.slice(0, start) + value.slice(start, end).replace(/[^\r\n]/g, " ") + value.slice(end), text);
+    const base = assertionStatements(mask(before, [...moves, ...changes.map(({ prior }) => prior)]));
+    const head = assertionStatements(mask(after, changes.map(({ current }) => current)));
     const claim = (list, other) => {
       const counts = new Map();
       for (const item of other) counts.set(item.norm, (counts.get(item.norm) ?? 0) + 1);
@@ -271,10 +299,10 @@ export function createGuardrailsGate({
 } = {}) {
   const git = (worktree, args) => run("git", ["-C", worktree, ...args]);
 
-  function wrappedGate({ name, script, args, worktree, changed, scripts, report }) {
+  function wrappedGate({ name, script, program = "pnpm", args, worktree, changed, scripts, report }) {
     if (script && !(script in scripts)) return report.skip(name, `the repository defines no "${script}" script`);
     if (!exists(path.join(worktree, "node_modules"))) return report.skip(name, "dependencies are not installed in the worktree (no node_modules), so the repository's gate cannot run");
-    const result = run("pnpm", args, { cwd: worktree, timeoutMs: 600_000 });
+    const result = run(program, args, { cwd: worktree, timeoutMs: 600_000 });
     if (result.status === 124) return report.skip(name, "stopped after 600s on this machine");
     const missing = toolDidNotRun(result);
     if (missing) return report.skip(name, missing);
@@ -302,13 +330,37 @@ export function createGuardrailsGate({
     return found;
   }
 
-  function overCeiling({ files, worktree }) {
+  /** Measure new storyboard growth before the existing hard ceiling. */
+  function sizeFindings({ files, worktree, base, readHead, readBase }) {
     const found = [];
-    for (const file of files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path))) {
-      const full = path.join(worktree, file.path);
-      if (!exists(full)) continue;
-      const lines = read(full).split("\n").length;
-      if (lines > LINE_CEILING) found.push(finding(Check.Conventions, file.path, null, Severity.High, `file is ${lines} lines, over the ${LINE_CEILING}-line ceiling`, `${lines} lines`));
+    const evidence = () => {
+      let ledger;
+      try { ledger = sessionChangeLog(worktree).file; } catch { return []; }
+      return exists(ledger) ? read(ledger).split("\n").map((line) => DEBT_LINE.exec(line)).filter(Boolean) : [];
+    };
+    let debt;
+    const sources = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path));
+    const generatedFiles = linguistGenerated(worktree, sources.map((file) => file.path), base);
+    const reader = { generatedFiles, head: readHead, base: readBase };
+    for (const file of sources) {
+      if (isGeneratedFile(reader, file.path)) continue;
+      const current = readHead(file.path);
+      if (current === undefined) continue;
+      const lines = sourceLineCount(current);
+      const prior = sourceLineCount(readBase(file.oldPath ?? file.path));
+      const ceiling = lineCeilingFailure(prior, lines);
+      if (ceiling) {
+        found.push(finding(Check.Conventions, file.path, null, Severity.High, ceiling, `${prior} → ${lines} lines`));
+        continue;
+      }
+      if (lines >= STORY_DEBT_REVIEW_START && STORY.test(file.path)) {
+        if (lines <= prior) continue;
+        debt ??= evidence();
+        const recorded = debt.some(([, kind, added, reused, reason]) => kind.trim() && added.includes(file.path) && reused.trim()
+          && !/^(?:\(?orchestrator|agent|writer)\b/i.test(reason));
+        if (!recorded) found.push(finding(Check.Conventions, file.path, null, Severity.High,
+          `story grew from ${prior} to ${lines} lines near the ${LINE_CEILING}-line ceiling; split it or record the exact Debt line`, `${prior} → ${lines} lines`));
+      }
     }
     return found;
   }
@@ -316,28 +368,38 @@ export function createGuardrailsGate({
   /** Runs every check and returns the findings report. */
   function gate({ worktree, base }) {
     const head = git(worktree, ["rev-parse", "HEAD"]).stdout.trim();
-    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", "origin/main"]).stdout.trim();
+    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args).stdout)]).stdout.trim();
     const report = {
       schema: FINDINGS_SCHEMA, head, base: baseSha, findings: [], checks_run: [], checks_skipped: [],
     };
     const handle = {
       ran: (name) => { if (!report.checks_run.includes(name)) report.checks_run.push(name); },
       skip: (name, reason) => report.checks_skipped.push({ name, reason }),
-      add: (items) => report.findings.push(...items),
+      add: (items) => addFindings(report.findings, items),
     };
     if (!head || !baseSha) {
       handle.skip("all", "could not read the head and base commits");
       return report;
     }
     const diffText = git(worktree, ["diff", "--no-color", "--unified=0", "-M", baseSha]).stdout;
-    const files = parseUnifiedDiff(diffText);
+    const planPrefix = sessionLocalPlanPrefix(worktree);
+    const untracked = readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"], { run });
+    if (untracked.status !== 0) throw new Error("git could not enumerate new files for the guardrails gate");
+    const files = [...parseUnifiedDiff(diffText, planPrefix),
+      ...untrackedAsAdded(worktree, planPrefix, { files: untracked.stdout, read })];
     const changedPaths = new Set(files.filter((file) => file.status !== "D").map((file) => file.path));
     const scripts = exists(path.join(worktree, "package.json")) ? (JSON.parse(read(path.join(worktree, "package.json")))?.scripts ?? {}) : {};
 
-    const biomeTargets = [...changedPaths].filter((file) => BIOME_FILE.test(file));
-    if (biomeTargets.length === 0) handle.skip(Check.Biome, "no changed file is one Biome checks");
-    else wrappedGate({ name: Check.Biome, args: ["exec", "biome", "check", ...biomeTargets], worktree, changed: changedPaths, scripts, report: handle });
-    wrappedGate({ name: Check.SourceGates, script: "check:source-gates", args: ["check:source-gates"], worktree, changed: new Set(), scripts, report: handle });
+    // The repository's formatter and source gates are its verify recipe's; without one neither runs here.
+    const verify = providerDataOr(sessionBinding(worktree), "recipes", "verify", null);
+    const formatter = verify?.formatter;
+    const formatterTargets = formatter ? [...changedPaths].filter((file) => new RegExp(formatter.files).test(file)) : [];
+    if (!formatter) handle.skip(Check.Biome, "the repository's recipe names no formatter");
+    else if (formatterTargets.length === 0) handle.skip(Check.Biome, formatter.noFiles);
+    else wrappedGate({ name: Check.Biome, program: formatter.command[0], args: [...formatter.command.slice(1), ...formatterTargets], worktree, changed: changedPaths, scripts, report: handle });
+    const sourceGates = (verify?.checks ?? []).find((check) => check.name === Check.SourceGates);
+    if (sourceGates) wrappedGate({ name: Check.SourceGates, script: sourceGates.script, args: [sourceGates.script], worktree, changed: new Set(), scripts, report: handle });
+    else handle.skip(Check.SourceGates, "the repository's recipe names no source gates");
 
     try {
       const rules = diffRulesFn({ worktree, base: baseSha, phase: "handoff" });
@@ -356,9 +418,14 @@ export function createGuardrailsGate({
       return shown.status === 0 ? shown.stdout : undefined;
     };
     const unreadConventions = [];
-    handle.add([...scanConventions(files, readHead, unreadConventions), ...overCeiling({ files, worktree })]);
+    handle.add([...scanConventions(files, readHead, unreadConventions), ...sizeFindings({ files, worktree, base: baseSha, readHead, readBase })]);
     if (unreadConventions.length > 0) { report.checks_run.splice(report.checks_run.indexOf(Check.Conventions), 1); handle.skip(Check.Conventions, `partial: could not read the head text of ${unreadConventions.join(", ")}`); }
-    const repairs = scanTestRepairs(files, readBase, readHead);
+    let supersessions;
+    try {
+      const records = readRetiredTests(worktree).filter((entry) => entry.supersession);
+      if (records.length) supersessions = { records, base: baseSha, approvals: testSupersessionApprovals(read(localPlanPaths(worktree).decisionTable)) };
+    } catch { /* Without both records, the ordinary assertion findings still apply. */ }
+    const repairs = scanTestRepairs(files, readBase, readHead, (file) => regularTestText(worktree, file), supersessions);
     handle.add(repairs.findings);
     if (repairs.unevaluated.length > 0) handle.skip(Check.TestRepair, `partial: findings cover only the files it could read; could not read the base or head text of ${repairs.unevaluated.join(", ")}`);
     else handle.ran(Check.TestRepair);
@@ -395,11 +462,23 @@ export function exitCodeFor(report) {
   return report.checks_skipped.some((entry) => !REVIEWER_CHECK_NAMES.has(entry.name)) ? 3 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
+  }
+}
+
+/**
+ * Appends `items` to `findings` with every id unique: an exact repeat (same id and evidence) is dropped, and a
+ * finding whose id repeats with other evidence (two removed assertions paired with one line) gets an occurrence suffix.
+ */
+export function addFindings(findings, items) {
+  for (const item of items) {
+    if (findings.some((existing) => existing.id === item.id && existing.evidence === item.evidence)) continue;
+    let id = item.id;
+    for (let occurrence = 2; findings.some((existing) => existing.id === id); occurrence += 1) id = `${item.id}~${occurrence}`;
+    findings.push({ ...item, id });
   }
 }
