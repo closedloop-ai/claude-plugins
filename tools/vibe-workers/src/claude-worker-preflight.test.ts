@@ -1,20 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRoot } from "./plugin-root.js";
 import * as worker from "./claude-worker.js";
-import { bundleDirectory, fixture, graph, liveReads, readProof } from "./test-fixtures.js";
+import { bundleDirectory, fixture, graph, liveReads, readProof, testsForChanges, withReviewCriteria } from "./test-fixtures.js";
 
 const installedRoot = resolve(bundleDirectory, "../../../..");
+/** The name the installed plugin is published under: this source is vibe-generic, its ClosedLoop build vibe. */
+const installedName = (JSON.parse(readFileSync(join(installedRoot, ".claude-plugin", "plugin.json"), "utf8")) as { name: string }).name;
 const fixtures: ReturnType<typeof fixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup() { const value = fixture(); fixtures.push(value); return value; }
-function launch(value: ReturnType<typeof fixture>, input: Record<string, unknown>, env: Record<string, string> = {}) {
+function launch(value: ReturnType<typeof fixture>, input: Record<string, unknown>, env: Record<string, string> = {}, timeout = 15000) {
   const result = spawnSync(process.execPath, [join(bundleDirectory, "claude-worker.mjs")], {
     input: JSON.stringify({ worktree: value.worktree, agentName: "vibe-change-worker", capabilities: graph,
-      mode: "request", requestId: "first", ...input }),
-    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...env }, timeout: 15000,
+      mode: "request", requestId: "first", ...withReviewCriteria(input, value.base) }),
+    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...env }, timeout,
   });
   return { status: result.status, json: JSON.parse(result.stdout || "{}") as Record<string, unknown> };
 }
@@ -39,7 +41,8 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
     const result = launch(value, { agentName: "vibe-guardrails-reviewer", input: "inspect" });
     expect(result.status, JSON.stringify(result.json)).toBe(0);
     const canonical = readFileSync(join(installedRoot, "agents", "vibe-guardrails-reviewer.md"), "utf8");
-    const prompt = readProof(value.metadata)[0]?.definition["vibe:vibe-guardrails-reviewer"]?.prompt ?? "";
+    expect(installedName).toBe("vibe-generic");
+    const prompt = readProof(value.metadata)[0]?.definition[`${installedName}:vibe-guardrails-reviewer`]?.prompt ?? "";
     expect(prompt.length).toBeGreaterThan(0);
     expect(canonical).toContain(prompt.split("\n\nRuntime binding:")[0]?.trim().slice(0, 200));
   }, 20000);
@@ -67,6 +70,24 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
     expect(proof[1]?.args).toContain("--resume");
     expect(proof[1]?.definition["vibe:vibe-change-worker"]?.prompt).toContain("Canonical fixture prompt for vibe-change-worker");
   }, 20000);
+  it("restores all persisted graph grants into both Claude CLI allowlists", () => {
+    const value = setup();
+    const launchTimeout = 2_000;
+    const capabilities = [{ ...graph[0]!, name: "mcp__custom-graph__sync-status" },
+      { ...testsForChanges, name: "mcp__custom-graph__code_tests_for_changes" }];
+    const first = launch(value, { agentRoot: value.agentRoot, input: "PLAN_FIRST", capabilities }, {}, launchTimeout);
+    expect(first.status, JSON.stringify(first.json)).toBe(0);
+    const restored = launch(value, { continuation: "Continue the stored writer", capabilities },
+      { FAKE_CLAUDE_NORMALIZE_MCP: "1" }, launchTimeout);
+    expect(restored.status, JSON.stringify(restored.json)).toBe(0);
+    const args = readProof(value.metadata)[1]!.args;
+    expect(args[args.indexOf("--resume") + 1]).toBe(first.json.sessionId);
+    for (const option of ["--tools", "--allowedTools"]) {
+      const tools = args[args.indexOf(option) + 1]!.split(",");
+      expect(tools).toEqual(expect.arrayContaining(["mcp__custom_graph__sync_status", "mcp__custom-graph__sync-status",
+        "mcp__custom_graph__code_tests_for_changes", "mcp__custom-graph__code-tests-for-changes"]));
+    }
+  });
   it("resolves the same way for the Codex writer registration (writer-state)", () => {
     const value = setup();
     const registration = { worktree: value.worktree, runtime: "codex", workerId: "native-installed-root",
@@ -177,14 +198,65 @@ describe("launcher sign-in and connection prechecks (operator ruling, 2026-10-15
     expect(proof).toHaveLength(1);
     expect(proof[0]?.args).toContain("--resume");
   });
-  it("ISS-13563 refuses a graph that stays pending within the startup bound", () => {
+  it("keeps retrying a pending graph past three attempts while the shared startup deadline allows, under one identity", () => {
     const value = setup();
     const result = launch(value, { agentRoot: value.agentRoot, input: "Build it",
-      timeoutMs: 2500 }, { FAKE_CLAUDE_PENDING_FOREVER: "1" });
-    expect(result.status).toBe(1);
-    expect(result.json.code).toBe("MCP_TOOLS_MISSING");
-    expect(String(result.json.summary)).toContain("pending");
+      timeoutMs: 20000 }, { FAKE_CLAUDE_PENDING_TIMES: "3" });
+    expect(result.status, JSON.stringify(result.json)).toBe(0);
+    const starts = readFileSync(join(value.metadata, "fake-mcp-starts.jsonl"), "utf8").trim()
+      .split("\n").map((line) => JSON.parse(line) as { id: string; pending: boolean });
+    expect(starts.map((item) => item.pending)).toEqual([true, true, true, false]);
+    expect(new Set(starts.map((item) => item.id)).size).toBe(1);
+  });
+  it("AC-13 refuses a launch on a shared fleet host whose worktree settings turn vibe's guards off, before Claude starts", () => {
+    const value = setup();
+    const slots = join(value.metadata, "fleet-slot-locks");
+    mkdirSync(slots, { recursive: true });
+    mkdirSync(join(value.worktree, ".claude"), { recursive: true });
+    writeFileSync(join(value.worktree, ".claude", "settings.local.json"), JSON.stringify({ disableAllHooks: true }));
+    const refused = launch(value, { agentRoot: value.agentRoot, input: "Build it" }, { SLOT_LOCK_DIR: slots });
+    expect(refused.status).toBe(1);
+    expect(refused.json.code).toBe("GUARDS_DISABLED");
+    expect(String(refused.json.summary)).toContain("settings.local.json sets disableAllHooks");
     expect(proofCount(value)).toBe(0);
+  });
+  it.each(["pending on every attempt", "pending then no retry init"])("reports an MCP startup timeout with %s", (scenario) => {
+    const value = setup();
+    const result = launch(value, { agentRoot: value.agentRoot, input: "Build it",
+      timeoutMs: 2500 }, scenario === "pending on every attempt"
+      ? { FAKE_CLAUDE_PENDING_FOREVER: "1" } : { FAKE_CLAUDE_PENDING_ONCE: "stall-retry" });
+    expect(result.status).toBe(1);
+    expect(result.json.code).toBe("MCP_STARTUP_TIMEOUT");
+    expect(String(result.json.summary)).toMatch(/timed out.*Retry request .* with continuation/);
+    expect(String(result.json.summary)).toMatch(/custom_graph \(still pending after \d+ launch attempts? over \d+ s/);
+    expect(result.json.pendingConnections).toEqual(["custom_graph"]);
+    expect(proofCount(value)).toBe(0);
+  });
+  it("ISS-14394 holds Claude's start for a slow granted connection instead of racing relaunches", () => {
+    const value = setup();
+    const result = launch(value, { agentRoot: value.agentRoot, input: "Build it" }, { FAKE_CLAUDE_PENDING_UNLESS_WAITED: "1" });
+    expect(result.status, JSON.stringify(result.json)).toBe(0);
+    const starts = readFileSync(join(value.metadata, "fake-mcp-starts.jsonl"), "utf8").trim()
+      .split("\n").map((line) => JSON.parse(line) as { pending: boolean; mcpWait?: string });
+    expect(starts).toEqual([{ id: expect.any(String), pending: false, failedServer: false, mcpWait: "60000" }]);
+  });
+  it("ISS-14394 sizes Claude's own connection hold to the launcher's startup budget", () => {
+    expect(worker.childMcpStartupWaitMs(1_800_000, null)).toBe(60_000);
+    expect(worker.childMcpStartupWaitMs(20_000, null)).toBe(15_000);
+    expect(worker.childMcpStartupWaitMs(1_800_000, 30_000)).toBe(25_000);
+    expect(worker.childMcpStartupWaitMs(3_000, null)).toBe(0);
+  });
+  it("ISS-13900 retains an MCP_STARTUP_TIMEOUT request and teaches the same-ID continuation", () => {
+    const value = setup();
+    const first = launch(value, { agentRoot: value.agentRoot, input: "Build it", timeoutMs: 1000 },
+      { FAKE_CLAUDE_PENDING_FOREVER: "1" });
+    expect(first.json.code).toBe("MCP_STARTUP_TIMEOUT");
+    expect(String(first.json.summary)).toMatch(/Retry request first with continuation/);
+    const duplicate = launch(value, { agentRoot: value.agentRoot, input: "Retry the same request" });
+    expect(duplicate.json.code).toBe("REQUEST_ID_EXISTS");
+    expect(String(duplicate.json.summary)).toContain("continuation");
+    const continued = launch(value, { agentRoot: value.agentRoot, continuation: "Continue after restoring the connection" });
+    expect(continued.status, JSON.stringify(continued.json)).toBe(0);
   });
   it("ISS-13563 refuses a failed graph without a startup retry", () => {
     const value = setup();
@@ -192,6 +264,8 @@ describe("launcher sign-in and connection prechecks (operator ruling, 2026-10-15
       { FAKE_CLAUDE_FAILED_SERVER: "1" });
     expect(result.status).toBe(1);
     expect(result.json.code).toBe("MCP_TOOLS_MISSING");
+    // AC-26: a permanent failure names the actual connection, not only the code.
+    expect(String(result.json.summary)).toContain("started without its granted connections: custom_graph");
     expect(readFileSync(join(value.metadata, "fake-mcp-starts.jsonl"), "utf8").trim().split("\n"))
       .toHaveLength(1);
     expect(proofCount(value)).toBe(0);

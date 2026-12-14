@@ -11,8 +11,35 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { localPlanPaths } from "./local-plans.mjs";
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+
+/** Supply a tracker sweep for fleet tests that exercise another admission rule. */
+export function writeActiveTicketSnapshot(program, slugs) {
+  writeFileSync(path.join(program, "status-audit.json"), JSON.stringify({ prds: [{ children: slugs.map(slug => ({ slug, status: "IN_PROGRESS" })) }] }));
+}
 
 export const SYMPHONY_REMOTE = "git@github.com:closedloop-ai/symphony-alpha.git";
+export { SYMPHONY_REMOTE as PROVIDER_REPO_REMOTE };
+// Fixture mirror of symphony-alpha/vibe-handoff-paths.json; production loads the target repository itself.
+export const SYMPHONY_PATH_POLICY = readFileSync(new URL("./fixtures/symphony-vibe-handoff-paths.json", import.meta.url), "utf8");
+
+/** Seed the private table required by handoff for a fixture whose table behavior is not under test. */
+export function seedAlignedDecisionTable(worktree) {
+  const file = localPlanPaths(worktree).decisionTable;
+  mkdirSync(path.dirname(file), { recursive: true });
+  const relativeDirectory = path.relative(realpathSync(worktree), path.dirname(file));
+  if (relativeDirectory && !relativeDirectory.startsWith("..")) {
+    const excludePath = execFileSync("git", ["-C", worktree, "rev-parse", "--git-path", "info/exclude"], { encoding: "utf8" }).trim();
+    const exclude = path.resolve(worktree, excludePath);
+    mkdirSync(path.dirname(exclude), { recursive: true });
+    const current = readFileSync(exclude, "utf8");
+    const rule = `/${relativeDirectory.replaceAll(path.sep, "/")}/`;
+    if (!current.split("\n").includes(rule)) writeFileSync(exclude, `${current.trimEnd()}\n${rule}\n`);
+  }
+  writeFileSync(file, "# Fixture decision table\n\n## Verification Findings\n\n- Checked the fixture behavior.\n\n## Adversarial Review\n\n- Checked the fixture negative path.\n\n## Fixes Applied\n\n- None required by the fixture review.\n\n## Missing tests\n\n- None\n\n## Frozen Behavior\n\n- Fixture behavior is unchanged.\n\n## Final Alignment Status\n\nAligned\n");
+  return file;
+}
 
 /** Mutate a fixture immediately after a named source read, without patching the consumer under test. */
 export function mutateSourceRead({ file, caller, text, gitDiff = false, writeTo = file, excludeCaller }) {
@@ -53,6 +80,62 @@ export function makeHome(prefix) {
   return { root, home, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/** Point account-home lookups at a fixture without making production trust environment overrides. */
+export function nativeHomeFixture(home) {
+  const preload = path.join(home, "native-home.cjs");
+  writeFileSync(preload, `const os = require('node:os'); const original = os.userInfo; os.userInfo = (...args) => ({ ...original(...args), homedir: ${JSON.stringify(home)} });\n`);
+  return { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
+}
+
+/** A PATH whose `pnpm` exits 0, so a fixture's lane commands run and pass under `pre-pr-lanes.mjs witness`. */
+export function passingPnpmPath(root) {
+  const bin = path.join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return `${bin}${path.delimiter}${process.env.PATH}`;
+}
+
+/** Give a fake package runner a Linux displayless harness without starting a display server. */
+export function desktopHarnessFixture(root, env) {
+  const bin = path.join(root, "fixture-desktop-harness");
+  mkdirSync(bin, { recursive: true });
+  for (const [name, script] of Object.entries({
+    "dbus-run-session": 'shift; exec "$@"',
+    "gnome-keyring-daemon": "cat >/dev/null",
+    "xvfb-run": 'shift 2; DISPLAY=:99 exec "$@"',
+  })) writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const platform = path.join(bin, "platform.cjs");
+  writeFileSync(platform, 'Object.defineProperty(process, "platform", { value: "linux" });\n');
+  const options = [env.NODE_OPTIONS, `--require ${JSON.stringify(platform)}`].filter(Boolean).join(" ");
+  return { ...env, PATH: `${bin}${path.delimiter}${env.PATH}`, NODE_OPTIONS: options };
+}
+
+/** The `--witness` arguments for `lane` run under `pre-pr-lanes.mjs witness`, through `run` (a recorded pass needs its run's witness). */
+export function witnessArgs(run, worktree, head, lane, ...options) {
+  const witnessed = run("witness", "--worktree", worktree, "--head", head, "--command", lane, ...options);
+  const file = /^witness (\S+)$/m.exec(witnessed.stdout)?.[1];
+  if (witnessed.status !== 0 || !file) throw new Error(`witness failed: ${witnessed.stdout}${witnessed.stderr}`);
+  return ["--witness", file];
+}
+
+/** A targeted receipt always includes the witness emitted by the real CLI using the fixture's stub runner. */
+export function targetedWitnessFixture(run, worktree, head, command, specs) {
+  const [, file] = witnessArgs(run, worktree, head, command, "--targeted-specs", JSON.stringify(specs));
+  const { environment, log, source, gitTree } = JSON.parse(readFileSync(file, "utf8"));
+  return { head, source, gitTree, command, environment, runLog: log, witness: evidenceFingerprint(file) };
+}
+
+/** Give a test and its children a fixture home and no inherited harness conversation. */
+export function isolatedVibeEnvironment(home, env = process.env) {
+  return { ...env, HOME: home, CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+    FLEET_HOME: path.join(home, "fleet-orchestrator"), CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" };
+}
+
+/** Supply a deterministic process witness for the CLI subprocess that owns a fixture ledger lock. */
+export function writeLedgerProcessStub(bin) {
+  writeFileSync(path.join(bin, "ps"), '#!/bin/sh\n[ "$1 $2 $3 $4" = "-o lstart=,command= -p $PPID" ] || exit 99\nprintf "%s\\n" "Thu Jan  1 00:00:00 2026 fixture"\n', { mode: 0o755 });
+}
+
 export function gitEnv(home) {
   return {
     ...process.env,
@@ -75,6 +158,31 @@ export function git(cwd, args, home) {
 }
 
 /**
+ * The argv that runs `command args`. As root, it runs them with a private, empty /etc/sudoers.d, so the workflow lane
+ * runner's real sudo grant works for the actor without touching the host's directory, and it writes the directory's
+ * entries to `leftover` after the command ends. Otherwise it runs them unchanged. A root run needs sudo and a private
+ * mount namespace (a container started with --cap-add SYS_ADMIN).
+ */
+export function privateSudoers(command, args, leftover = "/dev/null") {
+  if (process.getuid?.() !== 0) return [command, args];
+  const script = 'out=$1; shift; mount -t tmpfs -o mode=0755 vibe-test-sudoers /etc/sudoers.d || exit 70; "$@"; status=$?; ls -A /etc/sudoers.d > "$out"; exit $status';
+  return ["unshare", ["--mount", "--propagation", "private", "sh", "-c", script, "private-sudoers", leftover, command, ...args]];
+}
+
+/**
+ * Stand-ins for dpkg and dpkg-query in `directory`: each records its arguments in `calls` and exits 0, so a test that
+ * runs the host's package repair as root never configures a real package. Put `bin` first on the PATH.
+ */
+export function fakeDpkg(directory) {
+  const bin = path.join(directory, "fake-dpkg-bin"), calls = path.join(directory, "fake-dpkg-calls");
+  mkdirSync(bin, { recursive: true });
+  for (const name of ["dpkg", "dpkg-query"]) {
+    writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> ${JSON.stringify(calls)}\n`, { mode: 0o755 });
+  }
+  return { bin, calls };
+}
+
+/**
  * Creates a bare origin with one commit on main (the given files) and clones
  * it to `checkout`. The clone's origin URL is then pointed at `remoteUrl` for
  * fetch display while pushes and fetches still use the local bare repo.
@@ -84,7 +192,9 @@ export function makeCheckout({ root, home, checkout, files = {}, remoteUrl = SYM
   const seed = path.join(root, `seed-${Math.random().toString(16).slice(2)}`);
   git(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin], home);
   git(root, ["init", "--quiet", "--initial-branch=main", seed], home);
-  const allFiles = { "README.md": "seed\n", ...files };
+  // The modeled symphony-alpha commits the provider's recipes opt-in, as that repository does.
+  const optIn = remoteUrl === SYMPHONY_REMOTE ? { ".closedloop-ai/vibe-recipes.json": `${JSON.stringify({ schema: 1, provider: "vibe-closedloop-provider" })}\n` } : {};
+  const allFiles = { "README.md": "seed\n", ...optIn, ...files };
   for (const [file, content] of Object.entries(allFiles)) {
     const absolute = path.join(seed, file);
     mkdirSync(path.dirname(absolute), { recursive: true });
@@ -119,15 +229,23 @@ export function mainSyncRecipeFiles() {
   };
 }
 
-export function runNode(script, args, home, extraEnv = {}, input) {
+/**
+ * Runs `script` as a session in the repository the ClosedLoop provider serves: the provider is bound for the
+ * fixture chat unless `extraEnv` names another chat (or none, with empty CLAUDE_CODE_SESSION_ID and
+ * CODEX_THREAD_ID, for a session with no provider). The script runs in `cwd`, else in the fixture home: the
+ * session repository resolves from the working directory's checkout first, so it must never be this one.
+ */
+export function runNode(script, args, home, extraEnv = {}, input, { cwd = home } = {}) {
   const result = spawnSync(process.execPath, [script, ...args], {
-    env: { ...gitEnv(home), ...extraEnv },
+    env: { ...gitEnv(home), ...bindProvider(home), ...extraEnv },
+    cwd,
     encoding: "utf8",
     input: input === undefined ? undefined : JSON.stringify(input),
   });
   if (result.error) {
     throw result.error;
   }
+  if (!result.stdout.trim()) throw new Error(`${path.basename(script)} exited ${result.status} without JSON: ${result.stderr}`);
   return { status: result.status, json: JSON.parse(result.stdout), stderr: result.stderr };
 }
 
@@ -163,7 +281,8 @@ if (args[0] === 'exec' && args[1] === 'node') {
     const grant = { worktree, agentRoot: pluginRoot, agentName: primaryOwner ? "vibe-change-worker" : "vibe-environment-worker",
       workerId: primaryOwner?.workerId ?? `node-dispatch-helper-${++sequence}`,
       requestId: primaryOwner?.requestId ?? requestId ?? `node-dispatch-${sequence}`, mode: "record", recordAction: action,
-      exclusiveRecordTurn: true, ...(primaryOwner ? { primaryOwner: { workerId: primaryOwner.workerId, lease: primaryOwner.lease } } : {}),
+      exclusiveRecordTurn: true, ...(action === "create" ? { publicationPurpose: "build", publicationStep: "prepare" } : {}),
+      ...(primaryOwner ? { primaryOwner: { workerId: primaryOwner.workerId, lease: primaryOwner.lease } } : {}),
       ...(primaryOwner?.transactionId ? { mainSyncTransactionId: primaryOwner.transactionId } : {}),
       ...(continuations ? { mainSyncRequestContinuations: continuations } : {}) };
     if (!grant.mainSyncTransactionId && action !== "create") {
@@ -172,16 +291,18 @@ if (args[0] === 'exec' && args[1] === 'node') {
     const acquired = invoke(state, ["acquire-record"], grant);
     const context = { runtime: "codex", worktree, agentName: grant.agentName, workerId: grant.workerId,
       requestId: grant.requestId, mode: "record", recordAction: action, lease: acquired.lease,
+      ...(grant.publicationPurpose ? { publicationPurpose: grant.publicationPurpose } : {}),
       ...(grant.mainSyncTransactionId ? { mainSyncTransactionId: grant.mainSyncTransactionId } : {}),
       ...(continuations ? { mainSyncRequestContinuations: continuations } : {}) };
-    return { context, finish: () => invoke(state, ["release-record"], { ...grant, lease: acquired.lease,
-      stoppedTurn: { runtime: "codex", workerId: grant.workerId, requestId: grant.requestId, lease: acquired.lease, state: "completed" } }) };
+    return { context, finish: (result) => invoke(state, ["release-record"], { ...grant, lease: acquired.lease,
+      stoppedTurn: { runtime: "codex", workerId: grant.workerId, requestId: grant.requestId, lease: acquired.lease, state: "completed", result } }) };
   };
   const prepare = turn("create");
-  let transactionId;
-  try { transactionId = invoke(path.join(scripts, "commit-worktree.mjs"), ["--prepare-main-sync", "--worktree", worktree],
-    { context: prepare.context }).mainSync.transactionId; }
-  finally { prepare.finish(); }
+  let prepared;
+  try { prepared = invoke(path.join(scripts, "commit-worktree.mjs"), ["--prepare-main-sync", "--worktree", worktree],
+    { context: prepare.context }); }
+  finally { prepare.finish(prepared ? { status: "DONE", data: { mainSyncResult: prepared } } : { status: "BLOCKED" }); }
+  const { transactionId } = prepared.mainSync;
   const primary = { worktree, workerId: "node-dispatch-primary", requestId: "node-dispatch-validation" };
   invoke(state, ["register"], { worktree, workerId: primary.workerId, runtime: "codex", agentRoot: pluginRoot,
     agentName: "vibe-change-worker", capabilities: [] });
@@ -210,4 +331,88 @@ export function portableSurfaceChecker(entries = []) {
     "export const accepts = (specifier) => portableSurfaceAllowlist.has(specifier);",
     "",
   ].join("\n");
+}
+
+// The ClosedLoop provider plugin beside vibe in this repository, bound as a start would bind it.
+export const PROVIDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../vibe-closedloop-provider");
+export const ALL_CAPABILITIES = ["tickets", "plans", "graph", "memory", "recipes"];
+/**
+ * Puts that provider into the vibe plugin at `vibeRoot` where vibe-core's discovery finds a built one
+ * (`provider/provider.json`), with its whole references folder beside it: unlike a release, which carries assembled
+ * text, the source text under test still holds stubs that read the block files.
+ */
+export function bundleProvider(vibeRoot) {
+  const contract = JSON.parse(readFileSync(path.join(PROVIDER_ROOT, "provider.json"), "utf8"));
+  const bundled = path.join(vibeRoot, "provider");
+  fs.cpSync(path.join(PROVIDER_ROOT, contract.references), path.join(bundled, "references"), { recursive: true });
+  writeFileSync(path.join(bundled, "provider.json"), `${JSON.stringify({ ...contract, references: "references" }, null, 2)}\n`);
+  // The build that carries the provider is published as vibe (tools/vibe-closedloop-build BUILT_NAME).
+  for (const manifest of [".claude-plugin", ".codex-plugin"]) {
+    const file = path.join(vibeRoot, manifest, "plugin.json");
+    if (fs.existsSync(file)) writeFileSync(file, `${JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), name: "vibe" }, null, 2)}\n`);
+  }
+  return bundled;
+}
+
+const COPY_SKIPPED = new Set(["evals", "tools", "node_modules", "dist"]);
+const TEST_FILE = /\.test\.mjs$/;
+
+/**
+ * This checkout's vibe (its scripts, manifests and Markdown, no tests or bundles) and vibe-core copied into
+ * `root/plugins`, with the ClosedLoop provider built into that vibe only when `provider`; returns the copied vibe root.
+ */
+export function copyVibe(root, { provider = false } = {}) {
+  const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const plugins = path.join(root, "plugins");
+  const keep = (file) => {
+    if (COPY_SKIPPED.has(path.basename(file))) return false;
+    if (fs.statSync(file).isDirectory()) return true;
+    return file.endsWith(".md") || file.endsWith(".json") || (file.endsWith(".mjs") && !TEST_FILE.test(file));
+  };
+  fs.cpSync(source, path.join(plugins, "vibe"), { recursive: true, filter: keep });
+  fs.cpSync(path.join(source, "..", "vibe-core"), path.join(plugins, "vibe-core"), { recursive: true });
+  if (provider) bundleProvider(path.join(plugins, "vibe"));
+  return path.join(plugins, "vibe");
+}
+
+/** That provider's binding, for in-process calls that take one. */
+export const PROVIDER_BINDING = Object.freeze({ state: "bound", name: "vibe-closedloop-provider", root: PROVIDER_ROOT, capabilities: ALL_CAPABILITIES });
+
+/**
+ * Records the provider as bound with `capabilities` for chat `conversation` under `home`, as the startup
+ * check does, and returns the environment that names that chat to the scripts.
+ */
+export function bindProvider(home, { capabilities = ALL_CAPABILITIES, conversation = "fixture-chat" } = {}) {
+  const dir = path.join(home, ".codex", "vibe", "plugin-version");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, `${conversation}.json`), JSON.stringify({ conversation, status: "current",
+    provider: { state: "bound", name: "vibe-closedloop-provider", root: PROVIDER_ROOT, capabilities } }));
+  return { CLAUDE_CODE_SESSION_ID: conversation, CODEX_THREAD_ID: "" };
+}
+
+/**
+ * Binds the provider for in-process calls of this test file that resolve a session's binding through this
+ * conversation (sessionBinding): points HOME and the chat ids at a throwaway home holding the fixture
+ * chat's binding, and restores them, removing any that were unset, when `after` runs.
+ */
+export function bindProviderInProcess(after) {
+  const fixture = makeHome("vibe-bound-chat-");
+  const keys = ["HOME", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"];
+  const saved = Object.fromEntries(keys.map((key) => [key, Object.hasOwn(process.env, key) ? process.env[key] : undefined]));
+  Object.assign(process.env, { HOME: fixture.home, ...bindProvider(fixture.home) });
+  after(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = saved[key];
+    }
+    fixture.cleanup();
+  });
+  return fixture;
+}
+
+/** Write a relative fixture path, creating its parent directories. */
+export function writeCheckoutFile(worktree, file, content) {
+  const absolute = path.join(worktree, file);
+  mkdirSync(path.dirname(absolute), { recursive: true });
+  writeFileSync(absolute, content);
 }

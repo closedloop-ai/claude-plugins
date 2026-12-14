@@ -1,18 +1,23 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
 import { commandReceiptSchema } from "./main-sync-contracts.js";
-import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT } from "./main-sync-main-comparison.js";
+import { capturedMainArgv, classifyAgainstMain, MAIN_TIMED_OUT, mainComparisonMatches } from "./main-sync-main-comparison.js";
+import { digest } from "./main-sync-state.js";
 import { comparisonBudgetMs, MAIN_BOOTSTRAP_MS, storedRecipe, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
+import { pushMainSync } from "./main-sync.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 
 const FAILED = /Required validation command failed/;
+const BOOTSTRAP = "#!/usr/bin/env bash\necho bootstrapped\n";
+const TYPE_ERROR = "error TS2322: Type 'string' is not assignable to type 'number'.\n";
 
 /** Puts the failure modes and the canonical bootstrap on the captured main, so main and the session share them. */
-function setup(failures: Record<string, "always" | "session" | "once">, bootstrap = "#!/usr/bin/env bash\necho bootstrapped\n") {
+function setup(failures: Record<string, "always" | "session" | "once">, bootstrap = BOOTSTRAP) {
   const value = syncFixture();
   fixtures.push(value);
   value.write("fixture-failures.json", JSON.stringify(failures));
@@ -23,11 +28,36 @@ function setup(failures: Record<string, "always" | "session" | "once">, bootstra
   return value;
 }
 
-function validate(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
-  const prepare = value.start("redeploy", purpose);
-  try { expect(invokeSync(value, "prepare", prepare.context).status).toBe(0); } finally { prepare.finish(); }
+function prepare(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
+  const turn = value.start("redeploy", purpose);
+  try { expect(invokeSync(value, "prepare", turn.context).status).toBe(0); } finally { turn.finish(); }
+}
+
+function validateCapturedMain(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
   const source = value.sourceTurn(purpose);
   try { return invokeSync(value, "validate", source.context); } finally { source.finish(); }
+}
+
+function validate(value: ReturnType<typeof syncFixture>, purpose: "build" | "handoff") {
+  prepare(value, purpose);
+  return validateCapturedMain(value, purpose);
+}
+
+function readLegacyComparison(branch: string, capturedMain: string) {
+  const dir = mkdtempSync(join(tmpdir(), "main-comparison-logs-"));
+  try {
+    const branchLog = join(dir, "branch.log");
+    const mainLog = join(dir, "main.log");
+    writeFileSync(branchLog, branch);
+    writeFileSync(mainLog, capturedMain);
+    const failed = { exitCode: 1, log: branchLog, sha256: digest(branch) };
+    const argv = ["pnpm", "check:source-gates"];
+    const receipt = commandReceiptSchema.parse({ argv, ...failed, comparison: {
+      classification: "main-preexisting", mainSha: "a".repeat(40), sessionRuns: [failed],
+      main: { outcome: "failed", argv, exitCode: 1, log: mainLog, sha256: digest(capturedMain) },
+    } });
+    return mainComparisonMatches(receipt.comparison!);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 const calls = (file: string) => existsSync(file)
@@ -38,25 +68,28 @@ const worktrees = (value: ReturnType<typeof syncFixture>) => value.git(["worktre
   .filter((line) => line.startsWith("worktree ")).length;
 
 describe("handoff failures compared against the captured main (operator ruling, 2026-10-16)", () => {
-  it("records a check that also fails on the captured main and publishes anyway", () => {
+  it("keeps opaque failures on both trees unverified, records the advisory and publishes", () => {
     const value = setup({ "check:source-gates": "always", "typecheck:affected": "always", "turbo typecheck": "always" });
     const result = validate(value, "handoff");
     expect(result.status, result.stdout).toBe(0);
     const mainSha = value.git(["rev-parse", "origin/main"]);
     expect(result.json?.mainSync).toMatchObject({ status: "DONE", publicationReady: true, mainSha });
-    const failures = (result.json?.mainSync as { mainPreexistingFailures: { check: string; mainArgv: string[] }[] }).mainPreexistingFailures;
+    const failures = (result.json?.mainSync as { unverifiedMainComparisons: { check: string; mainLog: string; reason: string }[] }).unverifiedMainComparisons;
     expect(failures.map((item) => item.check)).toEqual(["pnpm check:source-gates", "pnpm typecheck:affected",
       expect.stringMatching(/^pnpm turbo typecheck --filter=\.\.\.\[[a-f0-9]{40}\] --concurrency=1$/)]);
     // A diff-relative selector runs the same task over the packages the session selected, never main's own diff.
-    expect(failures[1]!.mainArgv).toEqual(["pnpm", "turbo", "typecheck", "--filter=app", "--concurrency=1"]);
+    expect(failures[1]!.reason).toMatch(/both runs/);
     const stored = receipt(value).validation.commands.filter((command: { comparison?: unknown }) => command.comparison);
     expect(stored).toHaveLength(3);
     for (const command of stored) {
       expect(command.exitCode).toBe(1);
-      expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha, main: { outcome: "failed", exitCode: 1 } });
+      expect(command.comparison).toMatchObject({ classification: "unverified", mainSha, main: { outcome: "failed", exitCode: 1,
+        argv: expect.any(Array) } });
       expect(command.comparison.sessionRuns).toHaveLength(1);
+      expect(readFileSync(command.comparison.sessionRuns[0].log, "utf8")).toContain("fixture failure");
       expect(readFileSync(command.comparison.main.log, "utf8")).toContain("fixture failure");
     }
+    expect(readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8")).toContain("MAIN_COMPARISON_UNVERIFIED");
     // Only the failing checks ran on main, once each, after one bootstrap; the checkout is gone.
     expect(executed(calls(join(value.metadata, "main-checkout-calls.jsonl")))).toEqual([["check:source-gates"],
       ["turbo", "typecheck", "--filter=app", "--concurrency=1"], ["turbo", "typecheck", "--filter=app", "--concurrency=1"]]);
@@ -68,6 +101,67 @@ describe("handoff failures compared against the captured main (operator ruling, 
       expect(value.git(["ls-remote", "origin", "refs/heads/vibe/test"]).split("\t")[0]).toBe(value.git(["rev-parse", "HEAD"]));
     } finally { publish.finish(); }
   }, 20000);
+
+  describe("prepared handoff with readable failures", () => {
+    let diagnostic: ReturnType<typeof syncFixture>;
+    let matching: ReturnType<typeof validateCapturedMain>;
+    let mixed: ReturnType<typeof syncFixture>;
+
+    beforeAll(() => {
+      const filesOnMain = (mode: "diagnostic" | "mixed") => ({
+        "fixture-failures.json": JSON.stringify({ "check:source-gates": mode }),
+        ".closedloop-ai/loops-setup.sh": BOOTSTRAP,
+      });
+      diagnostic = syncFixture("committed-good", filesOnMain("diagnostic"));
+      prepare(diagnostic, "handoff");
+      matching = validateCapturedMain(diagnostic, "handoff");
+      mixed = syncFixture("committed-good", filesOnMain("mixed"));
+      prepare(mixed, "handoff");
+    });
+    afterAll(() => { diagnostic?.cleanup(); mixed?.cleanup(); });
+
+    it("admits matching handoff diagnostics across checkout roots and line movement", () => {
+      expect(matching.status, matching.stdout).toBe(0);
+      expect(matching.json?.mainSync).toMatchObject({ status: "DONE", publicationReady: true });
+      const stored = receipt(diagnostic);
+      const command = commandReceiptSchema.parse(stored.validation.commands.find((row: { comparison?: unknown }) => row.comparison));
+      expect(command.comparison).toMatchObject({ classification: "main-preexisting", mainSha: diagnostic.baseCommit,
+        failures: [{ id: "apps/app/probe.ts > TS2322", assertion: "Type 'string' is not assignable to type 'number'." }] });
+      expect(mainComparisonMatches(command.comparison!)).toBe(true);
+
+      const publication = diagnostic.start("redeploy", "handoff");
+      vi.stubEnv("PATH", `${diagnostic.bin}:${process.env.PATH}`);
+      try {
+        const publish = () => pushMainSync({ context: publication.context });
+        expect(publish()).toMatchObject({ status: "DONE", pushed: true, headSha: stored.validation.headSha });
+
+        const published = receipt(diagnostic);
+        const compared = published.validation.commands.find((row: { comparison?: unknown }) => row.comparison).comparison;
+        const receiptFile = join(diagnostic.metadata, "vibe-main-sync.json");
+        // Only the recorded assertion changes. The authentic command evidence must still be compared during admission.
+        compared.failures[0].assertion = "a different diagnostic";
+        writeFileSync(receiptFile, JSON.stringify(published));
+        expect(publish).toThrow(/exact committed validation proof is missing or stale/);
+
+        delete compared.failures;
+        delete compared.sourceRoots;
+        writeFileSync(receiptFile, JSON.stringify(published));
+        expect(publish()).toMatchObject({ status: "DONE", headSha: stored.validation.headSha });
+      } finally {
+        vi.unstubAllEnvs();
+        publication.finish();
+      }
+    });
+
+    it("keeps a branch-only failure beside an identical main failure", () => {
+      const result = validateCapturedMain(mixed, "handoff");
+      expect(result.status).toBe(1);
+      expect(String(result.json?.error)).toMatch(/branch-only case does not fail on main/);
+      expect(receipt(mixed).failedChecks[0].comparison).toMatchObject({
+        classification: "session-caused", mainSha: mixed.baseCommit, main: { outcome: "failed" },
+      });
+    });
+  });
 
   it("blocks a check that passes on the captured main and fails again on the session commit", () => {
     const value = setup({ "check:source-gates": "session" });
@@ -123,6 +217,18 @@ describe("handoff failures compared against the captured main (operator ruling, 
     expect(existsSync(join(value.metadata, "main-checkout-calls.jsonl"))).toBe(false);
     expect(receipt(value).failedChecks).toBeUndefined();
   }, 10000);
+});
+
+describe("legacy main comparison receipts", () => {
+  it("admits an authenticated comparison that predates failures and source roots", () => {
+    expect(readLegacyComparison(`/branch/apps/app/probe.ts(15,7): ${TYPE_ERROR}`,
+      `/main/apps/app/probe.ts(4,3): ${TYPE_ERROR}`)).toBe(true);
+  });
+
+  it("rejects a different occurrence count in a legacy comparison", () => {
+    const diagnostic = `src/a.ts(11,7): ${TYPE_ERROR}`;
+    expect(readLegacyComparison(diagnostic + diagnostic, diagnostic)).toBe(false);
+  });
 });
 
 describe("captured-main command and budget", () => {

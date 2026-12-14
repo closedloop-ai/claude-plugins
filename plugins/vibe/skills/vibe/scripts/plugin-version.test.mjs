@@ -1,24 +1,18 @@
+import { localMarketplaceProblem } from "./plugin-version.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { blockingProblem, compareVersions, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, markPending, updateCommands, versionsText } from "./plugin-version.mjs";
-import { readSessionRecord, writeSessionRecord } from "./session-record.mjs";
-import { LoadBasis, loadedSkillEvidence } from "./loaded-skill.mjs";
-import { makeHome } from "./test-fixtures.mjs";
+import { blockingProblem, checkVersions, conversationRuntime, loadedSkillForCheck, loadedSkillProblem, updateCommands, updatePlugins, versionsText } from "./plugin-version.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { shippedFiles } from "../../../shared/ship-plugins.mjs";
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "plugin-version.mjs");
-const PLUGIN_ROOT = path.resolve(path.dirname(SCRIPT), "..", "..", "..");
-const loaded = (actor = CONVERSATION, runtime = "claude") => loadedSkillEvidence(actor, runtime, PLUGIN_ROOT, "vibe", LoadBasis.HookObserved);
-// Nothing listens here, so the check can never reach a real marketplace.
-const UNREACHABLE = "http://127.0.0.1:9";
-const CONVERSATION = "conversation-1";
-// Only system tools: a real claude or codex on the developer's PATH must never be found.
-const SYSTEM_PATH = ["/usr/bin", "/bin"].join(path.delimiter);
+const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
 
+import { BUNDLED_ROOT, CLAUDE_CONTEXT_UNSET, CONVERSATION, PLUGIN_ROOT, SCRIPT, SYSTEM_PATH, UNREACHABLE, both, copiedVibe, fakeCli, loaded, mainFiles, marketplace, run, sandbox, startup } from "./plugin-version-test-support.mjs";
 test("a same-conversation check preserves the release the skill loaded and detects an installed update", () => {
   const previous = { conversation: CONVERSATION, checkedAt: "then", loadedSkill: { ...loaded(CONVERSATION, "codex"), version: "1.0.85" }, harnesses: [{ harness: "codex", plugins: [{ name: "vibe", version: "1.0.85" }] }] };
   const current = { conversation: CONVERSATION, runtime: "codex", harnesses: [{ harness: "codex", plugins: [{ name: "vibe", version: "1.1.21" }] }] };
@@ -32,106 +26,6 @@ test("a same-conversation check preserves the release the skill loaded and detec
   assert.equal(conversationRuntime({ CODEX_THREAD_ID: "codex-1" }), "codex");
 });
 
-/** A main branch whose marketplace files list `plugins` ({name: version}) under ./plugins/<name>. */
-function mainFiles(plugins) {
-  const files = {
-    "/.claude-plugin/marketplace.json": JSON.stringify({ name: "closedloop-ai", plugins: Object.keys(plugins).map((name) => ({ name, source: `./plugins/${name}` })) }),
-    "/.agents/plugins/marketplace.json": JSON.stringify({ name: "closedloop-ai", plugins: Object.keys(plugins).map((name) => ({ name, source: { source: "local", path: `./plugins/${name}` } })) }),
-  };
-  for (const [name, version] of Object.entries(plugins)) {
-    for (const dir of [".claude-plugin", ".codex-plugin"]) files[`/plugins/${name}/${dir}/plugin.json`] = JSON.stringify({ name, version });
-  }
-  return files;
-}
-
-/** A local stand-in for main that answers from `files`, or with `status`, or never. */
-async function marketplace(t, { files = {}, status, hang = false } = {}) {
-  const requests = [];
-  const server = createServer((request, response) => {
-    requests.push(request.url);
-    if (hang) return;
-    const body = files[request.url];
-    response.writeHead(status ?? (body === undefined ? 404 : 200), { "content-type": "application/json" });
-    response.end(body ?? "Not Found");
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  return { url: `http://127.0.0.1:${server.address().port}`, requests };
-}
-
-/**
- * A fake `claude` or `codex` CLI backed by a JSON state file: `installed` ({name, version}),
- * `main` (the versions a refreshed marketplace offers), `fail` (an argv prefix that exits 1)
- * and `stuck` (an update that changes nothing). Every call is appended to `calls`.
- */
-function fakeCli(dir, kind, state) {
-  const stateFile = path.join(dir, `${kind}-state.json`);
-  writeFileSync(stateFile, JSON.stringify({ calls: [], refreshed: false, ...state }));
-  const file = path.join(dir, kind);
-  writeFileSync(file, `#!${process.execPath}
-const fs = require("node:fs");
-const s = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, "utf8"));
-const a = process.argv.slice(2);
-const line = a.join(" ");
-s.calls.push(line);
-const save = () => fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(s));
-if (s.fail && line.startsWith(s.fail)) { save(); process.stderr.write("boom: " + line + "\\n"); process.exit(1); }
-const kind = ${JSON.stringify(kind)};
-const refresh = (name) => { const p = s.installed.find((x) => x.name === name); if (p && s.refreshed && !s.stuck) p.version = s.main[name]; };
-const localVersion = (name) => JSON.parse(fs.readFileSync(s.root + "/plugins/" + name + "/.codex-plugin/plugin.json", "utf8")).version;
-if (line === "plugin list --json") {
-  if (kind === "claude") process.stdout.write(JSON.stringify(s.installed.map((p) => ({ id: p.name + "@" + (p.market ?? "closedloop-ai"), version: p.version, scope: "user", enabled: p.enabled !== false }))));
-  else process.stdout.write(JSON.stringify({ installed: s.installed.map((p) => ({ pluginId: p.name + "@" + (p.market ?? "closedloop-ai"), name: p.name, marketplaceName: p.market ?? "closedloop-ai", version: p.version, installed: true, enabled: p.enabled !== false, marketplaceSource: s.root ? { sourceType: "local", source: s.root } : { sourceType: "git", source: "https://example.invalid/claude-plugins.git" } })), available: [] }));
-} else if (line === "plugin marketplace update closedloop-ai" || line === "plugin marketplace upgrade closedloop-ai") {
-  s.refreshed = true;
-} else if (kind === "claude" && a[0] === "plugin" && a[1] === "update") {
-  refresh(a[2].split("@")[0]);
-} else if (kind === "codex" && a[0] === "plugin" && a[1] === "add") {
-  const name = a[2].split("@")[0];
-  if (s.root) { const p = s.installed.find((x) => x.name === name); p.version = localVersion(name); } else refresh(name);
-} else { save(); process.exit(2); }
-save();
-`);
-  chmodSync(file, 0o755);
-  return { file, state: () => JSON.parse(readFileSync(stateFile, "utf8")) };
-}
-
-function sandbox(t) {
-  const fixture = makeHome("vibe-plugin-version-");
-  t.after(fixture.cleanup);
-  const bin = path.join(fixture.root, "bin");
-  mkdirSync(bin);
-  return { ...fixture, bin };
-}
-
-function run(home, args, env = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [SCRIPT, ...args], {
-      env: { PATH: SYSTEM_PATH, HOME: home, CLAUDE_CODE_SESSION_ID: CONVERSATION, CODEX_THREAD_ID: "", ...env },
-    });
-    let stdout = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, result: JSON.parse(stdout) }));
-  });
-}
-
-const startup = (home) => JSON.parse(readFileSync(path.join(home, ".codex", "vibe", "plugin-version", `${CONVERSATION}.json`), "utf8"));
-const both = (claude, codex, url) => ["--claude", claude.file, "--codex", codex.file, "--latest-base", url];
-
-test("versions compare numerically and anything else is not comparable", () => {
-  assert.equal(compareVersions("1.0.52", "1.0.53"), -1);
-  assert.equal(compareVersions("1.0.53", "1.0.53"), 0);
-  assert.equal(compareVersions("1.0.100", "1.0.99"), 1);
-  assert.equal(compareVersions("1.10.0", "1.9.9"), 1);
-  assert.equal(compareVersions("1.0", "1.0.0"), null);
-  assert.equal(compareVersions("1.0.52", undefined), null);
-});
 
 test("every closedloop-ai plugin in both harnesses is compared with main, and the result is recorded for the conversation", async (t) => {
   const { home, bin } = sandbox(t);
@@ -146,6 +40,8 @@ test("every closedloop-ai plugin in both harnesses is compared with main, and th
     { harness: "codex", plugin: "vibe", installed: "1.0.52", latest: "1.0.53" },
   ]);
   assert.equal(result.versions, "vibe: you have 1.0.52, the latest is 1.0.53");
+  assert.deepEqual(result.missingChanges, []);
+  assert.match(result.updateQuestion, /Proceeding on an outdated plugin could give worse results/);
   assert.deepEqual(result.harnesses.map((entry) => [entry.harness, entry.installed, entry.plugins.map((plugin) => `${plugin.name}=${plugin.status}`)]), [
     ["claude", true, ["vibe=outdated", "closedloop-core=current"]],
     ["codex", true, ["vibe=outdated"]],
@@ -154,6 +50,50 @@ test("every closedloop-ai plugin in both harnesses is compared with main, and th
   assert.ok(main.requests.includes("/plugins/vibe/.claude-plugin/plugin.json"));
   assert.ok(main.requests.includes("/plugins/vibe/.codex-plugin/plugin.json"));
   assert.ok(!claude.state().calls.some((call) => call.includes("update")), "a check never updates");
+});
+
+test("the update decision shows missed changelog capabilities before fixes, including a one-release gap", async (t) => {
+  const { home, bin } = sandbox(t);
+  const files = { ...mainFiles({ vibe: "1.1.62" }), "/CHANGELOG.md": `# Changelog
+### vibe v1.1.63
+#### Added
+- An unreleased capability.
+### vibe v1.1.62
+#### Fixed
+- Fix a reload race.
+### another-plugin v1.1.62
+#### Added
+- An unrelated capability.
+### vibe v1.1.61
+#### Added
+- OPS-17: Fleet cloud dispatch starts Claude workers. Further details stay in the release notes.
+### vibe v1.1.60
+#### Added
+- An installed capability.
+` };
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.1.60" }] });
+  const codex = fakeCli(bin, "codex", { installed: [] });
+  const check = () => checkVersions({ clis: { claude: claude.file, codex: codex.file }, home, latestBase: "https://fixture.invalid",
+    fetchImpl: async (url) => {
+      const body = files[new URL(url).pathname];
+      return new Response(body, { status: body === undefined ? 404 : 200 });
+    },
+  });
+  const result = await check();
+  assert.deepEqual(result.missingChanges.map(({ version, summary }) => [version, summary]), [
+    ["1.1.61", "OPS-17: Fleet cloud dispatch starts Claude workers."],
+    ["1.1.62", "Fix a reload race."],
+  ]);
+  assert.match(result.updateQuestion, /Fleet cloud dispatch starts Claude workers\.\n- vibe 1\.1\.62 — Fix a reload race\.\nI recommend updating.*\nUpdate now/);
+  fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.1.61" }] });
+  const gap = await check();
+  assert.deepEqual(gap.missingChanges.map(({ version }) => version), ["1.1.62"]);
+  assert.doesNotMatch(gap.updateQuestion, /recommend|fleet cloud dispatch/i);
+  delete files["/CHANGELOG.md"];
+  const missing = await check();
+  assert.equal(missing.status, "outdated");
+  assert.deepEqual(missing.missingChanges, []);
+  assert.match(missing.updateQuestion, /Proceeding on an outdated plugin could give worse results/);
 });
 
 test("a harness whose CLI is missing, or lists no closedloop-ai plugin, is reported as not installed and never touched", async (t) => {
@@ -293,6 +233,110 @@ test("a chosen update updates each outdated plugin in each installed harness, ve
   assert.equal(startup(home).update.status, "updated");
 });
 
+// vibe's hooks ship in vibe-core, and Codex installs no plugin dependency, so a vibe update there can leave
+// vibe-core, and every hook, missing; the check names it and the chosen update installs it.
+test("a harness with vibe but no vibe-core is outdated, and the chosen update installs vibe-core there", async (t) => {
+  const { home, bin } = sandbox(t);
+  const versions = { vibe: "1.1.71", "vibe-core": "1.0.0" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.1.71" }, { name: "vibe-core", version: "1.0.0" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.1.71" }], main: versions });
+  const check = await run(home, ["check", ...both(claude, codex, main.url)]);
+  assert.equal(check.result.status, "outdated");
+  assert.equal(check.result.versions, "vibe-core: not installed, the latest is 1.0.0");
+  assert.deepEqual(check.result.outdated, [{ harness: "codex", plugin: "vibe-core", installed: null, latest: "1.0.0", missing: true }]);
+  await run(home, ["choose", "--choice", "update"]);
+  const { code, result } = await run(home, ["update", "--claude", claude.file, "--codex", codex.file]);
+  assert.equal(code, 0);
+  assert.equal(result.status, "updated");
+  assert.deepEqual(result.plugins.map((plugin) => `${plugin.harness} ${plugin.plugin} ${plugin.before}->${plugin.after} ${plugin.status}`),
+    ["codex vibe-core null->1.0.0 updated"]);
+  assert.deepEqual(codex.state().calls.slice(1), ["plugin marketplace upgrade closedloop-ai", "plugin add vibe-core@closedloop-ai", "plugin list --json", "app-server --stdio"]);
+  assert.equal(result.hookApproval, undefined, "every vibe-core hook is trusted, so nothing is said about approval");
+  assert.deepEqual(claude.state().calls.slice(1), []);
+});
+
+// Operator ruling (2026-11-09): the setup check names a missing vibe-core in Codex, and asks the developer to
+// approve its hooks only when Codex's hooks/list says one needs it.
+const { APPROVE_HOOKS: APPROVE } = await import("./vibe-core-hooks.mjs");
+const SPLIT = { vibe: "1.1.71", "vibe-core": "1.0.0", "closedloop-core": "1.6.2" };
+const installedAt = (versions, names) => names.map((name) => ({ name, version: versions[name] }));
+
+async function firstBlock(t, codexState, claudeState = { installed: installedAt(SPLIT, ["closedloop-core", "vibe", "vibe-core"]) }) {
+  const { home, bin } = sandbox(t);
+  const main = await marketplace(t, { files: mainFiles(SPLIT) });
+  const claude = fakeCli(bin, "claude", claudeState);
+  const codex = fakeCli(bin, "codex", codexState);
+  const { result } = await run(home, ["check", ...both(claude, codex, main.url), "--connection", "tracker=connected", "--connection", "graph=connected"]);
+  assert.equal(result.print, true, JSON.stringify(result));
+  return result.block.split("\n");
+}
+
+test("the first setup check in Codex names a missing vibe-core with its add command and the approval it will need", async (t) => {
+  const block = await firstBlock(t, { installed: installedAt(SPLIT, ["closedloop-core", "vibe"]) });
+  assert.deepEqual(block.slice(1, 4), [
+    "- Claude Code: closedloop-core 1.6.2 (latest), vibe 1.1.71 (latest), vibe-core 1.0.0 (latest)",
+    "- Codex: closedloop-core 1.6.2 (latest), vibe 1.1.71 (latest), vibe-core not installed",
+    `- Codex: vibe-core is not installed in Codex, so vibe's guards cannot run there: run \`codex plugin add vibe-core@closedloop-ai\`, then ${APPROVE}`,
+  ]);
+});
+
+test("the first setup check in Codex asks for approval only when a vibe-core hook is untrusted or modified", async (t) => {
+  for (const hookTrust of ["untrusted", "modified"]) {
+    const block = await firstBlock(t, { installed: installedAt(SPLIT, ["closedloop-core", "vibe", "vibe-core"]), hookTrust });
+    assert.equal(block[3], `- Codex: vibe-core's hooks are not approved in Codex (vibe-core@closedloop-ai:hooks/hooks.json:pre_tool_use:0:0 is ${hookTrust}), so vibe's guards cannot run there: ${APPROVE}`);
+  }
+  for (const hookTrust of ["trusted", "managed"]) {
+    const block = await firstBlock(t, { installed: installedAt(SPLIT, ["closedloop-core", "vibe", "vibe-core"]), hookTrust });
+    assert.deepEqual(block.slice(1, 3), [
+      "- Claude Code: closedloop-core 1.6.2 (latest), vibe 1.1.71 (latest), vibe-core 1.0.0 (latest)",
+      "- Codex: closedloop-core 1.6.2 (latest), vibe 1.1.71 (latest), vibe-core 1.0.0 (latest)",
+    ]);
+    assert.ok(!block.some((line) => line.includes("/hooks")), hookTrust);
+  }
+  const unchecked = await firstBlock(t, { installed: installedAt(SPLIT, ["closedloop-core", "vibe", "vibe-core"]), noHooksList: true });
+  assert.equal(unchecked[3], "- Codex: couldn't check whether vibe-core's hooks are approved in Codex (this Codex App Server has no hooks/list)");
+});
+
+test("Claude Code with vibe-core installed adds nothing to the setup check, and asks Codex nothing it lacks", async (t) => {
+  const block = await firstBlock(t, { installed: [] });
+  assert.deepEqual(block, ["Setup check", "- Claude Code: closedloop-core 1.6.2 (latest), vibe 1.1.71 (latest), vibe-core 1.0.0 (latest)",
+    ...CLAUDE_CONTEXT_UNSET,
+    "- ClosedLoop connection: connected", "- closedloop-graph connection: connected"]);
+});
+
+test("ISS-15823 after an update, report current hook trust even without an approval prompt", async (t) => {
+  for (const [codexState, state, expected] of [
+    [{}, "approved", undefined],
+    [{ hookTrust: "modified" }, "needed", `vibe-core's hooks are not approved in Codex (vibe-core@closedloop-ai:hooks/hooks.json:pre_tool_use:0:0 is modified), so vibe's guards cannot run there: ${APPROVE}`],
+    [{ noHooksListed: true }, "unchecked", "couldn't check whether vibe-core's hooks are approved in Codex (Codex listed no hooks for the installed vibe-core plugin)"],
+    [{ noHooksList: true }, "unchecked", "couldn't check whether vibe-core's hooks are approved in Codex (this Codex App Server has no hooks/list)"],
+  ]) {
+    const { root, home, bin } = sandbox(t);
+    const claude = fakeCli(bin, "claude", { installed: [] });
+    const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.1.70" }, { name: "vibe-core", version: "1.0.0" }], main: SPLIT, ...codexState });
+    const stateFile = path.join(root, "plugin-version.json");
+    writeFileSync(stateFile, JSON.stringify({ choice: { choice: "update" }, harnesses: [{
+      harness: "codex", cli: codex.file, plugins: [
+        { id: "vibe@closedloop-ai", name: "vibe", version: "1.1.70", latest: SPLIT.vibe, status: "outdated" },
+        { id: "vibe-core@closedloop-ai", name: "vibe-core", version: "1.0.0", status: "current" },
+      ],
+    }] }));
+    const { code, result } = await run(home, ["update", "--state", stateFile, "--claude", claude.file, "--codex", codex.file]);
+    assert.equal(code, 0);
+    assert.equal(result.hookApproval, expected, JSON.stringify(codexState));
+    assert.equal(result.hookApprovalState, state, JSON.stringify(codexState));
+  }
+});
+
+test("update commands install a missing required plugin in its dependent's Claude scope and add it in Codex", () => {
+  const missing = { name: "vibe-core", id: "vibe-core@closedloop-ai", missing: true, scope: "project" };
+  assert.deepEqual(updateCommands("claude", "claude", [missing]),
+    [["claude", "plugin", "marketplace", "update", "closedloop-ai"], ["claude", "plugin", "install", "vibe-core@closedloop-ai", "--scope", "project"]]);
+  assert.deepEqual(updateCommands("codex", "codex", [{ ...missing, scope: undefined }]),
+    [["codex", "plugin", "marketplace", "upgrade", "closedloop-ai"], ["codex", "plugin", "add", "vibe-core@closedloop-ai"]]);
+});
+
 test("an update only touches the harness that is outdated", async (t) => {
   const { home, bin } = sandbox(t);
   const main = await marketplace(t, { files: mainFiles({ vibe: "1.0.53" }) });
@@ -350,6 +394,15 @@ test("a Codex local folder marketplace is pulled instead of upgraded", async (t)
   assert.equal(result.commands[0], `git -C '${checkout}' pull --ff-only`);
   assert.equal(JSON.parse(readFileSync(manifest(checkout), "utf8")).version, "1.0.53");
   assert.deepEqual(codex.state().calls.slice(1), ["plugin add vibe@closedloop-ai", "plugin list --json"]);
+});
+
+test("an explicit marketplace base works without a remote HEAD", (t) => {
+  const { root } = sandbox(t);
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "master");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base", "--allow-empty");
+  git("config", "vibe.baseRef", "refs/heads/master");
+  assert.equal(localMarketplaceProblem([{ marketplace: { type: "local", root } }]), null);
 });
 
 // PR #350 review: a local marketplace is often someone's own checkout on a feature branch.
@@ -432,7 +485,8 @@ test("adopt moves the conversation's record onto a new session and refuses one n
   assert.deepEqual(nothing.result, { ok: true, pluginVersion: null });
   mkdirSync(path.join(home, ".vibe-hook-scope"), { recursive: true });
   writeFileSync(path.join(home, ".vibe-hook-scope", `${CONVERSATION}.json`), JSON.stringify({ sessionId: CONVERSATION, loadedSkill: loaded() }));
-  await run(home, ["check", "--runtime", "claude", "--claude", claude.file, "--latest-base", main.url]);
+  await run(home, ["check", "--runtime", "claude", "--claude", claude.file, "--latest-base", main.url, "--connection", "tracker=not-connected",
+    "--connection", "graph=not-connected"]);
   const refused = await run(home, ["adopt", "--worktree", worktree]);
   assert.equal(refused.code, 1);
   assert.match(refused.result.error, /has not chosen to update or to proceed/);
@@ -441,24 +495,17 @@ test("adopt moves the conversation's record onto a new session and refuses one n
   const adopted = await run(home, ["adopt", "--worktree", worktree]);
   assert.equal(adopted.code, 0);
   assert.equal(readSessionRecord(worktree).pluginVersion.choice.choice, "proceed");
+  // The check bound this checkout's provider with neither connection answered, so it is disconnected, and the binding
+  // travels to the session, where workers and hooks read it instead of probing again.
+  assert.deepEqual(readSessionRecord(worktree).provider, readSessionRecord(worktree).pluginVersion.provider);
+  assert.equal(readSessionRecord(worktree).provider.state, "bound-disconnected");
 });
 
-test("a started session is pending until the check runs, and a later start keeps what was recorded", async (t) => {
+test("the pending command marks a conversation pending", async (t) => {
   const { home } = sandbox(t);
-  const pending = markPending(CONVERSATION, home);
-  assert.equal(pending.status, "pending");
-  assert.match(blockingProblem(pending), /has not run/);
-  writeFileSync(path.join(home, ".codex", "vibe", "plugin-version", `${CONVERSATION}.json`), JSON.stringify({ status: "outdated", versions: "vibe: x", choice: { choice: "proceed" } }));
-  assert.equal(markPending(CONVERSATION, home).choice.choice, "proceed");
-  assert.equal(blockingProblem({ status: "outdated", versions: "vibe: x" }), "plugins are outdated (vibe: x) and the person has not chosen to update or to proceed");
-  assert.equal(blockingProblem({ status: "unknown" }), null, "no load-evidence source: the earlier behavior");
-  assert.equal(blockingProblem({ status: "unknown", loadedSkill: loaded() }), null);
-  assert.match(blockingProblem({ status: "unknown", loadedSkillRequired: true }), /recorded no load of the current vibe\/fleet skill/);
-  assert.equal(blockingProblem(null), null);
   const cli = await run(home, ["pending", "--conversation", "other-conversation"]);
   assert.equal(cli.result.status, "pending");
   assert.ok(existsSync(path.join(home, ".codex", "vibe", "plugin-version", "other-conversation.json")));
-  assert.throws(() => markPending("../escape", home), /invalid conversation id/);
 });
 
 test("versions are listed once per plugin and update commands keep paths with spaces whole", () => {
@@ -479,14 +526,14 @@ test("the setup check block lists closedloop-core and vibe per installed harness
   const main = await marketplace(t, { files: mainFiles({ vibe: "1.1.2", "closedloop-core": "1.5.3", code: "2.0.2" }) });
   const claude = fakeCli(bin, "claude", { installed: [{ name: "closedloop-core", version: "1.5.3" }, { name: "vibe", version: "1.1.2" }] });
   const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.1.1" }, { name: "code", version: "2.0.2" }] });
-  await run(home, ["check", ...both(claude, codex, main.url)]);
-  const first = await run(home, ["status", "--closedloop", "connected", "--graph", "not-connected"]);
+  const first = await run(home, ["check", ...both(claude, codex, main.url), "--connection", "tracker=connected", "--connection", "graph=not-connected"]);
   assert.equal(first.code, 0);
   assert.equal(first.result.print, true);
   assert.equal(first.result.block, [
     "Setup check",
-    "- Claude Code: closedloop-core 1.5.3 (latest), vibe 1.1.2 (latest)",
-    "- Codex: closedloop-core not installed, vibe 1.1.1 (1.1.2 available)",
+    "- Claude Code: closedloop-core 1.5.3 (latest), vibe 1.1.2 (latest), vibe-core not installed",
+    "- Codex: closedloop-core not installed, vibe 1.1.1 (1.1.2 available), vibe-core not installed",
+    ...CLAUDE_CONTEXT_UNSET,
     "- ClosedLoop connection: connected",
     "- closedloop-graph connection: not connected",
   ].join("\n"));
@@ -494,14 +541,13 @@ test("the setup check block lists closedloop-core and vibe per installed harness
 
   // A compaction reruns the check and the status in the same conversation: nothing is shown again.
   await run(home, ["check", ...both(claude, codex, main.url)]);
-  const again = await run(home, ["status", "--closedloop", "connected", "--graph", "connected"]);
+  const again = await run(home, ["status", "--connection", "tracker=connected", "--connection", "graph=connected"]);
   assert.equal(again.result.print, false);
   assert.equal(again.result.block, undefined);
 
   // A new conversation shows it again.
   const other = { CLAUDE_CODE_SESSION_ID: "conversation-2" };
-  await run(home, ["check", ...both(claude, codex, main.url)], other);
-  const fresh = await run(home, ["status", "--closedloop", "connected", "--graph", "connected"], other);
+  const fresh = await run(home, ["check", ...both(claude, codex, main.url), "--connection", "tracker=connected", "--connection", "graph=connected"], other);
   assert.equal(fresh.result.print, true);
   assert.match(fresh.result.block, /- closedloop-graph connection: connected$/);
 });
@@ -510,7 +556,7 @@ test("the setup check block never claims versions it did not read, and refuses c
   const { home, bin } = sandbox(t);
   const fleet = path.join(home, "plugin-version.json");
   // No check has run in this conversation, and nothing is installed here.
-  const unchecked = await run(home, ["status", "--state", fleet, "--closedloop", "not-connected", "--graph", "connected"]);
+  const unchecked = await run(home, ["status", "--state", fleet, "--connection", "tracker=not-connected", "--connection", "graph=connected"]);
   assert.equal(unchecked.result.print, true);
   assert.match(unchecked.result.block, /- Plugins: none installed in Claude Code or Codex\n/);
   assert.doesNotMatch(unchecked.result.block, /has not run/);
@@ -522,104 +568,28 @@ test("the setup check block never claims versions it did not read, and refuses c
   const later = { CLAUDE_CODE_SESSION_ID: "conversation-3" };
   const failing = await run(home, ["check", "--state", fleet, "--claude", claude.file, "--latest-base", main.url], later);
   assert.equal(failing.result.status, "unknown");
-  const listingFailed = await run(home, ["status", "--state", fleet, "--closedloop", "connected", "--graph", "connected"], later);
-  assert.match(listingFailed.result.block, /- Claude Code: couldn't read its plugins\n/);
-  assert.doesNotMatch(listingFailed.result.block, /Codex/);
+  assert.match(failing.result.block, /- Claude Code: couldn't read its plugins\n/);
+  assert.doesNotMatch(failing.result.block, /Codex/);
 
-  for (const args of [[], ["--closedloop", "connected"], ["--closedloop", "yes", "--graph", "connected"]]) {
+  // A generic session has no provider and so no connections to report; only a state nobody observed is refused.
+  for (const args of [["--connection", "tracker=yes", "--connection", "graph=connected"], ["--connection", "tracker"]]) {
     const refused = await run(home, ["status", "--state", fleet, ...args], { CLAUDE_CODE_SESSION_ID: "conversation-4" });
     assert.equal(refused.code, 1);
     assert.equal(refused.result.ok, false);
-    assert.match(refused.result.error, /must each be connected or not-connected/);
+    assert.match(refused.result.error, /give <name>=connected or <name>=not-connected/);
   }
 });
 
 
-/** A vibe release in a fake plugin cache, carrying the real writer agent and the shipped writer-state command. */
-function cachedRelease(cache, version) {
-  const root = path.join(cache, "vibe", version);
-  mkdirSync(path.join(root, ".claude-plugin"), { recursive: true });
-  mkdirSync(path.join(root, "agents"));
-  mkdirSync(path.join(root, "skills", "vibe", "scripts", "dist"), { recursive: true });
-  writeFileSync(path.join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "vibe", version }));
-  cpSync(path.join(PLUGIN_ROOT, "agents", "vibe-change-worker.md"), path.join(root, "agents", "vibe-change-worker.md"));
-  cpSync(path.join(PLUGIN_ROOT, "skills", "vibe", "scripts", "dist", "writer-state.mjs"),
-    path.join(root, "skills", "vibe", "scripts", "dist", "writer-state.mjs"));
-  return root;
-}
-
-/** A vibe session worktree of `repo` whose `runtime` writer is bound to `agentRoot`, its last turn ended BLOCKED. */
-function blockedSession(root, repo, slug, runtime, agentRoot) {
-  const worktree = path.join(root, slug);
-  execFileSync("git", ["-C", repo, "worktree", "add", "--quiet", "-b", `vibe/${slug}`, worktree], { stdio: "ignore" });
-  const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
-  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ worktree, branch: `vibe/${slug}` }));
-  const state = (action, input) => JSON.parse(execFileSync(process.execPath,
-    [path.join(agentRoot, "skills", "vibe", "scripts", "dist", "writer-state.mjs"), action], { input: JSON.stringify(input), encoding: "utf8" }));
-  const writer = state("register", { worktree, runtime, agentRoot, agentName: "vibe-change-worker",
-    ...(runtime === "codex" ? { workerId: `${slug}-native` } : {}) });
-  const owner = { worktree, workerId: writer.workerId, requestId: "record-01" };
-  state("enqueue", { ...owner, input: "Record the build" });
-  const { turn } = state("claim", owner);
-  state("finish", { ...owner, lease: turn.lease, status: "BLOCKED", resultSummary: "Ticket write refused",
-    ...(runtime === "codex" ? { stoppedTurn: { runtime, workerId: writer.workerId, requestId: "record-01", lease: turn.lease, state: "completed" } } : {}) });
-  return { worktree, ledger: () => JSON.parse(readFileSync(path.join(gitDir, "vibe-writer.json"), "utf8")) };
-}
-
-test("an update names the vibe sessions whose writer it strands and migrates the ones it can (ISS-13291)", async (t) => {
-  const { root, home, bin } = sandbox(t);
-  const repo = path.join(root, "symphony-alpha");
-  mkdirSync(repo);
-  execFileSync("git", ["init", "--quiet", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "init"]);
-  mkdirSync(path.join(home, ".codex", "vibe"), { recursive: true });
-  writeFileSync(path.join(home, ".codex", "vibe", "config.json"), JSON.stringify({ repo }));
-  const cache = path.join(root, "cache");
-  const old = cachedRelease(cache, "1.0.52");
-  const current = cachedRelease(cache, "1.0.53");
-  const claudeWriter = blockedSession(root, repo, "table-fixes", "claude", old);
-  blockedSession(root, repo, "codex-writer", "codex", old);
-  blockedSession(root, repo, "already-current", "claude", current);
-  // The update removes the release the first two writers are bound to.
-  rmSync(old, { recursive: true });
-  const main = await marketplace(t, { files: mainFiles({ vibe: "1.0.53" }) });
-  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.52" }], main: { vibe: "1.0.53" } });
-  const codex = fakeCli(bin, "codex", { installed: [] });
-  await run(home, ["check", ...both(claude, codex, main.url)]);
-  await run(home, ["choose", "--choice", "update"]);
-  const { code, result } = await run(home, ["update", "--claude", claude.file, "--codex", codex.file]);
-  assert.equal(code, 0);
-  assert.deepEqual(result.sessions.map((session) => [session.slug, session.runtime, session.recordedVersion, session.blocked, session.migration]), [
-    ["codex-writer", "codex", "1.0.52", true, "on-resume"],
-    ["table-fixes", "claude", "1.0.52", true, "migrated"],
-  ]);
-  const ledger = claudeWriter.ledger();
-  assert.equal(ledger.binding.agentRoot, realpathSync(current));
-  assert.equal(ledger.workerId, result.sessions[1].workerId);
-  assert.deepEqual([ledger.active.id, ledger.active.status, ledger.active.blockReason], ["record-01", "BLOCKED", "other"]);
-  assert.equal(startup(home).update.sessions.length, 2);
-});
-
-test("an update with no vibe session writer on an older release names none", async (t) => {
-  const { home, bin } = sandbox(t);
-  const main = await marketplace(t, { files: mainFiles({ vibe: "1.0.53" }) });
-  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.52" }], main: { vibe: "1.0.53" } });
-  const codex = fakeCli(bin, "codex", { installed: [] });
-  await run(home, ["check", ...both(claude, codex, main.url)]);
-  await run(home, ["choose", "--choice", "update"]);
-  const { result } = await run(home, ["update", "--claude", claude.file, "--codex", codex.file]);
-  assert.equal(result.status, "updated");
-  assert.equal(result.sessions, undefined);
-});
-
 test("with no check of this conversation, the setup check still lists the versions installed here, read locally (ISS-13315)", async (t) => {
   const { home, bin } = sandbox(t);
   fakeCli(bin, "codex", { installed: [{ name: "closedloop-core", version: "1.5.3" }, { name: "vibe", version: "1.1.12" }] });
-  const { code, result } = await run(home, ["status", "--closedloop", "connected", "--graph", "connected"], { PATH: [bin, SYSTEM_PATH].join(path.delimiter) });
+  const { code, result } = await run(home, ["status", "--connection", "tracker=connected", "--connection", "graph=connected"], { PATH: [bin, SYSTEM_PATH].join(path.delimiter) });
   assert.equal(code, 0);
   assert.equal(result.block, [
     "Setup check",
-    "- Codex: closedloop-core 1.5.3 (couldn't check for a newer version), vibe 1.1.12 (couldn't check for a newer version)",
+    "- Codex: closedloop-core 1.5.3 (couldn't check for a newer version), vibe 1.1.12 (couldn't check for a newer version), vibe-core not installed",
+    ...CLAUDE_CONTEXT_UNSET,
     "- ClosedLoop connection: connected",
     "- closedloop-graph connection: connected",
   ].join("\n"));
@@ -631,7 +601,7 @@ test("a check the Codex sandbox stopped asks to run again escalated; the escalat
   const codex = fakeCli(bin, "codex", { installed: [{ name: "closedloop-core", version: "1.5.3" }, { name: "vibe", version: "1.1.12" }] });
   // Codex sets these for every command of an "Ask for approval" turn, escalated ones included.
   const turn = { CODEX_SANDBOX: "seatbelt", CODEX_SANDBOX_NETWORK_DISABLED: "1" };
-  const args = ["check", "--codex", codex.file, "--closedloop", "connected", "--graph", "not-connected"];
+  const args = ["check", "--codex", codex.file, "--connection", "tracker=connected", "--connection", "graph=not-connected"];
   const sandboxed = await run(home, [...args, "--latest-base", UNREACHABLE], turn);
   assert.equal(sandboxed.code, 0);
   assert.equal(sandboxed.result.status, "unknown");
@@ -664,12 +634,12 @@ test("a check whose record cannot be saved still answers, shows the block and sa
   // What the sandbox does to ~/.codex/vibe: the folder cannot be created.
   mkdirSync(path.join(home, ".codex"), { recursive: true });
   writeFileSync(path.join(home, ".codex", "vibe"), "not a folder");
-  const checked = await run(home, ["check", "--codex", codex.file, "--latest-base", main.url, "--closedloop", "connected", "--graph", "connected"]);
+  const checked = await run(home, ["check", "--codex", codex.file, "--latest-base", main.url, "--connection", "tracker=connected", "--connection", "graph=connected"]);
   assert.equal(checked.code, 0);
   assert.equal(checked.result.status, "current");
   assert.match(checked.result.recordError, /ENOTDIR|EEXIST/);
   assert.match(checked.result.block, /- Codex: closedloop-core 1\.5\.3 \(latest\), vibe 1\.1\.12 \(latest\)/);
-  const status = await run(home, ["status", "--codex", codex.file, "--closedloop", "connected", "--graph", "connected"]);
+  const status = await run(home, ["status", "--codex", codex.file, "--connection", "tracker=connected", "--connection", "graph=connected"]);
   assert.equal(status.code, 0);
   assert.equal(status.result.print, true);
   assert.match(status.result.recordError, /ENOTDIR|EEXIST/);
@@ -678,12 +648,12 @@ test("a check whose record cannot be saved still answers, shows the block and sa
 
 test("check refuses connection states it was not told, like status", async (t) => {
   const { home } = sandbox(t);
-  const refused = await run(home, ["choose", "--choice", "proceed", "--closedloop", "connected"]);
+  const refused = await run(home, ["choose", "--choice", "proceed", "--connection", "tracker=maybe"]);
   assert.equal(refused.code, 1);
-  assert.match(refused.result.error, /must each be connected or not-connected/);
-  const check = await run(home, ["check", "--latest-base", UNREACHABLE, "--graph", "yes", "--closedloop", "connected"]);
+  assert.match(refused.result.error, /give <name>=connected or <name>=not-connected/);
+  const check = await run(home, ["check", "--latest-base", UNREACHABLE, "--connection", "graph=yes", "--connection", "tracker=connected"]);
   assert.equal(check.result.status, "unknown");
-  assert.match(check.result.reason, /must each be connected or not-connected/);
+  assert.match(check.result.reason, /give <name>=connected or <name>=not-connected/);
 });
 
 // PR #371 review: Codex installs plugin hooks untrusted, so no hook record exists and every new
@@ -691,10 +661,12 @@ test("check refuses connection states it was not told, like status", async (t) =
 test("without a hook record the loaded gate is not enforced; with one it is", async (t) => {
   const { root, home } = sandbox(t);
   const codexEnv = { CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: CONVERSATION };
+  // Connection states keep the provider probed, so only the loaded gate decides whether adopt refuses.
+  const unanswered = ["--connection", "tracker=not-connected", "--connection", "graph=not-connected"];
   const worktree = path.join(root, "worktree");
   execFileSync("git", ["init", "--quiet", worktree]);
   writeSessionRecord(worktree, { slug: "s" });
-  await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE], codexEnv);
+  await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE, ...unanswered], codexEnv);
   assert.equal(startup(home).loadedSkillRequired, undefined);
   const untrusted = await run(home, ["loaded", "--runtime", "codex"], codexEnv);
   assert.deepEqual([untrusted.code, untrusted.result.ok, untrusted.result.enforced], [0, true, false]);
@@ -706,7 +678,7 @@ test("without a hook record the loaded gate is not enforced; with one it is", as
   const unobserved = await run(home, ["loaded", "--runtime", "codex"], codexEnv);
   assert.equal(unobserved.code, 1);
   assert.match(unobserved.result.error, /has not observed this actor loading vibe or fleet/);
-  await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE], codexEnv);
+  await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE, ...unanswered], codexEnv);
   assert.equal(startup(home).loadedSkillRequired, true);
   const second = path.join(root, "second");
   execFileSync("git", ["init", "--quiet", second]);
@@ -718,4 +690,356 @@ test("without a hook record the loaded gate is not enforced; with one it is", as
   const observed = await run(home, ["loaded", "--runtime", "codex"], codexEnv);
   assert.deepEqual([observed.code, observed.result.enforced, observed.result.loadedSkill.basis], [0, true, "hook-observed"]);
   assert.equal((await run(home, ["adopt", "--worktree", second], codexEnv)).code, 0);
+});
+
+/** Runs the script under a process named `codex`, as a Codex App Server thread's shell does. */
+function runInCodex(root, home, args, env) {
+  const launcher = path.join(root, "harness", "codex");
+  if (!existsSync(launcher)) {
+    mkdirSync(path.dirname(launcher), { recursive: true });
+    symlinkSync("/bin/sh", launcher);
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(launcher, ["-c", '"$0" "$@"; exit $?', process.execPath, SCRIPT, ...args], {
+      env: { PATH: SYSTEM_PATH, HOME: home, ...env },
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, result: JSON.parse(stdout) }));
+  });
+}
+
+// ISS-13834: a Codex App Server started from a Claude Code chat passes that chat's
+// CLAUDE_CODE_SESSION_ID and CLAUDECODE=1 to every Codex thread. The chat's own hook record
+// then made the writer's load check enforced against the wrong actor and refused it.
+test("a Codex writer that inherited a Claude session id is checked as its own thread", async (t) => {
+  const { root, home } = sandbox(t);
+  const claudeChat = "1bc84ae5-e27b-4e2c-b779-34be38c3a70b";
+  const codexThread = "01a1b313-e78f-7951-afd9-b55267389d9b";
+  const inherited = { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: claudeChat, CODEX_THREAD_ID: codexThread };
+  const chatHook = path.join(home, ".vibe-hook-scope", `${claudeChat}.json`);
+  mkdirSync(path.dirname(chatHook), { recursive: true });
+  writeFileSync(chatHook, JSON.stringify({ sessionId: claudeChat, skill: "fleet-orchestrator", loadedSkill: loaded(claudeChat, "claude") }));
+  const unobserved = await runInCodex(root, home, ["loaded", "--runtime", "codex"], inherited);
+  assert.deepEqual([unobserved.code, unobserved.result.ok, unobserved.result.enforced], [0, true, false], JSON.stringify(unobserved.result));
+  assert.equal(unobserved.result.state, path.join(home, ".codex", "vibe", "plugin-version", `${codexThread}.json`));
+  writeFileSync(path.join(home, ".vibe-hook-scope", `${codexThread}.json`),
+    JSON.stringify({ sessionId: codexThread, skill: "vibe", loadedSkill: loaded(codexThread, "codex") }));
+  const observed = await runInCodex(root, home, ["loaded", "--runtime", "codex"], inherited);
+  assert.deepEqual([observed.code, observed.result.enforced, observed.result.loadedSkill.actorId], [0, true, codexThread]);
+});
+
+test("adopting keeps a session's binding: generic stays generic, bound stays bound, a disconnected one rebinds", async () => {
+  const { adoptedProvider } = await import("./plugin-version.mjs");
+  const bound = { state: "bound", name: "vibe-closedloop-provider", capabilities: ["tickets"] };
+  const none = { state: "none", reason: "no provider is installed" };
+  assert.deepEqual(adoptedProvider({ provider: none }, bound), none, "a generic session stays generic");
+  assert.deepEqual(adoptedProvider({ provider: bound }, none), bound, "a bound session stays bound");
+  const disconnected = { ...bound, state: "bound-disconnected" };
+  assert.deepEqual(adoptedProvider({ provider: disconnected }, bound), bound);
+  assert.deepEqual(adoptedProvider({ provider: disconnected }, { ...bound, name: "other" }), disconnected);
+  assert.deepEqual(adoptedProvider({}, bound), bound, "a session with none takes the chat's");
+  assert.deepEqual(adoptedProvider({}, none), none);
+  assert.equal(adoptedProvider({ liveTicket: "ISS-1" }, none), null, "a legacy tracker session waits for a chat that binds");
+  assert.deepEqual(adoptedProvider({ liveTicket: "ISS-1" }, bound), bound);
+  for (const legacy of [{ mode: "seeded" }, { livePlan: "PLN-1" }, { vercel: { previewUrl: "x" } }, { clerkOrgId: "org_1" }, { flagSnapshot: {} }]) {
+    assert.equal(adoptedProvider(legacy, none), null, `a legacy record with ${Object.keys(legacy)[0]} is never written generic`);
+    assert.deepEqual(adoptedProvider(legacy, bound), bound);
+  }
+  assert.deepEqual(adoptedProvider({ mode: null, vercel: null, livePlan: null }, none), none, "a generic record's empty fields are no marker");
+});
+
+test("adopting rebinds a session whose recorded provider folder a plugin update removed to this chat's installed one", async (t) => {
+  const { adoptedProvider } = await import("./plugin-version.mjs");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "vibe-stranded-provider-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const installed = path.join(dir, "vibe", "1.1.100", "provider");
+  mkdirSync(installed, { recursive: true });
+  const removed = path.join(dir, "vibe", "1.1.97", "provider");
+  const recorded = { state: "bound", name: "vibe-closedloop-provider", capabilities: ["tickets"], missing: [], root: removed };
+  const chat = { ...recorded, root: installed };
+  assert.deepEqual(adoptedProvider({ provider: recorded }, chat), chat, "a removed folder rebinds to the installed one");
+  assert.deepEqual(adoptedProvider({ provider: recorded }, { ...chat, name: "other-provider" }), recorded, "never to another provider");
+  assert.deepEqual(adoptedProvider({ provider: recorded }, { ...chat, root: path.join(dir, "absent") }), recorded,
+    "never to a binding whose own folder is missing");
+  assert.deepEqual(adoptedProvider({ provider: { ...recorded, root: installed } }, { ...chat, root: removed }),
+    { ...recorded, root: installed }, "a session whose folder is still there keeps it");
+});
+
+const PROVIDER = "vibe-closedloop-provider";
+const BOTH = ["--runtime", "codex", "--latest-base", UNREACHABLE];
+
+test("the 1.1.86 check flags still set the provider's connections, merged with --connection", async (t) => {
+  const { home } = sandbox(t);
+  const neither = await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE, "--closedloop", "not-connected", "--graph", "not-connected"]);
+  assert.equal(neither.code, 0);
+  assert.equal(neither.result.provider?.state, "bound-disconnected", JSON.stringify(neither.result));
+  assert.deepEqual(neither.result.provider.missing, ["connection:tracker", "connection:graph"]);
+  assert.equal(neither.result.print, true, "the flags show the setup check in the same run, as --connection does");
+  assert.equal(startup(home).statusShown.tracker, "not-connected");
+  assert.equal(startup(home).statusShown.graph, "not-connected");
+
+  const other = { CLAUDE_CODE_SESSION_ID: "conversation-2" };
+  const tracker = await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE, "--closedloop", "connected", "--graph", "not-connected"], other);
+  assert.deepEqual(tracker.result.provider.missing, ["connection:graph"], JSON.stringify(tracker.result.provider));
+  const merged = await run(home, ["check", "--runtime", "codex", "--latest-base", UNREACHABLE, "--closedloop", "connected", "--connection", "graph=connected"],
+    { CLAUDE_CODE_SESSION_ID: "conversation-3" });
+  assert.equal(merged.result.provider.state, "bound", JSON.stringify(merged.result.provider));
+  assert.ok(merged.result.provider.capabilities.includes("tickets") && merged.result.provider.capabilities.includes("graph"));
+});
+
+test("a check flag alias with a state it was not told is refused like --connection", async (t) => {
+  const { home } = sandbox(t);
+  const check = await run(home, ["check", "--latest-base", UNREACHABLE, "--closedloop", "maybe", "--graph", "connected"]);
+  assert.equal(check.code, 0);
+  assert.equal(check.result.status, "unknown");
+  assert.match(check.result.reason, /give <name>=connected or <name>=not-connected/);
+  const status = await run(home, ["status", "--graph", "yes"]);
+  assert.equal(status.code, 1);
+  assert.match(status.result.error, /give <name>=connected or <name>=not-connected/);
+});
+
+test("the check offers no install and writes nothing for a provider, and only the provider built into vibe binds", async (t) => {
+  const { root, home } = sandbox(t);
+  const generic = path.join(root, "generic");
+  const script = copiedVibe(generic);
+  cpSync(path.join(PLUGIN_ROOT, "..", PROVIDER), path.join(generic, "plugins", PROVIDER), { recursive: true });
+  const none = await run(home, ["check", ...BOTH, "--connection", "tracker=connected", "--connection", "graph=connected"], {}, script);
+  assert.equal(none.code, 0);
+  assert.deepEqual([none.result.provider.state, none.result.provider.reason], ["none", "no provider is installed"], "a provider plugin beside vibe is no provider");
+  assert.equal(none.result.offer, undefined);
+  assert.equal(none.result.providerText, undefined);
+  assert.match(none.result.block, /^Setup check\n/);
+  assert.doesNotMatch(none.result.block, /connection/, "no provider, no connections to report");
+  assert.ok(!existsSync(path.join(home, ".codex", "vibe", "provider-install.json")), "nothing records a provider install");
+  assert.ok(!existsSync(path.join(home, ".codex", "vibe", "provider-text")), "nothing writes provider text");
+
+  const bound = await run(home, ["check", ...BOTH, "--connection", "tracker=connected", "--connection", "graph=connected"], { CLAUDE_CODE_SESSION_ID: "conversation-2" });
+  assert.deepEqual([bound.result.provider.state, bound.result.provider.root], ["bound", path.join(BUNDLED_ROOT, "plugins", "vibe", "provider")]);
+  assert.equal(bound.result.offer, undefined);
+  assert.equal(bound.result.providerText, undefined);
+  assert.ok(!existsSync(path.join(home, ".codex", "vibe", "provider-text")), "a binding writes no provider text either");
+});
+
+test("the commands and flags an older vibe's text runs for a provider plugin are refused or ignored, never a crash", async (t) => {
+  const { home } = sandbox(t);
+  for (const args of [["provider"], ["provider-install", "--connection", "tracker=connected"], ["provider-match", "--expect", PROVIDER],
+    ["provider-match", "--expect", "none", "--skill-listed", "x"]]) {
+    const refused = await run(home, args);
+    assert.deepEqual([refused.code, refused.result], [1, { ok: false, retired: args[0] }], args.join(" "));
+  }
+  assert.ok(!existsSync(path.join(home, ".codex", "vibe", "provider-install.json")), "the retired install records nothing");
+  const check = await run(home, ["check", ...BOTH, "--connection", "tracker=connected", "--connection", "graph=connected",
+    "--skill-listed", `${PROVIDER}:closedloop-provider`, "--expect", PROVIDER]);
+  assert.equal(check.code, 0);
+  assert.equal(check.result.provider.state, "bound", "the retired flags change nothing");
+  assert.doesNotMatch(check.result.reason ?? "", /option/i, "neither flag is an unknown option");
+});
+
+test("a session bound with a connection missing rebinds when a later chat binds the same provider with more", async () => {
+  const { adoptedProvider } = await import("./plugin-version.mjs");
+  const partial = { state: "bound", name: PROVIDER, capabilities: ["tickets", "plans", "memory"], missing: ["connection:graph"] };
+  const full = { state: "bound", name: PROVIDER, capabilities: ["tickets", "plans", "graph", "memory"], missing: [] };
+  assert.deepEqual(adoptedProvider({ provider: partial }, full), full);
+  assert.deepEqual(adoptedProvider({ provider: partial }, { ...partial }), partial, "the same binding keeps the session's");
+  assert.deepEqual(adoptedProvider({ provider: partial }, { ...full, name: "other" }), partial);
+  assert.deepEqual(adoptedProvider({ provider: full }, { ...full, capabilities: [...full.capabilities, "recipes"] }), full, "a complete binding stays as it is");
+});
+
+test("a check with no connection states while a provider is installed binds nothing, names the calls and asks for a rerun", async (t) => {
+  const { home } = sandbox(t);
+  const first = await run(home, ["check", ...BOTH]);
+  assert.equal(first.code, 0);
+  assert.equal(first.result.provider.state, "unprobed", JSON.stringify(first.result.provider));
+  assert.deepEqual(first.result.provider.capabilities, []);
+  assert.deepEqual(first.result.connectionsNeeded.map((entry) => [entry.name, entry.check]), [
+    ["tracker", "Call ClosedLoop `get-me`; connected only when it answered in this conversation."],
+    ["graph", "Call closedloop-graph `sync_status`; connected only when it answered in this conversation."]]);
+  assert.match(first.result.block, /\n- ClosedLoop connection: not checked yet \(Call ClosedLoop `get-me`;/);
+  assert.match(first.result.provider.reason, /run the check again with one --connection/);
+  const rerun = await run(home, ["check", ...BOTH, "--connection", "tracker=connected", "--connection", "graph=connected"]);
+  assert.equal(rerun.result.provider.state, "bound");
+  assert.equal(rerun.result.print, true, "the rerun shows the setup check the person keeps");
+  const { adoptedProvider } = await import("./plugin-version.mjs");
+  assert.deepEqual(adoptedProvider({ provider: first.result.provider }, rerun.result.provider), rerun.result.provider, "an unprobed session takes the bound chat's");
+});
+
+test("adopt refuses to carry an unprobed binding onto a session, and adopts once the check binds", async (t) => {
+  const { root, home } = sandbox(t);
+  const worktree = path.join(root, "worktree");
+  execFileSync("git", ["init", "--quiet", worktree]);
+  writeSessionRecord(worktree, { slug: "s" });
+  await run(home, ["check", ...BOTH]);
+  const refused = await run(home, ["adopt", "--worktree", worktree]);
+  assert.equal(refused.code, 1);
+  assert.equal(refused.result.error, "the plugin version check ran without connection states; make the calls it named and run it again first");
+  assert.equal(readSessionRecord(worktree).provider, undefined);
+  await run(home, ["check", ...BOTH, "--connection", "tracker=connected", "--connection", "graph=connected"]);
+  const adopted = await run(home, ["adopt", "--worktree", worktree]);
+  assert.equal(adopted.code, 0, JSON.stringify(adopted.result));
+  assert.equal(readSessionRecord(worktree).provider.state, "bound");
+});
+
+test("the command line runs when node reaches the script through a symlinked directory", (t) => {
+  const { root, home } = sandbox(t);
+  // macOS /var and a linked plugin cache name the script by a path node does not report as the module's own.
+  const linked = path.join(root, "linked-plugins");
+  symlinkSync(path.resolve(PLUGIN_ROOT, ".."), linked);
+  const stdout = execFileSync(process.execPath, [path.join(linked, "vibe", "skills", "vibe", "scripts", "plugin-version.mjs"), "show"],
+    { encoding: "utf8", env: { PATH: SYSTEM_PATH, HOME: home, CLAUDE_CODE_SESSION_ID: CONVERSATION } });
+  assert.notEqual(stdout, "", "the script printed nothing, so its main guard skipped the command");
+  assert.equal(typeof JSON.parse(stdout).state, "string");
+});
+
+/** A main branch whose catalogs list vibe as the ClosedLoop build and vibe-generic as plugins/vibe, each with its own version. */
+function namedMainFiles({ built, generic, core }) {
+  const entries = [["vibe", "vibe-closedloop", built], ["vibe-generic", "vibe", generic], ["vibe-core", "vibe-core", core]];
+  const files = {
+    "/.claude-plugin/marketplace.json": JSON.stringify({ name: "closedloop-ai", plugins: entries.map(([name, dir]) => ({ name, source: `./plugins/${dir}` })) }),
+    "/.agents/plugins/marketplace.json": JSON.stringify({ name: "closedloop-ai", plugins: entries.map(([name, dir]) => ({ name, source: { source: "local", path: `./plugins/${dir}` } })) }),
+  };
+  for (const [name, dir, version] of entries) {
+    for (const manifest of [".claude-plugin", ".codex-plugin"]) files[`/plugins/${dir}/${manifest}/plugin.json`] = JSON.stringify({ name, version });
+  }
+  return files;
+}
+
+test("vibe-generic is checked against its own catalog entry and needs vibe-core, as vibe does", async (t) => {
+  const { home, bin } = sandbox(t);
+  const main = await marketplace(t, { files: namedMainFiles({ built: "1.1.89", generic: "1.1.90", core: "1.0.10" }) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe-generic", version: "1.1.88" }, { name: "vibe-core", version: "1.0.10" }] });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe-generic", version: "1.1.88" }] });
+  const { result } = await run(home, ["check", ...both(claude, codex, main.url), "--connection", "tracker=connected", "--connection", "graph=connected"]);
+  assert.deepEqual(result.outdated, [
+    { harness: "claude", plugin: "vibe-generic", installed: "1.1.88", latest: "1.1.90" },
+    { harness: "codex", plugin: "vibe-generic", installed: "1.1.88", latest: "1.1.90" },
+    { harness: "codex", plugin: "vibe-core", installed: null, latest: "1.0.10", missing: true },
+  ]);
+  assert.ok(main.requests.includes("/plugins/vibe/.codex-plugin/plugin.json") && !main.requests.some((url) => url.startsWith("/plugins/vibe-closedloop/")),
+    "vibe-generic's latest version is plugins/vibe's, never the ClosedLoop build's");
+  assert.equal(result.conflicts, undefined);
+  assert.match(result.block, /^- Claude Code: closedloop-core not installed, vibe-generic 1\.1\.88 \(1\.1\.90 available\), vibe-core 1\.0\.10 \(latest\)$/m);
+});
+
+test("vibe and vibe-generic installed in one harness are reported by a code, each checked against its own entry", async (t) => {
+  const main = await marketplace(t, { files: namedMainFiles({ built: "1.1.89", generic: "1.1.90", core: "1.0.10" }) });
+  const vibes = [{ name: "vibe", version: "1.1.89" }, { name: "vibe-generic", version: "1.1.90" }];
+  for (const listed of [vibes, [...vibes].reverse()]) {
+    const { home, bin } = sandbox(t);
+    const claude = fakeCli(bin, "claude", { installed: [...listed, { name: "vibe-core", version: "1.0.10" }] });
+    const codex = fakeCli(bin, "codex", { installed: [...listed, { name: "vibe-core", version: "1.0.10" }] });
+    const { result } = await run(home, ["check", ...both(claude, codex, main.url)]);
+    const order = listed.map((plugin) => plugin.name).join(" then ");
+    assert.equal(result.status, "current", order);
+    assert.deepEqual(result.conflicts, [{ harness: "claude", code: "both-installed" }, { harness: "codex", code: "both-installed" }], order);
+    assert.deepEqual(result.harnesses[0].plugins.map((plugin) => `${plugin.name} ${plugin.latest}`).sort(),
+      ["vibe 1.1.89", "vibe-core 1.0.10", "vibe-generic 1.1.90"], order);
+  }
+});
+
+test("a disconnected binding's setup block names the provider's connection keys, and an unknown connection name is refused with them", async (t) => {
+  const { home, bin } = sandbox(t);
+  const main = await marketplace(t, { files: mainFiles({ vibe: "1.0.53" }) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.53" }] });
+  const base = ["check", "--runtime", "claude", "--claude", claude.file, "--latest-base", main.url];
+  const unknown = await run(home, [...base, "--connection", "tracker=connected", "--connection", "bogus=connected"]);
+  assert.equal(unknown.result.status, "unknown", "an unknown connection name is never taken as a check result");
+  assert.match(unknown.result.reason, /unrecognized provider connection name\(s\): bogus\. Expected --connection tracker=<state> --connection graph=<state>/);
+  assert.match(unknown.result.block, /^Setup check\n/, "the refusal is shown in the setup block");
+  const disconnected = await run(home, [...base, "--connection", "tracker=not-connected", "--connection", "graph=not-connected"]);
+  assert.match(JSON.stringify(disconnected.result), /Report the connection checks with --connection tracker=<state> --connection graph=<state>/);
+});
+
+test("Codex retries each transient update step independently", (t) => {
+  const { bin } = sandbox(t);
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: { vibe: "1.0.53" } });
+  const record = { harnesses: [{ harness: "codex", cli: codex.file, plugins: [
+    { id: "vibe@closedloop-ai", name: "vibe", status: "outdated", version: "1.0.52", latest: "1.0.53" },
+  ] }] };
+  const commands = [];
+  const pauses = [];
+  const result = updatePlugins(record, { pause: (ms) => pauses.push(ms), run(command, args, options) {
+    const step = args[1];
+    if (!commands.includes(step)) {
+      commands.push(step);
+      throw Object.assign(new Error("update failed"), { stderr: step === "marketplace" ? "fatal: Connection reset by peer" : "API Error: 503" });
+    }
+    commands.push(step);
+    return execFileSync(command, args, options);
+  } });
+  assert.equal(result.status, "updated");
+  assert.deepEqual(commands, ["marketplace", "marketplace", "add", "add"]);
+  assert.deepEqual(pauses, [1000, 1000]);
+});
+
+test("Codex stops after the retry limit and reports the exact failed command", (t) => {
+  const { bin } = sandbox(t);
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: { vibe: "1.0.53" } });
+  const record = { harnesses: [{ harness: "codex", cli: codex.file, plugins: [
+    { id: "vibe@closedloop-ai", name: "vibe", status: "outdated", version: "1.0.52", latest: "1.0.53" },
+  ] }] };
+  const attempts = [];
+  const pauses = [];
+  const result = updatePlugins(record, { pause: (ms) => pauses.push(ms), run(_command, args) {
+    attempts.push(args);
+    throw Object.assign(new Error("update failed"), { stderr: "fatal: The requested URL returned error: 502" });
+  } });
+  assert.equal(result.status, "failed");
+  assert.deepEqual(attempts, Array.from({ length: 3 }, () => ["plugin", "marketplace", "upgrade", "closedloop-ai"]));
+  assert.deepEqual(pauses, [1000, 2000]);
+  assert.equal(result.plugins[0].reason, `${result.commands[0]} failed: fatal: The requested URL returned error: 502. To retry, run \`${result.commands[0]}\`.`);
+});
+
+test("remote target discovery retries transient Codex updates from the shipped updater", async (t) => {
+  const { home, bin } = sandbox(t);
+  const versions = { vibe: "1.0.53" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.50" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions,
+    networkFailures: { "plugin marketplace upgrade closedloop-ai": "Connection timed out", "plugin add vibe@closedloop-ai": "HTTP 502" } });
+  const state = path.join(home, "lead-choice.json");
+  const authorization = JSON.stringify({ choice: { choice: "update" }, harnesses: [{ harness: "claude" }] });
+  writeFileSync(state, authorization);
+  const relative = "skills/vibe/scripts/plugin-version.mjs";
+  const shipment = path.join(home, "target-shipment");
+  const bundled = path.join(BUNDLED_ROOT, "plugins", "vibe");
+  for (const file of shippedFiles([relative], bundled)) {
+    const destination = path.join(shipment, file);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    cpSync(path.join(bundled, path.relative("plugins/vibe", file)), destination);
+  }
+  const { code, result } = await run(home, ["update-target", "--state", state, ...both(claude, codex, main.url)], {}, path.join(shipment, "plugins", "vibe", relative));
+  assert.equal(code, 0, JSON.stringify(result));
+  assert.deepEqual(result.harnesses.map(({ harness, status, version }) => [harness, status, version]),
+    [["claude", "updated", "1.0.53"], ["codex", "updated", "1.0.53"]]);
+  assert.equal(readFileSync(state, "utf8"), authorization);
+  assert.ok(claude.state().calls.includes("plugin marketplace update closedloop-ai"));
+  assert.equal(codex.state().calls.filter((call) => call === "plugin marketplace upgrade closedloop-ai").length, 2);
+  assert.equal(codex.state().calls.filter((call) => call === "plugin add vibe@closedloop-ai").length, 2);
+});
+
+test("ISS-15204 remote update reports one failed harness and still verifies the other", async (t) => {
+  const { home, bin } = sandbox(t);
+  const versions = { vibe: "1.0.53" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], fail: "plugin marketplace upgrade", main: versions });
+  const state = path.join(home, "lead-choice.json");
+  const args = ["update-target", "--state", state, ...both(claude, codex, main.url)];
+  writeFileSync(state, JSON.stringify({ choice: { choice: "proceed" } }));
+  const refused = await run(home, args);
+  assert.match(refused.result.error ?? refused.result.reason ?? "", /not chosen to update/);
+  assert.deepEqual(codex.state().calls, []);
+  writeFileSync(state, JSON.stringify({ choice: { choice: "update" } }));
+  const { code, result } = await run(home, args);
+  assert.equal(code, 1, JSON.stringify(result));
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.harnesses.map(({ harness, status }) => [harness, status]),
+    [["claude", "updated"], ["codex", "not-updated"]]);
+  assert.match(result.harnesses[1].reason, /marketplace upgrade.*failed/);
+  assert.equal(codex.state().calls.filter((call) => call === "plugin marketplace upgrade closedloop-ai").length, 1);
+  assert.ok(result.harnesses[1].reason.includes(`To retry, run \`${result.commands.find((command) => command.includes("marketplace upgrade"))}\``));
 });

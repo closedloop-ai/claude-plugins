@@ -1,23 +1,28 @@
+import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
+import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { git } from "../../../plugins/vibe/skills/vibe/scripts/session-record.mjs";
+import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { MAX_CHECK_MS, MainSyncError, mainSyncStateSchema, type MainComparison, type MainSyncReceipt, type OriginProof, type e2eLimitationSchema } from "./main-sync-contracts.js";
-import { committedIdentity, digest, syncContext, readPrivateJson, saveSyncReceipt, MAIN_SYNC_FILE } from "./main-sync-state.js";
+import { committedIdentity, digest, syncContext, readPrivateJson, writePrivateSyncReport, saveSyncReceipt, MAIN_SYNC_FILE } from "./main-sync-state.js";
 import { CapturedMainComparison, comparisonLogs, runBounded } from "./main-sync-main-comparison.js";
 import { comparisonBudgetMs } from "./main-sync-validation-recipe.js";
 import { discoverRequiredE2eLanes, type CheckCommand } from "./main-sync-lanes.js";
 import { GENERATED_BIOME_PATH, MAX_INPUT_BYTES, verifyGeneratedBiomeInput } from "./main-sync-generated-input.js";
-import { committedLocalPlans, isLocalPlanPath } from "../../../plugins/vibe/skills/vibe/scripts/local-plans.mjs";
-import { verifyPrivateInput, verifyPrivateRoot, verifyEvidencePath } from "./main-sync-private-inputs.js";
-import { presentProducers, producerFor, producerFiles, producerPackage, producerOwnerInputs, reportOutputs, verifyProducerInputs, verifyProducerInputsForOrigin } from "./main-sync-input-catalog.js";
+import { committedLocalPlans } from "../../../plugins/vibe/skills/vibe/scripts/local-plans.mjs";
+import { artifactRootOf, isPlanFile, planPrefixesOf } from "./main-sync-plan-folder.js";
+import { invalidReportParent, verifyPrivateInput, verifyPrivateRoot, verifyEvidencePath } from "./main-sync-private-inputs.js";
+import { inputProducers, presentProducers, producerInputProblems, producerFor, producerFiles, producerPackage, producerOwnerInputs, verifyProducerInputs, verifyProducerInputsForOrigin } from "./main-sync-input-catalog.js";
+import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
+import { checkSteps, reportOutputsFor, runLeftoverScope, type MainSyncStep } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
-import { readWriterSummary } from "./ledger.js";
-import { bindCheckBudgets, commandSelection } from "./main-sync-budget.js";
-import { verifyReportRecipe, verifyReportExecution } from "./main-sync-report-inputs.js";
-import { ReportExecutionOwner } from "./main-sync-report-execution.js";
+import { checkoutLocation, readWriterSummary } from "./ledger.js";
+import { bindCheckBudgets } from "./main-sync-budget.js";
+import { verifyReportRecipe } from "./main-sync-report-inputs.js";
+import { checkCwd, checkEnvironment, checkSelection, verifyCheckExecution } from "./main-sync-check-command.js";
 import { recheckSelectedProduction, selectedRecoveryReserve } from "./main-sync-check-production.js";
 import { performance } from "node:perf_hooks";
 import { relative } from "node:path";
@@ -28,9 +33,8 @@ const BIOME_PATHS_PER_COMMAND = 120;
 const SOURCE_PATH = /\.(?:[cm]?js|tsx?|jsx|py|sh|jsonc?|ya?ml|toml|css|scss)$/;
 const PRIVATE_ARTIFACT = /\.(?:md|json|log|txt|png|webp)$/;
 const CACHE_SEGMENTS = new Set(["node_modules", ".next", ".turbo", "dist", "storybook-static", ".cache"]);
-/** A person's own agent and editor config: ignored files here are never a validation input (ISS-13291). */
+/** A person's own agent and editor config: ignored files here are never a validation input. */
 const LOCAL_CONFIG_DIRS = new Set([".codex", ".claude", ".agents", ".vscode", ".idea"]);
-const turboTasksSchema = z.object({ tasks: z.array(z.object({ taskId: z.string(), package: z.string().optional() }).passthrough()) }).passthrough();
 
 /** Every tracked byte/mode and nonprivate executable overlay must match the committed publication tree. */
 export function committedInputs(root: string) {
@@ -53,51 +57,131 @@ export function inspectInputInventory(root: string) {
   return inspectInventory(root, "standalone").inventory;
 }
 
+/**
+ * Item 144's run leftover check (AC-91), for the handoff inventory alone: each undeclared git-ignored executable a run
+ * left in the recipe's run scope, in byte order. Main sync's own inputs, preparation and recheck pass every ignored file
+ * (#446), since an ignored file is never a validation input.
+ */
+export function runLeftovers(root: string): string[] {
+  const inScope = runLeftoverScope(root);
+  const reportOutputs = reportOutputsFor(root);
+  const artifactRoot = artifactRootOf(root);
+  const headSha = git(root, ["rev-parse", "HEAD"]).trim();
+  return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored"]).split("\0")
+    .filter((file) => {
+      const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot) : null;
+      return classified !== null && "unclaimed" in classified;
+    })
+    .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
+}
+
+/**
+ * What one untracked or ignored path is: a blocking offender, a read deferred until no path blocks, an ignored
+ * executable no rule claims, or nothing to check.
+ */
+type Classified = { offender: Offender } | { read: () => boolean } | { unclaimed: true } | null;
+
+/** Classify one candidate while retaining the existing producer, private input and report checks; nothing is read here. */
+function classifyUntrackedPath(root: string, file: string, ignored: boolean, headSha: string, reportOutputs: ReadonlySet<string>,
+  artifactRoot: string | null): Classified {
+  if (file.split("/").some((segment) => CACHE_SEGMENTS.has(segment))) return null;
+  if (ignored && file.split("/").slice(0, -1).some((segment) => LOCAL_CONFIG_DIRS.has(segment))) return null;
+  if (isPlanFile(root, file)) {
+    if (!ignored) return { offender: { message: `Private planning evidence must remain ignored: ${file}` } };
+    return { read: () => { verifyPrivateInput(root, file, headSha); return false; } };
+  }
+  if (PRIVATE_ARTIFACT.test(file) && ((artifactRoot && file.startsWith(`${artifactRoot}decision-tables/`)) || file.startsWith(".control/"))) return null;
+  if (producerFor(root, file)) {
+    return ignored ? null : { offender: { message: `Canonical generated dependency must remain ignored: ${file}` } };
+  }
+  if (ignored && reportOutputs.has(file)) {
+    const stat = lstatSync(join(root, file));
+    return !stat.isFile() || stat.isSymbolicLink() ? { offender: { message: `Retained report must be a regular owned output: ${file}` } } : null;
+  }
+  if (ignored && file === GENERATED_BIOME_PATH) return { read: () => { verifyGeneratedBiomeInput(root, headSha); return true; } };
+  // A name in the generated-input family is checked against its producer contract wherever it sits.
+  if (file.split("/").at(-1)?.startsWith(GENERATED_BIOME_PATH)) return { offender: { input: `unsupported generated-input path ${file}` } };
+  // A git-ignored file is never a validation input: only an untracked one can differ from HEAD.
+  if (!ignored && EXECUTABLE_INPUT.test(file)) return { offender: { input: `uncommitted executable ${file}` } };
+  // Main sync passes it; the inventory's run leftover check reads it.
+  return ignored && EXECUTABLE_INPUT.test(file) ? { unclaimed: true } : null;
+}
+
+const BLOCKING_REPORT = "vibe-main-sync-blocking-inputs.json";
+const MAX_REFUSAL_BYTES = 2048;
+
+/**
+ * Store every blocking path privately, then refuse with all of them in one message. A message over its byte bound lists
+ * the paths that fit and names the private report that holds the rest.
+ */
+function refuseInputPaths(root: string, paths: { path: string; offender: Offender }[]): never {
+  paths.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  const reason = (offender: Offender) => "input" in offender ? `Committed validation inputs differ from HEAD: ${offender.input}` : offender.message;
+  writePrivateSyncReport(join(checkoutLocation(root).dir, BLOCKING_REPORT), JSON.stringify({ paths: paths.map(({ path, offender }) => ({ path, reason: reason(offender) })) }));
+  // A path's control characters never reach the message as line breaks or terminal codes.
+  const printable = (text: string) => text.replace(/[\x00-\x1f\x7f]/g, " ");
+  const labeled = paths.map(({ path, offender }): Offender => "input" in offender ? { input: printable(offender.input) }
+    : { message: printable(offender.message.includes(path) ? offender.message : `${path}: ${offender.message}`) });
+  const full = offendersMessage(labeled);
+  if (Buffer.byteLength(full) <= MAX_REFUSAL_BYTES) throw new MainSyncError(full, "NEEDS_CHANGE");
+  const bounded = (shown: number) => [offendersMessage(labeled.slice(0, shown)),
+    `${shown} of ${paths.length} blocking inputs shown. Full report in the private Git directory: ${BLOCKING_REPORT}`].filter(Boolean).join("; ");
+  let shown = 0;
+  while (shown < labeled.length && Buffer.byteLength(bounded(shown + 1)) <= MAX_REFUSAL_BYTES) shown += 1;
+  throw new MainSyncError(bounded(shown), "NEEDS_CHANGE");
+}
+
 function inspectInventory(root: string, completion: "standalone" | "origin") {
   const before = trackedInputs(root);
-  verifyPrivateRoot(root);
+  const invalidPrivateRoots = verifyPrivateRoot(root);
+  const reportOutputs = reportOutputsFor(root);
+  const blocking = new Map<string, Offender>(Array.from(invalidPrivateRoots, ([path, message]) => [path, { message }]));
   for (const path of reportOutputs) {
-    if (lstatSync(join(root, path), { throwIfNoEntry: false })) verifyEvidencePath(root, path, "Retained report");
+    const invalid = invalidReportParent(root, path);
+    if (invalid) {
+      blocking.set(invalid, { message: "Retained report requires a canonical directory parent: " + invalid });
+      continue;
+    }
+    if (!lstatSync(join(root, path), { throwIfNoEntry: false })) continue;
+    try { verifyEvidencePath(root, path, "Retained report"); }
+    catch (error) {
+      if (!(error instanceof MainSyncError)) throw error;
+      blocking.set(path, { message: `${path}: ${error.message}` });
+    }
   }
   const generated = lstatSync(join(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
   if (generated && !generated.isFile()) {
-    throw new MainSyncError(`Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}`, "NEEDS_CHANGE");
+    blocking.set(GENERATED_BIOME_PATH, { message: `Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}` });
   }
   let recognizedDerivative = false;
   const untracked: string[] = [];
+  // Both listings are classified first, so one refusal reports every offender; files are read only after none.
+  const reads: (() => boolean)[] = [];
+  const artifactRoot = artifactRootOf(root);
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...(ignored ? ["--ignored"] : [])];
-    for (const file of git(root, args).split("\0").filter(Boolean)) {
+    for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
+      if (blocking.has(file) || [...invalidPrivateRoots.keys()].some(parent => file.startsWith(parent + "/"))) continue;
       untracked.push(file);
-      if (file.split("/").some((segment) => CACHE_SEGMENTS.has(segment))) continue;
-      if (ignored && file.split("/").slice(0, -1).some((segment) => LOCAL_CONFIG_DIRS.has(segment))) continue;
-      if (isLocalPlanPath(file)) {
-        if (!ignored) throw new MainSyncError(`Private planning evidence must remain ignored: ${file}`, "NEEDS_CHANGE");
-        verifyPrivateInput(root, file, before.headSha);
-        continue;
-      }
-      if (PRIVATE_ARTIFACT.test(file) && (file.startsWith(".closedloop-ai/decision-tables/") || file.startsWith(".control/"))) continue;
-      if (producerFor(file)) {
-        if (!ignored) throw new MainSyncError(`Canonical generated dependency must remain ignored: ${file}`, "NEEDS_CHANGE");
-        continue;
-      }
-      if (ignored && reportOutputs.has(file)) {
-        const stat = lstatSync(join(root, file));
-        if (!stat.isFile() || stat.isSymbolicLink()) throw new MainSyncError(`Retained report must be a regular owned output: ${file}`, "NEEDS_CHANGE");
-        continue;
-      }
-      if (ignored && file === GENERATED_BIOME_PATH) {
-        verifyGeneratedBiomeInput(root, before.headSha);
-        recognizedDerivative = true;
-        continue;
-      }
-      if (file.split("/").at(-1)?.startsWith(GENERATED_BIOME_PATH)) {
-        throw new MainSyncError(`Committed validation inputs differ from HEAD: unsupported generated-input path ${file}`, "NEEDS_CHANGE");
-      }
-      if (EXECUTABLE_INPUT.test(file)) throw new MainSyncError(`Committed validation inputs differ from HEAD: uncommitted executable ${file}`, "NEEDS_CHANGE");
+      const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot);
+      if (classified && "offender" in classified) blocking.set(file, classified.offender);
+      else if (classified && "read" in classified) reads.push(classified.read);
     }
   }
-  const plans = committedLocalPlans((args) => git(root, args));
+  const producers = inputProducers(root).filter(producer => {
+    const roots = producer.roots.filter(output => {
+      const parent = invalidReportParent(root, output);
+      if (parent) blocking.set(parent, { message: "Producer output requires a canonical directory: " + parent });
+      return !parent;
+    });
+    return presentProducers(root, [{ ...producer, roots }]).length > 0;
+  });
+  for (const { path, reason } of producerInputProblems(producers, untracked)) {
+    if (!blocking.has(path)) blocking.set(path, { message: reason });
+  }
+  if (blocking.size) refuseInputPaths(root, Array.from(blocking, ([path, offender]) => ({ path, offender })));
+  for (const read of reads) if (read()) recognizedDerivative = true;
+  const plans = planPrefixesOf(root).flatMap((prefix) => committedLocalPlans(root, prefix));
   if (plans.length) throw new MainSyncError("Local technical plans are committed; publication is blocked");
   if (recognizedDerivative) {
     const after = trackedInputs(root);
@@ -105,11 +189,20 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
       throw new MainSyncError("Committed validation inputs changed during the read-only derivative probe", "NEEDS_CHANGE");
     }
   }
-  const producers = presentProducers(root);
   let metadata: string | undefined;
   if (completion === "origin" && producers.length) metadata = verifyProducerInputsForOrigin(root, before.headSha, producers, untracked);
   else verifyProducerInputs(root, before.headSha, producers, untracked);
   return { inventory: { ...before, producers }, metadata };
+}
+
+/** An untracked path that blocks validation: a source input that differs from HEAD, or a whole refusal of its own. */
+type Offender = { input: string } | { message: string };
+
+/** One offender keeps its own sentence; several are listed in one, with the source inputs together under one prefix. */
+function offendersMessage(offenders: readonly Offender[]) {
+  const inputs = offenders.flatMap((offender) => "input" in offender ? [offender.input] : []);
+  const messages = offenders.flatMap((offender) => "message" in offender ? [offender.message] : []);
+  return [...messages, ...(inputs.length ? [`Committed validation inputs differ from HEAD: ${inputs.join("; ")}`] : [])].join("; ");
 }
 
 /** Recovery may replace authenticated changed output bodies, never untouched bytes, package refs or evidence. */
@@ -159,7 +252,7 @@ export function trackedInputs(root: string) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash("sha256");
-  const entries = git(root, ["ls-tree", "-r", "-z", "HEAD"]);
+  const entries = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry of entries.split("\0").filter(Boolean)) {
     const tab = entry.indexOf("\t");
     const [mode, kind, object] = entry.slice(0, tab).split(" ");
@@ -180,43 +273,31 @@ export function trackedInputs(root: string) {
 }
 
 /** Existing fixed recipes are selected from actual feature scope, never caller-supplied commands or PASS bits. */
-export function checkRecipe(value: ReturnType<typeof syncContext>, receipt: MainSyncReceipt) {
+export function checkRecipe(value: Pick<ReturnType<typeof syncContext>, "place" | "purpose">, receipt: MainSyncReceipt) {
   const root = value.place.root;
   const files = git(root, ["diff", "--name-only", "--no-renames", receipt.mainSha, "HEAD"]).split("\n").filter(Boolean);
-  const prototype = value.place.branch.startsWith("prototype/");
+  const prototype = isOwnedPrototypeSession(value.place.session,value.place.branch);
   const paths = files.filter((file) => SOURCE_PATH.test(file) && existsSync(join(root, file)));
   const commands: CheckCommand[] = [];
   const e2eLimitations: z.infer<typeof e2eLimitationSchema>[] = [];
-  // operator ruling, 2026-10-13: a build-loop deploy runs only what the commit hooks run
-  // (affected typecheck and Biome on the changed source); the test suites run at handoff.
+  // The repository's check matrix (its main-sync recipe, else its AGENTS.md test command), selected by purpose and
+  // expanded against the session's actual scope: the changed source paths, the captured main and the session slug.
+  const purpose = value.purpose === "build" ? "build" : prototype ? "prototype" : "handoff";
+  const { steps, final } = checkSteps(root, purpose);
+  const expand = (step: MainSyncStep) => {
+    if ("biome" in step) commands.push(...biomeCheckCommands(paths));
+    else if ("laneDiscovery" in step) e2eLimitations.push(...discoverRequiredE2eLanes(root, receipt));
+    else if (!step.when || files.some((file) => new RegExp(step.when!).test(file))) {
+      commands.push({ argv: step.argv.map((word) => word.replaceAll("{mainSha}", receipt.mainSha).replaceAll("{slug}", value.place.session.slug)) });
+    }
+  };
+  steps.forEach(expand);
   if (value.purpose === "build") {
-    commands.push(...biomeCheckCommands(paths));
-    commands.push({ argv: ["pnpm", "typecheck:affected"] });
     verifyReportRecipe(commands);
     const bound = bindCheckBudgets(commands);
     return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound) };
   }
-  if (prototype) {
-    commands.push({ argv: ["pnpm", "--filter", "prototypes", "generate:registry"] },
-      { argv: ["pnpm", "--filter", "prototypes", "typecheck"] },
-      { argv: ["pnpm", "--filter", "prototypes", "test"] },
-      { argv: ["pnpm", "exec", "biome", "check", "apps/prototypes"] },
-      { argv: ["node", ".claude/skills/prototype-approve/scripts/read-decision-log.mjs", `apps/prototypes/app/p/${value.place.session.slug}/decisions.md`] });
-  } else {
-    // operator ruling, 2026-10-19: no broad or full local suite runs here. The verify worker runs the tests
-    // closedloop-graph's code_tests_for selects per changed file, and CI runs the broad suites on the PR and after merge.
-    commands.push(...biomeCheckCommands(paths));
-    e2eLimitations.push(...discoverRequiredE2eLanes(root, receipt));
-    commands.push({ argv: ["pnpm", "check:source-gates"] }, { argv: ["pnpm", "typecheck:affected"] });
-  }
-  // Operator ruling, 2026-10-28 (ISS-13321): the session's own diff against the main it captured, as Biome uses.
-  // Pinned to the last deploy, every main merge widened the typecheck by all of main's changes since then.
-  const filter = `...[${receipt.mainSha}]`;
-  commands.push({ argv: ["pnpm", "turbo", "typecheck", `--filter=${filter}`, "--concurrency=1"] });
-  if (files.some((file) => file.includes(".stories.") || file.startsWith("apps/storybook/") || file.startsWith("packages/design-system/"))) {
-    commands.push({ argv: ["pnpm", "--filter", "storybook", "validate:catalog"] });
-  }
-  commands.push({ argv: ["pnpm", "vibe", "storybook-diff"] });
+  final.forEach(expand);
   verifyReportRecipe(commands);
   const bound = bindCheckBudgets(commands);
   // operator ruling, 2026-10-16: a handoff failure is compared against the captured main; the reserve bounds that.
@@ -238,25 +319,16 @@ export function executeChecks(value: ReturnType<typeof syncContext>, receipt: Ma
    let restart = false;
    for (const [index, command] of recipe.commands.entries()) {
     assertIdentity(value.place.root, before);
-    let selection: z.infer<typeof turboTasksSchema> | undefined;
-    if (command.argv[1] === "turbo" || command.argv.join(" ") === "pnpm typecheck:affected") {
-      const start = performance.now();
-      selection = commandSelection(value.place.root, command, remainingBudget(MAX_CHECK_MS, drySpent[index]!));
-      drySpent[index]! += performance.now() - start;
-      // The affected wrapper's no-op is not coverage; the later deployment-pinned matrix still runs.
-      if (command.argv[1] === "turbo" && !selection?.tasks.length
-        && git(value.place.root, ["diff", "--name-only", receipt.mainSha, "HEAD"])) {
-        throw new MainSyncError("Pinned validation selected no tasks for changed inputs; no executed coverage was established");
-      }
+    const selecting = performance.now();
+    const selection = checkSelection(value.place.root, command, receipt.mainSha, remainingBudget(MAX_CHECK_MS, drySpent[index]!));
+    if (selection) {
+      drySpent[index]! += performance.now() - selecting;
       assertIdentity(value.place.root, before);
     }
-    const env = { ...process.env, TURBO_CONCURRENCY: "2" };
-    Reflect.deleteProperty(env, "AFFECTED_SCRIPT_SUITES");
-    Object.assign(env, command.bindings);
+    const env = checkEnvironment(process.env, command);
     const start = performance.now();
-    verifyReportExecution(value.place.root, value.place.root, ReportExecutionOwner.Check, command.argv,
-      command.cwd ? join(value.place.root, command.cwd) : value.place.root, selection);
-    const result = spawnSync(command.argv[0]!, command.argv.slice(1), { cwd: command.cwd ? join(value.place.root, command.cwd) : value.place.root, encoding: "utf8",
+    verifyCheckExecution(value.place.root, command, selection);
+    const result = spawnSync(command.argv[0]!, command.argv.slice(1), { cwd: checkCwd(value.place.root, command), encoding: "utf8",
       timeout: remainingBudget(command.timeoutMs ?? MAX_CHECK_MS, spent[index]!), maxBuffer: 16 * 1024 * 1024,
       env });
     spent[index]! += performance.now() - start;
@@ -271,9 +343,8 @@ export function executeChecks(value: ReturnType<typeof syncContext>, receipt: Ma
       const failed = { ...evidence, exitCode: result.status ?? 1 };
       const sessionTimedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
       comparison = main.classify(command, selection, failed, prefix, env, (rerunLog) => {
-        verifyReportExecution(value.place.root, value.place.root, ReportExecutionOwner.Check, command.argv,
-          command.cwd ? join(value.place.root, command.cwd) : value.place.root, selection);
-        const again = runBounded(command.argv, command.cwd ? join(value.place.root, command.cwd) : value.place.root, env,
+        verifyCheckExecution(value.place.root, command, selection);
+        const again = runBounded(command.argv, checkCwd(value.place.root, command), env,
           command.timeoutMs ?? MAX_CHECK_MS, rerunLog);
         return { exitCode: again.exitCode, log: again.log, sha256: again.sha256 };
       }, sessionTimedOut);
@@ -281,6 +352,11 @@ export function executeChecks(value: ReturnType<typeof syncContext>, receipt: Ma
         recordFailedCheck(value, command, comparison);
         throw new MainSyncError(sessionCausedMessage(command, comparison));
       }
+      if (comparison.classification === "unverified") policyAdvisory({
+        code: "MAIN_COMPARISON_UNVERIFIED", worktree: value.place.root,
+        found: `${command.argv.join(" ")} also failed on captured main ${comparison.mainSha}. ${comparison.reason}`,
+        suggest: "inspect both command logs or rerun with a diagnostic reporter",
+      });
       evidence = comparison.classification === "flaky" ? comparison.sessionRuns[1]! : failed;
     }
     if (selection) {
@@ -334,6 +410,9 @@ function sessionCausedMessage(command: CheckCommand, comparison: MainComparison)
   const logs = comparisonLogs(comparison).map((item) => item.log).join(", ");
   if (comparison.main.outcome === "unrunnable") {
     return `Required validation command failed: ${check}; it could not run on captured main ${comparison.mainSha} (${comparison.main.reason}), so it is treated as session-caused; private logs ${logs}`;
+  }
+  if (comparison.main.outcome === "failed") {
+    return `Required validation command failed: ${check}; ${comparison.reason ?? "failures differ"} on captured main ${comparison.mainSha} (session-caused); private logs ${logs}`;
   }
   return `Required validation command failed: ${check}; it passes on captured main ${comparison.mainSha} and failed again on a rerun of the session commit, so the session caused it (session-caused); private logs ${logs}`;
 }

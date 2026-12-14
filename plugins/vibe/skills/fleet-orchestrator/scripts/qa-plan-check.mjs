@@ -12,17 +12,21 @@
 // guided-manual-qa record). A routing that starts with AGENT_VERIFIED or
 // E2E_COVERED is the agent's; any other routing is a human checkpoint and
 // must give a reason from the list above. Prints `HUMAN <id>: <reason>` for
-// each accepted one and `REFUSED <id>: <why>` for each refused one, then
-// `human checkpoints: <n>, refused: <n>`; exits 1 when any is refused.
+// each accepted one and `UNVERIFIED <id>: <why>` for each unverified one, then
+// `human checkpoints: <n>, unverified: <n>`. Findings are advisory.
 // With --criteria, every rollout, flag and rollback requirement of the ticket
 // and its PRD (handoff's rollout-gate.mjs) must be a checkpoint the plan cites
 // by its ID; it prints `MISSING-ROLLOUT <id>: <text>` otherwise. A PRD's
 // rollout gate was once skipped and no QA step checked it.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { rolloutRequirements } from "../../handoff/scripts/rollout-gate.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const CHECKPOINT = /^###\s+([A-Za-z0-9_-]+):/;
 const ROUTING = /^-\s*Routing[^:]*:\s*(.*)$/;
@@ -52,10 +56,10 @@ export function missingRolloutCheckpoints(plan, ticket, prd = "") {
   return rolloutRequirements(ticket, prd).filter(({ id }) => !new RegExp(`\\b${id}\\b`).test(plan));
 }
 
-/** The verdict for one checkpoint: agent, human (with its reason) or refused (with why). */
+/** The verdict for one checkpoint: agent, human (with its reason) or unverified (with why). */
 export function verdict({ routing }) {
   if (routing === null || routing === "") {
-    return { kind: "refused", why: "no Routing line; route it to the agent with its evidence, or give the reason it needs a human" };
+    return { kind: "unverified", why: "no Routing line; route it to the agent with its evidence, or give the reason it needs a human" };
   }
   if (AGENT.test(routing)) {
     return { kind: "agent" };
@@ -64,9 +68,9 @@ export function verdict({ routing }) {
     return { kind: "human", reason: routing };
   }
   if (VISUAL_ONLY.test(routing)) {
-    return { kind: "refused", why: "a visual judgment is the agent's: compare its screenshot with the saved reference and record AGENT_VERIFIED" };
+    return { kind: "unverified", why: "a visual judgment is the agent's: compare its screenshot with the saved reference and record AGENT_VERIFIED" };
   }
-  return { kind: "refused", why: "no reason an agent cannot cover (real device or feel, assistive technology, a flow it cannot drive, a product call)" };
+  return { kind: "unverified", why: "no reason an agent cannot cover (real device or feel, assistive technology, a flow it cannot drive, a product call)" };
 }
 
 function main(argv) {
@@ -75,30 +79,35 @@ function main(argv) {
     throw new Error("Usage: qa-plan-check.mjs --plan <QA record>");
   }
   let human = 0;
-  let refused = 0;
+  let unverified = 0;
   const plan = readFileSync(values.plan, "utf8");
   const missing = values.criteria ? missingRolloutCheckpoints(plan, readFileSync(values.criteria, "utf8"), values.prd ? readFileSync(values.prd, "utf8") : "") : [];
-  for (const requirement of missing) process.stdout.write(`MISSING-ROLLOUT ${requirement.id}: ${requirement.text.slice(0, 120)}\n`);
-  refused += missing.length;
+  for (const requirement of missing) {
+    process.stdout.write(`MISSING-ROLLOUT ${requirement.id}: ${requirement.text.slice(0, 120)}\n`);
+    policyAdvisory({ code: "QA_ROLLOUT_UNVERIFIED", found: `checkpoint for ${requirement.id} is missing`,
+      suggest: "add a QA checkpoint that cites the rollout requirement" });
+  }
+  unverified += missing.length;
   for (const checkpoint of checkpoints(plan)) {
     const result = verdict(checkpoint);
     if (result.kind === "human") {
       human += 1;
       process.stdout.write(`HUMAN ${checkpoint.id}: ${result.reason}\n`);
-    } else if (result.kind === "refused") {
-      refused += 1;
-      process.stdout.write(`REFUSED ${checkpoint.id}: ${result.why}\n`);
+    } else if (result.kind === "unverified") {
+      unverified += 1;
+      policyAdvisory({ code: "QA_ROUTING_UNVERIFIED", found: `${checkpoint.id}: ${result.why}`,
+        suggest: "record agent evidence or the human-only reason in the Routing line" });
+      process.stdout.write(`UNVERIFIED ${checkpoint.id}: ${result.why}\n`);
     }
   }
-  process.stdout.write(`human checkpoints: ${human}, refused: ${refused}\n`);
-  return refused === 0 ? 0 : 1;
+  process.stdout.write(`human checkpoints: ${human}, unverified: ${unverified}\n`);
+  return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

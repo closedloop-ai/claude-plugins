@@ -2,7 +2,7 @@
 // The keys a person must turn on to see a vibe session's work, per surface,
 // and the person's approval of every key or read the session adds
 // (`../references/guardrails.md`, "Feature flags"; operator ruling,
-// 2026-10-20, after one symphony-alpha session gated a single Branches list
+// 2026-10-20, after one session gated a single Branches list
 // behind three keys). No agent adds a flag on its own: the justification is
 // the input to a question the person answers in the session, one key at a
 // time, and only their recorded yes lets the key be built.
@@ -23,13 +23,19 @@
 // `ticket-sections` renders them. Every command prints one JSON object;
 // errors print {"ok":false,"error":...} and exit non-zero.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isOwnedPrototypeSession } from "./prototype-session.mjs";
-import { readSessionRecord, writeSessionRecord } from "./session-record.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
+
+const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const MAX_SURFACES = 50;
 const MAX_KEYS_PER_SURFACE = 20;
@@ -38,7 +44,6 @@ const MAX_LABEL_LENGTH = 200;
 const MAX_QUOTE_LENGTH = 1000;
 // PostHog feature flag keys are letters, digits, hyphens and underscores.
 const FLAG_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
-const TICKET_SLUG = /\b[A-Z]+-\d+\b/;
 const FILE_FIELDS = new Set(["surfaces"]);
 const SURFACE_FIELDS = new Set(["surface", "hosts", "keys"]);
 const KEY_FIELDS = new Set(["key", "origin", "readAt", "reason", "repoRule", "source"]);
@@ -182,6 +187,17 @@ export function approvalStatus(flagKeys, key) {
   return approval.decision;
 }
 
+/** Whether a session still has to record its flag keys: none recorded yet, an explicit none counting as recorded; an owned prototype needs none. */
+export function flagKeysUnrecorded(record) {
+  return Boolean(record) && !isOwnedPrototypeSession(record) && !record.flagKeys;
+}
+
+/** Why a review cannot start yet: a vibe session with no flag-keys record, or null. */
+export function flagKeysBeforeReviewProblem(record) {
+  return flagKeysUnrecorded(record)
+    ? "record the session's flag keys before review starts (flag-keys.mjs record; an empty surfaces list records none)" : null;
+}
+
 /**
  * What blocks handoff in a session's recorded keys: none recorded, a proposed
  * key without the person's yes for its current proposal, or an approved key
@@ -191,7 +207,7 @@ export function flagKeyProblems(record) {
   if (!record || isOwnedPrototypeSession(record)) {
     return [];
   }
-  if (!record.flagKeys) {
+  if (flagKeysUnrecorded(record)) {
     return ["no keys to see the work are recorded (flag-keys.mjs record)"];
   }
   const problems = [];
@@ -225,9 +241,8 @@ export function recordFlagKeys(worktree, file) {
       refused.push(`\`${key}\` is read in ${readsOf(candidate, key).join(", ")} without the person's yes for this proposal; build no flag until they approve it (flag-keys.mjs question)`);
     }
   }
-  if (refused.length > 0) {
-    throw new Error(`Flag keys not recorded: ${refused.join("; ")}.`);
-  }
+  if (refused.length > 0) policyAdvisory({ code: "FLAG_USE_UNVERIFIED", worktree, found: refused.join("; "),
+    suggest: "remove declined flag reads and record approval before using a pending flag" });
   const now = new Date().toISOString();
   const updated = { ...record, flagKeys: { ...candidate, recordedAt: now }, lastActiveAt: now };
   writeSessionRecord(worktree, updated);
@@ -447,7 +462,7 @@ function validateKey(entry, where, problems) {
   }
   const repoRule = boundedText(entry.repoRule, MAX_QUOTE_LENGTH, `${where}.repoRule (the target repo's flag rule sentence, quoted)`, problems);
   const source = boundedText(entry.source, MAX_QUOTE_LENGTH, `${where}.source (the ticket or spec sentence, or the person's words)`, problems);
-  if (entry.reason === FlagReason.SpecRequestedRollout && source && !TICKET_SLUG.test(source)) {
+  if (entry.reason === FlagReason.SpecRequestedRollout && source && !ticketReference(sessionBinding()).test(source)) {
     problems.push(`${where} (\`${key}\`) claims a spec-requested rollout, but its source names no ticket or spec slug`);
   }
   return { ...normalized, reason: entry.reason, repoRule, source };
@@ -564,11 +579,11 @@ function run(argv) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.stdout.write(`${JSON.stringify({ ok: true, ...run(process.argv.slice(2)) })}\n`);
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
-    process.exit(1);
+    process.exit(scriptExitCode(error, 1));
   }
 }

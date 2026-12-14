@@ -2,13 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { git, readSessionRecord } from "../../../plugins/vibe/skills/vibe/scripts/session-record.mjs";
+import { git, readSessionRecord } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
+import { assertIsolatedTestRead } from "../../../plugins/vibe/lib/vibe/scripts/test-state-isolation.mjs";
 import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
 import { checkoutLocation, readWriterSummary, verifySourceTurn } from "./ledger.js";
 import { nativeRecordOwnerSchema } from "./native-record.js";
 import { isPublisherContext, isRequestContext } from "./record-context.js";
 import { MainSyncError, commitSchema, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncStateSchema, operationContextSchema, sessionSchema,
-  type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
+  type MainSyncSession, type MainSyncReceipt, type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
 
 export const MAIN_SYNC_FILE = "vibe-main-sync.json";
 export const CLAUDE_OPERATION_OWNER = "claude-operation-owner.json";
@@ -16,16 +17,40 @@ const MAX_PRIVATE_BYTES = 1024 * 1024;
 const claudeOwnerSchema = z.object({ context: operationContextSchema, branch: z.string(),
   primaryOwner: z.object({ workerId: z.string(), lease: z.string().uuid() }).strict().optional() }).strict();
 
-/** Resolves the same active private session and its canonical Git metadata before any operation. */
-export function syncLocation(worktree: string) {
+/** Resolve the owned checkout. Read-only provenance may inspect it before its branch is recorded. */
+export function ownedSyncCheckout(worktree: string, { allowStaleBranch = false } = {}) {
   const place = checkoutLocation(worktree);
   readPrivateJson(join(place.dir, "vibe-session.json"));
   const session = sessionSchema.parse(readSessionRecord(place.root));
-  if (session.branch !== place.branch || (session.worktree && realpathSync(session.worktree) !== place.root)
-    || (session.branch.startsWith("prototype/") ? session.mode !== null || !isOwnedPrototypeSession(session, place.branch) : session.mode === null)) {
-    throw new MainSyncError("Main-sync requires the exact active owned session branch and mode");
+  if (session.worktree && realpathSync(session.worktree) !== place.root) {
+    throw new MainSyncError("Main-sync requires the exact owned session worktree");
+  }
+  if (!allowStaleBranch && session.branch !== place.branch) {
+    throw new MainSyncError("Main-sync requires the exact active owned session branch");
   }
   return { ...place, session };
+}
+
+/** Hosted publication and legacy prototype transactions retain their data-mode prerequisites. */
+export function syncLocation(worktree: string) {
+  const place = ownedSyncCheckout(worktree);
+  const { session } = place;
+  const prototype = isOwnedPrototypeSession(session, place.branch);
+  if ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !prototype) {
+    throw new MainSyncError("Main-sync requires the exact active owned session branch");
+  }
+  if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
+    throw new MainSyncError(prototype ? "Main-sync requires the exact active owned session branch and mode"
+      : "Main-sync requires the exact active owned session branch and mode. Run vibe-sessions.mjs repair-mode for this worktree with its deployed data mode.");
+  }
+  return place;
+}
+
+/** Whether an environment was ever requested or deployed; a new session's record holds only the URLs one would get. */
+function hostedEnvironment(session: MainSyncSession) {
+  const { vercel, lastRequestId } = session;
+  return Boolean(lastRequestId || vercel?.lastDeployedCommit || vercel?.lastDeployedAt || vercel?.deploymentIds
+    || vercel?.verifiedAt || vercel?.verifiedRequestId);
 }
 
 /** Borrows only the caller's current exact record turn; the parent remains its cleanup owner. */
@@ -57,7 +82,7 @@ export function syncContext(raw: unknown, operation: "prepare" | "inputs" | "val
   }
   const differing = ownerMismatches(actual, context, place.root);
   if (differing.length) {
-    // A rebuilt context refused twice with no hint of what differed (ISS-13321); the names, never the values.
+    // A rebuilt context refused twice with no hint of what differed; the names, never the values.
     throw new MainSyncError(`Main-sync requires the exact current owner, role, action and purpose; differs: ${differing.join(", ")}. `
       + "Pass the launch envelope's operationContext verbatim, never a rebuilt one");
   }
@@ -83,11 +108,15 @@ export function syncContext(raw: unknown, operation: "prepare" | "inputs" | "val
     if (!allowed || writer?.running) throw new MainSyncError("This exact role/action cannot prepare or publish; request-only grants never gain push rights");
     if (operation === "share" && actual.agentName !== "vibe-prototype-worker") throw new MainSyncError("Canonical share requires the owned prototype publisher");
   }
+  if (operation === "prepare" && !actual.publicationPurpose) {
+    throw new MainSyncError("MAIN_SYNC_PURPOSE_REQUIRED: preparation needs Root-issued publicationPurpose");
+  }
   return { input, place, context: actual, purpose: actual.publicationPurpose ?? "build" };
 }
 
 /** Reads bounded regular private metadata, refusing symlink and partial/malformed proof inputs. */
 export function readPrivateJson(file: string): unknown {
+  assertIsolatedTestRead(file);
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_PRIVATE_BYTES) throw new MainSyncError("Private main-sync evidence must be a bounded regular file");
   return JSON.parse(readFileSync(file, "utf8"));
@@ -101,15 +130,25 @@ export function saveSyncReceipt(dir: string, receipt: MainSyncState) {
   if (Buffer.byteLength(serialized, "utf8") > MAX_PRIVATE_BYTES) {
     throw new MainSyncError("Complete main-sync receipt exceeds the unchanged private byte bound; prior evidence is preserved", "NEEDS_CHANGE");
   }
+  writePrivateSyncReport(file, serialized);
+}
+
+/** Publish bounded diagnostics and receipts in the checkout's private Git directory without following links. */
+export function writePrivateSyncReport(file: string, serialized: string) {
   const temp = `${file}.${randomUUID()}.tmp`;
   try { writeFileSync(temp, serialized, { mode: 0o600, flag: "wx" }); renameSync(temp, file); }
   finally { rmSync(temp, { force: true }); }
 }
 
 /** Current state never promotes an old/missing receipt or a different session/operator into trust. */
-export function requireSyncReceipt(value: ReturnType<typeof syncContext>) {
+export function requireSyncReceipt(value: ReturnType<typeof syncContext>): MainSyncReceipt;
+export function requireSyncReceipt(value: ReturnType<typeof syncContext>, allowMissing: true): MainSyncReceipt | undefined;
+export function requireSyncReceipt(value: ReturnType<typeof syncContext>, allowMissing = false) {
   const file = join(value.place.dir, MAIN_SYNC_FILE);
-  if (!existsSync(file)) throw new MainSyncError("Canonical redeploy required: no fresh main-sync transaction", "NEEDS_CHANGE");
+  if (!lstatSync(file, { throwIfNoEntry: false })) {
+    if (allowMissing) return undefined;
+    throw new MainSyncError("Canonical redeploy required: no fresh main-sync transaction", "NEEDS_CHANGE");
+  }
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt) throw new MainSyncError("Canonical redeploy required: inputs are ready but main has not been captured", "NEEDS_CHANGE");

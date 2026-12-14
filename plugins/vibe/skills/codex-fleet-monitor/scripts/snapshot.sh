@@ -15,8 +15,30 @@ remote_node() {
   e+=" RESTART_COOLDOWN_SECONDS=${RESTART_COOLDOWN_SECONDS:-} CONTINUE_PROMPT_FILE=${REMOTE_CONTINUE_PROMPT_FILE:-}"
   e+=" PASS_TIMEOUT_SECONDS=${PASS_TIMEOUT_SECONDS:-} LOG_MAX_BYTES=${LOG_MAX_BYTES:-} SUPERVISOR_RSS_CAP_MB=${SUPERVISOR_RSS_CAP_MB:-}"
   e+=" CODEX_MODEL=${CODEX_MODEL:-} CODEX_EFFORT=${CODEX_EFFORT:-}"
-  COPYFILE_DISABLE=1 tar -C $K -cf - liveness.mjs ratelimit.mjs recover.mjs 2>/dev/null | ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 \
-    ${REMOTE_HOST:?set REMOTE_HOST} "mkdir -p $d && tar -C $d -xf - && $REMOTE_SHELL 'env $e node $d/$*'" 2>/dev/null
+  e+=" CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} CLAUDE_USAGE_TIMEOUT_SECONDS=${CLAUDE_USAGE_TIMEOUT_SECONDS:-}"
+  local m=$d/plugins/vibe/skills/codex-fleet-monitor/scripts
+  local invoke="env $e node $m/$*"
+  local ship=(skills/codex-fleet-monitor/scripts/{liveness,ratelimit,recover,usage-state,work-dir}.mjs)
+  [ "$1" = hook-approval.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/hook-approval.mjs)
+  [ "$1" = docker-disk.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/docker-disk.mjs)
+  [ "$1" = claude-usage.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/claude-usage.mjs)
+  if [ "$1" = skill-freshness.mjs ]; then
+    ship+=(skills/fleet-orchestrator/scripts/skill-freshness.mjs)
+    shift
+    # Resolve outside env: a bare `env VAR=...` would print the process environment.
+    # The remote host runs the vibe of this one's own name (vibe or vibe-generic).
+    local own; own=$(jq -er .name $K/../../../.codex-plugin/plugin.json) || return 2
+    [[ $own =~ '^[a-z0-9-]+$' ]] || return 2
+    invoke='root=$(codex plugin list --json | jq -er '\''.installed[] | select(.name == "'$own'" and .installed == true and .enabled == true) | .source.path'\'' | head -n 1); test -n "$root" && '
+    invoke+="env $e node $d/plugins/vibe/skills/fleet-orchestrator/scripts/skill-freshness.mjs $* --plugin-root \"\$root\""
+  fi
+  # These scripts go laid out as a checkout (plugins/vibe), which shared/ship-plugins.mjs stages.
+  local stage; stage=$(node $K/../../../shared/ship-plugins.mjs $ship) || return 2
+  COPYFILE_DISABLE=1 tar -chf - -C $stage ${(f)"$(<$stage/files)"} 2>/dev/null | ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 \
+    ${REMOTE_HOST:?set REMOTE_HOST} "mkdir -p $d && tar -C $d -xf - && $REMOTE_SHELL ${(q)invoke}" 2>/dev/null
+  local exit_status=$?
+  rm -rf $stage
+  return $exit_status
 }
 # A failed gh call prints nothing; keep the last non-empty value for that key so a blip is not an event.
 zmodload zsh/datetime
@@ -27,9 +49,14 @@ requests() {
   if out=$("$@" 2>/dev/null); then printf '%s' "$out" | awk -v w=$where 'NR==1{f=$0} END{print "requests", w, NR, (NR ? f : "-")}'
   else echo "requests $where UNREADABLE"; fi
 }
+# Keep historical board records without scheduling recovery, session wakes or PR polls for retired writers.
+retired=""
+[ -f "$W/board.json" ] && retired=$(node $K/../../fleet-orchestrator/scripts/board.mjs "$W" watch-exclusions 2>/dev/null)
+retired_writers=$(printf '%s\n' "$retired" | awk '$1=="writer"{print $2}')
+retired_prs=$(printf '%s\n' "$retired" | awk '$1=="pr"{print $2" "$3}')
 # "<where> <name>" reads <stateDir>/<name>.json; "<where> <label> <threadId>" names the thread directly.
-L=$(awk '$1=="local"{print (NF>=3 ? $2"="$3 : $2)}' $W/sessions.txt 2>/dev/null | tr '\n' ' ')
-R=$(awk '$1=="remote"{print (NF>=3 ? $2"="$3 : $2)}' $W/sessions.txt 2>/dev/null | tr '\n' ' ')
+L=$(awk -v skip="$retired_writers" 'BEGIN{n=split(skip,a,"\n");for(i=1;i<=n;i++)old[a[i]]=1} $1=="local"&&!old[$2]{print (NF>=3 ? $2"="$3 : $2)}' $W/sessions.txt 2>/dev/null | tr '\n' ' ')
+R=$(awk -v skip="$retired_writers" 'BEGIN{n=split(skip,a,"\n");for(i=1;i<=n;i++)old[a[i]]=1} $1=="remote"&&!old[$2]{print (NF>=3 ? $2"="$3 : $2)}' $W/sessions.txt 2>/dev/null | tr '\n' ' ')
 if [ "${RECOVER:-}" = 1 ]; then
   [ -n "${L// }" ] && AUTO_RESTART_DAEMON=${AUTO_RESTART_DAEMON:-} RECOVERY_BACKOFF_SECONDS=${RECOVERY_BACKOFF_SECONDS:-} \
     RESTART_COOLDOWN_SECONDS=${RESTART_COOLDOWN_SECONDS:-} CONTINUE_PROMPT_FILE=${CONTINUE_PROMPT_FILE:-} \
@@ -40,16 +67,55 @@ fi
 if [ -n "${L// }" ]; then
   SUPERVISOR_RSS_CAP_MB=${SUPERVISOR_RSS_CAP_MB:-} node $K/recover.mjs --report $LOCAL_STATE_DIR local
   CODEX_MODEL=${CODEX_MODEL:-} CODEX_EFFORT=${CODEX_EFFORT:-} node $K/liveness.mjs ${LOCAL_STATE_DIR:?set LOCAL_STATE_DIR} ${=L} | sed 's/^/local /' >> $W/live.txt
+  node $K/../../fleet-orchestrator/scripts/skill-freshness.mjs watch-lines $LOCAL_STATE_DIR ${=L}
 fi
 if [ -n "${R// }" ]; then
   out=$(remote_node recover.mjs --report $REMOTE_STATE_DIR remote); echo "${out:-recovery remote unreadable}"
   out=$(remote_node liveness.mjs $REMOTE_STATE_DIR $R)
   if [ -n "$out" ]; then echo "$out" | sed 's/^/remote /' >> $W/live.txt
   else echo "session remote $REMOTE_HOST UNREACHABLE"; fi
+  remote_node skill-freshness.mjs watch-lines $REMOTE_STATE_DIR $R
 fi
-USAGE_HIGH_PERCENT=$HIGH node $K/ratelimit.mjs local 2>/dev/null
-[ "${CLAUDE_USAGE:-1}" = 0 ] || USAGE_HIGH_PERCENT=$HIGH CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} node $K/claude-usage.mjs $W local 2>/dev/null
-if [ -n "${REMOTE_HOST:-}" ]; then out=$(remote_node ratelimit.mjs remote); echo "${out:-codex-usage remote unreadable READFAIL}"; fi
+# Record a transport failure that happened before ratelimit.mjs could return its own failed reading.
+record_usage_readfail() {
+  local runtime=$1 machine=$2 source=$3 read_at line
+  read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  line="$runtime-usage $machine unreadable READFAIL read=$read_at source=$source"
+  jq -cn --arg runtime "$runtime" --arg machine "$machine" --arg source "$source" --arg readAt "$read_at" --arg line "$line" \
+    '{runtime:$runtime,machine:$machine,source:$source,status:"readfail",readAt:$readAt,line:$line}' | \
+    node $K/usage-state.mjs record-json $W >/dev/null
+  echo "$line"
+}
+# A Codex vibe or vibe-core update can leave vibe-core's hooks unapproved, and with them every vibe guard;
+# each machine's line appears once per installed version change and only when a hook needs approval.
+node $K/hook-approval.mjs local $W 2>/dev/null
+[ -n "${REMOTE_HOST:-}" ] && remote_node hook-approval.mjs remote $REMOTE_STATE_DIR/.fleet-monitor
+# Docker backing-disk free bytes per machine (docker-disk.mjs); a probe that answers nothing is still a line.
+out=$(node $K/docker-disk.mjs local 2>/dev/null); echo "${out:-docker-disk local UNREADABLE(probe failed)}"
+if [ -n "${REMOTE_HOST:-}" ]; then
+  out=$(remote_node docker-disk.mjs remote); echo "${out:-docker-disk remote UNREADABLE(no answer from $REMOTE_HOST)}"
+fi
+codex_json=$(USAGE_HIGH_PERCENT=$HIGH node $K/ratelimit.mjs local --json --source snapshot --work-dir $W 2>/dev/null)
+if [ -n "$codex_json" ]; then echo "$codex_json" | jq -r .line; else record_usage_readfail codex local snapshot; fi
+[ "${CLAUDE_USAGE:-1}" = 0 ] || USAGE_HIGH_PERCENT=$HIGH CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} CLAUDE_USAGE_TIMEOUT_SECONDS=${CLAUDE_USAGE_TIMEOUT_SECONDS:-} node $K/claude-usage.mjs $W local --source snapshot 2>/dev/null
+if [ -n "${REMOTE_HOST:-}" ]; then
+  remote_usage_dir=${REMOTE_FLEET_HOME:+$REMOTE_FLEET_HOME/programs/$FLEET_PROGRAM}; remote_usage_dir=${remote_usage_dir:-$REMOTE_STATE_DIR}
+  out=$(remote_node ratelimit.mjs remote --json --source snapshot --work-dir $remote_usage_dir)
+  if [ -n "$out" ]; then
+    print -r -- "$out" | node $K/usage-state.mjs record-json $W >/dev/null
+    print -r -- "$out" | jq -r .line
+  else record_usage_readfail codex remote snapshot; fi
+  # Each configured machine's Claude is read too, so a Claude writer can be routed to either machine.
+  if [ "${CLAUDE_USAGE:-1}" != 0 ]; then
+    out=$(remote_node claude-usage.mjs $remote_usage_dir remote --source snapshot --json)
+    if [ -n "$out" ] && print -r -- "$out" | jq -e .line >/dev/null 2>&1; then
+      print -r -- "$out" | jq -e .reading >/dev/null 2>&1 && print -r -- "$out" | jq -c .reading | node $K/usage-state.mjs record-json $W >/dev/null
+      print -r -- "$out" | jq -r .line
+    else record_usage_readfail claude remote snapshot; fi
+  fi
+fi
+# Stable flags only: the last-good time changes only after a successful read, so failed retries do not wake every tick.
+node $K/usage-state.mjs watch-lines $W 2>/dev/null
 if [ -n "${REQUESTS_DIR:-}" ]; then requests local ls -t $REQUESTS_DIR; fi
 if [ -n "${REMOTE_REQUESTS_DIR:-}" ]; then requests remote ssh -o ConnectTimeout=10 ${REMOTE_HOST:?set REMOTE_HOST} "ls -t $REMOTE_REQUESTS_DIR"; fi
 zsh $K/classify.sh $W/item-history.txt $STALL_SECONDS ${QUESTION_SECONDS:-900} < $W/live.txt
@@ -69,7 +135,7 @@ for r in ${=WATCH_NEW_PR_REPOS}; do
   echo "open-prs $r $(keep open-$r "$op")"
   mine=$(gh pr list -R $r --state open --author "${WATCH_PR_AUTHOR:-@me}" --json number --jq '.[].number' 2>/dev/null)
   for n in ${=op} ${(f)mine}; do
-    [[ $'\n'$others$'\n' == *$'\n'"$r $n"$'\n'* ]] && continue
+    [[ $'\n'$others$'\n' == *$'\n'"$r $n"$'\n'* || $'\n'$retired_prs$'\n' == *$'\n'"${(L)r} $n"$'\n'* ]] && continue
     grep -Eq "^$r $n( |\$)" $W/prs.txt || echo "$r $n" >> $W/prs.txt
   done
 done
@@ -90,7 +156,7 @@ THREADS='query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullR
 done_prs=()
 while read r n owner; do
   [ -z "$n" ] && continue
-  [[ $'\n'$others$'\n' == *$'\n'"$r $n"$'\n'* ]] && continue
+  [[ $'\n'$others$'\n' == *$'\n'"$r $n"$'\n'* || $'\n'$retired_prs$'\n' == *$'\n'"${(L)r} $n"$'\n'* ]] && continue
   st=$(gh pr view $n -R $r --json state,headRefOid,reviewDecision,mergeable --jq '"\(.state) \(.headRefOid[0:8]) \(.reviewDecision) \(.mergeable)"' 2>/dev/null); st=$(keep st-$r-$n "$st")
   m=${st##* }; k=$W/merge-${r//\//_}-$n.txt
   # GitHub reports UNKNOWN while it recomputes; keep the last known value so it does not flap.
@@ -109,7 +175,7 @@ while read r n owner; do
   if [ -z "$ck" ]; then ck=$(keep ck-$r-$n "")
   elif [[ "$ck" == *pending* ]]; then ck=$(keep ck-$r-$n "$(cat $kc 2>/dev/null) (running)")
   else echo "$ck" > $kc; ck=$(keep ck-$r-$n "$ck"); fi
-  blocked=; [[ ${st%% *} == OPEN && ${t:-0} -gt 0 ]] && blocked=" BLOCKED(unresolved threads)"
+  blocked=; [[ ${st%% *} == OPEN && ${t:-0} -gt 0 ]] && blocked=" BLOCKED(unresolved threads) ACTION(verify replies and resolve eligible threads)"
   # An open PR that needs its writer (threads, a conflict, a draft, a failed check) with no push for
   # STALE_PR_SECONDS is STALE-PR, however busy the writer looks: one sat 6 hours on 5 threads with no push.
   pu=$(gh pr view $n -R $r --json isDraft,commits --jq '"\(.isDraft) \(.commits[-1].commit.committedDate)"' 2>/dev/null); pu=$(keep pu-$r-$n "$pu")
@@ -123,4 +189,8 @@ while read r n owner; do
   [[ ${st%% *} == (MERGED|CLOSED) ]] && done_prs+=("$r $n")
   echo "pr $r#$n $st comments=$c reviews=$v inline=$i threads=$t checks=$ck$blocked$stale"
 done < $W/prs.txt
-for d in $done_prs; do grep -Ev "^$d( |\$)" $W/prs.txt > $W/prs.txt.tmp; mv $W/prs.txt.tmp $W/prs.txt; done
+for d in $done_prs; do
+  # Retain the identity before retiring it so settled closure can recheck the live PR.
+  grep -Fxq -- "$d" "$W/terminal-prs.txt" 2>/dev/null || print -r -- "$d" >> "$W/terminal-prs.txt" || exit 1
+  awk -v pr="$d" '$1 " " $2 != pr' "$W/prs.txt" > "$W/prs.txt.tmp" && mv "$W/prs.txt.tmp" "$W/prs.txt" || exit 1
+done

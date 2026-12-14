@@ -1,10 +1,11 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { childProblems, executedProblems, ticketProblems } from "./executed-check.mjs";
-import { makeHome, runNode } from "../../vibe/scripts/test-fixtures.mjs";
+import { git, makeHome, runNode } from "../../vibe/scripts/test-fixtures.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "executed-check.mjs");
 const MERGED = "2026-10-21T12:00:00Z";
@@ -29,7 +30,7 @@ test("EXECUTED needs the flag section first, a flag row or No flags, and a check
   assert.match(executedProblems(SECTION, "2026-10-21T14:00:00Z").join(), /before the last merge/);
 });
 
-test("the CLI exits 1 on a document missing the section", (t) => {
+test("the CLI records missing execution evidence in the selected worktree", (t) => {
   const home = makeHome("vibe-executed-check-");
   t.after(home.cleanup);
   const good = path.join(home.root, "good.md");
@@ -37,9 +38,19 @@ test("the CLI exits 1 on a document missing the section", (t) => {
   writeFileSync(good, SECTION);
   writeFileSync(bad, "# PRD\n\n## Problem\n");
   assert.equal(runNode(SCRIPT, ["--kind", "plan", "--file", good, "--last-merge", MERGED], home.home).status, 0);
-  const refused = runNode(SCRIPT, ["--kind", "plan", "--file", bad, "--last-merge", MERGED], home.home);
-  assert.equal(refused.status, 1);
+  const worktree = path.join(home.root, "worktree");
+  git(home.root, ["init", "--quiet", worktree], home.home);
+  const refused = runNode(SCRIPT, ["--worktree", worktree, "--kind", "plan", "--file", bad, "--last-merge", MERGED], home.home);
+  assert.match(readFileSync(path.join(worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8"), /EXECUTED_UNVERIFIED/);
+  assert.equal(refused.status, 0);
+  assertPolicyAdvisory(refused.stderr, "EXECUTED_UNVERIFIED", /./, /record the missing execution evidence/);
   assert.equal(refused.json.ok, false);
+
+  const inCheckout = path.join(worktree, "bad.md");
+  writeFileSync(inCheckout, "# PRD\n\n## Problem\n");
+  assert.equal(runNode(SCRIPT, ["--kind", "plan", "--file", inCheckout, "--last-merge", MERGED], home.home).status, 0);
+  const records = readFileSync(path.join(worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n");
+  assert.equal(records.length, 2, "both explicit and document-derived worktrees receive the advisory");
 });
 
 test("a PRD is executed only when every PRODUCES child is DONE or CANCELED", (t) => {
@@ -60,7 +71,7 @@ test("a PRD is executed only when every PRODUCES child is DONE or CANCELED", (t)
   assert.match(runNode(SCRIPT, args, home.home).json.error, /--kind prd needs --children/);
   assert.match(runNode(SCRIPT, ["--file", prd, "--last-merge", MERGED], home.home).json.error, /--kind plan, --kind prd or --kind ticket is required/);
   const refused = runNode(SCRIPT, [...args, "--children", open], home.home);
-  assert.equal(refused.status, 1);
+  assert.equal(refused.status, 0, refused.stderr);
   assert.deepEqual(refused.json.problems, ["child A-3 is IN_PROGRESS; a PRD is executed only when every PRODUCES child is DONE or CANCELED"]);
   assert.equal(runNode(SCRIPT, [...args, "--children", done], home.home).status, 0);
 });
@@ -93,10 +104,13 @@ test("a ticket is DONE only when every acceptance criterion is checked, followed
   writeFileSync(file, TICKET);
   assert.match(runNode(SCRIPT, ["--kind", "ticket", "--file", file], home.home).json.error, /--kind ticket needs --slug/);
   const refused = runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-12001"], home.home);
-  assert.equal(refused.status, 1);
+  assert.equal(refused.status, 0, refused.stderr);
   assert.equal(refused.json.problems.length, 1);
   writeFileSync(file, TICKET.replace("- [ ] Moves", "- [x] Moves"));
-  assert.equal(runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-77", "--prd", "PRD-5"], home.home).status, 1, "the exclusion names neither this ticket nor its PRD");
+  const wrongScope = runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-77", "--prd", "PRD-5"], home.home);
+  assert.equal(wrongScope.status, 0, wrongScope.stderr);
+  assert.match(wrongScope.json.problems.join("\n"), /is unchecked.*names ISS-77 or PRD-5/);
+  assertPolicyAdvisory(wrongScope.stderr, "EXECUTED_UNVERIFIED", /names ISS-77 or PRD-5/, /record the missing execution evidence/);
   assert.equal(runNode(SCRIPT, ["--kind", "ticket", "--file", file, "--slug", "ISS-12001"], home.home).status, 0);
 });
 

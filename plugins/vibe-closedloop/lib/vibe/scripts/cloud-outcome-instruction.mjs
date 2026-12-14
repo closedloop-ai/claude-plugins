@@ -1,0 +1,251 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { brotliCompressSync } from "node:zlib";
+import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
+import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
+import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
+import { redactSecrets } from "./cloud-redaction.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
+
+const SHA = /^[a-f0-9]{40}$/;
+const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
+const installedHost = () => cloudToolModules([HOST_MODULE], installedSource);
+
+export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
+
+/** Resolve reporter files only for validation. Some callers load this module without installing the reporter. */
+export function reporterFiles() {
+  return [...cloudToolModules([REPORTER_MODULE], installedSource).keys()];
+}
+
+/** The same typed outcome identity is used by the portable and checked-in reporter routes. */
+export function outcomeSpec(request,lanes,key,managedHost) {
+  return {
+    key,
+    commit: request.commit,
+    repository: request.repository,
+    names: lanes.map((l) => l.name),
+    combined: managedHost ? [] : lanes.flatMap((lane,index)=>lane.containerPnpm?[index]:[]),
+    probe: lanes.findIndex((l) => l.capabilityProbe),
+    frozen: lanes.flatMap((l, i) => (l.cloudFrozen ? [i] : [])),
+    artifact:outcomeArtifact(request) ? request.resultArtifact : null,
+  };
+}
+
+/**
+ * What the managed host runner needs to run the same shipped reporter itself after its lanes: only plain fields the
+ * plan's commit and lanes do not already carry, since the cloud agent copies the plan by hand.
+ */
+export function hostReporter(request, lanes, key) {
+  const { key: outcomeKey, repository, probe, frozen, artifact } = outcomeSpec(request, lanes, key, true);
+  return { files: reporterFiles(), key: outcomeKey, repository, probe, frozen, artifact };
+}
+
+/**
+ * The tooling commit that holds the installed reporter: the request's pinned runtime tool, else the commit Claude Code
+ * recorded when it installed this plugin's name and version (a Codex install of the same version has the same files).
+ * Null when neither exists; the in-cloud hash check refuses a commit whose reporter bytes differ.
+ */
+function reporterCommit(request, home) {
+  if (validTool(request.runtimeTool)) return request.runtimeTool.commit;
+  return commitUnderTest(request) ?? recordedCommit(home);
+}
+
+function recordedCommit(home = os.homedir()) {
+  let self;
+  try { self = pluginInstall(import.meta.url); } catch { return null; }
+  let registry;
+  try { registry = JSON.parse(readFileSync(path.join(home, ".claude", "plugins", "installed_plugins.json"), "utf8")); } catch { return null; }
+  const records = registry?.plugins?.[`${self.name}@${pluginMarketplace(self)}`];
+  const record = Array.isArray(records) ? records.find((entry) => entry?.version === self.version && SHA.test(entry?.gitCommitSha ?? "")) : null;
+  return record?.gitCommitSha ?? null;
+}
+
+/** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
+export function portableToolSources(request, _lanes, { home, legacyHost = false } = {}) {
+  const files = [...installedHost().keys()];
+  const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
+  const host = request.runtimeTool ?? (commit && { commit, ref: commit });
+  const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
+  return { host, reporter: { files: reporterFiles(), commit: reporter } };
+}
+
+const sourceHash = sources => createHash("sha256").update([...sources].join("")).digest("hex");
+
+/** Bind the planned files and batch protocol to the same revision the portable runner will fetch. */
+export function verifyPortableHost(request, lanes, candidate, inspect) {
+  const requested = lanes.filter(lane => !lane.prerequisite).length;
+  const pinned = request.runtimeTool !== undefined;
+  if (pinned && !validTool(candidate)) hostToolUnavailable(candidate, "a full commit and a refs/heads/ or refs/tags/ ref are required");
+  if (candidate) {
+    try {
+      const verified = inspect(candidate, read => {
+        const source = name => read(`${toolingRoot}/lib/vibe/scripts/${name}`);
+        const runner = source(HOST_MODULE);
+        const batch = supportsHostBatches(runner);
+        // A split request verifies its own single-lane files before launching.
+        if (pinned && requested > 1 && !batch) return { ...candidate, batch };
+        const sources = cloudToolModules([HOST_MODULE], name => name === HOST_MODULE ? runner : source(name));
+        if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
+        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
+      });
+      if (verified) return verified;
+    } catch (error) {
+      if (pinned) hostToolUnavailable(candidate, `the portable host files could not be read (${redactSecrets(error.message).slice(0, 220)})`);
+    }
+  }
+  const sources = installedHost();
+  const runner = sources.get(HOST_MODULE);
+  return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner),
+    files: [...sources.keys()], sha256: sourceHash(sources.values()) };
+}
+
+/** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
+function commitUnderTest(request, files = reporterFiles()) {
+  const commit = request.commit;
+  if (`https://github.com/${request.repository}.git` !== TOOL_REPO || !SHA.test(commit ?? "") || typeof request.worktree !== "string") return null;
+  const same = files.every((name) => {
+    const shown = spawnSync("git", ["-C", request.worktree, "show", `${commit}:${toolingRoot}/lib/vibe/scripts/${name}`], { timeout: 30_000 });
+    return shown.status === 0 && Buffer.compare(shown.stdout, readFileSync(new URL(name, import.meta.url))) === 0;
+  });
+  return same ? commit : null;
+}
+
+/**
+ * The reporter comes from its tooling commit by a short fetch the agent copies exactly, checked against the installed
+ * bytes. The inline payload (about 20 KB of base64) was one Sonnet could not copy, so a Desktop run whose five lanes
+ * all exited 0 returned no result (session cse_01H58iagT4c64SNRaKLqBbgw).
+ */
+function fetchedReporter(spec, commit) {
+  const root = toolingRoot + "/lib/vibe/scripts";
+  const modules = reporterFiles();
+  const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
+  const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
+  const files = modules.join(" ");
+  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && ` +
+    `for f in ${files}; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat ${files} | sha256sum | cut -c1-64)" = ${sha})`;
+  const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
+  return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
+}
+
+function portableReporter(spec) {
+  const { install, dir } = packedTools(reporterFiles(), "vibe-outcomes");
+  const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
+  return {install,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
+}
+
+function packedTools(files, prefix) {
+  const sources = Object.fromEntries(
+    files.map((name) => [name, readFileSync(new URL(name, import.meta.url), "utf8")]),
+  );
+  const encoded = brotliCompressSync(Buffer.from(JSON.stringify(sources))).toString("base64url");
+  const sha = createHash("sha256").update(encoded).digest("hex"),
+    dir = ".git/" + prefix + "-" + sha.slice(0, 16);
+  const install =
+    'const fs=require("node:fs"),h=require("node:crypto");const [dir,sha,data]=process.argv.slice(1);if(h.createHash("sha256").update(data).digest("hex")!==sha)process.exit(1);fs.mkdirSync(dir,{recursive:true,mode:448});for(const [name,body] of Object.entries(JSON.parse(require("node:zlib").brotliDecompressSync(Buffer.from(data,"base64url"))))){fs.writeFileSync(dir+"/"+name,body,{mode:384})}';
+  return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
+}
+
+/** Install the same host runner for portable direct lanes that need no specialized capability proof. */
+export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
+  const batches = hostLaneBatches(lanes, laneSeconds);
+  const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
+  const batched = batches.length > 1 || batches[0]?.length > 1 ||
+    (batches.length > 0 && recoverInterrupted);
+  const files = host?.files ?? [...installedHost().keys()];
+  const commit = host?.commit;
+  const root = toolingRoot + "/lib/vibe/scripts";
+  const target = commit ? ".git/vibe-validation-host-" + commit + ".mjs" : null;
+  const modules = files.slice(1);
+  const reads = modules.map(name => `git show ${commit}:${root}/${name} > .git/${name} && `).join("");
+  const prepare = commit
+    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
+    : null;
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath,
+    ...(batched ? { batches, batchKey: key } : {}) };
+  const inventory = "The runner executes these commands. Do not run them separately:\n" +
+    lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
+  if (prepare) return inventory + "\n\n" + cloudHostCommands(target, plan, [prepare], { hostSha: commit });
+  const packed = packedTools(files, "vibe-validation-host");
+  return inventory + "\n\n" + cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
+}
+
+/** Capability probe and Chromium preflight failures reach the run log as the last line. */
+const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, directly after the complete result line. It counts toward the 1,800 characters.`;
+
+/** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
+export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit) {
+  const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
+  requireOutcomeCapacity(lanes, artifact);
+  const failures = [
+    `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} or ${PUBLICATION_MARKER} suffix. This line is required in your final message and counts toward the 1,800 characters.`,
+    "Keep any supplemental VIBE_TEST_FAILURES line in the run log. It carries bounded lane failure lists and counts for inline outcomes.",
+  ];
+  // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
+  if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
+  else if ((managedHost || portable) && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
+  if (managedHost && !compact) return [
+    'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
+    artifact
+      ? `The managed runner runs the shipped reporter itself after its lanes. It pushes and verifies the authorized result branch. Read the verified result pointer or the ${PUBLICATION_MARKER} refusal or fallback from its output before you finish. Do not run a reporter yourself.`
+      : "The managed runner runs the shipped reporter itself after its lanes, and its first output line is the bounded machine record. Do not run a reporter yourself; keep that line in the run log by reading the runner's output.",
+    ...failures,
+  ].join("\n\n");
+  const spec = () => outcomeSpec(request,lanes,key,managedHost);
+  const commit = compact ? null : verifiedCommit === undefined ? reporterCommit(request) : verifiedCommit;
+  const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
+  // A workflow brief's runner writes every lane record itself (cloud-workflow-brief.mjs), so the agent is told to write none.
+  const records = compact ? [
+    "The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Only the shipped reporter may put redacted diagnostic excerpts in an outcome artifact.",
+    "Keep the results directory d you created before the first lane. Do not show its contents.",
+  ] : portable ? [
+    "Use the private directory from CLOUD_HOST_LANES as d. The runner writes each record and its streams. Do not write, replace or show them.",
+    'Preserve the runner’s "exitCode": null and "notRun" when it did not start a lane. The reporter selects and redacts any private "tail" and "diagnosis" fields.',
+  ] : [
+    'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
+    "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
+    "For each direct lane, redirect stdout and stderr into $d/<zero-based-index>.stdout and .stderr. Record the actual foreground exit in $d/<index>.json as JSON with the exact lane name and numeric exitCode (or null and notRun when it never executed). The managed host already writes these. A preflight that ran no lane can have empty channel files only alongside its recorded nonzero preflight or notRun outcome.",
+  ];
+  const reportPath = cloudRecipe.desktopPlaywrightReport;
+  const desktopReports = lanes.flatMap((lane, index) => reportPath && lane.cloudE2E && !lane.containerPnpm && /\btest:e2e\b/.test(lane.command)
+    ? [`If lane ${index} fails and creates ${reportPath}, copy that report immediately into "$d/${index}.playwright-0.json" using cp. Keep it private. The reporter publishes only bounded test names, first errors and counts.`] : []);
+  return [
+    ...records,
+    ...desktopReports,
+    ...(reporter.install ? ["Install the shipped machine reporter:", reporter.install] : []),
+    "After all foreground commands settle, invoke the reporter exactly once as its own Bash tool call. It checks the actual Git provenance and streams the private files. It emits one bounded machine record or writes the expressly authorized outcomes JSON.",
+    reporter.reporter,
+    ...(artifact
+      ? [
+          `Run the reporter command above before writing a summary. This command builds, pushes and verifies the result-only child commit on the authorized fresh branch. Wait for its output, including when lanes fail. Copy its verified result pointer or its ${PUBLICATION_MARKER} refusal or fallback. If Bash denies the reporter call, report that denial verbatim.`,
+        ]
+      : []),
+    ...failures,
+  ].join("\n\n");
+}
+
+/**
+ * How every lane runs: in the foreground, waited for, before the result. A worker that backgrounded its suites and
+ * ended its turn left a run with no result line. The Bash tool itself moves a call past 10 minutes to the background
+ * (session cse_0197q287ixBjhigT9MYgm8W7), and a worker that piped a lane into `tail` guessed its exit code
+ * (cse_0197q289Y6sUhyfYvqqRHVAn). The condensed run log cuts an assistant message at 2,000 characters, which cut
+ * off a result line that followed a long list of failing tests (cse_0197q287ixBjhigT9MYgm8W7).
+ */
+export const LANE_DISCIPLINE =
+  "Run every lane in the foreground and wait for it to exit, however long it takes: never " +
+  "background a command yourself, never hand a lane to a monitor or a later turn, and never end your turn before " +
+  "every lane has an exit code or a recorded reason it has none. Capture full output in a private file outside the checkout and print a compact status under 400 characters; read that file for redacted report parts. Give each lane's Bash call the 600000 ms timeout. The Bash " +
+  "tool stops waiting after 10 minutes and moves a longer command to the background itself: when it does that to a lane, " +
+  "keep waiting in this turn with a foreground `until` loop that checks whether the lane has exited and ends within one Bash " +
+  "call, repeated until it has, then take the exit code from that task's completion notification; never start the lane " +
+  "again. Never kill or restart a started lane or its runner. Report any killed or restarted lane as not-run, with the reason, even if another attempt exited successfully. Read each exit code from the command itself (`echo EXIT=$?` right after it, never after a pipe such as `| tail`) " +
+  "and never infer one from the output. A lane that never finished, or whose exit code you could not read, is reported " +
+  'with "exitCode": null and "notRun": the reason. Print the result line only after every lane has finished. In the private session evidence, ' +
+  "list every failing test of each failed lane by name, as its runner printed it. Your " +
+  "final message keeps the result line and any reporter-directed diagnostic lines under 1,800 characters: the run log keeps only the first 2,000 characters of a " +
+  "message. Keep detailed lane evidence in its private files; do not shorten or drop tails to fit.";

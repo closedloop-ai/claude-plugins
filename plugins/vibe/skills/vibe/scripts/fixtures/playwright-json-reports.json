@@ -1,0 +1,1818 @@
+{
+ "load": {
+  "config": {
+   "argv": [
+    "<home>/.nvm/versions/node/v24.22.1/bin/node",
+    "<project>/node_modules/@playwright/test/cli.js",
+    "test",
+    "--headed",
+    "--workers=1",
+    "load/"
+   ],
+   "configFile": "<project>/playwright.config.mjs",
+   "rootDir": "<project>",
+   "failOnFlakyTests": false,
+   "forbidOnly": false,
+   "fullyParallel": false,
+   "globalSetup": null,
+   "globalTeardown": null,
+   "globalTimeout": 0,
+   "grep": {},
+   "grepInvert": null,
+   "maxFailures": 0,
+   "metadata": {
+    "actualWorkers": 1
+   },
+   "preserveOutput": "always",
+   "projects": [
+    {
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "id": "",
+     "name": "",
+     "testDir": "<project>",
+     "testIgnore": [],
+     "testMatch": [
+      "/.*\\.spec\\.mjs/"
+     ],
+     "timeout": 300
+    }
+   ],
+   "filteredProjects": [
+    {
+     "grep": {},
+     "grepInvert": null,
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "name": "",
+     "testDir": "<project>",
+     "snapshotDir": "<project>",
+     "testIgnore": [],
+     "testMatch": {},
+     "timeout": 300,
+     "use": {
+      "headless": false
+     },
+     "dependencies": [],
+     "ignoreSnapshots": false,
+     "__projectId": ""
+    }
+   ],
+   "quiet": false,
+   "reporter": [
+    [
+     "json",
+     {
+      "outputFile": "results.json"
+     }
+    ]
+   ],
+   "reportSlowTests": {
+    "max": 5,
+    "threshold": 300000
+   },
+   "shard": null,
+   "tags": [],
+   "updateSnapshots": "default",
+   "updateSourceMethod": "patch",
+   "version": "1.65.0",
+   "workers": 1,
+   "webServer": null
+  },
+  "suites": [
+   {
+    "title": "load/load.spec.mjs",
+    "file": "load/load.spec.mjs",
+    "column": 0,
+    "line": 0,
+    "specs": [],
+    "suites": [
+     {
+      "title": "sessions",
+      "file": "load/load.spec.mjs",
+      "line": 3,
+      "column": 6,
+      "specs": [
+       {
+        "title": "lists the sessions",
+        "ok": true,
+        "tags": [],
+        "tests": [
+         {
+          "timeout": 300,
+          "annotations": [],
+          "expectedStatus": "passed",
+          "projectId": "",
+          "projectName": "",
+          "results": [
+           {
+            "workerIndex": 0,
+            "parallelIndex": 0,
+            "status": "passed",
+            "duration": 0,
+            "errors": [],
+            "stdout": [],
+            "stderr": [],
+            "retry": 0,
+            "startTime": "2026-12-01T22:31:02.125Z",
+            "annotations": [],
+            "attachments": []
+           }
+          ],
+          "status": "expected"
+         }
+        ],
+        "id": "ae0d4f929aba1bee1bff-af62acb11fd8798c2848",
+        "file": "load/load.spec.mjs",
+        "line": 4,
+        "column": 3
+       },
+       {
+        "title": "loads under contention",
+        "ok": false,
+        "tags": [],
+        "tests": [
+         {
+          "timeout": 300,
+          "annotations": [],
+          "expectedStatus": "passed",
+          "projectId": "",
+          "projectName": "",
+          "results": [
+           {
+            "workerIndex": 0,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 303,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+            },
+            "errors": [
+             {
+              "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 0,
+            "startTime": "2026-12-01T22:31:02.144Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/load-load-sessions-loads-under-contention/error-context.md"
+             }
+            ]
+           },
+           {
+            "workerIndex": 1,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 302,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+            },
+            "errors": [
+             {
+              "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 1,
+            "startTime": "2026-12-01T22:31:02.775Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/load-load-sessions-loads-under-contention-retry1/error-context.md"
+             }
+            ]
+           }
+          ],
+          "status": "unexpected"
+         }
+        ],
+        "id": "ae0d4f929aba1bee1bff-a73066a8e2f2ebd9cfa7",
+        "file": "load/load.spec.mjs",
+        "line": 5,
+        "column": 3
+       },
+       {
+        "title": "opens a session",
+        "ok": true,
+        "tags": [],
+        "tests": [
+         {
+          "timeout": 300,
+          "annotations": [],
+          "expectedStatus": "passed",
+          "projectId": "",
+          "projectName": "",
+          "results": [
+           {
+            "workerIndex": 2,
+            "parallelIndex": 0,
+            "status": "passed",
+            "duration": 1,
+            "errors": [],
+            "stdout": [],
+            "stderr": [],
+            "retry": 0,
+            "startTime": "2026-12-01T22:31:03.427Z",
+            "annotations": [],
+            "attachments": []
+           }
+          ],
+          "status": "expected"
+         }
+        ],
+        "id": "ae0d4f929aba1bee1bff-1a9cbc49f09757d81266",
+        "file": "load/load.spec.mjs",
+        "line": 6,
+        "column": 3
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "errors": [],
+  "stats": {
+   "startTime": "2026-12-01T22:31:01.697Z",
+   "duration": 1761.991,
+   "expected": 2,
+   "skipped": 0,
+   "unexpected": 1,
+   "flaky": 0
+  }
+ },
+ "flaky": {
+  "config": {
+   "argv": [
+    "<home>/.nvm/versions/node/v24.22.1/bin/node",
+    "<project>/node_modules/@playwright/test/cli.js",
+    "test",
+    "--headed",
+    "--workers=1",
+    "flaky/"
+   ],
+   "configFile": "<project>/playwright.config.mjs",
+   "rootDir": "<project>",
+   "failOnFlakyTests": false,
+   "forbidOnly": false,
+   "fullyParallel": false,
+   "globalSetup": null,
+   "globalTeardown": null,
+   "globalTimeout": 0,
+   "grep": {},
+   "grepInvert": null,
+   "maxFailures": 0,
+   "metadata": {
+    "actualWorkers": 1
+   },
+   "preserveOutput": "always",
+   "projects": [
+    {
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "id": "",
+     "name": "",
+     "testDir": "<project>",
+     "testIgnore": [],
+     "testMatch": [
+      "/.*\\.spec\\.mjs/"
+     ],
+     "timeout": 300
+    }
+   ],
+   "filteredProjects": [
+    {
+     "grep": {},
+     "grepInvert": null,
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "name": "",
+     "testDir": "<project>",
+     "snapshotDir": "<project>",
+     "testIgnore": [],
+     "testMatch": {},
+     "timeout": 300,
+     "use": {
+      "headless": false
+     },
+     "dependencies": [],
+     "ignoreSnapshots": false,
+     "__projectId": ""
+    }
+   ],
+   "quiet": false,
+   "reporter": [
+    [
+     "json",
+     {
+      "outputFile": "results.json"
+     }
+    ]
+   ],
+   "reportSlowTests": {
+    "max": 5,
+    "threshold": 300000
+   },
+   "shard": null,
+   "tags": [],
+   "updateSnapshots": "default",
+   "updateSourceMethod": "patch",
+   "version": "1.65.0",
+   "workers": 1,
+   "webServer": null
+  },
+  "suites": [
+   {
+    "title": "flaky/flaky.spec.mjs",
+    "file": "flaky/flaky.spec.mjs",
+    "column": 0,
+    "line": 0,
+    "specs": [
+     {
+      "title": "times out once, then passes",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 0,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 304,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:31:04.318Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/flaky-flaky-times-out-once-then-passes/error-context.md"
+           }
+          ]
+         },
+         {
+          "workerIndex": 1,
+          "parallelIndex": 0,
+          "status": "passed",
+          "duration": 1,
+          "errors": [],
+          "stdout": [],
+          "stderr": [],
+          "retry": 1,
+          "startTime": "2026-12-01T22:31:04.972Z",
+          "annotations": [],
+          "attachments": []
+         }
+        ],
+        "status": "flaky"
+       }
+      ],
+      "id": "fcf6df483b147b8f37d0-8fe0a402c8d1f5233257",
+      "file": "flaky/flaky.spec.mjs",
+      "line": 3,
+      "column": 1
+     },
+     {
+      "title": "loads under contention",
+      "ok": false,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 1,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 302,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:31:04.993Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/flaky-flaky-loads-under-contention/error-context.md"
+           }
+          ]
+         },
+         {
+          "workerIndex": 2,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 303,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 1,
+          "startTime": "2026-12-01T22:31:05.632Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/flaky-flaky-loads-under-contention-retry1/error-context.md"
+           }
+          ]
+         }
+        ],
+        "status": "unexpected"
+       }
+      ],
+      "id": "fcf6df483b147b8f37d0-70016d5f604b6e3fae5f",
+      "file": "flaky/flaky.spec.mjs",
+      "line": 4,
+      "column": 1
+     },
+     {
+      "title": "passes",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 3,
+          "parallelIndex": 0,
+          "status": "passed",
+          "duration": 1,
+          "errors": [],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:31:06.317Z",
+          "annotations": [],
+          "attachments": []
+         }
+        ],
+        "status": "expected"
+       }
+      ],
+      "id": "fcf6df483b147b8f37d0-b5e58c2080badde0216b",
+      "file": "flaky/flaky.spec.mjs",
+      "line": 5,
+      "column": 1
+     }
+    ]
+   }
+  ],
+  "errors": [],
+  "stats": {
+   "startTime": "2026-12-01T22:31:03.877Z",
+   "duration": 2472.7709999999997,
+   "expected": 1,
+   "skipped": 0,
+   "unexpected": 1,
+   "flaky": 1
+  }
+ },
+ "teardown": {
+  "config": {
+   "argv": [
+    "<home>/.nvm/versions/node/v24.22.1/bin/node",
+    "<project>/node_modules/@playwright/test/cli.js",
+    "test",
+    "--headed",
+    "--workers=1",
+    "teardown/"
+   ],
+   "configFile": "<project>/playwright.config.mjs",
+   "rootDir": "<project>",
+   "failOnFlakyTests": false,
+   "forbidOnly": false,
+   "fullyParallel": false,
+   "globalSetup": null,
+   "globalTeardown": null,
+   "globalTimeout": 0,
+   "grep": {},
+   "grepInvert": null,
+   "maxFailures": 0,
+   "metadata": {
+    "actualWorkers": 1
+   },
+   "preserveOutput": "always",
+   "projects": [
+    {
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "id": "",
+     "name": "",
+     "testDir": "<project>",
+     "testIgnore": [],
+     "testMatch": [
+      "/.*\\.spec\\.mjs/"
+     ],
+     "timeout": 300
+    }
+   ],
+   "filteredProjects": [
+    {
+     "grep": {},
+     "grepInvert": null,
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "name": "",
+     "testDir": "<project>",
+     "snapshotDir": "<project>",
+     "testIgnore": [],
+     "testMatch": {},
+     "timeout": 300,
+     "use": {
+      "headless": false
+     },
+     "dependencies": [],
+     "ignoreSnapshots": false,
+     "__projectId": ""
+    }
+   ],
+   "quiet": false,
+   "reporter": [
+    [
+     "json",
+     {
+      "outputFile": "results.json"
+     }
+    ]
+   ],
+   "reportSlowTests": {
+    "max": 5,
+    "threshold": 300000
+   },
+   "shard": null,
+   "tags": [],
+   "updateSnapshots": "default",
+   "updateSourceMethod": "patch",
+   "version": "1.65.0",
+   "workers": 1,
+   "webServer": null
+  },
+  "suites": [
+   {
+    "title": "teardown/teardown.spec.mjs",
+    "file": "teardown/teardown.spec.mjs",
+    "column": 0,
+    "line": 0,
+    "specs": [
+     {
+      "title": "passes",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 0,
+          "parallelIndex": 0,
+          "status": "passed",
+          "duration": 1,
+          "errors": [],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:31:07.166Z",
+          "annotations": [],
+          "attachments": []
+         }
+        ],
+        "status": "expected"
+       }
+      ],
+      "id": "4df80b989d7dd77f0bf2-c93139f2d7940411a9b0",
+      "file": "teardown/teardown.spec.mjs",
+      "line": 7,
+      "column": 1
+     },
+     {
+      "title": "a fixture's teardown failed",
+      "ok": false,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 4,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 307,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           },
+           {
+            "location": {
+             "file": "<project>/teardown/teardown.spec.mjs",
+             "column": 100,
+             "line": 5
+            },
+            "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"closed\"\u001b[39m\nReceived: \u001b[31m\"left open\"\u001b[39m\n\n  3 |\n  4 | const slow = () => new Promise((resolve) => setTimeout(resolve, 5000));\n> 5 | const test = base.extend({ session: async ({}, use) => { await use(\"session\"); expect(\"left open\").toBe(\"closed\"); } });\n    |                                                                                                    ^\n  6 |\n  7 | test(\"passes\", () => {});\n  8 | test.describe(\"after each\", () => {\n    at Object.session (<project>/teardown/teardown.spec.mjs:5:100)"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:31:09.806Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/teardown-teardown-a-fixture-s-teardown-failed/error-context.md"
+           }
+          ]
+         },
+         {
+          "workerIndex": 5,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 306,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           },
+           {
+            "location": {
+             "file": "<project>/teardown/teardown.spec.mjs",
+             "column": 100,
+             "line": 5
+            },
+            "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"closed\"\u001b[39m\nReceived: \u001b[31m\"left open\"\u001b[39m\n\n  3 |\n  4 | const slow = () => new Promise((resolve) => setTimeout(resolve, 5000));\n> 5 | const test = base.extend({ session: async ({}, use) => { await use(\"session\"); expect(\"left open\").toBe(\"closed\"); } });\n    |                                                                                                    ^\n  6 |\n  7 | test(\"passes\", () => {});\n  8 | test.describe(\"after each\", () => {\n    at Object.session (<project>/teardown/teardown.spec.mjs:5:100)"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 1,
+          "startTime": "2026-12-01T22:31:10.452Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/teardown-teardown-a-fixture-s-teardown-failed-retry1/error-context.md"
+           }
+          ]
+         }
+        ],
+        "status": "unexpected"
+       }
+      ],
+      "id": "4df80b989d7dd77f0bf2-4b6dbf9d46ba9cd9663c",
+      "file": "teardown/teardown.spec.mjs",
+      "line": 16,
+      "column": 1
+     },
+     {
+      "title": "a request was cut off",
+      "ok": false,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 8,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 306,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           },
+           {
+            "location": {
+             "file": "<project>/teardown/teardown.spec.mjs",
+             "column": 23,
+             "line": 24
+            },
+            "message": "Error: apiRequestContext.get: Request context disposed.\nCall log:\n\u001b[2m  - \u2192 GET http://127.0.0.1:62447/\u001b[22m\n\u001b[2m    - user-agent: Playwright/1.65.0 (arm64; macOS 27.0) node/24.22\u001b[22m\n\u001b[2m    - accept: */*\u001b[22m\n\u001b[2m    - accept-encoding: gzip,deflate,br\u001b[22m\n\n\n  22 |   const server = createServer(() => {}).listen(0, \"127.0.0.1\");\n  23 |   await new Promise((resolve) => server.once(\"listening\", resolve));\n> 24 |   try { await request.get(`http://127.0.0.1:${server.address().port}/`); } finally { server.closeAllConnections(); server.close(); }\n     |                       ^\n  25 | });\n  26 |\n    at <project>/teardown/teardown.spec.mjs:24:23"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:31:12.396Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/teardown-teardown-a-request-was-cut-off/error-context.md"
+           }
+          ]
+         },
+         {
+          "workerIndex": 9,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 304,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           },
+           {
+            "location": {
+             "file": "<project>/teardown/teardown.spec.mjs",
+             "column": 23,
+             "line": 24
+            },
+            "message": "Error: apiRequestContext.get: Request context disposed.\nCall log:\n\u001b[2m  - \u2192 GET http://127.0.0.1:62454/\u001b[22m\n\u001b[2m    - user-agent: Playwright/1.65.0 (arm64; macOS 27.0) node/24.22\u001b[22m\n\u001b[2m    - accept: */*\u001b[22m\n\u001b[2m    - accept-encoding: gzip,deflate,br\u001b[22m\n\n\n  22 |   const server = createServer(() => {}).listen(0, \"127.0.0.1\");\n  23 |   await new Promise((resolve) => server.once(\"listening\", resolve));\n> 24 |   try { await request.get(`http://127.0.0.1:${server.address().port}/`); } finally { server.closeAllConnections(); server.close(); }\n     |                       ^\n  25 | });\n  26 |\n    at <project>/teardown/teardown.spec.mjs:24:23"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 1,
+          "startTime": "2026-12-01T22:31:13.048Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/teardown-teardown-a-request-was-cut-off-retry1/error-context.md"
+           }
+          ]
+         }
+        ],
+        "status": "unexpected"
+       }
+      ],
+      "id": "4df80b989d7dd77f0bf2-e31b0001a58ffb4db680",
+      "file": "teardown/teardown.spec.mjs",
+      "line": 21,
+      "column": 1
+     }
+    ],
+    "suites": [
+     {
+      "title": "after each",
+      "file": "teardown/teardown.spec.mjs",
+      "line": 8,
+      "column": 6,
+      "specs": [
+       {
+        "title": "a hook's assertion failed",
+        "ok": false,
+        "tags": [],
+        "tests": [
+         {
+          "timeout": 300,
+          "annotations": [],
+          "expectedStatus": "passed",
+          "projectId": "",
+          "projectName": "",
+          "results": [
+           {
+            "workerIndex": 0,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 307,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+            },
+            "errors": [
+             {
+              "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+             },
+             {
+              "location": {
+               "file": "<project>/teardown/teardown.spec.mjs",
+               "column": 46,
+               "line": 9
+              },
+              "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"closed\"\u001b[39m\nReceived: \u001b[31m\"left open\"\u001b[39m\n\n   7 | test(\"passes\", () => {});\n   8 | test.describe(\"after each\", () => {\n>  9 |   test.afterEach(() => { expect(\"left open\").toBe(\"closed\"); });\n     |                                              ^\n  10 |   test(\"a hook's assertion failed\", slow);\n  11 | });\n  12 | test.describe(\"after all\", () => {\n    at <project>/teardown/teardown.spec.mjs:9:46"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 0,
+            "startTime": "2026-12-01T22:31:07.186Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-after-each-a-hook-s-assertion-failed/error-context.md"
+             }
+            ]
+           },
+           {
+            "workerIndex": 1,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 306,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+            },
+            "errors": [
+             {
+              "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+             },
+             {
+              "location": {
+               "file": "<project>/teardown/teardown.spec.mjs",
+               "column": 46,
+               "line": 9
+              },
+              "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"closed\"\u001b[39m\nReceived: \u001b[31m\"left open\"\u001b[39m\n\n   7 | test(\"passes\", () => {});\n   8 | test.describe(\"after each\", () => {\n>  9 |   test.afterEach(() => { expect(\"left open\").toBe(\"closed\"); });\n     |                                              ^\n  10 |   test(\"a hook's assertion failed\", slow);\n  11 | });\n  12 | test.describe(\"after all\", () => {\n    at <project>/teardown/teardown.spec.mjs:9:46"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 1,
+            "startTime": "2026-12-01T22:31:07.826Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-after-each-a-hook-s-assertion-failed-retry1/error-context.md"
+             }
+            ]
+           }
+          ],
+          "status": "unexpected"
+         }
+        ],
+        "id": "4df80b989d7dd77f0bf2-0d52bc897b8aa1537a67",
+        "file": "teardown/teardown.spec.mjs",
+        "line": 10,
+        "column": 3
+       }
+      ]
+     },
+     {
+      "title": "after all",
+      "file": "teardown/teardown.spec.mjs",
+      "line": 12,
+      "column": 6,
+      "specs": [
+       {
+        "title": "the last hook's assertion failed",
+        "ok": false,
+        "tags": [],
+        "tests": [
+         {
+          "timeout": 300,
+          "annotations": [],
+          "expectedStatus": "passed",
+          "projectId": "",
+          "projectName": "",
+          "results": [
+           {
+            "workerIndex": 2,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 302,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+            },
+            "errors": [
+             {
+              "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+             },
+             {
+              "location": {
+               "file": "<project>/teardown/teardown.spec.mjs",
+               "column": 45,
+               "line": 13
+              },
+              "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"closed\"\u001b[39m\nReceived: \u001b[31m\"left open\"\u001b[39m\n\n  11 | });\n  12 | test.describe(\"after all\", () => {\n> 13 |   test.afterAll(() => { expect(\"left open\").toBe(\"closed\"); });\n     |                                             ^\n  14 |   test(\"the last hook's assertion failed\", slow);\n  15 | });\n  16 | test(\"a fixture's teardown failed\", async ({ session }) => { await slow(session); });\n    at <project>/teardown/teardown.spec.mjs:13:45"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 0,
+            "startTime": "2026-12-01T22:31:08.481Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-after-all-the-last-hook-s-assertion-failed/error-context.md"
+             },
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-after-all-the-last-hook-s-assertion-failed/error-context.md"
+             }
+            ]
+           },
+           {
+            "workerIndex": 3,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 302,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+            },
+            "errors": [
+             {
+              "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+             },
+             {
+              "location": {
+               "file": "<project>/teardown/teardown.spec.mjs",
+               "column": 45,
+               "line": 13
+              },
+              "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"closed\"\u001b[39m\nReceived: \u001b[31m\"left open\"\u001b[39m\n\n  11 | });\n  12 | test.describe(\"after all\", () => {\n> 13 |   test.afterAll(() => { expect(\"left open\").toBe(\"closed\"); });\n     |                                             ^\n  14 |   test(\"the last hook's assertion failed\", slow);\n  15 | });\n  16 | test(\"a fixture's teardown failed\", async ({ session }) => { await slow(session); });\n    at <project>/teardown/teardown.spec.mjs:13:45"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 1,
+            "startTime": "2026-12-01T22:31:09.141Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-after-all-the-last-hook-s-assertion-failed-retry1/error-context.md"
+             },
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-after-all-the-last-hook-s-assertion-failed-retry1/error-context.md"
+             }
+            ]
+           }
+          ],
+          "status": "unexpected"
+         }
+        ],
+        "id": "4df80b989d7dd77f0bf2-4ea7a5371c170d14c8d5",
+        "file": "teardown/teardown.spec.mjs",
+        "line": 14,
+        "column": 3
+       }
+      ]
+     },
+     {
+      "title": "before each",
+      "file": "teardown/teardown.spec.mjs",
+      "line": 17,
+      "column": 6,
+      "specs": [
+       {
+        "title": "a hook timed out",
+        "ok": false,
+        "tags": [],
+        "tests": [
+         {
+          "timeout": 300,
+          "annotations": [],
+          "expectedStatus": "passed",
+          "projectId": "",
+          "projectName": "",
+          "results": [
+           {
+            "workerIndex": 6,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 305,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded while running \"beforeEach\" hook.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded while running \"beforeEach\" hook.\u001b[39m\n    at <project>/teardown/teardown.spec.mjs:18:8",
+             "location": {
+              "file": "<project>/teardown/teardown.spec.mjs",
+              "column": 8,
+              "line": 18
+             },
+             "snippet": " \u001b[90m 16 |\u001b[39m test(\u001b[32m\"a fixture's teardown failed\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ session }) \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m slow(session)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 17 |\u001b[39m test\u001b[33m.\u001b[39mdescribe(\u001b[32m\"before each\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 18 |\u001b[39m   test\u001b[33m.\u001b[39mbeforeEach(slow)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 19 |\u001b[39m   test(\u001b[32m\"a hook timed out\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n \u001b[90m 20 |\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 21 |\u001b[39m test(\u001b[32m\"a request was cut off\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ request }) \u001b[33m=>\u001b[39m {"
+            },
+            "errors": [
+             {
+              "location": {
+               "file": "<project>/teardown/teardown.spec.mjs",
+               "column": 8,
+               "line": 18
+              },
+              "message": "\u001b[31mTest timeout of 300ms exceeded while running \"beforeEach\" hook.\u001b[39m\n\n  16 | test(\"a fixture's teardown failed\", async ({ session }) => { await slow(session); });\n  17 | test.describe(\"before each\", () => {\n> 18 |   test.beforeEach(slow);\n     |        ^\n  19 |   test(\"a hook timed out\", () => {});\n  20 | });\n  21 | test(\"a request was cut off\", async ({ request }) => {\n    at <project>/teardown/teardown.spec.mjs:18:8"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 0,
+            "startTime": "2026-12-01T22:31:11.105Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-before-each-a-hook-timed-out/error-context.md"
+             }
+            ],
+            "errorLocation": {
+             "file": "<project>/teardown/teardown.spec.mjs",
+             "column": 8,
+             "line": 18
+            }
+           },
+           {
+            "workerIndex": 7,
+            "parallelIndex": 0,
+            "status": "timedOut",
+            "duration": 302,
+            "error": {
+             "message": "\u001b[31mTest timeout of 300ms exceeded while running \"beforeEach\" hook.\u001b[39m",
+             "stack": "\u001b[31mTest timeout of 300ms exceeded while running \"beforeEach\" hook.\u001b[39m\n    at <project>/teardown/teardown.spec.mjs:18:8",
+             "location": {
+              "file": "<project>/teardown/teardown.spec.mjs",
+              "column": 8,
+              "line": 18
+             },
+             "snippet": " \u001b[90m 16 |\u001b[39m test(\u001b[32m\"a fixture's teardown failed\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ session }) \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m slow(session)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 17 |\u001b[39m test\u001b[33m.\u001b[39mdescribe(\u001b[32m\"before each\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 18 |\u001b[39m   test\u001b[33m.\u001b[39mbeforeEach(slow)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m        \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 19 |\u001b[39m   test(\u001b[32m\"a hook timed out\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n \u001b[90m 20 |\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 21 |\u001b[39m test(\u001b[32m\"a request was cut off\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ request }) \u001b[33m=>\u001b[39m {"
+            },
+            "errors": [
+             {
+              "location": {
+               "file": "<project>/teardown/teardown.spec.mjs",
+               "column": 8,
+               "line": 18
+              },
+              "message": "\u001b[31mTest timeout of 300ms exceeded while running \"beforeEach\" hook.\u001b[39m\n\n  16 | test(\"a fixture's teardown failed\", async ({ session }) => { await slow(session); });\n  17 | test.describe(\"before each\", () => {\n> 18 |   test.beforeEach(slow);\n     |        ^\n  19 |   test(\"a hook timed out\", () => {});\n  20 | });\n  21 | test(\"a request was cut off\", async ({ request }) => {\n    at <project>/teardown/teardown.spec.mjs:18:8"
+             }
+            ],
+            "stdout": [],
+            "stderr": [],
+            "retry": 1,
+            "startTime": "2026-12-01T22:31:11.752Z",
+            "annotations": [],
+            "attachments": [
+             {
+              "name": "error-context",
+              "contentType": "text/markdown",
+              "path": "<project>/test-results/teardown-teardown-before-each-a-hook-timed-out-retry1/error-context.md"
+             }
+            ],
+            "errorLocation": {
+             "file": "<project>/teardown/teardown.spec.mjs",
+             "column": 8,
+             "line": 18
+            }
+           }
+          ],
+          "status": "unexpected"
+         }
+        ],
+        "id": "4df80b989d7dd77f0bf2-32370ec8929008897256",
+        "file": "teardown/teardown.spec.mjs",
+        "line": 19,
+        "column": 3
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "errors": [],
+  "stats": {
+   "startTime": "2026-12-01T22:31:06.734Z",
+   "duration": 6650.866,
+   "expected": 1,
+   "skipped": 0,
+   "unexpected": 5,
+   "flaky": 0
+  }
+ },
+ "skip": {
+  "config": {
+   "argv": [
+    "<home>/.nvm/versions/node/v24.22.1/bin/node",
+    "<project>/node_modules/@playwright/test/cli.js",
+    "test",
+    "--headed",
+    "--workers=1",
+    "skip/"
+   ],
+   "configFile": "<project>/playwright.config.mjs",
+   "rootDir": "<project>",
+   "failOnFlakyTests": false,
+   "forbidOnly": false,
+   "fullyParallel": false,
+   "globalSetup": null,
+   "globalTeardown": null,
+   "globalTimeout": 0,
+   "grep": {},
+   "grepInvert": null,
+   "maxFailures": 0,
+   "metadata": {
+    "actualWorkers": 1
+   },
+   "preserveOutput": "always",
+   "projects": [
+    {
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "id": "",
+     "name": "",
+     "testDir": "<project>",
+     "testIgnore": [],
+     "testMatch": [
+      "/.*\\.spec\\.mjs/"
+     ],
+     "timeout": 300
+    }
+   ],
+   "filteredProjects": [
+    {
+     "grep": {},
+     "grepInvert": null,
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "name": "",
+     "testDir": "<project>",
+     "snapshotDir": "<project>",
+     "testIgnore": [],
+     "testMatch": {},
+     "timeout": 300,
+     "use": {
+      "headless": false
+     },
+     "dependencies": [],
+     "ignoreSnapshots": false,
+     "__projectId": ""
+    }
+   ],
+   "quiet": false,
+   "reporter": [
+    [
+     "json",
+     {
+      "outputFile": "results.json"
+     }
+    ]
+   ],
+   "reportSlowTests": {
+    "max": 5,
+    "threshold": 300000
+   },
+   "shard": null,
+   "tags": [],
+   "updateSnapshots": "default",
+   "updateSourceMethod": "patch",
+   "version": "1.65.0",
+   "workers": 1,
+   "webServer": null
+  },
+  "suites": [
+   {
+    "title": "skip/skip.spec.mjs",
+    "file": "skip/skip.spec.mjs",
+    "column": 0,
+    "line": 0,
+    "specs": [
+     {
+      "title": "is declared skipped",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [
+         {
+          "type": "skip",
+          "location": {
+           "file": "<project>/skip/skip.spec.mjs",
+           "line": 3,
+           "column": 6
+          }
+         }
+        ],
+        "expectedStatus": "skipped",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 0,
+          "parallelIndex": 0,
+          "status": "skipped",
+          "duration": 0,
+          "errors": [],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:08:39.336Z",
+          "annotations": [
+           {
+            "type": "skip",
+            "location": {
+             "file": "<project>/skip/skip.spec.mjs",
+             "line": 3,
+             "column": 6
+            }
+           }
+          ],
+          "attachments": []
+         }
+        ],
+        "status": "skipped"
+       }
+      ],
+      "id": "881e22041018f3e18388-8c0dda0f1cbe8336997f",
+      "file": "skip/skip.spec.mjs",
+      "line": 3,
+      "column": 6
+     },
+     {
+      "title": "fails, then times out",
+      "ok": false,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 0,
+          "parallelIndex": 0,
+          "status": "failed",
+          "duration": 1,
+          "error": {
+           "message": "Error: wrong",
+           "stack": "Error: wrong\n    at <project>/skip/skip.spec.mjs:4:81",
+           "location": {
+            "file": "<project>/skip/skip.spec.mjs",
+            "column": 81,
+            "line": 4
+           },
+           "snippet": " \u001b[90m 2 |\u001b[39m\n \u001b[90m 3 |\u001b[39m test\u001b[33m.\u001b[39mskip(\u001b[32m\"is declared skipped\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 4 |\u001b[39m test(\u001b[32m\"fails, then times out\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({}\u001b[33m,\u001b[39m info) \u001b[33m=>\u001b[39m { \u001b[36mif\u001b[39m (info\u001b[33m.\u001b[39mretry \u001b[33m===\u001b[39m \u001b[35m0\u001b[39m) \u001b[36mthrow\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mError\u001b[39m(\u001b[32m\"wrong\"\u001b[39m)\u001b[33m;\u001b[39m \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((resolve) \u001b[33m=>\u001b[39m setTimeout(resolve\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                                                                 \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 5 |\u001b[39m test(\u001b[32m\"passes\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n \u001b[90m 6 |\u001b[39m"
+          },
+          "errors": [
+           {
+            "location": {
+             "file": "<project>/skip/skip.spec.mjs",
+             "column": 81,
+             "line": 4
+            },
+            "message": "Error: wrong\n\n  2 |\n  3 | test.skip(\"is declared skipped\", () => {});\n> 4 | test(\"fails, then times out\", async ({}, info) => { if (info.retry === 0) throw new Error(\"wrong\"); await new Promise((resolve) => setTimeout(resolve, 5000)); });\n    |                                                                                 ^\n  5 | test(\"passes\", () => {});\n  6 |\n    at <project>/skip/skip.spec.mjs:4:81"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:08:39.336Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/skip-skip-fails-then-times-out/error-context.md"
+           }
+          ],
+          "errorLocation": {
+           "file": "<project>/skip/skip.spec.mjs",
+           "column": 81,
+           "line": 4
+          }
+         },
+         {
+          "workerIndex": 1,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 304,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 1,
+          "startTime": "2026-12-01T22:08:39.681Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/skip-skip-fails-then-times-out-retry1/error-context.md"
+           }
+          ]
+         }
+        ],
+        "status": "unexpected"
+       }
+      ],
+      "id": "881e22041018f3e18388-fa1f8e4fe9a919660389",
+      "file": "skip/skip.spec.mjs",
+      "line": 4,
+      "column": 1
+     },
+     {
+      "title": "passes",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 2,
+          "parallelIndex": 0,
+          "status": "passed",
+          "duration": 1,
+          "errors": [],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:08:40.350Z",
+          "annotations": [],
+          "attachments": []
+         }
+        ],
+        "status": "expected"
+       }
+      ],
+      "id": "881e22041018f3e18388-8337038c9b0b11f393eb",
+      "file": "skip/skip.spec.mjs",
+      "line": 5,
+      "column": 1
+     }
+    ]
+   }
+  ],
+  "errors": [],
+  "stats": {
+   "startTime": "2026-12-01T22:08:38.896Z",
+   "duration": 1484.06,
+   "expected": 1,
+   "skipped": 1,
+   "unexpected": 1,
+   "flaky": 0
+  }
+ },
+ "partial": {
+  "config": {
+   "argv": [
+    "<home>/.nvm/versions/node/v24.22.1/bin/node",
+    "<project>/node_modules/@playwright/test/cli.js",
+    "test",
+    "--headed",
+    "--workers=1",
+    "-x",
+    "partial/"
+   ],
+   "configFile": "<project>/playwright.config.mjs",
+   "rootDir": "<project>",
+   "failOnFlakyTests": false,
+   "forbidOnly": false,
+   "fullyParallel": false,
+   "globalSetup": null,
+   "globalTeardown": null,
+   "globalTimeout": 0,
+   "grep": {},
+   "grepInvert": null,
+   "maxFailures": 1,
+   "metadata": {
+    "actualWorkers": 1
+   },
+   "preserveOutput": "always",
+   "projects": [
+    {
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "id": "",
+     "name": "",
+     "testDir": "<project>",
+     "testIgnore": [],
+     "testMatch": [
+      "/.*\\.spec\\.mjs/"
+     ],
+     "timeout": 300
+    }
+   ],
+   "filteredProjects": [
+    {
+     "grep": {},
+     "grepInvert": null,
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {
+      "actualWorkers": 1
+     },
+     "name": "",
+     "testDir": "<project>",
+     "snapshotDir": "<project>",
+     "testIgnore": [],
+     "testMatch": {},
+     "timeout": 300,
+     "use": {
+      "headless": false
+     },
+     "dependencies": [],
+     "ignoreSnapshots": false,
+     "__projectId": ""
+    }
+   ],
+   "quiet": false,
+   "reporter": [
+    [
+     "json",
+     {
+      "outputFile": "results.json"
+     }
+    ]
+   ],
+   "reportSlowTests": {
+    "max": 5,
+    "threshold": 300000
+   },
+   "shard": null,
+   "tags": [],
+   "updateSnapshots": "default",
+   "updateSourceMethod": "patch",
+   "version": "1.65.0",
+   "workers": 1,
+   "webServer": null
+  },
+  "suites": [
+   {
+    "title": "partial/partial.spec.mjs",
+    "file": "partial/partial.spec.mjs",
+    "column": 0,
+    "line": 0,
+    "specs": [
+     {
+      "title": "passes",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 0,
+          "parallelIndex": 0,
+          "status": "passed",
+          "duration": 1,
+          "errors": [],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:09:05.395Z",
+          "annotations": [],
+          "attachments": []
+         }
+        ],
+        "status": "expected"
+       }
+      ],
+      "id": "e442fef02d38c6238a47-e3f123298939e9bb016b",
+      "file": "partial/partial.spec.mjs",
+      "line": 3,
+      "column": 1
+     },
+     {
+      "title": "times out",
+      "ok": false,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [
+         {
+          "workerIndex": 0,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 303,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 0,
+          "startTime": "2026-12-01T22:09:05.416Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/partial-partial-times-out/error-context.md"
+           }
+          ]
+         },
+         {
+          "workerIndex": 1,
+          "parallelIndex": 0,
+          "status": "timedOut",
+          "duration": 303,
+          "error": {
+           "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+           "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+          },
+          "errors": [
+           {
+            "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+           }
+          ],
+          "stdout": [],
+          "stderr": [],
+          "retry": 1,
+          "startTime": "2026-12-01T22:09:06.039Z",
+          "annotations": [],
+          "attachments": [
+           {
+            "name": "error-context",
+            "contentType": "text/markdown",
+            "path": "<project>/test-results/partial-partial-times-out-retry1/error-context.md"
+           }
+          ]
+         }
+        ],
+        "status": "unexpected"
+       }
+      ],
+      "id": "e442fef02d38c6238a47-a1dad6cfeca2d18f2485",
+      "file": "partial/partial.spec.mjs",
+      "line": 4,
+      "column": 1
+     },
+     {
+      "title": "never ran",
+      "ok": true,
+      "tags": [],
+      "tests": [
+       {
+        "timeout": 300,
+        "annotations": [],
+        "expectedStatus": "passed",
+        "projectId": "",
+        "projectName": "",
+        "results": [],
+        "status": "skipped"
+       }
+      ],
+      "id": "e442fef02d38c6238a47-59f7bdb0b3533814307a",
+      "file": "partial/partial.spec.mjs",
+      "line": 5,
+      "column": 1
+     }
+    ]
+   }
+  ],
+  "errors": [
+   {
+    "message": "\u001b[31mTesting stopped early after 1 maximum allowed failures.\u001b[39m"
+   }
+  ],
+  "stats": {
+   "startTime": "2026-12-01T22:09:04.907Z",
+   "duration": 1457.754,
+   "expected": 1,
+   "skipped": 1,
+   "unexpected": 1,
+   "flaky": 0
+  }
+ },
+ "broken": {
+  "config": {
+   "argv": [
+    "<home>/.nvm/versions/node/v24.22.1/bin/node",
+    "<project>/node_modules/@playwright/test/cli.js",
+    "test",
+    "--headed",
+    "--workers=1",
+    "broken/"
+   ],
+   "configFile": "<project>/playwright.config.mjs",
+   "rootDir": "<project>",
+   "failOnFlakyTests": false,
+   "forbidOnly": false,
+   "fullyParallel": false,
+   "globalSetup": null,
+   "globalTeardown": null,
+   "globalTimeout": 0,
+   "grep": {},
+   "grepInvert": null,
+   "maxFailures": 0,
+   "metadata": {},
+   "preserveOutput": "always",
+   "projects": [
+    {
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {},
+     "id": "",
+     "name": "",
+     "testDir": "<project>",
+     "testIgnore": [],
+     "testMatch": [
+      "/.*\\.spec\\.mjs/"
+     ],
+     "timeout": 300
+    }
+   ],
+   "filteredProjects": [
+    {
+     "grep": {},
+     "grepInvert": null,
+     "outputDir": "<project>/test-results",
+     "repeatEach": 1,
+     "retries": 1,
+     "metadata": {},
+     "name": "",
+     "testDir": "<project>",
+     "snapshotDir": "<project>",
+     "testIgnore": [],
+     "testMatch": {},
+     "timeout": 300,
+     "use": {
+      "headless": false
+     },
+     "dependencies": [],
+     "ignoreSnapshots": false,
+     "__projectId": ""
+    }
+   ],
+   "quiet": false,
+   "reporter": [
+    [
+     "json",
+     {
+      "outputFile": "results.json"
+     }
+    ]
+   ],
+   "reportSlowTests": {
+    "max": 5,
+    "threshold": 300000
+   },
+   "shard": null,
+   "tags": [],
+   "updateSnapshots": "default",
+   "updateSourceMethod": "patch",
+   "version": "1.65.0",
+   "workers": 1,
+   "webServer": null
+  },
+  "suites": [],
+  "errors": [
+   {
+    "message": "Error: Cannot find module '<project>/broken/missing.mjs' imported from <project>/broken/broken.spec.mjs",
+    "stack": "Error: Cannot find module '<project>/broken/missing.mjs' imported from <project>/broken/broken.spec.mjs"
+   },
+   {
+    "message": "Error: No tests found.\nMake sure that arguments are regular expressions matching test files.\nYou may need to escape symbols like \"$\" or \"*\" and quote the arguments.",
+    "stack": "Error: No tests found.\nMake sure that arguments are regular expressions matching test files.\nYou may need to escape symbols like \"$\" or \"*\" and quote the arguments."
+   }
+  ],
+  "stats": {
+   "startTime": "2026-12-01T22:08:41.141Z",
+   "duration": 90.40100000000001,
+   "expected": 0,
+   "skipped": 0,
+   "unexpected": 0,
+   "flaky": 0
+  }
+ }
+}

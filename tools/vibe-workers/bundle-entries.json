@@ -1,0 +1,6 @@
+{
+  "workers": ["writer-state", "claude-worker", "codex-reviewer", "main-sync", "scope-intake"],
+  "libraries": ["workflow-lane-definitions", "agent-frontmatter"],
+  "parser": "qa-impact-parser",
+  "markdown": "markdown-blocks"
+}

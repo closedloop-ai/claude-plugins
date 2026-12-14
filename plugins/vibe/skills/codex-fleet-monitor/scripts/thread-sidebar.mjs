@@ -1,10 +1,13 @@
-// How a Codex thread the fleet starts appears in the person's Codex app sidebar (ISS-13279, operator ruling
+// How a Codex thread the fleet starts appears in the person's Codex app sidebar (operator ruling,
 // 2026-10-28): it carries a readable name, sits in one "Fleet workers" section, and is archived only after
 // the fleet has recorded the worker stopped or merged. Every thread started through the App Server is an
 // ordinary sidebar chat, titled by its first prompt, so a fleet once filled the person's chat list.
 // An archived thread stays readable (thread/read) but thread/resume is refused until thread/unarchive, so a
 // live writer is never archived.
-import { readThreadState } from './liveness.mjs';
+
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+
+const { readThreadState } = await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
 
 export const FLEET_SECTION_NAME = 'Fleet workers';
 // Sent on thread/start for every worker thread, never for the orchestrator's own thread (operator ruling,

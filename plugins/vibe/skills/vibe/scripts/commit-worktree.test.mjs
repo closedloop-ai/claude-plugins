@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,17 @@ function writeRecord(checkout, home, record) {
   const gitDir = git(checkout, ["rev-parse", "--absolute-git-dir"], home);
   writeFileSync(path.join(gitDir, "vibe-session.json"), `${JSON.stringify(record)}\n`);
 }
+
+test("ISS-14116 prepare-main-sync names the missing stdin context and supported publisher turn", (t) => {
+  const { home, checkout } = setup(t);
+  const result = runNode(SCRIPT, ["--worktree", checkout, "--prepare-main-sync"], home);
+  assert.equal(result.status, 1);
+  assert.equal(result.json.status, "BLOCKED");
+  assert.match(result.json.error, /operation context on stdin is missing/);
+  assert.match(result.json.error, /owned vibe worker record turn.*pipes the granted context/);
+  assert.match(result.json.error, /do not run a plain git merge/);
+  assert.doesNotMatch(result.json.error, /malformed JSON/);
+});
 
 test("commits the session's changes but never its local fixes or files that never belong in a commit", (t) => {
   const { home, checkout } = setup(t);
@@ -178,7 +189,7 @@ test("local plans stay in the worktree even when staged, without excluding other
   assert.equal(git(checkout, ["status", "--porcelain", "--", plan], home), `?? ${plan}`);
 });
 
-test("a plan already in HEAD blocks another commit and the publication guard", (t) => {
+test("a plan already in HEAD warns on another commit and still blocks the publication guard", (t) => {
   const { home, checkout } = setup(t);
   const plan = ".closedloop-ai/vibe-plans/request-1.md";
   write(checkout, plan, "private plan\n");
@@ -187,9 +198,13 @@ test("a plan already in HEAD blocks another commit and the publication guard", (
   write(checkout, "apps/app/page.tsx", "changed\n");
   const before = commitCount(checkout, home);
   const result = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-7: Finish the feature"], home);
-  assert.equal(result.status, 1);
-  assert.match(result.json.error, /publication is blocked/);
-  assert.equal(commitCount(checkout, home), before);
+  // Deliberate expectation change (operator ruling 2026-12-11, vibe never blocks work): the commit warns, records and proceeds.
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Warning \[LOCAL_PLANS_COMMITTED\]: local technical plans are already committed: \.closedloop-ai\/vibe-plans\/request-1\.md/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"LOCAL_PLANS_COMMITTED"/m);
+  const gitDir = git(checkout, ["rev-parse", "--absolute-git-dir"], home);
+  assert.equal(JSON.parse(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8")).code, "LOCAL_PLANS_COMMITTED");
+  assert.equal(commitCount(checkout, home), before + 1);
   assert.equal(git(checkout, ["diff", "--cached", "--name-only"], home), "");
   const guard = runNode(PLAN_GUARD, ["--worktree", checkout], home);
   assert.equal(guard.status, 1);
@@ -320,4 +335,18 @@ test("--exclude never drops the session's tracked changes and refuses a path tha
     assert.equal(commitCount(checkout, home), before, exclude);
     assert.equal(git(checkout, ["diff", "--cached", "--name-only"], home), "", `${exclude}: nothing is left staged`);
   }
+});
+
+test("on a seed refresh branch the commit runs the seed walk guard and refuses a product file before committing", (t) => {
+  const { home, checkout } = setup(t);
+  git(checkout, ["checkout", "-q", "-b", "fix/iss-123-vibe-seed"], home);
+  write(checkout, "apps/app/page.tsx", "two\n");
+  const before = commitCount(checkout, home);
+  const refused = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-123: Refresh the seed"], home);
+  assert.notEqual(refused.status, 0);
+  assert.match(JSON.stringify(refused.json), /seed refresh cannot edit product, FEATURE_MAP or unrelated paths: apps\/app\/page\.tsx/);
+  assert.equal(commitCount(checkout, home), before, "nothing was committed");
+  git(checkout, ["checkout", "-q", "-b", "fix/other-work"], home);
+  const ordinary = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-124: Ordinary change"], home);
+  assert.equal(ordinary.status, 0, JSON.stringify(ordinary.json));
 });
