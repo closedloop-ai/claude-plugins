@@ -4,6 +4,11 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### code-review v3.13.3
+
+#### Fixed
+- The Bug Hunter A, Design Critic and shared reviewer prompts no longer ask for reasoning in `<thinking>` tags. Claude's safeguards read that as a request for the model's internal reasoning and stopped Bug Hunter A before it wrote findings, so the review could not finish. The checks are the same; the evidence now goes in each finding's `explanation` or `evidence`.
+
 ### code-review v3.13.2
 
 #### Fixed
