@@ -9,16 +9,17 @@ import path from "node:path";
 import { readConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { chatBinding, commandChat } from "./chat-binding.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
-import { questionRulings } from "../../../skills/handoff/scripts/rulings-check.mjs";
+import { rulingDecisionMatcher } from "../../../skills/handoff/scripts/rulings-check.mjs";
+import { parseRulingRecords, rulingSpeakers, selectUnreadRulings, unclassifiedRulingLine } from "./ruling-records.mjs";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { installedProviders } from "../../vibe/scripts/provider.mjs";
 import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
+import { recordedOperatorName } from "../../vibe/scripts/session-record.mjs";
 
 export const LOOKUP_ACTIONS = Object.freeze(["review", "worker", "retry", "claim"]);
 export const DEFAULT_RECEIPT_MINUTES = 60;
 export const RECEIPTS_DIR = "rulings-lookups";
 const LAUNCHES = "launches.jsonl";
-export const RULING_LINE = /^\s*[-*]?\s*Ruling\b(?![^()]*\(\s*orchestrator\b)/i;
 const MEMORY_TIMEOUT_MS = 20_000;
 /** The program directory bound to this harness chat, even if its files are missing. */
 export function boundProgramDir(env = process.env, chat = commandChat(env)) {
@@ -57,22 +58,8 @@ export function rulingSources(dir, home) {
 }
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const namesIn = (text, names) => names.some((name) => new RegExp(`(?<![\\w-])${escape(name)}(?![\\w-])`, "i").test(text));
-
-/**
- * Every ruling line that matches the query or names the target, with its 1-based source line.
- */
-function matchingRulings(text, query, targets) {
-  const found = [];
-  text.split("\n").forEach((line, index) => {
-    if (!RULING_LINE.test(line)) return;
-    const byQuery = query && questionRulings(query, [line]).rulings.length > 0;
-    // A target counts only in the decision, never in its source (a liaison named "operator" is in every source).
-    const decision = line.replace(/^[^)]*\)\s*:\s*/, "");
-    if (byQuery || namesIn(decision, targets)) found.push({ line: index + 1, text: line.trim() });
-  });
-  return found;
-}
+/** Match a whole target name or ticket key within an entry. */
+export const rulingNamesTarget = (text, names) => names.some((name) => new RegExp(`(?<![\\w-])${escape(name)}(?![\\w-])`, "i").test(text));
 
 /** Search the provider's local repo memory and locate each selected entry's body in its source file. */
 export function queryRepoMemory(query, { action, cwd } = {}) {
@@ -111,11 +98,24 @@ export function queryRepoMemory(query, { action, cwd } = {}) {
 /** Read the current program, standing and provider sources in one lookup. */
 function collectRulings({ dir, home }, { action, target, query, cwd, targets = [target] }) {
   const rulings = [];
+  const unclassified = [];
   const sources = [];
-  for (const { file, text, unavailable } of rulingSources(dir, home)) {
+  const warnings = [];
+  const matchesQuery = rulingDecisionMatcher(query);
+  const files = rulingSources(dir, home);
+  const speakers = rulingSpeakers(files.map(({ text }) => text), recordedOperatorName(cwd ?? process.cwd()));
+  for (const { file, text, unavailable } of files) {
     sources.push({ file, status: unavailable ? "unavailable" : text === null ? "missing" : "read" });
     if (text === null) continue;
-    for (const match of matchingRulings(text, query, action === "claim" ? [] : targets)) rulings.push({ source: file, ...match });
+    const { records, unread } = parseRulingRecords(text, { speakers });
+    const candidates = selectUnreadRulings(file, unread, (entry) => matchesQuery(entry) || rulingNamesTarget(entry, targets));
+    unclassified.push(...candidates.matches);
+    if (candidates.warning) warnings.push(candidates.warning);
+    for (const record of records) {
+      if (matchesQuery(record.decision) || (action !== "claim" && rulingNamesTarget(record.decision, targets))) {
+        rulings.push({ source: file, line: record.line, text: record.text });
+      }
+    }
   }
   const memory = { ...queryRepoMemory(query, { cwd: cwd && existsSync(cwd) ? cwd : undefined, action }), query };
   if (!["ok", "unconfigured"].includes(memory.status)) {
@@ -123,7 +123,7 @@ function collectRulings({ dir, home }, { action, target, query, cwd, targets = [
     deferredPolicyAdvisory({ code: "RULINGS_MEMORY_UNAVAILABLE", directory: dir, found: `Repo memory lookup failed: ${reason}; the lookup continues with the rulings files only`,
       suggest: "restore the repo memory command and run the lookup again before relying on memory" });
   }
-  return { version: 1, action, target, query, createdAt: new Date().toISOString(), sources, rulings, memory };
+  return { version: 1, action, target, query, createdAt: new Date().toISOString(), sources, rulings, unclassified, memory, warnings };
 }
 
 /** Store both launch and standalone lookups in the program's private receipt directory. */
@@ -144,10 +144,18 @@ export function lookupRulings({ orchDir, action, target, query, cwd }) {
   return saveReceipt(program.dir, collectRulings(program, { action, target, query, cwd }));
 }
 
-/** The lines a lookup prints: each ruling verbatim with its source line, memory matches, then the receipt. */
+/** Print cited rulings and unclassified matches, diagnostics, memory matches, and the receipt. */
 export function lookupLines(receipt) {
   const lines = receipt.rulings.map((ruling) => `RULING ${ruling.source}:${ruling.line} ${ruling.text}`);
-  if (!receipt.rulings.length) lines.push("RULINGS none matched in the program and standing rulings");
+  const unclassified = receipt.unclassified ?? [];
+  lines.push(...unclassified.map(unclassifiedRulingLine));
+  const warnings = receipt.warnings ?? [];
+  lines.push(...warnings.map(warning => `RULINGS WARNING ${warning}`));
+  if (!receipt.rulings.length) {
+    const incomplete = unclassified.length || warnings.length || receipt.sources.some(({ status }) => status === "unavailable");
+    lines.push(incomplete ? "RULINGS incomplete lookup: no classified rulings matched"
+      : "RULINGS none matched in the program and standing rulings");
+  }
   if (receipt.memory.status === "ok") lines.push(...receipt.memory.matches.map(({ source, line, text }) => `MEMORY ${source}:${line} ${text}`));
   else if (receipt.memory.status === "unconfigured") lines.push("MEMORY unconfigured: no provider memory query is installed");
   else lines.push(`MEMORY ${receipt.memory.status}: the repo memory lookup returned nothing usable; see the RULINGS_MEMORY_UNAVAILABLE warning`);
@@ -187,9 +195,14 @@ export function requireLaunchRulings({ orchDir, action, names, launch = "launch"
   if (!target) throw new Error("A launch needs a named target for its rulings lookup.");
   const query = [action, launch, ...targets].join(" ");
   const current = collectRulings(program, { action, target, query, cwd, targets });
+  for (const found of current.warnings) {
+    deferredPolicyAdvisory({ code: "RULINGS_UNREAD_ENTRIES", directory: program.dir, found,
+      suggest: "read those source lines before relying on the lookup" });
+  }
   const receipt = saveReceipt(program.dir, current);
   const event = { version: 2, at: receipt.createdAt, launch, action, names: targets, receipt: path.basename(receipt.path) };
   appendFileSync(path.join(program.dir, RECEIPTS_DIR, LAUNCHES), `${JSON.stringify(event)}\n`, { mode: 0o600 });
+  for (const candidate of receipt.unclassified) process.stderr.write(unclassifiedRulingLine(candidate) + "\n");
   return receipt;
 }
 

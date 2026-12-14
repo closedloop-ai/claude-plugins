@@ -4691,7 +4691,7 @@ import { join as join4, sep } from "node:path";
 // vibe-core:lib/vibe/scripts/session-record.mjs
 init_vibe_core();
 var module5 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module5;
+var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, recordedOperatorName, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module5;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -5996,7 +5996,7 @@ var { REVIEW_ROLES: REVIEW_ROLES2, isCodeReviewRole } = module11;
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
 init_vibe_core();
 var module12 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, RULING_LINE, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingSources, saveReceipt, uncheckedLaunches } = module12;
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingNamesTarget, rulingSources, saveReceipt, uncheckedLaunches } = module12;
 
 // vibe-core:lib/vibe/scripts/review-models.mjs
 init_vibe_core();

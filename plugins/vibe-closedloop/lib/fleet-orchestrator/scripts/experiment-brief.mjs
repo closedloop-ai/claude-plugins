@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { markdownTextBlocks } from "../../vibe/scripts/markdown-blocks.mjs";
+import { recordedOperatorName } from "../../vibe/scripts/session-record.mjs";
+import { parseRulingRecords, selectUnreadRulings, unclassifiedRulingLine } from "./ruling-records.mjs";
 
 const ITEM_MARKER = /^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)?(?:\[[ xX]\]\s+)?/;
 const EXPERIMENT_LABEL = /^\s*Experiment\s*:/im;
@@ -39,6 +41,7 @@ const VIBE_ROUTE = /^\$vibe\b(?:[ \t]+(?:resume|[A-Z][A-Z0-9]*-\d+|#\d+))?[ \t]*
 // Punctuation inside an inline numbered list separates items without ending the governing action.
 const CLAUSE_BOUNDARY = new RegExp(String.raw`(?:[;!?]|\.(?=\s|$))(?!\s*${NUMBERED_MARKER})`, "g");
 const SEARCH = /^\s*(?:[-+*]\s+)?Rulings and ledger searched\s*:/i;
+const UNCLASSIFIED = /^UNCLASSIFIED rulings\.md:\d+ /;
 const SEARCH_SOURCES = Object.freeze({ rulings: "rulings.md", ledger: "experiments.md" });
 const checkedSearches = new WeakSet();
 
@@ -306,23 +309,29 @@ export function prepareExperimentBrief(text, query, programDir) {
   const keyword = query.trim().toLowerCase();
   if (!keyword || /[\r\n]/.test(query)) throw new Error("--experiment needs a nonempty search phrase on one line");
   if (!programDir) throw new Error("Experiment dispatch needs its fleet program directory");
-  const counts = Object.fromEntries(Object.entries(SEARCH_SOURCES).map(([source, filename]) => {
-    let data;
-    try { data = readFileSync(path.join(programDir, filename), "utf8"); }
+  const read = (filename) => {
+    try { return readFileSync(path.join(programDir, filename), "utf8"); }
     catch (error) { throw new Error(`Experiment search could not read ${filename} (${error.code ?? "read failed"})`, { cause: error }); }
-    const matches = markdownTextBlocks(data).flatMap(({ text }) => text.split("\n"))
-      .filter(line => line.toLowerCase().includes(keyword)).length;
-    return [source, matches];
-  }));
-  const evidence = Object.freeze({ query: query.trim(), ...counts });
+  };
+  const matches = (line) => line.toLowerCase().includes(keyword);
+  const { records, unread } = parseRulingRecords(read(SEARCH_SOURCES.rulings), { operator: recordedOperatorName(process.cwd()) });
+  const candidates = selectUnreadRulings(SEARCH_SOURCES.rulings, unread, matches);
+  const rulings = records.filter(({ decision }) => matches(decision)).length;
+  const ledger = markdownTextBlocks(read(SEARCH_SOURCES.ledger)).flatMap(({ text }) => text.split("\n")).filter(matches).length;
+  const evidence = Object.freeze({ query: query.trim(), rulings, ledger,
+    ...(candidates.matches.length && { unclassified: candidates.matches }) });
   checkedSearches.add(evidence);
   const format = (count) => `${count} ${count === 1 ? "match" : "matches"}`;
-  const summary = `Rulings and ledger searched: rulings completed: ${format(evidence.rulings)}; ledger completed: ${format(evidence.ledger)}`;
+  const rulingSummary = unread.length ? `rulings partial: ${format(rulings)}`
+    : `rulings completed: ${format(rulings)}`;
+  const coverage = [rulingSummary, candidates.warning, `ledger completed: ${format(ledger)}`].filter(Boolean);
+  const summary = [`Rulings and ledger searched: ${coverage.join("; ")}`,
+    ...candidates.matches.map((entry) => unclassifiedRulingLine(entry).replace(/\n\s*/g, " "))].join("\n");
   return { prompt: renderExperimentBrief(text, summary), evidence, summary };
 }
 
 /** Replace any handwritten count line with the dispatcher's computed summary. */
 export function renderExperimentBrief(text, summary) {
-  const brief = text.split(/\r?\n/).filter(line => !SEARCH.test(line)).join("\n").trimEnd();
+  const brief = text.split(/\r?\n/).filter(line => !SEARCH.test(line) && !UNCLASSIFIED.test(line)).join("\n").trimEnd();
   return [brief, summary].filter(Boolean).join("\n\n") + "\n";
 }
