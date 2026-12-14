@@ -1,6 +1,6 @@
 ---
 name: vibe
-description: Start or resume a vibe-coding session in symphony-alpha for anyone (an executive, designer, product manager or engineer) working in the Codex Desktop in-app browser. For a pure mockup or fake-data exploration, invokes the repository's canonical prototype skill itself in an owned prototype session, always shares on Vercel, and returns the immutable preview URL, full deployed commit SHA, and slug; handoff preserves the same live ticket and next-owner assignment, opening a PR only when the person asks for one. Use when someone says "vibe", "let's build", "start a vibe session", "pick up where I left off", or wants to change the product UI without touching git or the backend. Hand the finished work off with the handoff skill.
+description: Start or resume a vibe-coding session in the current repository for anyone (an executive, designer, product manager or engineer) working in Codex Desktop or Claude Code; it applies to every turn of a vibe session, including mid-session build turns. For a pure mockup or fake-data exploration, invokes the repository's canonical prototype skill itself in an owned prototype session; handoff opens a PR only when the person asks for one, or passes the work to someone they name. Use when someone says "vibe", "let's build", "start a vibe session", "pick up where I left off", or wants to change the product UI without touching git or the backend. Hand the finished work off with the handoff skill.
 ---
 
 # Vibe
@@ -19,22 +19,23 @@ Keep your context for the conversation and session state; NEVER do the work:
   installers, git, or `gh`.
 - You commit; no worker ever does, because a commit runs the repository's
   commit hooks. You commit only through `scripts/commit-worktree.mjs`, after the complete
-  change is push-ready: iterate uncommitted through all selected checks,
-  independent review and verification before the first PR commit. Each result
+  change is push-ready: run the selected checks and verification before committing.
+  Complete the code review team pass before opening the pull request. Each result
   names HEAD plus the diff/tree hashes (`scripts/tested-head.mjs`). This extends
-  the fleet-orchestrator push-ready ruling, whose human source is cited once there.
+  the fleet-orchestrator push-ready guidance.
 - You may talk to the person; run this skill's scripts
   (`scripts/vibe-preflight.sh`, `scripts/vibe-sessions.mjs`,
   `scripts/commit-worktree.mjs`, `scripts/local-plans.mjs`,
   `scripts/session-questions.mjs`, `scripts/run-bounded.mjs`,
   `scripts/dist/writer-state.mjs`, `scripts/dist/claude-worker.mjs`,
+<!-- generic: root-may -->
   `scripts/plugin-version.mjs`, `scripts/precedent-check.mjs`); run
-  `plugin-version.mjs update` only when the person chose to update;
-  call ClosedLoop `get-me`
-  and closedloop-graph `sync_status` (and, in Claude Code, a connection's own
-  `authenticate` tool as `references/preflight.md`, "Restoring a connection",
-  says); inspect the in-app browser for live-Asana
-  precedent or accepted visual QA (`references/quality-loop.md`); and dispatch.
+  `plugin-version.mjs update` only when the person chose to update; make the
+  connection calls the check names (section 1, "Plugin version"); inspect the
+  in-app browser for accepted visual QA (`references/quality-loop.md`); and
+  dispatch.
+<!-- end generic: root-may -->
+> Provider `tickets` (block `root-may` of `vibe-skill.md`)
 - You and every worker leave plugins, plugin marketplaces and plugin caches
   alone, apart from the update the person chooses at startup (section 1,
   "Plugin version"), and never clone the plugin's repository to run other
@@ -43,13 +44,20 @@ Keep your context for the conversation and session state; NEVER do the work:
   source file yourself.
 - Give workers only the worktree, session summary and mode, ticket, request,
   and an annotation's text, element and route. Ask for short results, not files.
+- Each worker brief requires reading and recording main's behavior on the same
+  copied or production-like data before attributing a failure to the change
+  (`references/quality-loop.md`, "Failures already on main").
 - Every worker brief says: after the first authentication failure, use CI logs
   or the API for the same fact, or stop and ask; never write, export or route
-  around credentials. On a machine without the staging e2e identities the
-  local web e2e lane is never run, so its sign-in failure never happens: it is
-  recorded not run and the containerized or CI run covers it
-  (`scripts/pre-pr-lanes.mjs`; operator ruling, 2026-10-28). Never force-push; this covers every remote. Proof and
-  scratch commits use a fresh `proof/<sha>-<n>` ref.
+<!-- generic: brief-auth -->
+  around credentials. Never force-push; this covers every remote. Proof and
+<!-- end generic: brief-auth -->
+> Provider `recipes` (block `brief-auth` of `vibe-skill.md`)
+  scratch commits use a fresh `proof/<sha>-<n>` ref. It also carries this
+  line: Scratch files: Each worker gets its own scratch directory named with
+  its worker id (`<scratch>/<worker-id>/`), creates its files there, and
+  deletes only exact paths it created; an orchestrator brief never asks a
+  worker to delete by prefix or glob.
 
 Before any reply, including handoff or relayed worker text, check for a safe
 next step the session can take and take it. Do not tell the person they need
@@ -77,11 +85,15 @@ remains. Name a narrowed or CI-deferred check in the existing progress or
 handoff summary, in plain words.
 When a check-run install changes an install-managed file, compare its state
 before that command and the requested dependency manifests. Keep a lockfile
-change required by an intended manifest edit. For accidental drift proven
-to come from the check-run install, back up the changed file in the session's
-private area, restore the committed file, and continue without asking. Ask
-about restoration only for an earlier or person-owned edit, in plain words
-with a recommendation (`references/guardrails.md`, "Checks").
+change required by an intended manifest edit. Any other change belongs to the
+check-run install only when the file was clean in the session's snapshot
+before that command and the same install, run again on the committed file,
+reproduces it. For accidental drift proven to come from the check-run
+install, back up the changed file in the session's private area, restore the
+committed file, and continue without asking. An earlier or person-owned edit
+stays as it is. Ask about restoration only for an earlier or person-owned
+edit, in plain words with a recommendation (`references/guardrails.md`,
+"Checks").
 
 Every word the person sees follows `references/plain-words.md`, including
 worker text you relay. Anything you point the person at to look at or open
@@ -117,16 +129,26 @@ completed feature, unmet criteria and current work. Other messages are only:
 - the visual QA offer and its results (section 6, step 5).
 
 Research product questions in the single order in `references/quality-loop.md`.
-When the first five sources do not settle the question, the next action is live
-Asana; do not stop at the product owner's recorded direction. Interrupt only
-for one necessary unresolved question with full context. Never re-ask a settled
-decision; a decision is settled only when it traces to a human statement
-(`references/quality-loop.md`, "Communication and product questions").
+<!-- generic: product-research -->
+Interrupt only for one necessary unresolved question with full context. Never
+re-ask a settled decision; a decision is settled only when it traces to a human
+statement (`references/quality-loop.md`, "Communication and product questions").
+<!-- end generic: product-research -->
+> Provider `tickets` (block `product-research` of `vibe-skill.md`)
 
-This skill only works in a `closedloop-ai/symphony-alpha` checkout.
+This skill works in any git checkout. The repository's `AGENTS.md` and docs say
+how to set it up, run it, check it and preview it (`references/preflight.md`).
+
+<!-- provider-rule -->
+Lines of the form ``> Provider `<capability>` (block `<id>` of `<file>`)`` stand
+for an optional provider's text. With no provider bound, follow the generic text.
+<!-- end provider-rule -->
 
 ## Harness notes
 
+- For every expired Claude sign-in, ignore a worker's login wording and use the exact
+  `claude-auth-login` preflight step. It says `claude auth login`; never relay
+  `claude /login` from a worker result.
 - Codex reads files through shell output, which keeps the start and end of a
   long file and drops its middle; one read of this file loses the build loop.
   Read this file, each agent file and each reference to its last line, in
@@ -140,41 +162,15 @@ This skill only works in a `closedloop-ai/symphony-alpha` checkout.
   `references/quality-loop.md` (both past its first 400 lines) before it
   plans or builds, and follows them: they set what the session decision table
   records and when a render is allowed.
-- Codex: invoke as `$vibe`. Workers are this plugin's agents in `agents/`
-  (`../../agents/<name>.md` from this file). Codex cannot load them as
-  registered agents, so spawn a subagent with the file's body as its
-  instructions plus the inputs below, and set the spawn's `model` and
-  `reasoning_effort` to what `node scripts/worker-model.mjs codex <name>`
-  prints: explorers (requirements, backend, primitive and Storybook advice,
-  the handoff summary) run on `gpt-5.6-terra`, every writer, reviewer and
-  verifier on `gpt-6-sol`, all at `high`. Never pass `xhigh` unless the person
-  asked for it. Spawn `vibe-change-worker` only ONCE per
-  session with a read-only hold brief, record its returned actual native ID
-  (the agent path `spawn_agent` returns, such as `/root/vibe_writer`, is that
-  ID), register/claim its queued request, then follow up/resume that same context.
-  Never make a new source writer per request/unit. Repo agents live in `<repo>/.claude/agents/`.
-  A new native helper also starts with a read-only hold brief; obtain its real
-  ID, acquire the grant, then resume that SAME helper for the operation.
-  Before any native helper's session/ticket mutation, acquire its exact canonical
-  role/action through `writer-state.mjs acquire-record` as `quality-loop.md`
-  specifies. `register` and `acquire-record` bind the installed plugin root
-  that runs them when `agentRoot` is left out, and refuse another release's
-  root, so leave it out unless a recorded binding says otherwise. Dispatch only after acquisition. Release with `release-record`
-  only after observed completion or confirmed owned termination of that actual
-  native turn, never because the coordinator script exited. When
-  `release-record` for the writer's own grant fails with `ENOENT` because a
-  plugin install removed its recorded root, recover at once through
-  quality-loop.md's turn stranded by a plugin upgrade: `migrate` with
-  `retainedRecord`, internally, never a question or a message to engineering.
-  Startup and confirmed discard use the same bounded stable contexts below.
-- Codex loads this plugin's `hooks/hooks.json` (the shell, kill and merge
-  guards, the away checklist and the compaction resume) but runs it only once
-  it is reviewed and trusted in Codex's `/hooks`, and again after it changes.
-  So after any context compaction in Codex, before the next action, run
-  fleet-orchestrator's `scripts/fleet-home.mjs resume` when you orchestrate a
-  fleet and read each `READ` file it prints, then reread the session record
-  (`vibe-sessions.mjs show`) and `session-questions.mjs list`; never continue from
-  the summary alone.
+> Read `references/vibe-harness-codex.md` (block `codex-invoke-and-workers`) when this orchestrator runs in Codex or a recorded writer's runtime is Codex.
+> Read `references/vibe-harness-codex.md` (block `codex-hooks-and-compaction`) when this orchestrator runs in Codex or a recorded writer's runtime is Codex.
+- Models (both harnesses). Each worker's model is a default. When the person
+  asks for another model for a role or a worker, run
+  `node scripts/worker-model.mjs set <claude|codex> <role or agent name> <model>`
+  (roles: writer, operational, reviewer, verifier, explorer; `unset` restores
+  the default). It holds for every vibe session on this machine, and any
+  model name is accepted. For one launch only, pass `"model"` in the Claude
+  launcher input.
 - Usage limits (both harnesses). In Codex, run
   `node scripts/codex-usage.mjs check` before spawning a worker or
   forwarding a request to the writer, and again when a worker turn stalls
@@ -201,87 +197,34 @@ This skill only works in a `closedloop-ai/symphony-alpha` checkout.
   `references/quality-loop.md`. Never start a side writer outside the session
   record.
 - Plugin root: the folder two levels above this file (in Codex,
-  `~/.codex/plugins/cache/closedloop-ai/vibe/<version>/`; take it from where
+  `~/.codex/plugins/cache/<marketplace>/vibe-generic/<version>/`; take it from where
   this skill was loaded, never a hardcoded version). Resolve it to an absolute
   path once, and start every worker brief, in both harnesses, with: "Plugin
   root: `<root>`. Paths in your instructions that start with `../` are
   relative to `<root>/agents` (so `../skills/vibe/scripts/vibe-sessions.mjs`
   is `<root>/skills/vibe/scripts/vibe-sessions.mjs`)." A worker runs in the
   session worktree, where those relative paths do not exist.
-- Claude Code: invoke as `/vibe:vibe`; plugin agents are available as
-  `vibe:<name>`. Launch every worker through `scripts/dist/claude-worker.mjs`,
-  never through the native Agent tool: a plugin agent dispatched natively gets
-  only the built-in tools its file lists, with no ClosedLoop or closedloop-graph
-  tools, so a natively dispatched ticket worker comes back `BLOCKED` and a
-  verify worker cannot reach the graph. The only
-  native dispatch is the bootstrap in section 1. Send the launcher one JSON
-  object on stdin: `{"worktree", "agentName", "mode", "requestId", "input"
-  (or "continuation"), "capabilities"}` plus the record and sessionless fields
-  below when they apply. Leave `agentRoot` out: the launcher binds its own
-  installed plugin root, or a resumed writer's recorded root, so a guessed or
-  remembered path can never point it at the wrong place (a supplied
-  `<root>/agents` is read as `<root>`; another release's root is refused as
-  `STALE_PLUGIN_ROOT`). `capabilities` lists every closedloop-graph read and
-  every ClosedLoop read the parent can see (`{name, service: "graph" |
-  "closedloop", operation, access: "read"}`), plus only the writes the
-  record action allows; the requirements and ticket workers are refused
-  (`MISSING_CAPABILITIES`) without the ClosedLoop reads they need. Before any
-  work the launcher checks the Claude sign-in and that every granted
-  connection loaded in the worker. Its refusals:
-  - `CLAUDE_SIGN_IN_NEEDED`: send the person its `personAction` once, word
-    for word, then wait for them to say they're done and launch the same
-    request again. Any other sign of an expired Claude sign-in (a setup
-    worker's diagnosis, a preflight `claude-login` failure) gets the same
-    words, from the `claude-auth-login` row of `references/preflight.md`,
-    rather than any other sign-in step the worker suggested. Never tell them
-    to run `claude /login`: in the Terminal it opens a full Claude session
-    that prints permission rules and asks about project connections.
-  - `MCP_TOOLS_MISSING`: a granted connection did not load; dispatch
-    `vibe-setup-worker` to restore it, then relaunch. Ask the person nothing
-    unless setup returns `NEEDS_PERSON`.
-  - `CLAUDE_CLI_MISSING`, `AGENT_ROOT_INVALID`, `STALE_PLUGIN_ROOT`: internal;
-    fix the call (leave `agentRoot` out) or dispatch setup.
-  - `PROTECTED_PATH_HOOK_UNAVAILABLE`: internal; dispatch `vibe-setup-worker`
-    to check the installed Claude Code version and writer hook, follow the
-    `claude-protected-hook-version` row in `references/preflight.md`, then
-    relaunch the same request. Ask the person nothing.
-  Use the canonical own-plugin scoped definition and exact capabilities
-  discovered/verified in the parent. It uses supported launch-time binding, not an invented per-call
-  Agent override. Briefs/capability metadata are JSON on stdin. The implementation
-  writer's actual Claude session ID is persisted and explicitly resumed.
-  On an existing session preserve its original recorded binding and actual
-  writer ID while that definition matches. For a missing definition or proven
-  upgraded digest, follow quality-loop.md's recorded definition migration
-  through the current installed `writer-state.mjs migrate` command. Never
-  replace via ordinary registration, copy definitions or bypass a refusal.
-  The returned writer carries the same session artifacts and request queue;
-  no technical question goes to the person running the session.
-  Before a session exists, requirements and setup run in the validated remembered
-  checkout with `sessionless: {kind: "startup"}`; never fabricate a session.
-  Requirements use mode `request` with only graph/live read capabilities. Setup
-  ticket creation or progress uses mode `record`, the corresponding `recordAction`
-  (`create` or `progress`), `exclusiveRecordTurn: true` and only that action's
-  exact parent-discovered writes. All setup operations remain non-implementation.
+> Read `references/vibe-harness-claude.md` (block `claude-launcher`) when this orchestrator runs in Claude Code or a worker is launched through the Claude launcher.
 
 Use `--runtime codex` on every preflight call in Codex, or `--runtime claude`
 in Claude Code. Preserve it in setup-worker briefs and reruns. Claude resolves
-`closedloop-core` through this plugin's manifest dependency; Codex's preflight
-stops until core is explicitly installed and enabled.
+`closedloop-core` and `vibe-core` (which carries vibe's hooks) through this
+plugin's manifest dependencies; Codex's preflight stops until both are
+explicitly installed and enabled.
 - The checkout can live anywhere in the home folder, including folders with
   spaces in their names. Quote every path you pass to a command.
 - Paths like `scripts/...` and `references/...` are relative to this skill's
   folder, not the repository.
-- Every worker reads `references/closedloop-graph.md`. closedloop-graph is
-  required: workers that locate, change, or review code make its required
-  calls for every non-trivial request and end their result with a Graph
-  block listing each call and what it established. When you dispatch one,
-  say so in the brief. A non-trivial result without a Graph block, or with
-  one that lists no calls, is incomplete: dispatch the worker again saying
-  the Graph block is missing. A Graph block that says `unreachable` keeps
-  that change moving; dispatch `vibe-setup-worker` to restore the
-  closedloop-graph connection before the next change.
-- Every worker that edits the live ticket follows
-  `references/ticket-template.md`. Say so in the brief and give the slug.
+<!-- generic: graph-required -->
+- Workers that locate, change, or review code research with the repository's
+  own tools and say what that evidence could not establish
+  (`references/repository-intelligence.md`). A missing research tool never
+  blocks a change.
+<!-- end generic: graph-required -->
+> Provider `graph` (block `graph-required` of `vibe-skill.md`)
+Use the project the person names when creating or moving an issue. To use the saved backlog preference or find the current-week project, read the tracker and supply its results to `ticket-project.mjs` with `--evidence <file>`. The JSON has `actor`, `projects`, `complete` for a full project listing, and `tickets` keyed by slug for work-start updates. Use `ask` for the saved preference, `place --answer <project>` for a named project, or `start --ticket <slug>` for the current-week update. The saved project is a default.
+
+> Provider `tickets` (block `live-ticket-template` of `vibe-skill.md`)
 - Images: a worker never sees what the person attached in chat. Save every
   attached image with `scripts/reference-images.mjs` and pass its path; the
   worker opens it with `Read` in Claude Code or `view_image` in Codex
@@ -297,10 +240,13 @@ stops until core is explicitly installed and enabled.
 | Worker | Dispatch it to |
 |---|---|
 | `vibe-setup-worker` | operational preflight/bootstrap/services only; diagnose code defects, never patch them |
-| `vibe-requirements-worker` | read a ClosedLoop ticket (and its PRD, plan, related tickets) or a description and turn it into a brief, plus the route and FEATURE_MAP id where the relevant code lives, for change workers; in reference mode, research an outside product the person named and list the behaviors to build |
-| `vibe-ticket-worker` | create the session's live ticket and link the document it started from, publish the session's plan as its PLN after each request, and fill its record sections when you ask |
-| `vibe-environment-worker` | stand up the session's Vercel environment, redeploy it, or refresh its flag snapshot |
-| `vibe-change-worker` | the SAME persistent writer for all planning, source implementation, backend/primitive/prototype/Storybook work, fixes, repairs of existing tests its change broke and the handoff missing tests list (tests only for a requested pull request) |
+<!-- generic: requirements-row -->
+| `vibe-requirements-worker` | turn the person's description (and any reference they gave, kept as text) into a brief, plus the route where the relevant code lives, for change workers; in reference mode, research an outside product the person named and list the behaviors to build |
+<!-- end generic: requirements-row -->
+> Provider `tickets` (block `requirements-row` of `vibe-skill.md`)
+> Provider `tickets` (block `ticket-row` of `vibe-skill.md`)
+> Provider `recipes` (block `environment-row` of `vibe-skill.md`)
+| `vibe-change-worker` | the SAME persistent writer for all planning, source implementation, backend/primitive/prototype/Storybook work, fixes, repairs of existing tests its change broke and the handoff missing tests list (test authoring only with a top-level pull-request or `testsRequired` grant) |
 | `vibe-backend-worker` | read-only backend/contract advice for that writer |
 | `vibe-primitive-worker` | read-only component/spec advice for that writer |
 | `vibe-storybook-decomposer` | read-only Storybook placement owner: before the writer creates, retitles or moves a story or adds a shared component, the precedent search and Placement block it records in its local plan |
@@ -350,14 +296,21 @@ person is asked to do").
 
 ### Plugin version
 
-Every `$vibe` start, new or resume, first checks whether the ClosedLoop
-plugins installed on this machine, in Claude Code and in Codex, are the latest
-release, and shows the setup check, in one command. Call ClosedLoop `get-me`
-and closedloop-graph `sync_status` yourself first, then run
-`node scripts/plugin-version.mjs check --runtime codex --closedloop <state> --graph <state>`
-in Codex, or `--runtime claude` in Claude Code, where each `<state>` is
-`connected` only when that call answered in this conversation, otherwise
-`not-connected`; never assume either. In Codex, run it with escalated
+<!-- generic: version-check -->
+Every `$vibe` start, new or resume, first checks whether the plugins from
+vibe's marketplace installed on this machine, in Claude Code and in Codex, are
+the latest release, binds the optional provider, and shows the setup check, in
+one command:
+`node scripts/plugin-version.mjs check --runtime codex [--connection <name>=<state>]...`
+in Codex, or `--runtime claude` in Claude Code. Each `<state>` is `connected`
+only when that call answered in this conversation, otherwise
+`not-connected`; never assume either.
+<!-- end generic: version-check -->
+> Provider `tickets+graph` (block `version-check` of `vibe-skill.md`)
+A check printing `"state":"unprobed"`
+had no states for the provider this vibe carries and bound nothing: make each
+call its `connectionsNeeded` names and run the check once more with one
+`--connection` per entry before you reply. In Codex, run it with escalated
 permissions from the first try (`sandbox_permissions: "require_escalated"`,
 justification "Check whether vibe is up to date"): it reads the latest
 release from GitHub and saves this conversation's result outside the
@@ -374,10 +327,9 @@ with `node scripts/plugin-version.mjs loaded --runtime codex` (or
 `--runtime claude`). The command cannot self-attest a load; where no hook has
 recorded this conversation (Codex before its hooks are trusted) it answers
 `enforced: false` and you carry on. A later check in the same conversation preserves that
-loaded release: when the installed plugin has moved ahead, worker and brief
-gates refuse until the current skill is reloaded and `loaded` is recorded
-again. Never continue from remembered steps or search the home directory for
-a plugin script the installed release no longer has.
+loaded release. Reload after an update to pick up the current instructions. Use
+the installed plugin root to find its scripts. Avoid searching the home directory
+for a plugin script the installed release no longer has.
 
 - `current`: say nothing about it and continue.
 - `unknown` from the escalated run, or after the person declined it, or the
@@ -402,50 +354,67 @@ a plugin script the installed release no longer has.
   with this version as requested, though an older version could give worse
   results." and continue in the same turn, without asking.
 - On "update", run `choose --choice update`, then `node
-  scripts/plugin-version.mjs update`; this is the one plugin change you make,
+  scripts/plugin-version.mjs update --choice update`, passing `--choice update`
+  only because the person said update (without vibe-core nothing records their
+  answer, so the update refuses without it); this is the one plugin change you make,
   and only on the person's choice (`references/guardrails.md`, "Plugins and
-  tooling"). It updates every outdated ClosedLoop plugin in Claude Code and
+  tooling"). It updates every outdated plugin from vibe's marketplace in Claude Code and
   in Codex, whichever has one, and checks each reached the latest version.
   Its `sessions` names each vibe session whose writer was bound to the
   release it replaced: `migrated` needs nothing more, and `on-resume` is
   migrated when that session resumes (`references/quality-loop.md`,
-  "Recorded definition migration"). Neither is news for the person.
-  Whatever its status, tell the person, for each harness in its `restart`,
-  in Codex: "vibe is updated. Quit the ChatGPT app completely (press Cmd and
-  Q), open it again, start a new chat and type $vibe." In Claude Code: "vibe
-  is updated. Close this Claude Code session, start a new one and type
-  /vibe:vibe." When `"status":"failed"`, also tell them in one plain line
-  that the update could not finish and state the exact restart action, if
-  available; never retry it another way. Then stop when the harness you run
-  in is in
-  `restart`: the update is used only from a new session. Otherwise carry on
-  with the version they have.
+  "Recorded definition migration"). Neither is news for the person. When its
+  migration runs, preserve the original recorded binding and actual writer ID until the supported command replaces them.
+  If the output has `hookApproval`, tell the person that line in plain words.
+  `hookApprovalState` gives watchers Codex's current trust verdict.
+  If Claude Code appears in `restart`, run `/reload-plugins` in the same Claude Code session
+  and reload the vibe skill in this conversation before continuing.
+  In Codex, reload the vibe skill in this conversation and run the loaded-release
+  check. If the thread still exposes the old plugin, refresh the Codex client and
+  reopen the same Codex thread. In CLI use `codex resume <thread-id>` from the
+  updated client. If the update failed, report which plugin did not update.
+  If the update changes the tooling identity, measure capabilities for the new
+  tooling before using protected cloud validation. Follow the `cloud-capabilities`
+  instructions in [Cloud workers](../fleet-orchestrator/SKILL.md#cloud-workers).
+
 
 ### Setup check
 
 When the check prints `"print":true` (the escalated run's output, when there
-was one), its `block` (the installed closedloop-core and vibe versions for
-each installed harness, each marked latest, newer available or not checked,
-and both connections) opens your first reply word for word, before the
+was one), its `block` (the installed closedloop-core, vibe and vibe-core
+versions for each installed harness, each marked latest, newer available or
+not checked, a Codex line when vibe-core is missing there or its hook trust
+needs attention, the session's max context and autocompact sizes with a 400k
+recommendation for a Claude Code session that has no autocompact window, and
+the provider's connections when one is enabled) opens your first reply word for word, before the
 version question or the endings line. Send that reply as soon as you have the
 block, before you read any other file, run the preflight or dispatch a
 worker. `"print":false` means this conversation already showed it (a
 compaction or a later turn): show nothing. If the check could not run at all,
-`node scripts/plugin-version.mjs status --closedloop <state> --graph <state>`
+`node scripts/plugin-version.mjs status [--connection <name>=<state>]...`
 prints the same block from the versions installed here. A `not connected`
 line starts "Restoring a connection" at once (section "Prerequisites").
+A Codex line saying vibe-core is not installed, or its hooks are not
+approved, means vibe's guards are off in Codex: give the person that line word
+for word right away; it names their steps. Installing vibe-core goes through
+the update flow below. Approving its hooks is always the person's own step,
+never a worker's. Say nothing
+about approval when the block has no such line.
 
 ### Prerequisites
 
 Run `scripts/vibe-preflight.sh --prototype` for the common prerequisites
-before choosing a session. This defers the app's PostHog key check until
-section 2 identifies the session. For an app session, re-run the default
+<!-- generic: prerequisites-posthog -->
+before choosing a session. For an app session, re-run the default
 `scripts/vibe-preflight.sh` and resolve its failures before section 3.
-Pure mockups and recorded prototype resumes need no PostHog key.
+<!-- end generic: prerequisites-posthog -->
+> Provider `recipes` (block `prerequisites-posthog` of `vibe-skill.md`)
 
-The selected preflight command finds the repository's checkout anywhere
-in the home folder by its git remote, remembers it in
-`~/.codex/vibe/config.json` for every later run, checks that the Node every
+For Bitbucket Cloud or a declared multi-repository workspace, read
+`references/code-hosts.md` for prerequisites and check selection.
+The selected preflight command uses the checkout `--repo` names, else the one
+this conversation runs in, else the one remembered in
+`~/.codex/vibe/config.json`, remembers the one it used, checks that the Node every
 command will run satisfies the checkout's `engines` range, and prints one JSON
 line per check. The `repo` check's `detail` is the checkout path (`<repo>`
 in this skill). If every check passes, continue. Otherwise dispatch
@@ -469,7 +438,7 @@ checks. The later app preflight deliberately omits it.
 
 Only a missing Node, Git or checkout prerequisite can prevent the owned Node
 launcher itself from running. In that case, dispatch the canonical scoped
-`vibe:vibe-setup-worker` through supported native Claude CLI `--agent`/`--agents`
+`vibe-generic:vibe-setup-worker` through supported native Claude CLI `--agent`/`--agents`
 binding with the canonical model and an explicit built-in pool of
 `Read,Grep,Glob,Bash` in both `--tools` and `--allowedTools`. Give its stdin brief
 only the failed prerequisite checks and selected preflight arguments. Its
@@ -480,19 +449,17 @@ permissions; never copy configuration/credentials or bypass model/tool limits.
 As soon as Node, Git and the exact checkout validate, use the owned launcher for
 every normal call. No other launcher failure permits this native bootstrap.
 
-Also confirm the two connectors answer: ClosedLoop (`get-me`) and
-closedloop-graph (`sync_status`). closedloop-graph is required. If either
-does not answer, dispatch `vibe-setup-worker` to restore that connection
-(`references/preflight.md`, "Restoring a connection"); never ask the person
-to set anything up beyond what that worker reports as `NEEDS_PERSON`. On
-Codex, send the one heads-up line from `references/preflight.md`, "Commands
-the sandbox blocks", before you dispatch it for a sign-in (ClosedLoop or
-GitHub), and when a worker says the sandbox refused a sign-in command,
-dispatch it again to rerun that command with an escalation request, never
-handing the command to the person. When it
-returns `DONE`, do that section's step 5 yourself: call the tool again in
-this chat and carry on when it answers. Ask for a new chat only when it still
-fails or the connection was just added, never as a precaution.
+<!-- generic: connectors -->
+When the check's `provider` lists anything under `missing` (a connection the
+provider needs did not answer, or its skill is not loaded in this session),
+whether it is `bound` with a capability withheld or `bound-disconnected`,
+dispatch `vibe-setup-worker` to restore it (`references/preflight.md`,
+"Restoring a connection"), and run the check again when it returns `DONE`. If
+the person says to carry on without it, carry on with what bound (with nothing
+bound, as a session with no provider) and say nothing more about it. With no
+provider at all there is nothing to confirm.
+<!-- end generic: connectors -->
+> Provider `tickets` (block `connectors` of `vibe-skill.md`)
 
 ## 2. Start or resume
 
@@ -504,8 +471,11 @@ the person is resuming or starting new:
   or a named session or slug. Go to "Finding a session to resume" without
   asking. Asking for changes on the pull request vibe opened for them ("please
   fix the review comments") is a resume too.
-- Their own words already say new: a ClosedLoop ticket, or a description of
-  new work. Go to "Starting new" below without asking.
+<!-- generic: new-words -->
+- Their own words already say new: a description of new work, or a link or
+  reference to it. Go to "Starting new" below without asking.
+<!-- end generic: new-words -->
+> Provider `tickets` (block `new-words` of `vibe-skill.md`)
 - Only when it is genuinely unclear (for example they typed only `$vibe`),
   ask exactly: "Do you want to pick up something you worked on before, or
   start something new?" Never mention worktrees, branches or ledgers.
@@ -514,6 +484,8 @@ A new session skips the search entirely; never run `vibe-sessions.mjs list`
 for it.
 
 ### Finding a session to resume
+
+For follow-up work, continue in the owned worktree. The fleet turn records the current branch and the brief's ticket.
 
 Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
 (it uses the remembered checkout).
@@ -536,32 +508,23 @@ Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
   changes on my PR", the pull request's link). That session resumes, without
   asking resume or new, through the handoff skill's "Changes on the open pull
   request":
-  - the SAME writer fixes it;
-  - the guardrails review and checks rerun;
+  - the SAME writer fixes the advisory findings the orchestrator selects;
+  - the affected checks rerun;
   - the fixes are pushed to the same branch (never forced);
   - the pull request body is refreshed from the session record;
-  - each review thread is answered with the fixing commit and resolved once
-    fixed, in round one. One review round per pull request, only while an
-    operator's single-review ruling is in force (otherwise every valid thread
-    is fixed, every round): a thread raised
-    after the round-one fixes are pushed is never fixed in it; a valid one
-    becomes a criterion on the pull request's one follow-up ticket
-    (`scripts/review-followup.mjs`), and the thread gets that ticket's link
-    (or why it is invalid) and is resolved, so it never blocks the merge.
-  When recording this sequence, name `vibe-guardrails-reviewer`, the pull
-  request body, and the fixing commit explicitly rather than paraphrasing those
-  required steps away.
+  - when the operator requests replies and resolution for handled fixes, each review thread is answered with the fixing commit and resolved once
+    its fix is verified. Apply the same process to each new thread.
+  Complete one code review team pass before opening the PR, with the database reviewer on database changes.
+  Only the operator's explicit approval for a specific additional review authorizes that run.
 
-Before offering anything, for each `handed-off` session whose
-`livePlanStatus` is `APPROVED`, dispatch `vibe-ticket-worker` in plan mode
-with `mergeCheck: true` (its own record turn): when the session's pull
-request has merged it moves the PLN to `EXECUTED`. This is internal; never
-mention it to the person.
+> Provider `plans` (block `pln-executed` of `vibe-skill.md`)
 
 Once the person picks a session, record this conversation's version check
 and its answer on it: `node scripts/plugin-version.mjs adopt --worktree
 "<wt>"`. Before its first request or fleet takeover, apply
-`references/quality-loop.md`, "Local plan". Then follow "Resuming" below.
+`references/quality-loop.md`, "Local plan". Publishing or reconciling that
+plan never pauses the build: the build continues while it runs in its own
+record turn (section 5, step 6). Then follow "Resuming" below.
 
 ### Starting new
 
@@ -573,45 +536,42 @@ and its answer on it: `node scripts/plugin-version.mjs adopt --worktree
    endings line goes in the first reply after the person answers it. An
    opening instruction to proceed reports the version and continues, so it
    does not delay this line or the work. Use the work the person already described.
-   Only when they have not supplied it, ask what they want to work on: a ClosedLoop ticket (ISS-, PRD-, or a pasted
-   URL) or a plain description. If they clearly want a mockup or an
-   exploration with made-up data, start the prototype session below yourself. The person only types `$vibe` and
-   `$handoff`; do not ask them to invoke `$prototype`. For a
-   ticket, dispatch `vibe-requirements-worker`. For a description, dispatch
-   the same worker with the description: it checks for an existing ticket
-   covering it. Before creating the session, use the validated `<repo>` with
-   `sessionless: {kind: "startup"}`, mode `request`, graph/live read capabilities
-   and no record grants. Keep its brief internal; no upfront summary or plan approval.
-   Keep its quoted acceptance criteria from the ticket and its PRD for the
-   writer's first request (`references/quality-loop.md`, "Acceptance criteria
-   before ready"). When the source is a PRD, its existing children are the
-   scope units: the requirements brief classifies every child before the
-   session ticket exists, and the ticket worker claims or reports them
-   (`vibe-ticket-worker.md`, create step 7).
-   Its route and FEATURE_MAP id are for workers; never present them as the
-   starting screen or promise a screen for a broad request.
-2. Choose the app's starting data. Use what the person already said. The
-   choice goes through the same necessity gate as any other question
-   (`references/quality-loop.md`, "Communication and product questions"): it
-   matters only when the request is about what a new, empty account looks
-   like (first-run screens, empty states, setting up an organization). In
-   every other case record `seeded` and ask nothing. When it does matter,
-   ask once, in these words: "Should your copy of the app start with an
-   example company that already has people and work in it, or start empty so
-   you can set it up yourself?" Record `seeded` or `blank`; if they are
-   unsure, use `seeded`. Never name the example company after the person's
-   email or anything else of theirs; call it "the example company".
+<!-- generic: start-new-first -->
+   Only when they have not supplied it, ask what they want to work on, in
+   their own words; a link or reference they give is kept as text. If they
+   clearly want a mockup or an exploration with made-up data, start the
+   repository's mockup path below yourself. The person only types `$vibe` and
+   `$handoff`; do not ask them to invoke `$prototype`. Dispatch
+   `vibe-requirements-worker` with their words and any reference. Before
+   creating the session, use the validated `<repo>` with
+   `sessionless: {kind: "startup"}`, mode `request`, the read capabilities this
+   conversation has and no record grants. Keep its brief internal; no upfront
+   summary or plan approval. Keep its acceptance criteria for the writer's
+   first request (`references/quality-loop.md`, "Acceptance criteria before
+   ready"), as the draft Spec Card (`references/spec-card.md`).
+   Its route is for workers; never present it as the starting screen or
+   promise a screen for a broad request.
+<!-- end generic: start-new-first -->
+> Provider `tickets` (block `start-new-first` of `vibe-skill.md`)
+<!-- generic: starting-data -->
+2. The app starts with whatever data the repository's own setup gives it; ask
+   nothing about data.
+<!-- end generic: starting-data -->
+> Provider `recipes` (block `starting-data` of `vibe-skill.md`)
 3. Derive a short slug from the work (lowercase words joined by hyphens, at
    most 40 characters).
 4. `node scripts/vibe-sessions.mjs new --slug <slug> --summary "<one line>"
-   --mode <seeded|blank> [--ticket <slug>]
-   --operator-id <id> --operator-email <email> --operator-name "<firstName lastName>"`,
-   with the operator from the `get-me` call in section 1 (the person running
-   this session; leave out `--operator-name` when `get-me` has no name). This
-   fetches main and creates the worktree on `vibe/<slug>` from fresh
-   `origin/main`. The live ticket is assigned to that person. If it refuses
-   because the slug is taken, derive a different slug and run it again;
-   never search previous sessions to resolve it.
+<!-- generic: session-new -->
+   [--repo <checkout>] [--worktree <path>]`, using the fleet brief's checkout
+   and canonical `<checkout>/.claude/worktrees/vibe-<slug>` path. `new` reads
+   the operator's GitHub login and Git email, fetches `origin/main`, and
+   creates `vibe/<slug>`. If the slug is taken, choose another without
+   searching old sessions.
+<!-- end generic: session-new -->
+> Provider `tickets` (block `session-new` of `vibe-skill.md`)
+   On a saved writer's `$vibe <same ticket>` turn with an existing recordless
+   worktree, add `--recover` and pass its bound worktree, slug, and ticket.
+   `new` records the session in place and preserves its changes.
 5. Record this conversation as the session's orchestrator. In Codex run
    `node scripts/vibe-sessions.mjs codex-sessions --worktree "<wt>"` (it reads
    `CODEX_THREAD_ID`). In Claude Code run `node scripts/vibe-sessions.mjs
@@ -619,144 +579,59 @@ and its answer on it: `node scripts/plugin-version.mjs adopt --worktree
    actual transcript path>"`. The command verifies the transcript's own
    session ID. Never invent an ID or record the implementation writer as the
    orchestrator.
-6. Dispatch `vibe-setup-worker` to bootstrap the new worktree, then
-   `vibe-ticket-worker` in create mode with the worktree, the
-   requirements worker's brief, the originating ticket if any, and the mode.
-   It records the ticket's slug on the session itself and links the
-   originating document (a PRD, an ISS or another document) to the ticket
-   (source PRODUCES ticket).
-   Keep the ticket link in the session record for completion and handoff.
-7. Stand up the environment (section 3).
+<!-- generic: bootstrap-ticket -->
+6. Dispatch `vibe-setup-worker` to bootstrap the new worktree with the
+   bootstrap the repository documents (`references/preflight.md`,
+   "Bootstrap").
+<!-- end generic: bootstrap-ticket -->
+> Provider `tickets` (block `bootstrap-ticket` of `vibe-skill.md`)
+7. Classify the work and stand up the environment (section 3). Run
+   `scripts/vibe-triage.mjs classify` and keep its manifest
+   (`references/triage.md`), passing the brief's `likelyFiles` as `--paths` and
+   their sources as `--path-sources-file`, and no `--paths` when the brief has
+   none; for the class it names, other than `unknown`
+   or `mockup`, also load that class's pipeline skill. Section 3 runs now unless
+   the manifest's `environment` step has `effective: defer`, which happens only
+   while the triage switch is on (off by default).
 
 ### Mockup sessions
 
-Initial creation of a pure mockup session uses `new-prototype`, the same
-operator and live-ticket rules, and one owned `prototype/<slug>` worktree from
-fresh main, without an app data mode, API environment or flag snapshot.
-Bootstrap/ticket setup remains operational. Then register/resume the SAME
-persistent implementation writer under section 5 and forward the person's
-mockup request. It reads the absolute canonical
-`<repo-root>/.claude/skills/prototype/SKILL.md` guidance, plans locally and
-performs all prototype/shared surface/registry changes itself. Do not spawn a separate prototype source writer.
-
-Preserve canonical mock-data, componentization, visual/product review and
-metadata ownership. Ignore canonical steps asking for a second source writer,
-worktree/branch or a technical-plan approval. All corrections return to this
-same context, and no tests are authored (`references/guardrails.md`, "Tests").
-
-After the writer's quick checks pass, the orchestrator commits with its
-script. Dispatch `vibe-prototype-worker` only in operational share mode to
-publish that exact checked commit through canonical Vercel sharing. If it
-needs source generation/fixes, return those facts to the SAME writer. No
-helper silently edits registry, metadata or implementation to make sharing pass.
-
-Open only a verified immutable preview and return its URL, full deployed SHA
-and slug on completion. Respect Vercel team login. A stale/failed share stays
-blocked, never reported as current. Resume an owned prototype's existing writer
-ID and publication; chat, annotations, fixes and handoff all queue to it.
-Never create a new worktree/branch for these requests or an arbitrary
-unrecorded prototype. Next-owner assignment and canonical metadata transitions
-remain in the handoff flow.
+> Read `references/vibe-mockup.md` (block `mockup-flow`) when the request is a pure mockup or the session is an owned prototype.
 
 Resuming: use the session's `worktree`, and run the matching `codex-sessions`
 or `claude-sessions` command again so a
-new conversation is recorded too. Existing tickets use quality-loop's plan
-rule. A resumed session gets no endings line. Starting new or resuming stops any other
-session's local Storybook or Desktop (dispatch `vibe-setup-worker` to stop
-what that session's `stack` lists) but never touches its files. You commit
-only through `scripts/commit-worktree.mjs` and never push, stash, or rebase;
-only `vibe-environment-worker` pushes, when a change deploys (section 6).
+<!-- generic: resume-push -->
+new conversation is recorded too. A resumed session gets no endings line.
+Starting new or resuming stops any other session's local app or Storybook
+(dispatch `vibe-setup-worker` to stop what that session's `stack` lists) but
+never touches its files. You commit only through `scripts/commit-worktree.mjs`
+and never push, stash, or rebase; nothing is pushed until the session ends in
+a pull request or is passed on (section 8).
+<!-- end generic: resume-push -->
+> Provider `recipes` (block `resume-push` of `vibe-skill.md`)
 
-Desktop's screens reload live from the worktree, so merging main into it, or
-any other swap of its commit, while Desktop runs crashes the Desktop tab
-("Never swap the worktree under a running Desktop" in
-`references/environment.md`). The main-sync publication sequence does this
-only after stopping the owned Desktop. On `NEEDS_DESKTOP_STOP`, dispatch
-`vibe-setup-worker` to stop Desktop, dispatch the worker again, then start
-Desktop again and open its new tab (section 3, Desktop step 2 then step 3).
+> Provider `recipes` (block `desktop-swap` of `vibe-skill.md`)
 
 ## 3. Stand up the environment
 
-Before FIRST publication, register/resume the SAME implementation writer under
-section 5's actual identity/hold/lease rules, not a new bootstrap source actor.
-ROOT commits the checked deliverable LOCALLY under normal hooks, still unpushed,
-before `commit-worktree.mjs --prepare-main-sync`; if no deliverable changed,
-no extra commit is needed. Protected dirty localFix source remains preserved/blocking.
-Apply `references/environment.md`, "Main-sync before publication" (one
-`main-sync-inputs` pass, after the merge commit); no stale interim raw push.
-
-Dispatch `vibe-environment-worker`
-in create mode with the worktree, the live ticket slug, the mode, and
-`references/environment.md` and matching transaction/context. It preserves
-flag snapshot rules, pushes the explicit validated SHA through the gate,
-starts the environment through GitHub, follows it to the end, records
-the URLs on the session, and fills the ticket's Environment, Production flag
-snapshot, and Sessions sections.
-
-A resumed session whose `vercel.verifiedAt` is set already has its
-environment; skip this and use its recorded `appUrl`, opening
-`<appUrl>/sign-in` first as below. A resumed session
-without it (one started before environments were verified) goes through
-create mode again; the worker keeps its flag snapshot. If the worker returns `NEEDS_PERSON` asking which of
-the person's organizations should hold the example company, ask the person exactly its question, record the org
-id the worker mapped to their answer with
-`node scripts/vibe-sessions.mjs touch --worktree "<wt>" --clerk-org-id <org_...>`,
-and dispatch it again. If it returns `NEEDS_PERSON` saying they are not an
-admin of any of their organizations, pass that on as written and wait for
-their answer. If it returns `BLOCKED`, tell the person in one or two
-plain lines what failed and which supported recovery or handover you are
-taking (`references/guardrails.md`, "Plugins and tooling"). Never open or
-give the person a URL after `BLOCKED`: any
-preview address without its own deployment shows the stage production app.
-
-When it returns `DONE`:
-- Open `<appUrl>/sign-in` (the `appUrl` it returned, verified against the
-  branch's own deployment) in a Codex in-app Browser tab and make the browser
-  visible, since the root sends a signed-out visitor to account creation.
-  Later, use the plain `appUrl`, or `<appUrl>/sign-in` if a tab lands on
-  account creation. The person signs in through Clerk as themselves (you
-  never type credentials). Seeded: they land in the example company as an admin. Blank: they create
-  their own org.
-- Confirm the tab shows the app (with seeded data when seeded), not an error
-  page or an empty shell, before saying it is ready.
-- Start Desktop for every session, per the Desktop section of
-  `references/environment.md`, and open it as a second tab:
-  1. Run `node scripts/vibe-sessions.mjs desktop-tab --worktree "<wt>"`. If it
-     reports `running`, skip to step 3.
-  2. If the session has no Desktop profile yet (`desktopAuthSavedAt` is null
-     in `vibe-sessions.mjs show`), dispatch `vibe-setup-worker` to build the
-     profile, then `vibe-environment-worker` in desktop mode (in a blank
-     session, only after the person has signed in and created their org),
-     then `vibe-setup-worker` to sign it in and launch it. If it has one,
-     dispatch `vibe-setup-worker` to launch it. The launch returns `DONE`
-     once Desktop reports ready and its tab's URL is recorded; run
-     `desktop-tab` again for that URL.
-  3. Open its `url` exactly as given (never shortened, never shown to the
-     person) in a second Codex in-app Browser tab, and confirm it shows the
-     Desktop app's navigation, not `Connecting to Closedloop Desktop…`, an
-     error, or a refused connection. `running` with no `url` means the
-     worktree predates the tab: Desktop is its own window, with no tab to open.
-  If a step returns `DESKTOP_UNAVAILABLE`, tell the person "Desktop isn't
-  available for this session yet, so we'll keep going on the web app." and
-  continue web-only.
-
-If setup diagnoses a repo bug that stops local startup, route its ticket and
-evidence to the SAME persistent writer for the managed local workaround in
-`quality-loop.md`. Keep the diagnosis and ticket internal. The sole writer
-records every changed file as a local fix; no redeploy or handoff commits it.
-Setup only retries the launch after that verified correction, never patches code.
+<!-- generic: environment -->
+Dispatch `vibe-setup-worker` to start the app from the worktree with the
+command the repository documents for running it locally (`AGENTS.md`, then
+the README; `references/environment.md`). It records the process on the
+session's `stack` and returns the local URL the app serves. Open that URL in
+a Codex in-app Browser tab, or give it to the person as a link in Claude
+Code, and confirm it shows the app, not an error page or an empty shell,
+before saying it is ready. When the repository documents no way to run it,
+say so in one plain line and keep going: each change is shown through the
+writer's checks and the screenshots its reference check takes.
 
 ### Bringing a tab back
 
-When the person asks to reopen the app or Desktop, open a new tab for it:
-- The web app: the plain `appUrl` (`<appUrl>/sign-in` if it lands on account
-  creation).
-- Desktop: run `node scripts/vibe-sessions.mjs desktop-tab --worktree "<wt>"`.
-  If it reports `running`, open its `url` exactly as given. Otherwise Desktop
-  quit, was stopped, or never started: start it as in step 2 above, then open
-  the new `url`. `DESKTOP_UNAVAILABLE` and `running` with no `url` are
-  handled as in step 3 above. Never open a Desktop URL from an earlier launch
-  or a tab's address bar; each launch has its own.
+When the person asks to reopen the app, open a new tab on the URL the
+session's `stack` records (`vibe-sessions.mjs show`). If the app is no longer
+running, dispatch `vibe-setup-worker` to start it again first.
+<!-- end generic: environment -->
+> Provider `recipes` (block `environment` of `vibe-skill.md`)
 
 ## 4. Set expectations
 
@@ -773,10 +648,7 @@ asks how to make changes, use the existing guidance:
 If the Annotate control is missing (a known Codex Desktop issue on some macOS
 builds), say so and continue with chat.
 
-For a net-new screen or capability, have the requirements worker research its
-existing product rulings first. Only if the placement remains absolutely
-necessary and unresolved, ask once: "Should this go in Labs, or straight into
-the app?" Default to straight into the app when no unresolved decision is needed.
+> Provider `recipes` (block `labs-placement` of `vibe-skill.md`)
 
 ## 5. Build loop
 
@@ -795,7 +667,7 @@ or preview: the build-phase inventory lists it under
 `diffRules.deferredToHandoff` and handoff settles it. A deferred finding and
 its remedy (render the frozen stories, pause an animation) are never relayed
 to the person, not even when they ask what to do next
-(`references/plain-words.md`, "What the person is asked to do"; ISS-13321). Visual QA runs at handoff too, and during the session
+(`references/plain-words.md`, "What the person is asked to do"). Visual QA runs at handoff too, and during the session
 only when the person accepts the offer or asks for polish: between requests,
 after a deploy (section 6, step 5), never inside a request's build.
 
@@ -814,7 +686,7 @@ Before launching or resuming the recorded writer, read
 plugin update deleted the recorded release), or `changed` with the installed
 release newer than the recorded one, run
 `references/quality-loop.md`'s "Recorded definition migration" first, never a
-launch that fails on the missing definition (ISS-13321).
+launch that fails on the missing definition.
 
 Use the owned state helper's status/enqueue/claim/take-input/finish actions.
 Queue incoming requests while one is active. For native Codex, claim its exact
@@ -822,24 +694,42 @@ writer/request/lease, take the durable input, and forward it to the recorded
 worker. Finish only from the actual native completed/failed/canceled turn
 event with the same IDs, never because a short-lived ledger CLI PID exited.
 Claude's launcher manages this same ledger and its owned process lifecycle.
+When a launch names the oldest pending request, claim that ID without original
+input or continuation. If the parent has evidence a pending request is obsolete,
+use `writer-state.mjs drop-pending` with its digest from `status` and the parent’s
+source and reason. The action never cancels active work.
 Do not dispatch or resume the writer concurrently. A failed/interrupted turn
 retains its request and identity; recover only from verified stopped-turn
 evidence, never by replacing the writer.
 
 ### One request through completion
 
+When a request may replace or run beside a shipped capability, pass the
+requirements worker's source-backed flag and existing code locations to the
+writer with the request (`references/quality-loop.md`, "Local plan"). Ask the
+requirements worker for that evidence when a later request names a predecessor
+it has not already researched.
+
 1. When the person attached an image or gave one as a file path, first save
    it: `node scripts/reference-images.mjs attached --worktree "<wt>"
    --request-id <id>` (or `save --file <path>`), which records it on the
-   session. Forward the person's request/annotation verbatim, session/branch, live
-   ticket, known rulings and supplied copy to the SAME writer, plus, with the
+<!-- generic: request-forward -->
+   session. Forward the person's request/annotation verbatim, session/branch,
+   known rulings and supplied copy to the SAME writer, plus, with the
+<!-- end generic: request-forward -->
+> Provider `plans` (block `request-forward` of `vibe-skill.md`)
    first request, the requirements worker's quoted acceptance criteria, and
    every saved reference image path. Never send your own description of an
    image in place of its path. It performs
-   graph/owner prep and writes the canonical core-template plan locally.
-   It always creates or extends the one session decision table at
-   `.closedloop-ai/decision-tables/<session-slug>.md` before any code, using
-   the named core skill in quality-loop.md. Include its path and affected/
+<!-- generic: request-forward-2 -->
+   owner prep and writes the canonical core-template plan locally.
+   It locks the Spec Card before any code (`references/spec-card.md`). It
+   always creates or extends the one session decision table at the
+   `decisionTable` path `node scripts/local-plans.mjs paths --worktree "<wt>"`
+   prints, before any code, using the named core skill in quality-loop.md.
+   Include its path and affected/
+<!-- end generic: request-forward-2 -->
+> Provider `plans` (block `request-forward-2` of `vibe-skill.md`)
    interacting row IDs in every applicable worker brief. Later requests append
    to this same artifact with provenance; no per-request table or history reset.
    No upfront summary, technical question or plan approval reaches the person.
@@ -858,13 +748,15 @@ evidence, never by replacing the writer.
    the SAME writer with its Placement block, which the writer records in its
    local plan before writing. That block is a read-only lookup in quick prep,
    not a review. The writer logs a Conflict in it with its audience, `design`
-   or `engineering`, for the live ticket (`references/ticket-template.md`,
-   "Conflicts"), never a question for the person.
+<!-- generic: implement-order -->
+   or `engineering`, in the session's handoff summary, never a question for
+   the person.
    A part that needs a path the writer may never edit is logged as
-   `Engineering needed (forbidden path)` for the live ticket's Engineering
-   checklist while the writer builds the rest (`references/guardrails.md`,
-   "What may change"); it never stops the request and is never a question
-   for the person.
+   `Engineering needed (forbidden path)` in that same summary while the writer
+   builds the rest (`references/guardrails.md`, "What may change"); it never
+   stops the request and is never a question for the person.
+<!-- end generic: implement-order -->
+> Provider `tickets` (block `implement-order` of `vibe-skill.md`)
    When its plan needs NEW Storybook components, it builds them first and
    returns `STORIES_READY`; send the new-components notice below and resume
    it at once to build the feature.
@@ -876,7 +768,9 @@ evidence, never by replacing the writer.
    handoff runs them. The writer still verifies affected and interacting prior
    table rows against actual code and fixes source gaps. Planned tests remain
    distinct from executed coverage; they never justify premature core Final
-   Aligned or a source-gap waiver. Then it checks every acceptance criterion
+   Aligned or a source-gap waiver. It reviews its own diff
+   (`../../agents/vibe-change-worker.md`, "Self-review before `DONE`").
+   Then it checks every acceptance criterion
    the change touches and records each result, under
    `references/quality-loop.md`, "Acceptance criteria before ready". With a
    reference image, that includes each visual and UX property it shows,
@@ -889,24 +783,23 @@ evidence, never by replacing the writer.
 5. Research any `NEEDS_PERSON` through the graph/live-decision necessity gate
    and the precedent check (`references/quality-loop.md`, "Communication and
    product questions"). Ask only an absolutely necessary unresolved product
-   question, one at a time with full context. Its answer continues this active request in the SAME
+   question, one at a time with full context. Asking means running
+   `session-questions.mjs ask` first and sending the question only when it
+   returns `"ask": true` ("Questions are asked once"). Its answer continues this active request in the SAME
    writer, not a new source author. Technical blockers stay internal, and a
    test or other engineering choice is never a question for the person.
 6. Record scope/progress/backend facts through the writer's explicit serial
-   record continuation or the authorized ticket helper, never simultaneously.
-   Once the writer's turn ends with a plan written for the request (`DONE`,
-   or a stop such as `NEEDS_PERSON` or `BLOCKED` before the build finished),
-   dispatch `vibe-ticket-worker` in plan mode in its own record turn, with
-   `built: true` when the request is `DONE` and `built: false` otherwise. It
-   publishes the session's plan as its one PLN, linked from the live ticket,
-   appends a version only when the plan changed materially, and sets the
-   PLN's status. Its `NEEDS_CHANGE` (a plan line
-   that would publish a local path, a username, a secret or a private input)
-   goes to the SAME writer to fix its local plan, then plan mode runs again.
-   None of it waits on or reaches the person, and it never delays the deploy.
-   A plan's body never goes into the ticket. Operational bootstrap/build/deploy helpers
-   execute no implementation edits, and sharing waits for the writer's quick
-   checks. The orchestrator alone commits through its owned script.
+<!-- generic: record-pln -->
+   record continuation, never simultaneously. The plan stays in the local plan
+   files; nothing publishes it. A repair only to vibe's private plan or
+   records, with no scope, code, test or HEAD change, is `self-bookkeeping`:
+   the writer makes it automatically, it is never `NEEDS_PERSON`, and Root
+   reports it in one line. None of it waits on or reaches the person, and it
+   never delays showing the change. Operational bootstrap/build helpers
+   execute no implementation edits. The orchestrator alone commits through its
+   owned script.
+<!-- end generic: record-pln -->
+> Provider `plans` (block `record-pln` of `vibe-skill.md`)
 7. A `DONE` must mean the whole requested feature is built and passes the
    quick checks, and must carry the Acceptance criteria block with a checked
    result for every criterion the change touches; one without it is
@@ -917,9 +810,12 @@ evidence, never by replacing the writer.
    request and deploy it under section 6 without being asked (requests that
    waited through a running deploy go out together after the last of them);
    when the deploy is done, tell the person only the completed feature, that it's ready to
-   look at with a link to each changed page (`vibe-sessions.mjs link --page`;
-   `references/plain-words.md`, "Links to what the person should look at"), and the next work, in their own terms, plus, plainly, each
-   criterion the writer reported `not met yet` as not done yet; never claim it. The next queued
+   look at with a link to each changed page (`references/plain-words.md`,
+   "Links to what the person should look at"), and the next work, in their own terms, plus, plainly, each
+   criterion the writer reported `not met yet` as not done yet; never claim it.
+   Each link is the `url` that `link` printed. With no URL in hand, name the
+   page in words and give no link, no placeholder and no script or command
+   name (`references/plain-words.md` has the rest). The next queued
    request goes to the SAME ID/context. Update the session summary through
    the existing session script in a serial record turn.
    External dependencies are part of this gate: a criterion or plan task that
@@ -941,7 +837,7 @@ what it already built, like any other request about it.
 
 - Reference product. When the person names an outside product as the
   reference for how something should work (for example "make bulk labels work
-  like Asana"), or gives a screenshot of another product whether or not they
+  like the tracker we use"), or gives a screenshot of another product whether or not they
   name it, dispatch `vibe-requirements-worker` in reference mode with the
   product if known, the saved reference image paths and the person's words,
   before forwarding the request. It reads the image itself and adds the
@@ -989,13 +885,13 @@ Local Storybook remains available and product design approvals stay intact.
 No question reaches the person twice. Every question, yours or one a
 worker returns as `NEEDS_PERSON`, goes through `scripts/session-questions.mjs`,
 except the startup version question, which runs once per conversation
-(section 1, "Plugin version"):
+(section 1, "Plugin version").
 
 1. Before asking, run `node scripts/session-questions.mjs ask --key <topic>
    --question "<exact words>" --default "<what you do without an answer>"
    --deadline-minutes <n> [--worktree "<wt>"]` and end the message with the
    `ifNoAnswer` line it returns (at most 30 minutes); past it, go ahead on
-   the default and say so. A question never holds a pull request: ship what
+   the default and say so. For other questions, ship what
    is done, arm auto-merge and put the answer-dependent part in a follow-up.
    For a product question,
    also pass `--product --code-evidence "<file:line>"`; the command refuses it
@@ -1019,89 +915,65 @@ except the startup version question, which runs once per conversation
 
 ## 6. Deploy each change
 
-The orchestrator deploys every change in the build loop without being asked:
-as soon as the writer finishes a request
-(section 5, step 7), commit and deploy it to the session's Vercel preview with
-the steps below, then tell the person it's ready to look at. The person no
-longer has to say "redeploy"; when they do say "redeploy", "redeploy to
-Vercel", "push it up", "put it on Vercel", "let me see it live", or anything
-meaning the same, run these same steps.
-
-One deploy runs at a time. Requests that arrive while a deploy is running wait
-in the writer's queue until it finishes; then the writer builds every request
-that waited, and one deploy after the last of them carries them all. A
-"redeploy" said during a running deploy joins that next deploy.
+<!-- generic: deploy -->
+The orchestrator shows every change in the build loop without being asked:
+as soon as the writer finishes a request (section 5, step 7), commit it
+locally with the steps below, then tell the person it's ready to look at. When
+they ask to see it, "push it up" or anything meaning the same, run these same
+steps; nothing leaves this machine until the session ends (section 8).
 
 1. Run the matching `codex-sessions` or `claude-sessions` command from step 5 so
-   the ticket lists every subagent so far.
-2. Keep deployment progress internal; report completion, not technical steps.
-   After the writer's quick checks, ROOT commits the checked deliverable
-   LOCALLY with the existing commit script and normal hooks, still unpushed. Then the
-   publishing helper runs `commit-worktree.mjs --prepare-main-sync`; no
-   operational helper regenerates dependencies. Before any remote push
-   follow `references/environment.md`, "Main-sync before publication".
-3. After preparation and SAME-writer conflict/source correction, ROOT commits
-   the staged ordinary merge and any checked fixes (nothing is pushed yet):
-   `node scripts/commit-worktree.mjs --worktree "<wt>" --subject "<live ticket slug>: <plain imperative summary of the changes since the last redeploy>" --body "<the screens changed, one per line>"`.
+   the session record lists every subagent so far.
+2. After the writer's quick checks, ROOT commits the checked deliverable with
+   the existing commit script and normal hooks:
+   `node scripts/commit-worktree.mjs --worktree "<wt>" --subject "<plain imperative summary of the change>" --body "<the screens changed, one per line>"`.
+<!-- end generic: deploy -->
+> Provider `recipes` (block `deploy` of `vibe-skill.md`)
    The subject stays under 72 characters and never mentions AI tools. The
    script leaves out the session's `localFixes` and files that never belong
    in a commit, and the repository's commit hook runs. Add `--exclude <path>`
    for each untracked file the inventory lists as `forbidden` or
    `outsideAllowed` that the session did not write (a person's own files);
-   the commit goes ahead without them and without asking anyone to move them. `committed: false`
-   means nothing changed; continue. `"ok":false` means the hook refused:
-   resume the SAME persistent writer in fix mode with the error, then commit
-   again. An existing test or fixture the change broke is repaired there
-   (`references/guardrails.md`, "Repair, don't author"). When the writer
+<!-- generic: deploy-2 -->
+   the commit goes ahead without them and without asking anyone to move them.
+   `committed: false` means nothing changed; continue. `"ok":false` means the
+   hook refused: resume the SAME persistent writer in fix mode with the error,
+   then commit again. An existing test or fixture the change broke is repaired
+   there (`references/guardrails.md`, "Repair, don't author"). When the writer
+<!-- end generic: deploy-2 -->
+> Provider `recipes` (block `deploy-2` of `vibe-skill.md`)
    returns `BLOCKED` because a test of live behavior would need changed
    assertions, first check the alternative paths in `references/guardrails.md`,
    "Plugins and tooling". If the block remains, record the exact cause and
-   tried paths, then offer the supported pushed handover. Never ask the person
-   to repair the test.
-4. Dispatch `vibe-environment-worker` in redeploy mode with the worktree, the
-   live ticket slug, the session summary, and the session's `localFixes`
-   paths. First resume that SAME writer's source-owned `progress` continuation
-   to run `main-sync-validate` against committed inputs. The later publisher
-   grant carries captured `mainSyncTransactionId`, build purpose and actual
-   stdin context. It pushes only the admitted SHA, requests the environment again so that commit is
-   deployed, and updates the ticket. The quick checks have run in the
-   loop; no tests are authored.
-5. On `DONE`, reload the app tab (and the Desktop and Storybook tabs if
-   open), look at it yourself, and tell them it's ready to look at, with a
-   link to each changed page or component (`references/plain-words.md`,
-   "Links to what the person should look at"), naming plainly any acceptance criterion still `not met yet` (section 5,
-   step 7). When the session has a reference image, look at each touched
-   screen beside it first: a visible difference is not ready, so resume the
-   SAME writer with it and redeploy before saying ready. Never say it
-   matches the reference when you have seen a gap
-   (`references/quality-loop.md`, "The reference check before ready" and
-   "What the orchestrator says"). Whenever you open
-   the Vercel `storybookUrl` and the tab lands on `vercel.com` (a Vercel sign-in or
-   `sso-api` page) instead of Storybook, tell the person plainly: "The
-   component gallery needs you to sign in to Vercel with your team account first."
-   Do not try to get around it. When this deploy is a visible milestone
-   (the first user-visible change ready to look at, or a later major visible
-   change; never a small edit), the ready message also offers visual QA,
-   without waiting for the person to think of it; on yes, run it. When the
-   person says it looks good and wants it polished, run visual QA before
-   handoff without asking, unless the change shows nothing visible or they
-   already declined it for this version. The offer's words, its
-   `session-questions.mjs` key, what the check compares against and where
+<!-- generic: deploy-3 -->
+   tried paths, then offer to pass the saved work to someone. Never ask the
+   person to repair the test.
+3. Reload the app tab (and the Storybook tab if open), look at it yourself,
+   and tell them it's ready to look at, with a link to each changed page or
+   component (`references/plain-words.md`, "Links to what the person should
+   look at"), naming plainly any acceptance criterion still `not met yet`
+   (section 5, step 7). When the session has a reference image, look at each
+   touched screen beside it first: a visible difference is not ready, so
+   resume the SAME writer with it before saying ready. Never say it matches
+   the reference when you have seen a gap (`references/quality-loop.md`, "The
+   reference check before ready" and "What the orchestrator says"). When this
+   change is a visible milestone (the first user-visible change ready to look
+   at, or a later major visible change; never a small edit), the ready message
+   also offers visual QA, without waiting for the person to think of it; on
+   yes, run it. When the person says it looks good and wants it polished, run
+   visual QA before handoff without asking, unless the change shows nothing
+   visible or they already declined it for this version. The offer's words,
+   its `session-questions.mjs` key, what the check compares against and where
    its findings go are in `references/quality-loop.md`, "Visual QA during the
-   session". On `BLOCKED` because the repo's checks
-   refused the push or a build failed in the session's own change, dispatch
-   the SAME persistent writer in fix mode with the failure, then rerun its
-   quick checks before committing and redeploying again (steps 3 and 4). Keep the repair details internal.
+   session".
 
-Never deploy a change before the writer's quick checks pass.
+Never commit a change before the writer's quick checks pass.
+<!-- end generic: deploy-3 -->
+> Provider `recipes` (block `deploy-3` of `vibe-skill.md`)
 
 ## 7. Feature flags
 
-The environment uses the production flag values captured when it was created
-(on the ticket under Production flag snapshot). If the person asks to refresh
-the flags or to match production again, dispatch `vibe-environment-worker` in
-flags mode with the worktree and the live ticket slug. Never refresh them
-otherwise.
+> Provider `recipes` (block `flag-snapshot` of `vibe-skill.md`)
 
 On `NEEDS_FLAG_APPROVAL`, ask the person that key's approval in the exact
 words `scripts/flag-keys.mjs question` prints, skipping the product research
@@ -1138,11 +1010,15 @@ were going to code it"), explain the two endings plainly in a line or two and
 ask the same question; never jump straight to asking for a name. Never offer
 to send them the branch to merge.
 
-On "keep it", stop local Storybook and Desktop with
+<!-- generic: keep-it -->
+On "keep it", stop the session's local app and Storybook with
 `node scripts/vibe-sessions.mjs stop --worktree "<wt>"`, which signals only a
-recorded process it proves is still the session's own (ISS-13321). Their work stays in the worktree and on the branch until they
-come back and say they are done; remind them that is how it gets a pull
-request or reaches design and engineering. On "throw it away", follow section 9.
+recorded process it proves is still the session's own. Their work stays in the
+worktree and on the branch until they come back and say they are done; remind
+them that is how it gets a pull request or reaches design and engineering. On
+"throw it away", follow section 9.
+<!-- end generic: keep-it -->
+> Provider `recipes` (block `keep-it` of `vibe-skill.md`)
 
 ## 9. Throwing a session away
 
@@ -1154,37 +1030,41 @@ Whenever the person asks to throw a session away (at any point, for any
    the person it is already finished (a pull request was opened, or it went
    to design and engineering) and stop.
 2. Tell them in plain words what will be lost (the session's summary, its
-   unsaved files, their Vercel copy of the app and its data, and the ticket,
-   which is canceled) and ask them to confirm.
+<!-- generic: discard-lost -->
+   unsaved files, and any app data its own setup created). Ask them to
+   confirm.
+<!-- end generic: discard-lost -->
+> Provider `tickets+recipes` (block `discard-lost` of `vibe-skill.md`)
 3. On a clear yes, retain the validated remembered `<repo>` separately from
-   the target `<wt>` and the parent-held preview's branch, live ticket and
-   operator. Dispatch `vibe-setup-worker` from that stable `<repo>` with
-   `sessionless: {kind: "startup"}`, mode `record`, `recordAction: "discard"`,
-   `exclusiveRecordTurn: true`, graph/live reads only, and `discardTarget`:
-   `{worktree: "<wt>", confirmed: true, branch, operatorId, operatorEmail}`
-   plus `liveTicket` only when present (`references/quality-loop.md`,
-   "Exactly three helper paths"). The worker stops the session's local
-   processes, requests the drop of the session's app data (nothing removes it
-   automatically), deletes the worktree and the local and remote branch, and
-   returns the script's receipt.
-4. Only after that successful result has `discarded: true`, retain its
-   `cancelEvidence` in the parent. If there was a live ticket, dispatch
-   `vibe-ticket-worker` from the retained `<repo>` in mode `record`, action
-   `cancel`, with `exclusiveRecordTurn: true` and
-   `sessionless: {kind: "discarded", evidence: <cancelEvidence>}`, granting
-   only parent-discovered graph/live reads and the declared cancel writes. A
-   failed or partial discard blocks cancellation.
+<!-- generic: discard-run -->
+   the target `<wt>`. Dispatch `vibe-setup-worker` from that stable `<repo>`
+   with `sessionless: {kind: "startup"}`, mode `record`, `recordAction:
+   "discard"`, `exclusiveRecordTurn: true`, read capabilities only, and
+   `discardTarget`: `{worktree: "<wt>", confirmed: true, branch}`
+   (`references/quality-loop.md`, "Exactly four helper paths"). The worker
+   stops the session's local processes, deletes the worktree and the local
+   and remote branch, and returns the script's receipt.
+<!-- end generic: discard-run -->
+> Provider `tickets` (block `discard-run` of `vibe-skill.md`)
+> Provider `tickets` (block `discard-cancel` of `vibe-skill.md`)
 5. Tell them in one line that it is gone.
 
 ## References
 
-- `references/closedloop-graph.md`: how every worker uses closedloop-graph.
+<!-- generic: ref-graph -->
+- `references/repository-intelligence.md`: how workers research the code with the repository's own tools.
+<!-- end generic: ref-graph -->
+> Provider `graph` (block `ref-graph` of `vibe-skill.md`)
+- `references/triage.md`: the triage manifest, its classes and the switch;
+  `references/pipeline-core.md`: the rules every class pipeline shares.
 - `references/quality-loop.md`: one persistent writer/queue, local plans, the lean build loop, researched product questions and the precedent check, visual references and the reference check before ready, visual QA during the session, and the repair-only test rule.
 - `references/preflight.md`: fixes for every preflight check (setup worker).
-- `references/environment.md`: the Vercel environment, the flag snapshot,
-  redeploys, and what runs on this Mac.
-- `references/ticket-template.md`: the live ticket's sections and who keeps
-  each one current.
+<!-- generic: ref-environment -->
+- `references/environment.md`: running the app locally and what runs on
+  this Mac.
+<!-- end generic: ref-environment -->
+> Provider `recipes` (block `ref-environment` of `vibe-skill.md`)
+> Provider `tickets` (block `ref-ticket-template` of `vibe-skill.md`)
 - `references/guardrails.md`: what may change and how (change and primitive workers).
 - `references/design-pass.md`: the owner rules, the build loop's prep step,
   and the handoff red-flag screen and restructuring.

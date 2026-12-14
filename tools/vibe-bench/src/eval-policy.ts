@@ -1,8 +1,10 @@
+import { TICKET_OWNER_MODEL } from "../../../plugins/vibe/skills/cl-sweep/scripts/model-policy.mjs";
+
 /** Runtime names supported by the local vibe eval harness. */
 export type EvalRuntime = "claude" | "codex";
 
 /** Skill tags derived from the `vibe:<skill>` invocation in each case prompt. */
-export type EvalSkill = "vibe" | "handoff" | "fleet-orchestrator" | "pr-takeover";
+export type EvalSkill = "vibe" | "handoff" | "fleet-orchestrator" | "pr-takeover" | "pixel-parity";
 
 /**
  * One reviewed policy for local nightly evaluation.
@@ -11,7 +13,8 @@ export type EvalSkill = "vibe" | "handoff" | "fleet-orchestrator" | "pr-takeover
 export const EVAL_POLICY = {
   claudeModel: "claude-sonnet-5-5",
   claudeJudgeModel: "claude-opus-5-5",
-  codexModel: "gpt-6-sol",
+  // The plugin's one Codex model policy reads and validates plugins/vibe/evals/codex/model-policy.json.
+  codexModel: TICKET_OWNER_MODEL,
   codexJudgeModel: "gpt-6-luna",
   failureReruns: 2,
   concurrency: 3,

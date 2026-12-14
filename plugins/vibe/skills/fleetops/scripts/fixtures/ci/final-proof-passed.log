@@ -1,0 +1,16 @@
+main-lane 1	Set up job	﻿2026-01-05T10:00:00.1000000Z Current runner version: '2.300.0'
+main-lane 1	Checkout variant	2026-01-05T10:00:10.1000000Z [command]/usr/bin/git checkout --progress --force fedcba9876543210fedcba9876543210fedcba98
+main-lane 1	Checkout variant	2026-01-05T10:00:10.2000000Z HEAD is now at fedcba9876 Change under test
+main-lane 1	Checkout scratch tooling	2026-01-05T10:00:20.1000000Z [command]/usr/bin/git checkout --progress --force -B scratch/tooling refs/remotes/origin/scratch/tooling
+main-lane 1	Build prerequisites	2026-01-05T10:01:00.1000000Z  Tasks:    4 successful, 4 total
+main-lane 1	Run tests	2026-01-05T10:15:00.1000000Z [run-node-tests] lane main
+main-lane 1	Run tests	2026-01-05T10:15:00.2000000Z [run-node-tests] 2190 file(s) on Vitest, 2 on node:test (VITEST_INCOMPATIBLE_FILES)
+main-lane 1	Run tests	2026-01-05T10:15:00.3000000Z      ^[[33m^[[2m✓^[[22m^[[39m names the exit code and replays that iteration's output^[[33m 2072^[[2mms^[[22m^[[39m
+main-lane 1	Run tests	2026-01-05T10:15:00.4000000Z HEAD is now at 70c2ae4 fixture
+main-lane 1	Run tests	2026-01-05T10:15:00.4500000Z       Tests  21719 passed | 1 skipped (21720)
+main-lane 1	Run tests	2026-01-05T10:15:00.5000000Z ℹ tests 22
+main-lane 1	Run tests	2026-01-05T10:15:00.5100000Z ℹ pass 22
+main-lane 1	Run tests	2026-01-05T10:15:00.5200000Z ℹ fail 0
+main-lane 1	Run tests	2026-01-05T10:15:00.6000000Z [run-node-tests] test:node used 681.4s of its 900.0s whole-runner cap (75%).
+main-lane 1	Run tests	2026-01-05T10:15:00.7000000Z  Tasks:    4 successful, 4 total
+main-lane 1	Complete job	﻿2026-01-05T10:16:00.9000000Z Cleaning up orphan processes

@@ -1,0 +1,15 @@
+{
+  "plugin-change": [
+    {"step": "changed-tests", "kind": "lane", "requires": "light", "purpose": "tests of the changed files and every test that imports or spawns them"},
+    {"step": "full-suite", "kind": "lane", "requires": "heavy", "purpose": "the full test suite CI runs"},
+    {"step": "eval-tests", "kind": "lane", "requires": "heavy", "purpose": "the deterministic eval tests"},
+    {"step": "ci-run", "kind": "lane", "requires": "ci", "after": "full-suite", "purpose": "the pull request's CI run, judged by ci_verdict.py"}
+  ],
+  "application-change": [
+    {"step": "changed-tests", "kind": "lane", "requires": "light", "purpose": "tests of the changed files and every test that imports them"},
+    {"step": "affected-lanes", "kind": "lane", "requires": "heavy", "purpose": "every lane CI runs for the changed paths"},
+    {"step": "e2e", "kind": "e2e", "requires": "heavy,e2e", "when": "e2e", "purpose": "the end-to-end specs that reach the change"},
+    {"step": "ci-run", "kind": "lane", "requires": "ci", "after": "affected-lanes", "purpose": "the pull request's CI run, judged by ci_verdict.py"}
+  ],
+  "research": []
+}

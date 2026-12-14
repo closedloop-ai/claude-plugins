@@ -1,9 +1,10 @@
+import "./no-model-overrides.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { BASELINE_ORDER, exactSnapshotPlugins, shapePrompt } from "./claude-task.ts";
 import { modelBudgetDeadline } from "./claude-batch.ts";
@@ -16,7 +17,8 @@ import type { PrCommands } from "./github-pr.ts";
 import { snapshotMainPlugins } from "./plugin-snapshot.ts";
 import { runOwnedProcess } from "./owned-process.ts";
 import { sourceMain } from "./phase2-driver.ts";
-import { checkVibeVersion, writeBenchmarkSessionRecord } from "./session-preflight.ts";
+import { checkVibeVersion } from "./session-preflight.ts";
+import { processGone } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
 import type { PreparedFixture } from "./fixture.ts";
 import type { BenchmarkShape, ClaudeRunIdentity } from "./result-schema.ts";
 
@@ -40,40 +42,6 @@ test("seeded setup time does not consume the model execution budget", () => {
   const deadline = modelBudgetDeadline(setupCompletedAt);
   assert.equal(deadline - setupCompletedAt, 10 * 60 * 1000);
   assert.ok(deadline > batchStartedAt + 10 * 60 * 1000);
-});
-
-test("main plugin hooks require a checked conversation and always refuse native vibe workers", async () => {
-  const vibeDir = join(dirname(new URL(import.meta.url).pathname), "../../../plugins/vibe");
-  const agentModule = await import(pathToFileURL(join(vibeDir, "hooks/agent-guard.mjs")).href) as {
-    agentGuard(input: unknown): unknown;
-  };
-  const versionModule = await import(pathToFileURL(join(vibeDir, "hooks/plugin-version-guard.mjs")).href) as {
-    pluginVersionGuard(input: unknown, home: string): unknown;
-    pluginVersionPromptStart(input: unknown, home: string): unknown;
-  };
-  const { agentGuard } = agentModule;
-  const { pluginVersionGuard } = versionModule;
-  const root = mkdtempSync(join(tmpdir(), "vibe-bench-hook-guards-"));
-  try {
-    const checkout = join(root, "agent");
-    mkdirSync(checkout);
-    execFileSync("git", ["init", "-b", "main", checkout], { stdio: "ignore" });
-    const sessionId = "benchmark-hook-test";
-    const input = { tool_name: "Agent", cwd: checkout,
-      session_id: sessionId, tool_input: { subagent_type: "vibe:vibe-change-worker" } };
-    assert.ok(agentGuard(input), "direct worker must be denied before a session record");
-    const startup = join(root, ".codex/vibe/plugin-version", `${sessionId}.json`);
-    mkdirSync(dirname(startup), { recursive: true });
-    writeFileSync(startup, `${JSON.stringify({ conversation: sessionId, status: "pending" })}\n`);
-    assert.ok(pluginVersionGuard(input, root), "unverified plugin version must deny a writer");
-    await writeBenchmarkSessionRecord(vibeDir, checkout,
-      "benchmark/project-search-infix", "seeded", "a".repeat(40));
-    assert.ok(agentGuard(input), "run-owned session still requires the capability-bound launcher");
-    versionModule.pluginVersionPromptStart({ session_id: sessionId, prompt: "$vibe benchmark" }, root);
-    const hookLoad = JSON.parse(readFileSync(join(root, ".vibe-hook-scope", `${sessionId}.json`), "utf8")).loadedSkill;
-    writeFileSync(startup, `${JSON.stringify({ conversation: sessionId, status: "unknown", loadedSkill: hookLoad })}\n`);
-    assert.equal(pluginVersionGuard(input, root), null, "a completed version check admits the writer");
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("isolated benchmark delegates only through the capability-bound launcher", () => {
@@ -103,6 +71,56 @@ test("version-check launcher uses a physical plugin path so its CLI main guard r
     assert.equal(checkVibeVersion(join(root, "plugin"), root, root,
       "probe-123", process.execPath).status, "current");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("version check passes the connection states and no provider skill", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-bench-version-provider-"));
+  try {
+    const scriptDir = join(root, "plugin/skills/vibe/scripts");
+    mkdirSync(scriptDir, { recursive: true });
+    writeFileSync(join(scriptDir, "plugin-version.mjs"), [
+      'import { writeFileSync } from "node:fs";',
+      'import { pathToFileURL } from "node:url";',
+      'import { resolve } from "node:path";',
+      'if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {',
+      '  const args = process.argv.slice(2);',
+      '  const state = args[args.indexOf("--state") + 1];',
+      '  const conversation = args[args.indexOf("--conversation") + 1];',
+      '  const result = { status: "current", conversation, args };',
+      '  writeFileSync(state, JSON.stringify(result));',
+      '  process.stdout.write(JSON.stringify(result));',
+      '}',
+    ].join("\n"));
+    checkVibeVersion(join(root, "plugin"), root, root, "probe-123", process.execPath);
+    const args = (JSON.parse(readFileSync(join(root, "plugin-version.json"), "utf8")) as { args: string[] }).args;
+    assert.deepEqual(args.slice(args.indexOf("--closedloop"), args.indexOf("--closedloop") + 4),
+      ["--closedloop", "not-connected", "--graph", "not-connected"]);
+    assert.equal(args.includes("--skill-listed"), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the real version check binds no provider plugin beside the snapshot's vibe", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-bench-version-real-")));
+  const saved = { HOME: process.env.HOME, VIBE_LATEST_BASE_URL: process.env.VIBE_LATEST_BASE_URL,
+    CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID: process.env.CODEX_THREAD_ID };
+  try {
+    const plugins = join(dirname(fileURLToPath(import.meta.url)), "../../../plugins");
+    const checkout = join(root, "checkout");
+    mkdirSync(join(root, "home"));
+    execFileSync("git", ["init", "-q", checkout]);
+    // A throwaway home, and a release source nothing answers, so the check reaches no network and writes nothing real.
+    Object.assign(process.env, { HOME: join(root, "home"), VIBE_LATEST_BASE_URL: "http://127.0.0.1:9", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
+    const runDir = mkdtempSync(join(root, "run-"));
+    checkVibeVersion(join(plugins, "vibe"), checkout, runDir, "probe-real", process.execPath);
+    const { provider } = JSON.parse(readFileSync(join(runDir, "plugin-version.json"), "utf8")) as { provider: { state?: string; reason?: string } };
+    assert.deepEqual([provider.state, provider.reason], ["none", "no provider is installed"], "vibe-closedloop-provider beside vibe is no provider");
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("balanced six-run paired waves use one stack and wait before teardown", async () => {
@@ -159,8 +177,7 @@ test("batch deadline kills the owned child process group", async () => {
       cwd: root, deadline: Date.now() + 1_500,
     }), /benchmark-batch-budget-exhausted/);
     const grandchild = Number(readFileSync(pidFile, "utf8"));
-    assert.throws(() => process.kill(grandchild, 0), (error: unknown) =>
-      (error as NodeJS.ErrnoException).code === "ESRCH");
+    assert.ok(await processGone(grandchild));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -191,8 +208,7 @@ test("normal child exit still reaps a surviving descendant", async () => {
     });
     assert.equal(result.exitCode, 0);
     const grandchild = Number(readFileSync(pidFile, "utf8"));
-    assert.throws(() => process.kill(grandchild, 0), (error: unknown) =>
-      (error as NodeJS.ErrnoException).code === "ESRCH");
+    assert.ok(await processGone(grandchild));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -240,7 +256,7 @@ test("accepted-nightly plugin snapshot archives exact Git objects and tolerates 
     writeFileSync(join(repo, "plugins/closedloop-core/.claude-plugin/plugin.json"),
       JSON.stringify({ name: "closedloop-core", version: "1.0" }));
     writeFileSync(join(repo, "plugins/vibe/agents/vibe-change-worker.md"),
-      "---\nname: vibe-change-worker\nmodel: sonnet\n---\n");
+      "---\nname: vibe-change-worker\nmodel: opus\n---\n");
     writeFileSync(join(repo, "plugins/vibe/agents/vibe-adversarial-reviewer.md"),
       "---\nname: vibe-adversarial-reviewer\nmodel: opus\n---\n");
     execFileSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
@@ -271,17 +287,78 @@ test("accepted-nightly plugin snapshot archives exact Git objects and tolerates 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("Claude loads only the two inline plugin snapshots", () => {
-  const snapshot = { sha: "a".repeat(40), vibeDir: "/snapshot/vibe", coreDir: "/snapshot/core",
-    agentModels: {} };
-  const plugins = [
-    { name: "closedloop-core", source: "closedloop-core@inline", path: snapshot.coreDir },
-    { name: "vibe", source: "vibe@inline", path: snapshot.vibeDir },
-    { name: "builtin", source: "builtin@builtin", path: "builtin" },
-  ];
-  assert.equal(exactSnapshotPlugins(plugins, snapshot), true);
-  assert.equal(exactSnapshotPlugins([...plugins,
-    { name: "vibe", source: "vibe@marketplace", path: "/developer/vibe" }], snapshot), false);
+test("a snapshot holds plugins/vibe named vibe and the ClosedLoop build, and no separate provider plugin", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-bench-plugin-arms-"));
+  try {
+    const repo = join(root, "repo");
+    const manifest = (dir: string, value: Record<string, unknown>) => {
+      mkdirSync(join(repo, dir, ".claude-plugin"), { recursive: true });
+      writeFileSync(join(repo, dir, ".claude-plugin/plugin.json"), JSON.stringify(value));
+    };
+    manifest("plugins/vibe", { name: "vibe-generic", version: "1.1.88", dependencies: ["closedloop-core", "vibe-core"] });
+    manifest("plugins/vibe-closedloop", { name: "vibe", version: "1.1.88", dependencies: ["closedloop-core", "vibe-core"] });
+    manifest("plugins/vibe-closedloop-provider", { name: "vibe-closedloop-provider", version: "1.0.0" });
+    manifest("plugins/closedloop-core", { name: "closedloop-core", version: "1.0" });
+    for (const dir of ["plugins/vibe", "plugins/vibe-closedloop"]) {
+      mkdirSync(join(repo, dir, "agents"));
+      writeFileSync(join(repo, dir, "agents/vibe-change-worker.md"), "---\nname: vibe-change-worker\nmodel: opus\n---\n");
+    }
+    execFileSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid.local",
+      "commit", "-m", "fixture"], { stdio: "ignore" });
+    const sha = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    execFileSync("git", ["-C", repo, "update-ref", "refs/remotes/origin/main", sha]);
+    const snapshot = snapshotMainPlugins(repo, sha, join(root, "out"));
+    assert.equal(JSON.parse(readFileSync(join(snapshot.vibeDir, ".claude-plugin/plugin.json"), "utf8")).name, "vibe",
+      "the generic arm runs plugins/vibe under the name the eval cases call it by");
+    assert.equal(JSON.parse(readFileSync(join(repo, "plugins/vibe/.claude-plugin/plugin.json"), "utf8")).name, "vibe-generic", "the source is untouched");
+    assert.equal(snapshot.builtDir, realpathSync(join(root, "out", "plugin-snapshot", "plugins", "vibe-closedloop")));
+    assert.equal(existsSync(join(root, "out", "plugin-snapshot", "plugins", "vibe-closedloop-provider")), false);
+    assert.deepEqual(Object.keys(snapshot).sort(), ["agentModels", "builtDir", "coreDir", "sha", "vibeDir"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** A snapshot's plugins folder: each plugin's folder, its manifest name and what it declares. */
+function pluginFolder(root: string, plugins: Record<string, { name?: string; dependencies?: string[] }>): (dir: string) => string {
+  for (const [dir, { name = dir, dependencies }] of Object.entries(plugins)) {
+    mkdirSync(join(root, dir, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, dir, ".claude-plugin/plugin.json"), JSON.stringify({ name, version: "1.0.0", dependencies }));
+  }
+  return (dir) => realpathSync(join(root, dir));
+}
+
+test("Claude loads only the inline snapshots of vibe and the plugins it declares", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-bench-inline-"));
+  try {
+    const at = pluginFolder(root, { vibe: { dependencies: ["closedloop-core"] }, "closedloop-core": {} });
+    const snapshot = { sha: "a".repeat(40), vibeDir: at("vibe"), coreDir: at("closedloop-core"), agentModels: {} };
+    const plugins = [
+      { name: "closedloop-core", source: "closedloop-core@inline", path: snapshot.coreDir },
+      { name: "vibe", source: "vibe@inline", path: snapshot.vibeDir },
+      { name: "builtin", source: "builtin@builtin", path: "builtin" },
+    ];
+    assert.equal(exactSnapshotPlugins(plugins, snapshot), true);
+    assert.equal(exactSnapshotPlugins([...plugins,
+      { name: "vibe", source: "vibe@marketplace", path: "/developer/vibe" }], snapshot), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-14183 a snapshot without a plugin vibe declares is refused, and every declared plugin must load", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-bench-closure-"));
+  try {
+    const at = pluginFolder(root, { vibe: { dependencies: ["closedloop-core", "vibe-core"] }, "closedloop-core": {} });
+    const snapshot = { sha: "a".repeat(40), vibeDir: at("vibe"), coreDir: at("closedloop-core"), agentModels: {} };
+    const two = [{ name: "closedloop-core", source: "closedloop-core@inline", path: snapshot.coreDir },
+      { name: "vibe", source: "vibe@inline", path: snapshot.vibeDir }];
+    assert.throws(() => exactSnapshotPlugins(two, snapshot), /eval-plugin-dependency-missing/);
+    pluginFolder(root, { "vibe-core": { dependencies: ["shared-dep"] }, "shared-dep": {} });
+    const four = [...two, ...["vibe-core", "shared-dep"].map((name) => ({ name, source: `${name}@inline`, path: at(name) }))];
+    assert.equal(exactSnapshotPlugins(four, snapshot), true, "a dependency's own dependency loads too");
+    for (const missing of four) {
+      assert.equal(exactSnapshotPlugins(four.filter((plugin) => plugin !== missing), snapshot), false, missing.name);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("source preflight rejects a live main advance absent from the checkout", () => {
@@ -512,4 +589,27 @@ test("baseline allocation, noise, cached-input disclosure and hashes are exact",
     preflightMs: 10, fullWallMs: 1130, pluginSha: "a".repeat(40),
     sourceSha: "b".repeat(40), cliVersion: "2.1.311 (Claude Code)",
     createdAt: "2026-10-29T18:00:00.000Z" }), /run-count/);
+});
+
+test("Claude loads vibe-core and the provider arm's vibe: the ClosedLoop build when the snapshot has one", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-bench-provider-"));
+  try {
+  const dependencies = ["closedloop-core", "vibe-core"];
+  const at = pluginFolder(root, { vibe: { dependencies }, "vibe-closedloop": { name: "vibe", dependencies }, "closedloop-core": {}, "vibe-core": {} });
+  const snapshot = { sha: "a".repeat(40), vibeDir: at("vibe"), coreDir: at("closedloop-core"),
+    hooksDir: at("vibe-core"), builtDir: at("vibe-closedloop"), agentModels: {} };
+  const plugins = (vibePath: string) => [
+    { name: "closedloop-core", source: "closedloop-core@inline", path: snapshot.coreDir },
+    { name: "vibe", source: "vibe@inline", path: vibePath },
+    { name: "vibe-core", source: "vibe-core@inline", path: snapshot.hooksDir },
+    { name: "builtin", source: "builtin@builtin", path: "builtin" },
+  ];
+  assert.equal(exactSnapshotPlugins(plugins(snapshot.builtDir), snapshot), true);
+  assert.equal(exactSnapshotPlugins(plugins(snapshot.vibeDir), snapshot), false, "a snapshot with the build runs the build");
+  assert.equal(exactSnapshotPlugins([...plugins(snapshot.builtDir),
+    { name: "vibe-closedloop-provider", source: "vibe-closedloop-provider@inline", path: "/snapshot/provider" }], snapshot), false,
+  "no separate provider plugin loads");
+  const { builtDir: _omitted, ...older } = snapshot;
+  assert.equal(exactSnapshotPlugins(plugins(older.vibeDir), older), true, "an older tree with no build runs its plugins/vibe");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -15,7 +15,7 @@ committed, return `NEEDS_COMMIT` with the files.
 
 The mode, the fix worktree path, the ticket slug, and the PR URL when one
 exists. Open mode also gets the fix worker's summary and its `Walk:` evidence
-line; push mode gets a new `Walk:` line when the fix re-ran the walk.
+line; push mode gets a new `Walk:` line when the fix re-ran the walk. Include any verified `Walk source:` URL, exact main SHA and route in the PR summary on either path.
 
 ## Read first
 
@@ -41,10 +41,12 @@ line; push mode gets a new `Walk:` line when the fix re-ran the walk.
   plus unresolved human review threads; return one line: merged, queued,
   green-ready, failing <check names>, review-comments <n>, conflict, or
   removed-from-queue.
-- push: `git push` (never `--no-verify` or a force push), then for each
-  review thread you were given, reply on that thread through the REST
-  review-comment endpoint with the fixing commit SHA and the reply text, and
-  resolve it, per the root `AGENTS.md`. Given a new `Walk:` line, replace the
+- push: If there is a source fix to publish, run `git push` (never
+  `--no-verify` or a force push). For each unresolved thread, post any missing
+  reply through the REST review-comment endpoint with the fixing commit SHA
+  or verified rationale. Reuse an existing reply that gives the verified
+  answer. Resolve eligible threads under the root `AGENTS.md` and re-read
+  GitHub to confirm. Given a new `Walk:` line, replace the
   Test plan's walk line in the PR body with it (`gh pr edit --body-file`,
   the file named for the seed ticket and read back right before the command,
   so a parallel worker's body never replaces this one).

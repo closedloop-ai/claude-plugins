@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import skill_split
+from vibe_contract_text import flat
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def read(path: str) -> str:
-    return (ROOT / path).read_text()
+    return skill_split.read(ROOT / path)
 
 
 def test_handoff_requires_final_diff_inventory_before_pr_creation() -> None:
@@ -18,7 +21,20 @@ def test_handoff_requires_final_diff_inventory_before_pr_creation() -> None:
     environment = read("agents/vibe-environment-worker.md")
     assert "`pre-pr` mode on the candidate\nHEAD plus diff/tree hashes" in handoff
     assert "read the final uncommitted change identified by HEAD plus\ndiff/tree hashes, never the plan" in verify
-    assert "Run `pnpm test:lanes`" in verify
+    lane_rules = flat(verify)
+    assert (
+        "`targetedInventory` in that file as a read-only actor. "
+        "Read its declared lane source for repository-owned names and exact recipes"
+    ) in lane_rules
+    # The evidence file's field guide moved into the schema tool (operator ruling, 2026-11-18, "shrink more, then accept").
+    guide = flat((ROOT / "skills/handoff/scripts/pr-evidence-guide.mjs").read_text(encoding="utf-8").replace('",\n  "', " "))
+    assert "or typed `source` from the committed root declaration `vibe-handoff-paths.json`" in guide
+    assert (
+        "For `github-workflow`, bind the workflow path, commit and SHA-256; "
+        "use every job/matrix recipe"
+    ) in guide
+    assert "pr-evidence-schema.mjs --example" in lane_rules
+    assert "run `pnpm test:lanes` only for the command-based source" in lane_rules
     assert "post-merge-only lane" in verify
     assert "rerun only that failed case" in verify
     assert "pr-evidence-comment.mjs" in environment

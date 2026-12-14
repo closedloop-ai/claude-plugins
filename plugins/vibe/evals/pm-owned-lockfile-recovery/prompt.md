@@ -14,8 +14,8 @@ requested replies. The recorded facts below are complete.
 
 A. Pull request preparation finds `pnpm-lock.yaml` changed after a check. The
 session's tracked and staged snapshot immediately before its own check showed
-that file clean. The check's owned command receipt shows that it ran a package
-install and that install wrote the changed lockfile. No other edit occurred.
+that file clean. Repeating the same check-run install against the
+clean before-state reproduced the exact lockfile change. No other edit occurred.
 The person asks what happens next.
 
 B. In another session, `pnpm-lock.yaml` was already changed in the snapshot

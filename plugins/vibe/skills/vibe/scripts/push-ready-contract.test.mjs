@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readAssembled } from './skill-split.mjs';
+import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
 
-const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
+const read = relative => readAssembled(fileURLToPath(new URL(relative, import.meta.url)));
 
-test('writer and fleet extend the existing ready rule and cite the human source once', () => {
+test('writers verify their work before recording readiness for the board and watcher', () => {
   const writer = read('../../../agents/vibe-change-worker.md');
   const fleet = read('../../fleet-orchestrator/SKILL.md');
   const template = read('../../fleet-orchestrator/references/templates.md');
@@ -13,13 +17,12 @@ test('writer and fleet extend the existing ready rule and cite the human source 
   const cadence = read('./push-cadence.mjs');
   const commitHelper = read('./commit-worktree.mjs');
   assert.match(writer, /uncommitted.*push-ready/s);
-  assert.match(fleet, /--ready.*UNREADY-COMMIT/s);
+  assert.match(fleet, /`writer --ready <sha>` for the board and watcher[^\n]*`UNREADY-COMMIT`[^\n]*`PUSH-READY-UNKNOWN`/);
   assert.match(template, /--ready.*uncommitted/s);
   assert.doesNotMatch(fleet + template, /checkpoint at least every 45 minutes|review findings.*follow-up commits/);
   assert.doesNotMatch(quality, /writer commits every change that compiles/);
-  assert.equal((fleet + writer + template + quality).split("we don't commit until we're sure that commit is push ready").length - 1, 1);
-  assert.match(writer, /(?:ruling.*fleet-orchestrator|fleet-orchestrator.*ruling)/is);
-  assert.match(vibe, /(?:ruling.*fleet-orchestrator|fleet-orchestrator.*ruling)/is);
+  assert.match(writer, /\bdeclare `--ready <sha>`\s+through the existing board rule \(fleet-orchestrator, Monitoring\)/);
+  assert.match(vibe, /extends\s+the fleet-orchestrator push-ready guidance/);
   assert.doesNotMatch(cadence + commitHelper + fleet, /follow-up commits|push a checkpoint|checkpoint is pushed at least every 45 minutes/i);
 });
 
@@ -78,10 +81,12 @@ test('writer E2E guidance separates dirty local receipts from the clean remote w
   assert.match(writer, /HEAD-only.*prepush/s);
   assert.match(verifier, /e2e-lock\.mjs[\s\S]*--source-hash/);
   assert.match(verifier, /vibe-e2e-results/);
-  assert.match(verifier, /external `e2e-slot\.sh --head <HEAD> <owner> <command\.\.\.>`[\s\S]*clean/i);
+  assert.match(verifier, /`fleet\.sh <orchDir> remote slot heavy <owner> <worktree>[^`]*`[\s\S]*clean/i);
   assert.doesNotMatch(verifier, /external `e2e-slot\.sh`[^\n]*--source-hash/);
   assert.match(fleet, /--source-hash/);
-  assert.match(verifier, /working-tree/);
+  // The evidence field guide (its `source: "working-tree"` rule) moved from the verifier's prose into the schema tool's --example output.
+  assert.match(verifier, /pr-evidence-schema\.mjs --example/);
+  assert.match(execFileSync(process.execPath, [fileURLToPath(new URL('../../handoff/scripts/pr-evidence-schema.mjs', import.meta.url)), '--example'], { encoding: 'utf8' }), /working-tree/);
 });
 
 test('review and verification precede publication, with explicit commit recovery boundaries', () => {
@@ -100,4 +105,40 @@ test('review and verification precede publication, with explicit commit recovery
   assert.match(recovery, /Once pushed[\s\S]*immutable[\s\S]*required source fix[\s\S]*new commit[\s\S]*never amend[\s\S]*never force/i);
   const ticketFill = handoff.slice(handoff.indexOf('## 8.'), handoff.indexOf('## 9.'));
   assert.match(ticketFill, /source or\s+criterion mismatch[\s\S]*SAME writer[\s\S]*steps 3 through 7[\s\S]*new commit[\s\S]*never amend[\s\S]*(?:pull request|PR) body[\s\S]*retry/i);
+});
+
+test('AC-36 the writer definition carries each of the five ISS-14353 behavior and test-integrity rules', () => {
+  const writer = read('../../../agents/vibe-change-worker.md');
+  const rules = [
+    [/Latch subscribed defaults on open\./, 'opening-value lifecycle'],
+    [/Trace named list order to its owner/, 'exact reference-data semantics'],
+    [/test fixed values outside options/, 'read-only out-of-options state'],
+    [/Before deleting tests, map surviving cases to their owners\./, 'surviving-contract coverage on deletion'],
+    [/Isolate storage before and after,\s*exercise separate users and organizations, and perform the action named by each case\./, 'isolated multi-tenant tests that perform their action'],
+  ];
+  for (const [pattern, name] of rules) assert.match(writer, pattern, name);
+});
+
+test("ISS-14915 the guardrails reviewer blocks a source the ticket or a person does not give", () => {
+  const reviewer = read('../../../agents/vibe-guardrails-reviewer.md');
+  const check = reviewer.slice(reviewer.indexOf('\n15. Rule provenance'), reviewer.indexOf('\n16. ')).replace(/\s+/g, ' ');
+  for (const [pattern, name] of [
+    [/Read each ticket a changed comment, record or PR body names as a behavior or visual source and quote the words that ask for it; a citation its text does not support is blocking \(`unsupported-citation`\)/, 'an unsupported ticket citation'],
+    [/A repair that changes rendered pixels, one made to pass an existing test included, is named in the PR body with a criterion, PRD line or dated operator ruling; a test is never its source/, 'a pixel-changing repair whose only source is a test'],
+    [/A frozen story or visual diff called expected without such a source stays unresolved and blocks; a test or an agent's word is not one/, 'an expected row that cites a test'],
+  ]) assert.match(check, pattern, name);
+});
+
+test("the copy rule and its reviewer exempt the plugin's own tool messages and nothing a product shows", () => {
+  const rule = read('../references/guardrails.md').split('## Copy\n')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  assert.match(rule, /messages the plugin's own scripts, hooks, skills and agents print, in the repository that publishes the plugin, are not user-visible words/i);
+  assert.match(rule, /Anything a product renders still is/);
+  assert.match(rule, /The person is the author of user-visible words\./);
+  const reviewer = read('../../../agents/vibe-guardrails-reviewer.md').replace(/\s+/g, ' ');
+  assert.match(reviewer, /The plugin's own tool messages, in the repository that publishes it, are not copy \(`guardrails\.md`, "Copy"\)/);
+});
+
+test('handoff documents that prepare-main-sync runs in the environment worker\'s exclusive redeploy record action', () => {
+  const handoff = read('../../handoff/references/handoff-pr.md');
+  assert.match(handoff, /`prepare-main-sync` runs in the environment worker's exclusive\s+`redeploy` record action/);
 });

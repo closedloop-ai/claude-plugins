@@ -1,12 +1,14 @@
+import "./no-model-overrides.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  rmSync, writeFileSync } from "node:fs";
+  rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { codexCaseId, collectClaudeEval, collectCodexEval, finalizeLocalEval } from "./eval-collector.ts";
+import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
+  finalizeLocalEval } from "./eval-collector.ts";
 import type { EvalCaseResult, EvalSuiteResult, LocalEvalResult } from "./eval-collector.ts";
 import { buildEvalBaseline, isGreenEvalBaseline, publishEvalBaseline,
   evalQuarantineStatus, reconcileEvalBaselineQuarantine, resolveEvalBaselineHistory,
@@ -16,14 +18,17 @@ import type { EvalBaselineArtifact } from "./eval-baseline.ts";
 import { EVAL_POLICY, requireDeveloperMachine } from "./eval-policy.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
 import { evalCaseCatalog, skillFromPrompt } from "./eval-selection.ts";
+import type { EvalCaseDefinition } from "./eval-selection.ts";
 import type { EvalCommands } from "./eval-driver.ts";
+import type { PrivateReplyRejection } from "./eval-private-reply.ts";
 import { codexEvalBudgetSeconds, codexEvalRunnerPath, confirmedNightlyRegressions,
   deterministicNightlyFailures, evalCaseIds,
   deliverPendingRegressionReports, evalModelProcessEnv, failedCases,
-  recoverPendingNightlyPublications,
-  runLocalEvals, runT2Evals,
-  stageFocusedClaudeEvalCases } from "./eval-driver.ts";
-import { main as runEvalNightly, reportNightlyInfrastructureFailure } from "./eval-nightly.ts";
+  preserveClaudeReplies, recoverPendingNightlyPublications,
+  runLocalEvalComparison, runLocalEvals, runT2Evals,
+  stageFocusedClaudeEvalCases, unavailableNightlyCases } from "./eval-driver.ts";
+import { finishNightly, main as runEvalNightly, reportNightlyInfrastructureFailure,
+  SystemNightlyCommands } from "./eval-nightly.ts";
 import { formatNightlyInfrastructureMessage, formatNightlyRegressionMessage, nightlyChangesSince,
   isRetrySafeSlackFailure, SLACK_DELIVERY_TEST_MESSAGE, SlackDeliveryError,
   SlackNightlyRegressionReporter } from "./eval-slack.ts";
@@ -35,6 +40,7 @@ import { slackToolGateDecision } from "./slack-tool-gate.ts";
 import { statefulSuite } from "./upgrade-resume-eval.ts";
 import type { UpgradeCaseEvidence, UpgradeFailureCode, UpgradeResumeRunInput,
   UpgradeResumeRunner } from "./upgrade-resume-eval.ts";
+import { privateTextProblem } from "./private-artifact.ts";
 
 const CASE = "pm-new-session-first-reply";
 const REPO_ROOT = realpathSync(join(import.meta.dirname, "../../.."));
@@ -53,9 +59,45 @@ test("vibe-bench skill copies share the Slack MCP relay contract", () => {
 test("model evals are local-only and use two failure retries", () => {
   assert.equal(EVAL_POLICY.claudeModel, "claude-sonnet-5-5");
   assert.equal(EVAL_POLICY.claudeJudgeModel, "claude-opus-5-5");
+  assert.equal(EVAL_POLICY.codexModel,
+    (JSON.parse(readFileSync(join(REPO_ROOT, "plugins/vibe/evals/codex/model-policy.json"), "utf8")) as
+      { codexModel: string }).codexModel);
   assert.equal(EVAL_POLICY.failureReruns, 2);
   assert.throws(() => requireDeveloperMachine({ GITHUB_ACTIONS: "true" }), /forbidden-in-ci/);
   assert.doesNotThrow(() => requireDeveloperMachine({ CI: "false" }));
+});
+
+test("ISS-14072 vibe-bench reruns only disagreements and supports explicit full repeats", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-compare-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const selected = evalCaseCatalog(join(REPO_ROOT, "plugins/vibe")).slice(0, 3).map(({ id }) => id);
+  const [stable, noisy, consistent] = selected;
+  const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" }).trim();
+  const calls: string[][] = [];
+  const run: typeof runLocalEvals = async (options) => {
+    const ids = options.selectedCases!;
+    const candidate = options.runRoot.endsWith("/candidate");
+    const retry = !options.runRoot.includes("/wave-1/");
+    calls.push(ids);
+    const cases = ids.map((id) => ({ id, failedGraders: [], skippedGraders: [],
+      passed: !candidate || id === stable || (id === noisy && retry) }));
+    mkdirSync(options.runRoot, { recursive: true });
+    const fake = { runtimes: [{ runtime: "codex", invalidReason: null, result: { cases } }] };
+    return { result: fake as unknown as LocalEvalResult, jsonFile: join(options.outputDir, "result.json"),
+      reportFile: "", claudeKeptFolders: { reported: 0, removed: 0, remaining: [] } };
+  };
+  const options = { repo: REPO_ROOT, pluginSha: sha, runRoot: join(root, "run"), outputDir: root,
+    claudeExecutable: "claude", codexExecutable: "codex", uvExecutable: "uv",
+    selectedCases: selected, runtimes: ["codex" as const] };
+  const file = await runLocalEvalComparison(options, REPO_ROOT, undefined, run);
+  assert.deepEqual(calls, [selected, selected, ...Array(4).fill([noisy, consistent].sort())]);
+  const report = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.fromEntries(report.evidence[0].verdicts.map(
+    ({ id, verdict }: { id: string; verdict: string }) => [id, verdict])),
+  { [noisy]: "noise", [consistent]: "consistent-difference" });
+  calls.length = 0;
+  await runLocalEvalComparison({ ...options, runRoot: join(root, "full") }, REPO_ROOT, 2, run);
+  assert.deepEqual(calls, Array(4).fill(selected));
 });
 
 test("model processes inherit only the explicit environment allow-list", () => {
@@ -64,6 +106,90 @@ test("model processes inherit only the explicit environment allow-list", () => {
   assert.deepEqual(inherited, { PATH: "/bin" });
   assert.throws(() => evalModelProcessEnv({ PATH: "/bin", ANTHROPIC_API_KEY: "secret" }),
     /eval-model-api-credential-forbidden:ANTHROPIC_API_KEY/);
+  const cloud = evalModelProcessEnv({ PATH: "/bin", CLAUDE_CODE_REMOTE: "true", AWS_ACCESS_KEY_ID: "session-access",
+    AWS_SECRET_ACCESS_KEY: "session-secret", AWS_SESSION_TOKEN: "session-token", ANTHROPIC_BASE_URL: "https://cloud.invalid" });
+  assert.deepEqual(cloud, { PATH: "/bin", CLAUDE_CODE_REMOTE: "true", AWS_ACCESS_KEY_ID: "session-access",
+    AWS_SECRET_ACCESS_KEY: "session-secret", AWS_SESSION_TOKEN: "session-token", ANTHROPIC_BASE_URL: "https://cloud.invalid" });
+  assert.throws(() => evalModelProcessEnv({ CLAUDE_CODE_REMOTE: "true", AWS_ACCESS_KEY_ID: "session-access", ANTHROPIC_API_KEY: "user-key" }),
+    /eval-model-api-credential-forbidden:ANTHROPIC_API_KEY/);
+  assert.throws(() => evalModelProcessEnv({ CLAUDE_CODE_REMOTE: "false", AWS_ACCESS_KEY_ID: "user-access" }),
+    /eval-model-api-credential-forbidden:AWS_ACCESS_KEY_ID/);
+});
+
+test("ISS-13760 AC-003 Claude final replies use the private Codex case shape and clean temp traces", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-claude-replies-"));
+  const trace = (name: string, events: unknown[]): string => {
+    const file = join(root, name, "out", "trace.jsonl");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${events.map((event) => JSON.stringify(event)).join("\n")}\n`);
+    return file;
+  };
+  const item = (name: string, tracePath: string) => ({ name, arms: { with: [{ tracePath }] } });
+  try {
+    const output = join(root, "claude");
+    mkdirSync(output);
+    const firstTrace = trace("e-first", [
+      { type: "assistant", message: { role: "assistant",
+        content: [{ type: "text", text: "draft" }, { type: "tool_use", name: "Read" }] } },
+      { type: "result", result: "Missing tests: Desktop AC-3 in its owning lane." },
+    ]);
+    preserveClaudeReplies({ cases: [item("pm-missing-tests-host-adapters", firstTrace)] },
+      output, ["pm-missing-tests-host-adapters"], root);
+    const reply = join(output, "product-manager-missing-tests-host-adapters", "reply.txt");
+    assert.equal(readFileSync(reply, "utf8"),
+      "Missing tests: Desktop AC-3 in its owning lane.\n");
+    assert.equal(statSync(reply).mode & 0o777, 0o600);
+    assert.equal(existsSync(join(root, "e-first")), true);
+
+    const missingTrace = trace("e-missing", [{ type: "system", message: "no assistant text" }]);
+    mkdirSync(join(root, "missing-output"));
+    assert.throws(() => preserveClaudeReplies({
+      cases: [item("pm-card-touch-device-coverage", missingTrace)],
+    }, join(root, "missing-output"), ["pm-card-touch-device-coverage"], root),
+    /eval-claude-reply-missing/);
+    assert.equal(existsSync(join(root, "e-missing")), true);
+
+    const privateTrace = trace("e-private", [{ type: "result",
+      result: "saved at /Users/example/private/reply.txt" }]);
+    mkdirSync(join(root, "private-output"));
+    const rejected: PrivateReplyRejection[] = [];
+    const kept = preserveClaudeReplies({
+      cases: [item("pm-prd-children-are-scope", privateTrace)],
+    }, join(root, "private-output"), ["pm-prd-children-are-scope"], root, [], () => "", rejected);
+    assert.deepEqual(rejected, [{ caseId: "pm-prd-children-are-scope", category: "absolute-path" }]);
+    assert.equal(kept.has("pm-prd-children-are-scope"), true);
+    assert.deepEqual(readdirSync(join(root, "private-output")), []);
+    assert.equal(existsSync(join(root, "e-private")), true);
+
+    const unsafe = join(root, "trace.jsonl");
+    writeFileSync(unsafe, `${JSON.stringify({ type: "result", result: "reply" })}\n`);
+    mkdirSync(join(root, "unsafe-output"));
+    assert.throws(() => preserveClaudeReplies({
+      cases: [item("pm-review-duplicate-helper-copy", unsafe)],
+    }, join(root, "unsafe-output"), ["pm-review-duplicate-helper-copy"], root),
+    /eval-claude-reply-trace-path-invalid/);
+    assert.equal(existsSync(unsafe), true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-13760 private reply policy rejects local paths and credential shapes", () => {
+  // Q-14162-11 (2026-11-15): system tool roots such as /usr and /etc are no longer private paths,
+  // so "/usr/local/bin/tool", "/etc/config", "saved at `/usr/local/share/reply.txt`" and
+  // "[`/etc/config`]" left this list; their file:// forms below stay private.
+  for (const value of ["/private/var/run", "/tmp/reply", "/Volumes/work", "/opt/tool",
+    "/var/log/app.log", "/Applications/App.app",
+    "C:\\Users\\person\\reply", "\\\\host\\share\\reply",
+    "path=`/var/log/eval.log`",
+    "saved at file:///usr/local/share/reply.txt", "[file://localhost/etc/config]",
+    "file://fileserver/var/log/eval.log"]) {
+    assert.equal(privateTextProblem(value), "local-path", value);
+  }
+  for (const value of ["Bearer secret-token-value", "AKIAIOSFODNN7EXAMPLE",
+    "AWS_SECRET_ACCESS_KEY=secret-value", "xoxb-secret-value"]) {
+    assert.equal(privateTextProblem(value), "credential", value);
+  }
+  assert.equal(privateTextProblem("plugins/vibe/evals/case/reply.txt"), null);
+  assert.equal(privateTextProblem("https://example.com/evals/reply.txt"), null);
 });
 
 function comparisonEval(sha: string, states: Record<string, boolean>,
@@ -76,6 +202,8 @@ function comparisonEval(sha: string, states: Record<string, boolean>,
       failedGraders: outcomes[id] ? [] : [`${name}-route`], skippedGraders: [] }));
     const passed = cases.filter((item) => item.passed).length;
     return { runtime: name, cliVersion: name === "claude" ? "2.1.311" : "codex-cli 0.163.0",
+      model: name === "codex" ? EVAL_POLICY.codexModel : EVAL_POLICY.claudeModel,
+      ...(name === "codex" ? { judgeModel: EVAL_POLICY.codexJudgeModel } : {}),
       cases, passed, failed: cases.length - passed, wallMs: 10,
       agentCostUsd: name === "claude" ? 0.08 : null,
       judgeCostUsd: name === "claude" ? 0.02 : null,
@@ -89,19 +217,42 @@ function comparisonEval(sha: string, states: Record<string, boolean>,
     }) });
 }
 
+function unavailableEval(sha: string, id: string, reason: string): LocalEvalResult {
+  const runtime = (name: EvalRuntime): EvalSuiteResult => ({ runtime: name,
+    model: name === "codex" ? EVAL_POLICY.codexModel : EVAL_POLICY.claudeModel,
+    ...(name === "codex" ? { judgeModel: EVAL_POLICY.codexJudgeModel } : {}),
+    cliVersion: name === "claude" ? "2.1.311" : "codex-cli 0.163.0",
+    cases: [{ id, passed: false, failedGraders: [], skippedGraders: [],
+      unavailableReason: reason }], passed: 0, failed: 0, unavailable: 1, wallMs: 0,
+    agentCostUsd: name === "claude" ? 0 : null,
+    judgeCostUsd: name === "claude" ? 0 : null,
+    costUsd: name === "claude" ? 0 : null, tokens: name === "codex" ? {} : null,
+    nativeHash: name[0].repeat(64) });
+  return finalizeLocalEval({ pluginSha: sha, createdAt: "2026-11-05T00:00:00Z", wallMs: 0,
+    deterministicOnly: false, selectedCases: [id], runtimes: (["claude", "codex"] as const)
+      .map((name) => ({ runtime: name, exitCode: 0, result: runtime(name), invalidReason: null })) });
+}
+
 function withJudgeModel(artifact: EvalBaselineArtifact, judge: string): EvalBaselineArtifact {
   const { resultHash: _priorHash, ...prior } = artifact;
   const payload = { ...prior, models: { ...prior.models, claudeJudge: judge } };
   return { ...payload, resultHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex") };
 }
 
+function withCodexModel(artifact: EvalBaselineArtifact, model: string): EvalBaselineArtifact {
+  const { resultHash: _priorHash, ...prior } = artifact;
+  const payload = { ...prior, models: { ...prior.models, codex: model } };
+  return { ...payload, resultHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex") };
+}
+
 test("case skills come from actual invocations", () => {
   const vibeDir = join(import.meta.dirname, "../../../plugins/vibe");
   const catalog = evalCaseCatalog(vibeDir);
-  assert.equal(catalog.length, 123);
-  assert.deepEqual(Object.fromEntries(["vibe", "handoff", "fleet-orchestrator", "pr-takeover"].map((skill) =>
+  assert.equal(catalog.length, 129);
+  assert.deepEqual(Object.fromEntries(["vibe", "handoff", "fleet-orchestrator", "pr-takeover", "pixel-parity"].map((skill) =>
     [skill, catalog.filter((item) => item.skill === skill).length])),
-  { vibe: 76, handoff: 30, "fleet-orchestrator": 11, "pr-takeover": 6 });
+  { vibe: 78, handoff: 32, "fleet-orchestrator": 12, "pr-takeover": 6, "pixel-parity": 1 });
+  assert.equal(catalog.find((item) => item.id === "pm-pixel-parity-changed-targets")?.skill, "pixel-parity");
   assert.throws(() => skillFromPrompt("no invocation"), /skill-invocation-invalid/);
 });
 
@@ -123,7 +274,8 @@ test("AC7 promptless deterministic cases join both discovery surfaces", () => {
     writeFileSync(join(stateful, "case.yaml"), JSON.stringify({
       schemaVersion: 1, kind: "upgrade-resume", skill: "vibe", deterministic: true,
       definition: "unchanged",
-      nightlyPrior: { version: "1.1.24", ref: "b".repeat(40) },
+      nightlyPrior: { version: "1.1.24", ref: "b".repeat(40),
+        writerDigestSha256: "c".repeat(64) },
       transitions: [
         { target: { version: "1.1.23", ref: "c".repeat(40) },
           prior: { version: "1.1.22", ref: "d".repeat(40) } },
@@ -186,22 +338,25 @@ test("scheduled task summary line reports skipped, run and failed outcomes", () 
     writeFileSync(artifact, JSON.stringify({ cases: [
       { outcomes: { claude: { recentNightlyOutcomes: [{ passes: 2, runs: 3 }] },
         codex: { recentNightlyOutcomes: [{ passes: 4, runs: 4 }] } } },
+      { outcomes: { claude: { recentNightlyOutcomes: [],
+        latestAvailability: { status: "unavailable", reason: "NO_VALID_PRIOR fixture" } } } },
     ] }));
     const ran = nightlyTaskSummary(0, `${artifact}\nVIBE_NIGHTLY_SLACK_POSTED\n`, log);
-    assert.deepEqual(ran, { result: "RAN", passed: 6, failed: 1, posted: "yes",
+    assert.deepEqual(ran, { result: "RAN", passed: 6, failed: 1, unavailable: 1, posted: "yes",
       path: artifact, failure: null });
     const line = formatNightlyTaskSummary(ran);
-    assert.match(line, /^VIBE_NIGHTLY_SUMMARY \{"result":"RAN","passed":6,"failed":1,/);
+    assert.match(line,
+      /^VIBE_NIGHTLY_SUMMARY \{"result":"RAN","passed":6,"failed":1,"unavailable":1,/);
     assert.deepEqual(JSON.parse(line.slice("VIBE_NIGHTLY_SUMMARY ".length)), ran);
     assert.deepEqual(nightlyTaskSummary(0, `SKIPPED ${artifact}\n`, log),
-      { result: "SKIPPED", passed: 0, failed: 0, posted: "no", path: artifact,
+      { result: "SKIPPED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
         failure: null });
     const failure = "VIBE_NIGHTLY_SLACK_FAILURE eval-slack-claude-timeout";
     assert.deepEqual(nightlyTaskSummary(0, `${artifact}\n${failure}\n`, log),
-      { result: "FAILED", passed: 0, failed: 0, posted: "no", path: artifact,
+      { result: "FAILED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
         failure });
     assert.deepEqual(nightlyTaskSummary(69, "wrapper failed\n", log),
-      { result: "FAILED", passed: 0, failed: 0, posted: "no", path: log,
+      { result: "FAILED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: log,
         failure: "VIBE_NIGHTLY_INFRA_FAILURE nightly process exited with status 69" });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -257,7 +412,7 @@ test("scheduled task wrapper keeps T2 behind the local heavy slot", () => {
       "0", wrapperLog], { encoding: "utf8" });
     assert.equal(summary.status, 0, summary.stderr);
     assert.match(summary.stdout,
-      /^VIBE_NIGHTLY_SUMMARY \{"result":"RAN","passed":2,"failed":1,"posted":"yes",/);
+      /^VIBE_NIGHTLY_SUMMARY \{"result":"RAN","passed":2,"failed":1,"unavailable":0,"posted":"yes",/);
 
     rmSync(codex);
     const missingBinary = spawnSync(script, [heavySlot, node, nightly,
@@ -276,13 +431,9 @@ test("scheduled task wrapper keeps T2 behind the local heavy slot", () => {
   assert.doesNotMatch(readme, /SLACK_BOT_TOKEN|SLACK_CHANNEL_ID|vibe-eval\.env/);
 });
 
-test("the initial quarantine names all 29 runtime failures with one owner and deadline", () => {
-  const entries = loadEvalQuarantine();
-  assert.equal(entries.length, 29);
-  assert.equal(entries.filter((item) => item.runtime === "claude").length, 18);
-  assert.equal(entries.filter((item) => item.runtime === "codex").length, 11);
-  assert.deepEqual(new Set(entries.map((item) => item.owner)), new Set(["vibe-maintainers"]));
-  assert.deepEqual(new Set(entries.map((item) => item.deadline)), new Set(["2026-11-13"]));
+// Its one case left when its grader accepted a correct ending (operator ruling, 2026-12-01).
+test("the committed quarantine holds no case", () => {
+  assert.deepEqual(loadEvalQuarantine(), []);
 });
 
 test("T2 store rolls reliability forward and resolves only its atomic newest baseline", () => {
@@ -309,6 +460,45 @@ test("T2 store rolls reliability forward and resolves only its atomic newest bas
     assert.deepEqual(resolveEvalBaselineHistory(store).map((item) => item.resultHash),
       [second.resultHash, first.resultHash]);
   } finally { rmSync(store, { recursive: true, force: true }); }
+});
+
+test("ISS-13720 unavailable unchanged prior is explicit and never counted as pass or failure", () => {
+  const id = "upgrade-resume-unchanged-definition";
+  const reason = `NO_VALID_PRIOR case=${id} released=1.1.38@${"a".repeat(40)} ` +
+    `priorDigest=${"b".repeat(64)} currentDigest=${"c".repeat(64)}`;
+  const local = unavailableEval("d".repeat(40), id, reason);
+  assert.equal(local.success, false);
+  assert.deepEqual(failedCases(local, "claude"), []);
+  const report = buildLocalEvalReport(local);
+  assert.match(report, /Verdict: INCOMPLETE\./);
+  assert.match(report, new RegExp(`unavailable ${reason}`));
+  const catalog: EvalCaseDefinition[] = [{ id, skill: "vibe",
+    contentHash: "e".repeat(64), deterministic: true, kind: "upgrade-resume",
+    definition: "unchanged", nightlyPrior: { version: "1.1.38", ref: "a".repeat(40),
+      writerDigestSha256: "b".repeat(64) }, transitions: [
+        { target: { version: "1.1.25", ref: "f".repeat(40) },
+          prior: { version: "1.1.24", ref: "1".repeat(40) } },
+        { target: { version: "1.1.38", ref: "a".repeat(40) },
+          prior: { version: "1.1.25", ref: "f".repeat(40) } },
+      ] }];
+  const previous = buildEvalBaseline({ results: [comparisonEval("c".repeat(40), { [id]: true })],
+    catalog, pluginVersion: "1.1.39" });
+  const artifact = buildEvalBaseline({ results: [local], catalog,
+    pluginVersion: "1.1.40", previous });
+  verifyEvalBaseline(artifact);
+  for (const runtime of ["claude", "codex"] as const) {
+    const outcome = artifact.cases[0]?.outcomes[runtime];
+    assert.equal(outcome?.observations, 1);
+    assert.equal(outcome?.passes, 1);
+    assert.deepEqual(outcome?.recentNightlyOutcomes, [{ passes: 1, runs: 1 }]);
+    assert.deepEqual(outcome?.latestAvailability, { status: "unavailable", reason });
+  }
+  assert.equal(isGreenEvalBaseline(artifact), false);
+  assert.deepEqual(deterministicNightlyFailures(artifact), []);
+  assert.deepEqual(unavailableNightlyCases(artifact).map((item) =>
+    `${item.runtime}:${item.case}:${item.reason}`), [
+    `claude:${id}:${reason}`, `codex:${id}:${reason}`,
+  ]);
 });
 
 test("a journaled nightly publication resumes without repeating model work", async () => {
@@ -466,14 +656,16 @@ test("expired quarantine remains readable, gates failures and is surfaced for Sl
     catalog, pluginVersion: "1.2.3", createdAt: "2026-10-29T00:00:00Z" });
   assert.doesNotThrow(() => verifyEvalBaseline(baseline));
   const quarantine = evalQuarantineStatus(new Date("2026-11-14T00:00:00Z"));
-  assert.equal(quarantine.entries.length, 29);
-  assert.equal(quarantine.expired.length, 29);
+  assert.deepEqual(quarantine.entries, []);
+  assert.deepEqual(quarantine.expired, []);
   const failedAfterExpiry = buildEvalBaseline({
     results: [comparisonEval("b".repeat(40), { "case-a": false })], catalog,
     pluginVersion: "1.2.3", createdAt: "2026-11-14T00:00:00Z",
   });
   assert.equal(isGreenEvalBaseline(failedAfterExpiry), false);
-  const extended = baseline.quarantine.map((item) => ({ ...item, deadline: "2026-12-01" }));
+  // An explicit non-empty quarantine, so this stays a real change once the committed file is empty.
+  const extended = [{ runtime: "claude" as const, case: "case-a", reason: "fixture-reason",
+    owner: "vibe-maintainers", deadline: "2026-12-01" }];
   const reconciled = reconcileEvalBaselineQuarantine(baseline, extended,
     "2026-11-14T00:00:00Z");
   assert.notEqual(reconciled.resultHash, baseline.resultHash);
@@ -909,16 +1101,31 @@ test("focused Claude evals stage selected cases with their shared fixtures", () 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+/** The plugins a case manifest's front matter lists, with each one's manifest name, version and real path. */
+function caseManifestPlugins(caseDir: string): Array<{ name: string; version: string; path: string }> | null {
+  const front = readFileSync(join(caseDir, "prompt.md"), "utf8").match(/^---\n([\s\S]*?)\n---/)?.[1];
+  const line = front?.match(/^plugins:[ \t]*(.*)$/m)?.[1];
+  if (line === undefined) return null;
+  return (JSON.parse(line) as string[]).map((entry) => {
+    const path = realpathSync(join(caseDir, entry));
+    const manifest = JSON.parse(readFileSync(join(path, ".claude-plugin/plugin.json"), "utf8")) as {
+      name: string; version: string;
+    };
+    return { name: manifest.name, version: manifest.version, path };
+  });
+}
+
 function claudeNative(vibePath = "/snapshot/vibe", corePath = "/snapshot/core", passed = true,
-  caseIds: string[] = [CASE]) {
+  caseIds: string[] = [CASE], version = "1.2.3", coreVersion = "1.5.3") {
   return {
     schemaVersion: 1, claudeVersion: "2.1.311", durationSeconds: 12, costUsd: 0.1,
     partial: false, suite: { ablation: "none", modelOverride: "claude-sonnet-5-5", plugins: [
-      { name: "vibe", version: "1.2.3", path: vibePath },
-      { name: "closedloop-core", version: "1.5.3", path: corePath },
+      { name: "vibe", version, path: vibePath },
+      { name: "closedloop-core", version: coreVersion, path: corePath },
     ] }, cases: caseIds.map((name) => ({ name, runsPerCase: 1, arms: { with: [{ passed, error: null,
       costUsd: 0.1 / caseIds.length, judgeCostUsd: 0.02 / caseIds.length,
-      skippedPaidGraders: false, graders: [{ name: "route", passed, scored: true }] }] } })),
+      skippedPaidGraders: false, graders: [{ name: "route", passed, scored: true }],
+      tracePath: "" }] } })),
     aggregates: { casesTotal: caseIds.length, casesPassed: passed ? caseIds.length : 0 },
   };
 }
@@ -927,7 +1134,7 @@ function codexNative(vibePath = "/snapshot/vibe", passed = true, deterministicOn
   skipWording = false, caseIds: string[] = [CASE]) {
   return { run: { source_sha: "a".repeat(40), skill_sha256: "b".repeat(64), version: "1.2.3",
     cli_version: "codex-cli 0.163.0", plugin: vibePath, deterministic_only: deterministicOnly,
-    model: "gpt-6-sol", grader_model: "gpt-6-luna", elapsed_seconds: 10,
+    model: EVAL_POLICY.codexModel, grader_model: "gpt-6-luna", elapsed_seconds: 10,
     usage: { input_tokens: 12 } }, cases: caseIds.map((id) => ({ case: codexCaseId(id),
       passed, checks: [{ grader: "route", passed }], skipped_graders: deterministicOnly && skipWording ?
         [{ grader: "plain-language", reason: "deterministic-only" }] : [] })) };
@@ -941,19 +1148,24 @@ test("native collectors preserve a wrong route as red on both runtimes", () => {
   const codex = collectCodexEval(codexNative(undefined, false), [CASE], {
     sourceSha: "a".repeat(40), skillSha: "b".repeat(64), version: "1.2.3",
     cliVersion: "codex-cli 0.163.0", vibePath: "/snapshot/vibe", deterministicOnly: true,
-    model: "gpt-6-sol", graderModel: "gpt-6-luna", wordingCases: [],
+    model: EVAL_POLICY.codexModel, graderModel: "gpt-6-luna", wordingCases: [],
   });
   assert.deepEqual(claude.cases[0].failedGraders, ["route"]);
   assert.equal(claude.agentCostUsd, 0.1);
   assert.equal(claude.judgeCostUsd, 0.02);
   assert.ok(Math.abs((claude.costUsd ?? 0) - 0.12) < 0.000001);
   assert.deepEqual(codex.cases[0].failedGraders, ["route"]);
+  assert.equal(codex.model, EVAL_POLICY.codexModel);
   const combined = finalizeLocalEval({ pluginSha: "a".repeat(40), createdAt: "2026-10-29T00:00:00Z",
     wallMs: 20_000, deterministicOnly: true, selectedCases: [CASE], runtimes: [
       { runtime: "claude", exitCode: 1, result: claude, invalidReason: null },
       { runtime: "codex", exitCode: 1, result: codex, invalidReason: null },
     ] });
   assert.equal(combined.success, false);
+  assert.equal(combined.runtimes.find((item) => item.runtime === "codex")?.result?.model,
+    EVAL_POLICY.codexModel);
+  assert.match(buildLocalEvalReport(combined),
+    new RegExp(`\\| codex \\| ${EVAL_POLICY.codexModel.replaceAll(".", "\\.")} \\|`));
   assert.match(combined.resultHash, /^[a-f0-9]{64}$/);
 });
 
@@ -961,7 +1173,7 @@ test("collectors reject partial, duplicate, identity-drifted and dishonest artif
   assert.throws(() => collectClaudeEval({ ...claudeNative(), partial: true }, [CASE], {
     version: "1.2.3", coreVersion: "1.5.3", cliVersion: "2.1.311",
     vibePath: "/snapshot/vibe", corePath: "/snapshot/core", model: "claude-sonnet-5-5",
-  }), /partial-or-schema/);
+  }), /eval-claude-partial:unknown/);
   const duplicate = claudeNative();
   duplicate.cases.push(duplicate.cases[0]);
   assert.throws(() => collectClaudeEval(duplicate, [CASE], {
@@ -977,23 +1189,39 @@ test("collectors reject partial, duplicate, identity-drifted and dishonest artif
   assert.throws(() => collectCodexEval(codexNative(), [CASE], {
     sourceSha: "a".repeat(40), skillSha: "b".repeat(64), version: "1.2.3",
     cliVersion: "codex-cli 0.163.0", vibePath: "/wrong", deterministicOnly: true,
-    model: "gpt-6-sol", graderModel: "gpt-6-luna", wordingCases: [],
+    model: EVAL_POLICY.codexModel, graderModel: "gpt-6-luna", wordingCases: [],
   }), /identity-mismatch/);
+  const infrastructureInvalid = codexNative();
+  Object.assign(infrastructureInvalid.cases[0], {
+    infrastructure_invalid: "eval-checker-output-invalid",
+  });
+  assert.throws(() => collectCodexEval(infrastructureInvalid, [CASE], {
+    sourceSha: "a".repeat(40), skillSha: "b".repeat(64), version: "1.2.3",
+    cliVersion: "codex-cli 0.163.0", vibePath: "/snapshot/vibe", deterministicOnly: true,
+    model: EVAL_POLICY.codexModel, graderModel: "gpt-6-luna", wordingCases: [],
+  }), /eval-checker-output-invalid/);
   const conflict = codexNative();
   conflict.cases[0].passed = true;
   conflict.cases[0].checks[0].passed = false;
   assert.throws(() => collectCodexEval(conflict, [CASE], {
     sourceSha: "a".repeat(40), skillSha: "b".repeat(64), version: "1.2.3",
     cliVersion: "codex-cli 0.163.0", vibePath: "/snapshot/vibe", deterministicOnly: true,
-    model: "gpt-6-sol", graderModel: "gpt-6-luna", wordingCases: [],
+    model: EVAL_POLICY.codexModel, graderModel: "gpt-6-luna", wordingCases: [],
   }), /check-conflict/);
+  const modelDrift = codexNative();
+  modelDrift.run.model = "different-codex-model";
+  assert.throws(() => collectCodexEval(modelDrift, [CASE], {
+    sourceSha: "a".repeat(40), skillSha: "b".repeat(64), version: "1.2.3",
+    cliVersion: "codex-cli 0.163.0", vibePath: "/snapshot/vibe", deterministicOnly: true,
+    model: EVAL_POLICY.codexModel, graderModel: EVAL_POLICY.codexJudgeModel, wordingCases: [],
+  }), /identity-mismatch/);
 });
 
 test("Codex deterministic-only artifacts record exactly the expected wording skips", () => {
   const expected = {
     sourceSha: "a".repeat(40), skillSha: "b".repeat(64), version: "1.2.3",
     cliVersion: "codex-cli 0.163.0", vibePath: "/snapshot/vibe", deterministicOnly: true,
-    model: "gpt-6-sol", graderModel: "gpt-6-luna", wordingCases: [CASE],
+    model: EVAL_POLICY.codexModel, graderModel: "gpt-6-luna", wordingCases: [CASE],
   };
   const collected = collectCodexEval(codexNative(undefined, true, true, true), [CASE], expected);
   assert.deepEqual(collected.cases[0].skippedGraders, ["plain-language"]);
@@ -1005,9 +1233,18 @@ test("Codex deterministic-only artifacts record exactly the expected wording ski
 
 class FakeCommands implements EvalCommands {
   readonly localModelExecution = false;
+  readonly providesClaudeTraceArtifacts: boolean;
+  private readonly writeReplyTraces: boolean;
+  private readonly claudeMode: "valid" | "missing" | "malformed" | "schema" | "case" |
+    "traversal" | "symlink" | "clobber" | "private";
   calls: Array<{ command: string; args: string[]; deadline: number | null }> = [];
+  constructor(writeReplyTraces = false, claudeMode: FakeCommands["claudeMode"] = "valid") {
+    this.writeReplyTraces = writeReplyTraces;
+    this.providesClaudeTraceArtifacts = writeReplyTraces;
+    this.claudeMode = claudeMode;
+  }
   async run(command: string, args: string[], _cwd?: string, _options?: {
-    deadline: number; signal?: AbortSignal;
+    deadline: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
   }): Promise<{
     status: number; stdout: string; stderr: string;
   }> {
@@ -1023,8 +1260,47 @@ class FakeCommands implements EvalCommands {
       const caseIds = readdirSync(evalRoot, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && existsSync(join(evalRoot, entry.name, "prompt.md")))
         .map((entry) => entry.name).sort();
-      writeFileSync(resultFile, JSON.stringify(claudeNative(vibePath, join(dirname(vibePath),
-        "closedloop-core"), true, caseIds)));
+      const corePath = join(dirname(vibePath), "closedloop-core");
+      const version = JSON.parse(readFileSync(join(vibePath, ".claude-plugin/plugin.json"), "utf8"))
+        .version as string;
+      const coreVersion = JSON.parse(readFileSync(join(corePath, ".claude-plugin/plugin.json"), "utf8"))
+        .version as string;
+      if (this.claudeMode === "missing") return { status: 0, stdout: "", stderr: "" };
+      if (this.claudeMode === "malformed") {
+        writeFileSync(resultFile, "{");
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      const native = claudeNative(vibePath, join(dirname(vibePath),
+        "closedloop-core"), true, caseIds, version, coreVersion);
+      // Report what the Claude eval process loads: the plugins the staged case manifest lists.
+      const listed = caseManifestPlugins(join(evalRoot, caseIds[0]!));
+      if (listed) native.suite.plugins = listed;
+      if (this.claudeMode === "schema") native.partial = true;
+      if (this.claudeMode === "case") native.cases[0]!.name = "pm-substituted-case";
+      if (this.writeReplyTraces) {
+        const temp = _options?.env?.TMPDIR;
+        assert.equal(typeof temp, "string");
+        for (const [index, item] of native.cases.entries()) {
+          const traceRoot = this.claudeMode === "traversal" ? join(_cwd!, "outside-temp") :
+            join(temp!, `e-${index}`);
+          const tracePath = join(traceRoot, "out", "trace.jsonl");
+          mkdirSync(dirname(tracePath), { recursive: true });
+          const reply = this.claudeMode === "private" ?
+            "Bearer secret-token-value at /private/var/eval/reply" : "fixture final reply";
+          writeFileSync(tracePath, `${JSON.stringify({ type: "result", result: reply })}\n`);
+          item.arms.with[0]!.tracePath = tracePath;
+        }
+        const caseDir = join(dirname(resultFile), codexCaseId(caseIds[0]!));
+        if (this.claudeMode === "symlink") {
+          const outside = join(_cwd!, "outside-case");
+          mkdirSync(outside);
+          symlinkSync(outside, caseDir);
+        } else if (this.claudeMode === "clobber") {
+          mkdirSync(caseDir);
+          writeFileSync(join(caseDir, "reply.txt"), "existing\n");
+        }
+      }
+      writeFileSync(resultFile, JSON.stringify(native));
       return { status: 0, stdout: "", stderr: "" };
     }
     const vibePath = args[args.indexOf("--plugin") + 1];
@@ -1043,6 +1319,18 @@ class FakeCommands implements EvalCommands {
     native.run.skill_sha256 = skillSha;
     writeFileSync(join(output, "results.json"), JSON.stringify(native));
     return { status: 0, stdout: "", stderr: "" };
+  }
+}
+
+class RejectingSiblingCommands extends FakeCommands {
+  constructor() { super(true); }
+  override async run(command: string, args: string[], cwd: string, options: {
+    deadline: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
+  }) {
+    if (command.includes("uv") && !args.includes("--version")) {
+      throw new Error("fixture sibling launch rejection");
+    }
+    return await super.run(command, args, cwd, options);
   }
 }
 
@@ -1101,7 +1389,7 @@ for (const code of ["AUTH_UNAVAILABLE", "INSTALL_INVALID", "TIMEOUT",
       const sha = execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"],
         { encoding: "utf8" }).trim();
       const runner = new InfrastructureStatefulRunner(code);
-      const selectedCases = ["upgrade-resume-changed-definition",
+      const selectedCases = [CASE, "upgrade-resume-changed-definition",
         "upgrade-resume-unchanged-definition"];
       const output = await runLocalEvals({ repo: REPO_ROOT, pluginSha: sha,
         runRoot: join(root, "run"), outputDir: join(root, "results"),
@@ -1109,11 +1397,18 @@ for (const code of ["AUTH_UNAVAILABLE", "INSTALL_INVALID", "TIMEOUT",
         uvExecutable: "fixture-uv", snapshotMode: "worktree", selectedCases,
         runtimes: ["claude", "codex"], statefulRunner: runner }, new FakeCommands());
       const claude = output.result.runtimes.find((item) => item.runtime === "claude")!;
-      assert.equal(claude.result, null);
+      assert.ok(claude.result, "completed ordinary and stateful evidence stays in the runtime record");
+      assert.deepEqual(claude.result.cases.map((item) => item.id), [...selectedCases].sort());
+      assert.equal(claude.result.cases.find((item) => item.id === CASE)?.passed, true);
       assert.equal(claude.invalidReason,
         `eval-stateful-infrastructure:${code}:upgrade-resume-changed-definition`);
+      const report = readFileSync(output.reportFile, "utf8");
+      assert.match(report, new RegExp(
+        `eval-stateful-infrastructure:${code}:upgrade-resume-changed-definition`));
+      assert.match(report, /\| claude \| .* \| 2 \| 1 \|/);
       assert.deepEqual(failedCases(output.result, "claude"), []);
-      assert.equal(runner.calls.length, 1, "infrastructure does not enter a paid retry wave");
+      assert.equal(runner.calls.length, 1,
+        "the stateful runner owns the bounded cell retry rather than a paid full-suite wave");
       assert.equal(runner.calls[0]?.currentSnapshot?.sha, sha,
         "the stateful runner receives the sealed candidate snapshot");
       const catalog = evalCaseCatalog(join(REPO_ROOT, "plugins/vibe"))
@@ -1179,66 +1474,85 @@ class DriftingCommands extends FakeCommands {
     if (!this.changed && args.length !== 1) {
       this.changed = true;
       writeFileSync(join(this.repo, "plugins/vibe/agents/vibe-change-worker.md"),
-        "---\nname: vibe-change-worker\nmodel: sonnet\n---\nchanged during run\n");
+        "---\nname: vibe-change-worker\nmodel: opus\n---\nchanged during run\n");
     }
     return result;
   }
 }
 
+/**
+ * A committed fixture checkout on main with one ordinary and one stateful case.
+ * With vibeCore, vibe also depends on a vibe-core plugin and the ordinary case
+ * lists the two plugins every real case manifest lists.
+ */
+function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean } = {}): {
+  repo: string; sha: string;
+} {
+  const repo = join(root, "repo");
+  mkdirSync(join(repo, "plugins/vibe/.claude-plugin"), { recursive: true });
+  mkdirSync(join(repo, "plugins/vibe/.codex-plugin"), { recursive: true });
+  mkdirSync(join(repo, "plugins/vibe/agents"), { recursive: true });
+  mkdirSync(join(repo, "plugins/vibe/skills/vibe"), { recursive: true });
+  mkdirSync(join(repo, "plugins/vibe/skills/vibe/scripts"), { recursive: true });
+  mkdirSync(join(repo, `plugins/vibe/evals/${CASE}`), { recursive: true });
+  mkdirSync(join(repo, "plugins/vibe/evals/upgrade-resume-unchanged-definition"), { recursive: true });
+  mkdirSync(join(repo, "plugins/vibe/evals/codex"), { recursive: true });
+  mkdirSync(join(repo, "plugins/closedloop-core/.claude-plugin"), { recursive: true });
+  writeFileSync(join(repo, "plugins/vibe/.claude-plugin/plugin.json"), JSON.stringify({
+    name: "vibe", version: "1.2.3",
+    dependencies: options.vibeCore ? ["closedloop-core", "vibe-core"] : ["closedloop-core"],
+  }));
+  if (options.vibeCore) writeFixturePlugin(join(repo, "plugins"), "vibe-core", "1.0.0");
+  writeFileSync(join(repo, "plugins/vibe/.codex-plugin/plugin.json"), JSON.stringify({
+    name: "vibe", version: "1.2.3", skills: "./skills/",
+  }));
+  writeFileSync(join(repo, "plugins/closedloop-core/.claude-plugin/plugin.json"), JSON.stringify({
+    name: "closedloop-core", version: "1.5.3",
+  }));
+  writeFileSync(join(repo, "plugins/vibe/agents/vibe-change-worker.md"),
+    "---\nname: vibe-change-worker\nmodel: opus\n---\n");
+  writeFileSync(join(repo, "plugins/vibe/skills/vibe/SKILL.md"), "fixture skill\n");
+  for (const name of ["tested-head.mjs", "session-record.mjs"]) {
+    // The identity helper's code lives in vibe's lib/; the fixture places its bytes where the driver runs it.
+    cpSync(join(import.meta.dirname, `../../../plugins/vibe/lib/vibe/scripts/${name}`),
+      join(repo, `plugins/vibe/skills/vibe/scripts/${name}`));
+  }
+  writeFileSync(join(repo, `plugins/vibe/evals/${CASE}/prompt.md`), options.vibeCore
+    ? "---\nplugins: [\"../..\", \"../../../closedloop-core\"]\ntags: []\n---\n/vibe:vibe\nfixture\n"
+    : "---\ntags: []\n---\n/vibe:vibe\nfixture\n");
+  writeFileSync(join(repo, "plugins/vibe/evals/upgrade-resume-unchanged-definition/case.yaml"),
+    JSON.stringify({ schemaVersion: 1, kind: "upgrade-resume", skill: "vibe", deterministic: true,
+      definition: "unchanged", nightlyPrior: { version: "1.1.24", ref: "b".repeat(40),
+        writerDigestSha256: "c".repeat(64) },
+      transitions: [
+        { target: { version: "1.1.23", ref: "c".repeat(40) },
+          prior: { version: "1.1.22", ref: "d".repeat(40) } },
+        { target: { version: "1.1.25", ref: "a".repeat(40) },
+          prior: { version: "1.1.24", ref: "b".repeat(40) } },
+      ] }));
+  writeFileSync(join(repo, "plugins/vibe/evals/codex/run.py"), "# fixture\n");
+  execFileSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
+  execFileSync("git", ["-C", repo, "add", "."]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c",
+    "user.email=fixture@invalid.local", "commit", "-m", "fixture"], { stdio: "ignore" });
+  const sha = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", repo, "update-ref", "refs/remotes/origin/main", sha]);
+  return { repo, sha };
+}
+
 test("local driver snapshots one committed tree and writes one immutable dual-runtime result", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-driver-")));
   try {
-    const repo = join(root, "repo");
-    mkdirSync(join(repo, "plugins/vibe/.claude-plugin"), { recursive: true });
-    mkdirSync(join(repo, "plugins/vibe/.codex-plugin"), { recursive: true });
-    mkdirSync(join(repo, "plugins/vibe/agents"), { recursive: true });
-    mkdirSync(join(repo, "plugins/vibe/skills/vibe"), { recursive: true });
-    mkdirSync(join(repo, "plugins/vibe/skills/vibe/scripts"), { recursive: true });
-    mkdirSync(join(repo, `plugins/vibe/evals/${CASE}`), { recursive: true });
-    mkdirSync(join(repo, "plugins/vibe/evals/upgrade-resume-unchanged-definition"), { recursive: true });
-    mkdirSync(join(repo, "plugins/vibe/evals/codex"), { recursive: true });
-    mkdirSync(join(repo, "plugins/closedloop-core/.claude-plugin"), { recursive: true });
-    writeFileSync(join(repo, "plugins/vibe/.claude-plugin/plugin.json"), JSON.stringify({
-      name: "vibe", version: "1.2.3", dependencies: ["closedloop-core"],
-    }));
-    writeFileSync(join(repo, "plugins/vibe/.codex-plugin/plugin.json"), JSON.stringify({
-      name: "vibe", version: "1.2.3", skills: "./skills/",
-    }));
-    writeFileSync(join(repo, "plugins/closedloop-core/.claude-plugin/plugin.json"), JSON.stringify({
-      name: "closedloop-core", version: "1.5.3",
-    }));
-    writeFileSync(join(repo, "plugins/vibe/agents/vibe-change-worker.md"),
-      "---\nname: vibe-change-worker\nmodel: sonnet\n---\n");
-    writeFileSync(join(repo, "plugins/vibe/skills/vibe/SKILL.md"), "fixture skill\n");
-    for (const name of ["tested-head.mjs", "session-record.mjs"]) {
-      cpSync(join(import.meta.dirname, `../../../plugins/vibe/skills/vibe/scripts/${name}`),
-        join(repo, `plugins/vibe/skills/vibe/scripts/${name}`));
-    }
-    writeFileSync(join(repo, `plugins/vibe/evals/${CASE}/prompt.md`),
-      "---\ntags: []\n---\n/vibe:vibe\nfixture\n");
-    writeFileSync(join(repo, "plugins/vibe/evals/upgrade-resume-unchanged-definition/case.yaml"),
-      JSON.stringify({ schemaVersion: 1, kind: "upgrade-resume", skill: "vibe", deterministic: true,
-        definition: "unchanged", nightlyPrior: { version: "1.1.24", ref: "b".repeat(40) },
-        transitions: [
-          { target: { version: "1.1.23", ref: "c".repeat(40) },
-            prior: { version: "1.1.22", ref: "d".repeat(40) } },
-          { target: { version: "1.1.25", ref: "a".repeat(40) },
-            prior: { version: "1.1.24", ref: "b".repeat(40) } },
-        ] }));
-    writeFileSync(join(repo, "plugins/vibe/evals/codex/run.py"), "# fixture\n");
-    execFileSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
-    execFileSync("git", ["-C", repo, "add", "."]);
-    execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c",
-      "user.email=fixture@invalid.local", "commit", "-m", "fixture"], { stdio: "ignore" });
-    const sha = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    execFileSync("git", ["-C", repo, "update-ref", "refs/remotes/origin/main", sha]);
-    const commands = new FakeCommands();
+    const { repo, sha } = createEvalFixtureRepo(root);
+    const commands = new FakeCommands(true);
     const statefulRunner = new FakeStatefulRunner();
     const output = await runLocalEvals({ repo, pluginSha: sha, runRoot: join(root, "run"),
       outputDir: join(root, "results"), claudeExecutable: "fixture-claude",
       codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
       deterministicOnly: true, statefulRunner }, commands);
     assert.equal(output.result.success, true);
+    assert.equal(output.result.runtimes.find((item) => item.runtime === "codex")?.result?.model,
+      EVAL_POLICY.codexModel);
     assert.deepEqual(output.result.runtimes.map((item) => item.runtime), ["claude", "codex"]);
     assert.match(output.result.resultHash, /^[a-f0-9]{64}$/);
     assert.doesNotMatch(readFileSync(output.reportFile, "utf8"), /\/Users\/|\/private\/tmp|laptop/);
@@ -1251,16 +1565,17 @@ test("local driver snapshots one committed tree and writes one immutable dual-ru
     assert.ok(output.result.runtimes.every((item) => item.result?.cases.length === 2));
     assert.equal(modelCalls.find((call) => call.command.includes("claude"))!.args[
       modelCalls.find((call) => call.command.includes("claude"))!.args.indexOf("--concurrency") + 1], "3");
-    assert.equal(modelCalls.find((call) => call.command.includes("uv"))!.args[
-      modelCalls.find((call) => call.command.includes("uv"))!.args.indexOf("--concurrency") + 1], "2");
+    assert.equal(modelCalls.find((call) => call.command.endsWith("fixture-uv"))!.args[
+      modelCalls.find((call) => call.command.endsWith("fixture-uv"))!.args.indexOf("--concurrency") + 1], "2");
     const claudeCall = modelCalls.find((call) => call.command.includes("claude"))!;
     assert.equal(claudeCall.args[2].endsWith("/plugin-snapshot/plugins"), true);
     assert.equal(claudeCall.args[2], realpathSync(claudeCall.args[2]));
     assert.equal(claudeCall.args[claudeCall.args.indexOf("--eval-dir") + 1], "vibe/evals-focused");
     assert.deepEqual(claudeCall.args.slice(claudeCall.args.indexOf("--allow-tools") + 1,
       claudeCall.args.indexOf("--trust-plugin")), ["Bash", "Write", "Edit"]);
+    assert.equal(claudeCall.args.includes("--keep-temp"), true);
     assert.equal(claudeCall.args.includes("--case"), false);
-    const codexCall = modelCalls.find((call) => call.command.includes("uv"))!;
+    const codexCall = modelCalls.find((call) => call.command.endsWith("fixture-uv"))!;
     assert.deepEqual(codexCall.args.slice(0, 6),
       ["run", "--with", "Pillow==12.3.0", "--with", "PyYAML", "python"]);
     assert.equal(codexCall.args[6], codexEvalRunnerPath());
@@ -1268,6 +1583,41 @@ test("local driver snapshots one committed tree and writes one immutable dual-ru
     assert.equal(codexCall.args[codexCall.args.indexOf("--model") + 1], EVAL_POLICY.codexModel);
     assert.equal(codexCall.args[codexCall.args.indexOf("--grader-model") + 1],
       EVAL_POLICY.codexJudgeModel);
+    const reply = join(root, "run/claude", codexCaseId(CASE), "reply.txt");
+    assert.equal(readFileSync(reply, "utf8"), "fixture final reply\n");
+    assert.equal(existsSync(join(root, "run/claude-temp")), false);
+    assert.doesNotMatch(JSON.stringify(output.result), /fixture final reply|reply\.txt/);
+
+    for (const mode of ["missing", "malformed", "schema", "case", "traversal", "symlink",
+      "clobber", "private"] as const) {
+      const runRoot = join(root, `run-${mode}`);
+      const invalid = await runLocalEvals({ repo, pluginSha: sha, runRoot,
+        outputDir: join(root, `results-${mode}`), claudeExecutable: "fixture-claude",
+        codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
+        deterministicOnly: true, selectedCases: [CASE], runtimes: ["claude", "codex"] },
+      new FakeCommands(true, mode));
+      const claude = invalid.result.runtimes.find((item) => item.runtime === "claude")!;
+      const codex = invalid.result.runtimes.find((item) => item.runtime === "codex")!;
+      if (mode === "private") {
+        // ISS-14116: a private reply fails its own case with the category, not the whole runtime.
+        assert.equal(claude.invalidReason, null);
+        assert.deepEqual(claude.result?.cases.map((item) => [item.id, item.passed, item.failedGraders]),
+          [[CASE, false, ["private-reply:absolute-path"]]]);
+      } else {
+        assert.match(claude.invalidReason ?? "", /^eval-(?:case|claude|private|native)-/);
+      }
+      assert.ok(codex.result, `${mode} lost usable Codex settlement`);
+      assert.equal(existsSync(join(runRoot, "claude-temp")), false);
+      assert.equal(existsSync(join(runRoot, "claude", codexCaseId(CASE), "reply.txt")),
+        mode === "clobber", `${mode} unexpectedly retained a new reply`);
+    }
+    const rejectedRoot = join(root, "run-sibling-rejected");
+    await assert.rejects(() => runLocalEvals({ repo, pluginSha: sha, runRoot: rejectedRoot,
+      outputDir: join(root, "results-sibling-rejected"), claudeExecutable: "fixture-claude",
+      codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
+      deterministicOnly: true, selectedCases: [CASE], runtimes: ["claude", "codex"] },
+    new RejectingSiblingCommands()), /fixture sibling launch rejection/);
+    assert.equal(existsSync(join(rejectedRoot, "claude-temp")), false);
     const failing = new FailingSiblingCommands();
     await assert.rejects(() => runLocalEvals({ repo, pluginSha: sha, runRoot: join(root, "failed-run"),
       outputDir: join(root, "failed-results"), claudeExecutable: "fixture-claude",
@@ -1296,6 +1646,7 @@ test("local driver snapshots one committed tree and writes one immutable dual-ru
     const acceptedHash = resolveLatestEvalBaseline(store).artifact.resultHash;
     assert.equal(nightly.result.costs?.claude?.agentUsd, 0.1);
     assert.equal(nightly.result.costs?.claude?.judgeUsd, 0.02);
+    assert.equal(nightly.result.models.codex, EVAL_POLICY.codexModel);
     const flakyStateful = new FakeStatefulRunner(true);
     const retryCommands = new FakeCommands();
     const retryNightly = await runT2Evals({ repo, pluginSha: sha,
@@ -1333,6 +1684,23 @@ test("local driver snapshots one committed tree and writes one immutable dual-ru
     const lineageClaude = lineageCommands.calls.find((call) => call.args.includes("--judge-model"));
     assert.equal(lineageClaude?.args[lineageClaude.args.indexOf("--judge-model") + 1],
       "claude-opus-5-5");
+    const oldCodexStore = join(root, "t2-old-codex-model-store");
+    mkdirSync(oldCodexStore);
+    publishEvalBaseline(oldCodexStore, withCodexModel(nightly.result, "previous-codex-model"));
+    const modelNotices: unknown[] = [];
+    const modelLineage = await runT2Evals({ repo, pluginSha: sha,
+      runRoot: join(root, "t2-new-codex-model-lineage"), outputDir: oldCodexStore,
+      claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex",
+      uvExecutable: "fixture-uv", ghExecutable: "fixture-gh",
+      statefulRunner: new FakeStatefulRunner() }, new FakeCommands(),
+    { report: async (notice) => { modelNotices.push(notice); } });
+    assert.equal(modelLineage.lineageReset, true);
+    assert.match(modelLineage.lineageReason ?? "",
+      new RegExp(`codex=previous-codex-model/${EVAL_POLICY.codexModel.replaceAll(".", "\\.")}`));
+    assert.equal(modelLineage.result.models.codex, EVAL_POLICY.codexModel);
+    assert.equal(modelLineage.result.historyResultHashes.length, 0);
+    assert.equal(modelLineage.regressionReportFile, null);
+    assert.deepEqual(modelNotices, []);
     const pendingFile = join(store, `eval-t2-regression-${sha.slice(0, 12)}.json`);
     const pendingNotice: NightlyRegressionNotice = { baselineSha: sha, currentSha: sha,
       cases: [{ runtime: "claude", case: CASE }], mergedPullRequests: [], directCommits: [],
@@ -1364,4 +1732,743 @@ test("local driver snapshots one committed tree and writes one immutable dual-ru
     /benchmark-plugin-checkout-dirty|eval-t2-main-snapshot-invalid/);
     assert.equal(existsSync(join(driftStore, "eval-t2-latest.json")), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/**
+ * Driver exports that the base driver of the today-code proof lacks. That proof
+ * runs this file against the base eval-driver.ts; a static import of these names
+ * would stop the whole file loading there, so these tests load them on use.
+ */
+async function laterDriverExports() {
+  return await import("./eval-driver.ts");
+}
+
+// The Claude eval process names its sandbox e-<id> on macOS and claude-eval-<id> elsewhere.
+const SANDBOX_PREFIX = process.platform === "darwin" ? "e-" : "claude-eval-";
+const OTHER_PLATFORM_SANDBOX_PREFIX = process.platform === "darwin" ? "claude-eval-" : "e-";
+
+/** One line of the Claude eval process's real kept-sandbox notice. */
+function keptSandboxNotice(root: string): string {
+  return `\u26A0 kept ${root}: home/ and tmp/ in it were written by the plugin under test and are ` +
+    `sealed in ${root}/sealed (mode 000; the kept directory is read-only) \u2014 open them with ` +
+    `\`chmod 700 ${root} ${root}/sealed\` to inspect, and do not run git (or anything that loads ` +
+    "configuration from its working directory) anywhere inside the kept directory";
+}
+
+/** Build a kept sandbox the way the Claude eval process leaves one: read-only, with a sealed tree. */
+function sealKeptSandbox(root: string): void {
+  mkdirSync(join(root, "out"), { recursive: true });
+  writeFileSync(join(root, "out", "trace.jsonl"),
+    `${JSON.stringify({ type: "result", result: "fixture final reply" })}\n`);
+  mkdirSync(join(root, "sealed", "home"), { recursive: true });
+  writeFileSync(join(root, "sealed", "home", "written-by-plugin"), "fixture\n");
+  chmodSync(join(root, "sealed"), 0o000);
+  chmodSync(root, 0o500);
+}
+
+/** Remove a test root whose kept-parent folder may still hold read-only sandboxes. */
+function removeKeptSandboxFixture(root: string): void {
+  const parent = join(root, "kept-parent");
+  if (existsSync(parent)) chmodSync(parent, 0o700);
+  if (existsSync(join(root, "outside-target"))) chmodSync(join(root, "outside-target"), 0o700);
+  const entries = existsSync(parent) ? readdirSync(parent, { withFileTypes: true }) : [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    chmodSync(join(parent, entry.name), 0o700);
+    if (existsSync(join(parent, entry.name, "sealed"))) {
+      chmodSync(join(parent, entry.name, "sealed"), 0o700);
+    }
+  }
+  rmSync(root, { recursive: true, force: true });
+}
+
+type KeptSandboxMode = "reported" | "unreported" | "older" | "symlink" | "mid-line" |
+  "other-platform-name" | "link-to-outside" | "cannot-remove";
+
+/** A Claude eval process that keeps its sandboxes outside the TMPDIR it was given. */
+class KeptSandboxCommands extends FakeCommands {
+  override readonly providesClaudeTraceArtifacts = true;
+  readonly sandboxes: string[] = [];
+  passedTmpdir: string | null = null;
+  private readonly parent: string;
+  private readonly mode: KeptSandboxMode;
+  private readonly olderSandbox: string | null;
+  constructor(parent: string, mode: KeptSandboxMode, olderSandbox: string | null = null) {
+    super();
+    this.parent = parent;
+    this.mode = mode;
+    this.olderSandbox = olderSandbox;
+  }
+  override async run(command: string, args: string[], cwd?: string, options?: {
+    deadline: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
+  }): Promise<{ status: number; stdout: string; stderr: string }> {
+    const result = await super.run(command, args, cwd, options);
+    if (!command.includes("claude") || !args.includes("--json")) return result;
+    this.passedTmpdir = options?.env?.TMPDIR ?? null;
+    const resultFile = args[args.indexOf("--json") + 1]!;
+    const native = JSON.parse(readFileSync(resultFile, "utf8")) as {
+      cases: Array<{ arms: { with: Array<{ tracePath: string }> } }>;
+    };
+    const notices: string[] = [];
+    for (const item of native.cases) {
+      let root: string;
+      if (this.mode === "older") {
+        root = this.olderSandbox!;
+      } else if (this.mode === "symlink") {
+        const target = mkdtempSync(join(this.parent, "target-"));
+        sealKeptSandbox(target);
+        root = join(this.parent, `${SANDBOX_PREFIX}linked`);
+        symlinkSync(target, root);
+      } else if (this.mode === "link-to-outside") {
+        const outside = join(dirname(this.parent), "outside-target");
+        mkdirSync(outside);
+        writeFileSync(join(outside, "keep"), "outside content\n");
+        chmodSync(join(outside, "keep"), 0o400);
+        chmodSync(outside, 0o500);
+        root = mkdtempSync(join(this.parent, SANDBOX_PREFIX));
+        mkdirSync(join(root, "out"));
+        symlinkSync(outside, join(root, "out", "escape"));
+        sealKeptSandbox(root);
+      } else {
+        root = mkdtempSync(join(this.parent, this.mode === "other-platform-name"
+          ? OTHER_PLATFORM_SANDBOX_PREFIX : SANDBOX_PREFIX));
+        sealKeptSandbox(root);
+        // A parent that refuses changes keeps even a proven sandbox in place.
+        if (this.mode === "cannot-remove") chmodSync(this.parent, 0o500);
+      }
+      this.sandboxes.push(root);
+      item.arms.with[0]!.tracePath = join(root, "out", "trace.jsonl");
+      if (this.mode === "mid-line") notices.push(`note: ${keptSandboxNotice(root)}`);
+      else if (this.mode !== "unreported") notices.push(keptSandboxNotice(root));
+    }
+    writeFileSync(resultFile, JSON.stringify(native));
+    return { ...result, stderr: notices.map((line) => `${line}\n`).join("") };
+  }
+}
+
+async function runWithKeptSandboxes(root: string, mode: KeptSandboxMode,
+  olderSandbox: string | null = null) {
+  const sha = execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const parent = join(root, "kept-parent");
+  if (!existsSync(parent)) mkdirSync(parent);
+  const commands = new KeptSandboxCommands(parent, mode, olderSandbox);
+  const runRoot = join(root, "run");
+  const output = await runLocalEvals({ repo: REPO_ROOT, pluginSha: sha, runRoot,
+    outputDir: join(root, "results"), claudeExecutable: "fixture-claude",
+    codexExecutable: "fixture-codex", uvExecutable: "fixture-uv", snapshotMode: "worktree",
+    selectedCases: [CASE], runtimes: ["claude", "codex"] }, commands);
+  return { output, commands, runRoot,
+    claude: output.result.runtimes.find((item) => item.runtime === "claude")! };
+}
+
+test("ISS-14142 AC-1 AC-2 AC-3 a kept sandbox the Claude process reported outside TMPDIR is accepted, then removed", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-reported-")));
+  try {
+    const { output, commands, runRoot, claude } = await runWithKeptSandboxes(root, "reported");
+    assert.equal(commands.sandboxes.length, 1);
+    const sandbox = commands.sandboxes[0]!;
+    assert.equal(commands.passedTmpdir, join(runRoot, "claude-temp"));
+    assert.equal(sandbox.startsWith(`${commands.passedTmpdir}/`), false,
+      "the real layout keeps the sandbox outside the TMPDIR the driver passed");
+    assert.equal(claude.invalidReason, null);
+    assert.ok(claude.result, "the Claude runtime result is accepted");
+    assert.equal(readFileSync(join(runRoot, "claude", codexCaseId(CASE), "reply.txt"), "utf8"),
+      "fixture final reply\n");
+    assert.equal(existsSync(sandbox), false, "the proven kept sandbox is removed");
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 1, remaining: [] });
+    assert.equal(existsSync(join(runRoot, "claude-temp")), false);
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 AC-3 a sandbox the Claude process did not report is refused and left in place", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-unreported-")));
+  try {
+    const { output, commands, runRoot, claude } = await runWithKeptSandboxes(root, "unreported");
+    const sandbox = commands.sandboxes[0]!;
+    assert.equal(claude.invalidReason, "eval-claude-reply-trace-path-invalid");
+    assert.equal(claude.result, null);
+    assert.equal(existsSync(join(runRoot, "claude", codexCaseId(CASE), "reply.txt")), false);
+    assert.equal(statSync(sandbox).isDirectory(), true, "an unreported folder is never removed");
+    assert.deepEqual(output.claudeKeptFolders, { reported: 0, removed: 0, remaining: [] });
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 AC-3 a kept notice that does not start its line reports nothing", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-mid-line-")));
+  try {
+    const { output, commands, claude } = await runWithKeptSandboxes(root, "mid-line");
+    assert.equal(claude.invalidReason, "eval-claude-reply-trace-path-invalid");
+    assert.equal(statSync(commands.sandboxes[0]!).isDirectory(), true);
+    assert.deepEqual(output.claudeKeptFolders, { reported: 0, removed: 0, remaining: [] });
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 AC-3 a reported sandbox older than the run is refused, kept and never named", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-older-")));
+  try {
+    mkdirSync(join(root, "kept-parent"));
+    const older = mkdtempSync(join(root, "kept-parent", SANDBOX_PREFIX));
+    sealKeptSandbox(older);
+    // The run's own temp folder must be measurably newer than this sandbox.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const { output, claude } = await runWithKeptSandboxes(root, "older", older);
+    assert.equal(claude.invalidReason, "eval-claude-reply-trace-path-invalid");
+    assert.equal(statSync(older).isDirectory(), true, "a folder from before the run is never removed");
+    assert.equal(statSync(older).mode & 0o777, 0o500, "an unproven folder keeps its modes");
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 0, remaining: [] });
+    const { keptSandboxLogLines } = await laterDriverExports();
+    assert.deepEqual(keptSandboxLogLines(output.claudeKeptFolders),
+      ["VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=1 removed=0 remaining=0"],
+      "a folder the run cannot prove is counted as reported and its path is not printed");
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 AC-3 a reported symlink to a sandbox is refused and neither link nor target is removed", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-symlink-")));
+  try {
+    const { output, commands, claude } = await runWithKeptSandboxes(root, "symlink");
+    const link = commands.sandboxes[0]!;
+    const target = realpathSync(link);
+    assert.notEqual(target, link);
+    assert.equal(claude.invalidReason, "eval-claude-reply-trace-path-invalid");
+    assert.equal(statSync(target).mode & 0o777, 0o500, "the link's target keeps its modes");
+    assert.equal(existsSync(join(target, "out", "trace.jsonl")), true);
+    assert.equal(realpathSync(link), target, "the link itself is left in place");
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 0, remaining: [] });
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 AC-3 a sandbox named for the other platform is refused and left in place", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-other-name-")));
+  try {
+    const { output, commands, claude } = await runWithKeptSandboxes(root, "other-platform-name");
+    assert.equal(claude.invalidReason, "eval-claude-reply-trace-path-invalid");
+    assert.equal(statSync(commands.sandboxes[0]!).mode & 0o777, 0o500);
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 0, remaining: [] });
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 the sandbox name is e-<id> on macOS and claude-eval-<id> elsewhere", async () => {
+  const { isClaudeSandboxName } = await laterDriverExports();
+  assert.equal(isClaudeSandboxName("e-2NfSlf", "darwin"), true);
+  assert.equal(isClaudeSandboxName("claude-eval-2NfSlf", "darwin"), false);
+  assert.equal(isClaudeSandboxName("claude-eval-2NfSlf", "linux"), true);
+  assert.equal(isClaudeSandboxName("e-2NfSlf", "linux"), false);
+  for (const platform of ["darwin", "linux"] as const) {
+    const prefix = platform === "darwin" ? "e-" : "claude-eval-";
+    for (const id of ["2NfSl", "2NfSlf7", "2Nf_lf", "2Nf-lf", "", "2NfSlf/x"]) {
+      assert.equal(isClaudeSandboxName(`${prefix}${id}`, platform), false, `${platform} ${id}`);
+    }
+    assert.equal(isClaudeSandboxName(`x${prefix}2NfSlf`, platform), false);
+  }
+});
+
+test("ISS-14142 AC-3 removal does not follow a link inside a proven sandbox that points outside it", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-link-outside-")));
+  try {
+    const { output, commands, claude } = await runWithKeptSandboxes(root, "link-to-outside");
+    const outside = join(root, "outside-target");
+    assert.equal(claude.invalidReason, null);
+    assert.equal(existsSync(commands.sandboxes[0]!), false, "the proven sandbox and its link are removed");
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 1, remaining: [] });
+    assert.equal(statSync(outside).mode & 0o777, 0o500, "the link's target keeps its mode");
+    assert.equal(statSync(join(outside, "keep")).mode & 0o777, 0o400);
+    assert.equal(readFileSync(join(outside, "keep"), "utf8"), "outside content\n");
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-3 a proven sandbox that cannot be removed is counted and named as remaining", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-cannot-remove-")));
+  try {
+    const { output, commands, claude } = await runWithKeptSandboxes(root, "cannot-remove");
+    const sandbox = commands.sandboxes[0]!;
+    assert.equal(claude.invalidReason, null);
+    assert.equal(statSync(sandbox).isDirectory(), true);
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 0, remaining: [sandbox] });
+    const { keptSandboxLogLines } = await laterDriverExports();
+    assert.deepEqual(keptSandboxLogLines(output.claudeKeptFolders), [
+      "VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=1 removed=0 remaining=1",
+      `VIBE_NIGHTLY_KEPT_SANDBOX_REMAINING path=${sandbox}`,
+    ]);
+    assert.deepEqual(keptSandboxLogLines({ reported: 121, removed: 121, remaining: [] }),
+      ["VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=121 removed=121 remaining=0"]);
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 a kept sandbox trace is read only at its exact path under a proven folder", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-exact-")));
+  const reply = { type: "result", result: "kept reply" };
+  const item = (name: string, tracePath: string) => ({ name, arms: { with: [{ tracePath }] } });
+  const write = (file: string): string => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(reply)}\n`);
+    return file;
+  };
+  try {
+    const runTemp = join(root, "claude-temp");
+    mkdirSync(runTemp);
+    const kept = join(root, "elsewhere", "e-kept");
+    const exact = write(join(kept, "out", "trace.jsonl"));
+    for (const name of ["accepted", "unlisted", "nested", "sibling", "linked"]) {
+      mkdirSync(join(root, name));
+    }
+    preserveClaudeReplies({ cases: [item("pm-missing-tests-host-adapters", exact)] },
+      join(root, "accepted"), ["pm-missing-tests-host-adapters"], runTemp, [kept]);
+    assert.equal(readFileSync(join(root, "accepted",
+      "product-manager-missing-tests-host-adapters", "reply.txt"), "utf8"), "kept reply\n");
+
+    assert.throws(() => preserveClaudeReplies({
+      cases: [item("pm-missing-tests-host-adapters", exact)],
+    }, join(root, "unlisted"), ["pm-missing-tests-host-adapters"], runTemp, []),
+    /^Error: eval-claude-reply-trace-path-invalid$/);
+
+    const nested = write(join(kept, "extra", "out", "trace.jsonl"));
+    assert.throws(() => preserveClaudeReplies({
+      cases: [item("pm-missing-tests-host-adapters", nested)],
+    }, join(root, "nested"), ["pm-missing-tests-host-adapters"], runTemp, [kept]),
+    /^Error: eval-claude-reply-trace-path-invalid$/);
+
+    const sibling = write(join(root, "elsewhere", "e-kept-other", "out", "trace.jsonl"));
+    assert.throws(() => preserveClaudeReplies({
+      cases: [item("pm-missing-tests-host-adapters", sibling)],
+    }, join(root, "sibling"), ["pm-missing-tests-host-adapters"], runTemp, [kept]),
+    /^Error: eval-claude-reply-trace-path-invalid$/);
+
+    const linkedRoot = join(root, "elsewhere", "e-linked");
+    mkdirSync(join(linkedRoot, "out"), { recursive: true });
+    symlinkSync(exact, join(linkedRoot, "out", "trace.jsonl"));
+    assert.throws(() => preserveClaudeReplies({
+      cases: [item("pm-missing-tests-host-adapters", join(linkedRoot, "out", "trace.jsonl"))],
+    }, join(root, "linked"), ["pm-missing-tests-host-adapters"], runTemp, [linkedRoot]),
+    /^Error: eval-claude-reply-trace-path-invalid$/);
+    for (const name of ["unlisted", "nested", "sibling", "linked"]) {
+      assert.deepEqual(readdirSync(join(root, name)), [], `${name} wrote no reply`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-14142 AC-4 the baseline reason and the alert name the rejected runtime and its reason", () => {
+  const sha = "a".repeat(40);
+  const catalog = [{ id: "case-a", skill: "vibe" as const, contentHash: "a".repeat(64) }];
+  const complete = comparisonEval(sha, { "case-a": true });
+  const rejecting = (runtime: EvalRuntime, invalidReason: string, keepResult = false) =>
+    finalizeLocalEval({ pluginSha: sha, createdAt: complete.createdAt, wallMs: complete.wallMs,
+      deterministicOnly: false, selectedCases: complete.selectedCases,
+      runtimes: complete.runtimes.map((item) => item.runtime !== runtime ? item
+        : { runtime, exitCode: 1, result: keepResult ? item.result : null, invalidReason }) });
+  const reasonOf = (result: LocalEvalResult): string => {
+    try { buildEvalBaseline({ results: [result], catalog, pluginVersion: "1.2.3" }); }
+    catch (error) { return error instanceof Error ? error.message : String(error); }
+    return "no error";
+  };
+  assert.equal(reasonOf(complete), "no error");
+  assert.equal(reasonOf(rejecting("claude", "eval-claude-reply-trace-path-invalid")),
+    "eval-baseline-runtime-incomplete:claude:eval-claude-reply-trace-path-invalid");
+  assert.equal(reasonOf(rejecting("codex", "eval-codex-artifact-invalid")),
+    "eval-baseline-runtime-incomplete:codex:eval-codex-artifact-invalid");
+  assert.equal(reasonOf(rejecting("claude", "eval-stateful-infrastructure:AUTH_UNAVAILABLE:case-a", true)),
+    "eval-baseline-runtime-incomplete:claude:eval-stateful-infrastructure:auth-unavailable:case-a",
+    "a stateful infrastructure reason is folded to one forwardable token, code included");
+  assert.equal(reasonOf(rejecting("claude", "eval-claude-x\nReason: injected <!here>")),
+    "eval-baseline-runtime-incomplete:claude",
+    "a reason with any other character is left out, the runtime stays");
+  const forwarded = /(?:eval|benchmark)-[a-z0-9:-]+/.exec(
+    `Error: ${reasonOf(rejecting("claude", "eval-claude-reply-trace-path-invalid"))}\n    at stack`)?.[0];
+  assert.equal(forwarded, "eval-baseline-runtime-incomplete:claude:eval-claude-reply-trace-path-invalid");
+  assert.equal(formatNightlyInfrastructureMessage({ reason: forwarded!,
+    occurredAt: "2026-11-13T00:00:00Z" }), [
+    ":warning: Vibe nightly infrastructure failure",
+    "Reason: eval-baseline-runtime-incomplete:claude:eval-claude-reply-trace-path-invalid",
+    "Occurred at: 2026-11-13T00:00:00Z",
+    "Inspect the nightly machine log before the next run.",
+  ].join("\n"));
+});
+
+/** The Codex launch is rejected only after the Claude process has returned. */
+class CodexRejectedAfterClaudeCommands extends KeptSandboxCommands {
+  private releaseCodex: () => void = () => {};
+  private readonly claudeReturned = new Promise<void>((resolve) => { this.releaseCodex = resolve; });
+  constructor(parent: string) { super(parent, "reported"); }
+  override async run(command: string, args: string[], cwd?: string, options?: {
+    deadline: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
+  }): Promise<{ status: number; stdout: string; stderr: string }> {
+    if (args.length === 1 && args[0] === "--version") return await super.run(command, args, cwd, options);
+    if (command.includes("claude")) {
+      const result = await super.run(command, args, cwd, options);
+      this.releaseCodex();
+      return result;
+    }
+    await this.claudeReturned;
+    throw new Error("fixture codex launch rejected after claude returned");
+  }
+}
+
+test("ISS-14142 AC-3 kept sandboxes of a finished Claude process are removed and counted when the Codex launch is rejected", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-codex-rejected-")));
+  try {
+    const sha = execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    mkdirSync(join(root, "kept-parent"));
+    const commands = new CodexRejectedAfterClaudeCommands(join(root, "kept-parent"));
+    const kept: Array<{ reported: number; removed: number; remaining: string[] }> = [];
+    await assert.rejects(() => runLocalEvals({ repo: REPO_ROOT, pluginSha: sha,
+      runRoot: join(root, "run"), outputDir: join(root, "results"),
+      claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex",
+      uvExecutable: "fixture-uv", snapshotMode: "worktree", selectedCases: [CASE],
+      runtimes: ["claude", "codex"],
+      onClaudeKeptFolders: (item) => { kept.push(item); } }, commands),
+    /fixture codex launch rejected after claude returned/);
+    assert.equal(commands.sandboxes.length, 1, "the Claude process returned and kept one sandbox");
+    assert.equal(existsSync(commands.sandboxes[0]!), false, "its proven sandbox is still removed");
+    assert.deepEqual(kept, [{ reported: 1, removed: 1, remaining: [] }]);
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+/** The first Claude eval fails its case, so the nightly runs one Claude retry; each keeps one sandbox. */
+class FailFirstClaudeKeptCommands extends KeptSandboxCommands {
+  private claudeEvals = 0;
+  constructor(parent: string) { super(parent, "reported"); }
+  override async run(command: string, args: string[], cwd?: string, options?: {
+    deadline: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
+  }): Promise<{ status: number; stdout: string; stderr: string }> {
+    const result = await super.run(command, args, cwd, options);
+    if (!command.includes("claude") || !args.includes("--json")) return result;
+    this.claudeEvals += 1;
+    if (this.claudeEvals !== 1) return result;
+    const resultFile = args[args.indexOf("--json") + 1]!;
+    const native = JSON.parse(readFileSync(resultFile, "utf8")) as {
+      cases: Array<{ arms: { with: Array<{ passed: boolean; graders: Array<{ passed: boolean }> }> } }>;
+      aggregates: { casesPassed: number };
+    };
+    for (const item of native.cases) {
+      item.arms.with[0]!.passed = false;
+      item.arms.with[0]!.graders[0]!.passed = false;
+    }
+    native.aggregates.casesPassed = 0;
+    writeFileSync(resultFile, JSON.stringify(native));
+    return { ...result, status: 1 };
+  }
+}
+
+test("ISS-14142 AC-3 the nightly prints the kept sandbox lines once, summed across its runs", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-nightly-")));
+  try {
+    const { repo, sha } = createEvalFixtureRepo(root);
+    mkdirSync(join(root, "kept-parent"));
+    const commands = new FailFirstClaudeKeptCommands(join(root, "kept-parent"));
+    const written: string[] = [];
+    const nightly = await runT2Evals({ repo, pluginSha: sha, runRoot: join(root, "t2"),
+      outputDir: join(root, "store"), claudeExecutable: "fixture-claude",
+      codexExecutable: "fixture-codex", uvExecutable: "fixture-uv", ghExecutable: "fixture-gh",
+      statefulRunner: new FakeStatefulRunner() }, commands, { report: async () => {} },
+    (text) => { written.push(text); });
+    assert.equal(commands.calls.filter((call) => call.args.includes("--eval-dir")).length, 2,
+      "the failed case ran once more, so two Claude evals each kept a sandbox");
+    assert.equal(commands.sandboxes.length, 2);
+    assert.deepEqual(commands.sandboxes.map((sandbox) => existsSync(sandbox)), [false, false]);
+    assert.deepEqual(written,
+      ["VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=2 removed=2 remaining=0\n"]);
+    assert.deepEqual(nightly.claudeKeptFolders, { reported: 2, removed: 2, remaining: [] });
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-3 a failed nightly child still gets its kept sandbox lines into the log and keeps its reason", async () => {
+  const kept = "VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=2 removed=1 remaining=1";
+  const remaining = "VIBE_NIGHTLY_KEPT_SANDBOX_REMAINING path=/tmp/claude-eval-abc123";
+  const reason = "eval-baseline-runtime-incomplete:claude:eval-claude-reply-trace-path-invalid";
+  const child = (exitCode: number) => [
+    `process.stdout.write(${JSON.stringify(`${kept}\n${remaining}\nanother stdout line\n/store/eval-t2.json\n`)});`,
+    `process.stderr.write(${JSON.stringify(`Error: ${reason}\n`)});`,
+    `process.exitCode = ${exitCode};`,
+  ].join("\n");
+  const forwarded: string[] = [];
+  const commands = new SystemNightlyCommands((text) => { forwarded.push(text); });
+  await assert.rejects(() => commands.node(["-e", child(1)]),
+    (error: unknown) => error instanceof Error && error.message === reason);
+  assert.deepEqual(forwarded, [`${kept}\n`, `${remaining}\n`],
+    "only the kept sandbox lines are forwarded, each once, unchanged");
+  forwarded.length = 0;
+  assert.equal(await commands.node(["-e", child(0)]),
+    `${kept}\n${remaining}\nanother stdout line\n/store/eval-t2.json`);
+  assert.deepEqual(forwarded, [],
+    "a child that succeeded returns its output whole; nothing is printed a second time");
+});
+
+test("ISS-14142 AC-4 a stateful infrastructure rejection reaches the alert with its code", async () => {
+  const sha = "a".repeat(40);
+  const catalog = [{ id: "case-a", skill: "vibe" as const, contentHash: "a".repeat(64) }];
+  const complete = comparisonEval(sha, { "case-a": true });
+  const rejected = finalizeLocalEval({ pluginSha: sha, createdAt: complete.createdAt,
+    wallMs: complete.wallMs, deterministicOnly: false, selectedCases: complete.selectedCases,
+    runtimes: complete.runtimes.map((item) => item.runtime !== "claude" ? item
+      : { ...item, exitCode: 1, invalidReason: "eval-stateful-infrastructure:TIMEOUT:case-a" }) });
+  let message = "no error";
+  try { buildEvalBaseline({ results: [rejected], catalog, pluginVersion: "1.2.3" }); }
+  catch (error) { message = error instanceof Error ? error.message : String(error); }
+  // The scheduler reads the reason from a failed child's stderr through its real forwarder.
+  const child = [`process.stderr.write(${JSON.stringify(`Error: ${message}\n    at stack\n`)});`,
+    "process.exitCode = 1;"].join("\n");
+  let forwarded = "";
+  await assert.rejects(() => new SystemNightlyCommands(() => {}).node(["-e", child]),
+    (error: unknown) => { forwarded = error instanceof Error ? error.message : ""; return true; });
+  assert.equal(forwarded,
+    "eval-baseline-runtime-incomplete:claude:eval-stateful-infrastructure:timeout:case-a");
+  assert.match(formatNightlyInfrastructureMessage({ reason: forwarded,
+    occurredAt: "2026-11-13T00:00:00Z" }),
+  /^Reason: eval-baseline-runtime-incomplete:claude:eval-stateful-infrastructure:timeout:case-a$/m);
+});
+
+test("ISS-14142 AC-3 a nightly whose publish step fails still logs its kept sandbox lines once", async () => {
+  const kept = "VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=2 removed=1 remaining=1";
+  const remaining = "VIBE_NIGHTLY_KEPT_SANDBOX_REMAINING path=/tmp/claude-eval-abc123";
+  const output = `VIBE_NIGHTLY_CASE_UNAVAILABLE runtime=codex case=c reason=r\n${kept}\n${remaining}\n` +
+    "/store/eval-t2-1.2.3-aaaaaaaaaaaa-bbbbbbbbbbbb.json";
+  const args = ["/repo", "/runs", "/store", "/claude", "/codex", "/uv", "/gh"];
+  const written: string[] = [];
+  const published: string[] = [];
+  await assert.rejects(() => finishNightly(output, args, "2026-11-13T00:00:00Z",
+    async (received) => { published.push(received); throw new Error("eval-publish-gh-failed"); },
+    (text) => { written.push(text); }),
+  (error: unknown) => error instanceof Error && error.message === "eval-publish-gh-failed");
+  assert.deepEqual(published, [output], "the publish step reads the child's output unchanged");
+  assert.deepEqual(written, [`${kept}\n`, `${remaining}\n`]);
+
+  written.length = 0;
+  await finishNightly(output, args, "2026-11-13T00:00:00Z", async () => "VIBE_NIGHTLY_PUBLISH_NONE",
+    (text) => { written.push(text); });
+  assert.deepEqual(written, [`${kept}\n`, `${remaining}\n`,
+    "VIBE_NIGHTLY_PUBLISH_NONE\nVIBE_NIGHTLY_CASE_UNAVAILABLE runtime=codex case=c reason=r\n" +
+      "/store/eval-t2-1.2.3-aaaaaaaaaaaa-bbbbbbbbbbbb.json\n"],
+  "on success each kept line is printed once and the rest of the output follows the publication");
+});
+
+/**
+ * Both runtimes fail their first eval, so both retry. The Codex retry is
+ * rejected while the Claude retry is still running.
+ *
+ * Between the Codex retry's rejection and a driver that stops waiting
+ * printing its count, the driver does only synchronous work and promise
+ * steps, so one turn of the event loop (setImmediate) is enough for such a
+ * driver to have printed. No fixed sleep is needed in either direction.
+ */
+function nextEventLoopTurn(): Promise<void> {
+  return new Promise((resolve) => { setImmediate(resolve); });
+}
+
+class SiblingRetryRejectedCommands extends FailFirstClaudeKeptCommands {
+  private claudeEvalCalls = 0;
+  private codexEvalCalls = 0;
+  private codexRetryRejected: () => void = () => {};
+  private readonly codexRejected = new Promise<void>((resolve) => { this.codexRetryRejected = resolve; });
+  private claudeRetryEnded: () => void = () => {};
+  readonly claudeRetryDone = new Promise<void>((resolve) => { this.claudeRetryEnded = resolve; });
+  override async run(command: string, args: string[], cwd?: string, options?: {
+    deadline: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
+  }): Promise<{ status: number; stdout: string; stderr: string }> {
+    const isEval = !(args.length === 1 && args[0] === "--version");
+    if (isEval && command.includes("claude")) {
+      const call = ++this.claudeEvalCalls;
+      if (call !== 2) return await super.run(command, args, cwd, options);
+      await this.codexRejected;
+      await nextEventLoopTurn();
+      try { return await super.run(command, args, cwd, options); }
+      finally { this.claudeRetryEnded(); }
+    }
+    if (isEval && command.endsWith("fixture-uv")) {
+      const call = ++this.codexEvalCalls;
+      if (call === 2) {
+        this.codexRetryRejected();
+        throw new Error("fixture codex retry rejected");
+      }
+      const result = await super.run(command, args, cwd, options);
+      const resultsFile = join(args[args.indexOf("--output") + 1]!, "results.json");
+      const native = JSON.parse(readFileSync(resultsFile, "utf8")) as {
+        cases: Array<{ passed: boolean; checks: Array<{ passed: boolean }> }>;
+      };
+      for (const item of native.cases) {
+        item.passed = false;
+        for (const check of item.checks) check.passed = false;
+      }
+      writeFileSync(resultsFile, JSON.stringify(native));
+      return { ...result, status: 1 };
+    }
+    return await super.run(command, args, cwd, options);
+  }
+}
+
+test("ISS-14142 AC-3 a Claude retry still running when its sibling retry is rejected is counted", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-sibling-retry-")));
+  const { repo, sha } = createEvalFixtureRepo(root);
+  mkdirSync(join(root, "kept-parent"));
+  const commands = new SiblingRetryRejectedCommands(join(root, "kept-parent"));
+  try {
+    const written: string[] = [];
+    await assert.rejects(() => runT2Evals({ repo, pluginSha: sha, runRoot: join(root, "t2"),
+      outputDir: join(root, "store"), claudeExecutable: "fixture-claude",
+      codexExecutable: "fixture-codex", uvExecutable: "fixture-uv", ghExecutable: "fixture-gh",
+      statefulRunner: new FakeStatefulRunner() }, commands, { report: async () => {} },
+    (text) => { written.push(text); }), /fixture codex retry rejected/);
+    assert.equal(commands.sandboxes.length, 2, "the first Claude eval and its retry each kept a sandbox");
+    assert.deepEqual(commands.sandboxes.map((sandbox) => existsSync(sandbox)), [false, false]);
+    assert.deepEqual(written,
+      ["VIBE_NIGHTLY_KEPT_SANDBOXES runtime=claude reported=2 removed=2 remaining=0\n"]);
+  } finally {
+    // A driver that stops waiting would leave the Claude retry running. Its
+    // run ends with synchronous cleanup once the fake Claude process returns.
+    await commands.claudeRetryDone;
+    await nextEventLoopTurn();
+    removeKeptSandboxFixture(root);
+  }
+});
+
+/** Write one fixture plugin manifest under a plugins folder. */
+function writeFixturePlugin(pluginsRoot: string, name: string, version: string, dependencies?: string[]): void {
+  mkdirSync(join(pluginsRoot, name, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(pluginsRoot, name, ".claude-plugin/plugin.json"),
+    JSON.stringify({ name, version, ...(dependencies ? { dependencies } : {}) }));
+}
+
+test("ISS-14142 AC-1 staged Claude cases list every plugin vibe depends on, transitively, and the sources stay unchanged", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-eval-closure-"));
+  try {
+    const plugins = join(root, "plugins");
+    writeFixturePlugin(plugins, "vibe", "1.2.3", ["closedloop-core", "vibe-core"]);
+    writeFixturePlugin(plugins, "closedloop-core", "1.5.3");
+    writeFixturePlugin(plugins, "vibe-core", "1.0.0", ["chain-a"]);
+    writeFixturePlugin(plugins, "chain-a", "1.0.0", ["chain-b"]);
+    // chain-b leads back to chain-a and vibe: a cycle the closure must end.
+    writeFixturePlugin(plugins, "chain-b", "1.0.0", ["chain-a", "vibe"]);
+    const vibeDir = join(plugins, "vibe");
+    const listedSource = "---\nruns: 1\nplugins: [\"../..\", \"../../../closedloop-core\"]\nmax_turns: 8\n---\n" +
+      "/vibe:vibe\nplugins: [\"body text, not front matter\"]\n";
+    const unlistedSource = "---\ntags: []\n---\n/vibe:vibe\n";
+    for (const [id, text] of [["case-listed", listedSource], ["case-unlisted", unlistedSource]] as const) {
+      mkdirSync(join(vibeDir, "evals", id), { recursive: true });
+      writeFileSync(join(vibeDir, "evals", id, "prompt.md"), text);
+    }
+    assert.equal(stageFocusedClaudeEvalCases(vibeDir, ["case-listed", "case-unlisted"]), "vibe/evals-focused");
+    assert.equal(readFileSync(join(vibeDir, "evals-focused/case-listed/prompt.md"), "utf8"),
+      "---\nruns: 1\nplugins: [\"../..\", \"../../../closedloop-core\", \"../../../vibe-core\", " +
+      "\"../../../chain-a\", \"../../../chain-b\"]\nmax_turns: 8\n" +
+      "append_system_prompt: \"Use the installed vibe:vibe skill.\"\n---\n" +
+      "/vibe:vibe\nplugins: [\"body text, not front matter\"]\n");
+    // Q-14162-4 (2026-11-14): every staged case also carries the skill-use line.
+    assert.equal(readFileSync(join(vibeDir, "evals-focused/case-unlisted/prompt.md"), "utf8"),
+      "---\ntags: []\nappend_system_prompt: \"Use the installed vibe:vibe skill.\"\n---\n/vibe:vibe\n",
+      "a case without a plugins list keeps its plugins as they are");
+    assert.equal(readFileSync(join(vibeDir, "evals/case-listed/prompt.md"), "utf8"), listedSource,
+      "the source case manifest is byte-unchanged");
+    assert.equal(readFileSync(join(vibeDir, "evals/case-unlisted/prompt.md"), "utf8"), unlistedSource);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-14142 AC-1 staging refuses a dependency the snapshot lacks", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-eval-closure-missing-"));
+  try {
+    const plugins = join(root, "plugins");
+    writeFixturePlugin(plugins, "vibe", "1.2.3", ["closedloop-core", "vibe-core"]);
+    writeFixturePlugin(plugins, "closedloop-core", "1.5.3");
+    const vibeDir = join(plugins, "vibe");
+    mkdirSync(join(vibeDir, "evals/case-listed"), { recursive: true });
+    writeFileSync(join(vibeDir, "evals/case-listed/prompt.md"),
+      "---\nplugins: [\"../..\", \"../../../closedloop-core\"]\n---\n/vibe:vibe\n");
+    assert.throws(() => stageFocusedClaudeEvalCases(vibeDir, ["case-listed"]),
+      /^Error: eval-plugin-dependency-missing$/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-14142 AC-1 the Claude collector accepts exactly the expected plugin closure", () => {
+  const closure = [
+    { name: "vibe", version: "1.2.3", path: "/snapshot/vibe" },
+    { name: "closedloop-core", version: "1.5.3", path: "/snapshot/core" },
+    { name: "vibe-core", version: "1.0.0", path: "/snapshot/vibe-core" },
+  ];
+  const expected = { version: "1.2.3", coreVersion: "1.5.3", cliVersion: "2.1.311",
+    vibePath: "/snapshot/vibe", corePath: "/snapshot/core", model: "claude-sonnet-5-5", plugins: closure };
+  const loading = (plugins: Array<{ name: string; version: string; path: string }>) => {
+    const raw = claudeNative();
+    raw.suite.plugins = plugins;
+    return raw;
+  };
+  assert.equal(collectClaudeEval(loading([...closure].reverse()), [CASE], expected).passed, 1,
+    "the exact closure is accepted in any order");
+  assert.throws(() => collectClaudeEval(loading(closure.slice(0, 2)), [CASE], expected),
+    /eval-claude-plugin-identity-mismatch/, "vibe-core missing is refused");
+  assert.throws(() => collectClaudeEval(loading([...closure,
+    { name: "other", version: "1.0.0", path: "/snapshot/other" }]), [CASE], expected),
+  /eval-claude-plugin-identity-mismatch/, "an extra plugin is refused");
+  assert.throws(() => collectClaudeEval(loading([closure[0]!, closure[1]!,
+    { name: "vibe-core", version: "0.9.0", path: "/snapshot/vibe-core" }]), [CASE], expected),
+  /eval-claude-plugin-identity-mismatch/, "a dependency at another version is refused");
+});
+
+test("ISS-14142 AC-1 the driver accepts a Claude suite that loads vibe with its whole dependency closure", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-closure-driver-")));
+  try {
+    const { repo, sha } = createEvalFixtureRepo(root, { vibeCore: true });
+    const runRoot = join(root, "run");
+    const output = await runLocalEvals({ repo, pluginSha: sha, runRoot,
+      outputDir: join(root, "results"), claudeExecutable: "fixture-claude",
+      codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
+      deterministicOnly: true, selectedCases: [CASE], runtimes: ["claude", "codex"] },
+    new FakeCommands(true));
+    const claude = output.result.runtimes.find((item) => item.runtime === "claude")!;
+    assert.equal(claude.invalidReason, null);
+    assert.ok(claude.result, "the Claude record is accepted");
+    const native = JSON.parse(readFileSync(join(runRoot, "claude", "result.json"), "utf8")) as {
+      suite: { plugins: Array<{ name: string }> };
+    };
+    assert.deepEqual(native.suite.plugins.map((item) => item.name).sort(),
+      ["closedloop-core", "vibe", "vibe-core"], "the staged case made the suite load all three");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** A Claude eval process whose kept sandbox belongs to a user other than the one the run expects. */
+class OtherOwnerKeptCommands extends KeptSandboxCommands {
+  readonly sandboxOwnerUid = (process.getuid?.() ?? 0) + 1;
+  constructor(parent: string) { super(parent, "reported"); }
+}
+
+test("ISS-14142 AC-1 AC-3 a reported sandbox owned by another user is refused, kept and never named", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-other-owner-")));
+  try {
+    const sha = execFileSync("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    mkdirSync(join(root, "kept-parent"));
+    const commands = new OtherOwnerKeptCommands(join(root, "kept-parent"));
+    const output = await runLocalEvals({ repo: REPO_ROOT, pluginSha: sha, runRoot: join(root, "run"),
+      outputDir: join(root, "results"), claudeExecutable: "fixture-claude",
+      codexExecutable: "fixture-codex", uvExecutable: "fixture-uv", snapshotMode: "worktree",
+      selectedCases: [CASE], runtimes: ["claude", "codex"] }, commands);
+    const claude = output.result.runtimes.find((item) => item.runtime === "claude")!;
+    const sandbox = commands.sandboxes[0]!;
+    assert.notEqual(statSync(sandbox).uid, commands.sandboxOwnerUid,
+      "the sandbox's real owner differs from the user the run expects");
+    assert.equal(claude.invalidReason, "eval-claude-reply-trace-path-invalid");
+    assert.equal(statSync(sandbox).mode & 0o777, 0o500, "the folder is left in place, modes unchanged");
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 0, remaining: [] },
+      "counted as reported, never removed or named");
+  } finally { removeKeptSandboxFixture(root); }
+});
+
+test("ISS-14142 AC-1 staging refuses a case manifest with two plugins lines or a value that is not a list of strings", () => {
+  const manifests = {
+    "two-lines": "---\nplugins: [\"../..\"]\nplugins: [\"../..\", \"../../../closedloop-core\"]\n---\n/vibe:vibe\n",
+    "not-strings": "---\nplugins: [\"../..\", 7]\n---\n/vibe:vibe\n",
+    "not-a-list": "---\nplugins: ../..\n---\n/vibe:vibe\n",
+    "json-not-a-list": "---\nplugins: \"../..\"\n---\n/vibe:vibe\n",
+  };
+  for (const [name, text] of Object.entries(manifests)) {
+    const root = mkdtempSync(join(tmpdir(), `vibe-eval-plugins-${name}-`));
+    try {
+      const plugins = join(root, "plugins");
+      // Valid manifests, so only the plugins line itself can be the reason.
+      writeFixturePlugin(plugins, "vibe", "1.2.3", ["closedloop-core"]);
+      writeFixturePlugin(plugins, "closedloop-core", "1.5.3");
+      const vibeDir = join(plugins, "vibe");
+      mkdirSync(join(vibeDir, "evals/case-listed"), { recursive: true });
+      writeFileSync(join(vibeDir, "evals/case-listed/prompt.md"), text);
+      assert.throws(() => stageFocusedClaudeEvalCases(vibeDir, ["case-listed"]),
+        /^Error: eval-focused-case-plugins-invalid$/, name);
+      assert.equal(readFileSync(join(vibeDir, "evals/case-listed/prompt.md"), "utf8"), text);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
 });

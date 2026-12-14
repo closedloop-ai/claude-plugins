@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { BENCHMARK_EFFORT, BENCHMARK_MODEL, BENCHMARK_TASK, claudeArgs,
   LOCAL_MCP_URL, requirePinnedClaude } from "./contract.ts";
 import type { BenchmarkShape } from "./result-schema.ts";
 import type { PreparedFixture } from "./fixture.ts";
 import { cleanupClaudeLaunch, prepareClaudeLaunch } from "./launch.ts";
-import type { PluginSnapshot } from "./plugin-snapshot.ts";
+import type { ExpectedEvalPlugin } from "./eval-collector.ts";
+import { evalPluginClosure } from "./eval-plugin-closure.ts";
+import { providerVibeDir, type PluginSnapshot } from "./plugin-snapshot.ts";
 import { projectSearchOracle } from "../oracle/project-search-oracle.ts";
 import { checkVibeVersion, writeBenchmarkSessionRecord } from "./session-preflight.ts";
 import { runOwnedProcess } from "./owned-process.ts";
@@ -41,16 +43,20 @@ export interface ClaudeTaskEvidence {
   versionCheck: "current" | "unknown" | "outdated";
 }
 
-/** Accept only the two inline snapshot plugins plus Claude's built-ins. */
+/** The provider arm's vibe and every plugin it declares, from the snapshot's one plugins folder. */
+function snapshotPlugins(snapshot: PluginSnapshot): ExpectedEvalPlugin[] {
+  const vibeDir = providerVibeDir(snapshot);
+  return evalPluginClosure(dirname(vibeDir), "vibe", basename(vibeDir));
+}
+
+/** Accept only the inline snapshot plugins plus Claude's built-ins. */
 export function exactSnapshotPlugins(plugins: unknown, snapshot: PluginSnapshot): boolean {
+  const expected = snapshotPlugins(snapshot);
   if (!Array.isArray(plugins)) return false;
   const custom = plugins.filter((value): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && (value as Record<string, unknown>).path !== "builtin");
-  return custom.length === 2 && [
-    { name: "closedloop-core", source: "closedloop-core@inline", path: snapshot.coreDir },
-    { name: "vibe", source: "vibe@inline", path: snapshot.vibeDir },
-  ].every((expected) => custom.some((plugin) => plugin.name === expected.name &&
-    plugin.source === expected.source && plugin.path === expected.path));
+  return custom.length === expected.length && expected.every((item) => custom.some((plugin) => plugin.name === item.name &&
+    plugin.source === `${item.name}@inline` && plugin.path === item.path));
 }
 
 /** Launch a canonical shape with only local file, skill and agent tools. */
@@ -66,16 +72,19 @@ export async function runClaudeTask(
   requirePinnedClaude({ model: BENCHMARK_MODEL, effort: BENCHMARK_EFFORT });
   const before = projectSearchOracle(fixture.agentCheckout);
   if (before.pass) throw new Error("benchmark-task-not-regressed");
-  const launch = prepareClaudeLaunch(fixture, snapshot.vibeDir, apiKey);
+  // The benchmark task runs in symphony-alpha, so it runs the provider (ClosedLoop) arm.
+  const vibeDir = providerVibeDir(snapshot);
+  const launch = prepareClaudeLaunch(fixture, vibeDir, apiKey);
   try {
   const prompt = shapePrompt(shape);
-  const baseArgs = claudeArgs(snapshot.vibeDir, launch.mcpConfigFile, launch.settingsFile, prompt).slice(0, -1);
-  baseArgs.splice(baseArgs.indexOf("--plugin-dir"), 0, "--plugin-dir", snapshot.coreDir);
+  const baseArgs = claudeArgs(vibeDir, launch.mcpConfigFile, launch.settingsFile, prompt).slice(0, -1);
+  baseArgs.splice(baseArgs.indexOf("--plugin-dir"), 0, ...snapshotPlugins(snapshot)
+    .filter((plugin) => plugin.name !== "vibe").flatMap((plugin) => ["--plugin-dir", plugin.path]));
   const requestedSessionId = randomUUID();
   const started = Date.now();
-  const checked = checkVibeVersion(snapshot.vibeDir, fixture.agentCheckout,
+  const checked = checkVibeVersion(vibeDir, fixture.agentCheckout,
     runDir, requestedSessionId, claudeExecutable);
-  await writeBenchmarkSessionRecord(snapshot.vibeDir, fixture.agentCheckout,
+  await writeBenchmarkSessionRecord(vibeDir, fixture.agentCheckout,
     `benchmark/${fixture.taskId}`, "seeded", fixture.baseSha);
   const args = [
     ...baseArgs,

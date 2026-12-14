@@ -1,32 +1,34 @@
 #!/usr/bin/env node
 // The startup version check for vibe and fleet-orchestrator sessions
-// (operator rulings, 2026-10-16 and 2026-10-27). It finds every closedloop-ai
-// plugin installed on this machine, in Claude Code and in Codex, compares each
+// (operator rulings, 2026-10-16 and 2026-10-27). It finds every plugin from
+// vibe's marketplace installed on this machine, in Claude Code and in Codex, compares each
 // with the version on the marketplace's main branch, and records the result,
 // the person's choice and any update in the session's state.
 //
 // Usage:
 //   plugin-version.mjs [check]  [--runtime codex|claude] [state] [--claude <CLI>] [--codex <CLI>]
 //                               [--latest-base <url>] [--timeout-ms <n>]
-//                               [--closedloop connected|not-connected --graph connected|not-connected]
+//                               [--connection <name>=connected|not-connected]...
+//                               [--closedloop <state>] [--graph <state>]   (aliases of --connection tracker=<state>, graph=<state>)
 //   plugin-version.mjs choose   --choice update|proceed [--by person|opening-message] [state]
 //   plugin-version.mjs update   [state] [--claude <CLI>] [--codex <CLI>]
+//   plugin-version.mjs update-target --state <recorded update choice> [--claude <CLI>] [--codex <CLI>]
 //   plugin-version.mjs loaded   --runtime codex|claude [state]
 //   plugin-version.mjs pending  --conversation <id>     (written by the vibe hooks when a session starts)
 //   plugin-version.mjs adopt    --worktree <path>       (vibe-sessions.mjs new does this itself)
-//   plugin-version.mjs status   --closedloop connected|not-connected --graph connected|not-connected [state]
+//   plugin-version.mjs status   [--connection <name>=connected|not-connected]... [state]
 //   plugin-version.mjs show     [state]
 // where [state] is --worktree <vibe session> (the session record's
 // `pluginVersion`), --state <file> (a fleet program's plugin-version.json),
 // or neither: this conversation's startup record under
-// ~/.codex/vibe/plugin-version/, named by CLAUDE_CODE_SESSION_ID or
-// CODEX_THREAD_ID (--conversation overrides).
+// ~/.codex/vibe/plugin-version/, named by the conversation harness-identity.mjs
+// resolves from CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID (--conversation overrides).
 //
 // `check` prints {"status":"current"|"outdated"|"unknown", "harnesses", "outdated",
 // "versions", "reason"?} and always exits 0: no network, a refused, slow or
 // garbled answer, or a CLI that cannot list its plugins makes the affected
 // part `unknown` with its reason, and the session carries on. A harness is
-// installed when its CLI is found and lists at least one closedloop-ai plugin;
+// installed when its CLI is found and lists at least one plugin from vibe's marketplace;
 // nothing is assumed. "Latest" is each plugin's manifest on main, located
 // through main's own marketplace file, read over HTTPS with no clone.
 //
@@ -44,87 +46,105 @@
 // each outdated plugin in every harness that has one (Claude Code, Codex, or
 // both), lists the plugins again, and prints {"status":"updated"|"failed",
 // "plugins", "restart", "commands"}, exiting 1 unless every plugin reached
-// the latest version. `restart` names the harnesses that need a new session
-// (Claude Code) or a reopened app (Codex) before the update takes effect.
-// `status` prints the startup setup check block (ISS-13258, operator ruling
+// the latest version. `restart` lists harnesses whose installed plugin changed.
+// Refresh the loaded skill in the current conversation (Claude Code uses
+// /reload-plugins), and verify the release before continuing.
+// `status` prints the startup setup check block (operator ruling,
 // 2026-10-27): the installed closedloop-core and vibe versions for each
 // installed harness, each with the latest-version result from this
 // conversation's `check` ("latest", "<version> available" or "couldn't check
-// for a newer version"), and whether the closedloop and closedloop-graph
-// connections answered this conversation's own get-me and sync_status calls.
-// With no check of this conversation it reads the installed versions locally
-// (ISS-13315). It prints {"print":true,"block"} once per conversation and
+// for a newer version"), and, when a provider is enabled, whether each
+// connection its contract names answered a call made in this conversation.
+// It also prints the session's max context and autocompact sizes for the
+// --runtime harness, read from its own settings (session-context.mjs).
+// With no check of this conversation it reads the installed versions locally.
+// It prints {"print":true,"block"} once per conversation and
 // {"print":false} on every later call in it, a compaction included, so the
-// block is never shown twice. `check` given --closedloop and --graph does the
-// same in the same run, so startup is one command.
+// block is never shown twice. `check` given --connection does the same in the
+// same run, so startup is one command after the provider's connection calls.
+// `check` also binds the provider vibe's release carries, when it carries one,
+// for the conversation (lib/vibe/scripts/provider.mjs
+// `probeProvider`), and saves the binding in the record as `provider`.
+// `provider`, `provider-install` and `provider-match`, which an older vibe's
+// text runs, answer `{"ok":false,"retired":<command>}` and exit 1; the
+// `--skill-listed` and `--expect` flags it passes are accepted and ignored.
 // In Codex's default sandbox (CODEX_SANDBOX_NETWORK_DISABLED=1) main cannot be
 // read and the startup record cannot be saved: `check` then adds
 // {"escalate":true,"justification"}, and the orchestrator runs the same
-// command again with escalated permissions (ISS-13315). A record that
+// command again with escalated permissions. A record that
 // could not be saved is reported as `recordError`; the command still exits 0.
 // When vibe itself is outdated, `sessions` names each vibe session in the
 // remembered checkout whose writer is bound to an older vibe release, which
-// the update strands (ISS-13291), and migrates each Claude writer with the
+// the update strands, and migrates each Claude writer with the
 // updated release's own writer-state.mjs: `migrated`, `on-resume` (a running
 // turn, a Codex writer, or a recorded release still installed; the session
 // migrates when it resumes) or `failed` with its reason.
 // `vibe-sessions.mjs new` refuses to create a session while this
-// conversation's record is outdated with no choice, and the vibe hooks refuse
-// worker launches in Claude Code while it is (hooks/plugin-version-guard.mjs).
+// conversation's record is outdated with no choice.
 
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { readSessionRecord, writeSessionRecord } from "./session-record.mjs";
+import { isEntryPoint, isVibePlugin, VIBE_PLUGIN_NAMES } from "../../../shared/plugin-roots.mjs";
+import { vibeCore, vibeCoreProblem } from "../../../shared/vibe-core.mjs";
+import { codexHookApproval, FIRST_SPLIT_VIBE, HookApproval, hookApprovalLine } from "./vibe-core-hooks.mjs";
+import { BUNDLED_CODEX, findCli, installedPlugins, listPlugins, MARKETPLACE, OWN_PLUGIN } from "./plugin-cli.mjs";
+import { Choice, Connection, runWithoutVibeCore } from "./plugin-version-bootstrap.mjs";
+import { pluginUpdateProblem, updateCommandText } from "./plugin-update-command.mjs";
+import { contextLines, sessionContext } from "./session-context.mjs";
 
-export const MARKETPLACE = "closedloop-ai";
+import { CLI_TIMEOUT_MS, migrateStrandedWriters, writersBoundBefore } from "./plugin-writer-migration.mjs";
+export { migrateStrandedWriters, StrandedMigration, writersBoundBefore } from "./plugin-writer-migration.mjs";
+
+const UPDATE_TARGET = "update-target";
+
+// Without a vibe-core new enough to run this vibe's hooks (a Codex vibe update that did not add or update it),
+// the command line reports the missing dependency and how to add it, and stops here. A fleet update shipment
+// contains the updater and its modules, so it can diagnose and update the target without a sibling plugin in the shipment.
+const missingCore = vibeCoreProblem();
+if (missingCore && process.argv[2] !== UPDATE_TARGET && isEntryPoint(import.meta.url)) {
+  process.exit(await runWithoutVibeCore(process.argv.slice(2), missingCore));
+}
+
+const { Harness, harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
+const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const startupRecord = await vibeCore("lib/vibe/scripts/startup-record.mjs");
+const { bindForRepository, probeProvider, providerCandidate, providerConnectionArguments, ProviderState, scriptExitCode, UNPROBED_REFUSAL, unprobedBinding } =
+  await vibeCore("lib/vibe/scripts/provider.mjs");
+const { RELEASE_VERSION: VERSION, readJson, startupDir, writeJson } = startupRecord;
+export const { VersionStatus, blockingProblem, compareVersions, installedVibeVersion, loadedSkillProblem, markPending,
+  readStartupRecord, startupFile } = startupRecord;
+
+export { BUNDLED_CODEX, findCli, installedPlugins, MARKETPLACE };
 export const LATEST_BASE = "https://raw.githubusercontent.com/closedloop-ai/claude-plugins/main";
-export const BUNDLED_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
-export const Harness = Object.freeze({ Claude: "claude", Codex: "codex" });
-export const VersionStatus = Object.freeze({ Current: "current", Outdated: "outdated", Unknown: "unknown", Pending: "pending" });
-export const Choice = Object.freeze({ Update: "update", Proceed: "proceed" });
-export const Connection = Object.freeze({ Connected: "connected", NotConnected: "not-connected" });
-export const StrandedMigration = Object.freeze({ Migrated: "migrated", OnResume: "on-resume", Failed: "failed" });
-const VIBE_BRANCH = "vibe/";
+export { Harness };
+export { Choice, Connection };
 const MANIFEST = Object.freeze({ claude: ".claude-plugin/plugin.json", codex: ".codex-plugin/plugin.json" });
 const CATALOG = Object.freeze({ claude: ".claude-plugin/marketplace.json", codex: ".agents/plugins/marketplace.json" });
 const CHOOSERS = Object.freeze(["person", "opening-message"]);
-const COMMANDS = Object.freeze(["check", "choose", "update", "loaded", "pending", "adopt", "status", "show"]);
+const COMMANDS = Object.freeze(["check", "choose", "update", UPDATE_TARGET, "loaded", "pending", "adopt", "status", "show"]);
+/** Commands an older vibe's text runs for the provider plugin it could install, which no release has now. */
+const RETIRED_COMMANDS = Object.freeze(["provider", "provider-install", "provider-match"]);
+const CONNECTION_ARG = /^([a-z][a-z0-9-]{0,40})=(.+)$/;
+/** The 1.1.86 check flags, each still accepted as `--connection <name>=<state>` for the connection it named. */
+const CONNECTION_ALIASES = Object.freeze({ closedloop: "tracker", graph: "graph" });
 const HARNESS_LABEL = Object.freeze({ claude: "Claude Code", codex: "Codex" });
-const STATUS_PLUGINS = Object.freeze(["closedloop-core", "vibe"]);
+/**
+ * Plugins another plugin needs installed in the same harness. vibe's hooks ship in vibe-core, and Codex
+ * installs no plugin dependency, so a vibe update there can leave vibe-core, and every hook, missing.
+ */
+const REQUIRED_WITH = Object.freeze(Object.fromEntries(VIBE_PLUGIN_NAMES.map((name) => [name, Object.freeze(["vibe-core"])])));
+/** The release from which a plugin needs each REQUIRED_WITH plugin; an older vibe ships its own hooks. */
+const REQUIRED_FROM = Object.freeze(Object.fromEntries(VIBE_PLUGIN_NAMES.map((name) => [name, FIRST_SPLIT_VIBE])));
+/** Why one harness's plugins cannot all be checked as one vibe, as a code. */
+export const CheckConflict = Object.freeze({ BothInstalled: "both-installed" });
 const DEFAULT_TIMEOUT_MS = 5_000;
 export const ESCALATION_JUSTIFICATION = "Check whether vibe is up to date";
-const CLI_TIMEOUT_MS = 30_000;
-const UPDATE_TIMEOUT_MS = 180_000;
 const STARTUP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
-const VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
-const CONVERSATION = /^[A-Za-z0-9_.:-]{1,128}$/;
-const SAFE_WORD = /^[\w@%+=:,./-]+$/;
-
-/** -1, 0 or 1 for two x.y.z versions, or null when either is not one. */
-export function compareVersions(left, right) {
-  const a = VERSION.exec(String(left ?? "").trim());
-  const b = VERSION.exec(String(right ?? "").trim());
-  if (!a || !b) {
-    return null;
-  }
-  for (let index = 1; index <= 3; index += 1) {
-    const difference = Number(a[index]) - Number(b[index]);
-    if (difference !== 0) {
-      return difference < 0 ? -1 : 1;
-    }
-  }
-  return 0;
-}
-
-/** The installed vibe version reported for `runtime`, or null. */
-export function installedVibeVersion(record, runtime) {
-  const entry = (record?.harnesses ?? []).find((item) => item?.harness === runtime);
-  return entry?.plugins?.find((plugin) => plugin?.name === "vibe")?.version ?? null;
-}
 
 /**
  * The skill release this conversation loaded. On the first check after an
@@ -140,37 +160,6 @@ export function loadedSkillForCheck(previous, current, conversation, runtime, no
     if (VERSION.test(priorVersion ?? "")) return { conversation, runtime, version: priorVersion, at: previous.checkedAt ?? now.toISOString(), inferred: true };
   }
   return null;
-}
-
-/** Why this conversation must reload the current skill before another brief. */
-export function loadedSkillProblem(record) {
-  const loaded = record?.loadedSkill?.version;
-  const installed = installedVibeVersion(record, record?.loadedSkill?.runtime ?? record?.runtime);
-  const order = compareVersions(loaded, installed);
-  return order !== null && order < 0
-    ? `the conversation loaded vibe ${loaded}, but ${installed} is installed; reload the current vibe/fleet skill before sending another brief`
-    : null;
-}
-
-/** The CLI for `harness` that exists on this machine, or null: PATH first, then its usual install places. */
-export function findCli(harness, env = process.env, home = os.homedir()) {
-  const fallbacks = harness === Harness.Claude
-    ? [path.join(home, ".local", "bin", "claude"), path.join(home, ".claude", "local", "claude")]
-    : [BUNDLED_CODEX];
-  return onPath(harness, env) ?? fallbacks.find(isExecutable) ?? null;
-}
-
-/** The enabled closedloop-ai plugins one harness's `plugin list --json` output names, as {name, id, version, scope?, marketplace?}. */
-export function installedPlugins(harness, listing) {
-  const parsed = typeof listing === "string" ? JSON.parse(listing) : listing;
-  if (harness === Harness.Claude) {
-    const rows = Array.isArray(parsed) ? parsed : [];
-    return rows.filter((row) => typeof row?.id === "string" && row.id.endsWith(`@${MARKETPLACE}`) && row.enabled !== false)
-      .map((row) => ({ name: row.id.slice(0, -MARKETPLACE.length - 1), id: row.id, version: row.version ?? null, scope: row.scope ?? null }));
-  }
-  const rows = Array.isArray(parsed?.installed) ? parsed.installed : [];
-  return rows.filter((row) => row?.marketplaceName === MARKETPLACE && row.installed !== false && row.enabled !== false && typeof row.name === "string")
-    .map((row) => ({ name: row.name, id: row.pluginId ?? `${row.name}@${MARKETPLACE}`, version: row.version ?? null, marketplace: marketplaceOf(row) }));
 }
 
 /** The per-plugin verdicts for one harness, given each plugin's latest version or the reason it is unknown. */
@@ -192,14 +181,16 @@ export function comparePlugins(plugins, latest) {
 export function summarize(harnesses) {
   const outdated = harnesses.flatMap((entry) => (entry.plugins ?? [])
     .filter((plugin) => plugin.status === VersionStatus.Outdated)
-    .map((plugin) => ({ harness: entry.harness, plugin: plugin.name, installed: plugin.version, latest: plugin.latest })));
+    .map((plugin) => ({ harness: entry.harness, plugin: plugin.name, installed: plugin.version, latest: plugin.latest,
+      ...(plugin.missing ? { missing: true } : {}) })));
   const reasons = harnesses.flatMap((entry) => [
     ...(entry.reason ? [`${entry.harness}: ${entry.reason}`] : []),
     ...(entry.plugins ?? []).filter((plugin) => plugin.status === VersionStatus.Unknown).map((plugin) => `${entry.harness} ${plugin.name}: ${plugin.reason}`),
   ]);
+  const conflicts = harnesses.filter((entry) => entry.conflict).map((entry) => ({ harness: entry.harness, code: entry.conflict }));
   const found = harnesses.some((entry) => entry.installed);
   if (!found && reasons.length === 0) {
-    reasons.push("no closedloop-ai plugin is installed in Claude Code or Codex");
+    reasons.push(`no ${MARKETPLACE} plugin is installed in Claude Code or Codex`);
   }
   let status = VersionStatus.Current;
   if (outdated.length > 0) {
@@ -213,21 +204,60 @@ export function summarize(harnesses) {
     outdated,
     versions: versionsText(outdated),
     ...(reasons.length > 0 ? { reason: reasons.join("; ") } : {}),
+    ...(conflicts.length > 0 ? { conflicts } : {}),
   };
 }
 
-/** "vibe: you have 1.0.52, the latest is 1.0.53", once per plugin and version pair, in first-seen order. */
+/** "vibe: you have 1.0.52, the latest is 1.0.53" (or "vibe-core: not installed, ..."), once per plugin and version pair, in first-seen order. */
 export function versionsText(outdated) {
   const seen = new Set();
   const parts = [];
   for (const entry of outdated) {
-    const text = `${entry.plugin}: you have ${entry.installed}, the latest is ${entry.latest}`;
+    const text = entry.missing
+      ? `${entry.plugin}: not installed, the latest is ${entry.latest}`
+      : `${entry.plugin}: you have ${entry.installed}, the latest is ${entry.latest}`;
     if (!seen.has(text)) {
       seen.add(text);
       parts.push(text);
     }
   }
   return parts.join("; ");
+}
+
+/** Summarize published release bullets in each installed-to-latest gap, with Added capabilities first. */
+export function missingReleaseChanges(changelog, outdated) {
+  const pluginKey = (name) => isVibePlugin(name) ? "vibe" : name;
+  const changes = [];
+  let release, category;
+  for (const line of changelog.split(/\r?\n/)) {
+    if (line.startsWith("### ")) {
+      const heading = /^### ([\w-]+) v(\d+\.\d+\.\d+)\s*$/.exec(line);
+      release = heading?.slice(1);
+      category = null;
+    } else if (line.startsWith("#### ")) {
+      category = line.slice(5).trim();
+    } else if (release && category && line.startsWith("- ")) {
+      const [plugin, version] = release;
+      if (!outdated.some((row) => pluginKey(row.plugin) === pluginKey(plugin)
+        && (row.installed ? compareVersions(version, row.installed) === 1 : version === row.latest)
+        && [0, -1].includes(compareVersions(version, row.latest)))) continue;
+      const subject = line.slice(2).split(/(?<=[.!?])\s+(?=[A-Z])/u, 1)[0];
+      const summary = subject.length <= 160 ? subject : `${subject.slice(0, 161).replace(/\s+\S*$/, "")}…`;
+      const capability = category === "Added";
+      const fleet = capability && /^\s*(?:(?:[a-z][a-z0-9-]*-\d+|#\d+):\s*)?(?:`?fleet\b|`?cloud (?:worker|dispatch))/i.test(summary);
+      changes.push({ plugin, version, summary, capability, fleet });
+    }
+  }
+  return changes.sort((a, b) => Number(b.capability) - Number(a.capability));
+}
+
+function updateQuestion({ versions, missingChanges = [] }) {
+  const available = `A newer version of the plugins is available (${versions}).`;
+  const question = "Update now, or proceed on this version?";
+  if (!missingChanges.length) return `${available} ${question} Proceeding on an outdated plugin could give worse results.`;
+  const entries = missingChanges.map(({ plugin, version, summary }) => `- ${plugin} ${version} — ${summary}`);
+  const recommendation = missingChanges.some(({ fleet }) => fleet) ? ["I recommend updating to get the fleet capabilities listed above."] : [];
+  return [available, ...entries, ...recommendation, question].join("\n");
 }
 
 /** The commands that bring one harness's outdated plugins to the latest version, as argv arrays. */
@@ -238,7 +268,7 @@ export function updateCommands(harness, cli, outdated) {
   if (harness === Harness.Claude) {
     return [
       [cli, "plugin", "marketplace", "update", MARKETPLACE],
-      ...outdated.map((plugin) => [cli, "plugin", "update", plugin.id, ...(plugin.scope ? ["--scope", plugin.scope] : [])]),
+      ...outdated.map((plugin) => [cli, "plugin", plugin.missing ? "install" : "update", plugin.id, ...(plugin.scope ? ["--scope", plugin.scope] : [])]),
     ];
   }
   // A local folder marketplace is not refreshed by `marketplace upgrade`
@@ -253,13 +283,44 @@ export async function checkVersions({ clis = {}, latestBase = LATEST_BASE, timeo
   const fetchText = cachedFetch(fetchImpl, timeoutMs);
   const harnesses = [];
   for (const harness of [Harness.Claude, Harness.Codex]) {
-    harnesses.push(await checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText));
+    harnesses.push(await withHookApproval(await checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText)));
   }
-  return summarize(harnesses);
+  const result = summarize(harnesses);
+  if (result.status !== VersionStatus.Outdated) return result;
+  const changelog = await fetchText(`${latestBase}/CHANGELOG.md`);
+  const missingChanges = changelog.text ? missingReleaseChanges(changelog.text, result.outdated) : [];
+  return { ...result, missingChanges, updateQuestion: updateQuestion({ ...result, missingChanges }) };
+}
+
+/**
+ * Apply the fleet lead's recorded choice using versions and executable paths found on this host.
+ * Each harness is verified or reported separately, including one whose plugin cannot be listed.
+ */
+async function updateTarget({ clis, latestBase, timeoutMs, env, home }) {
+  const fetchText = cachedFetch(fetch, timeoutMs);
+  const record = { harnesses: await Promise.all([Harness.Claude, Harness.Codex].map((harness) =>
+    checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText))) };
+  const result = updatePlugins(record, { clis, env, home });
+  const harnesses = record.harnesses.map((entry) => {
+    const vibe = entry.plugins?.find((plugin) => plugin.name === OWN_PLUGIN);
+    const outcomes = result.plugins.filter(({ harness }) => harness === entry.harness);
+    const updated = outcomes.find(({ plugin }) => plugin === OWN_PLUGIN);
+    const firstFailed = outcomes.find(({ status }) => status === "not-updated");
+    const unknown = entry.plugins?.find(({ status }) => status === VersionStatus.Unknown);
+    const reason = entry.reason ?? (!entry.cli ? `${HARNESS_LABEL[entry.harness]} CLI was not found` : null)
+      ?? (!vibe ? `${OWN_PLUGIN} is not installed and enabled in ${HARNESS_LABEL[entry.harness]}` : null)
+      ?? firstFailed?.reason ?? unknown?.reason;
+    return { harness: entry.harness, version: updated ? updated.after : vibe?.version ?? null,
+      status: reason ? "not-updated" : outcomes.length > 0 ? "updated" : "current", ...(reason ? { reason } : {}) };
+  });
+  const { plugins, restart, commands } = result;
+  const codex = await withHookApproval(afterUpdate(record, result, Harness.Codex));
+  return { status: harnesses.every(({ status }) => status !== "not-updated") ? "updated" : "failed",
+    harnesses, plugins, restart, commands, ...hookApprovalOutput(codex) };
 }
 
 /** Updates every outdated plugin `record` lists, then lists again; never throws. */
-export function updatePlugins(record, { clis = {}, env = process.env, home = os.homedir() } = {}) {
+export function updatePlugins(record, { clis = {}, env = process.env, home = os.homedir(), run, pause } = {}) {
   const commands = [];
   const plugins = [];
   const restart = [];
@@ -269,22 +330,16 @@ export function updatePlugins(record, { clis = {}, env = process.env, home = os.
       continue;
     }
     const cli = clis[entry.harness] ?? entry.cli ?? findCli(entry.harness, env, home);
-    let failure = entry.harness === Harness.Codex ? localMarketplaceProblem(outdated) : null;
+    const codex = entry.harness === Harness.Codex;
+    let failure = codex ? localMarketplaceProblem(outdated) : null;
     for (const argv of updateCommands(entry.harness, cli, outdated)) {
-      commands.push(argv.map(shellWord).join(" "));
-      if (failure) {
-        continue;
-      }
-      try {
-        execFileSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: UPDATE_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-      } catch (error) {
-        failure = `${argv.slice(0, 4).join(" ")} failed: ${firstLine(error.stderr) || error.message}`;
-      }
+      commands.push(updateCommandText(argv));
+      if (!failure) failure = pluginUpdateProblem(argv, { codex, run, pause });
     }
     const after = listInstalled(entry.harness, cli);
     for (const plugin of outdated) {
       const now = after.plugins?.find((candidate) => candidate.id === plugin.id) ?? null;
-      const reached = now && compareVersions(now.version, plugin.latest) >= 0;
+      const reached = now && (compareVersions(now.version, plugin.latest) ?? -1) >= 0;
       plugins.push({
         harness: entry.harness, plugin: plugin.name, before: plugin.version, after: now?.version ?? null, latest: plugin.latest,
         status: reached ? "updated" : "not-updated",
@@ -311,12 +366,7 @@ export function localMarketplaceProblem(outdated) {
   }
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] }).trim();
   try {
-    let base = "main";
-    try {
-      base = git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").replace(/^origin\//, "");
-    } catch {
-      // No remote HEAD recorded; main is the marketplace's branch.
-    }
+    const base = defaultBranchName(git);
     const branch = git("rev-parse", "--abbrev-ref", "HEAD");
     if (branch !== base) {
       return `the local marketplace ${root} is on ${branch}, not ${base}; it was left alone, so switch it to ${base} or update it yourself`;
@@ -330,54 +380,14 @@ export function localMarketplaceProblem(outdated) {
   return null;
 }
 
-/** Where this conversation's startup record lives. */
-export function startupFile(conversation, home = os.homedir()) {
-  if (!CONVERSATION.test(conversation)) {
-    throw new Error(`invalid conversation id ${JSON.stringify(conversation)}`);
-  }
-  return path.join(startupDir(home), `${conversation}.json`);
-}
-
-/** This conversation's id from the harness, or "default" outside one. */
+/** This conversation's id from the harness (harness-identity.mjs), or "default" outside one. */
 export function conversationId(env = process.env) {
-  return [env.CLAUDE_CODE_SESSION_ID, env.CODEX_THREAD_ID].find((value) => typeof value === "string" && CONVERSATION.test(value)) ?? "default";
+  return harnessActor(env)?.id ?? "default";
 }
 
 /** Active harness for a conversation, or null outside Claude/Codex. */
 export function conversationRuntime(env = process.env) {
-  if (typeof env.CLAUDE_CODE_SESSION_ID === "string" && CONVERSATION.test(env.CLAUDE_CODE_SESSION_ID)) return Harness.Claude;
-  if (typeof env.CODEX_THREAD_ID === "string" && CONVERSATION.test(env.CODEX_THREAD_ID)) return Harness.Codex;
-  return null;
-}
-
-/** Reads a startup record, or null. */
-export function readStartupRecord(conversation, home = os.homedir()) {
-  return readJson(startupFile(conversation, home));
-}
-
-/** Marks a conversation's vibe or fleet session as started with the check not yet run; keeps any record it already has. */
-export function markPending(conversation, home = os.homedir(), now = new Date()) {
-  const file = startupFile(conversation, home);
-  if (existsSync(file)) {
-    return readJson(file);
-  }
-  const record = { conversation, status: VersionStatus.Pending, startedAt: now.toISOString() };
-  writeJson(file, record);
-  return record;
-}
-
-/** Why the recorded state blocks starting work, or null: the check never ran, or it found an outdated plugin nobody chose about. */
-export function blockingProblem(record) {
-  if (record?.status === VersionStatus.Pending) {
-    return "the plugin version check has not run in this conversation";
-  }
-  if (record?.status === VersionStatus.Outdated && !record.choice) {
-    return `plugins are outdated (${record.versions}) and the person has not chosen to update or to proceed`;
-  }
-  if (record?.loadedSkillRequired === true && !record.loadedSkill?.actorId) {
-    return "this conversation's hooks recorded no load of the current vibe/fleet skill; load it with the Skill tool or its start prompt before continuing";
-  }
-  return loadedSkillProblem(record);
+  return harnessActor(env)?.runtime ?? null;
 }
 
 /** Moves this conversation's startup record onto a vibe session record; refuses one that blocks. Returns the adopted record or null. */
@@ -391,20 +401,25 @@ export function adoptStartupRecord(worktree, { env = process.env, home = os.home
   if (problem) {
     throw new Error(`${problem}; run plugin-version.mjs check, ask the person, and record the answer with plugin-version.mjs choose first`);
   }
+  if (record.provider?.state === ProviderState.Unprobed) throw new Error(UNPROBED_REFUSAL);
   const session = readSessionRecord(worktree);
   if (!session) {
     throw new Error(`No vibe session record in ${worktree}.`);
   }
-  writeSessionRecord(worktree, { ...session, pluginVersion: record });
+  // The provider binding travels with the session, so its workers, scripts and hooks read it and never probe.
+  // The opt-in a recipe needs is the session repository's own, never the directory the check happened to run in.
+  const provider = bindForRepository(adoptedProvider(session, record.provider), worktree);
+  writeSessionRecord(worktree, { ...session, pluginVersion: record, ...(provider ? { provider } : {}) });
   return record;
 }
 
 /**
  * The startup setup check block: the installed closedloop-core and vibe versions for each
  * installed harness, from `record` (this conversation's check, or null when it has not run
- * here), then the two connections as this conversation's own calls found them.
+ * here), the session's context sizes (session-context.mjs), then the two connections as
+ * this conversation's own calls found them.
  */
-export function statusBlock(record, connections) {
+export function statusBlock(record, connections, labels = {}) {
   const lines = ["Setup check"];
   const harnesses = (record?.harnesses ?? []).filter((entry) => entry.installed !== false);
   if (harnesses.length === 0) {
@@ -416,21 +431,31 @@ export function statusBlock(record, connections) {
       lines.push(`- ${label}: couldn't read its plugins`);
       continue;
     }
-    const parts = STATUS_PLUGINS.map((name) => {
+    const parts = statusPlugins(entry.plugins).map((name) => {
       const plugin = entry.plugins.find((candidate) => candidate.name === name);
-      return plugin ? `${name} ${plugin.version ?? "(version unknown)"} (${latestNote(plugin)})` : `${name} not installed`;
+      return plugin && !plugin.missing ? `${name} ${plugin.version ?? "(version unknown)"} (${latestNote(plugin)})` : `${name} not installed`;
     });
     lines.push(`- ${label}: ${parts.join(", ")}`);
+    const approval = hookApprovalLine(entry.hookApproval);
+    if (approval) lines.push(`- ${label}: ${approval}`);
   }
+  lines.push(...contextLines(record?.context));
   const word = (value) => (value === Connection.Connected ? "connected" : "not connected");
-  lines.push(`- ClosedLoop connection: ${word(connections.closedloop)}`, `- closedloop-graph connection: ${word(connections.graph)}`);
+  const unprobed = record?.provider?.state === ProviderState.Unprobed;
+  for (const [name, spec] of Object.entries(labels)) {
+    lines.push(unprobed ? `- ${spec.label} connection: not checked yet (${spec.check})` : `- ${spec.label} connection: ${word(connections[name])}`);
+  }
+  const expected = providerConnectionArguments(labels);
+  if (expected && (unprobed || record?.provider?.state === ProviderState.Disconnected)) {
+    lines.push(`- Report the connection checks with ${expected}.`);
+  }
   return lines.join("\n");
 }
 
 /**
- * The installed closedloop-ai plugins of every harness found on this machine, read locally with
+ * The installed plugins from vibe's marketplace of every harness found on this machine, read locally with
  * no network, every one `unknown` against main: what the setup check shows when this
- * conversation has no check of its own (ISS-13315).
+ * conversation has no check of its own.
  */
 export function localInstalled({ clis = {}, env = process.env, home = os.homedir(), reason = "the latest version was not checked" } = {}) {
   return [Harness.Claude, Harness.Codex].map((harness) => {
@@ -453,8 +478,8 @@ export function localInstalled({ clis = {}, env = process.env, home = os.homedir
  * True when this check ran inside Codex's sandbox and the sandbox stopped it: the turn's
  * sandbox has no network (Codex's default "Ask for approval" mode), and main could not be
  * reached or the record could not be written. Codex sets CODEX_SANDBOX_NETWORK_DISABLED for
- * every command of such a turn, escalated ones included (seen on codex-cli 0.163.0-alpha.11.2,
- * ISS-13315), so the variable alone never decides it: an escalated run reaches main and saves.
+ * every command of such a turn, escalated ones included (seen on codex-cli 0.163.0-alpha.11.2),
+ * so the variable alone never decides it: an escalated run reaches main and saves.
  */
 export function blockedBySandbox(result, recordError, env = process.env) {
   if (env.CODEX_SANDBOX_NETWORK_DISABLED !== "1") {
@@ -468,12 +493,12 @@ export function blockedBySandbox(result, recordError, env = process.env) {
  * conversation: what to print, and the record to save (`stored` marked shown), or null when
  * `stored` says it was already shown here and nothing changes.
  */
-function setupCheck(stored, own, connections, conversation, now) {
+function setupCheck(stored, own, connections, conversation, now, labels) {
   if (stored?.statusShown?.conversation === conversation) {
     return { output: { print: false, reason: "the setup check was already shown in this conversation" }, next: null };
   }
   return {
-    output: { print: true, block: statusBlock(own, connections) },
+    output: { print: true, block: statusBlock(own, connections, labels) },
     next: { ...stored, statusShown: { conversation, at: now.toISOString(), ...connections } },
   };
 }
@@ -488,37 +513,10 @@ function latestNote(plugin) {
   return "couldn't check for a newer version";
 }
 
-function onPath(name, env) {
-  for (const dir of (env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-    const candidate = path.join(dir, name);
-    if (isExecutable(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function isExecutable(file) {
+/** The enabled marketplace plugins one harness lists, or the reason its list could not be read. */
+export function listInstalled(harness, cli, options) {
   try {
-    accessSync(file, constants.X_OK);
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function marketplaceOf(row) {
-  const source = row.marketplaceSource;
-  if (source?.sourceType === "local" && typeof source.source === "string") {
-    return { type: "local", root: source.source };
-  }
-  return { type: source?.sourceType ?? "unknown" };
-}
-
-function listInstalled(harness, cli) {
-  try {
-    const listing = execFileSync(cli, ["plugin", "list", "--json"], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-    return { plugins: installedPlugins(harness, listing) };
+    return { plugins: installedPlugins(harness, listPlugins(cli, options)) };
   } catch (error) {
     return { reason: `${path.basename(cli)} plugin list failed: ${firstLine(error.stderr) || error.message}` };
   }
@@ -535,11 +533,13 @@ async function checkHarness(harness, cli, latestBase, fetchText) {
   if (listed.plugins.length === 0) {
     return { harness, cli, installed: false };
   }
-  const latest = await latestVersions(harness, listed.plugins.map((plugin) => plugin.name), latestBase, fetchText);
+  const required = missingRequired(listed.plugins);
+  const conflict = listed.plugins.filter((plugin) => isVibePlugin(plugin.name)).length > 1 ? { conflict: CheckConflict.BothInstalled } : {};
+  const latest = await latestVersions(harness, [...listed.plugins, ...required].map((plugin) => plugin.name), latestBase, fetchText);
   if (latest.reason) {
-    return { harness, cli, installed: true, reason: latest.reason, plugins: listed.plugins.map((plugin) => ({ ...plugin, latest: null, status: VersionStatus.Unknown, reason: latest.reason })) };
+    return { harness, cli, installed: true, ...conflict, reason: latest.reason, plugins: listed.plugins.map((plugin) => ({ ...plugin, latest: null, status: VersionStatus.Unknown, reason: latest.reason })) };
   }
-  return { harness, cli, installed: true, plugins: comparePlugins(listed.plugins, latest.versions) };
+  return { harness, cli, installed: true, ...conflict, plugins: [...comparePlugins(listed.plugins, latest.versions), ...compareMissing(required, latest.versions)] };
 }
 
 async function latestVersions(harness, names, latestBase, fetchText) {
@@ -591,10 +591,6 @@ function cachedFetch(fetchImpl, timeoutMs) {
   };
 }
 
-function startupDir(home) {
-  return path.join(home, ".codex", "vibe", "plugin-version");
-}
-
 function hookRecord(conversation, home) {
   const record = readJson(path.join(home, ".vibe-hook-scope", `${conversation}.json`));
   return record?.sessionId === conversation ? record : null;
@@ -606,21 +602,6 @@ function hookRecordExists(conversation, home) {
 
 function observedLoadedSkill(conversation, home) {
   return hookRecord(conversation, home)?.loadedSkill ?? null;
-}
-
-function readJson(file) {
-  try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function writeJson(file, value) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(temporary, file);
 }
 
 /** Drops startup records older than 30 days so the folder never grows without bound. */
@@ -639,14 +620,6 @@ function sweepStartup(home, now) {
       // Another process removed it.
     }
   }
-}
-
-function firstLine(text) {
-  return String(text ?? "").trim().split("\n")[0] ?? "";
-}
-
-function shellWord(word) {
-  return SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", String.raw`'\''`)}'`;
 }
 
 /**
@@ -696,16 +669,26 @@ async function main(argv, env, home) {
       conversation: { type: "string" },
       choice: { type: "string" },
       by: { type: "string" },
-      closedloop: { type: "string" },
-      graph: { type: "string" },
+      connection: { type: "string", multiple: true },
+      ...Object.fromEntries(Object.keys(CONNECTION_ALIASES).map((flag) => [flag, { type: "string" }])),
+      ...Object.fromEntries(RETIRED_FLAGS.map((flag) => [flag, { type: "string" }])),
       "latest-base": { type: "string" },
       "timeout-ms": { type: "string" },
     },
   });
   const command = positionals[0] ?? "check";
+  if (RETIRED_COMMANDS.includes(command)) return { code: 1, output: { ok: false, retired: command } };
   const runtime = values.runtime ?? conversationRuntime(env);
   const clis = Object.fromEntries([[Harness.Claude, values.claude], [Harness.Codex, values.codex]].filter(([, cli]) => cli));
   const now = new Date();
+  if (command === UPDATE_TARGET) {
+    if (!values.state || values.worktree || readJson(path.resolve(values.state))?.choice?.choice !== Choice.Update) {
+      throw new Error("the person has not chosen to update in the supplied fleet record");
+    }
+    const result = await updateTarget({ clis, latestBase: values["latest-base"] ?? LATEST_BASE,
+      timeoutMs: values["timeout-ms"] ? Number(values["timeout-ms"]) : DEFAULT_TIMEOUT_MS, env, home });
+    return { code: result.status === "updated" ? 0 : 1, output: result };
+  }
   if (command === "pending") {
     return { code: 0, output: markPending(values.conversation ?? conversationId(env), home, now) };
   }
@@ -716,11 +699,11 @@ async function main(argv, env, home) {
     return { code: 0, output: { ok: true, pluginVersion: adoptStartupRecord(values.worktree, { env, home }) } };
   }
   const store = stateStore(values, env, home);
-  const connections = { closedloop: values.closedloop, graph: values.graph };
-  const withConnections = connections.closedloop !== undefined || connections.graph !== undefined;
-  if ((command === "status" || withConnections) && !Object.values(connections).every((value) => Object.values(Connection).includes(value))) {
-    throw new Error("--closedloop and --graph must each be connected or not-connected, from this conversation's own get-me and sync_status calls");
-  }
+  const connectionArgs = [...(values.connection ?? []), ...aliasedConnections(values)];
+  const connections = parseConnections(connectionArgs);
+  // The labels of the connections the enabled provider names; none when no provider is enabled.
+  const candidate = providerCandidate({ cwd: process.cwd() });
+  const labels = candidate.connections ?? {};
   if (command === "loaded") {
     if (!Object.values(Harness).includes(runtime)) throw new Error("loaded needs --runtime codex or claude");
     const conversation = values.conversation ?? conversationId(env);
@@ -745,6 +728,10 @@ async function main(argv, env, home) {
     return { code: 0, output: { ok: true, loadedSkill, enforced: true, state: store.where } };
   }
   if (command === "check") {
+    const unknown = Object.keys(connections).filter((name) => !Object.hasOwn(labels, name));
+    if (candidate.state === "candidate" && unknown.length > 0) {
+      throw new Error(`unrecognized provider connection name(s): ${unknown.join(", ")}. Expected ${providerConnectionArguments(labels) || "no connection arguments"}.`);
+    }
     const timeoutMs = Number(values["timeout-ms"]);
     const result = await checkVersions({
       clis,
@@ -755,7 +742,11 @@ async function main(argv, env, home) {
     });
     const conversation = values.conversation ?? conversationId(env);
     const previous = store.read();
-    const record = { ...result, conversation, checkedAt: now.toISOString(), ...(runtime ? { runtime } : {}) };
+    const record = { ...result, conversation, checkedAt: now.toISOString(), ...(runtime ? { runtime } : {}),
+      context: sessionContext(runtime, { env, home }),
+      provider: (connectionArgs.length ? null : unprobedBinding(candidate, { runtime, now }))
+        ?? probeProvider({ runtime, cwd: process.cwd(), connections, now }) };
+    const unprobed = record.provider.state === ProviderState.Unprobed;
     // Load evidence is enforced only where a hook has recorded this conversation; without one
     // (Codex hooks not trusted yet) the check behaves as it did before loaded-skill evidence.
     if (runtime && hookRecordExists(conversation, home)) {
@@ -772,10 +763,12 @@ async function main(argv, env, home) {
     if (previous?.statusShown?.conversation === conversation) {
       record.statusShown = previous.statusShown;
     }
-    const shown = withConnections ? setupCheck(record, record, connections, conversation, now) : null;
+    const shown = setupCheck(record, record, connections, conversation, now, labels);
+    // The block of an unprobed check is not the one the person keeps: the rerun with the states shows it again.
+    if (unprobed) shown.next = null;
     let recordError;
     try {
-      store.write(shown?.next ?? record);
+      store.write(shown.next ?? record);
       if (!values.worktree && !values.state) {
         sweepStartup(home, now);
       }
@@ -786,7 +779,7 @@ async function main(argv, env, home) {
     // orchestrator reruns this same command with escalated permissions (one "Allow once"),
     // and that run's block is the one the person sees.
     const escalating = blockedBySandbox(record, recordError, env);
-    if (escalating && shown?.next && !recordError) {
+    if (escalating && shown.next && !recordError) {
       try {
         store.write(record);
       } catch {
@@ -794,15 +787,20 @@ async function main(argv, env, home) {
       }
     }
     const escalate = escalating ? { escalate: true, justification: ESCALATION_JUSTIFICATION } : {};
-    return { code: 0, output: { ...record, ...(shown?.output ?? {}), ...(recordError ? { recordError } : {}), ...escalate, state: store.where } };
+    // The record's own `reason` (why the versions are unknown) wins over the already-shown note.
+    const block = shown.output.print ? shown.output : { print: false };
+    const needed = unprobed ? { connectionsNeeded: record.provider.connectionsNeeded } : {};
+    return { code: 0, output: { ...record, ...block, ...needed, ...(recordError ? { recordError } : {}), ...escalate,
+      state: store.where } };
   }
   if (command === "status") {
     const conversation = values.conversation ?? conversationId(env);
     const record = store.read();
     // A conversation whose own check never ran or never saved still shows the versions
-    // installed here, read locally, never "has not run" with no versions (ISS-13315).
-    const own = record?.conversation === conversation ? record : { harnesses: localInstalled({ clis, env, home }) };
-    const shown = setupCheck(record, own, connections, conversation, now);
+    // installed here, read locally, never "has not run" with no versions.
+    const own = { ...(record?.conversation === conversation ? record
+      : { harnesses: await Promise.all(localInstalled({ clis, env, home }).map(withHookApproval)) }), context: sessionContext(runtime, { env, home }) };
+    const shown = setupCheck(record, own, connections, conversation, now, labels);
     let recordError;
     try {
       if (shown.next) {
@@ -838,11 +836,14 @@ async function main(argv, env, home) {
       throw new Error("the person has not chosen to update; record their answer with plugin-version.mjs choose --choice update first");
     }
     const vibe = (record.harnesses ?? []).flatMap((entry) => entry.plugins ?? [])
-      .find((plugin) => plugin.name === "vibe" && plugin.status === VersionStatus.Outdated);
+      .find((plugin) => isVibePlugin(plugin.name) && plugin.status === VersionStatus.Outdated);
     // Named before the update, which removes the release their writers are bound to.
     const stranded = vibe ? writersBoundBefore(vibe.latest, home) : [];
     const result = updatePlugins(record, { clis, env, home });
-    const reached = result.plugins.find((plugin) => plugin.plugin === "vibe" && plugin.status === "updated");
+    // Read current trust again after installing the update.
+    const codex = await withHookApproval(afterUpdate(record, result, Harness.Codex));
+    Object.assign(result, hookApprovalOutput(codex));
+    const reached = result.plugins.find((plugin) => plugin.plugin === vibe?.name && plugin.status === "updated");
     if (stranded.length) {
       result.sessions = migrateStrandedWriters(stranded, reached?.after ?? null);
     }
@@ -852,110 +853,129 @@ async function main(argv, env, home) {
   throw new Error(`unknown command ${command}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Fields only a provider session wrote before bindings were recorded: its tickets and plan, its hosted environment
+// (mode, Vercel, the environment's org under its old and new names) and its flag snapshot. A generic session has none.
+const LEGACY_PROVIDER_FIELDS = ["liveTicket", "handoffTicket", "livePlan", "mode", "vercel", "clerkOrgId", "environmentOrgId", "flagSnapshot"];
+
+/** Flags an older vibe's text passes for the provider plugin it could install: accepted, and ignored. */
+const RETIRED_FLAGS = Object.freeze(["skill-listed", "expect"]);
+
+if (isEntryPoint(import.meta.url)) {
   try {
     const { code, output } = await main(process.argv.slice(2), process.env, os.homedir());
     process.stdout.write(`${JSON.stringify(output)}\n`);
     process.exitCode = code;
   } catch (error) {
-    const command = process.argv.slice(2).find((word) => COMMANDS.includes(word)) ?? "check";
-    // The check itself never fails a session; the other commands report a refusal.
-    process.stdout.write(`${JSON.stringify(command === "check" ? { status: VersionStatus.Unknown, reason: error.message } : { ok: false, error: error.message })}\n`);
-    process.exitCode = command === "check" ? 0 : 1;
+    const command = process.argv.slice(2).find((word) => COMMANDS.includes(word) || RETIRED_COMMANDS.includes(word)) ?? "check";
+    // The check never fails a start, a broken provider included: it shows the setup check with the reason, and only a
+    // later step that needs the provider stops. Every other command reports its refusal, a broken provider with exit 4.
+    const failed = { status: VersionStatus.Unknown, reason: error.message };
+    process.stdout.write(`${JSON.stringify(command === "check" ? { ...failed, print: true, block: statusBlock(failed, {}) }
+      : { ok: false, error: error.message })}\n`);
+    process.exitCode = command === "check" ? 0 : scriptExitCode(error, 1);
   }
 }
 
-/**
- * Vibe sessions in the remembered symphony-alpha checkout whose persistent writer is bound to a vibe
- * release older than `latest`. An update removes that release from the plugin cache, which strands the
- * writer until it is migrated (ISS-13291). Never throws: an unreadable checkout or record lists nothing.
- */
-export function writersBoundBefore(latest, home = os.homedir()) {
-  const repo = readJson(path.join(home, ".codex", "vibe", "config.json"))?.repo;
-  if (typeof repo !== "string" || !existsSync(repo)) {
-    return [];
-  }
-  const sessions = [];
-  for (const entry of vibeWorktrees(repo)) {
-    const ledger = readLedger(entry.worktree);
-    const agentRoot = ledger?.binding?.agentRoot;
-    if (typeof agentRoot !== "string" || path.basename(path.dirname(agentRoot)) !== "vibe") {
-      continue;
-    }
-    const recordedVersion = path.basename(agentRoot);
-    if (compareVersions(recordedVersion, latest) !== -1) {
-      continue;
-    }
-    sessions.push({
-      slug: entry.branch.slice(VIBE_BRANCH.length), worktree: entry.worktree, runtime: ledger.runtime,
-      workerId: ledger.workerId, digest: ledger.binding.digest, agentRoot, recordedVersion,
-      running: Boolean(ledger.active?.lease), blocked: ledger.active?.status === "BLOCKED",
-    });
-  }
-  return sessions.sort((a, b) => a.slug.localeCompare(b.slug));
+/** The plugins `REQUIRED_WITH` names for an installed one that this harness lacks, carrying its scope and marketplace. */
+export function missingRequired(plugins) {
+  const names = new Set(plugins.map((plugin) => plugin.name));
+  return plugins.filter((plugin) => (compareVersions(plugin.version, REQUIRED_FROM[plugin.name] ?? "0.0.0") ?? -1) >= 0)
+    .flatMap((plugin) => (REQUIRED_WITH[plugin.name] ?? []).filter((name) => !names.has(name)).map((name) => ({
+    name, id: `${name}@${MARKETPLACE}`, version: null, missing: true,
+    ...(plugin.scope ? { scope: plugin.scope } : {}), ...(plugin.marketplace ? { marketplace: plugin.marketplace } : {}),
+  })));
 }
 
 /**
- * Migrates each stranded writer it can with the updated release's own `writer-state.mjs migrate`, found
- * beside the recorded release in the same plugin cache; the rest migrate when their session resumes
- * (vibe quality loop, "Recorded definition migration"). Never throws.
+ * A missing required plugin is outdated against main's version, so the person's update installs it; one main's
+ * marketplace does not list is not required there, and one whose manifest could not be read is unknown.
  */
-export function migrateStrandedWriters(sessions, afterVersion) {
-  return sessions.map((session) => {
-    const named = { slug: session.slug, worktree: session.worktree, runtime: session.runtime,
-      recordedVersion: session.recordedVersion, blocked: session.blocked };
-    const onResume = (reason) => ({ ...named, migration: StrandedMigration.OnResume, reason });
-    if (session.running) {
-      return onResume("a writer turn is still running");
-    }
-    if (session.runtime !== Harness.Claude) {
-      return onResume("a Codex writer needs the new held writer its session starts");
-    }
-    const agentRoot = path.join(path.dirname(session.agentRoot), afterVersion ?? "");
-    const command = path.join(agentRoot, "skills", "vibe", "scripts", "dist", "writer-state.mjs");
-    if (!afterVersion || !existsSync(command)) {
-      return onResume(`vibe ${afterVersion ?? "(unknown)"} is not beside ${session.recordedVersion} in the plugin cache`);
-    }
-    try {
-      const output = execFileSync(process.execPath, [command, "migrate"], {
-        input: JSON.stringify({ worktree: session.worktree, runtime: session.runtime, agentRoot, agentName: "vibe-change-worker",
-          previousWorkerId: session.workerId, previousDigest: session.digest }),
-        encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"],
-      });
-      return { ...named, migration: StrandedMigration.Migrated, workerId: JSON.parse(output).workerId };
-    } catch (error) {
-      const reason = firstLine(error.stderr) || error.message;
-      // The recorded release is still installed, so its writer still runs until it is removed.
-      return reason.includes("present and matching") ? onResume(reason) : { ...named, migration: StrandedMigration.Failed, reason };
-    }
+function compareMissing(required, latest) {
+  return required.filter((plugin) => latest.has(plugin.name)).map((plugin) => {
+    const found = latest.get(plugin.name);
+    return found.version
+      ? { ...plugin, latest: found.version, status: VersionStatus.Outdated }
+      : { ...plugin, latest: null, status: VersionStatus.Unknown, reason: found.reason };
   });
 }
 
-function vibeWorktrees(repo) {
-  let porcelain;
-  try {
-    porcelain = execFileSync("git", ["-C", repo, "worktree", "list", "--porcelain"], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return [];
-  }
-  const entries = [];
-  let current = null;
-  for (const line of porcelain.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      current = { worktree: line.slice("worktree ".length), branch: null };
-      entries.push(current);
-    } else if (current && line.startsWith("branch refs/heads/")) {
-      current.branch = line.slice("branch refs/heads/".length);
-    }
-  }
-  return entries.filter((entry) => entry.branch?.startsWith(VIBE_BRANCH) && existsSync(entry.worktree));
+/**
+ * `entry` with `hookApproval` from Codex's own hooks/list when it is the Codex harness and its vibe runs
+ * vibe-core's hooks (FIRST_SPLIT_VIBE or newer); every other entry is returned unchanged.
+ */
+export async function withHookApproval(entry) {
+  const vibe = entry?.plugins?.find((plugin) => isVibePlugin(plugin.name));
+  if (entry?.harness !== Harness.Codex || !entry.cli || (compareVersions(vibe?.version, FIRST_SPLIT_VIBE) ?? -1) < 0) return entry;
+  const installed = entry.plugins.some((plugin) => plugin.name === "vibe-core" && !plugin.missing);
+  if (!installed) return { ...entry, hookApproval: { state: HookApproval.Missing } };
+  const approval = await codexHookApproval(entry.cli);
+  return { ...entry, hookApproval: approval.state === HookApproval.Missing
+    ? { state: HookApproval.Unchecked, reason: "Codex listed no hooks for the installed vibe-core plugin" }
+    : approval };
 }
 
-function readLedger(worktree) {
-  try {
-    const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return readJson(path.join(gitDir, "vibe-writer.json"));
-  } catch {
-    return null;
+/** Keep the approval instructions and publish current hook trust for callers of either update command. */
+function hookApprovalOutput(entry) {
+  const approval = entry?.hookApproval;
+  if (!approval) return {};
+  const line = hookApprovalLine(approval);
+  return { hookApprovalState: approval.state, ...(line ? { hookApproval: line } : {}) };
+}
+
+/** `harness`'s entry in `record` with the versions `result` (an update) reached, without listing the plugins again. */
+function afterUpdate(record, result, harness) {
+  const entry = (record.harnesses ?? []).find((candidate) => candidate.harness === harness && Array.isArray(candidate.plugins));
+  if (!entry) return null;
+  const reached = new Map(result.plugins.filter((plugin) => plugin.harness === harness && plugin.after).map((plugin) => [plugin.plugin, plugin.after]));
+  return { ...entry, plugins: entry.plugins.map((plugin) => reached.has(plugin.name)
+    ? { ...plugin, version: reached.get(plugin.name), missing: false } : plugin) };
+}
+
+/** The `--connection` arguments the alias flags given stand for. */
+function aliasedConnections(values) {
+  return Object.entries(CONNECTION_ALIASES).filter(([flag]) => values[flag] !== undefined).map(([flag, name]) => `${name}=${values[flag]}`);
+}
+
+/** `--connection <name>=<state>` arguments as `{ name: state }`; a state is connected or not-connected. */
+function parseConnections(args) {
+  const connections = {};
+  for (const arg of args) {
+    const match = CONNECTION_ARG.exec(arg);
+    if (!match || !Object.values(Connection).includes(match[2])) {
+      throw new Error(`--connection ${arg}: give <name>=connected or <name>=not-connected, from a call made in this conversation`);
+    }
+    connections[match[1]] = match[2];
   }
+  return connections;
+}
+
+/**
+ * The binding a session keeps when a chat adopts it. A session keeps the binding it has (a generic session stays
+ * generic, a bound one stays bound), except that a provider that was bound but disconnected, or bound with a connection
+ * missing, rebinds when this chat bound the same provider with more capabilities, and one whose recorded provider folder a
+ * plugin update removed rebinds to this chat's binding of the same provider where it is installed now (a harness switch
+ * or an update otherwise strands the session). A session with none takes this chat's, unless it is a provider session from before
+ * bindings were recorded and this chat bound nothing: it then waits for a chat that binds, and is never written as
+ * generic.
+ */
+export function adoptedProvider(session, chat) {
+  const current = session?.provider;
+  if (current?.state === ProviderState.Unprobed && chat) return chat;
+  if (current) {
+    const more = (chat?.capabilities?.length ?? 0) > (current.capabilities?.length ?? 0);
+    const partial = current.state === "bound-disconnected" || (current.state === "bound" && (current.missing?.length ?? 0) > 0 && more);
+    const stranded = current.state === "bound" && typeof current.root === "string" && !existsSync(current.root)
+      && typeof chat?.root === "string" && existsSync(chat.root);
+    const rebinds = (partial || stranded) && chat?.state === "bound" && chat.name === current.name;
+    return rebinds ? chat : current;
+  }
+  if (!chat) return null;
+  if (chat.state !== "bound" && LEGACY_PROVIDER_FIELDS.some((field) => session?.[field])) return null;
+  return chat;
+}
+
+/** The plugins the setup check shows for one harness: closedloop-core, each vibe it lists (else this one), vibe-core. */
+function statusPlugins(plugins) {
+  const vibes = VIBE_PLUGIN_NAMES.filter((name) => plugins.some((plugin) => plugin.name === name && !plugin.missing));
+  return ["closedloop-core", ...(vibes.length > 0 ? vibes : [OWN_PLUGIN]), "vibe-core"];
 }

@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import test, { after } from "node:test";
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+import { frozenInputs, frozenStoryIds } from "./frozen-render.mjs";
+import { bindProviderInProcess, git, runNode } from "../../vibe/scripts/test-fixtures.mjs";
+import { HERE, INVENTORY, SESSIONS, setup } from "./handoff-inventory-test-support.mjs";
+
+test("ISS-14387 frozen render can be left not run on a scoped, ruled follow-up to an open PR", (t) => {
+  const component = "packages/design-system/components/cell.tsx";
+  const story = "apps/storybook/stories/cell.stories.tsx";
+  const { root, worktree, home } = setup(t, "ruled-frozen", {
+    [component]: "export const Cell = () => 'old';\n",
+    [story]: `import { Cell } from "../../../${component}";
+export default { title: "Composites/Cell", tags: ["v1.0"], component: Cell };
+export const Default = {};
+`,
+  });
+  const command = (...args) => git(worktree, args, home).trim();
+  const write = (file, value) => writeFileSync(path.join(worktree, file), value);
+  write("README.md", "Original published change.\n");
+  command("commit", "-qam", "initial PR");
+  const published = command("rev-parse", "HEAD");
+  const branch = command("branch", "--show-current");
+  const sessionPath = path.join(command("rev-parse", "--absolute-git-dir"), "vibe-session.json");
+  const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+  writeFileSync(sessionPath, JSON.stringify({ ...session, pullRequest: { repo: "closedloop-ai/symphony-alpha", number: 17, head: published } }));
+  write(component, "export const Cell = () => 'new';\n");
+  command("commit", "-qam", "follow-up");
+  const commit = command("rev-parse", "HEAD");
+  const bin = path.join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  const reply = (state) => {
+    const fixture = JSON.stringify({ number: 17, state, headRefName: branch, headRefOid: commit, baseRefName: "main", isCrossRepository: false });
+    writeFileSync(path.join(bin, "gh"), `#!/bin/sh
+case "$1 $2 $3" in
+  "pr view 17") printf '%s\n' '${fixture}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  };
+  reply("OPEN");
+  const evidenceFile = (name, content) => {
+    const file = path.join(root, name);
+    writeFileSync(file, content);
+    return file;
+  };
+  const reason = "Run targeted tests on the follow-up";
+  const body = evidenceFile("body.md", `Frozen render: not run under R-TARGETED-TESTS (${reason}).\n`);
+  const ruling = evidenceFile("rulings.md", "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n\nFrozen render: not run.\n");
+  const prs = evidenceFile("prs.json", "[]");
+  const row = { status: "not-run", commit, ruling: "R-TARGETED-TESTS", reason, storyFiles: [story] };
+  const inventory = (frozenRender) => {
+    const runs = evidenceFile("runs.json", JSON.stringify({ frozenRender, targetedTestsRuling: { id: row.ruling, source: "rulings" } }));
+    return runNode(INVENTORY, ["--worktree", worktree, "--phase", "pull-request", "--body", body,
+      "--runs", runs, "--commit", commit, "--prs-json", prs, "--rulings", ruling], home,
+    { PATH: `${bin}${path.delimiter}${process.env.PATH}` }).json.diffRules;
+  };
+
+  const scoped = inventory(row);
+  assert.ok(!scoped.blocking.some(({ rule }) => rule === "frozen-render"), JSON.stringify(scoped));
+  assert.deepEqual(scoped.frozenRenderDisposition, {
+    status: "not-run", commit, ruling: row.ruling, storyFiles: [story],
+    disclosure: `Frozen render: not run under ${row.ruling} (${reason}).`,
+  });
+  const stale = inventory({ ...row, commit: published });
+  assert.ok(stale.blocking.some(({ rule }) => rule === "frozen-render"));
+  assert.match(stale.frozenRenderDisposition.problem, /clean published commit/);
+  const wrongScope = inventory({ ...row, storyFiles: [component] });
+  assert.match(wrongScope.frozenRenderDisposition.problem, /exact affected story files/);
+  writeFileSync(ruling, "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n");
+  const silentRuling = inventory(row);
+  assert.match(silentRuling.frozenRenderDisposition.problem, /does not explicitly state/);
+  writeFileSync(ruling, "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n\nFrozen render: not run.\n");
+  reply("CLOSED");
+  const closed = inventory(row);
+  assert.ok(closed.blocking.some(({ rule }) => rule === "frozen-render"));
+  assert.match(closed.frozenRenderDisposition.problem, /open PR/);
+});
+
+bindProviderInProcess(after);
+
+test("ISS-13900 handoff records a first intended frozen pixel change against its ticket and evidence", (t) => {
+  const component = "packages/design-system/components/cell.tsx";
+  const story = "apps/storybook/stories/cell.stories.tsx";
+  const { root, worktree, home } = setup(t, "intended-frozen", {
+    [component]: "export const Cell = () => 'old';\n",
+    [story]: 'import { Cell } from "../../../' + component + '";\n'
+      + 'export default { title: "Composites/Cell", tags: ["v1.0"], component: Cell };\nexport const Default = {};\n',
+  });
+  const command = (...args) => git(worktree, args, home).trim();
+  const base = command("rev-parse", "HEAD");
+  writeFileSync(path.join(worktree, component), "export const Cell = () => 'Status';\n");
+  command("commit", "-qam", "required component change");
+  const commit = command("rev-parse", "HEAD");
+  const ticket = "ISS-123";
+  assert.equal(runNode(SESSIONS, ["touch", "--worktree", worktree, "--live-ticket", ticket], home).status, 0);
+  const ticketFiles = runNode(path.resolve(HERE, "../../vibe/scripts/session-plan.mjs"), ["paths", "--worktree", worktree], home).json;
+  mkdirSync(ticketFiles.root, { recursive: true });
+  const content = "## Acceptance criteria\n\n- [ ] Show the Status label.\n";
+  writeFileSync(ticketFiles.liveTicket, content);
+  writeFileSync(ticketFiles.liveTicketDocument, JSON.stringify({ slug: ticket, latestVersion: 2, version: { version: 2, content } }));
+  const [id] = frozenStoryIds(worktree, base, [story]);
+  const crop = path.join(root, "crop.png");
+  writeFileSync(crop, "original diff bytes");
+  const results = path.join(root, "results.json");
+  const result = { ok: false, base, head: commit, storyFiles: 1, inputs: frozenInputs(worktree, base, [story]),
+    blocking: [{ storyId: id, reason: "the render changed", crop }] };
+  writeFileSync(results, JSON.stringify(result));
+  const row = { status: "accepted-change", base, commit, ticket, ticketVersion: 2, criterion: "AC-1", reason: "The diff shows the required Status label.",
+    results: evidenceFingerprint(results), stories: [{ id, diff: evidenceFingerprint(crop) }] };
+  const prs = path.join(root, "prs.json");
+  writeFileSync(prs, "[]");
+  const runs = path.join(root, "runs.json");
+  const inventory = (frozenRender) => {
+    writeFileSync(runs, JSON.stringify({ frozenRender }));
+    return runNode(INVENTORY, ["--worktree", worktree, "--phase", "pull-request", "--runs", runs, "--commit", commit, "--prs-json", prs], home);
+  };
+
+  const accepted = inventory(row).json.diffRules;
+  assert.ok(!accepted.blocking.some(({ rule }) => rule === "frozen-render"), JSON.stringify(accepted));
+  const { verdict, criterion, storyFiles, stories } = accepted.frozenRenderDisposition;
+  assert.deepEqual({ verdict, criterion, storyFiles, stories }, { verdict: "FROZEN BLOCK", criterion: "AC-1", storyFiles: [story], stories: row.stories });
+  for (const [candidate, reason] of [
+    [{ ...row, criterion: "AC-2" }, /criterion and version/],
+    [{ ...row, ticketVersion: 1 }, /criterion and version/],
+    [{ ...row, commit: base }, /current comparison/],
+    [{ ...row, stories: [] }, /every changed story/],
+  ]) {
+    const rejected = inventory(candidate);
+    assert.match(rejected.stderr, /VIBE_POLICY_ADVISORY/);
+    assert.match(rejected.json.diffRules.frozenRenderDisposition.problem, reason);
+    assert.ok(rejected.json.diffRules.blocking.some(({ rule }) => rule === "frozen-render"));
+  }
+  writeFileSync(crop, "different diff bytes");
+  assert.match(inventory(row).json.diffRules.frozenRenderDisposition.problem, /diff changed/);
+});

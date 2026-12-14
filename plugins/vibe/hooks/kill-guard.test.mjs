@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { killProblems, recordedOwn } from "./kill-guard.mjs";
+import { killProblems, ownTree, recordedOwn } from "./kill-guard.mjs";
+import { ACTIVATED_SESSION, activatedChat } from "./activation-test-support.mjs";
+import { recordHookSkill } from "./hook-session-scope.mjs";
 
 // No test here sends a signal: every case asks the guard for a decision only. The
 // commands are assembled from words (`sh`) so the repository's signal and
@@ -26,6 +28,13 @@ test("pattern kills, group kills and unrecorded pids are refused; kill of a reco
     sh("cd /wt &&", byName("p"), "-f e2e"),
     sh("pgrep -f vitest | xargs", "kill"),
     sh("kill", "$(pgrep -f vitest)"),
+    "bash -c 'kill $(date)'",
+    'bash -c "kill $(date)"',
+    'eval "kill $(date)"',
+    "ssh host 'kill $(date)'",
+    "f() { kill $(date); }; f",
+    "# <<EOF\nkill 1",
+    "kill</dev/null 1",
     sh("kill", "$PID"),
     sh("kill", "--", "-1"),
     sh("kill", "-9", "-1"),
@@ -49,6 +58,9 @@ test("pattern kills, group kills and unrecorded pids are refused; kill of a reco
     'git commit -m "stop the watcher"',
     "ps aux | grep kill",
     "echo kill",
+    "printf '%s\\n' 'kill $(date)'",
+    "cat <<'EOF'\nkill $(date)\nEOF",
+    "f() { kill $(date); }",
   ];
   for (const command of allowed) assert.deepEqual(killProblems(command, isOwn), [], command);
   assert.deepEqual(killProblems("ssh host 'bash -lc \"kill 777\"'", isOwn), [], "a remote pid is not judged against the local ledger");
@@ -68,7 +80,9 @@ test("a recorded pid is own only from its directory and while the same process r
 test("the hook denies a refused Bash command and stays silent otherwise", (t) => {
   const home = mkdtempSync(path.join(tmpdir(), "kill-guard-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const run = (event) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify(event), encoding: "utf8", env: { ...process.env, HOME: home } });
+  const chat = activatedChat(t, { ...process.env, HOME: home });
+  const run = (event) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify(chat.payload(event)), encoding: "utf8", env: { ...chat.env, HOME: home } });
+  recordHookSkill(ACTIVATED_SESSION, "vibe:vibe", home);
   const denied = run({ tool_name: "Bash", cwd: home, tool_input: { command: sh(byName("p"), "-f", '"turbo test"') } });
   assert.equal(denied.status, 0);
   const decision = JSON.parse(denied.stdout).hookSpecificOutput;
@@ -83,4 +97,115 @@ test("the hook denies a refused Bash command and stays silent otherwise", (t) =>
   const noMode = spawnSync(process.execPath, [RECORDER], { input: "{}", encoding: "utf8", env: { ...process.env, HOME: home } });
   assert.deepEqual([noMode.status, noMode.stdout], [1, ""]);
   assert.match(noMode.stderr, /usage: kill-guard\.mjs own <pid>/);
+});
+
+test("an exact signal approval is checked against its command, authority, expiry, ruling digest and process identities", async () => {
+  const { createHash } = await import("node:crypto");
+  const { approvedSignalTargets } = await import("./kill-guard.mjs");
+  const now = Date.parse("2026-11-24T00:00:00Z");
+  const record = (over = {}) => ({ version: 1, command: "stop the stale vite", authority: "operator", signal: "SIGTERM",
+    expiresAt: "2026-11-24T01:00:00Z", targets: [{ pid: 5001, started: "Mon 01", cwd: "/wt/a" }], ...over });
+  const ruling = (r) => `Signal approval: ${r.authority} ${createHash("sha256").update(JSON.stringify([r.command, r.authority, r.signal, r.expiresAt, r.targets])).digest("hex")}`;
+  const check = (r, over = {}) => approvedSignalTargets(r, { command: "stop the stale vite", rulings: ruling(r), owns: () => false, clock: () => now,
+    startOf: (pid) => (pid === 5001 || pid === 5002 ? "Mon 01" : null), ...over });
+  assert.deepEqual(check(record()), record().targets);
+  assert.throws(() => check(record(), { command: "stop every vite" }), /does not match this command/);
+  assert.throws(() => check(record({ authority: "writer" })), /does not match this command, authority/);
+  assert.throws(() => check(record({ signal: "SIGSTOP" })), /does not match/);
+  assert.throws(() => check(record({ expiresAt: "2026-11-23T23:00:00Z" })), /expired/);
+  assert.throws(() => check(record(), { rulings: "Signal approval: operator " + "0".repeat(64) }), /no ruling for this exact approval snapshot/);
+  assert.throws(() => check(record(), { startOf: () => "Tue 02" }), /unowned, expired, duplicate or unrecognized/);
+  assert.throws(() => check(record({ targets: [{ pid: 5001, started: "Mon 01" }, { pid: 5001, started: "Mon 01" }] })), /duplicate/);
+  assert.throws(() => check(record({ targets: [{ pid: 1, started: "Mon 01" }] })), /unrecognized process identity/);
+  const orchestrator = record({ authority: "orchestrator" });
+  assert.throws(() => check(orchestrator), /unowned/);
+  assert.deepEqual(check(orchestrator, { owns: (target) => target.pid === 5001 }), orchestrator.targets);
+});
+
+test("apply-approved consumes the receipt before signaling only the approved live process, and the receipt cannot be reused", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const { spawn } = await import("node:child_process");
+  const { chmodSync, existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { startTimeOf } = await import("./kill-guard.mjs");
+  const home = mkdtempSync(path.join(tmpdir(), "vibe-approved-signal-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const program = path.join(home, "program"), approvals = path.join(program, "approved-signals");
+  mkdirSync(approvals, { recursive: true, mode: 0o700 });
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  t.after(() => { try { child.kill("SIGKILL"); } catch { /* already stopped */ } });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const started = startTimeOf(child.pid);
+  assert.ok(started, "the fixture child is running");
+  const record = { version: 1, command: "stop the fixture child", authority: "operator", signal: "SIGTERM",
+    expiresAt: new Date(Date.now() + 600_000).toISOString(), targets: [{ pid: child.pid, started }] };
+  const digest = createHash("sha256").update(JSON.stringify([record.command, record.authority, record.signal, record.expiresAt, record.targets])).digest("hex");
+  writeFileSync(path.join(program, "rulings.md"), `Signal approval: operator ${digest}\n`);
+  writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: {} }));
+  const receipt = path.join(approvals, "one.json");
+  writeFileSync(receipt, JSON.stringify(record)); chmodSync(receipt, 0o600);
+  const apply = (command) => spawnSync(process.execPath, [RECORDER, "apply-approved", program, "one.json", command],
+    { encoding: "utf8", env: { ...process.env, HOME: home } });
+  const wrong = apply("stop every node");
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /does not match this command/);
+  assert.equal(existsSync(receipt), true, "a refused command leaves the receipt unused");
+  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve(signal)));
+  const done = apply("stop the fixture child");
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(await exited, "SIGTERM");
+  assert.equal(existsSync(receipt), false);
+  assert.equal(existsSync(receipt + ".used"), true);
+  const again = apply("stop the fixture child");
+  assert.notEqual(again.status, 0, "a consumed receipt cannot authorize a second signal");
+});
+
+test("a session reads its recorded process tree as pid, parent and elapsed time, and nothing of anyone else's", (t) => {
+  const rows = " 4242     1 01:02:03\n 4300  4242    10:00\n 4301  4300    09:59\n 4302  4301    09:58\n  777     1 5-00:00:00\n  778   777    00:01\n";
+  const asked = [];
+  const ps = (args) => { asked.push(args); return rows; };
+  const ledger = { 4242: { cwd: "/wt", started: "S" } };
+  const tree = (pid, cwd = "/wt") => ownTree(pid, { ledger, cwd, startOf: () => "S", ps });
+  assert.deepEqual(tree(4242), ["4242 1 01:02:03", "4300 4242 10:00", "4301 4300 09:59", "4302 4301 09:58"]);
+  assert.deepEqual(asked, [["-axo", "pid=,ppid=,etime="]], "no command line, environment or user is read");
+  assert.throws(() => tree(777), /recorded/, "a process this session never recorded");
+  assert.throws(() => tree(4242, "/elsewhere"), /recorded/);
+  assert.throws(() => ownTree(4242, { ledger, cwd: "/wt", startOf: () => "reused", ps }), /recorded/);
+
+  const home = mkdtempSync(path.join(tmpdir(), "vibe-own-tree-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const child = spawn("sleep", ["30"], { stdio: "ignore" });
+  t.after(() => child.kill());
+  const cli = (...args) => spawnSync(process.execPath, [RECORDER, ...args], { cwd: home, encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.notEqual(cli("tree", String(child.pid)).status, 0, "unrecorded");
+  assert.equal(cli("own", String(child.pid)).status, 0);
+  const printed = cli("tree", String(child.pid));
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.match(printed.stdout, new RegExp(`^${child.pid} ${process.pid} [\\d:-]+\n$`));
+});
+
+test("osascript quit and hide use the same live PID ownership rule as kill", async (t) => {
+  const isOwn = pid => pid === 777;
+  const appPids = target => target === "Test Editor" ? [777] : [888];
+  const check = command => killProblems(command, isOwn, appPids);
+  assert.deepEqual(check(`osascript -e 'tell application "Test Editor" to quit'`), []);
+  assert.match(check(`osascript -e 'tell application id "com.example.editor" to quit'`).join(), /osascript.*not recorded/);
+  assert.match(check(`osascript -e 'tell application "System Events"' -e 'set visible of process "Other Editor" to false' -e 'end tell'`).join(), /osascript.*not recorded/);
+  assert.match(check(`osascript -e 'tell application "Other Editor"' -e 'quit' -e 'end tell'`).join(), /osascript.*not recorded/);
+  assert.deepEqual(check(`osascript -e'quit application "Test Editor"'`), []);
+  assert.match(check(`osascript <<'APPLESCRIPT'
+tell application "Other Editor" to quit
+APPLESCRIPT`).join(), /not recorded/);
+  assert.match(check(`osascript -l JavaScript -e 'Application("Other Editor").quit()'`).join(), /not recorded/);
+  assert.deepEqual(check(`osascript -e 'tell application "Other Editor" to get name'`), []);
+  assert.deepEqual(check(`osascript -e 'display dialog "quit or hide?"'`), []);
+  const { writeFileSync } = await import("node:fs");
+  const dir = mkdtempSync(path.join(tmpdir(), "vibe-osascript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = path.join(dir, "control.applescript");
+  writeFileSync(script, 'tell application "Other Editor" to hide');
+  assert.match(check(`osascript "${script}"`).join(), /not recorded/);
+  writeFileSync(script, 'tell application "Other Editor" to get name');
+  assert.deepEqual(check(`osascript "${script}"`), []);
+  assert.notDeepEqual(killProblems(`osascript -e 'tell application "Test Editor" to quit'`, isOwn, () => [777, 888]), []);
+  assert.notDeepEqual(killProblems(`osascript -e 'tell application "Test Editor" to quit'`, isOwn, () => []), []);
 });

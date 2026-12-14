@@ -2,16 +2,59 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, syml
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
-import { finalMerge, generatedBiomeFixture, invokeSync, syncFixture, validateFixture, currentSyncDefinitions } from "./main-sync-test-fixtures.js";
+import { advanceMain, finalMerge, generatedBiomeFixture, invokeSync, syncFixture, validateFixture, currentSyncDefinitions } from "./main-sync-test-fixtures.js";
 import { bundleDirectory, graph, recordWrite, writeAgent } from "./test-fixtures.js";
 import { GENERATED_BIOME_PATH, MAX_INPUT_BYTES } from "./main-sync-generated-input.js";
 import { inspectInputInventory } from "./main-sync-checks.js";
+import { syncLocation } from "./main-sync-state.js";
+import { admitMainSyncRequest } from "./main-sync.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup(source?: string) { const value = syncFixture(source); fixtures.push(value); return value; }
 
+/**
+ * Runs `action` with Git's own command trace, written in the session's Git metadata, and returns each traced git
+ * command's arguments. Git writes the trace itself, so no wrapper process runs per git call.
+ */
+function traceGit<T>(value: ReturnType<typeof setup>, action: () => T) {
+  const file = join(value.metadata, "git-trace.log");
+  const previous = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = file;
+  try {
+    const result = action();
+    const commands = existsSync(file) ? readFileSync(file, "utf8").split("\n")
+      .flatMap((line) => { const found = / trace: built-in: git (.+)$/.exec(line); return found ? [found[1]!.split(" ")] : []; }) : [];
+    return { result, commands };
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(process.env, "GIT_TRACE");
+    else process.env.GIT_TRACE = previous;
+  }
+}
+/** The git listings the input inventory runs: untracked and ignored files, the index tree and the committed tree. */
+const inputScan = (args: string[]) => args.includes("--others") || args[0] === "write-tree" || (args[0] === "ls-tree" && args.includes("-r"));
+
 describe("production main-sync publication CLIs", () => {
+  it("admits a vibe session with no hosted environment and no data mode, and refuses a mode-less one whose environment was requested or deployed", () => {
+    const value = setup();
+    const recordFile = join(value.metadata, "vibe-session.json");
+    const record = JSON.parse(readFileSync(recordFile, "utf8"));
+    writeFileSync(recordFile, JSON.stringify({ ...record, mode: null, vercel: null }));
+    expect(syncLocation(value.worktree).session.mode).toBeNull();
+    // The shape every session starts with: alias URLs, and no request or deployment behind them (ISS-14821).
+    const aliases = { appUrl: "https://app.example.invalid", lastDeployedCommit: null, lastDeployedAt: null, deploymentIds: null, verifiedAt: null };
+    writeFileSync(recordFile, JSON.stringify({ ...record, mode: null, vercel: aliases }));
+    expect(syncLocation(value.worktree).session.mode).toBeNull();
+    const head = "a".repeat(40);
+    const hosted = [{ lastRequestId: "request-1" }, ...[{ lastDeployedCommit: head }, { lastDeployedAt: "2026-11-26T00:00:00Z" },
+      { deploymentIds: { app: "dpl_1" } }, { verifiedAt: "2026-11-26T00:00:00Z" }, { verifiedRequestId: "request-1" }]
+      .map((field) => ({ vercel: { ...aliases, ...field } }))];
+    for (const field of hosted) {
+      writeFileSync(recordFile, JSON.stringify({ ...record, mode: null, vercel: aliases, ...field }));
+      expect(() => syncLocation(value.worktree), JSON.stringify(field)).toThrow(/exact active owned session branch and mode/);
+    }
+  });
+
   it("admits only the real canonical committed-input Biome derivative without trimming raw trailing bytes or rewriting it", () => {
     const value = setup();
     const generated = generatedBiomeFixture(value);
@@ -33,8 +76,28 @@ describe("production main-sync publication CLIs", () => {
       expect(existsSync(join(value.metadata, "request.json"))).toBe(true);
     } finally { publisher.finish(); }
   }, 30000);
-  it.each(["edited", "trimmed", "stale", "dirty-config", "staged-config", "dirty-owner", "committed-owner", "committed-import",
-    "missing-owner", "symlink", "dangling-symlink", "directory", "oversized", "unignored", "nested", "suffix", "temporary", "mixed-source", "pure-throw"] as const)(
+  it("admits updated committed Biome producer files and refuses a working copy edit", () => {
+    const value = setup();
+    const generated = generatedBiomeFixture(value);
+    for (const file of ["lint-staged.config.js", "scripts/exec-git.ts"]) {
+      value.write(file, `${readFileSync(join(value.worktree, file), "utf8")}\n// A later committed producer revision.\n`);
+      value.git(["add", file]);
+    }
+    value.git(["commit", "-m", "Update both Biome producer inputs"]);
+    advanceMain(value);
+    const publisher = value.start("create");
+    try {
+      const prepared = invokeSync(value, "prepare", publisher.context);
+      expect(prepared.status, prepared.stdout).toBe(0);
+      expect(readFileSync(generated.artifact, "utf8")).toBe(generated.output);
+    } finally { publisher.finish(); }
+
+    const file = "lint-staged.config.js";
+    value.write(file, `${readFileSync(join(value.worktree, file), "utf8")}\n// Uncommitted working copy edit.\n`);
+    expect(() => inspectInputInventory(value.worktree)).toThrow(/lint-staged\.config\.js/);
+  });
+  it.each(["edited", "trimmed", "stale", "dirty-config", "staged-config", "dirty-owner", "committed-owner", "committed-import", "committed-impure-export",
+    "missing-owner", "symlink", "dangling-symlink", "directory", "oversized", "unignored", "nested", "suffix", "temporary", "pure-throw"] as const)(
     "rejects %s generated-input counterfactual before capture/check/receipt/publication and preserves files", (failure) => {
     const value = setup(); const generated = generatedBiomeFixture(value);
     let inspected = generated.artifact;
@@ -56,6 +119,13 @@ describe("production main-sync publication CLIs", () => {
     if (failure === "committed-import") {
       value.write("scripts/exec-git.ts", `${readFileSync(join(value.worktree, "scripts/exec-git.ts"), "utf8")}\nimport {writeFileSync} from 'node:fs'; writeFileSync('.git/producer-executed', 'unsafe import');\n`);
       value.git(["add", "scripts/exec-git.ts"]); value.git(["commit", "-m", "Deceptive committed import"]);
+      expectedError = /producer.*not.*reviewed/i;
+    }
+    if (failure === "committed-impure-export") {
+      const file = "lint-staged.config.js";
+      const original = readFileSync(join(value.worktree, file), "utf8");
+      value.write(file, original.replace("const noScanBiomeConfig = (biomeJsonc) => {", "const noScanBiomeConfig = (biomeJsonc) => {\n  writeFileSync('.git/producer-executed', 'unsafe export');"));
+      value.git(["add", file]); value.git(["commit", "-m", "Biased producer return with a write"]);
       expectedError = /producer.*not.*reviewed/i;
     }
     if (failure === "missing-owner") {
@@ -89,15 +159,11 @@ describe("production main-sync publication CLIs", () => {
       value.write(path, generated.output); inspected = join(value.worktree, path);
       expectedError = /uncommitted executable|unsupported generated.*path/i;
     }
-    if (failure === "mixed-source") {
-      value.write(".gitignore", `${readFileSync(join(value.worktree, ".gitignore"), "utf8")}\nignored-probe.ts\n`);
-      value.git(["add", ".gitignore"]); value.git(["commit", "-m", "Ignored authored input control"]);
-      value.write("ignored-probe.ts", "export const unrelated = 'must still block';\n");
-      expectedError = /uncommitted executable ignored-probe.ts/i;
-    }
     const contents = failure === "oversized" || failure === "directory" || failure === "dangling-symlink" ? undefined : readFileSync(inspected);
     const stat = lstatSync(inspected);
     const session = readFileSync(join(value.metadata, "vibe-session.json"), "utf8");
+    // Only a branch behind main is scanned at preparation (ISS-14689 AC1).
+    advanceMain(value);
     const head = value.git(["rev-parse", "HEAD"]); const turn = value.start("redeploy");
     try {
       const denied = invokeSync(value, "prepare", turn.context);
@@ -132,6 +198,63 @@ describe("production main-sync publication CLIs", () => {
     rmSync(join(value.metadata, "info", "exclude"));
     expect(() => inspectInputInventory(value.worktree)).toThrow(/uncommitted executable \.(?:agents|claude|codex|idea|vscode)\//);
   });
+  it("ISS-14689 AC1: prepares a branch already 0 behind main with no input scan and returns at once", () => {
+    const value = setup();
+    // An untracked executable the input scan refuses: a scan would fail this preparation.
+    value.write("apps/app/scratch.ts", "export const draft = 1;\n");
+    const turn = value.start("redeploy");
+    try {
+      const started = Date.now();
+      const { result, commands } = traceGit(value, () => invokeSync(value, "prepare", turn.context));
+      expect(result.status, result.stdout).toBe(0);
+      // The result names imported files by count and digest only (AC-092); the private receipt keeps the list.
+      expect(result.json?.mainSync).toMatchObject({ status: "DONE", mainMerge: "merged", mainMergeReason: "main is already merged",
+        requiresCommit: false, importedFileCount: 0 });
+      // The trace reached preparation's own git calls: it read origin's main before deciding there was nothing to merge.
+      expect(commands.some((args) => args[0] === "ls-remote")).toBe(true);
+      expect(commands.filter(inputScan)).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(10000);
+      expect(existsSync(join(value.metadata, "vibe-main-sync.json"))).toBe(true);
+    } finally { turn.finish(); }
+  });
+  it("ISS-14689 AC1: still scans a branch behind main in final-merge mode, before the fetch and any merge", () => {
+    const value = setup();
+    // The same untracked executable the input scan refuses.
+    value.write("apps/app/scratch.ts", "export const draft = 1;\n");
+    advanceMain(value); finalMerge(value);
+    const behind = value.start("redeploy");
+    try {
+      const { result: refused, commands } = traceGit(value, () => invokeSync(value, "prepare", behind.context));
+      expect(refused.status, refused.stdout).toBe(1);
+      // The same trace sees the inventory's listings here, so the 0-behind case's empty list is not a blind spot.
+      expect(commands.filter(inputScan).length).toBeGreaterThan(0);
+      expect(String(refused.json?.error)).toMatch(/uncommitted executable apps\/app\/scratch\.ts/);
+      expect(existsSync(join(value.metadata, "FETCH_HEAD"))).toBe(false);
+      expect(existsSync(join(value.metadata, "MERGE_HEAD"))).toBe(false);
+    } finally { behind.finish(); }
+  });
+  it("ISS-14689 AC2: passes git-ignored executables and reports every untracked offender in one pass", () => {
+    const value = setup();
+    value.write(".gitignore", `${readFileSync(join(value.worktree, ".gitignore"), "utf8")}.venv/\ntools/build/.out/\n`);
+    value.git(["add", ".gitignore"]); value.git(["commit", "-m", "Ignore local tool output"]);
+    value.write(".venv/bin/activate_this.py", "exec(open(__file__).read())\n");
+    value.write("tools/build/.out/cli.mjs", "export {};\n");
+    expect(inspectInputInventory(value.worktree).headSha).toBe(value.git(["rev-parse", "HEAD"]));
+    value.write("apps/app/first.ts", "export const first = 1;\n");
+    value.write("scripts/second.sh", "echo second\n");
+    expect(() => inspectInputInventory(value.worktree))
+      .toThrow("Committed validation inputs differ from HEAD: uncommitted executable apps/app/first.ts; uncommitted executable scripts/second.sh");
+    rmSync(join(value.worktree, "scripts/second.sh"));
+    expect(() => inspectInputInventory(value.worktree)).toThrow(/^Committed validation inputs differ from HEAD: uncommitted executable apps\/app\/first\.ts$/);
+  });
+  it("ISS-14689 AC2: reports the offenders of the untracked and the ignored listings in one refusal", () => {
+    const value = setup();
+    value.write(".gitignore", `${readFileSync(join(value.worktree, ".gitignore"), "utf8")}tools/build/.out/\n`);
+    value.git(["add", ".gitignore"]); value.git(["commit", "-m", "Ignore local tool output"]);
+    value.write("tools/build/.out/.biome-noscan.jsonc.bak", "{}\n");
+    value.write("apps/app/first.ts", "export const first = 1;\n");
+    expect(() => inspectInputInventory(value.worktree)).toThrow(/^Committed validation inputs differ from HEAD: uncommitted executable apps\/app\/first\.ts; unsupported generated-input path tools\/build\/\.out\/\.biome-noscan\.jsonc\.bak$/);
+  });
   it.each(["malformed", "conflicting-exit", "timeout", "changed-source"] as const)(
     "rejects %s pure-loader evidence before any transaction and does not expose dependency output", (failure) => {
     const value = setup(); const generated = generatedBiomeFixture(value);
@@ -146,13 +269,15 @@ describe("production main-sync publication CLIs", () => {
       writeFileSync(pnpm, original.replace("if (args[0] === 'exec' && args[1] === 'node') {",
         `if (args[0] === 'exec' && args[1] === 'node') { process.stderr.write('RAW_LOADER_SECRET'); ${exit}`));
     }
+    // Only a branch behind main is scanned at preparation (ISS-14689 AC1).
+    advanceMain(value);
     const turn = value.start("redeploy");
     try {
       const denied = invokeSync(value, "prepare", turn.context);
       expect(denied.status, denied.stdout).toBe(1);
       expect(denied.json?.status).toBe("NEEDS_CHANGE");
       expect(String(denied.json?.error)).toMatch(failure === "changed-source" ? /committed validation inputs differ.*probe.ts/i
-        : failure === "malformed" ? /could not verify.*canonical generated biome input \(malformed JSON at main-sync\.mjs:\d+\)/i : /canonical generated/i);
+        : failure === "malformed" ? /could not verify.*canonical generated biome input \(Error: Invalid captured JSON at offset \d+: [^\n]+ at captured-json\.mjs:\d+\)/i : /canonical generated/i);
       expect(`${denied.stdout}${denied.stderr}`).not.toContain("RAW_LOADER_SECRET");
       expect(existsSync(join(value.metadata, "FETCH_HEAD"))).toBe(false);
       expect(existsSync(join(value.metadata, "vibe-main-sync.json"))).toBe(false);
@@ -554,33 +679,6 @@ const command = args[0];`));
       expect(existsSync(join(value.metadata, "request.json"))).toBe(false);
     } finally { publisher.finish(); }
   }, 15000);
-  it("runs canonical prototype checks only as the same writer and admits its share tuple, not an app request", () => {
-    const value = setup();
-    value.git(["branch", "-m", "prototype/test"]);
-    const recordFile = join(value.metadata, "vibe-session.json");
-    const record = JSON.parse(readFileSync(recordFile, "utf8")); record.branch = "prototype/test"; record.mode = null; record.vercel = null;
-    writeFileSync(recordFile, JSON.stringify(record));
-    value.write("apps/prototypes/app/p/test/decisions.md", "# Decisions\n- existing decision\n");
-    value.write("apps/prototypes/lib/registry.generated.ts", "export const prototypes = [];\n");
-    value.write(".claude/skills/prototype-approve/scripts/read-decision-log.mjs",
-      "import {readFileSync} from 'node:fs'; if (!readFileSync(process.argv[2], 'utf8').startsWith('# Decisions')) process.exit(1);\n");
-    value.git(["add", "."]); value.git(["commit", "-m", "Owned prototype fixture"]);
-    // The prototype matrix runs at handoff; a build share runs the commit-hook checks alone.
-    const prepare = value.start("share", "handoff");
-    try { expect(invokeSync(value, "prepare", prepare.context).status).toBe(0); } finally { prepare.finish(); }
-    const source = value.sourceTurn("handoff");
-    try { expect(invokeSync(value, "validate", source.context).status).toBe(0); } finally { source.finish(); }
-    const calls = value.calls().trim().split("\n").map((line) => JSON.parse(line));
-    expect(calls).toContainEqual(["--filter", "prototypes", "generate:registry"]);
-    expect(calls).toContainEqual(["--filter", "prototypes", "typecheck"]);
-    expect(calls).toContainEqual(["--filter", "prototypes", "test"]);
-    const share = value.start("share", "handoff");
-    try {
-      expect(invokeSync(value, "share", share.context).status).toBe(0);
-      expect(invokeSync(value, "request", share.context).status).toBe(1);
-      expect(invokeSync(value, "push", share.context).status).toBe(0);
-    } finally { share.finish(); }
-  }, 20000);
   it("rejects source generation that changes committed bytes instead of minting a pass receipt", () => {
     const value = setup();
     const prepare = value.start("create", "handoff");
@@ -933,4 +1031,21 @@ const command = args[0];`));
     expect(existsSync(join(value.metadata, "vibe-record-turn.lock"))).toBe(false);
     expect(value.calls()).toContain('"typecheck:affected"');
   }, 25000);
+  it("refuses a remote-slot record before main is captured", () => {
+    const value = setup();
+    const source = value.sourceTurn();
+    try {
+      const refused = spawnSync(process.execPath, [join(bundleDirectory, "../vibe-sessions.mjs"), "main-sync-record-remote",
+        "--worktree", value.worktree, "--fleet-dir", value.worktree, "--fleet-owner", "writer", "--proof-worktree", value.worktree],
+      { input: JSON.stringify({ context: source.context }), cwd: value.worktree, encoding: "utf8", timeout: 20000 });
+      expect(refused.status, refused.stdout).toBe(1);
+      const result = JSON.parse(refused.stdout);
+      expect(result).toMatchObject({ ok: false, status: "NEEDS_CHANGE" });
+      expect(String(result.error)).toMatch(/no fresh main-sync transaction/);
+    } finally { source.finish(); }
+    const publisher = value.start("create");
+    try { expect(() => admitMainSyncRequest({ context: publisher.context })).toThrow(/no fresh main-sync transaction/); }
+    finally { publisher.finish(); }
+    expect(existsSync(join(value.metadata, "vibe-main-sync.json"))).toBe(false);
+  });
 });

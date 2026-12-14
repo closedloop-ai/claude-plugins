@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { captureScratchLease, exportScratchProof, runScratchStack, scratchLeaseTerminal, scratchOverlay } from './scratch-cleanup.mjs';
+import { currentMachineId } from '../../vibe/scripts/machine-id.mjs';
+import { exportProofSession } from '../../vibe/scripts/session-record.mjs';
+
+const OTHER_MACHINE = 'a'.repeat(64);
+
+test('scratch overlay labels services, named volumes and networks and refuses local image builds', () => {
+  const project = 'vibe-scratch-test';
+  const config = { services: { postgres: { image: 'postgres:16' }, seed: { image: 'seed:1' } },
+    volumes: { data: { name: project + '_data' } }, networks: { private: { name: project + '_private' } } };
+  const overlay = scratchOverlay(config, 'token-one', project);
+  assert.equal(overlay.services.postgres.labels['vibe.owner-token'], 'token-one');
+  assert.equal(overlay.services.seed.labels['vibe.owner-token'], 'token-one');
+  assert.equal(overlay.volumes.data.labels['vibe.owner-token'], 'token-one');
+  assert.equal(overlay.networks.private.labels['vibe.owner-token'], 'token-one');
+  assert.throws(() => scratchOverlay({ services: { app: { build: '.' } } }, 'token', project), /locally built/);
+  assert.throws(() => scratchOverlay({ services: { postgres: { volumes: [{ type: 'volume', target: '/data' }] } } }, 'token', project),
+    /named volumes/);
+  assert.throws(() => scratchOverlay({ services: { postgres: {} }, volumes: { shared: { external: true } } }, 'token', project),
+    /shared/);
+  for (const volumes of [{ data: { name: 'production_data' } }, { data: { driver_opts: { type: 'none', device: '/host', o: 'bind' } } }]) {
+    assert.throws(() => scratchOverlay({ services: { postgres: {} }, volumes }, 'token', project), /explicit|host-backed/);
+  }
+  assert.throws(() => scratchOverlay({ services: { postgres: {} }, networks: { default: { name: 'foreign-net' } } }, 'token', project),
+    /explicit/);
+  for (const service of [{ privileged: true }, { network_mode: 'host' }, { volumes: [{ type: 'bind', source: '/host', target: '/data' }] }]) {
+    assert.throws(() => scratchOverlay({ services: { postgres: service } }, 'token', project), /host|privileged/);
+  }
+});
+
+test('scratch wrapper registers before Docker up and captures exact resources after launch', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-wrapper-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const composeFile = path.join(dir, 'compose.yml');
+  writeFileSync(composeFile, 'services:\n  postgres:\n    image: postgres:16\n');
+  const calls = [];
+  const run = (bin, args) => {
+    calls.push([bin, args]);
+    if (args.includes('start')) {
+      const name = args[3];
+      const project = args[args.indexOf('--project') + 1];
+      writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ [name]: { project, ownerToken: 'owner-token', expiresAt: '2026-11-04T00:00:00Z' } }));
+      return '';
+    }
+    if (args.includes('config')) {
+      const project = args[args.indexOf('--project-name') + 1];
+      return JSON.stringify({ services: { postgres: { image: 'postgres:16' } },
+        volumes: { data: { name: project + '_data' } }, networks: { default: { name: project + '_default' } } });
+    }
+    return '';
+  };
+  const result = runScratchStack({ orchDir: dir, name: 'pg', owner: 'writer', ticket: 'ticket-one',
+    worktree: dir, ttlSeconds: 600, composeFile }, { run, docker: 'docker' });
+  assert.equal(result.ownerToken, 'owner-token');
+  assert.equal(calls[0][1].includes('start'), true, 'ledger reservation precedes Docker');
+  const up = calls.findIndex(([, args]) => args.includes('up'));
+  const captured = calls.findIndex(([, args]) => args.includes('resources'));
+  assert.ok(up > 0 && captured > up, 'Docker starts after reservation and before exact capture');
+  assert.equal(calls[up][1][1], '--project-name', 'scratch Compose uses the long project option');
+  assert.equal(readFileSync(composeFile, 'utf8').includes('postgres:16'), true);
+});
+
+test('scratch wrapper launches the private checked Compose snapshot after original replacement', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-drift-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const composeFile = path.join(dir, 'compose.yml');
+  writeFileSync(composeFile, 'services:\n  postgres:\n    image: postgres:16\n');
+  const calls = [];
+  const run = (_bin, args) => {
+    calls.push(args);
+    if (args.includes('start')) {
+      const name = args[3];
+      writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ [name]: {
+        project: args[args.indexOf('--project') + 1], ownerToken: 'owner-token', expiresAt: '2026-11-04T00:00:00Z' } }));
+      return '';
+    }
+    if (args.includes('config')) {
+      writeFileSync(composeFile, 'services:\n  postgres:\n    privileged: true\n');
+      return JSON.stringify({ services: { postgres: { image: 'postgres:16' } } });
+    }
+    if (args.includes('up')) {
+      const snapshot = args[args.indexOf('-f') + 1];
+      assert.notEqual(snapshot, composeFile);
+      assert.deepEqual(JSON.parse(readFileSync(snapshot, 'utf8')), { services: { postgres: { image: 'postgres:16' } } });
+    }
+    return '';
+  };
+  runScratchStack({ orchDir: dir, name: 'pg', owner: 'writer', ticket: 'ticket-one',
+    worktree: dir, ttlSeconds: 600, composeFile }, { run, docker: 'docker' });
+  assert.equal(calls.some((args) => args.includes('up')), true);
+});
+
+test('scratch launch keeps its owner record when post-start resource capture fails', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-capture-fail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const composeFile = path.join(dir, 'compose.yml');
+  writeFileSync(composeFile, 'services:\n  postgres:\n    image: postgres:16\n');
+  let started = false;
+  const run = (_bin, args) => {
+    if (args.includes('start')) {
+      const name = args[3];
+      writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ [name]: { owner: 'writer', ticket: 'ticket-one',
+        project: args[args.indexOf('--project') + 1], ownerToken: 'owner-token', expiresAt: '2026-11-04T00:00:00Z' } }));
+      return '';
+    }
+    if (args.includes('config')) return JSON.stringify({ services: { postgres: { image: 'postgres:16' } } });
+    if (args.includes('up')) { started = true; return ''; }
+    if (args.includes('resources')) throw new Error('capture unavailable');
+    return '';
+  };
+  assert.throws(() => runScratchStack({ orchDir: dir, name: 'pg', owner: 'writer', ticket: 'ticket-one',
+    worktree: dir, ttlSeconds: 600, composeFile }, { run, docker: 'docker' }), /capture unavailable/);
+  assert.equal(started, true);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8')).pg.ownerToken, 'owner-token');
+});
+
+test('AC-17 AC-19: a heavy-host scratch start for a lease on another host succeeds with the carried lease at the exact commit and is refused without it', (t) => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-carried-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const main = path.join(root, 'main');
+  mkdirSync(main);
+  git(main, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(main, 'a.txt'), 'a\n');
+  git(main, 'add', '.');
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'a');
+  const lead = path.join(root, 'lead');
+  const proof = path.join(root, 'proof');
+  git(main, 'worktree', 'add', '-q', '-b', 'vibe/iss-1', lead);
+  git(main, 'worktree', 'add', '-q', '-b', 'proof/abc-1', proof);
+  const createdAt = '2026-11-30T20:00:00.000Z';
+  writeFileSync(path.join(git(lead, 'rev-parse', '--absolute-git-dir'), 'vibe-session.json'),
+    JSON.stringify({ slug: 'iss-1', status: 'active', liveTicket: 'ISS-1', createdAt }));
+  const orchDir = path.join(root, 'program');
+  mkdirSync(orchDir);
+  assert.throws(() => exportScratchProof(orchDir, { owner: 'other', ticket: 'ISS-1', worktree: lead }), /machine that holds the live writer lease/);
+  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: os.hostname(), machineId: OTHER_MACHINE });
+  assert.deepEqual(carried, { host: os.hostname(), machineId: OTHER_MACHINE, owner: 'iss-1', ticket: 'ISS-1',
+    binding: { sessionId: 'iss-1', head: git(lead, 'rev-parse', 'HEAD'), tree: git(lead, 'rev-parse', 'HEAD^{tree}') } });
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1'), /machine that holds the live writer lease/, 'refused without the route');
+  assert.deepEqual(captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried), { kind: 'carried', host: os.hostname(), machineId: OTHER_MACHINE,
+    head: carried.binding.head, sessionId: 'iss-1', owner: 'iss-1', ticket: 'ISS-1' }, 'two machines with the same hostname can carry a lease');
+  assert.throws(() => captureScratchLease(orchDir, 'other', proof, 'ISS-1', carried), /carried lease/, 'another owner');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-2', carried), /carried lease/, 'another ticket');
+  const local = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: 'local-alias' });
+  assert.match(currentMachineId(), /^[a-f0-9]{64}$/);
+  assert.equal(local.machineId, currentMachineId());
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', local), /held by this same fleet machine/,
+    'another hostname does not make the same machine remote');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', { ...carried, machineId: undefined }), /export it again/,
+    'a hostname-only proof cannot establish another machine');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1',
+    { ...carried, binding: { ...carried.binding, head: '0'.repeat(40) } }), /exact commit/, 'another commit');
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const earlier = new Date(Date.now() - 1_000).toISOString();
+  assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof, expiresAt: later }), false,
+    'a carried lease is live until the stack TTL ends');
+  assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof, expiresAt: earlier }), true,
+    'after its TTL the heavy host sweep may reclaim the stack');
+  assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof }), false, 'no TTL, never ended');
+});
+
+test('a mid-build lead carries its last commit and tree to a remote scratch start; a lead with no session record is named plainly', (t) => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-dirty-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const main = path.join(root, 'main');
+  mkdirSync(main);
+  git(main, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(main, 'a.txt'), 'a\n');
+  git(main, 'add', '.');
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'a');
+  const lead = path.join(root, 'lead'), proof = path.join(root, 'proof'), bare = path.join(root, 'bare');
+  git(main, 'worktree', 'add', '-q', '-b', 'vibe/iss-1', lead);
+  git(main, 'worktree', 'add', '-q', '-b', 'proof/abc-1', proof);
+  git(main, 'worktree', 'add', '-q', '-b', 'fleet/iss-2', bare);
+  writeFileSync(path.join(git(lead, 'rev-parse', '--absolute-git-dir'), 'vibe-session.json'),
+    JSON.stringify({ slug: 'iss-1', status: 'active', liveTicket: 'ISS-1', createdAt: '2026-11-30T20:00:00.000Z' }));
+  writeFileSync(path.join(lead, 'a.txt'), 'edited mid-build\n');
+  writeFileSync(path.join(lead, 'new.txt'), 'untracked\n');
+  const orchDir = path.join(root, 'program');
+  mkdirSync(orchDir);
+  assert.throws(() => exportProofSession(lead), /clean originating worktree/, 'the handoff proof export still needs a clean lead');
+  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: os.hostname(), machineId: OTHER_MACHINE });
+  assert.deepEqual(carried.binding, { sessionId: 'iss-1', head: git(lead, 'rev-parse', 'HEAD'), tree: git(lead, 'rev-parse', 'HEAD^{tree}') },
+    'the binding is the last commit and its tree, never the uncommitted edits');
+  assert.equal(captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried).head, carried.binding.head);
+  writeFileSync(path.join(proof, 'a.txt'), 'edited mid-build\n');
+  assert.throws(() => captureScratchLease(orchDir, 'iss-1', proof, 'ISS-1', carried), /changes outside the session's exact tree/,
+    'the heavy host still proves the exact committed tree');
+  assert.throws(() => exportScratchProof(orchDir, { owner: 'iss-2', ticket: 'ISS-2', worktree: bare }),
+    (error) => error.message.includes(`no vibe session record for the lead worktree ${bare}`) && !/ticket differs/.test(error.message));
+  assert.throws(() => exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-9', worktree: lead }), /ticket differs from the originating session/);
+
+  git(proof, 'checkout', '--', 'a.txt');
+  const composeFile = path.join(root, 'lane-db.yml');
+  writeFileSync(composeFile, 'services:\n  db:\n    image: postgres:16\n    ports: ["127.0.0.1:55461:5432"]\n');
+  const docker = [];
+  const run = (bin, args) => {
+    if (bin === process.execPath && args.includes('resources')) return '';
+    if (bin === process.execPath) return execFileSync(bin, args, { encoding: 'utf8', env: { ...process.env, LOCAL_STATE_DIR: path.join(root, 'state') } });
+    docker.push(args);
+    return args.includes('config') ? JSON.stringify({ services: { db: { image: 'postgres:16' } } }) : '';
+  };
+  const stack = runScratchStack({ orchDir, name: 'lane-db', owner: 'iss-1', ticket: 'ISS-1', worktree: proof, ttlSeconds: 3600,
+    composeFile, carriedLease: JSON.stringify(carried) }, { run, docker: 'docker' });
+  assert.ok(docker.some((args) => args.includes('up')), 'the registered lane database starts while the lead is still mid-build');
+  const registered = JSON.parse(readFileSync(path.join(orchDir, 'helpers.json'), 'utf8'))['lane-db'];
+  assert.equal(registered.project, stack.project);
+  assert.equal(registered.writerLease.kind, 'carried');
+  assert.equal(registered.writerLease.machineId, OTHER_MACHINE);
+  assert.ok(Date.parse(registered.expiresAt) > Date.now(), 'its TTL is recorded, so the cleanup sweep reclaims it');
+});
