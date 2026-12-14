@@ -5,31 +5,27 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { readConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { installedProviders } from "../../vibe/scripts/provider.mjs";
 import { ticketStatusLookup } from "../../../skills/handoff/scripts/unit-review.mjs";
-import { DEFAULT_RECEIPT_MINUTES, RULING_LINE, receiptMinutes, rulingSources, saveReceipt } from "./rulings-lookup.mjs";
+import { DEFAULT_RECEIPT_MINUTES, receiptMinutes, rulingNamesTarget, rulingSources, saveReceipt } from "./rulings-lookup.mjs";
+import { parseRulingRecords, RULING_METADATA_MARKER, rulingSpeakers, selectUnreadRulings } from "./ruling-records.mjs";
+import { recordedOperatorName } from "../../vibe/scripts/session-record.mjs";
 
 const DOCUMENT_KEY = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
 const METADATA = /^\s*<!--\s*scope:\s*([^;]+);\s*retire:\s*(\S+)\s*-->\s*$/;
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/;
 const slug = (value) => typeof value === "string" ? value.trim().toUpperCase() : "";
 
-/** Parse adjacent metadata without changing the decision text used by older readers. */
-function records(text, role, typed) {
-  const lines = text.split("\n");
-  return lines.flatMap((text, index) => {
-    if (!RULING_LINE.test(text)) return [];
-    const metadataLine = lines[index + 1] ?? "";
-    const fields = METADATA.exec(metadataLine);
-    const scope = fields?.[1].trim() === "global" ? "global" : fields?.[1].split(",").map(slug);
-    const retire = fields?.[2];
-    const scoped = Array.isArray(scope) && scope.every((key) => typed ? ["issue", "requirements"].includes(role(key)) : DOCUMENT_KEY.test(key));
-    const validRetirement = retire === "manual" || (retire === "all-scopes-terminal" && scoped && (!typed || scope.every((key) => role(key) === "issue")))
-      || (ISO_TIME.test(retire ?? "") && Number.isFinite(Date.parse(retire)));
-    const base = { line: index + 1, text: text.trim() };
-    if ((scope === "global" || scoped) && validRetirement) {
-      return [{ ...base, scope: scoped ? [...new Set(scope)] : scope, retire }];
-    }
-    return [{ ...base, scope: "global", retire: "manual", metadata: /^\s*<!--\s*(?:scope|retire)\s*:/.test(metadataLine) ? "invalid" : "legacy" }];
-  });
+/** Apply scope metadata immediately after a ruling's opening line or heading. */
+function scopedRecord({ line, text, metadataLine = "" }, role, typed) {
+  const fields = METADATA.exec(metadataLine);
+  const scope = fields?.[1].trim() === "global" ? "global" : fields?.[1].split(",").map(slug);
+  const retire = fields?.[2];
+  const scoped = Array.isArray(scope) && scope.every((key) => typed ? ["issue", "requirements"].includes(role(key)) : DOCUMENT_KEY.test(key));
+  const validRetirement = retire === "manual" || (retire === "all-scopes-terminal" && scoped && (!typed || scope.every((key) => role(key) === "issue")))
+    || (ISO_TIME.test(retire ?? "") && Number.isFinite(Date.parse(retire)));
+  if ((scope === "global" || scoped) && validRetirement) {
+    return { line, text, scope: scoped ? [...new Set(scope)] : scope, retire };
+  }
+  return { line, text, scope: "global", retire: "manual", metadata: RULING_METADATA_MARKER.test(metadataLine) ? "invalid" : "legacy" };
 }
 
 /** Follow explicit producing relationships across the ticket, its plans and their PRDs. */
@@ -88,7 +84,7 @@ function retirement(record, getLive, now, window, terminal) {
 
 /** Classify rulings using provider evidence. Only recent live issue reads allow terminal retirement. */
 export function scopedRulings(sources, { ticket, evidence = {}, tracker, lookupStatus, history = false,
-  now = Date.now(), minutes = DEFAULT_RECEIPT_MINUTES } = {}) {
+  operator, now = Date.now(), minutes = DEFAULT_RECEIPT_MINUTES } = {}) {
   const requested = slug(ticket);
   const role = (key) => DOCUMENT_KEY.test(key) && Object.entries(tracker?.prefixes ?? {})
     .find(([, prefixes]) => prefixes.includes(key.split("-")[0]))?.[0];
@@ -115,9 +111,17 @@ export function scopedRulings(sources, { ticket, evidence = {}, tracker, lookupS
   };
   const groups = { global: [], applicable: [], related: [] };
   const retired = [];
+  const unclassified = [];
+  const speakers = rulingSpeakers(sources.map(({ text }) => text), operator);
   for (const { file, text } of sources) {
     if (text == null) continue;
-    for (const record of records(text, role, Boolean(tracker))) {
+    const { records, unread } = parseRulingRecords(text, { speakers });
+    const names = lineage ? [...new Set([requested, lineage.exact])] : [];
+    const candidates = selectUnreadRulings(file, unread, (entry) => rulingNamesTarget(entry, names));
+    unclassified.push(...candidates.matches);
+    if (candidates.warning) warnings.push(candidates.warning);
+    for (const parsed of records) {
+      const record = scopedRecord(parsed, role, Boolean(tracker));
       const { scope } = record;
       const reason = scope === "global" ? "global" : !lineage ? null :
         scope.includes(lineage.exact) ? "exact-ticket" : scope.some((key) => lineage.prds.has(key)) ? "inherited-prd"
@@ -132,7 +136,7 @@ export function scopedRulings(sources, { ticket, evidence = {}, tracker, lookupS
       groups[group].push({ source: file, ...record, reason, retirement: disposition });
     }
   }
-  return { groups, retired, warnings, lineage: lineage && { requested, ticket: lineage.exact, observed: lineage.observed, plans: lineage.plans,
+  return { groups, retired, unclassified, warnings, lineage: lineage && { requested, ticket: lineage.exact, observed: lineage.observed, plans: lineage.plans,
     prds: [...lineage.prds], siblings: [...lineage.siblings], observations: lineage.observations } };
 }
 
@@ -161,7 +165,7 @@ function main(args) {
   }
   const createdAt = new Date().toISOString();
   const result = scopedRulings(sources, { ticket: values.ticket, evidence, tracker, lookupStatus, history: values.history, now: Date.parse(createdAt),
-    minutes: receiptMinutes(readConfig(program)) });
+    operator: recordedOperatorName(process.cwd()), minutes: receiptMinutes(readConfig(program)) });
   if (evidenceWarning) result.warnings.push(evidenceWarning);
   const receipt = saveReceipt(dir, { version: 1, action: "scope", target: result.lineage?.requested ?? "global", createdAt, ...result });
   process.stdout.write(JSON.stringify(receipt, null, 2) + "\n");

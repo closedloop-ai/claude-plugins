@@ -55,7 +55,9 @@ import { criteriaStates, visibleMarkdownLines } from "./criteria-list.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { lookupLines, lookupRulings, requireLaunchRulings } from "../../../lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { parseRulingRecords, unreadRulings } from "../../../lib/fleet-orchestrator/scripts/ruling-records.mjs";
 import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
+import { recordedOperatorName } from "../../../lib/vibe/scripts/session-record.mjs";
 
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -164,31 +166,35 @@ function decisionTerms(text) {
     .map(word => word.replace(/(?:ing|s)$/u, "")));
 }
 
-/** Reuse the record reader for ticket and program formats, returning the original dated operator lines. */
-export function questionRulings(question, records, newFact = "") {
+/** Match a decision's literal wording or related terms within a single clause. */
+export function rulingDecisionMatcher(subject) {
+  const words = [...decisionTerms(subject)];
+  const literal = normalize(subject).replace(/^[\s.,:;!?]+|[\s.,:;!?]+$/g, "");
+  return (decision) => {
+    const body = decision.replace(AMENDS, "");
+    return (literal && normalize(body).includes(literal)) || body.split(/;|[.!?]\s/u).some(clause => {
+      const terms = decisionTerms(clause);
+      return terms.has(words[0]) && words.filter(word => terms.has(word)).length >= Math.max(2, Math.ceil(words.length / 2));
+    });
+  };
+}
+
+/** Find prior decisions in ticket records and in the program's parsed rulings. */
+export function questionRulings(question, records, newFact = "", programRulings = []) {
   const namedFact = newFact.trim().replace(/[.!?]$/, "");
   const offset = namedFact ? question.toLowerCase().indexOf(namedFact.toLowerCase()) : -1;
   const subject = offset < 0 ? question : question.slice(0, offset) + question.slice(offset + namedFact.length);
-  const words = [...decisionTerms(subject)];
-  const literal = normalize(subject).replace(/^[\s.,:;!?]+|[\s.,:;!?]+$/g, "");
-  const matches = new Set();
+  const matchesDecision = rulingDecisionMatcher(subject);
+  const matches = new Set(programRulings.filter(({ decision }) => matchesDecision(decision)).map(({ text }) => text));
   for (const record of records) {
     for (const match of record.matchAll(RECORD_RULING)) {
       const line = match[0].trim();
       if (/\(orchestrator\b/i.test(line)) continue;
-      const body = match[1].replace(AMENDS, "");
-      // Two terms from unrelated clauses of a long ruling do not establish the same decision.
-      const related = body.split(/;|[.!?]\s/u).some(clause => {
-        const terms = decisionTerms(clause);
-        return terms.has(words[0]) && words.filter(word => terms.has(word)).length >= Math.max(2, Math.ceil(words.length / 2));
-      });
-      if ((literal && normalize(body).includes(literal)) || related) {
-        matches.add(line);
-      }
+      if (matchesDecision(match[1])) matches.add(line);
     }
   }
   const rulings = [...matches];
-  if (offset >= 0 && words.length === 0) return { allowed: false, rulings };
+  if (offset >= 0 && decisionTerms(subject).size === 0) return { allowed: false, rulings };
   if (!rulings.length) return { allowed: true, rulings };
   const factWords = decisionTerms(newFact);
   const known = decisionTerms(rulings.join("\n"));
@@ -482,14 +488,21 @@ function bodyEntries(body) {
   return entries;
 }
 
-/** Problems with the program-wide ruling index and the records it reconciles. */
-export function programRulingProblems(program, records) {
-  const entries = [...program.matchAll(PROGRAM_RULING)].map((match) => match[4]);
+/** Canonical format check used when recording a sequencing decision. */
+function programRulingFormatProblems(program) {
+  const canonicalEntries = [...program.matchAll(PROGRAM_RULING)];
   const rulingLines = program.split("\n").filter((line) => /^\s*[-*]\s*Ruling\b/.test(line));
-  const problems = rulingLines.length === entries.length ? [] : [
+  return rulingLines.length === canonicalEntries.length ? [] : [
     "each program ruling must be `- Ruling YYYY-MM-DD (operator message|AskUserQuestion|ticket: <source>): <decision>`",
   ];
-  const decisions = entries.map(normalize);
+}
+
+/** Reconcile recorded decisions for the advisory program-index check. */
+export function programRulingProblems(program, records, operator) {
+  const problems = programRulingFormatProblems(program);
+  const parsed = parseRulingRecords(program, { operator });
+  if (parsed.unread.length) problems.push(unreadRulings("rulings.md", parsed.unread));
+  const decisions = parsed.records.map(({ decision }) => normalize(decision));
   for (const ruling of records.flatMap(recordRulings)) {
     if (!decisions.some((decision) => decision.includes(normalize(ruling)))) {
       problems.push(`ruling "${ruling}" is not in the program rulings index`);
@@ -580,7 +593,7 @@ function recordSequencing(candidateFile, programFile, prTicketsFile, linksFile) 
   const candidate = readFileSync(candidateFile, "utf8").trim();
   const prTickets = prTicketsFile ? JSON.parse(readFileSync(prTicketsFile, "utf8")) : {};
   const requirements = sequencingRequirements(candidate, prTickets);
-  const syntax = programRulingProblems(candidate, []);
+  const syntax = programRulingFormatProblems(candidate);
   const links = confirmedBlockLinks(linksFile);
   const missing = requirements.edges.filter((edge) => !links.has(`${edge.blocker}>${edge.blocked}`));
   const problems = [
@@ -624,7 +637,7 @@ function rulingsLookupMain(values) {
     throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>]");
   }
   if (values.lookup) {
-    const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query });
+    const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query, cwd: values.worktree });
     process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
   } else {
     if (values.query !== undefined) throw new Error("Launch admission derives its own query.");
@@ -689,7 +702,7 @@ function main(argv) {
   }
   const records = (values.record ?? []).map((file) => readFileSync(file, "utf8"));
   const problems = [];
-  if (values.program) problems.push(...programRulingProblems(readFileSync(values.program, "utf8"), records));
+  if (values.program) problems.push(...programRulingProblems(readFileSync(values.program, "utf8"), records, recordedOperatorName(values.worktree ?? process.cwd())));
   else if (values.ticket) problems.push(...rulingProblems(readFileSync(values.ticket, "utf8"), records));
   if (before) problems.push(...criteriaChangeProblems(readFileSync(before, "utf8"), readFileSync(values.ticket, "utf8")));
   plans.forEach((file, index) => {
