@@ -1,30 +1,44 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
-  unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import type { Stats } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { comparisonVerdicts, nextComparisonIds } from "../../../plugins/vibe/evals/codex/arm-comparison.mjs";
+import type { ComparisonWave } from "../../../plugins/vibe/evals/codex/arm-comparison.mjs";
 import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
-  finalizeLocalEval } from "./eval-collector.ts";
-import type { EvalRuntimeRecord, EvalSuiteResult, LocalEvalResult } from "./eval-collector.ts";
+  finalizeLocalEval, stableEvalFailureReason } from "./eval-collector.ts";
+import { isClaudeNativeFailure, retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
+import type { EvalRuntimeRecord, EvalSuiteResult, ExpectedEvalPlugin,
+  LocalEvalResult } from "./eval-collector.ts";
 import { EVAL_POLICY, requireDeveloperMachine } from "./eval-policy.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
-import { snapshotPluginsAtHead, snapshotPluginsAtWorktree } from "./plugin-snapshot.ts";
+import { providerVibeDir, snapshotPluginsAtHead, snapshotPluginsAtWorktree } from "./plugin-snapshot.ts";
 import { buildEvalBaseline, evalBaselineFileName, evalBaselineModelsMatchPolicy, publishEvalBaseline,
   evalQuarantineEntryIsActive, evalQuarantineStatus, reconcileEvalBaselineQuarantine,
   resolveLastGreenEvalBaseline,
   resolveLatestEvalBaseline } from "./eval-baseline.ts";
 import type { EvalBaselineArtifact, EvalQuarantineEntry } from "./eval-baseline.ts";
+import { evalPluginClosure } from "./eval-plugin-closure.ts";
 import { evalCaseCatalog } from "./eval-selection.ts";
 import type { EvalCaseDefinition } from "./eval-selection.ts";
 import { classifyVibeChangeScopeBetween } from "./vibe-change-scope.ts";
-import { isRetrySafeSlackFailure, nightlyChangesSince,
+import { isRetrySafeSlackFailure, KEPT_SANDBOX_LINE_PREFIX, nightlyChangesSince,
   SlackNightlyRegressionReporter } from "./eval-slack.ts";
 import type { NightlyRegressionCase, NightlyRegressionReporter } from "./eval-slack.ts";
 import { runOwnedProcess } from "./owned-process.ts";
 import { mergeEvalSuiteResults, statefulInfrastructureInvalidReason,
   SystemUpgradeResumeRunner } from "./upgrade-resume-eval.ts";
 import type { UpgradeResumeRunner } from "./upgrade-resume-eval.ts";
+import { createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
+import { privateReplyDestination, privateReplyProblem, writePrivateReply } from "./private-artifact.ts";
+import { splitCodexArms } from "./eval-codex-arms.ts";
+import type { CodexArm, CodexArmRun } from "./eval-codex-arms.ts";
+import { evalCaseInputText, failPrivateReplyCases } from "./eval-private-reply.ts";
+import type { PrivateReplyRejection } from "./eval-private-reply.ts";
+import { applyClaudeReplyCheckers, deterministicClaudeRecord,
+  hasMappedReplyCheckers } from "./reply-checker.ts";
 
 /** Explicit inputs for a local-only dual-runtime model eval. */
 export interface LocalEvalOptions {
@@ -44,36 +58,49 @@ export interface LocalEvalOptions {
   signal?: AbortSignal;
   statefulRunner?: UpgradeResumeRunner;
   statefulTargetRef?: string;
+  /** Told what became of the Claude process's kept sandboxes, also when the run then throws. */
+  onClaudeKeptFolders?: (kept: ClaudeKeptFolders) => void;
+  /** Log the retained pair for a rejected native result before the nightly can fail. */
+  onClaudeFailureEvidence?: (line: string) => void;
 }
 
 /** Process boundary injected by tests so no model command is launched there. */
 export interface EvalCommands {
   readonly localModelExecution: boolean;
+  readonly providesClaudeTraceArtifacts: boolean;
+  /** The user a kept sandbox must belong to; the running process's user when absent. */
+  readonly sandboxOwnerUid?: number;
   run(command: string, args: string[], cwd: string, options: {
     deadline: number;
     signal?: AbortSignal;
+    env?: NodeJS.ProcessEnv;
   }): Promise<{ status: number; stdout: string; stderr: string }>;
 }
 
 /** Give model and grader processes only the documented local-runtime environment. */
 export function evalModelProcessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const forbidden = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "ANTHROPIC_BASE_URL",
+  const cloudSession = env.CLAUDE_CODE_REMOTE === "true";
+  const alwaysForbidden = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+  const cloudInfrastructure = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "ANTHROPIC_BASE_URL"];
+  const forbidden = [...alwaysForbidden, ...(cloudSession ? [] : cloudInfrastructure)];
   const present = forbidden.find((name) => env[name]?.trim());
   if (present) throw new Error(`eval-model-api-credential-forbidden:${present}`);
   const allowed = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "TMP", "TEMP", "SHELL",
     "LANG", "LC_ALL", "LC_CTYPE", "TERM", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    ...(cloudSession ? ["CLAUDE_CODE_REMOTE", ...cloudInfrastructure] : [])];
   return Object.fromEntries(allowed.flatMap((name) => env[name] === undefined
     ? [] : [[name, env[name]]])) as NodeJS.ProcessEnv;
 }
 
 class SystemEvalCommands implements EvalCommands {
   readonly localModelExecution = true;
+  readonly providesClaudeTraceArtifacts = true;
   async run(command: string, args: string[], cwd: string, options: {
     deadline: number;
     signal?: AbortSignal;
+    env?: NodeJS.ProcessEnv;
   }) {
     const abort = new AbortController();
     const onAbort = () => abort.abort();
@@ -83,7 +110,8 @@ class SystemEvalCommands implements EvalCommands {
     process.once("SIGTERM", onSignal);
     try {
       const result = await runOwnedProcess(command, args, { cwd, deadline: options.deadline,
-        signal: abort.signal, maxBuffer: 16 * 1024 * 1024, env: evalModelProcessEnv() });
+        signal: abort.signal, maxBuffer: 16 * 1024 * 1024,
+        env: evalModelProcessEnv({ ...process.env, ...options.env }) });
       return { status: result.exitCode ?? 128, stdout: result.stdout, stderr: result.stderr };
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
@@ -95,21 +123,216 @@ class SystemEvalCommands implements EvalCommands {
 
 function json(path: string): unknown {
   if (!existsSync(path)) throw new Error("eval-native-artifact-missing");
-  try { return JSON.parse(readFileSync(path, "utf8")) as unknown; }
+  try { return JSON.parse(readFileSync(path, "utf8")); }
   catch { throw new Error("eval-native-artifact-malformed"); }
 }
 
-function stableReason(error: unknown, runtime: "claude" | "codex"): string {
-  const message = error instanceof Error ? error.message : "";
-  return /^eval-[a-z0-9:-]+$/.test(message) ? message : `eval-${runtime}-artifact-invalid`;
+function nativeObject(value: unknown, reason: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(reason);
+  return Object.fromEntries(Object.entries(value));
+}
+
+function nativeArray(value: unknown, reason: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(reason);
+  return value;
 }
 
 function manifestVersion(pluginDir: string): string {
-  const manifest = JSON.parse(readFileSync(join(pluginDir, ".claude-plugin/plugin.json"), "utf8")) as {
-    version?: unknown;
-  };
+  const manifest = nativeObject(JSON.parse(readFileSync(
+    join(pluginDir, ".claude-plugin/plugin.json"), "utf8")), "eval-plugin-manifest-invalid");
   if (typeof manifest.version !== "string") throw new Error("eval-plugin-version-invalid");
   return manifest.version;
+}
+
+/** What became of the sandbox folders one finished Claude eval process said it kept. */
+interface ClaudeKeptFolders {
+  /** Kept folders the process reported. */
+  reported: number;
+  /** Reported folders this run proved its own and removed. */
+  removed: number;
+  /** Proven folders that could not be removed. A folder the run cannot prove is never named. */
+  remaining: string[];
+}
+
+// The Claude eval process prints one notice per kept sandbox on stderr. On
+// macOS it creates the sandbox under /tmp whatever TMPDIR says, so the run's
+// own temp folder cannot be the only accepted parent.
+const CLAUDE_KEPT_NOTICE = /^\u26A0 kept (\/[^\s:]+): /;
+
+/**
+ * Whether a folder name is one the Claude eval process gives its sandbox on
+ * this platform: e-<id> on macOS and claude-eval-<id> elsewhere, the id being
+ * the six characters a temp folder gets.
+ */
+export function isClaudeSandboxName(name: string,
+  platform: NodeJS.Platform = process.platform): boolean {
+  return (platform === "darwin" ? /^e-[a-zA-Z0-9]{6}$/ : /^claude-eval-[a-zA-Z0-9]{6}$/).test(name);
+}
+
+function sumClaudeKeptFolders(runs: readonly ClaudeKeptFolders[]): ClaudeKeptFolders {
+  return {
+    reported: runs.reduce((sum, item) => sum + item.reported, 0),
+    removed: runs.reduce((sum, item) => sum + item.removed, 0),
+    remaining: runs.flatMap((item) => item.remaining),
+  };
+}
+
+/** Scheduler log lines for one nightly's kept sandboxes. Only proven folders are named. */
+export function keptSandboxLogLines(kept: ClaudeKeptFolders): string[] {
+  return [
+    `${KEPT_SANDBOX_LINE_PREFIX}SANDBOXES runtime=claude reported=${kept.reported} ` +
+      `removed=${kept.removed} remaining=${kept.remaining.length}`,
+    ...kept.remaining.map((path) => `${KEPT_SANDBOX_LINE_PREFIX}SANDBOX_REMAINING path=${path}`),
+  ];
+}
+
+function createdMs(stat: Stats): number {
+  return stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs;
+}
+
+/** List the kept sandbox paths a Claude eval process reported, exactly as printed. */
+function reportedClaudeKeptRoots(stderr: string): string[] {
+  return [...new Set(stderr.split(/\r?\n/).flatMap((line) => {
+    const root = CLAUDE_KEPT_NOTICE.exec(line)?.[1];
+    return root ? [root] : [];
+  }))];
+}
+
+/**
+ * Keep only the reported sandboxes this run can prove are its own.
+ *
+ * A printed line proves nothing alone. The folder must also be a real
+ * directory at its canonical path, carry a sandbox name, belong to this user
+ * and be no older than the temp folder this run made before the launch.
+ */
+function provenClaudeKeptRoots(stderr: string, createdNotBeforeMs: number,
+  uid: number | undefined): string[] {
+  if (uid === undefined) return [];
+  return reportedClaudeKeptRoots(stderr).filter((root) => {
+    try {
+      const stat = lstatSync(root);
+      return stat.isDirectory() && !stat.isSymbolicLink() && realpathSync(root) === root &&
+        isClaudeSandboxName(basename(root)) && stat.uid === uid &&
+        createdMs(stat) >= createdNotBeforeMs;
+    } catch { return false; }
+  });
+}
+
+function isRealDirectoryWithin(path: string, provenRoot: string): boolean {
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  const canonical = realpathSync(path);
+  return canonical === provenRoot || canonical.startsWith(`${provenRoot}${sep}`);
+}
+
+/** Give the owner access to the real directories of one proven sandbox, never through a link. */
+function restoreOwnerAccess(path: string, provenRoot: string): void {
+  if (!isRealDirectoryWithin(path, provenRoot)) return;
+  chmodSync(path, 0o700);
+  for (const entry of readdirSync(path)) restoreOwnerAccess(join(path, entry), provenRoot);
+}
+
+/** Remove the proven sandboxes; report the proven ones that are still there. */
+function removeClaudeKeptRoots(stderr: string, createdNotBeforeMs: number,
+  uid: number | undefined): ClaudeKeptFolders {
+  const reported = reportedClaudeKeptRoots(stderr);
+  const proven = provenClaudeKeptRoots(stderr, createdNotBeforeMs, uid);
+  for (const root of proven) {
+    try {
+      // The process leaves the folder read-only and its sealed tree unreadable.
+      // Removal unlinks a link it meets; it never descends through one.
+      restoreOwnerAccess(root, root);
+      rmSync(root, { recursive: true, force: true });
+    } catch { /* still there, so listed as remaining */ }
+  }
+  const remaining = proven.filter((root) => {
+    try { lstatSync(root); return true; }
+    catch { return false; }
+  });
+  return { reported: reported.length, removed: proven.length - remaining.length, remaining };
+}
+
+function traceIsUnderRunTemp(tracePath: string, canonicalTrace: string,
+  allowedTempParent: string): boolean {
+  const outputDir = dirname(canonicalTrace);
+  const tempRoot = dirname(outputDir);
+  return !lstatSync(tracePath).isSymbolicLink() && basename(canonicalTrace) === "trace.jsonl" &&
+    basename(outputDir) === "out" && /^e-[a-zA-Z0-9_-]+$/.test(basename(tempRoot)) &&
+    realpathSync(dirname(tempRoot)) === realpathSync(allowedTempParent);
+}
+
+function traceIsUnderKeptRoot(tracePath: string, canonicalTrace: string,
+  provenKeptRoots: readonly string[]): boolean {
+  if (canonicalTrace !== tracePath ||
+      !provenKeptRoots.some((root) => tracePath === join(root, "out", "trace.jsonl"))) return false;
+  const outputStat = lstatSync(dirname(tracePath));
+  const traceStat = lstatSync(tracePath);
+  return outputStat.isDirectory() && !outputStat.isSymbolicLink() &&
+    traceStat.isFile() && !traceStat.isSymbolicLink();
+}
+
+function claudeReplyText(tracePath: string, allowedTempParent: string,
+  provenKeptRoots: readonly string[] = []): string {
+  const canonicalTrace = realpathSync(tracePath);
+  if (!traceIsUnderRunTemp(tracePath, canonicalTrace, allowedTempParent) &&
+      !traceIsUnderKeptRoot(tracePath, canonicalTrace, provenKeptRoots)) {
+    throw new Error("eval-claude-reply-trace-path-invalid");
+  }
+  let reply = "";
+  for (const line of readFileSync(canonicalTrace, "utf8").split(/\r?\n/).filter(Boolean)) {
+    let event: Record<string, unknown>;
+    try { event = nativeObject(JSON.parse(line), "eval-claude-reply-trace-invalid"); }
+    catch { throw new Error("eval-claude-reply-trace-invalid"); }
+    if (event.type === "result" && typeof event.result === "string" && event.result.trim()) {
+      reply = event.result;
+      continue;
+    }
+    if (event.type !== "assistant") continue;
+    const message = nativeObject(event.message, "eval-claude-reply-trace-invalid");
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    const text = message.content.flatMap((block) => {
+      const item = nativeObject(block, "eval-claude-reply-trace-invalid");
+      return item.type === "text" && typeof item.text === "string" ? [item.text] : [];
+    }).join("\n");
+    if (text.trim()) reply = text;
+  }
+  if (!reply.trim()) throw new Error("eval-claude-reply-missing");
+  return reply;
+}
+
+/** Materialize every validated Claude final reply in the same private case shape as Codex. */
+export function preserveClaudeReplies(raw: unknown, outputDir: string,
+  expectedCases: string[], allowedTempParent: string,
+  provenKeptRoots: readonly string[] = [], caseInput: (caseId: string) => string = () => "",
+  rejected: PrivateReplyRejection[] = []): Map<string, string> {
+  const root = nativeObject(raw, "eval-claude-json-invalid");
+  const cases = nativeArray(root.cases, "eval-claude-cases-invalid");
+  const actual = cases.map((rawCase) => {
+    const item = nativeObject(rawCase, "eval-claude-case-invalid");
+    if (typeof item.name !== "string") throw new Error("eval-claude-case-invalid");
+    return item.name;
+  });
+  if (new Set(actual).size !== actual.length || actual.slice().sort().join("\0") !==
+      expectedCases.slice().sort().join("\0")) throw new Error("eval-claude-reply-coverage-mismatch");
+  const replies = cases.map((rawCase) => {
+    const item = nativeObject(rawCase, "eval-claude-case-invalid");
+    const arms = nativeObject(item.arms, "eval-claude-arms-invalid");
+    const runs = nativeArray(arms.with, "eval-claude-runs-invalid");
+    if (runs.length !== 1) throw new Error("eval-claude-runs-invalid");
+    const run = nativeObject(runs[0], "eval-claude-run-invalid");
+    if (typeof run.tracePath !== "string") throw new Error("eval-claude-reply-trace-missing");
+    if (typeof item.name !== "string") throw new Error("eval-claude-case-invalid");
+    const caseId = codexCaseId(item.name);
+    const reply = claudeReplyText(run.tracePath, allowedTempParent, provenKeptRoots);
+    const category = privateReplyProblem(reply, caseInput(item.name));
+    if (category) rejected.push({ caseId: item.name, category });
+    return { caseId: item.name, withheld: category !== null,
+      destination: privateReplyDestination(outputDir, caseId), reply };
+  });
+  for (const item of replies) {
+    if (!item.withheld) writePrivateReply(item.destination, item.reply, caseInput(item.caseId));
+  }
+  return new Map(replies.map((item) => [item.caseId, item.reply]));
 }
 
 /** Require T2 to measure one exact clean main commit. */
@@ -170,15 +393,153 @@ export function codexEvalBudgetSeconds(caseCount: number): number {
   return Math.max(1800, caseCount * 90);
 }
 
+const CASE_PLUGINS_LINE = /^plugins:[ \t]*(.*)$/;
+
+/**
+ * Give one staged case manifest every plugin of the closure it does not list.
+ *
+ * The Claude eval process loads exactly the plugin folders a case's front
+ * matter lists, so a dependency missing there is an unmet dependency. A case
+ * without a plugins list is left as it is; the collector then refuses the
+ * suite unless the loaded set is the whole closure.
+ */
+function addClosureToStagedCase(caseDir: string, closureDirs: () => string[]): void {
+  const file = join(caseDir, "prompt.md");
+  const lines = readFileSync(file, "utf8").split("\n");
+  const end = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  if (end < 0) return;
+  const at = lines.slice(1, end).flatMap((line, index) => CASE_PLUGINS_LINE.test(line) ? [index + 1] : []);
+  if (at.length === 0) return;
+  if (at.length > 1) throw new Error("eval-focused-case-plugins-invalid");
+  let listed: unknown;
+  try { listed = JSON.parse(CASE_PLUGINS_LINE.exec(lines[at[0]!]!)![1]!); }
+  catch { throw new Error("eval-focused-case-plugins-invalid"); }
+  if (!Array.isArray(listed) || listed.some((entry) => typeof entry !== "string" || !entry)) {
+    throw new Error("eval-focused-case-plugins-invalid");
+  }
+  const entries = listed as string[];
+  const present = new Set(entries.map((entry) => resolve(caseDir, entry)));
+  for (const dir of closureDirs()) {
+    if (!present.has(resolve(dir))) entries.push(relative(caseDir, dir));
+  }
+  lines[at[0]!] = `plugins: [${entries.map((entry) => JSON.stringify(entry)).join(", ")}]`;
+  writeFileSync(file, lines.join("\n"));
+}
+
+const SYSTEM_PROMPT_LINE = /^append_system_prompt:[ \t]*(.*)$/;
+const CLAUDE_EVAL_SKILLS = ["pr-takeover", "fleet-orchestrator", "handoff", "pixel-parity", "vibe"] as const;
+
+/**
+ * The skill-use line for one staged Claude case, the parity of the Codex
+ * runner's "Use the installed $<skill> skill" line (operator ruling
+ * Q-14162-4, 2026-11-14): a real Claude vibe session has the skill loaded.
+ */
+function claudeEvalSkillLine(prompt: string): string {
+  // The Codex runner's choice (codex/run.py SKILLS): the first one the prompt invokes, else vibe.
+  const skill = CLAUDE_EVAL_SKILLS.find((name) => prompt.includes(`vibe:${name}`)) ?? "vibe";
+  return `Use the installed vibe:${skill} skill.`;
+}
+
+// The role sentence the visual cases give the stand-in, e.g. "do the persistent writer's work yourself".
+const WRITER_ROLE = /\bwriter's work yourself\b/;
+
+/**
+ * The writer line for a staged Claude case whose system prompt makes the
+ * stand-in do the writer's work, else null (orchestrator ruling Q-14162-10 (A),
+ * 2026-11-15): a real writer is launched with agents/vibe-change-worker.md.
+ * The file is named relative to the installed plugin, never by an absolute
+ * path, so a reply that quotes it holds no private path (orchestrator ruling).
+ */
+function claudeEvalWriterLine(systemPrompt: string): string | null {
+  if (!WRITER_ROLE.test(systemPrompt)) return null;
+  // Q-14162-13 (2026-11-15): one combined line, skill first, so the stand-in still loads the
+  // skill; it replaces the separate skill line for writer-role cases.
+  return "Use the installed vibe:vibe skill. You are that skill's implementation writer: also read " +
+    "agents/vibe-change-worker.md in the installed vibe plugin (two folders up from the skill's base " +
+    "directory) and the quality-loop.md sections it names, 'Visual references' and 'The reference check " +
+    "before ready', before you plan.";
+}
+
+const CLAUDE_EVAL_LATER_TURN_LINE =
+  "This is a later turn of a session that is already running, not its first reply.";
+
+/**
+ * Whether a staged case's history already holds an earlier assistant turn
+ * (orchestrator ruling Q-14162-14 (2), 2026-11-15). The history is the file
+ * case.yaml's context.history_file names, else the case's history.jsonl, the
+ * same file the Codex runner replays; one JSON record per line.
+ */
+function stagedCaseHasPriorAssistantTurn(caseDir: string): boolean {
+  const caseYaml = join(caseDir, "case.yaml");
+  const named = existsSync(caseYaml)
+    ? /^[ \t]*history_file:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(readFileSync(caseYaml, "utf8"))?.[1] : undefined;
+  if (named !== undefined && (named.includes("/") || named.includes("\\") || named.startsWith("."))) {
+    throw new Error("eval-focused-case-history-invalid");
+  }
+  const file = join(caseDir, named ?? "history.jsonl");
+  if (!existsSync(file)) return false;
+  return readFileSync(file, "utf8").split("\n").some((text) => {
+    if (!text.trim()) return false;
+    let record: unknown;
+    try { record = JSON.parse(text); } catch { throw new Error("eval-focused-case-history-invalid"); }
+    const item = record as { type?: unknown; message?: { role?: unknown } } | null;
+    return item?.type === "assistant" || item?.message?.role === "assistant";
+  });
+}
+
+/**
+ * Append the skill-use line, and for a writer stand-in the writer line, to one
+ * staged case's system prompt: case.yaml's append_system_prompt when it has
+ * one, otherwise prompt.md's front matter, adding the key when the front
+ * matter has none. Only the staged copy is written.
+ */
+function addSkillLineToStagedCase(caseDir: string, requireWriterAgent: () => void): void {
+  const promptFile = join(caseDir, "prompt.md");
+  const prompt = readFileSync(promptFile, "utf8");
+  // A case already mid-session is told so, beside the skill line (Q-14162-14 (2)).
+  const laterTurn = stagedCaseHasPriorAssistantTurn(caseDir) ? `\n\n${CLAUDE_EVAL_LATER_TURN_LINE}` : "";
+  const line = claudeEvalSkillLine(prompt) + laterTurn;
+  const caseYaml = join(caseDir, "case.yaml");
+  const target = existsSync(caseYaml) && /^append_system_prompt:/m.test(readFileSync(caseYaml, "utf8"))
+    ? caseYaml : promptFile;
+  const lines = readFileSync(target, "utf8").split("\n");
+  // A prompt.md without front matter gets one holding only the line.
+  if (target === promptFile && lines[0] !== "---") lines.unshift("---", "---");
+  const end = target === promptFile ? lines.indexOf("---", 1) : lines.length;
+  if (end < 0) throw new Error("eval-focused-case-front-matter-invalid");
+  const start = target === promptFile ? 1 : 0;
+  const at = lines.slice(start, end).flatMap((text, index) => SYSTEM_PROMPT_LINE.test(text) ? [index + start] : []);
+  if (at.length > 1) throw new Error("eval-focused-case-system-prompt-invalid");
+  if (at.length === 0) {
+    lines.splice(end, 0, `append_system_prompt: ${JSON.stringify(line)}`);
+  } else {
+    let existing: unknown;
+    try { existing = JSON.parse(SYSTEM_PROMPT_LINE.exec(lines[at[0]!]!)![1]!); }
+    catch { throw new Error("eval-focused-case-system-prompt-invalid"); }
+    if (typeof existing !== "string") throw new Error("eval-focused-case-system-prompt-invalid");
+    const writer = claudeEvalWriterLine(existing);
+    if (writer) requireWriterAgent();
+    const added = writer ? writer + laterTurn : line;
+    lines[at[0]!] = `append_system_prompt: ${JSON.stringify(`${existing}\n\n${added}`)}`;
+  }
+  writeFileSync(target, lines.join("\n"));
+}
+
 /**
  * Copy a focused Claude corpus into the run-owned plugin snapshot.
  *
  * Claude Code accepts only one case glob and does not expand brace unions, so
  * a copied suite is the only exact multi-case selection that also preserves
  * each case's relative sibling-plugin paths and shared fixture directory.
+ * Each staged case manifest also lists every plugin vibe depends on,
+ * transitively, and carries the skill-use line, plus the writer line for a
+ * writer stand-in; the source files are never changed. No selection stages
+ * every prompt-backed case.
  */
 export function stageFocusedClaudeEvalCases(vibeDir: string, selectedCases: string[]): string {
-  if (selectedCases.length === 0) return "vibe/evals";
+  // No selection is the full suite: every prompt-backed case is staged the same way.
+  const cases = selectedCases.length ? selectedCases
+    : evalCaseCatalog(vibeDir).filter((item) => item.kind !== "upgrade-resume").map((item) => item.id);
   const focused = join(vibeDir, "evals-focused");
   if (existsSync(focused)) throw new Error("eval-focused-suite-exists");
   mkdirSync(focused);
@@ -186,10 +547,20 @@ export function stageFocusedClaudeEvalCases(vibeDir: string, selectedCases: stri
   if (existsSync(shared)) {
     cpSync(shared, join(focused, "shared"), { recursive: true, errorOnExist: true, force: false });
   }
-  for (const id of [...selectedCases].sort()) {
+  // Read only when a staged case lists plugins, from the same plugins folder those entries name.
+  let closure: string[] | null = null;
+  const closureDirs = () => closure ??= evalPluginClosure(dirname(vibeDir), basename(vibeDir))
+    .map((plugin) => join(dirname(vibeDir), plugin.name));
+  // A staged writer line names an agent file the snapshot must hold.
+  const requireWriterAgent = () => {
+    if (!existsSync(join(vibeDir, "agents", "vibe-change-worker.md"))) throw new Error("eval-writer-agent-missing");
+  };
+  for (const id of [...cases].sort()) {
     const source = join(vibeDir, "evals", id);
     if (!existsSync(join(source, "prompt.md"))) throw new Error("eval-focused-case-missing");
     cpSync(source, join(focused, id), { recursive: true, errorOnExist: true, force: false });
+    addClosureToStagedCase(join(focused, id), closureDirs);
+    addSkillLineToStagedCase(join(focused, id), requireWriterAgent);
   }
   return "vibe/evals-focused";
 }
@@ -211,7 +582,7 @@ function record(runtime: "claude" | "codex", exitCode: number,
     }
     return { runtime, exitCode, result, invalidReason: null };
   } catch (error) {
-    return { runtime, exitCode, result: null, invalidReason: stableReason(error, runtime) };
+    return { runtime, exitCode, result: null, invalidReason: stableEvalFailureReason(error, runtime) };
   }
 }
 
@@ -224,6 +595,7 @@ function writeProcessLog(path: string, result: { status: number; stdout: string;
 export async function runLocalEvals(options: LocalEvalOptions,
   commands: EvalCommands = new SystemEvalCommands()): Promise<{
     result: LocalEvalResult; jsonFile: string; reportFile: string;
+    claudeKeptFolders: ClaudeKeptFolders;
   }> {
   if (commands.localModelExecution) requireDeveloperMachine();
   if (existsSync(options.runRoot)) throw new Error("eval-run-root-exists");
@@ -250,16 +622,30 @@ export async function runLocalEvals(options: LocalEvalOptions,
     ? await version(commands, options.claudeExecutable, options.runRoot, "claude", deadline, options.signal) : null;
   const claudeVersion = claudeVersionFull?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
   if (runtimes.includes("claude") && !claudeVersion) throw new Error("eval-claude-version-invalid");
+  const isolatedClaude = runtimes.includes("claude")
+    ? createClaudeEvalIsolation(options.runRoot, options.claudeExecutable, []) : null;
   const codexVersion = runtimes.includes("codex")
     ? await version(commands, options.codexExecutable, options.runRoot, "codex", deadline, options.signal) : null;
   const claudeOutput = join(options.runRoot, "claude");
+  const claudeTemp = join(options.runRoot, "claude-temp");
   const codexOutput = join(options.runRoot, "codex");
-  if (runtimes.includes("claude") && partition.ordinary.length) mkdirSync(claudeOutput);
+  const sandboxOwnerUid = commands.sandboxOwnerUid ?? process.getuid?.();
+  // Made before the launch, so no sandbox of this run can be older than it.
+  let claudeSandboxFloorMs = Number.POSITIVE_INFINITY;
+  let claudeKeptFolders: ClaudeKeptFolders = { reported: 0, removed: 0, remaining: [] };
+  if (runtimes.includes("claude") && partition.ordinary.length) {
+    mkdirSync(claudeOutput);
+    mkdirSync(claudeTemp, { mode: 0o700 });
+    claudeSandboxFloorMs = createdMs(lstatSync(claudeTemp));
+  }
   const claudeJson = join(claudeOutput, "result.json");
   const claudeEvalDir = runtimes.includes("claude") && partition.ordinary.length
     ? stageFocusedClaudeEvalCases(snapshot.vibeDir, partition.ordinary) : null;
-  // The case manifests load vibe and its sibling closedloop-core snapshot. Use
-  // their shared parent as the containment root while selecting vibe's suite.
+  // The exact plugin set the staged suite must load: vibe and its dependency closure.
+  const claudePlugins = claudeEvalDir ? evalPluginClosure(dirname(snapshot.vibeDir), "vibe") : [];
+  // The staged case manifests load vibe and its dependency closure, all
+  // siblings in the snapshot's one plugins folder. That folder is the
+  // containment root while selecting vibe's suite.
   const concurrency = options.concurrency ?? EVAL_POLICY.concurrency;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
     throw new Error("eval-concurrency-invalid");
@@ -270,19 +656,30 @@ export async function runLocalEvals(options: LocalEvalOptions,
     "--judge-model", EVAL_POLICY.claudeJudgeModel,
     "--runs", "1", "--threshold", "1", "--concurrency", String(concurrency), "--scaffold",
     // The operator grant only unlocks gated tools that each case also declares.
-    "--allow-tools", "Bash", "Write", "Edit", "--trust-plugin", "--no-publish"];
+    "--allow-tools", "Bash", "Write", "Edit", "--trust-plugin", "--no-publish", "--keep-temp"];
   // The native runner documents these isolated Python dependencies. Provision
   // them through uv instead of relying on the developer's system Python.
-  const codexArgs = ["run", "--with", "Pillow==12.3.0", "--with", "PyYAML", "python",
-    codexEvalRunnerPath(), "--plugin", snapshot.vibeDir,
-    "--source-sha", options.pluginSha, "--output", codexOutput, "--codex-bin",
-    options.codexExecutable, "--concurrency", String(EVAL_POLICY.codexConcurrency), "--max-seconds",
-    String(codexEvalBudgetSeconds(Math.max(1, partition.ordinary.length))), "--model", EVAL_POLICY.codexModel,
-    "--grader-model", EVAL_POLICY.codexJudgeModel];
-  if (options.deterministicOnly) codexArgs.push("--deterministic-only");
-  for (const id of partition.ordinary) codexArgs.push("--case", codexCaseId(id));
+  const codexGroups = (Object.entries(splitCodexArms(snapshot.vibeDir, partition.ordinary)) as
+    Array<[CodexArm, string[]]>).filter(([, ids]) => ids.length).map(([arm, ids]): CodexArmRun => {
+    const output = arm === "provider" ? codexOutput : `${codexOutput}-${arm}`;
+    const args = ["run", "--with", "Pillow==12.3.0", "--with", "PyYAML", "python",
+      codexEvalRunnerPath(), "--plugin", snapshot.vibeDir,
+      "--source-sha", options.pluginSha, "--output", output, "--codex-bin",
+      options.codexExecutable, "--concurrency", String(EVAL_POLICY.codexConcurrency), "--max-seconds",
+      String(codexEvalBudgetSeconds(ids.length)), "--model", EVAL_POLICY.codexModel,
+      "--grader-model", EVAL_POLICY.codexJudgeModel, "--arm", arm];
+    if (options.deterministicOnly) args.push("--deterministic-only");
+    for (const id of ids) args.push("--case", codexCaseId(id));
+    return { arm, ids, output, args, process: null };
+  });
+  const vibeVersion = manifestVersion(snapshot.vibeDir);
+  const coreVersion = manifestVersion(snapshot.coreDir);
+  const wordingCases = wordingCaseIds(snapshot.vibeDir, partition.ordinary);
+  // The provider arm installs the ClosedLoop build as vibe, the generic arm installs plugins/vibe.
+  const skillShaFor = (arm: CodexArm) => createHash("sha256").update(readFileSync(join(
+    arm === "provider" ? providerVibeDir(snapshot) : snapshot.vibeDir, "skills/vibe/SKILL.md"))).digest("hex");
+  const ordinaryRecords: EvalRuntimeRecord[] = [];
   let claudeProcess: { status: number; stdout: string; stderr: string } | null = null;
-  let codexProcess: { status: number; stdout: string; stderr: string } | null = null;
   const siblings = new AbortController();
   const forwardAbort = () => siblings.abort();
   options.signal?.addEventListener("abort", forwardAbort, { once: true });
@@ -290,47 +687,95 @@ export async function runLocalEvals(options: LocalEvalOptions,
   try {
     const launches = [
       runtimes.includes("claude") && partition.ordinary.length
-        ? commands.run(options.claudeExecutable, claudeArgs, options.runRoot,
-          { deadline, signal: siblings.signal }) : Promise.resolve(null),
-      runtimes.includes("codex") && partition.ordinary.length
-        ? commands.run(options.uvExecutable, codexArgs, options.runRoot,
-          { deadline, signal: siblings.signal }) : Promise.resolve(null),
+        ? commands.run(isolatedClaude!.executable, claudeArgs, options.runRoot,
+          { deadline, signal: siblings.signal,
+            env: { TMPDIR: claudeTemp, TMP: claudeTemp, TEMP: claudeTemp } }) : Promise.resolve(null),
+      runtimes.includes("codex") && codexGroups.length
+        ? (async () => {
+          // One runner invocation per arm: run.py refuses a case its --arm does not run.
+          for (const group of codexGroups) {
+            group.process = await commands.run(options.uvExecutable, group.args, options.runRoot,
+              { deadline, signal: siblings.signal });
+          }
+          return null;
+        })() : Promise.resolve(null),
     ].map((launch) => launch.catch((error: unknown) => {
       siblings.abort();
       throw error;
     }));
     const settled = await Promise.allSettled(launches);
+    // A process that finished keeps its result when its sibling was rejected,
+    // so the cleanup below still removes and counts the sandboxes it kept.
+    [claudeProcess] = settled.map((item) =>
+      item.status === "fulfilled" ? item.value : null);
     const failure = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
     if (failure) throw failure.reason;
-    [claudeProcess, codexProcess] = settled.map((item) =>
-      (item as PromiseFulfilledResult<{ status: number; stdout: string; stderr: string } | null>).value);
+    if (claudeProcess) writeProcessLog(join(options.runRoot, "claude-process.log"), claudeProcess);
+    for (const group of codexGroups) {
+      if (group.process) writeProcessLog(join(options.runRoot,
+        group.arm === "provider" ? "codex-process.log" : `codex-${group.arm}-process.log`), group.process);
+    }
+    if (claudeProcess && claudeVersion) {
+      let claudeNative: unknown;
+      const expected = {
+        version: vibeVersion, coreVersion, cliVersion: claudeVersion,
+        vibePath: snapshot.vibeDir, corePath: snapshot.coreDir,
+        model: EVAL_POLICY.claudeModel, runs: 1, plugins: claudePlugins,
+      };
+      const nativeRecord = record("claude", claudeProcess.status, () => {
+        claudeNative = json(claudeJson);
+        return collectClaudeEval(claudeNative, partition.ordinary, expected);
+      });
+      if (nativeRecord.invalidReason || !nativeRecord.result) {
+        const line = isClaudeNativeFailure(nativeRecord.invalidReason ?? "") && retainedClaudeFailureEvidenceLine(options.runRoot);
+        if (line) options.onClaudeFailureEvidence?.(line);
+        ordinaryRecords.push(nativeRecord);
+      } else {
+        try {
+          const mapped = hasMappedReplyCheckers(partition.ordinary);
+          const rejectedReplies: PrivateReplyRejection[] = [];
+          const replies = commands.providesClaudeTraceArtifacts || mapped
+            ? preserveClaudeReplies(claudeNative, claudeOutput, partition.ordinary, claudeTemp,
+              provenClaudeKeptRoots(claudeProcess.stderr, claudeSandboxFloorMs, sandboxOwnerUid),
+              (caseId) => evalCaseInputText(snapshot.vibeDir, caseId), rejectedReplies)
+            : new Map<string, string>();
+          if (!mapped) {
+            ordinaryRecords.push(failPrivateReplyCases(nativeRecord, rejectedReplies));
+          } else {
+            const overridden = applyClaudeReplyCheckers(claudeNative, partition.ordinary, replies);
+            const semantic = collectClaudeEval(overridden.raw, partition.ordinary, expected);
+            ordinaryRecords.push(failPrivateReplyCases(
+              deterministicClaudeRecord(nativeRecord, semantic, overridden), rejectedReplies));
+          }
+        } catch (error) {
+          ordinaryRecords.push({ runtime: "claude", exitCode: claudeProcess.status, result: null,
+            invalidReason: stableEvalFailureReason(error, "claude") });
+        }
+      }
+    }
+    if (codexVersion && codexGroups.length && codexGroups.every((group) => group.process)) {
+      ordinaryRecords.push(mergeCodexArmRecords(codexGroups.map((group) =>
+        record("codex", group.process!.status, () => collectCodexEval(
+          json(join(group.output, "results.json")), group.ids, {
+            sourceSha: options.pluginSha, skillSha: skillShaFor(group.arm), version: vibeVersion,
+            cliVersion: codexVersion, vibePath: snapshot.vibeDir,
+            deterministicOnly: options.deterministicOnly ?? false, model: EVAL_POLICY.codexModel,
+            graderModel: EVAL_POLICY.codexJudgeModel,
+            wordingCases: wordingCases.filter((id) => group.ids.includes(id)),
+          }))), partition.ordinary));
+    }
   } finally {
     options.signal?.removeEventListener("abort", forwardAbort);
     // The Python runner also removes this copy in its finally block. The
     // parent independently removes it so an interrupt cannot retain a credential file.
-    rmSync(join(codexOutput, "home/auth.json"), { force: true });
+    for (const group of codexGroups) rmSync(join(group.output, "home/auth.json"), { force: true });
+    rmSync(claudeTemp, { recursive: true, force: true });
+    // Only folders this run's own process reported and this run can prove,
+    // never a sweep of the shared temp parent.
+    claudeKeptFolders = removeClaudeKeptRoots(claudeProcess?.stderr ?? "", claudeSandboxFloorMs,
+      sandboxOwnerUid);
+    options.onClaudeKeptFolders?.(claudeKeptFolders);
   }
-  if (claudeProcess) writeProcessLog(join(options.runRoot, "claude-process.log"), claudeProcess);
-  if (codexProcess) writeProcessLog(join(options.runRoot, "codex-process.log"), codexProcess);
-
-  const vibeVersion = manifestVersion(snapshot.vibeDir);
-  const coreVersion = manifestVersion(snapshot.coreDir);
-  const wordingCases = wordingCaseIds(snapshot.vibeDir, partition.ordinary);
-  const skillSha = createHash("sha256").update(
-    readFileSync(join(snapshot.vibeDir, "skills/vibe/SKILL.md"))).digest("hex");
-  const ordinaryRecords: EvalRuntimeRecord[] = [];
-  if (claudeProcess && claudeVersion) ordinaryRecords.push(
-    record("claude", claudeProcess.status, () => collectClaudeEval(json(claudeJson), partition.ordinary, {
-      version: vibeVersion, coreVersion, cliVersion: claudeVersion,
-      vibePath: snapshot.vibeDir, corePath: snapshot.coreDir,
-      model: EVAL_POLICY.claudeModel, runs: 1,
-    })));
-  if (codexProcess && codexVersion) ordinaryRecords.push(record("codex", codexProcess.status, () => collectCodexEval(
-      json(join(codexOutput, "results.json")), partition.ordinary, {
-        sourceSha: options.pluginSha, skillSha, version: vibeVersion, cliVersion: codexVersion,
-        vibePath: snapshot.vibeDir, deterministicOnly: options.deterministicOnly ?? false,
-        model: EVAL_POLICY.codexModel, graderModel: EVAL_POLICY.codexJudgeModel, wordingCases,
-      })));
   const statefulSuites = partition.stateful.length ? await (options.statefulRunner ??
     new SystemUpgradeResumeRunner()).run({ repo: options.repo, pluginSha: options.pluginSha,
       currentSnapshot: snapshot,
@@ -343,7 +788,11 @@ export async function runLocalEvals(options: LocalEvalOptions,
     const stateful = statefulSuites[runtime] ?? null;
     if (stateful) {
       const invalidReason = statefulInfrastructureInvalidReason(stateful);
-      if (invalidReason) return { runtime, exitCode: 1, result: null, invalidReason };
+      if (invalidReason) {
+        const merged = mergeEvalSuiteResults(ordinary?.result ?? null, stateful, selected);
+        if (!merged) return { runtime, exitCode: 1, result: null, invalidReason };
+        return { runtime, exitCode: 1, result: merged, invalidReason };
+      }
     }
     const merged = mergeEvalSuiteResults(ordinary?.result ?? null, stateful, selected);
     if (!merged) return { runtime, exitCode: 1, result: null,
@@ -359,14 +808,60 @@ export async function runLocalEvals(options: LocalEvalOptions,
   const reportFile = join(options.outputDir, `${stem}.md`);
   writeFileSync(jsonFile, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
   writeFileSync(reportFile, buildLocalEvalReport(result), { flag: "wx" });
-  return { result, jsonFile, reportFile };
+  return { result, jsonFile, reportFile, claudeKeptFolders };
+}
+
+/** Run both clean checkouts with the same per-runtime selection and retain every paired observation. */
+export async function runLocalEvalComparison(options: LocalEvalOptions,
+  baselineRepo: string, repeats?: number, run: typeof runLocalEvals = runLocalEvals): Promise<string> {
+  if (existsSync(options.runRoot)) throw new Error("eval-run-root-exists");
+  const baselineSha = spawnSync("git", ["-C", baselineRepo, "rev-parse", "HEAD^{commit}"],
+    { encoding: "utf8" }).stdout?.trim();
+  if (!baselineSha || !/^[a-f0-9]{40}$/.test(baselineSha)) throw new Error("eval-comparison-baseline-invalid");
+  const catalog = (repo: string) => evalCaseCatalog(join(repo, "plugins/vibe")).map(({ id }) => id);
+  const baselineCases = new Set(catalog(baselineRepo));
+  const candidateCases = catalog(options.repo);
+  const paired = candidateCases.filter((id) => baselineCases.has(id));
+  const selected = options.selectedCases?.length ? options.selectedCases : paired;
+  if (!selected.length || selected.some((id) => !paired.includes(id))) throw new Error("eval-comparison-selection-invalid");
+  const deadline = options.deadline ?? Date.now() + 3 * 60 * 60_000;
+  const evidence = [];
+  for (const runtime of options.runtimes ?? ["claude", "codex"]) {
+    const waves: ComparisonWave[] = [];
+    const artifacts: Array<{ baseline: string; candidate: string }> = [];
+    for (let ids = nextComparisonIds(waves, selected, repeats); ids.length;
+      ids = nextComparisonIds(waves, selected, repeats)) {
+      const runArm = (label: string, repo: string, pluginSha: string) => {
+        const suffix = [runtime, `wave-${waves.length + 1}`, label];
+        return run({ ...options, repo, pluginSha, deadline, runtimes: [runtime], selectedCases: ids,
+          runRoot: join(options.runRoot, ...suffix), outputDir: join(options.outputDir, ...suffix) });
+      };
+      const baseline = await runArm("baseline", baselineRepo, baselineSha);
+      const candidate = await runArm("candidate", options.repo, options.pluginSha);
+      const outcomes = (result: LocalEvalResult): Record<string, boolean> => {
+        const row = result.runtimes.find((item) => item.runtime === runtime);
+        return Object.fromEntries(row?.invalidReason ? [] : row?.result?.cases
+          .filter((item) => item.unavailableReason === undefined)
+          .map((item) => [item.id, item.passed]) ?? []);
+      };
+      waves.push({ baseline: outcomes(baseline.result), candidate: outcomes(candidate.result) });
+      artifacts.push({ baseline: baseline.jsonFile, candidate: candidate.jsonFile });
+    }
+    evidence.push({ runtime, waves, artifacts, verdicts: comparisonVerdicts(waves) });
+  }
+  const file = join(options.runRoot, "comparison.json");
+  writeFileSync(file, `${JSON.stringify({ baselineSha, candidateSha: options.pluginSha, evidence }, null, 2)}\n`,
+    { flag: "wx", mode: 0o600 });
+  return file;
 }
 
 /** Select retryable case failures while excluding invalid infrastructure runtimes. */
 export function failedCases(result: LocalEvalResult, runtime: EvalRuntime): string[] {
   const record = result.runtimes.find((item) => item.runtime === runtime);
   if (record?.invalidReason) return [];
-  return [...new Set(record?.result?.cases.filter((item) => !item.passed).map((item) => item.id) ??
+  return [...new Set(record?.result?.cases
+    .filter((item) => !item.passed && item.unavailableReason === undefined)
+    .map((item) => item.id) ??
     result.selectedCases)].sort();
 }
 
@@ -383,6 +878,7 @@ export function confirmedNightlyRegressions(lastGreen: EvalBaselineArtifact,
     return (["claude", "codex"] as const).flatMap((runtime): NightlyRegressionCase[] => {
       const before = previous.outcomes[runtime];
       const after = next.outcomes[runtime];
+      if (after?.latestAvailability?.status === "unavailable") return [];
       const beforeLast = before?.recentNightlyOutcomes.at(-1);
       const afterLast = after?.recentNightlyOutcomes.at(-1);
       if (!before?.reliable || beforeLast?.passes !== beforeLast?.runs ||
@@ -400,10 +896,22 @@ export function deterministicNightlyFailures(current: EvalBaselineArtifact): Nig
   return current.cases.flatMap((item) => item.deterministic === true
     ? (["claude", "codex"] as const).flatMap((runtime): NightlyRegressionCase[] => {
       const last = item.outcomes[runtime]?.recentNightlyOutcomes.at(-1);
+      if (item.outcomes[runtime]?.latestAvailability?.status === "unavailable") return [];
       return last && last.passes < last.runs && !quarantined.has(`${runtime}:${item.id}`)
         ? [{ runtime, case: item.id }] : [];
     }) : []).sort((left, right) => `${left.runtime}:${left.case}`
     .localeCompare(`${right.runtime}:${right.case}`));
+}
+
+/** Current nightly cases that could not run because their harness premise was unavailable. */
+export function unavailableNightlyCases(current: EvalBaselineArtifact): Array<{
+  runtime: EvalRuntime; case: string; reason: string;
+}> {
+  return current.cases.flatMap((item) => (["claude", "codex"] as const).flatMap((runtime) => {
+    const availability = item.outcomes[runtime]?.latestAvailability;
+    return availability?.status === "unavailable"
+      ? [{ runtime, case: item.id, reason: availability.reason }] : [];
+  })).sort((left, right) => `${left.runtime}:${left.case}`.localeCompare(`${right.runtime}:${right.case}`));
 }
 
 interface RegressionDeliveryRecord {
@@ -566,8 +1074,10 @@ export async function deliverPendingRegressionReports(store: string,
 export async function runT2Evals(input: Omit<LocalEvalOptions, "selectedCases" | "deterministicOnly" |
   "snapshotMode" | "runtimes"> & { ghExecutable: string },
 commands: EvalCommands = new SystemEvalCommands(),
-reporter?: NightlyRegressionReporter): Promise<{
+reporter?: NightlyRegressionReporter,
+writeOutput: (text: string) => unknown = (text) => process.stdout.write(text)): Promise<{
     result: EvalBaselineArtifact; jsonFile: string; skipped: boolean;
+    claudeKeptFolders: ClaudeKeptFolders;
     regressionReportFile: string | null;
     lineageReset: boolean;
     lineageReason: string | null;
@@ -618,6 +1128,7 @@ reporter?: NightlyRegressionReporter): Promise<{
           ghExecutable: input.ghExecutable }, deliveryReporter);
       }
       return { result: reconciled, jsonFile, skipped: true,
+        claudeKeptFolders: { reported: 0, removed: 0, remaining: [] },
         regressionReportFile: null, lineageReset: false, lineageReason: null };
     }
   }
@@ -626,30 +1137,51 @@ reporter?: NightlyRegressionReporter): Promise<{
     { encoding: "utf8" }).stdout.trim();
   if (!/^[a-f0-9]{40}$/.test(pluginTreeSha)) throw new Error("eval-t2-tree-invalid");
   const previous = currentModels ? existing?.artifact : undefined;
-  const initial = (await runLocalEvals({ ...input, runRoot: join(input.runRoot, "run-1"),
-    deterministicOnly: false, snapshotMode: "head", runtimes: ["claude", "codex"],
-    concurrency: EVAL_POLICY.concurrency }, commands)).result;
-  const results: LocalEvalResult[] = [initial];
-  const pending = new Map<EvalRuntime, string[]>((['claude', 'codex'] as EvalRuntime[]).map((runtime) =>
-    [runtime, failedCases(initial, runtime)]));
-  for (let wave = 0; wave < EVAL_POLICY.failureReruns &&
-      [...pending.values()].some((ids) => ids.length > 0); wave += 1) {
-    const launches = (["claude", "codex"] as const).flatMap((runtime) => {
-      const selected = pending.get(runtime) ?? [];
-      return selected.length ? [runLocalEvals({ ...input,
-        runRoot: join(input.runRoot, `retry-${wave + 1}-${runtime}`), selectedCases: selected,
-        deterministicOnly: false, snapshotMode: "head", runtimes: [runtime],
-        concurrency: EVAL_POLICY.concurrency }, commands).then((output) => ({ runtime,
-        result: output.result }))] : [];
-    });
-    const reruns = await Promise.all(launches);
-    for (const rerun of reruns) {
-      results.push(rerun.result);
-      pending.set(rerun.runtime, failedCases(rerun.result, rerun.runtime));
+  const results: LocalEvalResult[] = [];
+  // Each run reports its kept sandboxes here, so a run that throws is still counted.
+  const keptByRun: ClaudeKeptFolders[] = [];
+  const runInput = { ...input, onClaudeFailureEvidence: (line: string) => writeOutput(`${line}\n`),
+    onClaudeKeptFolders: (kept: ClaudeKeptFolders) => { keptByRun.push(kept); } };
+  let claudeKeptFolders: ClaudeKeptFolders = sumClaudeKeptFolders([]);
+  try {
+    const initial = (await runLocalEvals({ ...runInput, runRoot: join(input.runRoot, "run-1"),
+      deterministicOnly: false, snapshotMode: "head", runtimes: ["claude", "codex"],
+      concurrency: EVAL_POLICY.concurrency }, commands)).result;
+    results.push(initial);
+    const pending = new Map<EvalRuntime, string[]>((['claude', 'codex'] as EvalRuntime[]).map((runtime) =>
+      [runtime, failedCases(initial, runtime)]));
+    for (let wave = 0; wave < EVAL_POLICY.failureReruns &&
+        [...pending.values()].some((ids) => ids.length > 0); wave += 1) {
+      const launches = (["claude", "codex"] as const).flatMap((runtime) => {
+        const selected = pending.get(runtime) ?? [];
+        return selected.length ? [runLocalEvals({ ...runInput,
+          runRoot: join(input.runRoot, `retry-${wave + 1}-${runtime}`), selectedCases: selected,
+          deterministicOnly: false, snapshotMode: "head", runtimes: [runtime],
+          concurrency: EVAL_POLICY.concurrency }, commands).then((output) => ({ runtime,
+          result: output.result }))] : [];
+      });
+      // Wait for every retry before failing, so a Claude retry still running
+      // when its sibling is rejected has its kept sandboxes counted.
+      const reruns = await Promise.allSettled(launches);
+      const rejected = reruns.find((item): item is PromiseRejectedResult => item.status === "rejected");
+      if (rejected) throw rejected.reason;
+      for (const rerun of reruns) {
+        if (rerun.status !== "fulfilled") continue;
+        results.push(rerun.value.result);
+        pending.set(rerun.value.runtime, failedCases(rerun.value.result, rerun.value.runtime));
+      }
     }
+  } finally {
+    // Printed once, before the baseline is built and also when a run threw.
+    claudeKeptFolders = sumClaudeKeptFolders(keptByRun);
+    for (const line of keptSandboxLogLines(claudeKeptFolders)) writeOutput(`${line}\n`);
   }
   requireCleanT2Snapshot(input.repo, input.pluginSha);
   const result = buildEvalBaseline({ results, catalog, pluginVersion, pluginTreeSha, previous });
+  for (const unavailable of unavailableNightlyCases(result)) {
+    process.stdout.write(`VIBE_NIGHTLY_CASE_UNAVAILABLE runtime=${unavailable.runtime} ` +
+      `case=${unavailable.case} reason=${unavailable.reason}\n`);
+  }
   const lastGreen = existing && currentModels ? resolveLastGreenEvalBaseline(input.outputDir) : null;
   const regressions = [...new Map([
     ...(lastGreen ? confirmedNightlyRegressions(lastGreen, result) : []),
@@ -668,12 +1200,23 @@ reporter?: NightlyRegressionReporter): Promise<{
   const jsonFile = join(input.outputDir, evalBaselineFileName(result));
   const regressionReportFile = regressions.length || quarantineStatus.expired.length
     ? join(input.outputDir, `eval-t2-regression-${input.pluginSha.slice(0, 12)}.json`) : null;
-  return { result, jsonFile, skipped: false, regressionReportFile,
+  return { result, jsonFile, skipped: false, claudeKeptFolders, regressionReportFile,
     lineageReset: !currentModels,
     lineageReason: currentModels ? null :
       `model-policy-changed:` +
       `claude=${existing?.artifact.models.claude ?? "none"}/${EVAL_POLICY.claudeModel},` +
       `claudeJudge=${existing?.artifact.models.claudeJudge ?? "none"}/${EVAL_POLICY.claudeJudgeModel},` +
-      `codex=${existing?.artifact.models.codex ?? "none"}/${EVAL_POLICY.codexModel},` +
+      `codex=${existing?.artifact.models.codex ?? "none"}/${result.models.codex},` +
       `codexJudge=${existing?.artifact.models.codexJudge ?? "none"}/${EVAL_POLICY.codexJudgeModel}` };
+}
+
+/** Join the Codex arms' records into the one record the runtime reports; any invalid arm invalidates it. */
+function mergeCodexArmRecords(records: EvalRuntimeRecord[], ordinary: string[]): EvalRuntimeRecord {
+  const invalid = records.find((item) => item.invalidReason || !item.result);
+  if (invalid) return invalid;
+  const merged = records.map((item) => item.result!).reduce<EvalSuiteResult | null>((left, right) =>
+    left ? mergeEvalSuiteResults(left, right, [...left.cases, ...right.cases].map((item) => item.id)) : right,
+  null)!;
+  if (merged.cases.length !== ordinary.length) throw new Error("eval-codex-arm-coverage-mismatch");
+  return { runtime: "codex", exitCode: merged.failed === 0 ? 0 : 1, result: merged, invalidReason: null };
 }

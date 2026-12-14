@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
+from skill_split import read
+
 
 AGENTS = Path(__file__).resolve().parents[2] / "agents"
+# The optional provider's references: text moved out of vibe that a provider-bound session still follows.
+PROVIDER_REFERENCES = (Path(__file__).resolve().parents[3] / "vibe-closedloop-provider" / "skills" / "closedloop-provider"
+                       / "references")
 
+# The ClosedLoop provider's data (`provider.json` `data`): the recipes and rules its repository's contracts pin.
+PROVIDER_DATA = json.loads((PROVIDER_REFERENCES.parents[2] / "provider.json").read_text(encoding="utf-8"))["data"]
 
 def flat(text: str) -> str:
     """`text` with every run of whitespace collapsed to one space."""
@@ -40,22 +48,45 @@ def paragraph(text: str, marker: str) -> str:
 
 
 def agent(name: str) -> str:
-    """The raw text of the vibe agent definition `name`."""
-    return (AGENTS / f"{name}.md").read_text()
+    """The text of the vibe agent definition `name` as the ClosedLoop vibe carries it (skill_split.read)."""
+    return read(AGENTS / f"{name}.md")
 
 
 def hook_guard_routed(plugin: Path, event: str, guard: str, tool: str | None = None) -> bool:
-    """Whether hooks.json's one `event` command runs `guard` (for `tool`, when given, through its matcher and route)."""
-    entries = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"][event]
-    commands = [(entry.get("matcher", ""), hook["command"]) for entry in entries for hook in entry["hooks"]]
+    """Whether the registered core dispatcher reaches Vibe's guard for the event and optional tool.
+
+    Core registers one generic command per event. Vibe's runtime owns the event handler and tool routes.
+    """
+    core_hooks = plugin.parent / "vibe-core" / "hooks"
+    entries = json.loads((core_hooks / "hooks.json").read_text())["hooks"].get(event, [])
+    commands = [(entry.get("matcher"), hook) for entry in entries for hook in entry["hooks"]]
     if len(commands) != 1:
         return False
-    matcher, command = commands[0]
-    script = re.search(r"hooks/([\w.-]+\.mjs)", command)
-    if script is None or (tool is not None and tool not in matcher.split("|")):
+    matcher, hook = commands[0]
+    if tool is not None and matcher not in (None, "", "*") and tool not in matcher.split("|"):
         return False
-    source = (plugin / "hooks" / script.group(1)).read_text()
+    if hook != {"type": "command", "command": f'node "${{CLAUDE_PLUGIN_ROOT}}/hooks/dispatch.mjs" {event}'}:
+        return False
+    if "await runEvent(process.argv[2]);" not in (core_hooks / "dispatch.mjs").read_text():
+        return False
+    runtime = (plugin / "hooks" / "runtime.mjs").read_text()
+    handler = re.search(rf'^\s*{re.escape(event)}:.*?import\("\./([\w.-]+\.mjs)"\)', runtime, re.MULTILINE)
+    if handler is None:
+        return False
+    source = (plugin / "hooks" / handler.group(1)).read_text()
     if tool is None:
         return f'name: "{guard}"' in source
     route = re.search(rf"\b{re.escape(tool)}: Object\.freeze\(\[(.*?)\]\)", source, re.DOTALL)
     return route is not None and f'name: "{guard}"' in route.group(1)
+
+
+def bound_provider_env(home: Path) -> dict[str, str]:
+    """The environment of a script run as a chat the ClosedLoop provider is bound to, under the throwaway `home`."""
+    chat = "fixture-chat"
+    records = home / ".codex" / "vibe" / "plugin-version"
+    records.mkdir(parents=True, exist_ok=True)
+    binding = {"state": "bound", "name": "vibe-closedloop-provider",
+               "root": str(PROVIDER_REFERENCES.parents[2]),
+               "capabilities": ["tickets", "plans", "graph", "memory", "recipes"]}
+    (records / f"{chat}.json").write_text(json.dumps({"conversation": chat, "status": "current", "provider": binding}))
+    return {**os.environ, "HOME": str(home), "CLAUDE_CODE_SESSION_ID": chat, "CODEX_THREAD_ID": ""}

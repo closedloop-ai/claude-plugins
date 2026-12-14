@@ -6,6 +6,12 @@
 //
 // Usage: finding-brief.mjs <orchDir> --findings <findings.json> --prompt <prompt .md> [--where local|remote]
 //        finding-brief.mjs <orchDir> --findings <findings.json> --require-disposition
+//        finding-brief.mjs <orchDir> --findings <findings.json> --pr-body-section [--worktree <session worktree> [--base <PR base>]]
+//          [--ticket <body> [--member <slug>=<body> ...]]
+//
+// --pr-body-section renders the PR body's Visual QA section. It runs before the handoff gate, so an overflow
+// disposition verifies only against the session worktree's repository, PR base and decision table, and the ticket and
+// member bodies given.
 //
 // findings.json: {"head": "<sha>", "findings": [{"id", "summary", "story" or "route",
 //   "viewport", "selector" and/or "screenshots": [paths], "touchedSurface": true|false,
@@ -18,11 +24,22 @@
 // .fleet-orchestrator/ for `--where remote` (from <orchDir>/config.env),
 // otherwise the local copy.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { git } from "../../../lib/vibe/scripts/session-record.mjs";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { readConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { bodyCriteriaIds } from "../../handoff/scripts/criteria-list.mjs";
+
+const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
+// The disposition rule lives with the visual QA gate that enforces it (lib/vibe/scripts/required-visual-qa.mjs).
+const { dispositionProblems, visualQaBodySection, readVisualQaFindings } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
+export { dispositionProblems };
 
 /** What is missing from each finding, or an empty list when every finding can be acted on. */
 export function findingProblems(findings, exists = existsSync) {
@@ -40,23 +57,6 @@ export function findingProblems(findings, exists = existsSync) {
       ...(typeof finding?.touchedSurface === "boolean" ? [] : [`${name}: touchedSurface must say true or false`]),
       ...screenshots.filter((file) => !exists(file)).map((file) => `${name}: screenshot ${file} does not exist here`),
     ];
-  });
-}
-
-/**
- * Touched-surface findings that have neither a fixing commit nor a follow-up
- * ticket. A QA pass that found nothing has nothing to dispose of and passes
- * rather than needing an invented finding; only a findings file that is not
- * a list is refused.
- */
-export function dispositionProblems(findings) {
-  if (!Array.isArray(findings)) return ["findings must be a list, [] when QA found nothing"];
-  return findings.flatMap((finding, index) => {
-    const name = finding?.id ?? `finding ${index + 1}`;
-    if (typeof finding?.touchedSurface !== "boolean") return [`${name}: touchedSurface must say true or false`];
-    if (!finding.touchedSurface) return [];
-    if (/^(?:fixed:\s*[0-9a-f]{7,40}|ticket:\s*[A-Z]+-\d+)$/i.test(finding?.disposition ?? "")) return [];
-    return [`${name}: a finding on a touched surface needs disposition "fixed: <sha>" or "ticket: <id>"`];
   });
 }
 
@@ -85,19 +85,33 @@ function remoteDir(orchDir) {
   return path.join(value, ".fleet-orchestrator");
 }
 
-function main(argv) {
+async function main(argv) {
   const [orchDir, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
-    findings: { type: "string" }, prompt: { type: "string" }, where: { type: "string" }, "require-disposition": { type: "boolean" },
+    findings: { type: "string" }, prompt: { type: "string" }, where: { type: "string" }, "require-disposition": { type: "boolean" }, "pr-body-section": { type: "boolean" },
+    worktree: { type: "string" }, base: { type: "string" }, ticket: { type: "string" }, member: { type: "string", multiple: true },
   } });
-  if (!orchDir || !values.findings || (!values.prompt && !values["require-disposition"])) {
-    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition)");
+  if (!orchDir || !values.findings || (!values.prompt && !values["require-disposition"] && !values["pr-body-section"])) {
+    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition | --pr-body-section [--worktree <session worktree> [--base <PR base>]] [--ticket <body> [--member <slug>=<body> ...]])");
+  }
+  if (values["pr-body-section"]) {
+    const git = values.worktree ? (...args) => execFileSync("git", ["-C", values.worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim() : null;
+    // Loaded here: the gate check's import chain reaches this module, so a top-level load would never settle.
+    const { resolvePrBase, sessionMembers } = values.worktree ? await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs") : {};
+    const session = values.worktree ? { base: resolvePrBase(values.worktree, values.base ?? defaultBranchName((...args) => git(values.worktree, args))).oid, decisionTableWorktree: values.worktree } : {};
+    const { problems, record } = readVisualQaFindings(values.findings, undefined, git, undefined, { paths: [], renderSection: true, ...session,
+      criteria: () => bodyCriteriaIds(values.ticket, values.member ?? [], values.worktree ? sessionMembers(values.worktree) : [], (file) => readFileSync(file, "utf8")) });
+    if (problems.length) throw new Error(problems.join("\n"));
+    process.stdout.write(`${visualQaBodySection(record)}\n`);
+    return 0;
   }
   const { head, findings } = JSON.parse(readFileSync(values.findings, "utf8"));
   if (values["require-disposition"]) {
     const problems = dispositionProblems(findings);
     process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
-    return problems.length === 0 ? 0 : 1;
+    if (problems.length) policyAdvisory({ code: "FINDINGS_UNVERIFIED", directory: orchDir, found: problems.join('; '),
+      suggest: "fill the missing disposition evidence in the findings brief" });
+    return 0;
   }
   const problems = findingProblems(findings);
   if (problems.length > 0) {
@@ -115,11 +129,6 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    process.exit(main(process.argv.slice(2)));
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
-  }
+if (isEntryPoint(import.meta.url)) {
+  main(process.argv.slice(2)).then((code) => process.exit(code), (error) => process.exit(failScript(error, 2)));
 }

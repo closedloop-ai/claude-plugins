@@ -20,10 +20,11 @@ import {
   appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import {
-  classifyTurnError, connectViaProxy, daemonSocket, Failure, isEntryPoint, parseSession, readThreadState,
-} from './liveness.mjs';
-import { waitsForPerson } from '../../vibe/scripts/session-questions.mjs';
+import { waitsForPerson } from '../../vibe/scripts/question-wait-policy.mjs';
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { classifyTurnError, connectViaProxy, daemonSocket, Failure, parseSession, readThreadState } = await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
 
 export const DEFAULT_BACKOFF_SECONDS = [120, 300, 600];
 export const DEFAULT_RESTART_COOLDOWN_SECONDS = 1800;
@@ -184,6 +185,16 @@ export function endedSession(spec, stateDir) {
   }
 }
 
+/** A writer fleet-orchestrator runs with Claude Code (`claude-session.mjs`): the watcher reads it, recovery skips it. */
+export function claudeSession(spec, stateDir) {
+  if (spec.includes('=')) return false;
+  try {
+    return JSON.parse(readFileSync(`${stateDir}/${spec}.json`, 'utf8')).runtime === 'claude';
+  } catch {
+    return false;
+  }
+}
+
 export function savedOptions(spec, stateDir) {
   if (spec.includes('=')) return {};
   try {
@@ -246,7 +257,8 @@ export async function recoverPass({ stateDir, specs, config, connect, restart, n
     for (const spec of specs) {
       let session;
       try {
-        if (endedSession(spec, stateDir)) continue;
+        // A Claude writer's record names a Claude session, not an App Server thread; nothing here can resume it.
+        if (endedSession(spec, stateDir) || claudeSession(spec, stateDir)) continue;
         session = parseSession(spec, stateDir);
         const { thread, turn } = await readThreadState(client, session.threadId);
         sessions.push({ ...session, options: savedOptions(spec, stateDir), thread, turn });

@@ -9,11 +9,12 @@
 // The idea follows pstack's poteto-mode/scripts/worktree-audit.sh (MIT,
 // copyright 2026 Lauren Tan); this implementation is cl-sweep's own.
 
+import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 
 const TERMINAL_ROOT_EVENTS = new Set(['TERMINAL', 'ABANDONED']);
 const TEMP_PREFIXES = ['/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/'];
@@ -209,7 +210,7 @@ export function auditWorktrees(options) {
     let pr = null;
     if (options.gh !== false && worktree.branch) {
       try {
-        const rows = JSON.parse(run('gh', ['pr', 'list', '--head', worktree.branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url'], repoTop) || '[]');
+        const rows = capturedJson(run('gh', ['pr', 'list', '--head', worktree.branch, '--state', 'all', '--limit', '1', '--json', 'number,state,url'], repoTop) || '[]');
         pr = rows[0] ?? { state: 'NONE' };
       } catch {
         pr = { state: 'UNKNOWN' };
@@ -272,6 +273,6 @@ function main(argv) {
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isEntryPoint(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

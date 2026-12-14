@@ -127,8 +127,7 @@ active branch or PR. If separate PRs are already in flight, preserve their
 exact owners and ask for a concrete migration or boundary decision before new
 feature execution; never combine, close, or supersede them automatically.
 
-This also applies when both PRs belong to this sweep. A post-review-cutoff
-ticket that would port an unmerged predecessor's approved feature into a new
+This also applies when both PRs belong to this sweep. A ticket that would port an unmerged predecessor's approved feature into a new
 PR is a replacement of the delivery boundary, not a small independent fix.
 Use the [Cross-Ticket Replacement Gate](open-pr-lifecycle.md#cross-ticket-replacement-gate)
 before making that second ticket or plan executable. Record the original and
@@ -173,7 +172,7 @@ lease. For multi-member CLI owners, persist one private
 its sorted unique `members` contain each ticket's own generation, lease id, and
 lease-token hash. The runtime persists `featureOwnership` and verifies the
 manifest plus every current member lease at dispatch, callback/result handling,
-delivery, rebind, recovery, and replacement boundaries. A partial member-lease
+delivery, callback transfer, recovery, and replacement boundaries. A partial member-lease
 rotation invalidates the old feature scope. Complete the remaining per-ticket
 lease operations, write a new immutable manifest, and only then initialize the
 replacement owner.

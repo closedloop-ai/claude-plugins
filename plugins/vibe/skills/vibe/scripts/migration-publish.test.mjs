@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -49,7 +50,8 @@ test("the command reads only migrations added since the last push and the sessio
   git(checkout, ["add", "-A"], home.home);
   git(checkout, ["commit", "--quiet", "-m", "session"], home.home);
   const refused = runNode(SCRIPT, ["--worktree", checkout, "--since", since], home.home);
-  assert.equal(refused.status, 1);
+  assert.equal(refused.status, 0);
+  assertPolicyAdvisory(refused.stderr, "MIGRATION_EVIDENCE_UNVERIFIED", /migration/, /record the missing migration evidence/);
   assert.deepEqual(refused.json.migrations, [FOLDER]);
   assert.equal(refused.json.problems.length, 2);
   put("packages/database/__tests__/projection.test.ts", "test();\n");
@@ -94,6 +96,7 @@ test("a migration the branch got by merging main is main's, not the session's (I
   run(["add", "-A"]);
   run(["commit", "--quiet", "-m", "session migration"]);
   const own = runNode(SCRIPT, ["--worktree", checkout, "--since", since], home.home);
-  assert.equal(own.status, 1);
+  assert.equal(own.status, 0);
+  assertPolicyAdvisory(own.stderr, "MIGRATION_EVIDENCE_UNVERIFIED", /migration/, /record the missing migration evidence/);
   assert.deepEqual(own.json.migrations, [FOLDER], "the session's own migration still needs its test");
 });

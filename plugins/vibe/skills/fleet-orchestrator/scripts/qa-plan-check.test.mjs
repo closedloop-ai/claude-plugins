@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,27 +27,32 @@ test('agent-verified and e2e-covered checkpoints are the agent\'s; a human one n
     ['C2', 'agent'],
     ['C3', 'human'],
     ['C4', 'human'],
-    ['C5', 'refused'],
-    ['C6', 'refused'],
-    ['C7', 'refused'],
-    ['C8', 'refused'],
+    ['C5', 'unverified'],
+    ['C6', 'unverified'],
+    ['C7', 'unverified'],
+    ['C8', 'unverified'],
   ]);
   assert.match(verdict(found[4]).why, /compare its screenshot with the saved reference/);
 });
 
-test('the command exits 1 on a refused checkpoint and 0 for a plan with zero human checkpoints', (t) => {
+test('the command reports all unverified checkpoints and continues with the agent-covered ones', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'qa-plan-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const plan = path.join(dir, 'qa.md');
-  writeFileSync(plan, record([['C1', 'AGENT_VERIFIED: capture compared with the reference'], ['C2', 'whether the spacing looks right']]));
-  const refused = spawnSync(process.execPath, [path.join(HERE, 'qa-plan-check.mjs'), '--plan', plan], { encoding: 'utf8' });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stdout, /^REFUSED C2: a visual judgment is the agent's/m);
-  assert.match(refused.stdout, /human checkpoints: 0, refused: 1/);
+  writeFileSync(plan, record([["C1", "AGENT_VERIFIED: compared with the reference"],
+    ["C2", "whether the spacing looks right"], ["C3", "ask someone"], ["C4", ""], ["C5", "real device"]]));
+  const unverified = spawnSync(process.execPath, [path.join(HERE, "qa-plan-check.mjs"), "--plan", plan], { cwd: dir, env: { ...process.env, HOME: dir }, encoding: "utf8" });
+  // Missing routing is reported without stopping the QA workflow.
+  assert.equal(unverified.status, 0, unverified.stderr);
+  for (const finding of [/C2: a visual judgment/, /C3: no reason an agent cannot cover/, /C4: no Routing line/]) {
+    assertPolicyAdvisory(unverified.stderr, "QA_ROUTING_UNVERIFIED", finding, /record agent evidence or the human-only reason/);
+  }
+  assert.match(unverified.stdout, /^HUMAN C5: real device/m);
+  assert.match(unverified.stdout, /human checkpoints: 1, unverified: 3/);
   writeFileSync(plan, record([['C1', 'AGENT_VERIFIED: capture compared with the reference']]));
   const clean = spawnSync(process.execPath, [path.join(HERE, 'qa-plan-check.mjs'), '--plan', plan], { encoding: 'utf8' });
   assert.equal(clean.status, 0);
-  assert.equal(clean.stdout, 'human checkpoints: 0, refused: 0\n');
+  assert.equal(clean.stdout, 'human checkpoints: 0, unverified: 0\n');
 });
 
 test('every rollout, flag and rollback requirement is a cited QA checkpoint (a skipped PRD rollout gate)', () => {

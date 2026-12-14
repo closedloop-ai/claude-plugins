@@ -1,13 +1,16 @@
+import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { execFile, spawnSync } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { mcpToolIdentity, type Capability } from "./contracts.js";
+import { mcpToolIdentity, TRACKER_SERVICE, type Capability } from "./contracts.js";
+import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-tool-names.mjs";
+import { providerDataOr, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 
 /** A launch refused before or at worker start, carrying the one plain step a person can take when there is one. */
 export class LaunchPrecheckError extends Error {
-  constructor(readonly code: "CLAUDE_SIGN_IN_NEEDED" | "CLAUDE_CLI_MISSING" | "MCP_TOOLS_MISSING" | "MISSING_CAPABILITIES"
-    | "USAGE_LIMIT_REACHED" | "PROTECTED_PATH_HOOK_UNAVAILABLE",
+  constructor(readonly code: "CLAUDE_SIGN_IN_NEEDED" | "CLAUDE_CLI_MISSING" | "MCP_TOOLS_MISSING" | "MCP_STARTUP_TIMEOUT" | "MISSING_CAPABILITIES"
+    | "USAGE_LIMIT_REACHED" | "PROTECTED_PATH_HOOK_UNAVAILABLE" | "GUARDS_DISABLED",
     message: string, readonly personAction?: string) { super(message); }
 }
 
@@ -16,7 +19,13 @@ const MINIMUM_PROTECTED_HOOK_VERSION = [2, 1, 295] as const;
 function protectedHookPath(pluginRoot: string): string {
   const unavailable = (reason: string) => new LaunchPrecheckError("PROTECTED_PATH_HOOK_UNAVAILABLE",
     `The headless Claude writer's protected-path hook is unavailable: ${reason}`);
-  const hookPath = join(pluginRoot, "hooks", "protected-write-guard.mjs");
+  let hookPath: string;
+  try {
+    // The guard lives in this vibe's own hooks folder.
+    hookPath = join(realpathSync(pluginRoot), "hooks", "protected-write-guard.mjs");
+  } catch (error) {
+    throw unavailable(`vibe's plugin root is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+  }
   try {
     if (!lstatSync(hookPath).isFile() || realpathSync(hookPath) !== hookPath) {
       throw unavailable("the installed guard must be a regular file");
@@ -87,7 +96,7 @@ function checkClaudeSignInResult(stdout: string, error: Error | null): void {
     throw new LaunchPrecheckError("CLAUDE_CLI_MISSING", "The claude command is not on this shell's PATH");
   }
   let parsed: unknown;
-  try { parsed = JSON.parse(stdout); } catch { return; }
+  try { parsed = capturedJson(stdout); } catch { return; }
   if (parsed && typeof parsed === "object" && (parsed as { loggedIn?: unknown }).loggedIn === false) {
     throw new LaunchPrecheckError("CLAUDE_SIGN_IN_NEEDED", "The standalone Claude CLI is signed out", SIGN_IN_PERSON_ACTION);
   }
@@ -99,29 +108,25 @@ export async function checkClaudeSignInAsync(command = "claude"): Promise<void> 
   checkClaudeSignInResult(status.stdout, status.error);
 }
 
-/** Services each role cannot do its job without, beyond the graph every launched role already needs. */
-const requiredLiveReads: Readonly<Record<string, readonly string[]>> = {
-  "vibe-requirements-worker": ["get_document"],
-  "vibe-ticket-worker": ["get_document"],
-};
-
-/** Refuses a launch whose parent-discovered capabilities leave out what the role must read. */
+/**
+ * Refuses a launch whose parent-discovered capabilities leave out what the role must read: the tracker reads the
+ * bound provider names per role (`data.tickets.roleReads`); none with no tracker bound.
+ */
 export function checkRoleCapabilities(agentName: string, capabilities: readonly Capability[]): void {
-  const missing = (requiredLiveReads[agentName] ?? []).filter((operation) => !capabilities.some((capability) =>
-    capability.service === "closedloop" && capability.access === "read" && capability.operation === operation));
+  const roleReads = providerDataOr<Record<string, string[]>>(sessionBinding(), "tickets", "roleReads", {});
+  const missing = (roleReads[agentName] ?? []).filter((operation) => !capabilities.some((capability) =>
+    capability.service === TRACKER_SERVICE && capability.access === "read" && capability.operation === operation));
   if (missing.length) {
     throw new LaunchPrecheckError("MISSING_CAPABILITIES",
-      `${agentName} needs ClosedLoop read capabilities: ${missing.join(", ")}; discover and pass them in the parent`);
+      `${agentName} needs tracker read capabilities: ${missing.join(", ")}; discover and pass them in the parent`);
   }
 }
 
 /** The granted MCP tools the started worker does not actually have, from its own init event. */
 export function missingMcpTools(initTools: readonly string[], granted: readonly string[]): string[] {
-  const available = new Set(initTools.map(mcpToolIdentity).filter((name): name is string => name !== null));
-  return granted.filter((name) => {
-    const identity = mcpToolIdentity(name);
-    return identity !== null && !available.has(identity);
-  });
+  const available = new Set(initTools.flatMap(mcpToolAliases));
+  return granted.filter((name) => mcpToolIdentity(name) !== null
+    && !mcpToolAliases(name).some((alias) => available.has(alias)));
 }
 
 /** Names the connections behind missing tools, for the parent's diagnosis (never shown to the person). */

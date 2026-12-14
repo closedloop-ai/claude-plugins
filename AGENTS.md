@@ -7,6 +7,11 @@ This repository is a plugin monorepo under `plugins/`.
 - Each plugin typically contains `.claude-plugin/` (manifest), `agents/`, `commands/`, `skills/`, `tools/`, `prompts/`, `scripts/`, `schemas/`, and plugin-specific docs or resources.
 - Shared docs are in `docs/` (glossary, dependency map), and repository-wide guidance is in `README.md`, `CONTRIBUTING.md`, and `CHANGELOG.md`.
 - Plugin Python code/tests live under plugin subdirectories, e.g. `plugins/code/tools/python/` and `plugins/code-review/tools/python/`.
+- Where a vibe change goes: generic behavior goes in `plugins/vibe` (published as `vibe-generic`) and carries no ClosedLoop or symphony-alpha words, which `plugins/vibe/tools/python/vibe_generic_scan.py check` (`test_vibe_generic_scan.py`) enforces. ClosedLoop text and data go in `plugins/vibe-closedloop-provider` (provider blocks, `provider.json`, `build.json`). `plugins/vibe-closedloop` (published as `vibe`) is the output of `npm run build` in `tools/vibe-closedloop-build`: never edit it by hand; rebuild and commit it, and CI's `TypeScript (vibe-closedloop-build)` job fails when it differs from the build.
+- Running vibe evals off the laptop (operator ruling, 2026-11-16): start Codex with `codex cloud exec --env claude-plugins --branch <branch>` and a brief that runs `plugins/vibe/evals/codex/run.py` inside the task.
+  Commit `results.json` plus failed-run rollouts, never `auth.json`, and import them with `codex cloud diff`.
+  Everything inside that task is Codex; Claude evals run in a Claude cloud session. Never mix runtimes. The environment must allow `chatgpt.com` and `api.openai.com`.
+  Repo memory: **Run Codex vibe evals as a Codex cloud task**.
 
 ## Build, Test, and Development Commands
 - `python3.13 -m venv .venv && source .venv/bin/activate`  
@@ -16,7 +21,7 @@ This repository is a plugin monorepo under `plugins/`.
 - `pip install -r plugins/code/tools/python/requirements.txt -r plugins/self-learning/tools/python/requirements.txt`  
   Install runtime dependencies used by Python tools.
 - `git config core.hooksPath .githooks`  
-  Enable repo hooks (required for contributor checks).
+  Enable repo hooks (required for contributor checks). The pre-push hook also runs CI's `uv run ruff check .` and `uv run pyright` on the pushed commit when it changes a Python file or Python config (needs `uv`); `SKIP_PYTHON_CHECKS=1 git push` bypasses them for one push.
 - `./plugins/code/scripts/install-dependencies.sh`  
   Install system/Python dependencies used by the `code` and `self-learning` toolchain.
 - `ruff check .`  

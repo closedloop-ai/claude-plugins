@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
-import { parse } from "yaml";
+import { workspacePackages } from "./workspace-packages.js";
 import picomatch from "picomatch";
 import type { ReportExecution } from "./main-sync-report-execution.js";
 import { rejectReportReplay } from "./main-sync-report-execution.js";
 import { referenceMatches, type InputReference, type NativeReferenceEnvironment } from "./main-sync-input-references.js";
-import { isLocalPlanPath } from "../../../plugins/vibe/skills/vibe/scripts/local-plans.mjs";
+import { isPlanFile } from "./main-sync-plan-folder.js";
 import { committedFiles, committedWorkspace } from "./main-sync-committed-tree.js";
 
 const packageSchema = z.object({ scripts: z.record(z.string()).optional() }).passthrough();
@@ -277,7 +277,7 @@ function possibleFiles(root: string, file: string, context: Extract<ReportCwd, {
     : { kind: "path" as const, value: join(context.suffix, file), base: "runtime" as const,
       possibleOnly: true, unknownPrefix: false, uncertainTerms: [] };
   const files = committedFiles(root)
-    .filter(path => accepts(path) && !isLocalPlanPath(path)
+    .filter(path => accepts(path) && !isPlanFile(root, path)
       && referenceMatches(root, "", reference, [path]));
   if (files.length > 4096) throw unresolved("possible committed entry bound");
   return files;
@@ -383,9 +383,9 @@ function scriptsAt(directory: string) {
 function workspaceDirectories(root: string, workspace: string) {
   const files = committedFiles(root).filter(file => file.endsWith("/package.json") || file === "package.json");
   if (files.length > 4096) throw unresolved("workspace manifest bound");
-  const config = z.object({ packages: z.array(z.string()).optional() }).passthrough().parse(parse(readFileSync(workspace, "utf8")));
-  const patterns = config.packages ?? [];
-  const finite = config.packages !== undefined && patterns.every(pattern => WORKSPACE_PATTERN.test(pattern));
+  const declared = workspacePackages(readFileSync(workspace, "utf8"));
+  const patterns = declared ?? [];
+  const finite = declared !== undefined && patterns.every(pattern => WORKSPACE_PATTERN.test(pattern));
   const matches = finite ? picomatch(patterns, { dot: true }) : undefined;
   return files.filter(file => file === "package.json" || !matches || matches(dirname(file))).map(file => join(root, dirname(file)));
 }
@@ -464,7 +464,7 @@ export function reportLoaderEntries(execution: ReportExecution, importer: string
   if (typeof target === "string") files = targetFiles(execution.root, target, context);
   else {
     files = committedFiles(execution.root)
-      .filter(file => MODULE.test(file) && !isLocalPlanPath(file)
+      .filter(file => MODULE.test(file) && !isPlanFile(execution.root, file)
         && referenceMatches(execution.root, importer, target, [file]));
     if (files.length > 4096) throw unresolved("possible committed loader bound");
   }

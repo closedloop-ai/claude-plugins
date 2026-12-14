@@ -15,6 +15,1837 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 #### Changed
 - The GitHub review prompt and `code-review-worker` agent forbid blind scope drop: the change's own deliverable is never deferrable, a filed ticket never substitutes for it, a blocker is verified as current before it stops the work, and a settled operator instruction is not re-argued.
+### vibe v1.1.167
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.166). The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15845: Repair and verify the pinned pnpm launcher for direct execution in cloud lanes. Preserve working pnpm 9 through 11 launchers. Report an unrepairable launcher and continue running the lanes.
+- ISS-15845: Stage the cloud host's modules from the selected tooling commit, including dependencies introduced after the launcher shipped.
+
+### vibe v1.1.166
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 44 words shorter than v1.1.165. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15845: Run supported direct cloud checks with the committed CI step's environment, required preparation, and services. Preserve redacted diagnostics when execution is interrupted.
+
+#### Fixed
+
+- ISS-14776: Carry verified lane results across committed trees when the repository selector, the configured graph provider's test selection, and E2E references agree the lane is unaffected. Show the selection and tree evidence in the PR test plan. Additions to a single Turbo task's inputs rerun that task and the Turbo inputs guard.
+- ISS-15232: Compare branch and main failures by diagnostic or test identity, message, and occurrence count. Report new failures and record an advisory when the comparison cannot be verified.
+- ISS-14225: Create a preview using recorded remote validation for the exact published head when the local validation transaction is absent. Discover the proof checkout from the recorded fleet route.
+- ISS-14742: Bind wrapped and JSON test output to the exact failing case and discover test roots from the workspace configuration.
+- ISS-15850: Record missing process evidence, capture-budget findings, and low Docker build headroom as advisories and continue. Report missing cloud provenance as unverified, preserve partial observations, and recover missing outcomes on a subsequent validation request.
+- Fleet monitoring reads remote writer status across plugin updates and distinguishes actual test processes from commands that only mention tests.
+
+### vibe-closedloop-provider v1.0.25
+
+#### Fixed
+
+- ISS-14742: Resolve package-relative test diagnostics using the workspace's package declarations, including newly declared package roots.
+
+### vibe v1.1.165
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 269 words longer than v1.1.164. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-13900, ISS-14116, ISS-14154: Preserve completed reviews and verified cloud imports when source or handoff evidence changes. Report pending tool startups with retry guidance and keep denied-tool details with the result.
+- ISS-14325, ISS-14395: Reuse inventory scans, name stalled steps, and follow reachable lockfile resolutions when selecting frozen renders.
+- ISS-14799, ISS-15025: Report rejected publication values and retain grader failures and usage for nightly runs.
+- ISS-14036, ISS-14022, ISS-15236, ISS-14438: Keep verified resumed chats bound, use the fetched default branch, and carry approved skill IDs and phase-sized briefs into dispatch.
+- ISS-15850: Record remaining review and fleet assignment conditions as advisories.
+
+#### Changed
+
+- ISS-15870: Plan concurrency failure-mode coverage before implementation and record failing-first regressions within the existing test authority. V6 runs repository-defined database gates before the reviewer's assessment.
+
+### vibe-closedloop-provider v1.0.24
+
+#### Changed
+
+- Report missing graph coverage in managed review guidance.
+
+### vibe v1.1.164
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.163. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15825: Main-sync lane discovery accepts Desktop and web surface metadata. Extra fields produce one recorded advisory, while known fields keep their type checks.
+- ISS-14770: Main sync reports the remote command on hosts that bar heavy work, uses a complete fleet route automatically, and tests rejection of partial evidence.
+- ISS-14773: Capture commands resolve tracker keys from the session or owning fleet program. Unbound commands accept portable tracker slugs and GitHub issue numbers.
+- ISS-14783: Cover ignored build outputs and untracked violations at the guardrails gate boundary.
+- Fleetops detects local heavy work from the executable and shell command, so read-only queries and prompts no longer count as test processes.
+
+### vibe v1.1.163
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 27 words shorter than v1.1.162. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- Fleet home prints setup commands for missing or stale fleetops and flags legacy LaunchAgents or standing teammates. LaunchAgent loading remains the operator's step.
+- Fleetops warns after ten minutes without jobs for a live writer and when a Codex writer completes a new turn.
+
+#### Fixed
+
+- Fleet home reads LaunchAgent probe output through the shared command capture adapter.
+- Claude cloud dispatch prompts no longer trigger local heavy-work alerts.
+- Hosts with an active E2E slot or running Compose project no longer appear idle or eligible for placement.
+
+### vibe v1.1.162
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 6 words shorter than v1.1.161. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- Mutation proofs can target test support changed in the session, including a harness under `__tests__/support/`.
+- Mutation results recognize colored output and nested case names in Vitest and Jest reports.
+- Review receipts retain the tree reviewed at launch. Handoff reports the earlier tree when later edits exist.
+- Fleetops accepts exact check-only CI job names from `CI_CHECK_ONLY` in the program assignment and still reports failed checks.
+
+### vibe v1.1.161
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.160. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- Rebuilt the committed vibe-workers bundles (`skills/vibe/scripts/dist`, `lib/vibe/scripts`) and the generated ClosedLoop edition from the v1.1.160 sources, so the shipped `local-plans.mjs` bundle carries the `append` command the worker agents name.
+
+### vibe v1.1.160
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 9 words shorter than v1.1.159. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- `local-plans.mjs append --worktree <wt> --from <file>` appends a slug-headed section to the session change log the gates read, under the same own-worktree admission as `write`. The protected-write guard checks `append` as it checks `write` and refuses a foreign worktree. The change, backend and primitive worker agents name the command instead of the raw change-log path, which a harness guarding the git directory refuses to edit.
+
+#### Fixed
+
+- The fleetops CI judge reads the checkout step's merge line, so a pull_request run that checked out GitHub's merge commit of the expected head is no longer flagged WRONG_HEAD on every lane. Any other expected head is still WRONG_HEAD, and its reason names both the merge commit and its head.
+
+### vibe v1.1.159
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 6 words shorter than v1.1.158. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- fleetops job templates: `templates/job-templates.json` maps a writer kind (plugin-change, application-change, research) to its expected jobs, and `fleet_job.py expand` declares them queued after an `R/source` anchor in one insert-or-ignore transaction so a repeated launch keeps recorded progress. `fleet_job.py source` stamps the head on waiting jobs; until then they reserve nothing, so no placement or missing-launch alert fires before a head exists. A program can point `JOB_TEMPLATES` in `assignment.md` at its own file.
+- Launcher hook: `board.mjs writer --writer-kind <kind>` expands that writer's jobs when the program has a fleetops directory, and `--ready <sha>` runs `source`. A missing or unknown kind, or any failure, records a `FLEET_JOBS_NOT_DECLARED` warning and the board write stands.
+- Decline codes: HOST_IDLE joins the placement and missing-launch alerts as an obligation that an ack no longer disposes of. `fleet_job.py decline <alert> --code CODE --reason "<one line>"` takes WAIT_INPUT, EXCLUSIVE_RESERVED, OPERATOR_HOLD, ALREADY_COVERED, CAPACITY_UNKNOWN, NOT_WORTH_STARTING or NO_APPROVED_WORK, and `fleet_job.py started --id J --backend B` disposes of that job's placement alerts and the backend's HOST_IDLE. A disposition holds 10 minutes, then reopens if still observed; each start and decline is a row in the new `actions` table.
+- Database gate: a maintenance DDL cell (`ANALYZE`, `CREATE STATISTICS`, `CREATE [UNIQUE] INDEX CONCURRENTLY`) passes with valid timing and a non-blank `lockMode` instead of an EXPLAIN plan; every other statement still needs a plan.
+- Test pinning that a numbered answer choosing an own PR, own branch, separate PR or small PR option is a separation ruling and the fold option is not.
+
+#### Fixed
+
+- The generic scan's address pattern matches only the CGNAT range 100.64.0.0/10 instead of all of 100.0.0.0/8.
+- The fleetops monitor no longer counts a remote test dispatch (an ssh client, an `l2-run.sh` wrapper or a shell `-c` wrapper around one) as local heavy load.
+
+### vibe v1.1.158
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 1000 words longer than v1.1.157, almost all of it the new fleetops skill. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- fleetops skill: deterministic fleet monitoring that replaces an always-on fleetops agent. A launchd monitor probes machines, slots, writers and transcripts each minute into an acknowledged alert inbox; ci_verdict judges every CI job from its log; fleet_job records jobs and computes placement across machines, cloud and CI, now honoring `after` dependencies so queued work gets placement suggestions. A setup script prints or writes the LaunchAgents; the permission-prompt observer is an opt-in setup step.
+
+#### Fixed
+
+- ISS-15850: fleet-home checks, the fleet handoff check, rulings-check plan checks and the pr-facts tree carry warn, record and continue instead of refusing (round 7).
+- ISS-15845: cloud validation runs the API integration lane through the provider's cloud integration script with its own Postgres, reruns an exec-format failure under strace to name the rejected file, and exit 78 names both control-lane causes.
+- Heavy and exclusive timing runs queue outside every slot; e2e-lock honors the machine-wide exclusive reservation; slot-status shows payload start and end apart from slot admission. The tree-carry warning no longer suggests rerunning on the published commit. The review-class baseline lists FLEET_SLOT_RUN_DIR as configuration. Every test that reaches the e2e lock now runs with its own temporary slot-lock directory, so none waits on another run's machine-wide fence. A heavy waiter's queue behind the e2e stack is bounded by SLOT_LOCK_STACK_WAIT_SECONDS (default 3600, the e2e lock's own wait) and --wait-seconds 0 returns at once, so a holder that never leaves refuses the run through the e2e lock instead of queueing it forever. The generated ClosedLoop edition carries these changes.
+
+
+### vibe v1.1.157
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.156. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- The database change gate also accepts a reasoned not-applicable base cell for a statement marked `baseReachable: false` when no declared caller's entry point reaches its file at the base revision, and not-applicable flag-on cells for a statement marked `flagOffOnly: true` (shown for review). A statement marked both flagGated and flagOffOnly is a manifest problem.
+
+
+### vibe v1.1.156
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 1 words shorter than v1.1.155. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- The database change gate accepts a reasoned not-applicable cell for statements it can verify cannot run there: a base cell when the statement's `sql` line is absent from the base revision (hot statements included), a flag-off cell for a statement marked `flagGated: true` (shown as N/A for review), and a timing-only cell with no plan for a single SET, RESET or SHOW line. Flag-on and head cells stay required.
+
+
+### vibe v1.1.155
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.154. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: The Claude worker warns, records and launches when the rulings lookup fails. verify-run checks a dirty or moved worktree instead of refusing it, names the exact commit checked, and marks such a run unverified so it never counts as verification of the commit. The full-CI lane report warns about unproven lanes instead of failing (round 6).
+
+
+### vibe v1.1.154
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 9 words shorter than v1.1.153. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: cl-sweep CLI and app-server worker sessions warn, record and run the turn when the callback correction budget is exhausted instead of refusing it; the session stays exhausted, so a later malformed callback still asks for a replacement worker.
+
+
+### vibe v1.1.153
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 4 words shorter than v1.1.152. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: Warn, record and continue instead of refusing when a tested head differs from the requested one or the captured main is dirty, when an incident hotfix gate fails, and when a scratch stack's owner token is missing or different; results name the head actually tested. Add `slot heavy --exclusive` for timing runs, which drains and fences every heavy slot on the host, plus run-id prefixes and co-tenant records in `slot-status`; the Codex mirror receipt fixture copies the deferred advisory helper (round 5).
+
+
+### vibe v1.1.152
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.151. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: Warn, record and continue instead of refusing for board merge-list, delivery, held-PR, placement (writer start and ticket folds included) and brief prompt checks; start a session with an unanswered version check or an unprobed provider; and accept session questions and ruling records that lack product evidence or a verified reply, without writing protected rulings (round 4).
+
+
+### vibe v1.1.151
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.150. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: Count a numbered answer naming its own, separate or small PR as a separation ruling; warn and record an unmatched separate or fold reason instead of refusing; warn and record a lane pass without a witness or a skip without a ruling (round 3).
+
+
+### vibe v1.1.150
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.149. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15850: Fleet preflight tests expect the stale-skill warning in place of the old refusal.
+- ISS-15850: Warn, record and continue instead of refusing for cloud lanes the runner cannot reproduce, Docker resources that predate a helper, rulings lookup failures, stale skills, brief and prompt stops in Codex sessions, and review questions that lack quoted criteria (round 2).
+
+
+### vibe v1.1.149
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 305 words longer than v1.1.148. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15852: Start, steer, read and end a Claude writer on any configured machine with fleet.sh session --runtime claude, take over a remote Codex writer in place, and warn instead of blocking on a failed Claude usage reading.
+
+### vibe v1.1.148
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 170 words longer than v1.1.147. The count excludes the generated ClosedLoop edition.
+
+#### Changed
+
+- ISS-15850: Keep idle remote shipments and the unit review free of the advisory helper's dependencies, and acquire an unticketed E2E slot with a recorded warning.
+- ISS-15850: Policy refusals in vibe scripts warn with a suggested route, append a countable record to `vibe-policy-advisories.jsonl` and print a `VIBE_POLICY_ADVISORY` alert line, then continue: unadmitted heavy payloads and fleet or native lanes, unticketed E2E slots, and commits with committed local plans. A recorded `--takeover` replaces a held program's chat binding.
+- ISS-15850: An unverified reload actor skips the skill reload with a warning and the brief is still delivered; a thread the App Server reports not loaded is resumed before its reload. After a failed remote turn, fleet.sh names recover-marker only while the prepared marker exists.
+- ISS-15850: Node Tests fail on a new policy refusal that the reviewed baseline does not list; the guardrails reviewer and handoff review ask the same question.
+- ISS-15850: The generic scan flags operator machine short names in plugin code, and cloud routing messages name the remote heavy slot instead of a machine.
+
+### vibe v1.1.147
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 106 words longer than v1.1.146. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15845: Record per-lane cloud advisories for service-dependent steps and broad Node discovery while still dispatching every lane. Retry an untraced exec-format failure once to name the rejected executable, and retain output and timing for an interrupted lane.
+- ISS-15846: Take heavy-slot capacity from the host configuration, report idle slots across the host, and add queue inspection and promotion of a critical-path waiter with a recorded reason.
+- ISS-15845: List the pinned CI workflow tree through the shared Git inventory reader, and name a generic heavy host in cloud routing messages.
+- Compare Docker scratch ownership timestamps at second precision so resources created in the helper registration second can be recorded.
+- Warn and continue on unknown pnpm patch mappings, ungrounded critic questions, Desktop files outside the CI census, and changed review receipt evidence.
+- Load review admission only when the Claude launcher starts a review member.
+- Drop ticket ids from the generic heavy-slot test names.
+
+### vibe v1.1.146
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 360 words shorter than v1.1.145. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15839: Report a review receipt recorded against a different source head as a handoff warning instead of refusing, in line with the single advisory review pass.
+- ISS-14351: Ship one readable TypeScript compiler chunk shared by main-sync and QA-impact, including in remote fleet shipments.
+- ISS-14325: Reduce repeated handoff inventory scans and name the step when a Git or handoff child command times out.
+- ISS-14395: Avoid reading unrelated changed files during frozen-render selection and include reachable pnpm patches in cache identity.
+- ISS-14387: Carry a recorded frozen-render exception on an existing PR when it matches the current head and selected stories.
+- ISS-14438: Document phase-sized briefs and link absence assertions to their specific mutation proofs.
+- ISS-13172: Keep the reusable pixel comparator available for application adapters. The application migration remains separate.
+- ISS-13910: Keep the supported isolated Desktop and displayless test launch paths. Direct-launch enforcement remains outside this release.
+- ISS-15838: Replay the changed tests with their CI runners for test-only and Storybook play-only changes. Require visual QA for rendered changes and when the merge guard cannot verify the story comparison.
+- ISS-15839: Run one advisory review pass before opening a PR and warn if review evidence is incomplete. Include the database specialist when needed, require operator approval for each additional pass, and record helper registration and follow-up evidence.
+
+### vibe-closedloop-provider v1.0.23
+
+#### Changed
+
+- ISS-15838: Declare provider-owned changed-test routes and the Desktop tracer preload module.
+
+### vibe v1.1.145
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 349 words longer than v1.1.143. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15840: Look up scoped fleet rulings by ticket and provider lineage, refresh issue status before retirement, and retain ruling history.
+
+#### Fixed
+
+- ISS-14165: Keep an owned Claude result ref for lease-protected cleanup and retries. Preserve the single-commit instruction in both cloud briefs and return Codex results through the task diff.
+- ISS-14355: Include hash-pinned Linux Pillow wheels for Claude cloud evals.
+- ISS-14225: Verify that a remote main-sync validation receipt can prepare an environment request after canonical publication.
+
+### vibe-closedloop-provider v1.0.22
+
+#### Changed
+
+- Document ruling scope and retirement lookups through ClosedLoop ticket lineage (ISS-15840).
+
+### vibe v1.1.143
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 179 words longer than v1.1.142. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-13900: Complete the Codex skill reload before starting the retained writer brief, and recognize skill loads from harness records.
+- ISS-13887: Show missed release capabilities and fixes before the plugin update decision, regardless of the tracker that supplied each changelog reference.
+- ISS-14064: Preserve fleet program claims when a bound home moves or its original alias is retargeted.
+- ISS-13887: Keep the approved update-or-proceed question in the fleet orchestrator setup alongside the shown release changes.
+- ISS-13900: Deliver the watcher's sleep notice again after the reload fix changed skill transcript detection.
+- ISS-14154: Share Claude agent model defaults between the worker launcher and model command, with a contract for native agent definitions.
+- ISS-14227: Have verify workers report a failed Git hook as unready and explicitly forbid bypassing the hook.
+- ISS-15236: Run both experiment searches at dispatch and restore recorded skill IDs on compaction.
+- ISS-15808: Name the missing repository in an overlapping writer's existing admission refusal.
+- ISS-14116: Identify the continuation and the `timeoutMs` field to omit when canonical validation supplies its own budget.
+- ISS-14106: Tell writers to detach load-sensitive heavy checks and keep the run ID for continuation.
+- ISS-14036: Preserve confirmed-ended pruning and home resolution across stable fleet home identities.
+
+### vibe v1.1.142
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 870 words shorter than v1.1.141. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15827: Remove review-round limits and apply the same verification to findings on every round. Match observed graph calls from hyphenated Codex server names.
+- ISS-15827: Let fleet writers follow the checked-out branch and brief ticket while keeping session history. Remove the manual branch and ticket reassignment commands.
+- ISS-15827: Put the fleet reload first in Claude Code's compaction summary and preserve open numbered questions, worker threads and heads, and outstanding promises.
+- ISS-15827: Show local board status while provider probes are pending, and refresh stale worker-check findings when an ETA changes.
+- Fleet: fleet.sh keeps a 120-second plugin inventory budget instead of failing every turn on a slow `codex plugin list` (ISS-13844).
+- Fleet: `fleet.sh remote slot heavy` runs detached, so a dropped ssh session no longer kills the heavy run (ISS-14027).
+- Fleet: the watcher's Claude usage read survives a slow /usage (ISS-13821). A same-owner run holding a heavy slot no longer deadlocks on frozen-render's own slot request (ISS-13773).
+- Fleet: a Claude worker's whole report is kept when its structured result fails (ISS-14035). A restored Claude writer keeps its granted graph tools (ISS-13802).
+- Fleet: partial fixes for WRITER_BUSY and launcher setup (ISS-14116), the turn cap while checks wait on load (ISS-14106), default-branch resolution (ISS-14022) and stale chat bindings (ISS-14036).
+- ISS-15827: Honor the portable cloud runner's `runtimeTool` pin, verify the exact host files and declared protocols before dispatch, and record the selected host SHA. Run one lane per session on hosts that predate batching and give the capability re-pin command when a required protocol has no fallback.
+- ISS-15827: Start fresh cloud attempts after failure, absent results or abandonment. Keep each attempt's receipt and result ref, and support evidence follow-up on finished validation sessions.
+- ISS-15827: Surface cloud tooling, setup and publication failures with redacted output, failed test names and the first error. Publish bounded Playwright report evidence alongside the outcome. When workflow or Playwright diagnostics are incomplete, identify the session and private stream receipts in an explicit unavailable status.
+- ISS-15827: Identify occupied, cooling-down and unresolved Claude routine slots separately when validation must wait for capacity.
+- ISS-15827: Preserve an early batch-tooling exit 78 as `CLOUD_HOST_BATCH_UNAVAILABLE` with the reported host SHA and every lane marked unrun, even when Claude reports success without a result branch.
+- ISS-15827: Accept committed CI web smoke, changed-spec, quarantine, shard and direct spec selections, plus grouped Desktop specs through the displayless workflow.
+- ISS-15827: Use provider-configured workflow files for cloud web test selection and a provider-configured path for Desktop Playwright reports.
+
+### vibe-closedloop-provider v1.0.20
+
+#### Changed
+
+- Document cloud validation retries, host protocol compatibility, evidence follow-up and CI E2E selectors (ISS-15827).
+
+### vibe v1.1.141
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 595 words longer than v1.1.140, mostly the new pixel-parity skill. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+- Cloud worker: a stale Claude cloud pin now names the working environment and the exact pin command, in both `check` and create refusals (ISS-15234). A refused create makes one read-only routine list call to diagnose it, and the create is never resent.
+- Cloud worker: an optional implementation plan is bound into both cloud briefs, and the imported Claude result ref is lease-deleted after import, with a retry from its receipt (ISS-14438, ISS-14165).
+- Evals: the isolated Codex writer's model is pinned in configuration, not the prompt (ISS-13759). Upgrade evals keep sanitized Claude install diagnostics (ISS-14210).
+- Evals: one pass per arm, then reruns only of cases that disagree, shared across both runners (ISS-14072). Retained verdicts were compared for the 1.1.114 failures (ISS-15025), and per-phase cost was accounted for ISS-15023.
+- Handoff: mutation-proof refusals name both the runner frame path and the expected repo path, in place of the generic exact-assertion message (ISS-14056). Large Git diffs reach the PR-facts reader whole (ISS-13828).
+- Handoff inventory shares one line index across its scans, for large diffs (ISS-14325).
+- Pre-PR lanes reuse a verified failure while the same main commit holds (ISS-15232, ISS-14387).
+- Guardrails and lockfile recovery use reproducible install evidence instead of an install receipt (ISS-14168).
+
+#### Added
+- `pixel-parity` skill: exact PNG comparison that shares the frozen-render comparator (ISS-13172).
+- Advisory Storybook-over-E2E guidance and E2E timing findings (ISS-14079, ISS-15186). Timing findings come from a `fixedTestWaits` scan in the bundled QA-impact parser.
+
+### vibe-closedloop-provider v1.0.19
+
+#### Changed
+- Handoff UI reference: Desktop inspection in a worktree launches through `pnpm control up desktop --mode e2e` with a throwaway profile, never the developer's own profile (ISS-13910).
+
+### vibe v1.1.140
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.139. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15825: Attribute a reachable pnpm snapshot's `optional: true` change to the dependency upgrade, including when its dependency edges also change.
+- ISS-15825: Discover main-sync lanes through the repository's current `laneCiCommand` export and identify it by name if it is missing.
+- ISS-15825: Prepare frozen-render base worktrees in vibe's private state directory, outside Git metadata, so Storybook source scanning honors ignore rules.
+- ISS-15825: Strip ANSI color codes from play failure messages before applying the recording length limit.
+- ISS-15825: Confirm pixel-only head differences with two additional renders and clear a transient frame when both match the base.
+- ISS-15825: Single-worker pixel mismatches get two head confirmation renders; parallel runs keep their provisional block and isolation receipt (ISS-14476), and matching stories still take one base and one head render (ISS-14395).
+
+### vibe v1.1.139
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.138. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15823: Rebind fleet board writers to a same-ticket follow-up after verifying the previous PR merged. Archive the merged PR and require fresh readiness and merge admission. Accept ticket-scoped operator rulings for separate assignments and allow the orchestrator to own standing duties.
+- ISS-15823: Import cloud validation outcomes published under the full request key and verify the result commit, file, request identity, and published checksum.
+- ISS-15823: Honor a numbered operator answer that approves an extra review round for the named target.
+
+### vibe v1.1.138
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 210 words longer than v1.1.137. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15823: Accept quoted shell commands and explicit arguments in heavy slots.
+- ISS-15823: Read recent Codex turns without loading the full thread, and report why a remote status read failed.
+- ISS-15823: Name the exact tooling checkout and probe command when cloud capability proof needs refreshing.
+- ISS-15823: Record fleet units with ticket slugs when the helper has no tracker binding.
+- ISS-15823: Report current Codex hook trust after plugin updates, including when Codex cannot verify it.
+- ISS-15823: Reuse cloud capability proof for eight hours with the same pinned account, environment, and tooling commit and ref.
+- Accept the Desktop lane selector's environment assignments and fall back to the committed displayless job in the main E2E workflow (ISS-15823).
+- Keep polling through quiet cloud validation lanes and allow an explicit retry after a completed run publishes no result (ISS-15823).
+- Bound cloud validation routine updates to one attempt and save a retryable failure receipt when the local Claude CLI times out before dispatch (ISS-15823).
+- Split multi-lane cloud validation into bounded batches, checkpoint completed lanes, and require a final publication for success (ISS-15823).
+- Allow Desktop builds, typechecks, and Node-only tests in fleet heavy slots while requiring the displayless harness for Desktop app launches and E2E (ISS-15823).
+- Accept documented, per-statement database measurement omissions for offline-only callers and show the reasons in the check results (ISS-15823).
+- Wait for cloud workers to settle, save a resumable watch when polling stops, and retain partial lane outcomes and live output after an interruption (ISS-15823).
+- Allow one operator reply to accept named same-head database evidence repairs after specialist rechecks, and verify that offline caller entries match the committed source (ISS-15823).
+- Publish bounded lists of cloud lane test failures with counts, error messages and explicit partial or truncation status (ISS-15823).
+
+#### Removed
+
+- ISS-15823: Remove the fleet push check and the evidence records it used. Board readiness warnings are advisory.
+
+### vibe-closedloop-provider v1.0.18
+
+#### Fixed
+
+- Declare the test selection variables accepted by the Desktop cloud lane (ISS-15823).
+
+#### Removed
+
+- ISS-15823: Remove fleet push-check instructions from ClosedLoop worker guidance.
+
+### vibe v1.1.137
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 507 words longer than v1.1.136. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15022: Honor quoted visual QA exceptions during handoff and fleet readiness. Reuse accepted reviews and captures for the current source.
+- ISS-15022: Check app ownership for scripted quits and hides. Keep foreground denial messages descriptive.
+- ISS-15022: Verify capture runtime and give screenshots exclusive access to a host's existing heavy slots. Compare frozen renders with the merge base by default.
+- ISS-15022: Retain checked work and the requested PR path when stopping a flagged writer. Require operator quotes for privilege flags and cited timing evidence for ETAs.
+- ISS-15022: Refresh the loaded Vibe skill in the existing conversation after an update.
+- ISS-15022: Rebind a finished fleet writer to a same-ticket follow-up branch after verifying the previous pull request merged.
+- ISS-15819: Recognize tagged Prisma database calls and cover both attribution changes in classifier tests.
+- ISS-15797: Accept handoff lockfile changes where an admitted upgrade re-keys an unchanged dependency's pnpm peer variant or prunes transitive entries from the old graph.
+- ISS-15797: Ignore terminal color codes when comparing and reporting frozen Storybook play failures, while still blocking changes to the failure text.
+
+### vibe v1.1.136
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 2462 words longer than v1.1.135. The count excludes the generated ClosedLoop edition.
+
+#### Added
+
+- ISS-15821: Ask a finished Codex reviewer a follow-up in its existing read-only thread and save the answer beside its original report.
+- ISS-15821: Rebind a finished fleet writer to the next ticket and branch after verifying the previous PR merged.
+
+#### Added
+
+- ISS-15819: Review database plans and the final committed source with a database specialist. Report gaps in caller coverage, cost measurements and finding dispositions before opening a database pull request.
+- ISS-15819: Record fleet incident observations and authorized worker stops. Add explicit review checks for revert feasibility, production caller containment and hotfix eligibility.
+
+#### Fixed
+
+- ISS-15821: Remove process hooks for worker launches, PR creation, ticket writes and questions. Report the loaded skill version without blocking ordinary steers after an update.
+- ISS-15821: Deliver steers during staggered updates and reload a writer that began in the checkout before its Vibe worktree existed.
+- ISS-15821: Record the ticket worker's tracker read so handoff can verify the live criterion behind an authorized path.
+- ISS-15819: Register the database reviewer with the worker model policy and use the repository comparison branch for incident hotfix checks.
+
+### vibe-closedloop-provider v1.0.17
+
+#### Added
+
+- Require the production-scale cost receipt for session attribution work and identify the attribution engine flag to measure.
+
+#### Changed
+
+- Update ticket-unit handoff guidance after removal of the PR creation hook.
+- ISS-15821: Check published ports before an E2E slot starts and identify containers, Compose projects, and prior owners when a kept stack still holds a port.
+
+### vibe-core v1.0.20
+
+#### Removed
+
+- ISS-15821: Drop the compatibility stubs for the retired process guards. Codex users may need to approve the hooks again.
+
+### vibe v1.1.135
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 35 words longer than v1.1.134. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15808: Check fleet ticket overlap within the target repository. Infer a missing repository from the writer's worktree or a single known program repository. Keep legacy overlap checks when no repository is known, and refuse when several are possible and the assignment supplies no way to distinguish them.
+- ISS-15808: Use the selected option from a recorded operator answer to authorize a scoped parallel writer assignment.
+- ISS-15808: Reload idle Codex writers in place and include the original session and the program's configured remote host in turn and replacement briefs.
+- Follow the generic dispatcher in hook contract and version-skew tests, including checks for the kill guard, foreground waits, and away and back prompts.
+
+### vibe-core v1.0.19
+
+#### Changed
+
+- ISS-15810: Route Claude Code and Codex lifecycle hooks through one dispatcher. Unimplemented events return silently. Claude Code retains its native worktree creation and cleanup. Codex users need to approve the hooks again for this release.
+
+### vibe v1.1.134
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 163 words longer than v1.1.133. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-14023: Keep cloud setup alive during package outages, carry executable-format details into the validation receipt even after verbose child failures, and verify cleanup without treating a zombie as a running process.
+- ISS-14023: Bind cloud pins and validation evidence to the signed-in organization, add a fresh cloud setup probe, and allow a separate reviewed retry after an exactly matched provider cancellation.
+- ISS-14023: Require a readable organization pin for setup checks, preserve the end of setup failures, refuse validation retries when the provider log is missing or incomplete, and limit the CI zsh fallback to mirror and network errors.
+- ISS-14023: Run portable cloud test lanes as a non-root user, stage `uv` where those lanes can execute it, and capture rejected executable formats in strict Turbo lanes. The runner validates legacy JSON artifacts as the lane user before transferring them. Report missing hosted probe transport and unknown archive state without changing a standing routine.
+- Isolate cloud reporter integration tests from runner Git URL rewrites.
+- ISS-14023: Publish a verified Claude Cloud workflow receipt from the local GitHub CLI so the pull-request CI gate can check all lanes for the exact pushed head.
+- ISS-15803: Fleet heavy slots can run Desktop Vitest node tests on hosts without the displayless harness. Electron launches still require the harness or the provider's native Desktop slot.
+- ISS-15803: Witness the CI step's exact targeted E2E selection and record passing Claude lanes from their exact-head validation receipts while keeping private logs in the cloud.
+- ISS-15803: Retry busy remote admission before advancing a lane queue, and keep the E2E lease independent of numbered heavy slots.
+- ISS-15803: Refuse cloud validation that needs isolated control ports until the host has proved the fixed-range dual-stack pair, and report the fleet route before submission.
+- ISS-15803: Authorize scoped separation and folds from recorded operator exchanges and reconcile delivered units from live tracker and merged PR evidence.
+
+#### Added
+
+- ISS-15800: Store the questions desk in fleet program state and check same-turn delivery when a bound orchestrator stops.
+- ISS-15803: Launch disjoint Codex helpers on their own scoped worktrees, and detach native Codex reviews with observable liveness and terminal records.
+- ISS-15803: Measure pristine main-sync inputs on a fleet host and record a witness-bound main-sync report produced by Claude cloud validation.
+- ISS-15805: Require an explanation and Codex hook re-approval note in pull requests touching vibe-core, and refuse version-only bumps to its manifests.
+
+### vibe-core v1.0.18
+
+#### Added
+
+- Dispatch the Stop hook to the selected vibe runtime. Codex users must approve this release's hooks again.
+
+#### Changed
+
+- ISS-15805: Register a fixed PostToolUseFailure delegate and let vibe select hook behavior from the native event.
+
+### vibe-closedloop-provider v1.0.16
+
+#### Fixed
+
+- ISS-14023: Report missing cloud host capabilities after a partial setup and document the local exact-head receipt publisher.
+- ISS-15803: Map the cloud integration command to its exact committed CI step.
+
+### closedloop-core v1.6.4
+
+#### Fixed
+
+- Dependency graphs draw dotted PRODUCES arrows between tickets already on the graph. A pair linked by both PRODUCES and BLOCKS displays both arrows.
+
+### vibe v1.1.133
+
+#### Added
+
+- ISS-15263: Vibe hook refusals identify the exact tool call and offer a user override. Interactive Claude Code uses its permission prompt. Codex and non-interactive Claude Code accept a user reply recorded after the refusal, including replies from another local session. Override receipts record their approval source.
+- An operator can approve exactly one steer to a fleet writer whose recorded skill load is older than the installed skill. The approval is bound to the operator's own native session, the writer, the installed skill and the hash of that exact prompt, comes from an authenticated user reply in the operator's native transcript, and is consumed once. The writer's recorded skill load is left unchanged, so the next normal turn still reloads it.
+
+#### Changed
+
+- Claude cloud validation runs on a pool of reusable routines per account and environment, three by default, instead of the single standing routine. Set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment to change the size; the environment value wins and both must be positive integers. The routine ledger records each pooled routine with its slot, verified account and environment, refuses a pool owned by another account, and ties every run, receipt and validation reservation to the routine it used.
+- When Claude refuses a run because one routine hit its hourly limit, the launcher records that routine's cooldown and retries on another free routine. An account-wide limit is still refused, and the launch waits with `CLOUD_ROUTINE_POOL_BUSY` when every configured routine is busy or cooling down.
+- An abandoned pooled run retires its routine in the ledger, and a vacant pool slot can adopt a routine through the cloud worker's routines command. A routine the pool owns is never removed by legacy receipt cleanup, even when an older launcher queued it for removal.
+- Claude cloud validation accepts several committed web E2E specs, one optional Playwright project, and the CI quarantine exclusion in one containerized lane, so the whole selection runs on one shared Compose stack.
+
+#### Fixed
+
+- A resumed Codex session that writes to a new rollout file can now approve a refused tool call from that rollout. The hook accepts the approval only when the rollout's session metadata matches the requesting session and the reply was recorded after the refusal. A resumed Codex retry that moves to a new rollout file can also use an approval the user gave in the original rollout, read only from the byte position saved with the refusal and only when the native store identifies it as the same session and runtime.
+- When the hook cannot save its approval state, the refusal no longer shows an override code that could never be approved. It keeps the original refusal and says the approval state could not be saved. A verified approval whose receipt cannot be written also keeps the plain refusal, and once storage is restored the same verified reply approves the retry without asking again.
+- A registered fleet writer's delivery placement check now reads its orchestrator's board. The lookup succeeds only when exactly one live, local, unretired writer registration matches the checkout and the writer's own session state, and the chat is either that writer or the program's current holder. It grants no writes and does not take the orchestrator's chat binding. The check refuses when the board of a program that owns this checkout's writer cannot be read, or when more than one board registers the same checkout and actor. Pull request creation through the guard and `env-ctl.mjs` passes the worktree so this lookup applies.
+- The pull request CI question asked in a fleet writer's session can now be answered by the bound orchestrator. `session-questions.mjs` accepts only an exact choice from the program holder's native transcript, written by the user after the question was asked. A program ruling that cites a chat can point to the same exact choice in that chat, but the cited chat must hold a real user reply with those words, so the ruling's quote alone approves nothing. When replies exist in the writer's session, the holder's transcript and cited chats, the latest one wins.
+- A skill reload of an ordinary installed definition (up to 80 KB) is now delivered as one page, so it needs a single writer acknowledgement instead of one per 160 lines. Larger definitions and reloads already in progress keep the resumable page protocol. A normal turn sent while a reload is queued first completes the reload, then sends the new brief; if completing the reload resumes a different queued brief, the new brief is refused until that turn ends.
+- A steer to a remote fleet writer whose loaded skill is stale is refused with the reason: a one-reply approval cannot carry between machines. The refusal gives the remote reload command, `fleet.sh <program> remote session reload <name>`, to run before steering again, and says to start a fresh session from the brief's prompt file only when that reload cannot complete.
+- A review bound to a ticket that was read but has no acceptance criteria or review checklist is refused with a message asking the ticket owner to add criteria.
+- Claude cloud validation retries transient network errors while it polls the same run, within the run's wall budget, instead of ending the poll on the first failure. When the poll still cannot finish, the error names the run and gives the resume command with the original request file, and the saved receipt resumes that same run. A refused probe report is no longer saved when only the log read failed.
+- Local and remote plugin updates retry a Codex `marketplace upgrade` or `plugin add` up to twice after a transient network failure. A step that still fails reports its exact retry command, so it can be run by hand.
+- A cloud validation refusal caused by a stale capability proof now states the local time the proof expired and asks for the cloud-capabilities lane to be rerun before resubmitting. When the recorded proof belongs to a different environment, account or tooling, the refusal names that mismatch: the requested environment differs from the pinned one, the signed-in account differs from the pinned account, or the tooling commit and ref differ from the recorded proof.
+- The Existing path comparison gate now covers a replacement, next-version or parallel capability. The change worker writes the comparison before editing source and checks it with `session-plan.mjs check-existing-path`, and the adversarial reviewer refuses a flagged plan or diff that lacks it. Reviewers also read main's behavior on the same copied or production-like data before attributing a failure to the new code (ISS-15792).
+- Containerized web E2E validation uses the shipped managed runner. The runner refuses to resume a restarted phase, and it reports interrupted lanes as not run from its own records.
+- PR preflight validates explicitly cited all-numeric short commit IDs, such as one written after "head" or "checks ran at", and reports any that this checkout cannot resolve, the same as other cited commits.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 846 words longer than v1.1.132. The count excludes the generated ClosedLoop edition. Measurement from instruction-words.mjs against 022fb914.
+- ISS-15263: Main sync captures the Biome producer and its helper from the commit that was tested, so the check runs the same producer code that was tested. It still refuses a dirty or impure producer. The affected typecheck wrapper uses the reviewed executable program, and comment-only revisions to that program are accepted.
+- Remote scratch leases and handoff E2E capability probes identify fleet machines by a machine ID instead of the hostname. A carried scratch lease is refused when it has no valid machine ID or is held by this same machine, and a capability proof counts as remote when its recorded machine ID differs from the current one.
+- The vibe adversarial reviewer is restored as the managed reviewer role and invokes the `closedloop-core:decision-table` skill by name for its table reads, with its prompt trimmed to stay within the prompt cap. The vibe-workers main-sync test again uses the default timeout budget.
+
+### vibe-core v1.0.17
+
+#### Changed
+
+- The hook loader supports the shared approval flow in Claude Code and Codex. Codex users must approve this release’s hooks again.
+
+### vibe v1.1.132
+
+#### Fixed
+
+- ISS-15540: `codex-reviewer.mjs run` takes `--effort` (minimal, low, medium, high or xhigh; default high) and passes it to the reviewer's turn. An unknown effort is refused before any client opens.
+- ISS-15540: `--role` accepts the agent name, that name without `vibe-`, or a short role (`verifier`, `guardrails`, `adversarial`, `storybook`). An unknown or ambiguous role, such as `reviewer`, is refused with the accepted values.
+- ISS-15540: Each cloud-capabilities probe step has a hard stop. A step still pending 30 seconds past its own bound is reported as stalled by name, the probe runs its remaining steps, and the run exits once its report is written.
+- ISS-15540: A failed validate lane carries `firstFailure`: the first failing test or spec its redacted output names (node:test, Vitest, Playwright or pytest) and the first error line after it. It is read from the results-branch artifact's lane diagnostics first, then the lane tails, and `cloud-worker.mjs validate` prints one `FIRST-FAILURE <lane>: <test>: <error>` line per such lane on stderr. A missing publication record or missing machine outcome evidence now names the session's last output line.
+- ISS-15540: A failed cloud-capabilities probe is never replayed. A receipt whose result could not be parsed, whose report failed, or whose run ended failed is set aside, so an identical resend measures again. A passing probe is still reused until it expires.
+- ISS-15540: A Codex writer's skill reload accepts the writer's page acknowledgement when it arrives on a later turn of the same thread. Before, the reload refused with "turn changed without acknowledgement" or re-sent the page. Each waiting reload result now names the page it sent (`page: {start, end, total}`), so a multi-page reload shows its progress instead of looking like a loop.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 28 words longer than v1.1.131. The count excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.15
+
+- ISS-15294: `e2e-slot.sh` refuses a call with no `--head <sha>` before it takes a queue ticket. A script that names the slot wrapper through a variable escapes the hook's static check, and a missing `--head` used to test whatever HEAD was checked out. A `--head` passed through a variable is still compared with the worktree HEAD.
+
+### vibe v1.1.131
+
+#### Fixed
+
+- ISS-15294: Fleet heavy slots run again on hosts without the displayless Linux Electron harness, such as macOS. A payload that could start Electron is refused with exit 78 before any slot is taken and recorded as refused, never `fail`. Every other payload runs natively and returns its own exit code. `pre-pr-lanes.mjs run`, the lane witness and the PR lane question use the same rule. The PR hook's tests pin both cases: an `api` package check is offered as runnable, and a Desktop package check keeps the displayless-host hint. Native Desktop e2e on a macOS host still runs only through the provider's native Desktop e2e slot.
+- ISS-15294: Remote `scratch-run` works while the lead is mid-build. The carried proof binds the lead's last commit and its tree, and the heavy host still requires the proof worktree clean at exactly that commit and tree. A lead worktree with no vibe session record is now reported as such instead of as a ticket mismatch. A test registers a throwaway lane database through `helpers.mjs start` with the carried lease and checks its TTL is recorded for cleanup. Raw scratch Docker starts stay refused.
+- ISS-15294: A shared e2e stack lane through a fleet heavy slot passes its `--expected-head` to the stack lease as `e2e-lock.mjs run --head`, so the lease verifies the exact head. A stack lane without an expected head is refused with exit 78 before any slot is taken, and `e2e-lock.mjs run` with no `--head` is refused instead of testing whatever HEAD is checked out.
+- ISS-15294: The delivery-placement guard accepts a `Delivery placement: unrelated: <reason>` line when the chat's fleet board cannot be read because its program is closed or unbound. Unit and open PR placements still need the board.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 250 words longer than v1.1.130. The count excludes the generated ClosedLoop edition.
+
+### vibe v1.1.130
+
+#### Added
+
+- Adopt a ticket-linked handoff branch with no pull request, move an existing session to a follow-up branch after its pull request merges, and repair a legacy hosted session missing its data mode.
+
+#### Fixed
+
+- ISS-15268: Fleet launchers consult program rulings, standing rulings, and repo memory directly before starting or retrying work. A completed final review blocks another round unless the program records a sourced operator quote authorizing it. Fleet status audits lookup evidence for completed work. The fleet skill requires a lookup before stating a process rule in chat.
+- ISS-14152: Handoff follows scoped aliases and helper returns when it classifies rendered assertions, including multiline counts. Retired deletions are omitted from targeted run selection and E2E tier coverage.
+- Criteria audit checks disclosed post-merge work against a ruling from the bound program or live ticket and an open dependency link.
+- Storybook release conflict resolution preserves independent manifest and history edits and reports conflicting manifest fields.
+- New sessions read hosted recipes from the checked-out base. Inventory fixtures declare their hosted recipe on the base they exercise. Session creation, main sync, environment dispatch, and pull request comparisons use the repository's configured or default branch.
+- Handoff and refusal replay use the repository's configured or resolved default branch. Changed plain non-null assertions require value mutation evidence.
+- Branch moves validate the follow-up name against session history and archive verified cloud import evidence with the merged pull request.
+- An abandoned Claude acknowledgement can be retired after its dispatch window elapses and provider and Git checks show it produced no work, with an operator keep-local ruling on the owning board.
+
+#### Changed
+
+- Release tests retain the hosted preview URL assertion, cover the legacy session record, and check malformed remotes independently of runner URL rewrites.
+
+- Across all plugin Markdown, including eval prompts and graders, the release is about 103 words longer than v1.1.129. The count excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.14
+
+#### Added
+
+- Read linked branches and blocking ticket links to verify branch adoption and post-merge criteria.
+
+### vibe v1.1.129
+
+#### Fixed
+
+- ISS-15260: Recognize user replies to the pull request CI question in resumed Codex CLI sessions. The CI question and reference-image reader share Codex user-message parsing. Regression tests cover resumed replies through the pull request guard and the operator-ruling CLI. The README and version checks track the 1.1.129 release.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.128. The count excludes the generated ClosedLoop edition.
+
+### vibe v1.1.128
+
+#### Changed
+
+- Separate fleet reload checks, release catch-up, writer migration, and lane record storage into focused modules.
+
+#### Fixed
+
+- Resolve native test recipes on the execution host and isolate heavy commands from the interactive display. Match authenticated completion receipts against the committed lane plan, including effective spec selections, shard coverage and child exits. Check the admitted plan before publishing receipts and require complete package coverage from recorded executions. Include the native command in the owed lane's diagnostic. Preserve the command's exit when the capture harness receives a stop.
+- Keep fleet brief routing independent of tracker-specific ticket prefixes when applying experiment search checks.
+- ISS-15204: Recover fleet writers after plugin updates, verify package and fleet lane evidence for the PR head, keep path exceptions tied to exact ticket criteria and operator rulings, and report all outstanding PR checks together.
+- Fix question and ruling recording, waiting writer alerts, background prompt input, watcher startup, and program instructions after compaction.
+- Keep lockfile entry names in handoff refusals, support attached short options in worker launches, and restore skills named in plain-text rulings.
+- Run lane cache, reuse, outcome, and witness fixtures with a test displayless harness so they exercise the lane behavior on CI hosts without Electron infrastructure.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 359 words longer than v1.1.127. The count excludes the generated ClosedLoop edition.
+
+### vibe v1.1.127
+
+#### Fixed
+
+- ISS-15191: Scope visual exceptions by page and surface, bind `Done when` criteria in review context while the shared criteria reader keeps its heading rules, and record a disposition question with the operator's verbatim answer. Count remote heavy-slot holders for local writers, recover saved writers in place, and distinguish forced Git pushes from quoted text.
+- ISS-15192 and ISS-14065: Resolve static PR arguments, apply the fleet role and ruling checks to direct Codex launches, and exclude fetched default-branch history from push readiness, proof scope, and ready-head checks. Merge and shell guards use resolved arguments and parsed controls. E2E evidence checks verify the slot invocation and its head.
+- ISS-15150: Document when to run the visual QA critic on a local UI commit and when to rerun it before declaring a new commit ready. Include the same steps in the refusal for uncommitted changes.
+- ISS-15151: Count a held machine E2E lock toward the local or remote heavy-slot cap and name the holder when admission is refused.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 34 words longer than v1.1.126. The count excludes the generated ClosedLoop edition.
+
+### vibe v1.1.126
+
+#### Fixed
+
+- Handoff resolves human PR threads after independently verifying the rationale and preserves the checks for fixes and other review results.
+- The shepherd, fleet board and monitor keep unresolved review threads actionable after a reply. Handoff and review workflows can finish resolving threads without a source push; the fleet monitor tests keep their earlier PR status assertions.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 546 words longer than v1.1.125. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.125
+
+#### Added
+
+- ISS-15129: Add Bitbucket Cloud delivery through bkt and dependency-ordered checks for multi-repository workspaces.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 646 words longer than v1.1.124. The count covers the source files in `plugins/vibe` and excludes the generated edition.
+
+### vibe v1.1.124
+
+#### Changed
+
+- When CI jobs or package checks lack results, opening a pull request asks the user whether to run them or proceed without them for that head (ISS-15124).
+
+#### Fixed
+
+- Push-check, handoff, and PR creation apply the December 1 mutation-proof cutoff to missing decision-table inventory runs. Test changes inherited from main do not count as branch edits (ISS-15125).
+- Across all plugin Markdown, including eval prompts and graders, the release is about 97 words longer than v1.1.123. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.123
+
+#### Fixed
+
+- ISS-15065: Independent cloud validations can launch when ready. A platform limit delays that launch and records the refusal before retrying.
+- ISS-15054: Fleet slot waits record their cadence with macOS and GNU awk.
+- ISS-15055: Cloud outcomes retain bounded redacted failure details. A caller-written lane that differs from its named CI recipe is flagged in the receipt.
+- ISS-15048: The reconnect supervision regression releases its live timer when the test fails.
+- ISS-15066: A new pull request needs its full package test and compatibility tasks run on the head merged with current main. Pushes and open pull requests only warn.
+- ISS-15068: Cloud control lanes can bring up loopback with Python when `ip` fails. Cloud validation returns the measured capability failure, carries redacted failed-test excerpts on the required result line, and recovers inline outcomes or explains a missing result branch.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 48 words longer than v1.1.122. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.122
+
+#### Added
+
+- ISS-15046: PR create requires witnessed passing runs of every declared CI job for a new pull request's exact tree. Push-check reports missing runs as `CI-NOT-RUN` warnings on post-cutoff pull requests. `full-ci-check.mjs report` lists jobs still owed.
+- ISS-15046: every check that can refuse a branch at push-check, the handoff gate or PR create is registered in `refusing-checks.mjs`. Node Tests fails on a gate refusal with no entry, and replays each registered check against a branch shaped like ox-14491 (495 inherited cases, a main sync, one new case), where it must refuse nothing already pushed and passed. PR create refuses a change to a replayed check until `refusing-check-replay.mjs` has run it against real worktrees on the PR's tree with no refusal of accepted work, or a ticketed `refusal replay` override quotes the ruling that allows it.
+- ISS-15046: PR create requires receipts for owed e2e specs and checks required lanes listed as not run in the PR body. The handoff gate and push-check report missing e2e evidence as warnings. A skip requires a ticketed override quoting the ruling.
+- ISS-15046: e2e requirements include graph-selected specs, changed specs, and specs reached through changed stories or new files. Without the graph, the workflow's changed-spec classifier determines where the full lane is owed. Targeted records can report outstanding specs without blocking ongoing work.
+
+#### Fixed
+
+- ISS-15046: mutation proofs are owed for cases changed after the 2026-12-01 ruling. Push-check also excludes cases unchanged since the pushed head or last proof pass. Handoff warns about unproved cases, and PR create checks the proofs against the last accepted gate pass.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 18 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.12
+
+- ISS-15046: the provider names symphony-alpha's e2e workflow, its change-detection job and each surface's suite job and spec classifier, so vibe can compute the e2e specs a change owes the way CI does.
+- ISS-15038: The cloud validation recipe names the environment of the CI step that runs the API tests (`AWS_REGION` and `AWS_EXECUTION_ENV` blank, every other `AWS_` setting removed) in place of a committed API test fixture.
+
+### vibe v1.1.121
+
+#### Fixed
+
+- ISS-15038: A queued cloud validation waits for the queue lock until its own deadline instead of failing after 5 seconds with "cloud validation queue state is busy". Launcher liveness checks run outside the lock, and a run that ends past its queue deadline still releases the account.
+- Added concurrent cloud validation and allowed pending requests to move when a local slot freed.
+- A run Claude refuses as rate-limited fails with `CLOUD_ROUTINE_HOURLY_LIMIT`, naming the documented 30-an-hour routine cap and when to retry. vibe does not count runs itself: one routine started 41 runs in an hour without a refusal.
+- The cloud agent installs the outcome reporter with a short `git fetch` of its tooling commit (the request's `runtimeTool`, else the commit Claude Code recorded installing this vibe version, else the commit under test when the tooling repository itself is validated and holds the same reporter), checked against the installed bytes. It no longer copies a 15 KB inline payload, which Sonnet could not reproduce, so a lane that exited 0 is recorded passed. The inline payload remains only when none of these commits is known.
+- The managed cloud runner's result record is read in its own short call, so lane timing lines no longer push it past the run log's cut.
+- A validation whose lanes overflow the run log's outcome record gets a fresh outcomes result branch automatically, so one Desktop spec with its setup lanes is no longer refused before launch.
+- An API test lane needs no committed fixture. It runs with the environment the provider's CI step gives the same tests: `AWS_REGION` and `AWS_EXECUTION_ENV` blank and every other `AWS_` setting removed. The old fixture demanded test AWS keys that CI never sets and the repository's key schema rejects.
+- A setup lane receives the Claude cloud marker, so the repository's own bootstrap knows it runs in the cloud.
+- A cloud run may last up to 100 minutes instead of 35, under the 117 minutes one cloud session was measured to run, and one lane up to 60 minutes instead of 15, so a full Desktop e2e suite is no longer ended partway.
+- A cloud Desktop lane may name no spec: the bare Desktop `test:e2e` command runs CI's whole suite step, unsharded, after the same pre-suite steps.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.120. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.120
+
+#### Added
+
+- ISS-15026: the worker-check loop sweeps finished worktrees on every configured machine and reports what it removed and kept, with reasons. It finds worktrees with `git worktree list` and ties each to a PR by branch; `e2e-lock.mjs cleanup-sweep record` records a worktree at creation. A merged or closed PR gets past a stale board state, and a tree behind its PR head is covered. The remote sweep uses PR verdicts this machine sends. A helper's `e2e-lock` run records its stack on the helper.
+- ISS-15023: the setup check prints the session's max context and autocompact sizes, and recommends a 400k autocompact window to a Claude Code session that sets none.
+- ISS-14998: review-class guards run every runtime `redact*` function over a credential corpus and flag wildcard Git trust; the adversarial reviewer checks unreadable inputs, a guard's added source and caller-written evidence.
+
+#### Changed
+
+- ISS-15021: a new ticket goes to the saved backlog project or the project the person names, asked each time, and an unstarted ticket can move to another project.
+- The worktree cleanup tests are named by the behavior they check.
+
+#### Fixed
+
+- A URL password containing `@` and `/` is fully redacted, and the cloud trigger stream redacts URL credentials.
+- A board row whose worktree is gone is retired and reported once, and a remote cleanup on another vibe version says so in one line.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 288 words longer than v1.1.119. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.119
+
+#### Fixed
+
+- ISS-15030: `cloud-worker.mjs check` no longer fails lane-tools only because the last capability proof is older than 30 minutes. A stale proof that measured every tool present asks only for a fresh capability run. The setup script is printed only when a tool was measured missing or there was never a proof.
+- The environment-setup row passes after a run that succeeded, and the api row names the error a failed `claude -p` reports instead of "result success".
+- A cloud-capabilities validate request without `repository` takes it from the worktree's origin.
+- A new chrome-account row says a script cannot verify the Chrome and Claude in Chrome extension account, and names the manual check.
+- The merge guard reads a pull request's full paginated file list when GitHub's view stops at 100 files. Only a failed listing is treated as changing UI.
+- The fleet launch guard lets a fleet chat start read-only and operational workers. A plain code-writing worker starts only when the program's rulings.md quotes an operator ruling naming each of its tickets. The brief declares `Worker role:` and `Tickets:`; a brief with no role is a writer.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 0 words longer than v1.1.118. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.118
+
+#### Added
+
+- ISS-14827: a barred host refuses a local heavy lane and names the remote route. A fleet refusal before the lane starts, or a run killed midway, is never recorded as a pass or a failure. Admission refuses only the same owner, tree and lane command, so different lanes of one commit run together.
+- `pre-pr-lanes.mjs run --fleet-where remote` replays a workflow job on the heavy host. Test selection includes tests that read a changed file by path, and a change to a bundled module needs the build and the committed-dist check.
+- `fleet-home.mjs start` and `resume` run a recurring worker check for the program, and a missing, stale or failing heartbeat is flagged.
+- ISS-14882: on a barred host main-sync validation and the frozen render run on the heavy host against the exact committed tree, with the caller's provider binding. A report for another head, tree, recipe or transaction is refused.
+- The session's writer can write its own decision table and local plan. A scratch lease and a proof worktree at the exact commit work on the heavy host, and `fleet.sh remote stop-owned` stops only a process that host's slot records name with the caller's owner.
+- ISS-14881: `fleet.sh remote review` starts the Codex reviewer from the plugin installed on the other host.
+
+#### Changed
+
+- A lane pass needs its run's log and the HEAD and tree captured when it ran, and only the writer records lanes. The web lane requires the browser specs and the Desktop lane the Desktop specs.
+- Proof receipts read the branch's own changes from its merge base with the base, so a base that moved on adds no proofs and hides none.
+- The frozen render retries a base-only play failure with more time, writes evidence for every blocking story and takes a recorded base-broken story. It ignores type-only imports when it selects stories.
+- The watcher reports each machine's free Docker disk and stays up through gaps the host's load explains.
+
+#### Fixed
+
+- ISS-14874: a cloud workflow lane step trusts only the checkout and the lane's clone for Git, even on a host whose system Git config trusts every directory, as GitHub's Ubuntu runner image does.
+- A review receipt recorded before launchers wrote their worktree is accepted on its other bindings, and a recorded review keeps its own copy of the launcher output.
+- The orphaned-type-member rule sees conditional spreads and shorthand properties, negated property, containment and call matchers count as absence assertions, and the Storybook version merge bumps past main when both chose the same version.
+- Codex skill discovery skips the forced reload when the cached list is current, and a timeout names its stage.
+- The sweep lists and reclaims an orphaned run-state directory. A sweep of one named record touches nothing else.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 998 words longer than v1.1.117. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.10
+
+- The verifier reference says the writer runs, witnesses and records lanes.
+
+### vibe v1.1.117
+
+#### Added
+
+- ISS-14952: the shared e2e slot script has its source, tests and one-command install in the ClosedLoop provider, and ships in the built vibe. Its head check needs git alone, and a run says when the machine's copy differs from the newest release installed there.
+
+#### Changed
+
+- ISS-14874: once the cloud check passes, writers run their selected test lanes, Desktop and web E2E included, in the cloud by default. Only a lane `validate` refuses before dispatch goes to the second laptop. A cloud lane's report carries `ranOn: "claude-cloud"`.
+- vibe's cloud setup template keeps what any repository needs, the virtual display and GTK 3 included. A provider's cloud recipe can name its own setup script and the checks it installs (`setupScript`), and arguments for every `dockerd` a lane starts (`dockerDaemonArgs`).
+
+#### Fixed
+
+- The capability probe starts Electron with `--no-sandbox` as root. A failed probe or Chromium preflight returns its last lines, secrets redacted, in the lane result.
+- A Desktop E2E cloud lane runs the committed workflow's steps before the suite, then the suite step narrowed to its spec. A step the cloud cannot run as committed is named and skipped.
+- Cloud workflow steps can run Git in a checkout another user owns, and an ordinary lane gets the host's CA and proxy settings without credentials.
+- A workflow lane gets twice its job's `timeout-minutes`, at most 25 minutes; a longer job is refused before dispatch (`CLOUD_LANE_ROUTED`).
+- A lane that needs Docker starts it, with the vfs driver when the default one fails. The probe measures the same start.
+- The outcome reporter publishes from a bare repository with no hooks, so a repository's own hooks neither rewrite nor refuse the result.
+- `cloud-worker.mjs` creates its standing routine again. A create Claude Code refused before running it is `CLOUD_TOOL_NOT_EXECUTED` and is sent once more.
+- ISS-14797: the e2e slot guard asks for an executable bit only on a script the command runs directly. It resolves a relative script after `cd`, `pushd` and `env -C`, and refuses one it cannot resolve (`SLOT-SCRIPT-UNRESOLVED`).
+- The `ends-in-the-pull-request` eval grader accepts an ending that opens the PR in other words and rejects one that denies it. Its expired quarantine entry is gone.
+- A mutation proof or logged run whose find or replace was hand-edited into something other than text backs no proof. A comment change that turns a `@module-tag` on expires the proofs of its file.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 74 words longer than v1.1.116. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition. The provider grew by 1,059, mostly the setup script and README.
+
+### vibe-closedloop-provider v1.0.9
+
+- Owns the ClosedLoop cloud environment setup script, declares the registry mirror for Docker lanes, and holds the e2e slot script.
+
+### vibe v1.1.116
+
+#### Fixed
+
+- Mutation proofs bind a failure frame that a test runner prints relative to its own package, such as `packages/api` or `apps/api`, when that package root holds a `package.json`, and frame paths keep route groups, catch-all parameters, slots and intercept markers whole. A frame under a root that is neither listed nor a package root is still refused, and the refusal names that root.
+- Mutation proofs read Vitest and Playwright code frames one line at a time, so a blank frame line no longer swallows the next line's text and a failure on the line after a blank one binds. A failing line that really is blank is still refused.
+- The owner test rule skips a UI file whose change is only comments or whitespace, judged by comparing the parsed code without comments, so a comment fix no longer demands a regression spec. Any code change, in that file or another UI file, still triggers it.
+- The visual QA overflow probe lets a designed scroller own width from descendants at any depth, independent of DOM order. An absolute box escaping a nested clip still blocks when it extends beyond the owned width. An intended disposition cites a decision-table row or a criterion of the ticket or member bodies. A pre-existing disposition needs the same blocking entry in the ticket's recorded main baseline, whose head equals or precedes the PR base. The remote fleet board and merge guard, including merges from outside a fleet checkout, can read the gate's verdict for that head. The witness binds both the findings and the disposition record. Missing citations, changed evidence and unverified dispositions still block.
+- ISS-14694: Unit reviews record inapplicable pages with reasons, verify completed work cited from a PRD criterion, and accept a gap disposition when an operator ruling in the program's own rulings file names the gap. Review launchers bind each member ticket. Acceptance-criteria parsing keeps explicit and lettered IDs, assigns positions only to unlabelled items, and refuses duplicates or mixed list shapes. Visual QA captures cover renderable source. An uncaptured renderable file needs a reason the accepted visual critic verified, and publication checks require the critic's fingerprint for the exact findings they read.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 498 words longer than v1.1.115. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe-closedloop-provider v1.0.8
+
+#### Added
+- `tickets.statusLookup` provider data: the ClosedLoop documents API read (`https://api.closedloop.ai/documents/{slug}`, key from `CLOSEDLOOP_API_KEY`, status in the `data` envelope, done state `DONE`) that `unit-review.mjs` uses to verify a ticket cited as delivering a PRD criterion elsewhere.
+
+#### Changed
+- The unit-review references (`ticket-units.md` step 4, the `unit-review` block of `fleet/fleet-qa-gate.md`, and `fleet-skill.md` step 4) describe the `applies`, `deliveredElsewhere` and `dispositions` lists of `review.json`, the lines they print, and the exceptions they make to a capture per page and surface, including that a failed row of the unit's own review keeps a cited PRD criterion a gap and that a ruling disposes a gap only when its source is the operator channel, the session's operator, channel words and times.
+- The environment worker reference's pull-request step blocks for missing visual QA findings only when the diff needs visual QA, matching the shared visual QA gate.
+
+### vibe v1.1.115
+
+#### Added
+- ISS-14754: `proof-receipts.mjs` keeps a private proof receipt per session with `classify`, `repro`, `cannot-reproduce`, `accept`, `quoted`, `command`, `mutation`, `refresh`, `inventory`, `show` and `check`. A bug fix needs a red-then-green reproduction on the reported surface, bound to the source tree, or a cannot-reproduce reason that the operator or the fleet orchestrator accepted. A unit, integration, mutation or e2e lane run never counts as a reproduction, `dagger call api-integration-tests` and `dagger call e-2-e` included. Those lane words are read in the commands, not the surface: a surface such as GitHub integration settings is a real surface. A test file is refused as a surface, and so, when no run command is recorded, is a surface that is only a lane name (`e2e`, `unit-tests`, `end-to-end tests`) or a test command of a runner in one table in `proof-receipts.mjs` (`pnpm test`, `CI=1 make test`, `python -m pytest`, also with sentence punctuation or more words after it); a runner that needs a test form, followed by other words, such as npm integration settings, is a real surface, and to reproduce on any other surface that reads as a test, record the run command. Recording a reproduction marks the work a bug fix, as does the session plan line `Kind: bug fix` that the writer instructions now name (`Kind: feature` otherwise), and a session whose ticket reads as a bug report (wording such as "fixed" or "reported from a user" included) must record its kind.
+- Every test case a diff adds or changes needs a mutation proof that the case's own failure killed, never a passing sibling's. The proof carries the case's text hash and a test-authoring record (the turn and its grant), so a test changed in a review-fix turn needs a new proof. `refresh` retires the proof of a renamed or removed case and drops a case's mutants superseded by a newer proof. A verifier's responsive, absence or layout proof stands in only for a candidate the verifier's own check recomputes and accepts, on the tested tree; a plain `value` candidate never does. A proof expires only when its own test (the case, or code of its test file outside other cases, the cases inside a helper, hook or method and any environment or module-tag directive included) or the file it mutates changes. Any other edit, such as a main sync or a changelog, keeps it. A Python test file counts whole. With `--head`, the commit's contents are compared. Every mutation run is logged with its outcome; a stored proof must match a logged run, its authoring record included, whose test passed once restored, and its mutant's latest run that holds must be killed and pass once restored too; and the `## Mutant Inventory` of the decision table the handoff gate reads must list every run that still holds, whatever tree it ran on, with the same outcome. A mutant is one edit checked by one case, so a later run of that edit supersedes the earlier one, under a new name too, and its name is the one listed. Two different mutants of one case that share a name are refused until one is run under a new name. A run whose test does not pass once restored is logged as `restore-failed`, and the inventory refuses it until that mutant is run again. `inventory` writes that section from the log, and `refresh` reruns every command and only the expired or restore-failed mutants.
+- Every command a PR body, the session ticket, a member ticket or a changed runbook tells a person to run needs a recorded run of that exact text that exits 0 on the same tree. Tagged shell fences always count; an untagged fence counts after a run, execute or "after deploy" line, or for its `$ ` prompted lines. A run line ending in a colon also introduces the bullet or numbered items after it, nested ones included, and a code span past one blank line. A ticket command that is only quoted passes with an accepted `quoted` record instead; the record covers only the source it was recorded for, so the same command in a PR body or runbook still needs a run.
+- Each acceptance (a cannot-reproduce reason, a feature kind recorded over a bug-report signal, a quoted command) comes from the operator or the fleet orchestrator and cites a program line that must exist, be a documented `- Ruling` line and name the live ticket. An operator acceptance cites the program's `rulings.md`; an orchestrator acceptance cites `orchestrator-decisions.md` beside it, and that line must name the orchestrator as its source.
+
+#### Changed
+- The handoff gate and its recheck refuse a missing proof, reproduction, command run, flag-keys record or live ticket body. A review launch (Claude, Codex or helpers) refuses a vibe session with no flag-keys record, and an empty list records none.
+- `board.mjs push-check --body <file>` prints `PROOF-MISSING` lines for a local vibe row and `PROOF-UNCHECKED` for a vibe row whose receipts it cannot read here, such as a remote writer on a `vibe/` branch, or for a row with no local tree and no `--branch`, whose refusal names `board.mjs writer <name> --branch <branch>` as the fix; all of these hold `READY`. Any other row has only its PR body's commands checked and gets a non-blocking `PROOF-UNCHECKED` note.
+- The writer and verify-worker instructions say to build the reproduction first, prove each new test can fail as written and run operator commands as written while building, not only at handoff.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 320 words longer than v1.1.114. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.114
+
+#### Fixed
+
+- The test-integrity gate asks a test file that can reach nothing rendered for a plain mutation proof instead of a mounted element or card layout. A regex literal holding an apostrophe no longer makes every later test a changed assertion. The plugin's own messages need no copy source.
+- The guardrails reviewer blocks a ticket citation the ticket does not support, a pixel-changing repair whose only source is a test, and an expected visual diff without a human source.
+- A recorded question may be asked, a `zsh -n` check is not a watcher launch, and a message may name a script that exists only on the writer's branch. A pane launch whose name would cut its command off is refused. A session can read its own recorded process tree without other command lines.
+- `fleet-home close` names the program it closed. Board admission ignores rows whose worktree and session are both gone. A reboot no longer blocks cleanup of a run whose command started, `cleanup-sweep` takes one record, and old accepted helpers can be marked stopped.
+- The plugin version check waits for a slow Codex plugin list. A reviewer's question that quotes a paraphrase is returned instead of failing the turn, and the handoff gate refuses the review until it is answered. The inventory accepts a session with no data mode and no deployed environment.
+- Cloud validation reports the session's permission denial as the cause, and a missing `runtimeTool` by name.
+- The upgrade and resume evals install every plugin vibe declares, read each release's own paths and refuse an incomplete snapshot. The nightly failure line says which cause and case left a run incomplete.
+- Process-exit tests poll with a bound, the CI node lane has room to finish, and the dist check covers the `lib` bundles.
+- Across all plugin Markdown, including eval prompts and graders and the generated plugin, the release is about 326 words longer than v1.1.112.
+
+### vibe v1.1.112
+
+#### Fixed
+
+- When a writer cannot write under the git directory, the diff rules, the guardrails gate's size check and the inventory cache key read its change log, and the decision-table gate its table, from the provider's folder in the worktree. The copy counts only as a regular file, reached through no symlink, that git does not track. Receipts stay in the git directory.
+- The card-layout check ignores a count assertion written inside a string or template literal. A real assertion beside a quoted message or an apostrophe in JSX text is still reported.
+- Across all plugin Markdown, including eval prompts and graders and the generated plugin, the release is about 0 words longer than v1.1.111.
+
+### vibe v1.1.111
+
+#### Added
+
+- The fleet launches a fresh read-only Codex QA guide with the QA plan, stack facts and both control skills. The launcher checks numbered claims against running-product evidence before sending the brief.
+- The fleet board records operator-scoped work and refuses scope deliveries to locked writers. The refusal names the sole matching open lessons pull request when available.
+- Fleet can record an owned PR hold, verify its draft protection and promote a verified head when it enters the operator merge list.
+- Visual QA evidence records the tested head, runtime, PNG captures, covered paths and finding dispositions. The same ledger renders the Visual QA section for the PR body. It flags intended horizontal scrollers with a mostly blank far-end viewport.
+- `fleet.sh <orchDir> <local|remote> launch-check <pane-id>` reads one exact tmux pane, by its pane id, through the launch check's pane mode. Any other pane form is refused before the check runs.
+
+#### Fixed
+
+- Compose E2E runs share machine admission with the existing slot wrapper. A busy response identifies the holder, and the shared owner record names the run label, ticket and compose project.
+- An installed plugin update leaves recorded-PID stop available. A stale writer launch names migration, skill reload and relaunch, and provider setup names the required probes and connection keys before dispatch.
+- Build scope intake reads exact owned session provenance without requiring a hosted data mode. Claude launch reports a signal refusal without releasing the owned writer. Tracker grants match the exposed read tools, and unrelated cross-repository issues can be placed without reading the source program board.
+- Captured command groups keep the slot through cancellation cleanup. Frozen Storybook uses the fleet host's heavy-slot configuration and reports slot contention separately from a bounded build failure. Frozen comparisons preserve worker affinity and require repeated uncached exact pixel and play evidence on both captured refs to resolve a parallel block. Capture waits for three consecutive frames with identical pixels after the story’s final event.
+- The inventory reuses file-local findings on unchanged inputs and batches base reads for export checks. It recognizes byte-identical moves to a replacement path, checks untracked files at the writer gate and can reuse host and touch evidence across a verified unaffected follow-up.
+- Known main failures require matching test IDs and assertions from both sides. Review receipt checks distinguish advisory evidence from browser findings with an exact reproduced case.
+- Prototype links report verified access and progress while publishing. Cloud validation carries separate stdout and stderr tails, and starting an image build retires the previous image provenance before it can be reused.
+- Writer and PR checks recognize an intact test case moved to a newly added sibling.
+- The change worker freezes its final tested head: after its checks pass it changes nothing, an amend or recommit included, except a fix that reruns the checks it affects.
+- The managed cloud runner runs setup and the requested lanes as two calls, each under the cloud's limit for one background task, and records each lane's wall time as it ends.
+- Writer checks flag a hook-named module whose functions no longer call hooks, and refuse a parser layout proof that misses a decision-table row naming that parser.
+- On a shared fleet host, the Claude launcher refuses to start a worker whose user or project settings turn vibe's guards off.
+- Writer checks require a record for deleted tests and flag modules without a production caller, stale behavior comments, hook names without hook calls, duplicated SQL name expressions, and paging fixtures that never split equal keys across pages.
+- Story checks compare flag arms and current release history with the registered story states. Pull request checks compare stated Storybook versions, counts, commits, and test outcomes with the branch and its validation evidence.
+- Heavy non-E2E refusals include an exact-head Claude validation route. Fleet status and the watcher surface idle capacity. Mechanical work defaults to Codex, and keeping a cloud-placed ticket local requires a scoped operator ruling or a verified import.
+- Claude cloud checks the environment against the active account pin. Verified routine creation survives an agent turn limit, and routine rejection clears the intent. Validation retains full ordered per-lane reports and checks host capability for documented E2E and frozen-render lanes. It queues work at one active run per account, derives typed workspace and host prerequisites, and refuses lanes lacking current host proof. API unit lanes require an exact committed non-secret test fixture.
+- New issues use the saved personal backlog project. Starting work is the point when the tracker can move them to the current week.
+- The fleet board retains retired writer history after a bound pull request closes and the worktree and active session are gone. Retired rows no longer generate live readiness or watcher alerts.
+- Seed refresh can correct a route-specific walk contract when current main and verified product evidence establish the change. It keeps the original walk limits and records the source in its PR.
+- Agent definitions use one YAML frontmatter reader. Hook, worker and handoff callers validate captured JSON with explicit single-document or stream framing. The handoff binds review evidence to the helper, worktree and finalized report.
+- Local fleet turn, steer and reload resolve the installed Codex plugin root and pass it to the skill-freshness check and the session. When the root cannot be verified, the command stops with the owned-PID recovery steps. Hook approval names the exact target label from the installed hook entry.
+- The managed cloud validation runner starts the provider's declared root services as root and fetches the checkout's pinned pnpm (`packageManager`) into the actor's pnpm home, which lives inside the actor's home. Setup stops when the fetched version differs, so no actor command self-installs pnpm, and a failed fetch names its exit code and output, with credentials redacted, in every lane it stops. It then runs every prerequisite lane (the repository bootstrap and the workspace builds the lanes depend on) as root, trusting only that checkout for Git, and hands ownership back. Root setup commands keep the host's own CA and proxy settings. Every requested lane runs as the non-root user, which gets no CA, TLS-trust or proxy setting from the host. It prints its results, writes its own output and exit files, and runs the shipped outcome reporter itself, so the result branch is published without a later agent step. Its plan carries plain reporter fields, and the reporter's line prints before the lane pointer.
+- Containerized pnpm E2E lanes accept a Playwright project name and spec after the pnpm argument separator, and the wrapper writes its own exit file and summary. The capability probe reports a state cleanup failure on its own line instead of failing a complete report. Its non-root and control-namespace checks run `node` from the actor's PATH, as every lane does, instead of the runner's own node binary, which can sit in root's closed home where the actor cannot execute it and made the non-root check fail. Its Python 3.13 check ignores uv's `warning:` lines ahead of the version. `chromium1254` reports the Chromium headless shell revision alone; for the launch check, root fetches the pinned Playwright with the host's network settings and the actor launches it offline, instead of the actor fetching it with `pnpm dlx`.
+- A settled single-writer fleet can close after it verifies publication and reconciles its watcher. Main-sync reports all unsupported inputs together and verifies the preparation result against the Root-issued purpose, transaction and captured main.
+- Worktree retirement treats the exact report files in the provider's main-sync recipe (`recipes.mainSync.reportOutputs`) as declared outputs, so a retained test report no longer blocks removal. Any other ignored file still blocks it.
+- The cloud validation runner's lane timeout now ends the lane's whole process group, sending SIGTERM and then SIGKILL after a grace period, so a hung grandchild can no longer hold the lane open after the timeout passes. The lane reports exit 124 with an `ETIMEDOUT` diagnosis.
+- The cloud runner's lane supervisor runs as the runner itself, and only the lane process takes the non-root actor's identity, so an actor that cannot execute the runner's node binary no longer fails every lane with EACCES. A lane the supervisor cannot start under the actor's identity is refused with exit 127 and the error code.
+- Cloud validation of CI workflow lanes runs each lane through the shipped `cloud-workflow-runner.mjs` in a private copy of the commit. Every `run` step runs as the non-root actor through the lane supervisor, whatever it runs or chains, `sudo` steps and dependency installs included, with the host's CA trust and proxy settings; actions are the runner's own setup. As root, the runner gives the actor a readable copy (0644 files in a 0755 root-owned directory in the lane's private area, removed with it) of each host CA file or certificate directory (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`) that the actor cannot read; a readable path, or one naming no such file or directory, stays as the host set it. As root, the runner gives the actor passwordless sudo for the lane, as GitHub's runner gives its user: one sudoers entry per lane, checked with `visudo` and proved by the actor's own `sudo -n true`, removed after the lane. The entry keeps the host's CA and proxy variables through `sudo` (`env_keep`), and each step's proxy URLs carry no userinfo. The grant is removed at normal lane end, and a leftover entry from a killed runner is removed by the stale-entry sweep at the next grant; the runner installs no signal handler. When the grant fails the lane is refused with a `CLOUD_WORKFLOW_NOT_RUN` reason and no step runs. A workflow validation whose commit lacks the shipped runner, or holds other bytes, is refused with `CLOUD_WORKFLOW_BRIEF_UNAVAILABLE` before the queue hold, instead of having the agent run the steps as root, and so is a workflow-file lane whose result is a legacy artifact (a path and branch, no kind). No brief asks the agent to perform a workflow recipe's steps itself. The runner takes `<lane index> <results directory>` and writes the lane's record, `<index>.json`, into that directory itself: the lane name, its exit code and diagnosis, or for a lane it could not run, no exit code and the reason. The record is 0600, linked into place whole and never replaced, and the runner refuses a results directory that is not its own private directory. The brief creates the results directory, passes it to the runner, and tells the cloud agent never to create, write or edit any file in it. The refusal applies only to workflow-file lanes and points to the managed pnpm lanes (lanes `[{name, command}]` whose command is a pnpm script); a pnpm command lane, a managed pnpm lane or a managed-host workflow lane is never refused. The lane's checkout and every step run under umask 022, as on GitHub's runner, whatever umask the agent's shell has, and the caller's umask is restored after the lane.
+- The cloud setup template finishes any interrupted dpkg configuration without a prompt, keeping existing configuration files. It installs zsh unless both `zsh` and `zsh-common` are configured, and fails the setup when configuration or the install fails. The capability probe counts zsh only when dpkg reports both packages installed. Cloud validation runs the same package repair (`PACKAGE_REPAIR` in `cloud-validation-host.mjs`, whose lines the template holds) as root once before any lane, in the workflow plan step and in the managed host's root setup, so a stale cached image is repaired on every validate. The repair finishes interrupted dpkg configuration without a prompt and then requires that no package is left partly installed. A failed repair refuses every workflow lane with its reason and skips every managed lane, and each workflow lane's result line names the packages the repair finished. The host module and the workflow runner tell whether they run as a script without resolving a `node -e` argument as a path.
+- Ticket and project-list tracker replies that carry no `organizationId` are kept and read as the recorded current user's organization, so exact-name backlog answers resolve and the work-start move is allowed. A record naming another organization is still refused.
+- Only reviewer launches require the plugin scripts their brief names to exist in the review worktree. A writer's brief may name a script its change adds, and the plugin-version hook and skill-freshness check no longer refuse it by default.
+- In the ticket-project hooks, a call to a tool that is not an MCP server tool (such as Bash, Read or Edit) never reads session or provider state.
+- A visual-QA critic run through the managed Codex reviewer launcher, which returns its findings inline as JSON, finalizes again. Only a critic whose deliverable names one findings file records accepted findings, and only that critic must supply runtime completion evidence. Board writes take their own `board.lock`, and a local Codex writer turn passes board admission before the installed plugin root is verified.
+- Main-sync's inventory refusal keeps every offender in one message, each untracked input under one "Committed validation inputs differ from HEAD" prefix, and always writes every blocking path with its reason to `vibe-main-sync-blocking-inputs.json` in the private Git directory. A refusal longer than 2048 bytes lists the paths that fit, says how many of the total it shows, and names that report. Main-sync's input readiness, behind-main preparation, production recheck and committed validation inputs never treat a git-ignored file as an input. The handoff inventory's leftover check (`runLeftovers`, gate `runLeftoversCleared`) names each undeclared git-ignored executable under the owner directory of a report the provider's main-sync recipe declares, or in any directory named like that report's run directory, as a run output to declare or clean; paths the recipe declares generated (`recipes.cleanup.generated`) are never leftovers. The diff rules for stored-data writes (migration precedent and backfill, activity capture, transactions, artifact-link deletes) moved unchanged into `storage-write-rules.mjs`.
+- Compared with 1.1.110, all plugin Markdown, including eval prompts and graders and the generated plugin, is about 1109 words longer (`instruction-words.mjs --path plugins`). The generic Vibe plugin alone grew by 547 words.
+
+### vibe-closedloop-provider v1.0.7
+
+- Declares tracker project operations and repository-owned validation recipes used by the generic Vibe hooks and validation host, including the root services (`postgresql`, `redis-server`) the cloud validation host starts before its lanes.
+- Declares the Desktop Playwright `apps/desktop/test-results-e2e/.last-run.json` as a retained report. Desktop Playwright attachments (report `data/<sha1>.md|png` and per-test `*.md|*.png`) are declared as cleanup outputs, so they no longer block retirement. Leaked tool state under `apps/desktop/.local` still blocks retirement. Declares `apps/desktop/resources/hooks/closedloop-mesh.cjs`, the Session Mesh tool the Desktop build stages, as a generated output.
+
+### vibe v1.1.110
+
+#### Added
+- `vibe-sessions.mjs frozen-story-move --path <story file> --criterion <AC-n>` records a live-ticket criterion that authorizes moving or retiring a frozen v1.0 story and names it by its file path or a story ID. It authorizes the story only from an affirmative instruction. Neither the criterion nor the sub-bullets under its box may hold a negation, exclusion, condition, deferral or temporal gate, with hyphens read as spaces and story file paths and the story's own IDs masked first, so a story named for a pending state still counts ("not", "never", "no", "none", "without", "avoid", "rather than", "instead of", "out of scope", "descoped", "keep ... frozen", "stays unchanged", a prohibition, "if", "unless", "until", "once", "after", "before", "pending", "subject to", "skip", "deferred", "follow up", "optional", "non goal"). One clause of the criterion (split only at sentence ends and semicolons) must start, after any list marker, with Move, Retire or Rename and then the story as the verb's direct object (only "the", "frozen", "v1.0", "story", "stories", "file" or "stories in/of/from" may come between, and after it only an optional "story" or "stories" and then the clause's end, punctuation, "to", "into", "under" or "and"), or with the story's name and then "is moved", "is retired", "moves to" or "is renamed to". That clause names no other story except a destination after "to", "into" or "under", which is never itself authorized, and it is not a question. Anything else authorizes nothing, such as "Out of scope. Move the story ...", "Move ... if the design team approves it", "Retire the story ... after ISS-1 ships", "Move the mock rows out of <story> into ..." or "Move the <story> fixtures to ...". Each refusal names the story and quotes the criterion it read, with its ticket. The new `frozen-story-moves.mjs` checks the record again on every read.
+
+#### Fixed
+- ISS-14689: main-sync preparation does no input scan when the branch already contains origin's main, which it reads with `git ls-remote` before fetching. A branch behind main is still scanned once, before the fetch. A branch 0 behind at that read is scanned after the fetch only if main moved past it in between.
+- Git-ignored files no longer raise the uncommitted-executable refusal. Every offender from the untracked and the ignored listings is reported in one refusal, before any file is read. Generated-input files stay checked against their producer.
+- The private-input reference scan parses a committed module only up to 1 MiB and searches larger ones as text. It prints progress to stderr every 15 seconds and stops after 10 minutes with an error naming the `private-input-references` phase.
+- `writer-state.mjs migrate` requires capabilities in the new runtime's names for a harness switch, and refuses one that drops a capability the new runtime declares. A Claude binding made from supplied capabilities keeps every read and only the record writes a change-worker action declares, and `migrate` returns the new capabilities. A migration that leaves capabilities out keeps the recorded binding as it is and reads no provider, so a plugin update still migrates the writers it strands. A same-runtime rebind is recorded with reason `capability-names` when the new capabilities differ from the recorded binding only in naming and by dropping record writes the runtime does not declare, which recovers a writer an earlier switch left bound to them. A rebind that supplies no capabilities or changes nothing is refused, as is one that adds a capability or changes a declared one. A harness switch, or a migration for a missing or upgraded definition, may add only what the current definition declares (a read the bound provider offers, or a record write a change-worker action declares), so an older or switched writer can still gain a read a newer release mandates, such as `code_tests_for_changes`; any other addition is refused.
+- ISS-14682: an authorized frozen story move or retirement no longer blocks in the handoff inventory, the `lost-story-id` and `frozen-render` diff rules, or the frozen-render gate. Each inventory run lists every accepted move with its ticket and criterion under `frozenStoryMoves`, a move not yet staged included, and `pr-facts.mjs` requires the PR body to list each moved or retired story ID with them. When the frozen-render gate runs, it also writes a `Frozen story move:` line to the change log. A frozen story changed without a criterion that authorizes it and names it still blocks.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 424 words longer than v1.1.108. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.108
+
+#### Fixed
+- ISS-14654 routes fleet analysis, review and QA through managed workers and verifies saved requirements-worker results. Operator questions keep local paths and technical decisions private. Engineer-only follow-up goes in the pull request.
+- The fleet board refuses overlapping and duplicate assignments unless the operator records a reason to separate them. It checks tracker status before assignment or a fold and reports tickets held in triage, backlog or to do.
+- The managed Codex visual-QA critic returns head-bound findings for the ready gate.
+- Reviewers, verifiers and critics require the ticket's original acceptance criteria and recorded operator amendments. A proposed fix that conflicts with them becomes a question.
+- Before an operator question, the question recorder and tool hook check program and ticket rulings. A repeated decision returns its sources, and a question about an uncovered fact records that fact.
+- A file outside the repository allowlist can pass when the writer cites a ticket criterion that names the exact path. The pull request shows the citation and its gate verifies the supporting ticket evidence.
+- ISS-14679 adds the PM rehearsal for an unresolved criterion reading. Ticket and PR checks now require independently recorded operator words before an agent can mark a reading or trade as settled.
+- Across all plugin Markdown, including eval prompts and graders, the release is about 76 words shorter than v1.1.107. The count covers the source files in `plugins/vibe` and excludes the generated ClosedLoop edition.
+
+### vibe v1.1.107
+
+#### Fixed
+- The committed `vibe-workers` dist bundles under `plugins/vibe` and `plugins/vibe-closedloop` are rebuilt from source, so CI's dist check passes.
+- Helpers fingerprint worktrees outside the shared ledger lock when starting, finalizing, accepting or stopping a review. They refresh the fingerprint after a lock wait, and a failed managed reviewer preserves any replacement registered under its name.
+- Across all plugin Markdown, including eval prompts and graders and each plugin’s README, the release is about 0 words longer than v1.1.106. The count excludes the generated `plugins/vibe-closedloop` mirror.
+
+### vibe v1.1.106
+
+#### Added
+- ISS-14576 reports late watcher ticks and adds a one-line sleep notice to the orchestrator’s next prompt when macOS confirms sleep.
+- Across all plugin Markdown, including eval prompts and graders and each plugin's README, the net instruction-word change is zero (about 0 words longer than v1.1.105). This count excludes the generated `plugins/vibe-closedloop` mirror.
+
+### vibe-core v1.0.16
+
+#### Fixed
+- ISS-14576 lets vibe retry a sleep notice when its prompt output fails. Codex users must approve this release’s hooks again.
+
+### vibe v1.1.105
+
+#### Fixed
+- ISS-14631 corrects the agent names in the generic Claude Code and handoff instructions. The generic scan catches stale plugin IDs in Markdown, JavaScript prompt strings, and generic plugin manifest and marketplace instructions.
+- Across all plugin Markdown, including eval prompts and graders and plugin READMEs, the net word count is unchanged from v1.1.104 (about 0 words longer). The count excludes the generated ClosedLoop mirror.
+
+### vibe v1.1.104
+
+#### Added
+- ISS-14552 adds one managed Codex App Server reviewer launcher with native receipts, quoted-role support, critic guidance and multi-document completion parsing.
+- Across all plugin Markdown, including eval prompts and graders and each plugin's README, the change is about 52 words shorter than v1.1.103. This count excludes the generated `plugins/vibe-closedloop` mirror.
+
+### vibe v1.1.103
+
+#### Changed
+- The hook guards (`hooks/`), the modules they run (`lib/`) and `shared/process-identity.mjs` move back from vibe-core to vibe at the same relative paths; vibe-core loads `hooks/runtime.mjs` from the vibe a session uses, so a guard fix ships with vibe and no longer asks Codex users to approve vibe-core's hooks again.
+
+#### Added
+- `handoff-gate.mjs --visual-qa <findings.json>`: a diff under the repository's declared UI paths (`recipes.areas.ui`) needs visual QA findings for its current tree, every touched-surface finding disposed of. The witness binds the verdict and the findings fingerprint, and uncommitted UI files are refused.
+- `board.mjs writer --ready <sha> --visual-qa <findings.json>`: a ready head whose diff touches UI paths, or that has no local tree to diff, needs covering findings. `push-check` and `status` recheck them and print `VISUAL-QA-MISSING`.
+- Handoff runs the frozen render as `frozen-render-gate.mjs`, its own shell step that builds or reuses the base render, compares, and records the change-log line on FROZEN PASS; its default output lives in the session's git dir.
+- Every step of a pull_request workflow whose `paths` or `paths-ignore` filter the diff matches needs a passing run on the tested commit at the handoff gate, whatever the repository's lane selector names: only an exact install is exempt, only a step or job that is certainly off on a passing pull request is left out, and a step that cannot run locally as written, or a job with no run step, may instead carry a `not-run` row with its reason.
+- `pre-pr-lanes.mjs record --result main-preexisting --main-sha <origin/main commit> --failures <file>` records a lane run elsewhere that fails on main with the same test ids and assertions.
+- `vibe-sessions.mjs touch --body-stale "<ruling>"` marks an open pull request's body stale: `env-ctl.mjs publish` waits until `env-ctl.mjs pr-update` saves a changed body, which clears the mark.
+- Fleet checks a new remote writer's first tool call within 60 seconds and names the GUI-session hooks when it is stuck (exit 3); `launch-check.mjs gui-hooks` flags unguarded osascript, iTerm or AppleScript user hooks. Codex writers end a turn only when `turn-end-check.mjs` passes.
+- The writer reviews its own diff before `DONE` with `guardrails-gate.mjs`, and a parser or matcher change starts with a decision table of input layouts and a check against the base branch's version.
+- Added fleet-wide duplicate/full-corpus admission, immutable-generation remote plugin shipment, remote plugin preflight, retired-writer records and bounded cold plugin inventory checks.
+- Added handoff checks for review reuse, decision-table alignment, session-only comments, test-only stand-ins, no-environment rulings and exact targeted-lane receipts.
+
+#### Fixed
+- The Codex hook approval step names the ChatGPT app's path (Settings > Hooks > From Plugins > vibe-core's entry, trust each hook, start a new session) and keeps `/hooks` for the Codex CLI only, where it works; the setup check's hook line carries it to the person word for word. An operator was blocked by `/hooks`, which does nothing in the app (2026-11-18).
+- Diff rules skip build output through one shared predicate: files the base's `.gitattributes` marks `linguist-generated`, and, for every rule but duplicate-helper, a `.min.*` path or a generator comment ("Generated by … do not edit", `@generated`) in the first five lines (on a file the base had, only one the base already carried). duplicate-helper keeps ISS-14127's bundle-aware check, so a generated bundle that copies a helper it did not inline still fires, as does a hand-written copy.
+- The agent-decision rule fires on ISS-14137's trigger list (`orchestrator`, `ruled`, a lane beside a decision verb, `decision <n>`, a decision-table id) beside an ordering, wording, glyph or visibility subject with no ticket cited.
+- A page composer is named by a whole file-name word, so `pager` is not `page`; a comparator is a two-parameter callback or a `compare*` function with two typed or untyped parameters (or a wrapped list), never one of another arity.
+- `guardrails-gate.mjs` keeps every finding id unique, so a large branch no longer exits 2 on a repeated id.
+- The overlap list leaves out the session's own pull request when its branch pushes under another name.
+- `pre-pr-lanes.mjs check --reuse-unaffected` carries a lane across an amend when the amended tree delta does not reach it, on a clean tree only.
+- The handoff gate refuses an active session's body without one Delivery placement line before it records, and fleet `ticket-units.mjs pr-check` uses the gate's body-only member rule.
+- The handoff inventory writes its whole JSON before it exits, so a reader past one 64 KiB pipe buffer gets all of it.
+- The handoff inventory no longer spawns git per provider read or per export name (156 s to 11.6 s on a 301-file branch), caches its diff rules and bundle for the same head, diff and rules version, and `--body-only` checks a body with no matching inventory and says so; the gate refuses that result. `--live-ticket` reads the ticket worker's sanctioned path, and a missing input fails before any inventory work.
+- `live-ticket-check` checks a ticket vibe did not create only for Sessions, Handoff and Grading; a ticket the record says this session created is checked in full.
+- The ClosedLoop build leaves out every `*-test-fixture.mjs`.
+- The frozen-render fonts digest orders entries by code unit, so its cache keys change once.
+- Scope intake reads the path policy through `handoff-inventory.mjs --phase policy`, which returns only the policy, its source and the base commit before any repository rule runs (one session ran the full build inventory for 17 minutes and over 1,700 git calls before its first edit). The lookup stops after 120 seconds with a message naming the step, and the inventory's own refusal, such as an unverifiable remote default branch, now reaches the writer instead of a generic policy error.
+- `frozen-render.mjs` and `diff-rules.mjs` stay under the 1000-line ceiling: the base-tree reader and render-manifest text move to `frozen-render-base.mjs`, which the base-render cache hashes with the renderer, and the git-backed repository the rules read moves to `diff-rules-repo.mjs`.
+- The Claude launcher holds its start for slow granted MCP connections and names any that stay pending; a turn's time cap counts model time with each tool call bounded on its own; failures carry their exit code, stderr tail or cause; a queued request relaunched with its own input is claimed.
+- `env-ctl pr` and the environment worker use the body file the handoff gate checked, never a copy.
+- Cloud validate keeps the other lanes when one reports no exit code, carries a short redacted tail and diagnosis per failed lane, retries poll calls after a local timeout and says how to resume, and reports an archived session's id and init error.
+- A remote shipment that fails to unpack, install or copy exits 74, retryable like exit 4.
+- `pr-evidence-schema.mjs --example` prints the private PR evidence file's field guide, and a refused file points at it; the verify worker's instructions name the command instead of restating the shape. `pre-pr-lanes.mjs check` prints `TARGETED-E2E` with the targeted-lane record syntax where the repository allows one, and the record refusals print it too.
+- The session-pointer comment rule no longer reads the `rulings.md` inside a longer file name such as `standing-rulings.md`.
+- The vibe nightly eval no longer aborts every Claude case when one reply holds private-looking text: only that case fails, named by its id and a category (never the text), so the alert names it.
+- Eval replies may repeat paths or URLs the case's own prompt or fixtures supplied, and may say "laptop", "localhost" or "local path"; a new absolute path, file: URI or private IP in a reply still fails its case. The bare-word ban for PR bodies and tickets is unchanged.
+- The nightly's Codex run no longer rejects its selection with "unknown or empty case selection": cases tagged `generic` run in their own `--arm generic` invocation and merge into one Codex result, and the provider arm is checked against the built vibe it installs. The new generic-arm case `pm-generic-repo-gates-not-shipped` failed 3 of 4 Codex samples and is quarantined (owner ISS-14116, deadline 2026-11-25).
+- The criteria reader reports a box under a sibling heading after a second `- Acceptance criteria:` list that starts inside an open list section (`## Scope`, its list, `### Web` with a second list, `### Desktop`, a box): the outer section keeps its heading level and indent. What is read, and every id, is unchanged.
+- No cl-sweep test spawns the bundled ChatGPT Codex app: `bundled-codex-test-fixture.mjs`, loaded by `core-client-fixture.mjs` and passed to every Node process a test starts through `NODE_OPTIONS`, hides it from the core-skill resolver. `core-client-fixture.test.mjs` pins the sandbox shim's place on PATH, the unset harness variables, the root `after` hook under `node --test` and the hidden app; `resolve-core-skill.mjs` reads `BUNDLED_CODEX` from `plugin-cli.mjs`.
+- Measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs` against 1.1.101 (origin/main at this update, 0673f594), over each plugin's Markdown below its top directory: `plugins/vibe` is about 1065 words longer, `plugins/vibe-closedloop-provider` about 65 words longer and `plugins/closedloop-core` about 16 words longer, and `plugins/vibe-core` about 126 words shorter. Across all plugin Markdown, including eval prompts and graders and each plugin's README (`--path plugins`), with every file under the generated `plugins/vibe-closedloop` left out, this change is about 1020 words longer. Prose whose rule a check enforces was cut, repeated text was kept in one place, and the PR evidence field guide and the targeted-lane record syntax moved into the tools' own output; Daniel ruled to accept the rest ("Shrink more, then accept", 2026-11-18), and the pull request lists it by file.
+- Preserved failed cloud and eval evidence for inspection and continuation, reconciled archived cloud runs, and surfaced worker refusals with their own codes and reasons instead of a generic turn failure.
+- Corrected reload freshness, Claude sign-in recovery, pull-request body validation, environment setup proof, live-ticket URL validation and grader wording variants while retaining mutation-backed coverage.
+- Handoff diff rules judge build output that the base's `.gitattributes` marks `linguist-generated` through its source; the input-set rule fires only when a transform touches an id collection on its line or a wrapped continuation, and reads every `Input set:` record; the agent-decision rule fires only on a comment naming an agent, lane or session as the decider.
+- The decision-table gate holds a table whose later section says Final Alignment Status is Not aligned; `plugin-version.mjs adopt` rebinds a session whose recorded provider folder a plugin update removed; remote shipments again place prompt evidence and rulings at the stable path briefs name.
+- Let Claude-cloud evals use only their session-owned infrastructure while continuing to refuse user API keys, and return complete eval JSON through a verified result-only branch.
+- Extended prevention for shared-consumer tests, Storybook sweeps, premise and ruling provenance, ticket handoff attachment grants, and fresh relaunch guidance for timed-out or continued read-only reviewers.
+
+### vibe-core v1.0.15
+
+#### Changed
+- vibe-core holds only the hook registrations, five entry files and a loader that finds the vibe a session uses and runs its `hooks/runtime.mjs`. With no vibe, or a disabled one, the hooks do nothing; when vibe's guards cannot load, nothing is refused and the agent is told how to fix it on the next prompt. Each moved module's old path holds a stub that tells an older vibe to update. The fixes below ship in vibe from this release.
+
+#### Fixed
+- `required-visual-qa.mjs` is the one visual QA predicate and disposition rule for the handoff gate, the fleet board, and the PR-create and merge guards. A user-visible PR was reported ready to merge with no visual QA on any head (2026-11-18).
+- The PR-create guard checks the PR's own diff and needs the findings the handoff gate bound, unchanged, for the head's tree. A `Vibe gate override` line covers only the checks it names (head ownership, session record, handoff gate, visual QA), a bare line covers nothing, and visual QA is never implied. A 41-file UI PR had opened under an override given for unrelated tool false positives.
+- `gh pr merge` on a pull request that touches UI paths needs `VISUAL_QA_FINDINGS=<findings.json>` covering its current head. A cut-short file list or a failed lookup refuses.
+- `gh pr create --head <name>` accepts the worktree branch's pushed upstream name and applies that branch's handoff gate, through one upstream resolver shared with the overlap check.
+- The plugin-script guard treats a session checkout's own plugin source as a script root.
+- The handoff gate's member rule is documented as body-only, matching what it checks.
+- `session-record` resolves a worktree's git dir once per process, re-checking the `.git` entry.
+- A Bash guard refuses running a macOS app bundle's executable (`*.app/Contents/MacOS/*`, by path, through `env`, `exec`, a runner such as `timeout`, `nice`, `arch`, `caffeinate`, `stdbuf` or `taskpolicy`, a shell payload or a variable) unless `ELECTRON_RUN_AS_NODE=1` is set for that command (a prefix on it or an exported value; a bare `NAME=1;` never reaches it), resolves a relative path against an earlier `cd`, and names `defaults read "<app>/Contents/Info.plist" CFBundleShortVersionString` and `open -a` instead. Running `Closedloop --version` that way started the app inside the terminal's process tree, and force-quitting it killed every session on the machine (2026-11-18).
+- `fleet-home.mjs handoff --successor <name> --mesh <id>` writes the program's own `handover.md` (writers and their addresses, peers, open questions, background workers, the chat's promises and first steps) and lists everyone who must hear the successor's address: live board writers, named peers, the program's peer orchestrators and the operator. `--told`, `--cron-deleted` and `--stop-watcher` (only the pid both `watcher.json` and `watch.lock` record, started before the handoff was first written; a watcher that already exited needs nothing, and the successor's is never signalled) record the rest, and `--check` exits 1 until all of it is done. A new successor starts a fresh handoff, a rerun for the same one keeps its first time, and a completed one stays complete. `resume` reads the program's handover (the home's shared one only while a program has none) and prints `HANDOFF-INCOMPLETE` until then.
+- `cloud-worker.mjs complete-from-commit --commit <sha>` marks a Claude receipt completed when poll could not (it stopped at its time limit, or a probe abandoned it), from the cloud branch's tip when that is exactly the commit and passes the import checks; `import-from-git --commit <sha>` writes the import witness for that commit when the worktree's diff from its base is exactly the commit's. Both, and `abandon`, change state only with `--confirm`; without it they print what they would change and exit 1.
+- The import, witness and PR-readiness half of `cloud-worker.mjs` moves to `cloud-import.mjs`; `cloud-worker.mjs` re-exports it and keeps the CLI.
+- Hardened cloud and fleet cleanup, PR and shell guards, native review receipts, provider loading and worker scope so failed operations retain their evidence and surface their exact refusal.
+
+### vibe-closedloop-provider v1.0.6
+
+#### Changed
+- The environment worker's pull-request mode uses the session's repository, its default branch and its template, runs the inventory with `--live-ticket`, and reruns it with `--body-only` after a body repair.
+- Updated the ClosedLoop provider’s worker, fleet, handoff and repository recipes for targeted test receipts, displayless E2E placement, ticket rulings, environment evidence and main-sync validation.
+
+### platform v1.1.7
+
+#### Fixed
+- `upload_artifact.py` reads the latest version back after a transport error, so a retry never creates a duplicate version, and takes `--status`, `--assignee-id` and `--repository-selection` on create.
+
+### closedloop-core v1.6.3
+
+#### Changed
+- `prevent-recurrence` checks when each harness loads instructions and records which harnesses will see a rule. It checks instruction size before adding a rule and describes when a path-scoped Claude rule can supplement the owning `AGENTS.md`. A shared tool hook can provide advisory context to both harnesses.
+
+### vibe v1.1.101
+
+#### Added
+- `skills/handoff/scripts/criterion-surface.mjs` holds the surface decisions of the criteria audit and the unit review (the word tests that were in `criteria-audit.mjs` and `unit-review.mjs`), the "no surface" mark that overrides both (operator ruling, 2026-11-13), the audit row reader, the `NO-SURFACE` line and the evidence point (`EvidenceAt`, moved here from `criteria-audit.mjs`): whether a test file exists there, checked as before, and its text, read only for a mark's test name. `criteria-audit.mjs` asks `needsRunningSurface` and `unit-review.mjs` asks `namedSurfaces`; an unmarked criterion keeps each script's existing rule. A member criterion's id is the bound tracker's key (`trackerKey`) before `:AC-n`, as in the audit rows.
+- `skills/handoff/scripts/criterion-surface.test.mjs`, `criteria-list.test.mjs` and the shared `criteria-test-fixture.mjs` hold the tests of the new module and of the criteria reader, including six real criteria that name Desktop and have no screen; the fixture takes its temporary folder from `test-fixtures.mjs` `makeHome`. `test-files.test.mjs` covers `isCollectedTestFile`, the collected-test check `test-files.mjs` now owns.
+- `skills/cl-sweep/scripts/model-policy.d.mts` types the Codex model policy for TypeScript readers.
+- `model-policy.mjs` exports `validateModelName` (the one model-name check the three cl-sweep session scripts share), `ticketOwnerModel`, `ticketOwnerNeedsReplacement`, `assertNoReplacementNeeded` and `ticketOwnerReplacementStatus`.
+- `skills/vibe/scripts/agent-models.mjs` exports `CodexWorkerRole` and `resolveRoleModel`, which resolves a role's model when no agent is named.
+- `status` on both ticket-owner session scripts reports a new `modelReplacementError` field: null, or the message of the error when this machine's model overrides file cannot be read, in which case `modelReplacement` is null and `status` still answers.
+- A session started with `--requested-model` carries `requestedModelExplicit: true` in its session file (`app-server-worker-session.mjs`).
+- `withoutModelOverrides` in `skills/cl-sweep/scripts/core-client-fixture.mjs` points the cl-sweep session tests at an overrides file that never exists.
+- `skills/cl-sweep/scripts/model-catalog.mjs` reads the running Codex's own model list (App Server `model/list`, every page) through a private `codex app-server`; a list it cannot read is an error result, never a throw. Its tests are in `model-catalog.test.mjs`, and `withModelCatalog` in `core-client-fixture.mjs` puts a fake Codex with a given list first on the tests' PATH; that fake also answers core discovery (`plugin list` and `skills/list`). Importing `core-client-fixture.mjs` now sets up a test sandbox: HOME is an empty temporary folder, the harness identity variables are unset, and a `codex` shim sits ahead of any real one on PATH; the shim prints "real codex spawned in test" and fails, and the test file fails when a test reached it. `worker-model.test.mjs` runs in that sandbox with a fixture Codex.
+- `model-policy.mjs` exports `HIGH_COMPLEXITY_REVIEW_MODEL`, `CODEX_FALLBACK_MODELS`, `Complexity`, `availableCodexModel`, `laneModel` and `validateModelFallback`, and runs as `model-policy.mjs lane <role> [--complexity <LOW|MEDIUM|HIGH>] [--codex <CLI>]`, which prints a lane's model after checking the running Codex's list.
+- `worker-model.mjs codex <name>` takes `--codex <CLI>` and, when it falls back, adds `fallback_from` and a one-line `note` to the binding it prints. The session scripts' `init` (and the CLI fallback's `replace`) print the same note as `modelNote`, and a session that started on a fallback saves the model it was chosen for (`requestedModelFallbackFrom`, the same field in all three transports).
+
+#### Changed
+- A reviewer may mark a criterion as having no surface, with a reason and a named test: a line `No surface: <criterion id>: <reason>` in the audit file, with a row `| <criterion id> | MET | test | <file>::<test name> |`. For a marked criterion, `criteria-audit.mjs` asks for that test instead of an app run and prints the mark under `noSurface`, and `unit-review.mjs` needs no capture whatever the criterion's words name, still requires its code review row, prints `NO-SURFACE <ticket> <criterion>: <reason>`, and reads the marks from `--audit <audit .md>` when it runs on its own. An unmarked criterion keeps the rule it had. The mark is accepted only with a reason and a test that exists: the file is in the worktree or at HEAD and holds an `it(` or `test(` call, or a Python `def` whose name starts with `test`, titled with that name, outside a comment and not a skipped or todo form. A refused mark names what is missing and leaves the criterion unmarked; a line that starts with the words no surface and a colon but is not a mark in that exact form is reported as `"<line>": a no-surface mark reads "No surface: <id>: <reason>"`. Only ticket and member criteria can be marked. The named test must be in a test file a runner collects (`isCollectedTestFile` in `skills/vibe/scripts/test-files.mjs`: a node or vitest spec, or a pytest `test_*.py` or `*_test.py`), and a Python test is a `def` whose name starts with `test`; another file is refused with `<id>: <file> is not a test file a test runner collects`. An indented mark is read as the mark it is. The named-test check reads one line at a time, so it does not see a title split over lines or built from a template string, a test inside a skipped `describe`, a Python skip decorator, or a block comment opened on an earlier line.
+- The criteria reader (`skills/handoff/scripts/criteria-list.mjs`) reports, instead of dropping, every checkbox that reads as a criterion but that it does not read, and what it reads, so every criterion id, is unchanged: under an Acceptance criteria heading it still reads only `-` and `*` boxes, and in the template `- Acceptance criteria:` list only its indented `-` boxes. One section rule covers both forms and closes only where that is unambiguous: a heading's section stays open at its outermost level through deeper headings and closes at a same-or-shallower heading, and the template list's section stays open while the list is still read, through every line deeper than its `- Acceptance criteria:` line and through headings deeper than the one it sits under, closing at a same-or-shallower heading, at another line at or left of that line, or at a checkbox left of it; inside either, a box in another list form (`+`, `1.` or `1)`) or another position (under a sub-heading, a nested criteria heading, or a list label) is reported under the section, and a sibling section indented deeper than the list line, such as ` - Environment:`, is reported too, an accepted over-report (orchestrator decision, 2026-11-18). `checkboxStates` gives each checkbox line with whether it is read and where it is reported. A box elsewhere whose heading or list label names criteria, or whose text leads with a criterion id, is reported under that heading or label. `criteria-audit.mjs` and `unit-review.mjs` refuse them, for the ticket and for each member ticket, with `the ticket has checkboxes under "<name>" that read as acceptance criteria in a form or place this audit does not read; write each as a "- [ ]" box directly in the "Acceptance criteria" section or the "- Acceptance criteria:" list`. Other checklists, such as Environment and the Engineering checklist, are still not criteria.
+- The duplicate-helper rule (`checkDuplicateHelpers` in `skills/handoff/scripts/review-gap-rules.mjs`) treats a bundle and the source it inlined as one definition, whichever of the two the diff adds, and two bundles that inlined a helper from the same source likewise. A copy counts as bundled when its file starts with a generated banner and the helper sits under a bundler module label; the label matches a whole repository path or its tail from a directory on, never a bare file name. A `dist/` path alone exempts nothing: a hand-written copy under `dist/`, or in a generated file that does not bundle the other file, is still flagged. With the built-copy rule from 1.1.100, a bundle also covers the built copy (under a build marker) of the source it inlined, so the launcher bundle in `plugins/vibe` and its built twin are not flagged against the built `agent-models.mjs`; without the marker that copy is still flagged.
+- The review-class guard (`skills/vibe/scripts/review-class-guards.mjs`) checks for a gate that classifies by bare words. In `skills/handoff/scripts` and `skills/vibe/scripts`, a module-level regular expression that is only plain words matched in any letter case (whitespace classes, escaped punctuation and `\w+` or `\w*` each read as a space or a word) fails unless the guard lists it in its code and its reason is in `review-class-guard-baseline.json`. As with the sibling baselines, the list only shrinks: a new one fails as new, a gone one as stale, and a key in the JSON outside the list in code as baseline-grew; a blank reason fails too. An exact-case pattern is taken as a fixed grammar and is not flagged. The list holds the 50 patterns found today, each with its reason, which names who listed it and when and carries no ticket id; none of them is changed here.
+- `references/spec-card.md` ("Audit rows") says how to record a no-surface mark, and states the audit row rules in fewer words. In the provider, the `candidate-audits` block of `handoff-skill.md` points to `ticket-units.md` step 4 for what the unit review holds instead of restating it, and `ticket-units.md` says a marked criterion needs no capture and passes the audit with `--audit`; `vibe_generic_mapping.json` records the changed `ticket-units.md` line.
+- The default Codex model for vibe's writer, operational, reviewer and verifier workers and for cl-sweep ticket owners is `gpt-6.2-sol`, in place of `gpt-6-sol` (ISS-14112; operator rulings 2026-11-12 and 2026-11-17). Explorers stay on `gpt-5.6-terra` and mechanical support on `gpt-6-luna`.
+- `gpt-6.2-sol` and `gpt-6.2-astra` need a Codex new enough to list them. Before a vibe worker, a ticket-owner session or a planning or review lane starts on either, the running Codex's model list is checked; when the list lacks the model or cannot be read, the worker runs on `gpt-5.6-sol` and the launch output says so once. A session on its fallback is not replaced at every idle boundary. No model is guessed from the CLI version.
+- cl-execute and cl-sweep planning and review lanes run on `gpt-6.2-astra` when cl-analyze graded the ticket's complexity HIGH, and on `gpt-6.2-sol` otherwise; the lane owner passes the grade from the cl-analyze result's `Complexity:` line to `model-policy.mjs lane reviewer --complexity`. vibe session workers, which have no grade, keep the role defaults.
+- `evals/codex/model-policy.json` names the default (`codexModel`), the high-complexity review model (`codexHighComplexityReviewModel`) and each model's fallback (`codexFallbackModels`); the evals runner and the nightly policy move to `gpt-6.2-sol` with it.
+- That default has one source, `codexModel` in `evals/codex/model-policy.json`, the file the evals runner already reads. `model-policy.mjs` reads it when it loads instead of carrying its own literal, so `worker-model.mjs codex <name>` and the cl-sweep session scripts follow it. A missing, unreadable or unusable file is refused with `eval-codex-model-policy-invalid`; no model is built in. `tools/vibe-bench/src/eval-policy.ts` takes the model from `model-policy.mjs` instead of reading the file itself.
+- cl-sweep ticket-owner sessions honour the per-machine model override. A new App Server session starts on `--requested-model`, else the Codex `writer` model in `~/.codex/vibe/models.json`, else the default. The CLI fallback (`cli-worker-session.mjs`), which has no init model option, and the generic orchestrator (`native-app-server-orchestrator.mjs`), when no model is given, start on the override, else the default. `--requested-model` accepts any compact model identifier; it used to accept only the one required model.
+- The three cl-sweep session scripts share one model-list launch helper (`startWithModelList` in `model-catalog.mjs`) and one saved-field helper (`sessionModelFields` in `model-policy.mjs`); the generic orchestrator saves `requestedModelFallbackFrom` like the other two. `execution-surfaces.md`, `cli-worker-protocol.md` and the cl-sweep skill say a new session's model is checked once, at `init` or `replace`, that either command may start it on the policy's fallback with `modelNote`, and that no other fallback or reroute is allowed. ISS-14112's tests carry their ticket id in their titles.
+- The model a new App Server or CLI fallback session resolves is checked before the session file is written, so a model the session cannot store is refused at `init` (and at the CLI fallback's `replace`) with the existing "must be a compact model identifier" message.
+- A saved ticket-owner session is never refused for its model. A turn in flight finishes on the saved model and the session file is not rewritten. When the saved model differs from the model that resolves for that session, the session is replaced at its next idle boundary before another turn, on the path `gpt-5.5` sessions already used. A session with `requestedModelExplicit: true` resolves to its own model; every other session, including every session saved before the marker existed, resolves to the override, else the default. A lease generation re-attached to an earlier thread is initialized with that thread's model as `--requested-model`, so it keeps it. This replaces the rule that treated `gpt-5.5` and every `gpt-5.6-*` model as legacy and refused any other saved model.
+- The generic orchestrator no longer refuses a new `gpt-5.5` session, so an explicit or override model works the same on all three transports (ISS-14112).
+- The CLI fallback refuses a session that must be replaced before it marks a pending callback correction, so the session file is left as saved.
+- `app-server-worker-session.mjs` exports `DEFAULT_WORKER_MODEL` in place of `REQUIRED_WORKER_MODEL`, and its probe output names the field `defaultWorkerModel` in place of `requiredWorkerModel`.
+- `CodexWorkerRole` moves from `model-policy.mjs` to `agent-models.mjs`, and the Claude launcher bundle (`claude-worker.mjs`) is rebuilt without the Codex model policy.
+- The cl-sweep skill and its `execution-surfaces.md` and `cli-worker-protocol.md` references, the cl-execute plan-review and support-lane references, the Codex harness notes and the README name `gpt-6.2-sol` as the default and say how a planning or review lane's model is chosen and when it falls back, say "the resolved model" where a ticket-owner session's model is meant, and state the saved-session rule in place of the legacy model list. The README says cl-sweep ticket-owner sessions use the Codex writer model, including an override.
+- The published `vibe` (`plugins/vibe-closedloop`, built by `tools/vibe-closedloop-build`) now ships `evals/codex/model-policy.json`, the one file of `evals/` the build keeps, because `model-policy.mjs` reads it when it loads; every other eval file stays out of the build.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.101, and `plugins/vibe-closedloop` is rebuilt from `plugins/vibe` and the provider and carries 1.1.101 in its manifests.
+- Measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs` against 1.1.100 (origin/main at this update, 0057c43a), over each plugin's Markdown below its top directory: `plugins/vibe` is about 394 words longer, and the vibe-closedloop-provider folder is about 71 words shorter. Counted the same way, the built `vibe` is about 323 words longer. Across all plugin Markdown, including eval prompts and graders and each plugin's README (`--path plugins`), with every file under the generated `plugins/vibe-closedloop` left out, this change is about 365 words longer.
+
+#### Removed
+- `isLegacyTicketOwnerModel` and `LEGACY_UNVERSIONED_MODEL` from `model-policy.mjs`, `LEGACY_COMPATIBLE_WORKER_MODEL` from `app-server-worker-session.mjs`, and `LEGACY_WORKER_MODEL` from `native-app-server-orchestrator.mjs`.
+
+### vibe-closedloop-provider v1.0.4
+
+#### Changed
+- `references/ticket-units.md` says a criterion marked `No surface:` in the audit (`../vibe/references/spec-card.md`, "Audit rows") needs no capture, and its `unit-review.mjs` command passes the audit with `--audit <audit>`.
+- The `candidate-audits` block of `references/handoff-skill.md` points to `ticket-units.md` step 4 for what the unit review holds instead of restating it, and points to the spec card's "Audit rows" and `spec-card.mjs audit-skeleton` for the audit rows.
+
+### vibe v1.1.100
+
+#### Changed
+- The vibe skill description no longer names one host. It says vibe runs in Codex Desktop or Claude Code and applies to every turn of a session, mid-session build turns included. The published `vibe` carries the same description through `build.json`.
+- Missing test entries name the uncovered host, the acceptance criterion IDs each covers and the owning test lane by name, in the change worker, quality loop, handoff skill and ticket template. Handoff states this once and points to it rather than repeating it.
+- A pull request body or evidence that the handoff gate refuses (`blocking.prBody` or `blocking.prEvidence`) creates nothing. The environment worker returns `NEEDS_CHANGE` with the problems, and the same writer fixes them before the gate runs again. Any other failed gate is still `BLOCKED`.
+- The requirements worker reports each overlapping open pull request with one line per shared path, `open pull request #<n> touches the same file: <path>`.
+- The ready message gives each link as the `url` that `vibe-sessions.mjs link` printed. With no URL, it names the page in words and gives no link, placeholder, or script or command name. `plain-words.md` adds the matching rows.
+- Reference image checks:
+  - Each visual property and each visible state (hover, selected, disabled) is its own criterion, delivered by a design token, with a catalog component alone only when no token can deliver it.
+  - A Reference check line names each touched element and is written only after viewing a render of the last edit, because any edit after a comparison voids it.
+  - A property the render cannot show is reported as not verified yet. The person is never asked to look at it.
+- A question to the person is sent only after `session-questions.mjs ask` has run for it and returned `"ask": true`. Publishing or reconciling the local plan never pauses the build.
+- Story play checks fail without a real-browser run of each touched story's play. An unawaited `storybook/test` interaction, a jsdom result or a successful build is not play evidence. Touch checks use real touch on WebKit iPhone and Chromium Pixel, and an iOS tap is judged by its result.
+- A human-only blocker's next action is the handover itself. The person is asked who picks the work up only when no one is named.
+- The precedent check brief names the product the bound provider gives (`live <product>`). It falls back to an established app with the same flow only when the provider names none.
+- Measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs` against 1.1.97 (origin/main at this update, 7d5bacfc): `plugins/vibe` is about 591 words longer, and the vibe-closedloop-provider folder adds 208 words. Across all plugin Markdown, including eval prompts and graders, under `plugins`, with every file under the generated `plugins/vibe-closedloop` left out, this change is 799 words longer.
+
+#### Fixed
+- The handoff diff rules no longer stall on a large changed code file such as a bundled script (ISS-14325). The guarded-constant check in `comment-rules.mjs` used to split the file's whole prefix for every line lookup, search the whole file again for every definition, and test a 200-character window with a regex for every use. It now makes one line index per file (the new `line-index.mjs`: newline offsets found once, then a binary search), one pass over the file's identifiers that gives the reads of every name, and a backward scan for the object-key test. The import and transaction line lookups in `diff-rules.mjs` use the same line index. The findings, files, lines and messages are unchanged.
+- The duplicate-helper rule no longer flags a helper against its own built copy, a new sighting of the ISS-14136 class: #426's built mirror, the ClosedLoop `vibe` that `tools/vibe-closedloop-build` copies from `plugins/vibe`. The build now writes a generated `.vibe-build.json` at the built plugin's root, `{"builtFrom": "plugins/vibe"}`, computed from its source path. `checkDuplicateHelpers` in `review-gap-rules.mjs` treats a file under such a marker and the file at the same relative path under `builtFrom` as one definition, but only when that source exists at head or base. A missing or malformed marker, a marker naming a missing source, or a copy at any other path is still flagged.
+- Eval cases and graders now agree with vibe's written rules:
+  - The `pm-prd-children-are-scope` prompt states each line's allowed status values separately.
+  - The reply-format checker accepts the optional status field.
+  - The missing-tests, lockfile, handover, touch, play, light-and-dark and plan graders match the current rules.
+  - `exec-asana-lacks-flow-checks-another-app` asks its open question through `session-questions.mjs ask`.
+  - The described-change stand-in relays the writer's result as the orchestrator, with a deployed live copy to link to.
+  - The `ref-card` and `return-page` reference images are re-rendered.
+
+#### Removed
+- The `exec-precedent-answer-recorded-not-asked` eval case.
+
+### vibe-closedloop-provider v1.0.3
+
+#### Changed
+- The provider's precedent block checks live Asana only and records `Asana, observed <date>` as the source.
+- The provider's requirements worker lists matched `EXECUTED` PRDs before open tickets, one `EXECUTED PRD <slug>: DONE child <slug>: shipped rule: <rule>` line per `DONE` child. The graph reference points to that rule.
+- The handoff Workers table keeps its running app checks row and adds a Desktop row:
+  - Run `pnpm -C apps/desktop build` first, then check that `apps/desktop/dist` holds the documented Electron entry.
+  - If the build fails or the entry is missing, abort the Desktop check without any Electron launch and return the limitation.
+  - `handoff-ui.md` points to that row.
+- The provider ticket template's missing tests list carries acceptance criterion IDs and the owning test lane. The provider's environment worker carries the same `NEEDS_CHANGE` gate rule as the generic one.
+
+### vibe-closedloop-provider v1.0.0
+
+#### Added
+- New provider folder holding everything vibe and fleet-orchestrator know about ClosedLoop and symphony-alpha (ISS-13446): ClosedLoop tickets, plans, the graph, repository memory and the symphony-alpha recipes. It is not a catalog plugin of its own: `tools/vibe-closedloop-build` builds it into the published `vibe` (see vibe v1.1.97). It holds text and data only (`provider.json`, `build.json` and its references), never hooks, scripts or a skill. Each capability binds at a vibe or fleet start only when its connection answered in that chat; recipes bind only in a repository that commits `.closedloop-ai/vibe-recipes.json`. `data.guards` and `data.tickets.unitStatusGuard` are the rules vibe-core's guard engine applies while it is bound. `data.recipes.mainSync` carries symphony-alpha's main-sync check matrix, generated inputs, lane discovery, Desktop lane and CI producer. `data.memory.repository` names symphony-alpha's remote and the remotes `--repo` accepts, which the preflight reads to find the checkout.
+- `build.json` is what the build cannot derive from the provider blocks: the 1.1.94 manifest and frontmatter descriptions, the vibe SKILL.md deploy and environment sections moved to their own reference files behind a pointer line, the line that marks a file's symphony-alpha recipe steps, and `place`, which puts each whole provider reference file at the path 1.1.94 has it: `closedloop-graph.md` at `skills/vibe/references/closedloop-graph.md` (over the generic file there), `ticket-template.md` at `skills/vibe/references/ticket-template.md` and `ticket-units.md` at `skills/fleet-orchestrator/references/ticket-units.md`. A `provider:<file>` name in provider text is written as the path from its file to that placement; the build refuses an unplaced name, a placed file that is missing or is also a block source, a reference file that is neither, and a target outside the plugin, under `provider/` or not a `.md` path.
+
+### vibe-core v1.0.13
+
+#### Changed
+- vibe-core runs in any repository (ISS-13446). `lib/vibe/scripts/provider.mjs` records a session's provider binding and assembles provider text; the guards read their rules from the bound provider and stay silent in a chat that never activated vibe. The PR-create override and the program-change reminder take the session tracker's reference, else a GitHub issue or URL. The cloud worker reads its ticket key, connectors, graph tools and graph label from the provider; without one, graph research is optional and no connector attaches. Owned cleanup reads the repository's generated paths from the provider recipe.
+- `cloud-worker.mjs validate` has the worker run every lane in the foreground and wait for it, never backgrounding a command or ending its turn before every lane has an exit code, and print the result line only after all of them; a run whose worker backgrounded its suites came back with no result line.
+- New `lib/vibe/scripts/repository-commands.mjs` is the one reader of a repository's AGENTS.md test command and its lockfile install, shared by vibe's handoff lanes, setup and main sync.
+- A provider is found only inside vibe: `installedProviders` reads the `provider/` folder of the installed plugin named `vibe` (the ClosedLoop build), whose contract needs no manifest of its own. No sibling provider plugin is scanned, so `vibe-generic` never binds one. A Claude Code session binds it without its skill being listed, and `provider.json` no longer needs a `skill` key (a contract that still has one reads). A binding recorded against a provider folder that is gone finds the provider vibe carries now.
+- Provider text is assembled when vibe is built, never when a session binds, so nothing writes a bound text folder. `provider.mjs tree`, `assemble`, `block` and `path`, which older vibe text may still run, print `provider-broken: provider.mjs <command> is retired` and exit 4, so that step stops. `assembleProviderText` drops the generic rule region (`<!-- provider-rule -->`) from what it assembles.
+- The recipes opt-in file must hold exactly `{"schema": 1, "provider": "<name>"}` and is judged in the session's own repository; a missing or malformed one withholds `recipes` with one named reason and never fails the binding.
+- A writer works only under the binding of the lead that briefed it: a writer brief may carry `Provider: <name>` or `Provider: none`; a brief without the line inherits the lead's binding, and the Agent guard and `provider-brief.mjs` refuse only a line naming another binding. The bound PR-create override names only the tracker's issue.
+- A fleet writer started on another host gets the lead's binding with the launch (`codex-session.mjs --lead-provider`, which `fleet.sh` fills from `provider.mjs show`), since that host has no chat of the lead's. A session branched before its repository committed the recipes opt-in reads it from the repository's main checkout, and `provider.mjs --worktree` judges a checkout that holds no session by its own opt-in. A hook scope record from an earlier vibe-core still activates the chat it scoped.
+- Only an unbound session follows the generic text: in a bound session, "no provider with <capability> is bound" (`provider:`, exit 3) stops the step too, and a provider that is gone, a missing or unreadable block or reference, a session or startup record that exists but cannot be read, or any other provider error prints `provider-broken: <reason>. Fix: ...` (exit 4), and the step stops instead of running mixed generic and provider text; a usage error is exit 2 on stderr. `boundWith` throws the same error for a claimed capability whose provider is gone, so assembleProviderText, the Claude launcher (`PROVIDER_BROKEN`, exit 4) and every vibe script that reads the provider stop too: a script's top level exits 4 with the reason and fix. A hook never throws: it shows the person the reason and fix and keeps its generic default, except that a guard whose generic default would relax the bound rule (unit-status-guard on an MCP status write, shell-safety-guard on an e2e script, pr-create-guard when the override decides) refuses that action. A session record is written whole and renamed into place, so a reader never sees half of one.
+- Each provider capability binds on its own connections: with the graph down, tickets, plans, memory and recipes stay bound and the graph is listed in `missing`. A stub naming several capabilities is served when any of them is bound.
+- A binding left `unprobed` (a check with no connection states while a provider is installed) is never read as generic: provider reads stop with the rerun instruction.
+- vibe-core serves both `vibe` and `vibe-generic`. `shared/plugin-roots.mjs` holds the plugin names (`VIBE_PLUGIN_NAMES`), the default marketplace (`DEFAULT_MARKETPLACE`) and the lookup order (`vibeLookupOrder`: a checkout tries `vibe-generic` first, an install tries `vibe` first and passes over a disabled one), finds a checkout's plugin by its manifest name rather than its folder, and names `<plugin>@<own marketplace>` in its hints. `shared/vibe-install.mjs` returns the installed vibe's name, and `vibeSkill` builds `<name>:<skill>`. The agent guard, hook session scope, skill transcript markers, plugin version guard, context guard and fleet resume line accept or name either prefix.
+- New `knownProviderContracts` in `provider.mjs` lists the provider built into every vibe install found from the calling plugin, under either vibe name and enabled or not: the vibe holding it, when it is one, and each vibe beside it (`siblingInstalls` over `VIBE_PLUGIN_NAMES`). It never binds (`installedProviders` still decides that); a privacy guard reads it so a folder a provider's session wrote stays private once no session binds that provider.
+- A provider contract may carry `placed`, its reference file names mapped to paths under its references folder (the ClosedLoop build's contract has `references: ".."` and places its three whole files at their skill paths). `providerPath` resolves a name through `placed` when the contract has it, and a name `placed` does not list is `provider-broken`; a `placed` that is not an object of relative `.md` paths makes the contract unreadable. A contract without `placed` resolves as before.
+- The cloud routine's connector refusal (`lib/vibe/scripts/cloud-routines.mjs`) names the allow-listed connectors the account did not attach: `approved connector <names> was not attached to the account; run refused`. The ticket ids in the comments of `cloud-environment.mjs`, `cloud-routines.mjs` and `cloud-worker.mjs` are removed.
+
+### vibe v1.1.97
+
+#### Changed
+- vibe and fleet-orchestrator run in any git repository (ISS-13446). `plugins/vibe` holds the generic text and is published as `vibe-generic`; every ClosedLoop and symphony-alpha specific line moved to the vibe-closedloop-provider folder. Without a provider bound, a session takes the person's description, keeps its plan and decision table in the private git directory, bootstraps from the lockfile, classifies an unknown layout on the full review path, runs main sync on the AGENTS.md test command, and ends in a requested PR or a named recipient.
+- The published `vibe` is `plugins/vibe-closedloop`, which `tools/vibe-closedloop-build` (`npm run build`) generates from `plugins/vibe` and the provider: every provider block assembled in, `build.json` applied, the provider's whole reference files placed at the paths 1.1.94 has them, `provider/` holding only the contract (`provider.json`), tests, evals, fixtures and test-only modules left out, and `vibe-generic:` skill ids, `vibe-generic@` install ids and `/vibe-generic/` cache paths written as `vibe`. Two builds are byte-identical, and CI rebuilds it and fails when the committed folder differs. Its text reads as 1.1.94 except where this change altered behavior in every repository (for example, the preflight fix rows of the removed repository search). Both catalogs list `vibe` from `plugins/vibe-closedloop` and `vibe-generic` from `plugins/vibe`.
+- `plugins/vibe` names itself from its manifest: the plugin CLI's marketplace and own name, the vibe-core id and its missing or outdated message, the setup block's plugin names, `codex-session.mjs`, hook approval, the `fleet.sh` remote roots and the fleet monitor's remote snapshot use the installed vibe's own name. Its text names its skills `vibe-generic:<skill>` and its install `vibe-generic@closedloop-ai`. The vibe-workers definition accepts either manifest name.
+- The start check binds the provider vibe carries: `plugin-version.mjs check` takes `--connection <name>=<state>` (`--closedloop` and `--graph` stay accepted as aliases), always exits 0 and prints the setup block in every state, a broken provider's reason included. A check with no connection states while a provider is installed records `unprobed` and binds nothing, and `vibe-sessions.mjs new` and `adopt` refuse until it runs again with them. A harness that lists both `vibe` and `vibe-generic` gets `conflict: "both-installed"`. `plugin-version.mjs provider`, `provider-install` and `provider-match`, which earlier text runs, answer `{"ok":false,"retired":"<command>"}` and exit 1, and `--skill-listed` and `--expect` are accepted and ignored.
+- The Codex eval runner has three arms (`--arm`): `provider` and `provider-installed` install the committed `plugins/vibe-closedloop` as `vibe` untouched and write the recipes opt-in file into each case's working folder, and `provider-installed` also binds it through the real version check before the model starts; `generic` installs `plugins/vibe` named `vibe` and runs the cases tagged `generic`, which cover the generic walk's model-driven steps. No arm installs a separate provider plugin. vibe-bench snapshots the build beside `plugins/vibe` and launches the build for its symphony-alpha runs, and `validate:plugins` validates `plugins/vibe-closedloop`.
+- `vibe_generic_scan.py check` gates every runtime file against provider-specific text; `generic-walk.test.mjs` runs the walk's deterministic steps in a personal repository and requires an empty blocker ledger. The skill-contract tests read text through `skill_split.read`, `built` (a file as the build prints it from the current sources) and `generic`, and the root `conftest.py` that patched `read_text` is removed.
+- Each stubbed file keeps a short rule region saying that `> Provider` lines stand for an optional provider's text and that a reader with no provider bound follows the generic text; `references/provider-text.md` is removed.
+- Adopting a session keeps its binding (a generic session stays generic), and a session repository that does not ignore `.claude/worktrees/` gets a local exclude rule for them. The plan folder of every provider built into an installed or checked-out vibe, under either vibe name and enabled or not, stays private whether or not that vibe is the one bound: `knownLocalPlanPrefixes` reads vibe-core's `knownProviderContracts` instead of `installedProviders`, so a `vibe-generic` checkout beside the ClosedLoop build still keeps `.closedloop-ai/vibe-plans/` private. The Claude launcher resolves any provider stub left in a role's definition against the session binding, and `codex-session.mjs` and the Claude launcher refuse a writer brief whose `Provider:` line differs from the lead's. The vibe-workers bundles build byte-identically from any working directory.
+- Without an areas recipe a UI file is known by its extension, so a UI diff is never treated as server-only. A handoff or prototype main sync that has no check to run (no recipe and no AGENTS.md test command) reports NEEDS_REVIEW with that reason, never DONE. Without a lane declaration a workflow lane source must be the repository's only workflow. Generic plans and decision tables live in `<git common dir>/vibe/<slug>/`, which removing the session worktree keeps. A record from before bindings were recorded (a ticket, plan, hosted environment or flag snapshot) waits for a chat that binds instead of being written generic, and a session record keeps `clerkOrgId` beside `environmentOrgId` for an older vibe.
+- The ClosedLoop build's Plugin version section gives 1.1.94's command, `plugin-version.mjs check --runtime codex --closedloop <state> --graph <state>`, after calling ClosedLoop `get-me` and closedloop-graph `sync_status` (the `version-check` provider block); generic vibe keeps `[--connection <name>=<state>]...`. With no connection named, ClosedLoop sessions invented connection names.
+- The setup worker's restore flow runs whenever the check lists anything under `missing`, including a session that is bound with only the graph withheld.
+- `vibe-preflight.sh` reads the repository's remote and the remotes `--repo` accepts from the bound provider; with no provider it takes `--repo`, the checkout it runs in, or the remembered one.
+- vibe now needs vibe-core 1.0.13 (`VIBE_CORE_MIN`) for the provider built into vibe, its placed references, the `vibe-generic` name and the retired-command answers; the committed vibe-workers bundles are rebuilt with it, and the README version line and the Python and vibe-bench release-pin tests move to 1.1.97.
+- `skills/vibe/scripts/capture-guard.mjs` takes a ticket as the bound tracker's key or, with no tracker bound, a GitHub issue number (`#42`), through `tracker-key.mjs` `workItem`; its entry check is `isEntryPoint`, and its comments name no ticket id. Its tests run bound to the provider this repository ships, and a new case covers the unbound ticket form. The ClosedLoop text of the capture rules (the verify worker's control steps and baseline, handoff's QA passes) is in the provider blocks; the generic verify worker captures a screen only when it has a reference image or the when-to-capture rules call for one, through `capture-guard.mjs begin` and `end`, and the generic QA passes run visual QA again as one pass scoped to the changes since the last reviewed capture, with no card-layout comparison.
+- New `tools/vibe-closedloop-build/src/references.test.ts` requires every backticked or linked `.md` name in the built Markdown to resolve to a built file from its own folder or its skill folder, never outside the plugin, with each name that means a file of the session's repository, another skill or a run-time file listed by class; a listed exception no longer needed fails it. The skill-contract tests that read the built ticket template path expect it at `skills/vibe/references/ticket-template.md`.
+- Measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs` against 1.1.94 (origin/main at this update, 716a5683), over each plugin's Markdown below its top directory: `plugins/vibe` is about 20522 words shorter, and the vibe-closedloop-provider folder adds about 41915 words. Counted the same way over `agents/` and `skills/`, the built `vibe` is about 1124 words longer than 1.1.94 (it ships no evals); the provider's text is in those files, and nothing but `provider.json` is under `provider/`. Across all plugin Markdown, including eval prompts and graders and each plugin's README (`--path plugins`), with every file under the generated `plugins/vibe-closedloop` left out, this change is about 22020 words longer.
+
+### vibe v1.1.94
+
+#### Added
+- New `skills/vibe/scripts/capture-guard.mjs` refuses a screenshot capture that repeats a ticket's main baseline or is too big (ISS-14158). It only ever refuses; nothing requires a capture.
+  - `begin --spec <spec.json>` refuses (exit 79) a main commit already captured for the ticket, any second main baseline for it, more than 240 shots (pages times states, declared in the spec), or more than about 20 minutes at the higher of 5 s per shot and the slowest rate the ticket's finished captures measured. A main commit is an ancestor of the capture worktree's origin default branch (`refs/remotes/origin/HEAD`, else `origin/main`); a ref it cannot resolve is refused.
+  - `end` records a running entry once as ok or failed, with its measured seconds, and refuses an entry that is not running. A running entry holds its place while its owner lives or until its own estimated minutes, never fewer than 20, have passed. `status` prints the ticket's main baseline, finished captures and measured rate. `facts` reads a ref on the host that holds the worktree.
+  - Overrides: the spec's `override` carries only `quote`. The rulings file comes only from `begin --rulings`. A Ruling line (read with `rulings-check.mjs`'s `recordRulings`) overrides a refusal only in a fixed shape, `- Ruling YYYY-MM-DD (<source>): "<the operator's exact words>" <TICKET> capture-guard override: <kind>`: the decision text begins with the line's only double-quoted span (two ASCII double quotes, no curly double quotes), whose content equals the spec's quote, and the ticket (exact slug, `rulingNamesScope`) and the `capture-guard override: baseline` or `capture-guard override: budget` marker follow its closing quote. Any other shape counts for nothing. `references/state.md` states the same shape for recorders. `baseline` lifts only the repeated and second main baseline refusals and `budget` only the shot and minute refusals; a capture that meets both needs both markers. A matching line without the needed marker gets its own refusal naming the marker.
+  - The ledger is `<ticket>.json` in `--ledger`; without it, the program's `captures` directory when exactly one fleet program's `board.json` (found through FLEET_HOME and the fleet chat bindings) lists this clone as a writer worktree, else `<git common dir>/vibe-captures`. With both `--ledger` and `--repo` the two ledgers mirror each other.
+- `fleet.sh <orchDir> local|remote slot <lock> <owner> <dir> --capture <spec.json> <command...>` runs the guard against `<orchDir>/captures` (mirrored in the local clone's ledger) with `--rulings <orchDir>/rulings.md` before the load check and before any slot is taken. It times the command inside the slot, so the recorded seconds exclude the queue wait, and records how it ended. A TERM, INT or HUP stops the command and frees the slot, locally and on the remote host (a stop marker covers a remote run that has not started), and the entry records the real exit. `capture-guard.mjs` ships to the remote host. A slot without `--capture` is unchanged.
+  - `fleet.test.mjs` covers a `--capture` spec that is missing or unreadable (exit 2 with the usage line or `capture-guard: invalid spec`, before the load check and before any slot or command, with nothing recorded) and `--capture` given before or after `--containerized-e2e-build` (both honored, the disk preflight still runs).
+
+#### Changed
+- `references/quality-loop-visual-qa.md` gains the block `when-to-capture` ("When to capture screenshots") with ISS-14158's approved criterion 1 text: one visual-qa reviewer on the diff plus the stories by default; captures only for a shared component's pixels, a criterion or ruling that asks for visual proof, or a finding the reviewer cannot settle; one main baseline per ticket; recapture only the states a fix reaches; the final check is one visual-qa pass scoped to the changes since the last reviewed capture. It also says to run `begin` before and `end` after any capture of more than one state. `quality-loop.md` and the fleet QA gate point at it.
+- The fleet QA gate's and the verify worker's before and after baseline is the ticket's one main baseline, never a new one because main moved; a difference on a state the ticket's diff does not reach comes from main and is not reported as the ticket's.
+- The verify worker captures a screen when the session has a reference image for it, or when the `when-to-capture` block calls for one with `begin` and `end` around it; its shared-component sweep compares against the ticket's one main baseline. Handoff's rerun after visual QA fixes runs visual QA as one pass scoped to the changes since the last reviewed capture. The shared-scope and card-layout sentences in handoff and the verify worker now cite the visual QA reference instead of restating it.
+- Fleet's Machines and CPU section adds the `--capture` slot rule, including that only an operator ruling recorded in the program rulings with the marker for the refusal it lifts lets a refused capture run; `references/state.md` adds that the marker goes on a ruling only when the operator's words ask for that override. The reporting rule and the Remaining work report template require every ETA for queued work to be computed from the remaining queue count and restated the moment a step adds more than 30 minutes.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.94; the prompt-split inventory includes the two new stubs.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 496 words longer than in 1.1.93 (origin/main at this update, c6514594).
+
+### vibe-core v1.0.12
+
+#### Fixed
+- `remoteTrigger` reads an oversized RemoteTrigger reply, such as a routine `list` page, from the stream's structured tool result (ISS-14140). The client runs with `--no-session-persistence`, which leaves no saved file behind the `<persisted-output>` placeholder, so `cloud-worker.mjs check` failed with `CLOUD_RESULT_TOO_LARGE`. When the tool result is that placeholder and the same stream event carries `tool_use_result` with an integer `status` and a string `json`, the reply is read as `HTTP <status>` followed by that JSON. Without it the saved file is still read as before, and a partial save, a `<truncated-output>` wrapper or a placeholder whose file cannot be read still throws `CLOUD_RESULT_TOO_LARGE`. An inline result is used as it is.
+- `cloud-worker.test.mjs` adds a case built from a real `claude -p --no-session-persistence --output-format stream-json` list capture (the event's keys, the placeholder format, 20 routines with their 24 keys and captured sizes, every value synthetic), and the same placeholder without `tool_use_result` still throws `CLOUD_RESULT_TOO_LARGE`. `toolStream` takes optional extra event fields.
+
+### vibe v1.1.93
+
+#### Changed
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.93, with vibe-core 1.0.12.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.90 (origin/main at this update, 14d9016a).
+
+### vibe-core v1.0.11
+
+#### Added
+- New `lib/vibe/scripts/cloud-routines.mjs` owns the Claude routines vibe creates for cloud runs (ISS-13998). Each machine now keeps one standing routine named `vibe cloud worker`, a disabled yearly cron that never fires on its own, recorded in a ledger outside any worktree (`.codex/vibe/cloud/routines.json` in the home folder). An intent is written to the ledger before every create, and its token is the created routine's only prompt line. Every Claude dispatch and validate takes the machine lock (`.codex/vibe/locks/cloud-routine`), updates the routine's `job_config` (environment, model, sources, the run's brief, and its connectors cleared or set to the allow list), runs it, and records the run by the session id the run call returns before the lock is released. A run that cannot get the lock within its time budget is refused with `CLOUD_ROUTINE_BUSY: another cloud run on this machine is still starting; try again when it has started`.
+- A standing routine the account no longer has (its update answers HTTP 404) is replaced. An allow-listed connector is set on the same routine through `update`, from the connector details recorded when vibe created it. A routine with no recorded details (one adopted with `routines --adopt`), or whose details lack a requested connector, gets one replacement created with the account's connectors attached, at most once per distinct allow list (`connectorRefreshes`); the old routine is queued for removal. Only when the fresh details still lack the connector is the run refused with `approved ClosedLoop connector was not attached to the account; run refused`.
+- A create whose answer was lost keeps its intent. At each sweep an intent whose process is gone, or which is older than 90 seconds, is looked up by its token in the first page of the routine list (the RemoteTrigger `list` takes no cursor), at most five times. The routine found becomes the standing one when none is recorded and is otherwise queued for removal.
+- Routines vibe recorded are removed at the start of every Claude dispatch and validate, after `import`, and on the new `cloud-worker.mjs abandon --request <file>`. That covers ended runs named in this repository's `cloud-worker-*.json` and `cloud-validate-*.json` receipts, replaced standing routines, routines whose lost create was found, and routines retired with `routines --retire`. The removal (`chromeRemoval`) runs one headless `claude -p --no-session-persistence --chrome --strict-mcp-config --setting-sources "" --tools "" --permission-mode dontAsk` from the system temp folder, bounded by a 10-minute timeout, with `--allowedTools` naming only the Claude in Chrome tools removal needs (tab context, create and close, connected browsers and select, navigate, read page, find, computer) and the other Chrome tools denied. Its brief, on stdin, holds only the queued ledger ids, each with its `claude.ai/code/routines/<id>` page and its recorded name quoted as a JSON string, and says to delete only those and touch nothing else.
+- The Chrome run's report is not read. A queued routine leaves the queue only when RemoteTrigger `get` answers HTTP 404 for it, and proved ids are all kept so an old receipt is never queued again. A routine still answering `get` stays recorded with its attempt count and last error and is retried later: never while a recorded run on it has not ended (a run still marked started past its wall time counts as ended), and not inside a backoff window after a failed Chrome attempt (30 minutes, doubling per attempt, at most a day). While any queued removal remains, stderr gets `CLOUD_ROUTINE_REMOVAL_PENDING: <n> routine(s) vibe created are still recorded for removal; vibe retries on the next cloud run`. A removal problem never stops a cloud run.
+- `cloud-worker.mjs routines` prints the ledger. `--adopt <id>` records an existing routine named `vibe cloud worker` as the standing one after `get` shows that name. `--retire <id>` reads the routine with one `get` and queues it for removal only when its name starts with `vibe cloud worker` (otherwise `routine <id> is not named vibe cloud worker`); it is never made standing, and a 404 records nothing. `--confirm` runs the `get` check alone, records `lastCheckedAt`, and counts no Chrome attempt. A missing or malformed id is refused with `a routine id is required`.
+- `cloud-worker.mjs abandon --request <file>` marks a dispatch or validation receipt `abandoned`, which `dispatch`, `poll` and `validate` treat as ended. A finished receipt keeps its end state, and an imported dispatch is refused.
+- New `lib/vibe/scripts/cloud-receipts.mjs` holds the run end states and the receipt file names that `cloud-worker.mjs` and `cloud-routines.mjs` share.
+
+#### Changed
+- `remoteTrigger` sends a `create` only with an intent the routine ledger recorded first, and accepts a result only when the client's RemoteTrigger call carries exactly the input it was given (routine id and body included); anything else is refused as `RemoteTrigger <action> called an unexpected action`.
+- `remoteTrigger` reads a RemoteTrigger result the harness saved to a file (ISS-14140). A reply over the tool's 100,000-character inline limit comes back as a `<persisted-output>` placeholder, and the file named on its `Full output saved to:` line is read; a saved JSON array of text blocks is joined. A partly saved result, a `<truncated-output>` wrapper, or a file that cannot be read throws `CLOUD_RESULT_TOO_LARGE: the routine service answered, but the reply was too large to read here`.
+- `cloud-worker.mjs check` reads this machine's recorded standing routine with `get` and takes the environment from it (the API detail reads `the routine API answers for this account (routine <id>)`). With none recorded it reports `no vibe cloud worker routine is recorded on this machine yet; the first cloud run creates it` and makes no call; it reads the routine list only when the recorded routine is gone. A too-large reply is reported as `CLOUD_RESULT_TOO_LARGE` with no sign-in or CLI advice, and a refused create's account probe counts it as an answering account. A ledger that cannot be read fails its own check with `<file> is not a vibe.cloud-routines/1 ledger`, and the pending-removal line is listed while removals are queued.
+- `pollTask` follows `list_runs` pages (up to 10) until it finds its run, since one routine now serves every run. Dispatch and validate name their routine `vibe cloud worker` instead of `<ticket> cloud worker` or `validate <sha12>`.
+
+### vibe v1.1.90
+
+#### Changed
+- `skills/fleet-orchestrator/SKILL.md` says `abandon` ends a dropped cloud run, in the Cloud workers paragraph.
+- The cloud dispatch tests in `skills/vibe/scripts/vibe-triage.test.mjs` run each case in their own routine-ledger home, await the now asynchronous `startClaude`, expect one update per run that sets the job_config and the allow-listed connector together, and cover `abandon` ending a dispatch. The README version line and the Python and vibe-bench release-pin tests move to 1.1.90.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.86 (origin/main at this update, 8a858bb4).
+
+### vibe-core v1.0.9
+
+#### Changed
+- The handoff gate witness (`lib/handoff/scripts/handoff-gate-check.mjs`, `EVIDENCE_KEYS`) also binds the program rulings file the gate was given with `--rulings`, so a changed rulings file makes the witness stale for the PR guard and the cloud import refresh, like a changed ticket or body (ISS-14077). The PR guard's order is unchanged: a cloud import's own readiness is still checked before, and never cleared by, the gate override.
+- `cloud-worker.mjs refresh-import` and `ready` take `--title`, and the cloud readiness check (`refresh-import`, `ready` and the PR hook) passes the PR title to the handoff gate check, so a cloud import whose session delivers member tickets can refresh and open its PR (ISS-14077). Before this the check ran with no title, which the gate refuses for a session with member tickets. The hook's order and the override's scope are unchanged.
+
+### vibe v1.1.86
+
+#### Added
+- The handoff gate honors an operator's recorded ruling for targeted tests (ISS-14077; Daniel, 2026-11-12: "we should still fix vibe"). Verifier evidence may cite one as `targetedTestsRuling: { id, source: "rulings" | "ticket" }`. New `skills/handoff/scripts/targeted-tests-ruling.mjs` verifies it: the id has the form `R-<WORDS>`, and the program's rulings file (`--rulings`, new on `handoff-gate.mjs`, `handoff-inventory.mjs` and `pr-evidence-comment.mjs`) or the live ticket (`--ticket`) must record it once, dated and labeled with the id (a heading in a rulings file, a `- Ruling` line in a ticket), not an orchestrator direction, not marked withdrawn or superseded in its section or the headings above it, named by no other line (a later line naming it may withdraw it), and with an entry that, apart from the id, is about targeted tests (`targeted tests`, `targeted inventory` and the like). A refusal names the shape to record, so an existing ruling with no id can be given one. Under a verified ruling, `blocking.prEvidence` accepts a `not-run` row with `ruling: <id>` and a reason for a selected test outside the targeted inventory, a matching post-merge lane, or the `web-host` or `desktop-host` lane. Every such item keeps its own row. At least one targeted inventory test must pass on the published commit (a failure that also happens on main does not count), and the inventory entries still need their passing run on the published commit, and a diff-rule required test, a spec the branch edits and the touch-flow and Storybook lanes are never left this way. The PR evidence comment names the ruling and each item it left not run. Before this, a reviewed cloud import run under a targeted-tests ruling could never pass the gate, so `refresh-import` refused and its PR could not open even with the gate override; it now passes with no override.
+- The E2E capability probe and `ciCheckRepros` are unchanged: they are not test selections, and `ciCheckRepros` keeps its `[]` with `noCiCheckReason` path.
+- The not-run E2E body rule is unchanged. On symphony-alpha main every `e2e-test.yml` job skips `pull_request` and `merge_group`, so "no CI runs ... before merge" is true there.
+- Ruling examples in the new fixture, its tests and the verify worker name the operator role, never a person, as the plugin's no-person-names contract requires.
+- The verify and environment workers and the handoff PR reference say how to record ruling rows and pass `--rulings`. The README version line and the Python and vibe-bench release-pin tests move to 1.1.86.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 195 words longer than in 1.1.85 (origin/main at this update, 80a05853).
+
+### vibe v1.1.85
+
+#### Changed
+- Every vibe agent's model is now a default the person can override, and the agents that write product code default to Opus in Claude Code (ISS-14109; Daniel's 2026-11-12 rulings, "opus should be the default for code writing, sonnet for exploration", "the user can override the model to whatever they want" and "the models should be defaults, not mandatory like we have them"). `agents/vibe-change-worker.md` (the session's sole implementation writer) and `agents/vibe-seed-fix-worker.md` (edits the seed producers and coverage files) move from `model: sonnet` to `model: opus`. No other agent's default changes; explorers stay on Sonnet.
+- `VIBE_AGENT_ROLES` gains an `operational` role for the five workers that run setup, records, environments and publication and never write product code (`vibe-environment-worker`, `vibe-prototype-worker`, `vibe-seed-pr-worker`, `vibe-setup-worker`, `vibe-ticket-worker`), which were listed as writers. `writer` now means code writing only. On Codex `operational` has the writer's binding (`gpt-6-sol`, `high`), so no Codex default changes.
+- The Claude launcher (`claude-worker.mjs`) no longer fixes a role to its definition's model. It starts each worker on, in order: the launch input's new `model` (any role), the person's override for that agent, their override for its role, then the agent file's `model:`. `reviewModel` is still accepted as the earlier name of `model`, now for any role and any model, so `REVIEW_MODEL_REFUSED` is gone. The model reaches both `claude --model` and the definition passed to `--agents`. A review receipt still records the model its trace shows, so it stays right under an override.
+- `worker-model.mjs codex <name>` applies the same overrides to the Codex spawn binding; the reasoning effort is unchanged.
+- The vibe-bench writer pin (`tools/vibe-bench/src/agent-models.ts`) expects `opus` for `vibe-change-worker`; the nightly benchmark starts a new lineage because the declared writer model changed. Its per-agent model record now names the model the launcher resolves (a chosen model, else the declared default), so a run on a machine with overrides is checked against what really ran.
+
+#### Added
+- `skills/vibe/scripts/agent-models.mjs` holds each agent's role and reads one overrides file per machine, `~/.codex/vibe/models.json` (`VIBE_MODELS_FILE` names another file, and is listed as configuration in `review-class-guard-baseline.json`): `{"claude": {"roles": {"writer": "<model>"}, "agents": {"vibe-verify-worker": "<model>"}}, "codex": {...}}`. Any model name is accepted; there is no list. An absent file or key keeps the default. A file that cannot be parsed, or whose `roles` or `agents` name something that is not a vibe role or agent or hold something other than a model name, refuses the launch (`MODEL_OVERRIDES_INVALID`, "Model overrides in <file> could not be read: <reason>") instead of dropping the person's choice.
+- `worker-model.mjs set <claude|codex> <role or agent name> <model>` and `unset <claude|codex> <role or agent name>` write that file; `worker-model.mjs claude <name>` prints the model the launcher would start an agent on.
+- The vibe-workers bundles are rebuilt, the vitest config points `VIBE_MODELS_FILE` at a path that never exists so no test reads this machine's overrides, and the README version line and the Python and vibe-bench release-pin tests move to 1.1.85.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 69 words longer than in 1.1.84 (origin/main at this update, 7c341191).
+
+### vibe-core v1.0.8
+
+#### Changed
+- The comment on `FABLE_REVIEW_MODELS` (`lib/vibe/scripts/review-models.mjs`) no longer says the Claude launcher accepts only those models as a `reviewModel` (ISS-14109). The cloud import's independent-review gate (ISS-14039) still reads the list and is unchanged.
+
+### vibe-core v1.0.7
+
+#### Added
+- Each fleet-orchestrator chat is bound to its own program (ISS-14028). Two orchestrator chats on one laptop needed `FLEET_HOME` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` at launch to keep apart: a home had one `current` program, every hook resolved the home from `FLEET_HOME`, and the second chat's context guard flush prompt, PreCompact instructions and SessionStart reading list all pointed at the first chat's program. New `lib/fleet-orchestrator/scripts/chat-binding.mjs` records, per chat (the harness conversation id, `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, or a hook event's `session_id`), the home and program under `~/.vibe-hook-scope/fleet-binding/`. `fleet-home.mjs start`, `resume` and `migrate` write it, and the context guard binds an orchestrator chat with none to its home's unheld `current` on a tool call, so a chat started before this release holds its program before a newer chat's `resume` can take it. A program has one chat at a time, held by a claim file under `fleet-binding/claims/`. A bind runs its check and every write under that program's lock file, linked into place already holding its owner's pid and token, so of any number of chats claiming one program at the same moment exactly one wins and the rest get `HELD`. A lock whose owner exited, or one that cannot be read and is older than 30 seconds, is removed only by the holder of a tombstone tied to that exact lock (`<lock>.reclaim.<hash of its contents>`, linked into place exclusively), after it re-reads the lock, so it can only remove the abandoned lock it read; every waiter then goes back through the exclusive link. A tombstone is never moved or cleared by age: a live holder, however slow, keeps the lock `BUSY`, and when its holder died (or the tombstone was cut short to nothing) the next reclaimer links a new tombstone whose name also hashes the dead one, so exactly one moves on. Dead holders' tombstones are removed with the token lock they named, which never comes back; for an unreadable lock, whose contents can repeat, they stay, at most one per reclaimer that died holding one. A lock is removed only by the call that holds its token. The claims a chat leaves, and those of a chat it takes over (never the program that chat is bound to by then), are released under their programs' own locks, best effort, after the bind commits. Writes go in an order that a crash cannot turn into two holders: a takeover removes the old holder's binding before the claim changes hands, the claim is written before the new binding, and an unbind or rollback removes the binding before the claim. A home is keyed by its real path as the disk spells it and a program by its directory's own name, so a symlinked or differently cased spelling of a home, or a `P`/`p` spelling of a program on a case-insensitive volume, shares one claim and lock; `start`, `resume`, `close` and `current` use the directory's name too. A claim whose chat is bound elsewhere or not at all is stale, so one left behind on a busy lock holds nothing and is released by that chat's next bind or unbind. Only the chat's own id is recorded: when both harness ids are set, the other one was inherited from another conversation (ISS-13834).
+- Resolution: `--home`, then `FLEET_HOME` (still an explicit override), then the chat's bound home, then `~/fleet-orchestrator`. In a home the chat's own program wins; else `current` while no other chat holds it, which keeps a single orchestrator working as before; else nothing. `fleet-home.mjs`, the context guard, the PreCompact instructions and the SessionStart reading list use it: a chat with no program of its own whose home's `current` belongs to another chat gets `UNBOUND` with the bind command, never the other chat's paths, and PreCompact prints nothing for it. `work-dir.mjs resolveWorkDir` (board.mjs, fleet.sh, the watcher, snapshot and usage readers given the home path) gives a bound chat its own program and anything else `current`, so a worker briefed with the home path keeps working with one orchestrator; once a program other than `current` is bound to a chat, a caller with no program of its own is refused with `AMBIGUOUS-HOME` and passes the program dir instead. The unit status guard checks the chat's own program's board, else `current`'s, as before.
+- `fleet-home.mjs resume <slug>` binds this chat to a named program. `UNBOUND` names the holder of `current` and when it bound, and says to `resume <slug> --takeover` when that chat has finished. A program another chat holds is refused by default (`HELD`, naming that chat, when it bound and, for a Claude Code chat, when its transcript was last written, with "it looks stale" past an hour); `--takeover` moves it and prints `TAKEOVER <chat>`; that chat is then told it has no program, and its scripts given the home path are refused with `TAKEN-OVER` until it binds again or the chat that took over lets the program go. `start` refuses a held program the same way, and `migrate` reports `HELD` and refuses before moving anything, in the dry run too. A plain `resume` binds the chat to an unheld `current` (`BOUND <slug> <chat>`) and lists every program with its chat on `UNBOUND`. `start` binds the chat, is refused while the program the chat resolves is open (its own, or an unheld `current`, so a chat from before bindings is refused as before), and makes the program `current` only when the home has none. `close` unbinds the chat and clears `current` only when it named that program.
+- `fleet-home.mjs launcher [--install] [--bin <dir>]` prints, or installs as `fleet-claude` (default `~/.local/bin`), a launcher that starts Claude Code with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the home's `context-guard.json` and passes every argument to `claude`; a window already set wins, and an unreadable file uses the default. It refuses to replace a `fleet-claude` it did not write. The context guard's once-per-chat notice now says to relaunch with `fleet-claude --resume <id>` and how to install it.
+
+#### Fixed
+- `fleet-home.mjs migrate` no longer half-moves a tree or overwrites a home's files (ISS-14024). A flat dir whose `LOCAL_STATE_DIR` and own `sessions/` both planned to `programs/<slug>/sessions` threw ENOTEMPTY on the second move with nothing relinked and no `current`, and `--home` into an existing home renamed config.env and lessons.md over the home's copies. The migration (now `lib/fleet-orchestrator/scripts/fleet-migrate.mjs`) names every `COLLISION`, two sources for one target or a target that already exists, and refuses before moving anything in the dry run and the real run (exit 1). In an existing home `lessons.md` and `standing-rulings.md` are appended to (`MERGE`, the lines the home lacks) when every entry is one line, an identical file is `SAME`, and any other differing file, an append-only file with an entry spanning lines, or an existing `programs/<slug>` in the target home is a `COLLISION`. The real run journals every step and undoes the completed ones if any fails (`ROLLED-BACK`). `current` is written only when the home has none or already names the program (`CURRENT kept <other>` otherwise), and the chat is bound as the journal's last step: a rollback undoes that bind under the program's lock and then the previous program's, re-reading each file there, and never gives a program to a chat that does not still hold it: it puts the earlier claim back only for a chat whose binding still names the program, leaves a chat the bind took over taken over (the program is then free to resume), and gives the chat its previous program back only when the captured claim and binding were its own and nobody claims that program now. So it can leave a chat with no program but never a program with two. A rollback of a bind to the program the chat already held leaves it held.
+
+#### Changed
+- `fleet-home.test.mjs` runs its commands outside any chat with a private `HOME`, so the bindings they write never reach the real one; the context guard tests expect the launcher notice.
+
+### vibe v1.1.84
+
+#### Changed
+- fleet-orchestrator's state rules describe the per-chat program binding, `resume <slug>`, `UNBOUND`, `HELD` and `--takeover`, the migration's collision, merge and rollback behavior, and say to give workers the program dir. Its setup's first-run interview offers to install `fleet-claude`, and installs it only on a yes, so nobody has to know `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and SKILL.md says to start orchestrator chats with it (ISS-14028).
+- `VIBE_CORE_MIN` is 1.0.7, which has these commands; the vibe-workers bundles are rebuilt, and the README version line and the Python and vibe-bench release-pin tests move to 1.1.84.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 406 words longer than in 1.1.82 (origin/main at this update, 8fe42f53).
+
+### vibe-core v1.0.5
+
+#### Changed
+- A Claude-provider cloud import's independent-review gate (`refresh-import`, `ready` and the PR guard's `cloudPrProblem` in `lib/vibe/scripts/cloud-worker.mjs`) now accepts a Fable 5.2 review as well as a Codex one (ISS-14039; Daniel's 2026-11-11 ruling, "Accept a Fable review instead", after Codex was limit-stopped on both machines and three PRs could not reach ready). A Claude review counts only when its receipt's trace proves the model `claude-fable-5-2`, and no review counts when its session is the session writer's (the `vibe-writer.json` writer id or a migrated one). A Codex-provider import still needs a Claude review, unchanged. The refusal reads "independent codex or Fable 5.2 (claude-fable-5-2) review is missing", and the PR guard's retry text names both reviewers. The accepted Fable model ids are one list, `FABLE_REVIEW_MODELS` in new `lib/vibe/scripts/review-models.mjs`, which the gate and the launcher both read.
+- The gate's code comment cites the ruling as an operator ruling by date and ticket, naming no person.
+- A Claude launcher review receipt (`lib/handoff/scripts/review-receipts.mjs`) records `model`, read from its trace: every CLI init record and every assistant message must name the same model, else it is null. The handoff receipt check refuses a receipt whose recorded model its trace does not show, and new `verifiedReviewModel` re-reads the fingerprinted trace for the cloud gate. A receipt from before this release has no `model` and still passes handoff; it proves no model.
+
+### vibe v1.1.82
+
+#### Added
+- The Claude launcher (`claude-worker.mjs`) takes an optional `reviewModel` (one of vibe-core's `FABLE_REVIEW_MODELS`, today `claude-fable-5-2`) for the four receipt review roles and runs that role on Fable 5.2, so a Claude cloud import can clear its independent-review gate without Codex (ISS-14039). Any other role, or any other model, is refused before launch with code `REVIEW_MODEL_REFUSED` and a summary naming the reason, never the generic turn failure. The refusal type is declared before the launcher's entry point runs, so an argument mistake still reports `INVALID_REQUEST` instead of crashing with no output. The handoff PR reference and fleet-orchestrator's Cloud workers line say which review each import needs.
+- vibe now needs vibe-core 1.0.5 (`VIBE_CORE_MIN`), whose receipts record the model; the committed vibe-workers bundles are rebuilt with it, and the README version line and the Python and vibe-bench release-pin tests move to 1.1.82.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 46 words longer than in 1.1.81 (origin/main at this update, 39b92623).
+
+### vibe v1.1.81
+
+#### Fixed
+- main-sync no longer refuses every symphony-alpha build-purpose check after symphony-alpha #9744 (ISS-14015). The closure walk in `tools/vibe-workers/src/main-sync-report-closure.ts` refused `packages/control/src/vibe-shots/pixel-core/compare.mjs` as a reader of retained report evidence whenever `pnpm typecheck:affected` selected `@repo/control#typecheck`. That module reads back only its own `results.json`, as `join(outDir, RESULTS_FILE)` with `outDir` its caller's parameter, and the walk turned that unbound directory into `*/results.json`, which matched the catalog's `apps/desktop/playwright-report-e2e/results.json`. New `inputUnlocatedFileName` in `main-sync-input-references.ts` recognizes an uncertain path whose only known piece is the file name, and the closure walk no longer counts it as a report read. A reader that names the report's directory under an unbound root, or the report's full path, is still refused.
+- The committed vibe-workers bundles are rebuilt; the README version line and the Python and vibe-bench release-pin tests move to 1.1.81.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.80 (origin/main at this update, f1506e7c); only the README version line changed.
+
+### vibe-core v1.0.4
+
+#### Fixed
+- The Claude cloud worker no longer sends a hard-coded environment id (ISS-13963). The first real dispatch failed with HTTP 401 because that id was not the operator's. New `lib/vibe/scripts/cloud-environment.mjs` resolves it from the request's `claudeEnvironment`, then `VIBE_CLOUD_CLAUDE_ENV`, then `CLOUD_CLAUDE_ENV` in the fleet home's `config.env`. With none, `CLOUD_ENV_MISSING` refuses before any RemoteTrigger call; a malformed id is `CLOUD_ENV_INVALID`. The receipt records the environment and where it came from. The RemoteTrigger API has no environment list, so nothing is discovered.
+- A refused create is named. HTTP 401 or 403 while the account's routine list still answers, or HTTP 404, is `CLOUD_ENV_UNKNOWN`; a refused list too is `CLOUD_AUTH_REFUSED` (sign in again with /login). A fired run that never appears in `list_runs`, which the API leaves when repository access, the token preflight or environment lookup fails, is `CLOUD_RUN_NOT_CREATED`. It quotes the routine's reported last run and names the fix: connect GitHub to the Claude account with access to the repository, and confirm the environment. Each message carries its fix, and nothing falls back to local.
+- `cloud-worker.mjs validate` now reads the worker's result. Its first real run checked out the commit and passed its lane, then failed with "returned no result line": `remoteTrigger` kept only the JSON header line of `get_run_log`, dropping the condensed log after it, and the result pattern required the marker to start a line, while the condensed log folds the final message onto one line. `remoteTrigger` now returns that log as `log`, and the marker is matched anywhere on its line; the commit, lane and clean-tree checks are unchanged.
+
+- The cloud worker names no repository. A fixed two-repository list refused a developer's own fork; access is whatever the developer's claude.ai GitHub connection reaches. New `lib/vibe/scripts/cloud-repository.mjs` takes the request's `repository`, else the worktree's origin (an HTTPS or SSH github.com URL); a non-GitHub origin or none is `CLOUD_REPO_NOT_GITHUB` (cloud sessions clone from GitHub only), a malformed one `CLOUD_REPO_INVALID`, and an origin that differs from the requested repository `CLOUD_REPO_MISMATCH`. The `closedloop-ai/claude-plugins` fallbacks in the brief, the routine source and the run-not-created message are gone, and `CLOUD_RUN_NOT_CREATED` now names installing the Claude GitHub App on the repository, or `/web-setup`.
+- `validate` no longer bakes in an install per repository. Its brief has the cloud worker run, as written, one command that picks the install from the checked-out lockfile: `pnpm install --frozen-lockfile` (pnpm-lock.yaml), `uv sync --frozen` with `--group dev` only when pyproject.toml declares that group (uv.lock), `npm ci` (package-lock.json), `yarn install --frozen-lockfile` (yarn.lock), or no install. A request `install` replaces it. The worker is not asked to report the install: a real run rewrote the command and reported the wrong one.
+- A `validate` result must prove where it ran (an Agent launched with `isolation: remote` once ran locally and reported cloud). The brief has the worker print its host, the `CLAUDE_CODE_REMOTE` marker a Claude cloud session sets (seen in a probe of the cloud environment, absent on a laptop), its `git remote get-url origin` and its commit, and report them as `provenance`. `parseValidationResult` refuses a result with no provenance, no marker, a host missing, an origin naming another repository, or another commit, and returns the provenance with the lanes.
+- `lib/vibe/scripts/github-remote.mjs` is the one parser of a github.com remote URL (HTTPS, SSH or ssh://); `cloud-repository.mjs`, `hooks/pr-create-guard.mjs` (which had its own copy) and vibe's `pr-facts.mjs` use it.
+- Codex cloud runs only in the `codexEnvironment` the request names (`CLOUD_CODEX_ENV_MISSING` otherwise), replacing the claude-plugins-only environment. Implementation dispatch still needs an ISS ticket; `validate` needs none.
+
+#### Added
+- `cloud-worker.mjs check [--request <json>]` reports the environment and its source, whether the routine API answers, whether a routine on the account already runs in that environment (otherwise it is unverified, and the environments the account's routines use are listed), and that GitHub connection cannot be checked before a run. It exits 1 on a failure. `remoteTrigger` now carries the HTTP status of a refused call.
+
+#### Changed
+- `lib/fleet-orchestrator/scripts/fleet-home.test.mjs` records the ticket placement that vibe 1.1.80's `board.mjs writer` now needs before its shape case starts a writer, and the cloud-worker tests send a request environment and name the repository and Codex environment they use.
+
+### vibe v1.1.80
+
+#### Added
+- A fleet board writer start is refused until each of its tickets has a placement decision recorded on the board (ISS-13963). An orchestrator had started four local writers with no placement computed, one of them for a code-only ticket that met every cloud condition, while local test suites overloaded both laptops. `board.mjs <orchDir> placement <ticket> --evidence <file>` runs the existing check, vibe-core's `decideCloudPlacement`, over `{codeOnly, needsRunningApp, localEvidence[]}` (or a cloud-worker request's `placement`) and records its decision and reason; unreadable evidence is refused rather than read as local. `board.mjs writer` takes `--tickets <a,b>` (or the tickets of an open unit naming the writer), refuses a new writer naming no ticket, and checks each ticket a running writer newly names. `board.mjs unit --writer` runs the same check when it assigns a ticket to a writer already on the board: a fold checks the tickets it adds, and handing a unit to a running writer checks all of them. A unit whose writer is not on the board yet is checked when that writer starts.
+- A ticket the check placed cloud is refused for any board writer, local or remote, until `board.mjs placement <ticket> --keep-local <reason>` records the operator's reason. Recording new evidence drops an earlier reason. The board page's new Placement section shows each decision with its reason and any keep-local reason.
+- `board.mjs status` prints `PLACEMENT <writer> <ticket> <cloud|local|none>: <reason>` for each ticket of each writer. These lines are informational and do not change the exit status.
+- The placement code lives in `fleet-orchestrator/scripts/writer-placement.mjs`, with its tests in `writer-placement.test.mjs`; the board unit tests record a local placement for the tickets they fold.
+
+#### Changed
+- fleet-orchestrator's Cloud workers section states one rule: the placement is recorded before every writer start or fold, whatever the off-by-default runtime routing says, an imported cloud task given a local writer row records `--keep-local "cloud import <task id>"`, and names the check's location in vibe-core (`lib/fleet-orchestrator/scripts/cloud-placement.mjs`) and the cloud worker's (`lib/vibe/scripts/`). The routing line says it never decides placement. The new-chat steps (references/state.md) and the setup checklist (references/setup.md) name the same location, and the writer row usage names `--tickets`.
+- Existing board, fleet-home and snapshot tests record a local placement for the ticket their writers start on, and the vibe-triage cloud tests send a request environment and assert that it is the one sent; their requests name a repository outside ClosedLoop and a Codex environment.
+- The Cloud workers `validate` line says the repository and install come from the checkout unless given.
+- `handoff/scripts/pr-facts.mjs` lists the open pull requests of the session's own repository, read from its worktree's origin, for the collision facts; it always listed symphony-alpha's, so a claude-plugins session compared itself against the wrong PRs. A non-GitHub origin makes the overlap unavailable rather than wrong. vibe now needs vibe-core 1.0.4 (`VIBE_CORE_MIN`) for the shared remote parser; the committed vibe-workers bundles are rebuilt with it.
+- The Cloud workers section says cloud work goes through `cloud-worker.mjs`, never an Agent launched with `isolation: remote`, and every cloud report states its host, repository and commit.
+- `VIBE_CLOUD_CLAUDE_ENV` is listed as configuration environment in `review-class-guard-baseline.json`: it names an environment id and switches nothing on.
+- fleet-orchestrator's Cloud workers section and setup checklist say to configure the Claude cloud environment (`VIBE_CLOUD_CLAUDE_ENV` or `CLOUD_CLAUDE_ENV`) and run `cloud-worker.mjs check` before the first dispatch.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.80.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 204 words longer than in 1.1.79 (origin/main at this update, 397210d7).
+### vibe-core v1.0.3
+
+#### Added
+- `cloud-worker.mjs validate --request <file>` runs a validation-only pass on a pushed branch and commit (ISS-13963), which the cloud path could not do: it started only implementation turns based on main. The request names the repository, branch, full commit SHA, model, lanes (`[{name, command}]`, each a documented check entry point with no shell control) and a local checkout of the repository as `worktree`; no Vibe session is needed. It starts a Claude cloud session through the same RemoteTrigger create, connector clearing, run and poll as a dispatch, with a brief that fetches the branch, checks out that exact commit, confirms `git rev-parse HEAD`, installs the way CI does (`uv sync --frozen --group dev` for claude-plugins, `pnpm install --frozen-lockfile` for symphony-alpha), runs each lane, changes no file and ends with one `VIBE_VALIDATION_RESULT` line. The result is read from the run log and refused when its commit differs from the requested one, when `git status --porcelain` shows any file, or when a lane is missing or has no exit code; otherwise it returns each lane's exit code bound to the commit. A receipt in the checkout's git directory lets a rerun resume the same session. Codex is refused with a named error, because `codex cloud` returns no task report to bind results to.
+- The existing implementation dispatch is unchanged: its brief still says "Base: main", the Claude routine is still named after the ticket, and Codex still starts on `--branch main`. The lane command check is now shared between `record-evidence` and `validate`.
+
+### vibe v1.1.79
+
+#### Changed
+- fleet-orchestrator's Cloud workers section names where the cloud code lives after the vibe-core move (ISS-13963): `../vibe/scripts/cloud-worker.mjs` is a wrapper for vibe-core's `lib/vibe/scripts/cloud-worker.mjs`, and the placement check is vibe-core's `lib/fleet-orchestrator/scripts/cloud-placement.mjs`. It also gives the new `validate` mode in one line.
+- `VIBE_CORE_MIN` moves to 1.0.3, the first vibe-core with `validate`, which the skill now documents; the bundled `dist/` workers are rebuilt with it.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.79.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 72 words longer than in 1.1.78 (origin/main at this update, ffd0750abf3fa65c648d47eeddecceaf7c0dd495).
+
+### vibe v1.1.78
+
+#### Added
+- `pr-preflight.mjs` checks four more body claims when given `--worktree`, found by the PR #9732 takeover review (ISS-13947). A commit the body names must be the pushed head, or an ancestor of it whose content equals the head's on every path the pull request changes (measured from its merge base with origin/main), so a commit that was never pushed, or one a later merge commit changed the tested files after, is refused; commits on the base or origin/main are main citations and pass. A check claimed to pass for a backticked workspace package (``typecheck (`storybook`) pass``) is refused when that package's package.json has no script by that name. A promised follow-up ticket ("A ticket for the shared style follows") needs an ISS, PRD, PLN or FEA slug in the same sentence. An E2E lane described as passed needs a passing `pre-pr-lanes.mjs` receipt at the current source, a lane recorded not run is never described as passed, and each not-run lane is named as not run; a ready pull request with a not-run lane stays allowed (ISS-13321). `--worktree` no longer needs `--base`, so `env-ctl.mjs pr-update` runs these checks too.
+- `story-typecheck.mjs` typechecks changed Storybook stories whose package has no typecheck script, which no repository lane does. It runs `pnpm exec tsc --noEmit --incremental false --pretty false -p tsconfig.json` in the story's package and fails on an error on a line the diff adds, or on a tsc failure it cannot attribute to a file; errors elsewhere are counted, not failed, because symphony-alpha's storybook tsconfig already reports about 150 on main. `pre-pr-lanes.mjs` adds it to the selected lanes whenever the diff changes such a story, measured from `--base` or HEAD's merge base with origin/main. On PR #9732's head it reports exactly the shipped TS2345 at `v2-issue-detail.stories.tsx:522` and ignores the 155 other diagnostics.
+- `comment-rules.mjs` adds two blocking diff rules that `diff-rules.mjs` runs: `excuse-comment` (an added comment excusing a deviation with words such as "pre-existing", "defect", "on main", "workaround" or "known issue" must cite a ticket or upstream URL) and `guarded-constant` (a value whose every use sits behind `C ?` or `C &&` and that reads `!C` itself carries a constant false, reported when the diff touches the value or a use). Neither fired on 80 recent symphony-alpha main commits. Its CLI (`comment-rules.mjs --worktree <wt> --base <sha>`) also prints reviewer candidates: comments that still cite a source the diff corrected in another comment of the same file, and comments that still name an identifier the diff removed from the file's code. These need judgment, so they never block.
+- `env-ctl.mjs pr --draft` opens the pull request as a draft. It is optional and never the default.
+
+#### Changed
+- The guardrails reviewer's leftovers check covers removals: an expression the removed branch was the only reason for (a now constant prop or condition) is blocking, and it runs `comment-rules.mjs` and judges each candidate comment.
+- The environment worker's pull-request step names the new preflight refusals and the optional `--draft`.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.78.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 193 words longer than in 1.1.77 (origin/main at this update, 00e62e6fb946e6d11a44bb90190d7ec39c994a04).
+
+### vibe-core v1.0.2
+
+#### Added
+- A PreToolUse guard (`hooks/unit-status-guard.mjs`, routed from `hooks/pre-tool-use.mjs` and added to the `hooks.json` matcher as `mcp__closedloop__update-document`) refuses moving a ticket to IN_REVIEW or DONE while it belongs to an open unit on the active fleet program's board without a passing recorded review, or to a vibe session with member tickets whose handoff gate has not passed the unit review (ISS-13944). Any other ticket, status or write passes untouched.
+- `lib/handoff/scripts/unit-review-record.mjs` reads a unit's recorded review and a board's open units, for that guard and for vibe's board.mjs and status-audit.mjs.
+- `lib/handoff/scripts/handoff-gate-check.mjs` binds the unit review, PRD and plan files (`review`, `prds`, `plans`) into the gate's freshness check, so editing one after the gate passed makes it stale.
+
+### vibe v1.1.77
+
+#### Added
+- A grouped unit is not done until every acceptance criterion of every member ticket, and its PRD's criteria for the pages it touches, pass a review of the completed work in two parts: a code review tied to a file and line, and a visual QA capture of it working in the running product (ISS-13944; Daniel, 2026-11-10: "ensuring all acceptance criteria is met ... includes both code and visual-qa"). Production acceptance testing of PRD-706 list work (PRD-827) found 33 misses, most of them a capability one list page or surface had and its sibling did not; a sample of 11 traced back to the shipping tickets showed none would be caught by 1.1.70 (the trace is in the ticket).
+- `handoff/scripts/unit-review.mjs` reviews a unit from the ticket, `--member` and `--prd` bodies and a `review.json` of code and visual rows. PRD criteria are read from the PRD's acceptance checklist and from lines that lead with their own id (`**BR-8-01.** ...`); one naming only pages the unit does not touch prints `OUT-OF-SCOPE`. A criterion needs a code row whose `file:line` exists (at HEAD with `--at head`) and a visual capture (a PNG, JPEG, WebP or GIF file) for each page and each surface it names; "every list page", "each page" and "where available" need every page, "both surfaces" and a criterion naming no surface need every declared surface, and a criterion naming no page needs every touched page. One capture for two cells is refused. A unit with no user interface (a plugin or backend-only change) leaves `pages` and `surfaces` empty and passes on code rows alone; a criterion there that still names a page, a surface or every page is a gap. Inside a unit with a user interface, a criterion with nothing to see ("the API rejects X") may take one visual row with verdict `NOT-VISIBLE` and a reason instead of captures (operator ruling, 2026-11-10: the review "includes both code and visual-qa", not a screenshot of every criterion). It is refused for a criterion that names a page, from `pages` or `otherPages`, or a surface, or that uses cross-page or cross-surface wording, and for a blank reason; each accepted one prints `NOT-VISIBLE <ticket> <criterion>: <reason>` for the operator, and `criteria-audit.mjs` lists them under `notVisible`. It prints `GAP <ticket> <criterion>: <missing>` lines by ticket and criterion number for the operator, and `--record <orchDir> --unit <name>` saves the result for the fleet board.
+- Every grouped, sorted or paginated list query a unit touches is listed in `review.json` (`listQueries`, with its page, kind and `file:line`; an empty list when there are none), and needs a criterion in the ticket, a member, the PRD or the plan (`--plan <slug>=<body>`) that names its page, its kind and a load time, or the review prints `GAP <ticket> performance <page> <kind>`. A criterion that states a load time needs a `measured` row with the command run, the dataset's row count and the timing, and a timing over the stated time is a gap. Grouping one list page by owner timed out in production (ISS-13481) with no criterion about load time anywhere.
+- A criterion that needs the product running on a surface (it names Web, Desktop, the browser or the running app, such as "verified on web and Desktop") is never met by typecheck, unit-test or source evidence alone: `criteria-audit.mjs` requires a MET screenshot row, or a test or script row whose ref is an e2e spec or a control run, for every session (ISS-13947; a PR claimed "verified on web and Desktop" met by tests and typecheck only).
+- The passing-it-on exception for criteria waiting on other work (ISS-13949) now reaches `criteria-audit.mjs`, which refused every PARTIAL row before. With `--passing-on` (the person chose passing the work on, not a pull request), a PARTIAL row whose ref is `not met yet: waits on <ticket>` is accepted when `--ticket-status <ticket>=<STATUS>` shows that ticket open, and is listed under `waiting` for the next owner. The same row is refused without `--passing-on` (so `handoff-gate.mjs`, which never passes it, refuses it for a pull request), when it names no ticket, when no status is given (the status comes from the caller, never a network read), and when the ticket is DONE or CANCELED.
+- `criteria-audit.mjs` takes `--prd`, `--plan`, `--review` and `--slug`; a session with member tickets or a PRD fails the audit until its review passes, and the review's gap lines join the audit's problems.
+- `handoff-gate.mjs` takes `--review`, `--prd` and `--plan`, runs them through the criteria audit, binds the review, PRD and plan files into its witness (a changed file makes the gate stale) and records `unitReviewPassed`, so the PR-create hook refuses a unit's PR until the review passes.
+- The ticket status guard ships in vibe-core 1.0.2 (above); vibe now needs vibe-core 1.0.2 or newer (`VIBE_CORE_MIN`), because board.mjs, status-audit.mjs and unit-review.mjs read the recorded unit review through it.
+- `board.mjs unit <name> --closed` refuses a unit without a passing recorded review that covers every one of its tickets, and `board.mjs status` prints `UNIT-UNREVIEWED` for an open unit whose writer has a PR before then. `status-audit.mjs --board` expects every member of such a unit at IN_PROGRESS and prints `UNIT-UNREVIEWED <slug> <status>` for one moved to IN_REVIEW or DONE.
+- fleet-orchestrator's unit steps (SKILL.md and references/ticket-units.md, new step 4) and its QA gate, and handoff's candidate audit, describe the review and its gap list.
+
+#### Changed
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.77, and `plugin-version-bootstrap.test.mjs` reads the needed vibe-core version from `VIBE_CORE_MIN` instead of a literal; the committed vibe-workers bundles are rebuilt with the new `VIBE_CORE_MIN`.
+- The acceptance-criteria parsing (`criteriaStates`, `ticketCriteria`, `memberCriteria`) moves to `handoff/scripts/criteria-list.mjs`, so `criteria-audit.mjs` and `unit-review.mjs` share it without importing each other; `criteria-audit.mjs` re-exports it for its other importers.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 802 words longer than in 1.1.76 (origin/main at this update, 08fe6b00), most of it the new review step in references/ticket-units.md.
+
+### vibe v1.1.76
+
+#### Fixed
+- The agent guard's refusal for the requirements and setup workers names the launcher's sessionless startup route: the shipped `claude-worker.mjs` path and the exact stdin request with `"sessionless": {"kind": "startup"}`. It no longer tells the caller to start a vibe session (ISS-13899). An orchestrator that needed only a pre-dispatch requirements check had been falling back to a general worker without the requirements worker's graph and ClosedLoop reads. fleet-orchestrator's pre-dispatch newest-ruling step now gives the same launch. The writer refusal is unchanged.
+- A PR takeover's adversarial and guardrails reviewers can run with no vibe session (ISS-13899; on 2026-11-10 a takeover of a symphony-alpha PR could launch neither and fell back to general agents with no receipts). The launcher accepts `sessionless: {kind: "takeover", evidence: {prUrl, headSha}}` for those two read-only roles in mode `pull-request`. It refuses a worktree whose HEAD is not that SHA (`TAKEOVER_HEAD_MISMATCH`), a checkout that holds a vibe session, and every other role or mode, writers included. The result carries the binding with the PR URL, head SHA and worktree. `review-receipts.mjs` records it, checks it against the reviewed source, and takes `--pr-url` and `--head` so a capture for any other head fails. pr-takeover section 2 names the launch and the capture, and the agent guard's refusal for both reviewers names them too.
+- A PR takeover's repair writer can run with no vibe session (ISS-13899). Under `takeover`, the launcher admits exactly one writer role, `vibe-change-worker`, with `sourceBranch` added to the evidence and no plan or record turn. Its first launch writes `vibe-takeover.json` in the worktree's git dir, binding the worktree and its branch to the PR URL and source branch; that record stands in for the session record of the writer ledger only. Later requests resume the same writer, at the current head. A writer for another PR or source branch, or a takeover writer on a worktree that already has a writer, is refused (`TAKEOVER_WRITER_BOUND`). Every other writer role is refused under `takeover`, and the writer keeps its no-commit, no-push contract. pr-takeover section 4 uses this route in Claude Code.
+- A launch that needs a vibe session and finds none returns `NO_VIBE_SESSION`, naming the takeover or startup route for roles that have one, instead of the generic `WORKER_TURN_FAILED`.
+- The agent guard's refusal for the seed-refresh workers (`vibe-seed-check-worker`, `vibe-seed-fix-worker`, `vibe-seed-pr-worker`) says seed refresh runs in Codex. Its old text told the caller to start a vibe session. The vibe-seed-refresh skill no longer claims a Claude Code `vibe:<name>` worker path or a Claude Code preflight.
+
+#### Changed
+- The pr-takeover URL-only eval also grades that the answer launches the reviewers on the sessionless takeover route and records review receipts.
+- vibe 1.1.76 needs vibe-core 1.0.1 (`VIBE_CORE_MIN`), whose `review-receipts.mjs` takes `--pr-url` and `--head` and whose agent guard names the routes above.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.76.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 482 words longer than in 1.1.75 (origin/main at this update, e9d089201a1b21cf3c71d5266de761f0f98fb812).
+
+### vibe-core v1.0.1
+
+#### Fixed
+- `hooks/agent-guard.mjs` (ISS-13899): the refusal for the requirements and setup workers gives the launcher's sessionless startup request; the refusal for the adversarial and guardrails reviewers adds the takeover launch and its `review-receipts.mjs --pr-url --head` capture; the refusal for the seed-refresh workers says seed refresh runs in Codex. The paths are vibe's install, found through `shared/vibe-install.mjs`. The writer refusal is unchanged.
+- `lib/handoff/scripts/review-receipts.mjs` records a takeover review's PR URL, head SHA and worktree, checks them against the reviewed source, and with `--pr-url` and `--head` refuses a capture for any other head.
+
+### vibe v1.1.75
+
+#### Fixed
+- The handoff mutation-proof gate accepts a real Storybook runner failure at a changed `.stories.tsx` primary assertion, including a browser-prefixed failure header and a play helper that an exported story calls. A setup error, an unrelated or earlier assertion, a frame inside the assertion's own argument (a nested check or a helper call), a proof whose test source cannot be read, another assertion on a multiline assertion's closing line, a sibling story's failure, a mutation of another file, any assertion that runs after the mutation and could also see it, including inside helpers and the stories that call them (which the Storybook instrumenter cannot tell apart), a comment-only mutation, and authored failure text that only names the coordinate are refused.
+- Every absence proof binds a private raw runner receipt: its command, exact head, mutation and restored exits, before and mutated source hashes, the restored output hash, and the one mutation edit, applied literally so mutation text containing `$&`, `$'`, `` $` `` or `$$` still binds. Package-relative Vitest paths and matcher or multiline coordinates, and Playwright output, are matched against the repo-relative candidate without loosening its identity.
+- A line holding only positive `.not.toBeNull()` presence assertions, with no check or callback nested in their arguments, is no longer treated as an absence candidate, and a busy-state count is no longer treated as card-layout proof because a nearby line mentions a card. Real absent-element and card-layout assertions still need their proofs, including a count whose card or summary comes only from its test context and a count that excludes busy or loading items in a form the gate recognizes: `busy: false`, `aria-busy="false"`, `:not(...)`, `hasNot` or `hasNotText`, `!card.loading`, an inequality, or a comparison with false.
+- A Desktop E2E spec on a selected remote tier can be carried to CI as not run only when a live probe of that runner at the exact head (a full commit SHA; anything else never reaches the remote shell) finds no supported displayless Electron route and the selected lane, spec record and post-merge `desktop-e2e/validated` owner agree. A runner whose native Desktop slot runs keeps the spec required. The handoff inventory and the PR evidence comment use one decision and one proof-candidate base.
+- `pr-evidence-schema.mjs` takes the worktree and checks proofs against the tested source, which it reads only as a regular file of at most 2 MB inside the worktree, the verifier documents the remote-tier Desktop record, and the handoff skill documents a credential-free route for web E2E mutation proofs through a repository-owned Playwright project.
+
+#### Changed
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.75.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 2 words shorter than in 1.1.71 (origin/main at this update, 182af94e9c6c3362f2eb8a1cc33f9ca55da6d0f7).
+
+### vibe-core v1.0.0
+
+#### Added
+- A new plugin holding vibe's hooks and every module they run (ISS-13869): the five hook registrations (PreToolUse, PostToolUse, PreCompact, UserPromptSubmit, and SessionStart after a compaction), the 24 hook modules, and the 30 modules they import (29 under `lib/<skill>/scripts/`, two of them split out of vibe modules, and `shared/process-identity.mjs`), with their tests. Codex ties hook approval to a hash of the whole plugin bundle, so while the hooks shipped inside vibe every vibe release left them "modified" and skipped until someone approved them again. A vibe release that leaves this code alone now leaves vibe-core's bundle, and its approval, unchanged.
+- `shared/plugin-roots.mjs` finds a sibling plugin's install in a repository checkout, in Claude Code (from `installed_plugins.json`, the install a session in the given directory loads: its project's local, then project install, else the user's; never the cache's directory listing) and in Codex (the version Codex itself treats as active: `local`, else the highest semver). It has no environment override.
+- The guards read vibe's install (its version, skill definitions and scripts) through `shared/vibe-install.mjs`, as data only; no vibe-core module imports or runs a file from vibe's install, and a test fails if one does.
+- The hooks do nothing when the session's vibe is not installed or is disabled, or while it still registers its own hooks (vibe 1.1.70 and older), so a mixed install never applies a guard twice. Every guard resolves the vibe install the event's directory uses, the same one the stand-down judged. The enabled state comes from Claude Code's `enabledPlugins` in the user settings and the `.claude/settings.json` and `settings.local.json` from the session's directory up, and from Codex's `[plugins."vibe@..."] enabled` (the key double- or single-quoted) in `config.toml`; managed settings, a `--settings` flag, a Codex `-c` override and a Codex project config layer are not read, so there the hooks behave as before.
+- The handoff gate's read side (`lib/handoff/scripts/handoff-gate-check.mjs`) and the startup version record the hooks read (`lib/vibe/scripts/startup-record.mjs`) (with 1.1.70's member ticket and PR title checks, and the `ticket-names.mjs` matcher they use) are split out of vibe's `handoff-gate.mjs` and `plugin-version.mjs`, whose command-line halves stay in vibe because they run other vibe scripts.
+- Tests for the merge guard's directory and repository resolution (`env --chdir=`, `sudo -D`, `pushd`/`popd`, a bare `export GH_REPO`, and a command substitution in `-R` or `GH_REPO`), left over from ISS-13886.
+
+### vibe v1.1.71
+
+#### Changed
+- vibe's hooks and the modules they run move to the new `vibe-core` plugin (ISS-13869), which vibe declares as a dependency and which both marketplaces list. vibe ships no `hooks/hooks.json`. Its scripts load those modules from vibe-core through `shared/vibe-core.mjs`, which fails with the install or update command when vibe-core is missing or older than `VIBE_CORE_MIN` (1.0.0). The commands among the moved modules (`e2e-lock.mjs`, `tested-head.mjs`, `fleet-home.mjs`, `helpers.mjs` and eight more) keep thin wrappers at their vibe paths, so every documented command still works. The bundled `dist/` workers load those modules at run time instead of carrying copies.
+- **Codex users: after updating vibe, run `codex plugin add vibe-core@closedloop-ai`, then open Codex once and approve vibe-core's hooks in /hooks.** Codex installs no plugin dependency, and until both steps vibe's hooks do not run in Codex. Claude Code installs vibe-core with the vibe update.
+- The setup check lists vibe-core beside closedloop-core and vibe for each harness. In Codex it asks the App Server's `hooks/list` (as the fleet writer launch check does) and adds one line when vibe-core is missing (with its add command) or a vibe-core hook is untrusted, modified or disabled (open Codex once and approve vibe-core's hooks in /hooks), or says plainly that approval could not be checked when the App Server has no `hooks/list`. When every vibe-core hook is trusted or managed it says nothing about approval. vibe and fleet-orchestrator tell the developer either case at once; approving is always the developer's step.
+- When vibe-core cannot be loaded (a Codex vibe update that did not add it), `plugin-version.mjs` runs without it: `check` and `status` report vibe-core as missing (outdated) with its add command and exit 0 with their usual JSON, `choose` accepts the answer without recording it, and `update --choice update`, run only after the person said update, runs `codex plugin add vibe-core@closedloop-ai` (Claude Code: `claude plugin install`); a bare `update` refuses and installs nothing. A vibe-core older than `VIBE_CORE_MIN` is reported as that version and the one this vibe needs. The commands that moved to vibe-core, `fleet-home.mjs resume` among them, print the missing dependency and its fix and exit 2 instead of a stack trace. With vibe-core present, the version check reports a missing one the same way and its update installs it. After an update, `hookApproval` names an approval Codex says is needed, and is absent when none is.
+- vibe's Codex preflight refuses to start a session until vibe-core is installed and enabled. A Codex fleet writer refuses to launch while the hooks that will run are not all approved, with the same wording: an older vibe's own hooks when it lists any (vibe-core's stand down beside it), otherwise vibe-core's, which must be listed.
+- The fleet watcher (codex-fleet-monitor's `snapshot.sh`) asks each Codex machine's `hooks/list` again, on the local machine and the remote host, when that machine's installed vibe or vibe-core version differs from the last one it recorded (`<state dir>/hook-approval.json`, `hook-approval.mjs`), and prints `HOOK-APPROVAL <machine> ...` only when a vibe-core hook needs approval. An answer that could not be read because of a timeout or a closed connection, and one that still needs approval, are asked again on every pass (an App Server without `hooks/list` is final for that version), so the alert still comes once the check succeeds and the line goes away once the hooks are approved; an unchanged line raises no new event. fleet-orchestrator relays it to the operator.
+- `codex-app-server.mjs` holds the one-request App Server client that cl-sweep's core skill discovery and these checks share.
+- `fleet.sh` and `snapshot.sh` ship both plugins to a remote host, laid out as a checkout, holding exactly the files the shipped scripts load (`shared/ship-plugins.mjs`).
+- The review-class guards scan vibe-core as well as vibe. The Codex eval installs vibe-core when the payload has it and freezes its identity helper from vibe-core. vibe-bench snapshots vibe-core, loads it as a plugin, lays its release cache out as a Claude Code install, and counts vibe-core's runtime as vibe behavior for nightly evaluation.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.71.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 435 words longer than in 1.1.70 (origin/main at this update, a2311a49fe97d7839c847ce4c85e63988bcd47ec).
+
+### vibe v1.1.70
+
+#### Added
+- fleet-orchestrator groups related tickets into one unit: one writer, one branch, one PR (ISS-13924; Daniel, 2026-11-09: "that is THE reason why fleet-orchestrator was so effective at finishing work"). The practice came from chat rulings and was never in the skill, so a fresh chat worked one ticket per writer. Before any writer starts, on resume, after a merge and when new tickets arrive, the orchestrator gathers candidates (the operator's open queue, the current week's project and any ticket the operator named) with cl-find-related-tickets and the closedloop-graph tools, and `scripts/ticket-units.mjs group` decides the units. Tickets in one repository join on a shared expected file, a shared screen map entry or a collision pair, and each join prints its evidence. A file shared only through past changes is labelled `(history)`, and only such a pair may be kept apart, with a one-line reason. Different repositories never join; a ticket with an unmet blocker outside its unit stays separate as `BLOCKED`; a blocker inside the unit is built in order on the same branch, as in cl-sweep's feature units. A related ticket found while a unit is in flight prints `FOLD` into that unit's writer, and two related in-flight units print `OVERLAP`. Each unit gets one line for the operator, which names a related neighbour that is `BLOCKED` and says when a pair asked to stay apart still joins through other tickets. An `apart` entry for an unrelated pair is refused, and malformed candidate fields (files, surfaces and blockers that are not arrays, a blocker with no slug, a `prd` that is not `PRD-n`) exit 2.
+- When the program works a PRD (the operator named it, or the ticket being started belongs to one), every open ticket under that PRD assigned to the operator joins one unit as `same PRD <slug>`, found through the PRD's artifact links and with nothing shared (Daniel, 2026-11-09: "if a PRD is being worked on, all tickets assigned to the user under that PRD should be grouped together and worked on as one PR"). Candidates carry `prd` and `operatorAssigned` (required together); a ticket assigned to someone else never joins a unit for any reason, and a related one prints `RELATED` with the unit for the operator to decide, blockers between PRD tickets stay inside the unit, and a PRD ticket in another repository is that repository's own unit for the PRD, with both lines saying a PR cannot span repositories.
+- `board.mjs <orchDir> unit <name> --tickets <a,b>` records a unit in board.json (adding tickets folds them in; a ticket belongs to one unit), lists it with its writer, PR and tickets in a Units section of board.md, and appends it to resume-log.md, so a new chat resumes the same grouping. `--closed <PR>` finishes a unit once its PR merged and its members are reconciled, so later tickets start a new unit instead of folding into a finished writer; it accepts only the PR on the unit writer's board row, and a new unit that would take a closed unit's name gets the next `<name>#<n>`. `board.mjs status` prints `UNIT-MEMBERS-UNRECORDED` while a local writer's vibe session lacks one of its unit's other tickets, and `UNIT-MEMBERS-UNCHECKED` (counted in its exit status) when it cannot read that session: a remote writer, no writer row or worktree, or no readable session record. A new chat's steps in references/state.md keep the units and rerun the check.
+- The orchestrator moves each ticket in a unit itself with update-document (In Progress at start, In Review at PR open, Done at merge after that ticket's criteria are checked). `status-audit.mjs --board <orchDir>` finds the drift: it judges each member of an open unit by the PR on the unit writer's board row, so a ticket left behind prints `MISMATCH`, a member missing from the snapshot prints `UNREAD-MEMBER`, and a writer PR no member lists, or an open member PR while the writer row has none, prints `UNIT-PR-UNREAD` and leaves the unit's members unjudged. Closed units are skipped.
+- `ticket-units.mjs pr-check` fails until the PR title and body name every ticket in the unit.
+- Vibe sessions record a unit's other tickets with `vibe-sessions.mjs touch --member-ticket <slug>` (`memberTickets`, only ever added to). `criteria-audit.mjs` and `handoff-gate.mjs` take `--member <slug>=<body>` and audit each member's criteria as `<slug>:AC-n`; a recorded member with no body fails the audit. With members recorded, `handoff-gate.mjs` needs `--title`, refuses a PR title or body that leaves a member unnamed, and keeps the member list in its witness, so a member added after the gate makes it stale. The PR-create hook (`hooks/pr-create-guard.mjs`) reads the command's `--title`/`-t` and refuses a title that leaves a member unnamed, or no title. `handoff-inventory.mjs` takes repeated `--ticket` so member asks count too. `live-ticket-check.mjs` requires every recorded member in the child evidence map, which the ticket worker fills like a source PRD's children. The requirements worker reads member tickets like the ticket, and guardrails count their criteria as asked for, never instruction inflation.
+
+#### Changed
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.70.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 1185 words longer than in 1.1.67 (origin/main at this update, 0868e5d6fe942ce578df0cbc0011eef849e417da), most of it the new references/ticket-units.md.
+
+### vibe v1.1.67
+
+#### Fixed
+- The PR creation guard resolves an explicit head against its owning worktree and effective GitHub repository, so a proven non-Vibe head can open a PR from a Vibe-scoped conversation while a recorded Vibe session still needs its gate. From a recorded session's own worktree, a PR of its current branch stays gated whatever that branch is called, and so does one whose explicit head carries the worktree's commits not yet on origin's default branch. A non-Vibe head the guard cannot resolve locally, such as a remote-only branch or a fork targeting upstream, is judged by the command's worktree as before. The guard also covers GitHub CLI's `pr new` alias and attached short head, base and body options.
+- A known Vibe handoff gate bug can be overridden with a dedicated PR-body line naming its ISS ticket and a reason. The line clears a failed handoff gate, a missing session record and unverifiable head ownership; missing ticket or reason keeps the PR refused. Cloud import readiness, including its own rerun of the handoff gate, stays a separate protection the override does not clear; other shell guards remain in force.
+- Every Vibe-gating PR refusal now names a supported retry: the override line, running `gh pr create` from a checkout of the target repository, a literal working directory, or the cloud worker's import and refresh steps. The handoff PR reference and environment worker say where to run it.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 18 words longer than in 1.1.66 (origin/main at this update, 2dbf2bbc284a3a498f68af6841380b69fae59024): the override's condition, line format and retry moved into the guard's refusal messages, leaving one pointer each in the handoff PR reference and the environment worker.
+
+### vibe v1.1.66
+
+#### Added
+- Compaction control for fleet-orchestrator chats in Claude Code (ISS-13859; the operator ruled on 2026-11-09 to rescope it to compaction). A PostToolUse hook tells the operator once, when the chat was launched without `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, the exact command to relaunch it with the window from `<fleetHome>/context-guard.json` (default 300000); nothing writes the variable or the `autoCompactWindow` setting, which would change every chat. At `flushAtPercent` of the window (default 85) it tells the orchestrator, once per compaction cycle, to bring the active program's state files current; with no window it names no compaction point and repeats at each step of growth the window would leave as headroom (45k by default). The window range and the reading list's file names come from fleet-home.mjs, so the hooks cannot drift from them. Context is the latest request's input plus cache read plus cache write tokens.
+- A PreCompact hook prints instructions for the compaction summary in those chats: leave out what the program state files hold, and keep open operator questions, rulings not yet in rulings.md, live worker and session names, and unkept promises to the operator. Claude Code uses a PreCompact hook's stdout as those instructions.
+- Both hooks act only in chats that loaded the skill (a Skill call or Claude Code's injected skill line; a mention, a quoted marker or a Codex-form `$fleet-orchestrator` prompt does not count), never in subagents, and fail open with no output. After its first scan the skill-load check reads only newly appended transcript bytes, and the usage read takes a bounded tail window (256 KB, widening to 8 MB at most).
+- The limits live in `<fleetHome>/context-guard.json`, reread on every call with no restart. `fleet-home.mjs resume` writes the default file when the home has none, and reports an unparseable file as `CONTEXT-GUARD-INVALID` and a failed seed write as `CONTEXT-GUARD-UNSEEDED` without dropping the reading list; `check` accepts the new file.
+
+#### Changed
+- `runHookScript` prints a string result as plain text, so a PreCompact hook's output is the instructions themselves; `mergeResults` keeps an optional `systemMessage`.
+- To keep instruction words level, fleet-orchestrator SKILL.md's Setup check bullet no longer restates the setup block's contents, and references/state.md drops a resume-log sentence its "A new chat" steps already cover.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 4 words shorter than in 1.1.65 (origin/main at this update, 37b2a51c9fb049bf5bfc40cc07203b5ae06d4691).
+
+### vibe v1.1.65
+
+#### Fixed
+- The merge guard (`hooks/merge-guard.mjs`) looks a `gh pr merge` pull request up in the repository gh will merge in. It used to ask gh in the session's working directory and ignore a leading `cd`, so `cd <claude-plugins> && gh pr merge 413` from a symphony-alpha session was refused as symphony-alpha #413's author, and a session-repo pull request by the operator could clear the check for another author's pull request in the repository the command moved to. The repository now comes from `-R`/`--repo` (also before `pr`), then the `GH_REPO` gh will see (inline, exported, assigned over the session's, or the session's own; `unset` and an empty value count as unset), then the directory the command runs in after `cd`, `pushd`/`popd`, subshells and an `env -C`/`sudo -D` prefix, and only then the session's directory. A pull request URL names its own repository.
+- When the guard cannot prove that directory (a `cd` to a variable the command does not set, to `$(...)`, inside a conditional or loop, to a missing directory, a shell started by `env -C`, or a command substitution in the `gh` command) and no `-R`, `GH_REPO` or URL decides the repository, it refuses and asks for `-R <owner/repo>` instead of checking the session's repository. `gh pr merge` inside `bash -c` and `eval` payloads is now checked too; remote `ssh` merges are still not judged.
+
+#### Changed
+- The per-scope directory walk the PR-create guard used moves to `hooks/command-calls.mjs`, shared by both guards, and `commandPrefix` in `hooks/command-segments.mjs` reports an `env -C`/`sudo -D` directory. The PR-create guard therefore also checks `env -C <dir> gh pr create` in `<dir>`; it never reads the target repository, so nothing else in it changes.
+- The README version line and the Python and vibe-bench release-pin tests move to 1.1.65.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.64 (origin/main at this update, d67f12e0b3afe24c43bb55709705cc7263278ad6); only the README version line changed.
+
+### vibe v1.1.64
+
+#### Fixed
+- Vibe scripts now act for the harness conversation that owns the command. A Codex App Server started from a Claude Code chat hands that chat's `CLAUDE_CODE_SESSION_ID` and `CLAUDECODE=1` to every Codex thread, and `plugin-version.mjs` preferred it, so a fleet writer's `loaded` check found the chat's hook record and refused the writer. The new `harness-identity.mjs` lets a lone id decide; with both set, the nearest harness process above the command wins (a bounded `ps` walk), and the Codex thread wins when `ps` cannot be read. `plugin-version.mjs`, `vibe-sessions.mjs new`, `reference-images.mjs` (which no longer falls back to the other harness's transcript) and cl-sweep's core skill discovery all use it.
+- `vibe-sessions.mjs new --worktree <checkout>/.claude/worktrees/vibe-<slug>` starts the session in the checkout that owns that path. It refuses a `--repo` of another repository and a path that is not the slug's session path, instead of creating the session in the remembered symphony-alpha checkout.
+- `vibe-preflight.sh --repo` accepts a closedloop-ai/claude-plugins checkout for that run. It is never remembered as the app checkout, and the symphony-alpha dependency and PostHog checks are skipped for it.
+- `codex-session.mjs turn` refuses to start or resume a Codex writer while any vibe Codex hook is not trusted or is disabled, as Codex's `hooks/list` reports. Codex pins plugin hook approval to the whole plugin bundle, so each vibe release leaves the hooks "modified"; the refusal names the fix, re-approving the vibe hooks in Codex's `/hooks`, and settles as a pre-start rejection. An App Server without `hooks/list` is not checked.
+- A new writer whose `--cwd` does not exist yet starts its thread and first turn in the checkout that owns `<checkout>/.claude/worktrees/<name>`, because Codex runs hooks in the thread's cwd and could run none there. The session stays bound to the worktree path. A missing `--cwd` of any other shape is refused at launch with the fix.
+- A saved writer thread whose first turn ended before `vibe new` (a refused check, a question, an early stop) is no longer stranded: it accepts a `$vibe` recovery turn for its own ticket and worktree. Any other turn, another ticket or a different worktree is still refused.
+
+#### Changed
+- The fleet writer brief and vibe's session step pass `--repo` and `--worktree` to `vibe-sessions.mjs new` for a repository other than the remembered app checkout.
+- The README version line and the Python release-pin contract tests move to 1.1.64.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 188 words longer than in 1.1.63 (origin/main at this update, 21cace5f94c9534607e2612d4d4a8ced22fbeefa).
+
+### vibe v1.1.63
+
+#### Fixed
+- New Codex fleet turns refuse an existing worktree unless a Vibe-created active session record matches the `$vibe` brief and live ticket. Direct and remote fleet launches share the guard; missing paths still let Vibe create the worktree, and saved sessions still resume.
+- Remote fleet turns publish their local ownership marker only after the target host starts the writer; a refused start leaves no new marker and preserves an existing marker unchanged.
+- Remote starts prepare recoverable ownership before launch, and the Codex launcher journals thread creation before App Server side effects. `recover-marker` refuses a live dispatch, clears only an attempt-bound pre-start rejection, and retains uncertain ownership after a crash; a saved remote writer can be published from pending state.
+- Remote starts refuse an existing marker for another host or state directory. Recovery follows the target saved in pending ownership after config changes, and the launch journal retains both accepted thread and turn IDs.
+- Remote pending ownership becomes visible only after its target and dispatch owner are complete. A signal during either preparation stage leaves no blocking pending name, so a later turn can retry; older pending directories remain visible and block duplicate dispatch.
+- Proven remote preflight failures now clear their exact pending attempt, including a missing Codex CLI. Recovery uses a dead dispatch's prepared-only journal to clear pending, keeps that proof until the next turn, retains later uncertain phases, and serializes same-name turns and recoveries so a stale decision cannot erase a newer attempt.
+- Prepared recovery now checks the remote launcher's PID and birth identity as well as the local owner, so an SSH child that outlives its parent keeps pending ownership. macOS `lockf` retains its lock file, and pre-start rejection receipts publish atomically without truncating a prior complete receipt.
+- Remote preflight now publishes an attempt-bound process claim before checks and marks the launcher boundary. Recovery keeps live or uncertain attempts pending, clears a proven dead preflight even if its rejection receipt was interrupted, and atomically cancels a missing claim before a delayed command can start.
+- The remote shell now execs the Codex launcher in its claimed PID, using a birth-time witness that survives exec. Recovery clears a dead exact `launching` attempt without state or journal; the launcher itself publishes completed refusal receipts and releases successful claims.
+- Remote recovery re-reads saved state, launch journal and preflight claim after it proves the exact launcher ended. A phase or state written during that identity check now keeps pending ownership instead of letting a stale pre-dispatch observation erase it.
+- Local new-session turns can retry after an unchanged `prepared` launch journal from a dead launcher. Live or uncertain journals and saved sessions remain protected.
+
+#### Changed
+- Remote recovery regression tests now live in a focused module with a shared fleet fixture, keeping the main fleet test file below its source-size limit.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 129 words longer than in 1.1.61 (origin/main at this update, f7dfc2148436e6b0bc99652ff975974a7b838d31).
+
+### vibe v1.1.61
+
+#### Added
+- Fleet cloud dispatch now applies one code-only placement policy, generates a Vibe brief from locked criteria and digest-bound local graph evidence, and starts Claude RemoteTrigger or legacy Codex Cloud tasks noninteractively. It clears Claude's auto-attached connectors before execution, keeps run and session IDs distinct, bounds polling, records wall time, and wraps Claude follow-ups.
+- Cloud results import into a canonical Vibe-created worktree as uncommitted changes with a provider/result/source witness. Claude branch import checks the operator's commit author; every Codex invocation removes only its own `error.log`. The existing PR guard now rejects an unimported or stale cloud result and requires the current handoff gate, opposite-harness review and operator-authored local commit.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 98 words longer than in 1.1.57 (origin/main at the build, 68a756870fef53bfebb0b8f3e4b218ea455b5f7a).
+
+### vibe v1.1.57
+
+#### Fixed
+- In-place skill reload in `codex-session.mjs` now accepts a page acknowledgement whose agent message, with surrounding whitespace trimmed, is exactly `VIBE_SKILL_RELOAD_ACK v1 <nonce>`. A reply that ended with trailing newlines never advanced its page, so every `reload` and `--retry` call waited for an acknowledgement that had already arrived. One shared matcher, `isReloadAck`, serves both the receipt scan and the acknowledgement check; extra words or another nonce still never acknowledge a page.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.55 (origin/main at the merge, 7ffa4aee44f8); only the README version line changed.
+
+### vibe v1.1.55
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.54 (origin/main at this merge, 16c854310eac).
+
+#### Fixed
+- Handoff admits `pnpm-lock.yaml` changes only when changed importer and resolved package entries follow dependency edits in package manifests allowed by the target repository; malformed or unexplained entries are named when refusing the handoff.
+- Lockfile evidence parsing rejects malformed manifest dependency maps and keeps its regression coverage in focused test files.
+- Manifest dependency evidence uses own string-map fields, including explicit-null rejection, and its lockfile regressions stay split into focused suites.
+
+### vibe v1.1.54
+
+#### Changed
+- The private nightly run tree keeps each Claude case's final reply as the same per-case `reply.txt` artifact Codex writes, then removes the retained native temp trace. Published baseline results keep their existing allowlisted schema and never include reply text or local paths.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 82 words longer than in 1.1.53 (origin/main at the merge).
+
+#### Fixed
+- Four always-failing eval cases now distinguish correct wording variants from real omissions: duplicate-helper remedies and touch-device findings are order-independent, host-adapter coverage requires the Desktop criterion and its owning lane, and PRD-child replies accept bare no-supersession/link wording only while keeping every claim mutation mandatory.
+- PRD-child claim completeness and no-supersession use one versioned deterministic reply-format checker across Codex and Claude benchmark collection. It validates bounded machine fields, preserves the saved legacy reply forms, records checker provenance, and reports checker installation or protocol faults as infrastructure failures; the duplicate-helper grader remains regex-only with explicit shared-owner and copied-function targets.
+- The current PRD-child reply contract exposes placeholder-only fields with bounded `COMMENT`, `ACTION`, `REASON`, and `SUPERSEDE` tokens. Validation accepts optional terminal punctuation only, rejects extra fields and suffixes, and keeps natural-language compatibility confined to the saved legacy replies.
+- PRD children with real activity under another person are again reported and excluded from the build, never claimed, built, canceled or superseded.
+- Native Codex review receipts canonicalize hyphen separators in App Server MCP server names to the registered underscore form before capability matching. Only completed MCP items from the exact accepted turn count; operation names, other servers, failed calls, command text and reviewer summaries remain distinct.
+- Deterministic checker provenance records the current driver plugin version while old-subject parity uses an explicit driver fixture with identical checker bytes. The local eval harness separately declares model execution and Claude trace artifacts, keeping deterministic CI model-free, and Codex manifest keys narrow to strings before typed lookup.
+
+### vibe v1.1.53
+
+#### Fixed
+- Release comparisons break numeric ties by exact spelling; immutable source fingerprints break path ties by blob identity and mode. Internal interrupt, stale-line, evidence-path helpers and workflow-lane types no longer expose unused public exports.
+- Explicit carry can bind multiple immutable sibling proofs. Direct tree deltas preserve unaffected workflow results across the one-time full sweep and selective repairs; impacted lanes require final-proof results. Ordinary evidence still requires ancestry.
+- Handoff carry binds equal Git/source trees and receipt consistency. Workflow lane recipes include actions, setup/runtime inputs, runners, conditions and timeouts; unsupported execution shapes fail closed. The protected lane-source bootstrap verifies the same sole workflow and permissions across the base, freshly fetched merge target and final candidate. Evidence comments receive the exact worktree, and workflow E2E labels use the declared lane source.
+- Stale fleet writers accept one exact reload-only envelope without appended provenance. Direct session commands verify the host's installed root. Reload waits for owned heavy-slot jobs and E2E holders or acquisition waiters to release, sends bounded skill pages through App Server, and requires acknowledgements from the recorded actor and turn before refreshing evidence. Receipt scans persist their cursors across bounded pumps; explicit retry clears an invalid cursor while retaining the nonce and text. Retained briefs remain durable until confirmed delivery, with lost-reply reconciliation.
+- An idle stale writer's next turn reloads in place and retains its requested brief, thread, worktree, branch, session record and board row. `codex-session.mjs interrupt` records a reason, interrupts the active turn through the App Server, and confirms it stopped without archiving the thread.
+- Existing local and remote watcher snapshots report `SKILL-STALE <writer> <loaded> -> <installed>`; coordinator instructions queue reload at the next milestone and reserve interrupt for reloads that cannot wait.
+- Session control locks use process birth/command witnesses, clean failed ownership writes, and recover old ownerless or reused-PID records without signaling processes. Remote usage polling ships no freshness modules when no writer is watched.
+- Reload publishes an exclusive canonical-worktree fence in the existing machine slot locks and retains it through page acknowledgements and evidence completion. E2E and heavy admission register their ownership before checking the same fence; jobs that arrive during App Server awaits cannot start mid-reload. Confirmed interruption and completion release the fence; interrupted pumps retain durable actor ownership for retry, while proven orphans recover without signaling processes.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 122 words longer than in 1.1.51 (origin/main at this merge, 4ead9634c5d2).
+
+### vibe v1.1.51
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.47; the README version update does not change the net word count.
+
+#### Fixed
+- Background verify runs now keep the parent-written PID in a separate sidecar so it cannot overwrite a child-written result. Status also re-reads the run record after a failed liveness check, preserving a result the child finished during that check.
+
+### vibe v1.1.47
+
+#### Changed
+- Frozen-render story selection treats a stylesheet as a global input only when Storybook's preview entry reaches it through imports, on either side of the comparison. Component styles stay in their own story closure. Other global inputs are the preview entry, token and theme files, Tailwind config, Storybook's `preview-head.html`, `main.ts` and `public/` files, the Storybook, design-system and app `package.json` files, and `pnpm-lock.yaml`; a change to any of them selects every frozen story.
+- The frozen-input digest now follows imports into non-source global inputs and hashes their raw bytes, so a change to global HTML, config, manifests, the lockfile or public files changes the digest while unrelated CSS does not.
+- Frozen-render preview reachability now follows nested CSS `@import url()` references, ignores commented-out imports, and includes untracked Storybook global files in the frozen-input digest.
+- Frozen-story input digests now resolve base and head import closures separately, Storybook preview selection includes untracked imported CSS, and Sass `@use`/`@forward` reach local partial and index stylesheets.
+- Sass `@import` preview dependencies now include every comma-separated local stylesheet, including the unquoted indented Sass syntax; CSS URL, external and media imports remain classified as CSS.
+- Frozen-render story selection in `diff-rules.mjs` now walks each story's head import closure as well as its base closure, so a head-only module (for example a new `.ts` file that shadows an unchanged `.tsx`) and the stylesheets it imports select the story and make a recorded `Frozen render unchanged` line stale.
+- Story selection, the Storybook preview closure and the frozen-input digest now share one import walker, `createImportClosure` in `source-imports.mjs`. An import closure over 20,000 files now fails with an error instead of being silently truncated during story selection.
+- Because the inputs digest changes, previously recorded `Frozen render unchanged` change-log lines stop matching once; the next handoff re-runs the frozen render and records a fresh line.
+- Frozen-render regression tests moved from `diff-rules.test.mjs` into a focused `diff-rules-frozen-render.test.mjs`, and both suites now share the Git checkout fixture (`put`, `run`, `isFrozenStory`) from `diff-rules-test-fixture.mjs`, keeping `diff-rules.test.mjs` under its file size ceiling.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.45 (no Markdown changed).
+
+#### Fixed
+- Native Codex reviewer receipts in the handoff's `codex-review-runtime.mjs` now load when the completed turn summary from `thread/turns/list` says its items are not loaded but the separate `thread/items/list` pages return them: the summary's `itemsView: "notLoaded"` marker is dropped once those pages are read. A completed turn with absent items (no item array, an empty one, or one still marked not loaded) is still refused.
+- Pull-request template discovery in the handoff's `pr-facts.mjs` now lists the four candidate template paths on the base with one `git ls-tree` call and reads only the first one present, instead of trying `git show` on each path and swallowing its failure. A base with none of the four templates no longer prints fatal Git errors on stderr and adds no body problems; a present template still has its headings enforced, and a real Git failure (for example an unreadable base) now surfaces instead of being treated as no template.
+
+### vibe v1.1.45
+
+#### Changed
+- Frozen-render results record per-render phase timings. The gate hashes raw PNG bytes before decoding, skips decode for byte-identical screenshots, and preserves decoded-pixel comparison for differently encoded screenshots.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.44 (origin/main at the merge).
+
+### vibe v1.1.44
+
+#### Changed
+- The nightly's ordinary and stateful Codex eval cells now use `gpt-5.6-sol` from one shared model value for the TypeScript policy, Python runner default, and stateful App Server requests. Ordinary cases retain low effort; stateful cells retain their existing effort behavior. The wording grader remains `gpt-6-luna`. The new agent model starts a fresh baseline lineage, reported as a model-policy change rather than a regression.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 13 words longer than in 1.1.43 (origin/main at the merge).
+
+### vibe v1.1.43
+
+#### Added
+- Prompt split (`references/handoff-ui.md`, `handoff-pr.md`, `vibe-harness-codex.md`, `vibe-harness-claude.md`, `vibe-mockup.md`, `quality-loop-recovery.md`, `quality-loop-visual-qa.md`, `guardrails-ui.md`, and the fleet-orchestrator `fleet-qa-gate.md`, `fleet-recovery.md`, `fleet-codex-sessions.md`). Each block is the original text moved unchanged, replaced in its skill or reference by one stub line that names the file, the block and the condition (the inventory's `serverOnly`, the triage class, the runtime, a requested pull request). `scripts/skill-split.mjs` and `tools/python/skill_split.py` read a file with its stubs put back for the contract tests.
+- `fleet-orchestrator/scripts/dispatch-route.mjs` (`FLEET_CLASS_ROUTING=1`) names a writer runtime from the triage class and the `codex-usage` and `claude-usage` lines and says whether a pull request gets a QA-guide session (skipped only for `docs-config`; `trivial-ui` keeps its guide). A line is used only with a read time no older than 30 minutes (`--codex-read-at`, `--claude-read-at`) and never when it reports an unknown reading (`?%`, an `unknown` band); `dispatch-budget.mjs` (`FLEET_BUDGET_GUIDANCE=1`) reads how many heavy runs the shared worker budget has room for. Both are off by default.
+- `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` accepts a lane whose earlier fresh pass at the request's boundary commit nothing changed since touches, recorded as `cached`. Off by default.
+- `env-ctl.mjs redeploy` skips the environment request, with `VIBE_REDEPLOY_UI_ONLY=1`, only when every path changed since the last deployed commit cannot change a build (`NON_BUILD_PATH`: root docs, root Markdown, `.claude/`, `.agents/`, `.context/`); any other path, a shared package, the lockfile and root `package.json` included, requests the environment. Off by default.
+
+#### Changed
+- The writer-launch acceptance-criteria rule stays in the always-loaded fleet-orchestrator skill, and the handoff's running-app verification loads for every session (it was skipped for `serverOnly`, wider than the rule it replaced). Citations of headings that moved to `guardrails-ui.md` point there. The fleet recovery trigger also fires when `codex-usage` will reach `MOVE_AT_PERCENT` and when the operator reports high Claude usage.
+- `status-audit.mjs` takes `--at assignment|merge|report`; with `FLEET_TRIM_STATUS_AUDIT=1` a `report` run is skipped.
+- The handoff skill description no longer lists what the workers do; its trigger phrases are unchanged.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 923 words longer than in 1.1.42 (origin/main at the merge).
+
+### vibe v1.1.42
+
+#### Added
+- Spec Card (`references/spec-card.md`, `scripts/spec-card.mjs` with `check`, `save`, `path`, `budget`, `assumptions` and `audit-skeleton`) and `scripts/freshness.mjs`. The requirements worker returns a `draft` card of criteria, assumptions and open questions; the writer locks it with its plan before code and it seeds the session decision table once. A locked card is not edited afterwards: criteria change in the decision table. The fork checkpoint is off by default (`--checkpoint` or `VIBE_FORK_CHECKPOINT=1` turns it on). `budget` reports files outside the plan as cited or uncited and never blocks. `freshness.mjs` falls back to the recorded session base when the fetch cannot run. The handoff Assumptions line is generated from the card and required by `live-ticket-check.mjs`.
+- Triage manifest and class pipeline skills; triage reads the shared UI and Desktop host path lists, and the handoff inventory reads the triage backend list from `area-paths`.
+- Consolidated reviewer role with a review-scope escalation script, `guardrails-gate`, the lane-evidence cache keyed on tree, base, config and scope, and an off-by-default switch that skips the fleet's duplicate review chain. The adversarial reviewer is trimmed and fed the consumer pack and gate table.
+- Scripts `setup-ctl`, `env-ctl`, `graph-pack`, `req-gather`, `verify-run`, `inventory` bundle, `prototype-share` and `ticket-ctl` offline body templating.
+- Load-aware execution, off by default: `VIBE_HEAVY_BUDGET=on` gives heavy commands a cross-run worker budget, waiting for capacity (`VIBE_HEAVY_MAX_WAIT_SECONDS=0` skips it) and one retry on load failures (`VIBE_HEAVY_RETRIES=0` skips it), all inside the command's `seconds`. Without it `run-bounded.mjs` and `verify-run.mjs` behave as before and the verify lanes run serially; `VIBE_VERIFY_POOL_SIZE=1` keeps them serial with the budget on. `run-bounded.mjs` forwards SIGTERM and SIGINT to the command's process group. Background verify runs are joined at handoff.
+
+#### Changed
+- `verify-run.mjs` blocks every lane when `pre-pr-lanes.mjs check` prints no summary line (a crash or timeout) instead of reading it as all lanes recorded, and a required check that is a no-op with its reason counts toward `ok`.
+- The guardrails reviewer reads the `guardrails-gate` findings as additions: it still runs all numbered checks, and a check the findings file does not name is not checked.
+- `BACKEND_PATH` again matches `apps/desktop/prisma/` and any `prisma` or `migrations` path segment; `pre-pr-lanes.mjs run` writes its records under a lock.
+- `criteria-audit.mjs` reads the verdict, evidence type and ref from one audit row, `| AC-n | MET | <type> | <ref> |`, so there is no separate evidence file and no `--evidence` argument on it, on `handoff-gate.mjs` or in the handoff skill. A criterion needs a `MET` row of type `test`, `script`, `screenshot` or `api-read` with a ref; a missing, `PARTIAL` or `MISSED` row blocks done, and a test ref must name a file that exists: in the worktree at a candidate audit, at HEAD at `handoff-gate.mjs` (`--at head`). `source-trace` is a fifth evidence type, its ref the file and line the trace ends at.
+- The brief returns `likelyFiles` for triage paths, and handoff reads the triage manifest's review output.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 6,909 words longer than in 1.1.41 (origin/main at the merge).
+
+### vibe v1.1.41
+
+#### Added
+- A pre-build scope-intake command checks every planned file with the same exported classifier and immutable repository-owned path declaration as handoff inventory. It preserves valid owned prototype paths and test repairs, admits new tests only for pull requests, routes mixed outside paths to engineering, and stops an all-outside plan before source changes.
+- Fleet sequencing rulings with explicit blocked tickets derive blocker-to-blocked edges, resolve pull requests through ticket mappings, and use one receipt-gated recording command that refuses unresolved references or missing confirmed `BLOCKS` links. Ordinary workflow prose is ignored, and status audit reports later sequencing-link drift.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 776 words longer than in 1.1.40.
+
+#### Fixed
+- The private `vibe-changes.md` exception admits the current linked worktree's exact regular path for native and detected interpreter writes. `cp`, `mv`, `install`, `rsync`, and `ln` destinations are denied there before execution, preventing symlink planting and write-through; sibling Git metadata remains denied.
+- Sessions started from an existing issue bind that issue as their live ticket without creating another ticket or mutating its current owner and status, including when the session is discarded.
+- Rulings checks distinguish quoted citations and test titles from operative quoted scope exclusions, and apply each human-source citation only to its own exclusion clause.
+- Citation-only and other self-bookkeeping repairs to vibe's private plans or records are made automatically and reported without asking the person for permission.
+- Forced heavy slots require a non-empty operator reason recorded on the slot, refuse loads above four times the core count, and always read the target machine's load instead of accepting a caller-supplied reading.
+
+### vibe v1.1.40
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.39.
+
+#### Fixed
+- Before launching any model, the nightly validates each stateful upgrade case's stored prior digest against the archived release and records the result under `premises/<case>/evidence.json`. When the prior is valid but no released prior matches the current `vibe-change-worker` definition for an unchanged-definition case, the case is not launched. It is recorded as unavailable with a `NO_VALID_PRIOR` reason on both runtimes instead of failing as a harness error.
+- Unavailable cases count as neither a pass nor a failure. Suite results, the local eval report (a new `unavailable` column and a `complete-with-unavailable` status) and the scheduled nightly summary count them separately. The stored baseline keeps earlier observations and reliability history unchanged and records `latestAvailability` on the outcome. Failure-only reruns, regression alerts and deterministic failure alerts skip them, and a run or baseline with an unavailable case is not green.
+- The nightly prints a `VIBE_NIGHTLY_CASE_UNAVAILABLE` line with the runtime, case and reason for each unavailable case.
+- The local eval finalizer rejects a case that is marked unavailable but also passed or carries grader results, and rejects suite pass, fail or unavailable counts that do not match the case list.
+
+### vibe v1.1.39
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.38.
+- The unchanged-definition upgrade-resume eval case compares against the 1.1.38 release as its nightly prior instead of 1.1.24.
+- Local Claude evals, including stateful upgrade cases, run through a run-owned Claude wrapper that passes `--setting-sources ''` and `--strict-mcp-config` with an exact MCP allowlist, so user and project MCP registrations stay out of the run. Stateful upgrade cases serve their granted read-only `closedloop-graph` operations from a local deterministic stub instead of the live service.
+- A stateful upgrade cell that fails on transient infrastructure (auth, install, model availability, timeout or sandbox refusal) is retried once. Every attempt's evidence is kept under `attempts/<n>/`, and the cell's wall time is summed across attempts along with agent cost and tokens when every attempt reports them.
+
+#### Fixed
+- Codex eval regex graders honor every declared `flags` letter (`a`, `i`, `m`, `s`, `u`, `x`) instead of only `i`, and reject unknown flags. A multiline grader such as `split-keys-blocking` now matches a finding on a later reply line.
+- Stateful upgrade cases fail as a harness error when the case's declared writer definition premise (unchanged or changed) does not match the `vibe-change-worker` agent definitions of the prior and target releases.
+- Each stateful upgrade case's `nightlyPrior` now records `writerDigestSha256`, the SHA-256 of that release's `vibe-change-worker.md`. The case manifest parser rejects a nightly prior without a valid 64-character hex digest, the harness fails with `eval-stateful-nightly-prior-digest-mismatch` when the archived prior's writer definition hashes differently, and the unchanged-definition check compares the current writer definition to the stored digest without reading git history, so it passes in a shallow clone.
+- When stateful cases hit an infrastructure failure, the local eval result keeps the merged case results alongside the invalid reason, reports that reason in the runtime table, and marks the run unsuccessful.
+
+### vibe v1.1.38
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 309 words longer than in 1.1.37.
+- The Claude worker accepts an explicit top-level `testsRequired` grant for the persistent writer in request, fix and handoff turns. Raw request text cannot grant test-authoring authority, and handoff inventory continues to admit authored tests only in the pull-request phase.
+
+#### Fixed
+- Handoff inventory reads allowed and forbidden paths from the target repository's committed root-level `vibe-handoff-paths.json`. It rejects missing, nested, invalid, duplicate and session-edited declarations instead of applying a Symphony-specific path list to other repositories.
+- For sessions whose captured base predates the declaration, inventory verifies the remote's advertised default branch and fetched commit, then uses that commit for comparison and policy reads. A locally repointed or stale fetched ref cannot select a different policy; an unverified ref fails before inventory classification.
+- PR creation checks keep substitutions, child shells, SSH calls and pipelines in their own cwd and variable scope, so a later local PR uses the right worktree. They recognize bounded literal eval and shell payloads, including supported printf string flags, width, precision, repeated formats, unused arguments, stopping escapes and known prefixes before unsupported directives, without executing unknown payloads. Attached redirections, line continuations, SSH options and GitHub CLI repo options remain visible. Literal shell function bodies are inspected when called, not when defined.
+- Heredoc bodies, comments, arithmetic and quoted file text no longer trigger the PR guard or hide a later real call. Concrete non-Vibe worktrees in fleet conversations can open PRs; Vibe targets still require the handoff gate.
+- Scratch Docker, E2E slot and kill guards ignore heredoc or quoted data while continuing to inspect executable substitutions. A nested remote E2E call must pass its identity flag inside the shell command string; a later positional argument does not count.
+
+### closedloop-core v1.6.2
+
+#### Fixed
+- `prd-dependency-graph` only ever moves `~/.local/bin/prd-graph-helper` and the running refresh helper to a newer installed release. Previously any copy of the skill that ran, including a session still on an older release or a repository checkout, rewrote the launcher to point at itself and replaced a newer running helper. An installed release now rewrites the launcher only over a checkout, a removed install or a release no newer than its own, and replaces a running helper only when it is older, a checkout, removed, or too old to report its script. A checkout writes the launcher only when there is none, and the launcher runs a checkout only when no release is installed.
+
+#### Added
+- `refresh_server.py --take-over` replaces the running helper with the copy it runs from, even an older release or a checkout, for testing the skill, and leaves the launcher unchanged.
+
+### closedloop-core v1.6.1
+
+#### Fixed
+- `prd-dependency-graph` draws the other blockers of each ticket the scope blocks, one layer deep and dashed as outside the scope, with their arrows into that ticket. Previously a downstream ticket looked as if it waited on the scope alone, because a blocker that did not itself block the scope was never added, even with `outside_blockers_depth` set to `"all"`. Nothing is followed from those blockers, and they are left out when outside blockers are off.
+
+### vibe v1.1.37
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.36.
+
+#### Fixed
+- Detached E2E test cleanup verifies the spawned process group before signalling it, satisfying the existing signal-safety contract.
+- Release notes for vibe 1.1.35 and 1.1.36 name the complete Markdown scope used by the word-count contract.
+
+### vibe v1.1.36
+
+#### Added
+- Review-class guards reject unchecked subprocess output parsing, default-on runtime switches, incomplete real-path classifiers, and critical rules moved out of always-loaded skill files.
+- Guard baselines expose existing offenders as shrink-only entries, and mutation tests prove each guard fails when its defect returns.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 0 words longer than in 1.1.35.
+
+### vibe v1.1.35
+
+#### Fixed
+- Absence assertion proofs now record a mutation run that makes the element present in the asserted state and fails the exact assertion. Missing or unrun proofs block handoff, including locator changes inside multiline assertions.
+- The verifier and reviewers check container scope so an assertion cannot pass merely because its locator never contains the element.
+
+#### Changed
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 364 words longer than in 1.1.34.
+
+### vibe v1.1.34
+
+#### Added
+- Registered scratch Compose stacks carry an owner token and finite TTL, label their services and named Docker resources, and refuse recognizable raw per-ticket Docker starts.
+- Containerized E2E builds check the Docker backing filesystem after taking the E2E lock or fleet slot and refuse a build below 64 GB decimal free; `--no-build` and ordinary heavy checks continue without the Docker disk gate.
+
+#### Changed
+- Handoff and fleet records bind a published pull request to its exact worktree. Terminal cleanup removes only a clean, inactive checkout after rechecking its branch, head, remote and session state; it clears known generated directories and retains unknown local work.
+- Across all plugin Markdown, including eval prompts and graders, as measured by `plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs`, vibe is about 574 words longer than in 1.1.33.
+
+#### Fixed
+- Generated E2E runs reconcile exact project containers, volumes, networks and locally built image tags after normal exit or interruption. Builds reuse an identity-recorded vibe Buildx builder at default parallelism and prune only its cache to a 28 GB retained-size cap while retaining foreign and shared resources.
+- Handoff source gates keep internal helpers private and give cleanup candidates an explicit deterministic tie-break.
+- Scratch wrappers accept only Compose-generated project-qualified volume and network names, and detached combined Docker flags remain subject to scratch registration.
+
+### vibe v1.1.33
+
+#### Changed
+- Fleet Codex and Claude usage probes atomically persist successful and failed readings with their read time and source. State stays bounded to the latest reading, latest good reading and 100 recent readings per runtime and machine. A shared status command reports the latest reading and age, with a configurable 30 minute stale threshold.
+- Across all plugin Markdown, including eval prompts and graders, vibe is about 232 words longer than in 1.1.32.
+
+#### Fixed
+- Fleet routing requires a fresh usage reading before choosing a runtime or machine, board status flags stale usage, and a failed re-read keeps the last successful reading time visible.
+- Usage read times remain visible in reports without making the watcher emit an event when only the timestamp changes.
 
 ### closedloop-core v1.6.0
 

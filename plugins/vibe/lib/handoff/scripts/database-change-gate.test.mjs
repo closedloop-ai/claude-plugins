@@ -1,0 +1,620 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { checkDatabaseChange, classifyDatabaseChange } from "./database-change-gate.mjs";
+
+function history(t, initial, changes) {
+  const cwd = mkdtempSync(path.join(tmpdir(), "vibe-db-gate-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+  const commit = (files, message) => {
+    for (const [name, content] of Object.entries(files)) {
+      const file = path.join(cwd, name);
+      mkdirSync(path.dirname(file), { recursive: true });
+      if (content === null) rmSync(file);
+      else writeFileSync(file, content);
+    }
+    git("add", "-A");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message);
+    return git("rev-parse", "HEAD").trim();
+  };
+  git("init", "-q");
+  return { git, base: commit(initial, "base"), head: commit(changes, "change") };
+}
+
+test("refuses invalid refs and failures to obtain the diff or source", t => {
+  const input = history(t, { "index.ts": "export const count = 1;" }, { "index.ts": "export const count = 2;" });
+  assert.throws(() => classifyDatabaseChange({ ...input, base: "missing-base" }), /base/i);
+  assert.throws(() => classifyDatabaseChange({ ...input, head: "missing-head" }), /head/i);
+  for (const verb of ["diff", "cat-file"]) {
+    assert.throws(() => classifyDatabaseChange({ ...input, git: (...args) => {
+      if (args[0] === verb) throw new Error("unreadable");
+      return input.git(...args);
+    } }), /unreadable/);
+  }
+  assert.equal(classifyDatabaseChange(input).changes.length, 0);
+});
+
+test("classifies ordinary Prisma selects, aliased wrappers, deleted SQL, schema and schedule changes", t => {
+  const input = history(t, {
+    "src/accounts.ts": "export const load = () => prisma.account.findMany({ select: { id: true } });",
+    "src/bridge.ts": "export { load as fetchRows } from './accounts';",
+    "src/handler.ts": "import { fetchRows as read } from '@/bridge';\nexport const run = () => read(5);",
+    "src/old.ts": "export const result = Prisma.sql`SELECT id FROM users`;",
+    "vercel.json": '{"crons":[{"path":"/tick","schedule":"*/5 * * * *"}]}',
+    ".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 3 * * *'\n",
+  }, {
+    "src/accounts.ts": "export const load = () => prisma.account.findMany({ select: { email: true } });",
+    "src/handler.ts": "import { fetchRows as read } from '@/bridge';\nexport const run = () => read(100);",
+    "src/old.ts": null,
+    "prisma/schema.prisma": "model Account { id Int @id }",
+    "vercel.json": '{"crons":[{"path":"/tick","schedule":"* * * * *"}]}',
+    ".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 4 * * *'\n",
+  });
+  assert.deepEqual(classifyDatabaseChange(input).changes.map(item => item.file), [
+    ".github/workflows/nightly.yml", "prisma/schema.prisma", "src/accounts.ts", "src/handler.ts", "src/old.ts", "vercel.json",
+  ]);
+});
+
+function evidence({ base, head }) {
+  const identity = { base, head, seed: "production-shape-v1", run: "bench-123", flag: "query-switch" };
+  return {
+    workload: {
+      base, head, databaseOwner: "DB owner",
+      statements: [{ id: "account-read", file: "src/read.ts", benchmark: "large organization",
+        callers: [{ id: "web", entryPoint: "src/route.ts:GET", kind: "hot", owner: "accounts team",
+          executionsPerMinute: 5, rowsPerExecution: 85, concurrency: 3, evidence: "call graph and route registration" }],
+      }],
+    },
+    cost: {
+      ...identity, seedScale: "production", seedEvidence: "published seed manifest", runEvidence: "immutable benchmark log",
+      measurements: ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
+        ...identity, version, flagState, statement: "account-read", benchmark: "large organization",
+        elapsedMs: 42, explain: [{ Plan: { "Node Type": "Index Scan" } }],
+      }))),
+    },
+  };
+}
+
+test("requires complete workload and base/head by OFF/ON cost evidence for the selected head", t => {
+  const input = history(t, { "src/read.ts": "export const limit = 1;" },
+    { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
+  const valid = evidence(input);
+  assert.deepEqual(checkDatabaseChange(input).problems, ["workload manifest is missing or does not match the selected base and head"]);
+  assert.deepEqual(checkDatabaseChange({ ...input, ...valid }).problems, []);
+  const unqualifiedSeed = structuredClone(valid);
+  unqualifiedSeed.cost.seedScale = "fixture";
+  assert.match(checkDatabaseChange({ ...input, ...unqualifiedSeed }).problems.join("\n"), /account-read.*head.*on/i);
+  const staleCost = structuredClone(valid);
+  staleCost.cost.measurements[3].head = input.base;
+  assert.match(checkDatabaseChange({ ...input, ...staleCost }).problems.join("\n"), /account-read.*head.*on/i);
+  const staleManifest = structuredClone(valid);
+  staleManifest.workload.head = input.base;
+  assert.match(checkDatabaseChange({ ...input, ...staleManifest }).problems.join("\n"), /workload manifest/);
+  const missingCaller = structuredClone(valid);
+  missingCaller.workload.statements[0].callers = [];
+  assert.match(checkDatabaseChange({ ...input, ...missingCaller }).problems.join("\n"), /caller/);
+  const incomplete = structuredClone(valid);
+  incomplete.cost.measurements.pop();
+  assert.match(checkDatabaseChange({ ...input, ...incomplete }).problems.join("\n"), /account-read.*head.*on/i);
+});
+
+const baseApplicability = "No changed direct SQL to compare. Existing delegated queries retain their text and production callers.";
+const flagApplicability = "No production feature flag controls this statement. --scale is a local command argument.";
+
+function offlineEvidence(t) {
+  const input = history(t, { "README.md": "fixture" }, {
+    "scripts/local-report.ts": "export const report = () => client.account.findMany({ take: 2 });",
+  });
+  const { workload, cost } = evidence(input);
+  const statement = workload.statements[0];
+  const [hotCaller] = statement.callers;
+  Object.assign(statement, { file: "scripts/local-report.ts", baseApplicability, flagApplicability,
+    callers: [{ ...hotCaller, id: "cli", entryPoint: "scripts/local-report.ts:main", kind: "offline", evidence: "manual CLI invocation" }] });
+  return { input, workload, cost: { base: cost.base, head: cost.head, measurements: [], applicability: "Local reporting command" }, hotCaller };
+}
+
+test("reports offline base and flag cells as N/A with the statement's reasons", async t => {
+  const { input, workload, cost } = offlineEvidence(t);
+  const result = checkDatabaseChange({ ...input, workload, cost, requiredFlag: "query-switch" });
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.costApplicability, cost.applicability);
+  assert.deepEqual(result.notApplicable, ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
+    statement: "account-read", version, flagState, status: "N/A",
+    reason: version === "base" ? baseApplicability : flagApplicability,
+  }))));
+
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const publication = databasePublicationProblems({ ...input, worktree, binding: null,
+    read: () => ({ workload, cost }), policy: { flag: "query-switch" } });
+  assert.deepEqual(publication.problems, []);
+  assert.deepEqual(publication.notApplicable, result.notApplicable);
+  assert.equal(publication.costApplicability, cost.applicability);
+});
+
+test("an offline caller alongside a hot caller still requires the full measurement matrix", t => {
+  const { input, workload, cost, hotCaller } = offlineEvidence(t);
+  workload.statements[0].callers.push(hotCaller);
+  const result = checkDatabaseChange({ ...input, workload, cost });
+  assert.equal(result.problems.length, 4);
+  assert.deepEqual(result.notApplicable, []);
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: evidence(input).cost }).problems, []);
+});
+
+test("an offline statement needs a non-empty reason on each omitted dimension, and submitted cells still need plans", t => {
+  const { input, workload, cost } = offlineEvidence(t);
+  for (const [field, version] of [["baseApplicability", "base"], ["flagApplicability", "head"]]) {
+    const incomplete = structuredClone(workload);
+    incomplete.statements[0][field] = " \t";
+    const result = checkDatabaseChange({ ...input, workload: incomplete, cost });
+    assert.equal(result.problems.length, 2);
+    assert.ok(result.problems.every(problem => problem.includes(`${version} flag`) && problem.includes(field)));
+  }
+  assert.deepEqual(checkDatabaseChange({ ...input, workload }).problems, []);
+  const invalid = { ...cost, measurements: [{ statement: "account-read", version: "head", flagState: "on" }] };
+  assert.match(checkDatabaseChange({ ...input, workload, cost: invalid }).problems[0], /head flag on/i);
+});
+
+const PROBE = "SELECT EXISTS (SELECT 1 FROM attribution WHERE session_id = $1)";
+const TIMEOUT = "SET LOCAL statement_timeout = '5s'";
+const READ = "export const accounts = () => client.account.findMany({ take: 2 });";
+
+function anchoredEvidence(t, { initial = {}, line = PROBE, sql = line, statement = {} } = {}) {
+  const input = history(t, { "src/read.ts": READ, ...initial }, { "src/read.ts": `${READ}\nexport const probe = sql\`${line}\`;` });
+  const data = evidence(input);
+  Object.assign(data.workload.statements[0], { sql }, statement);
+  return { input, ...data };
+}
+
+const without = (cost, drop) => ({ ...cost, measurements: cost.measurements.filter(cell => !drop(cell)) });
+
+test("a statement absent from the base revision records its base cells as N/A, hot callers included", async t => {
+  const reason = "The probe is new in this change; the base revision never runs it.";
+  const { input, workload, cost } = anchoredEvidence(t, { statement: { baseApplicability: reason } });
+  const headOnly = without(cost, cell => cell.version === "base");
+  const result = checkDatabaseChange({ ...input, workload, cost: headOnly });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["off", "on"].map(flagState => ({ statement: "account-read", version: "base", flagState, status: "N/A", reason })));
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const publication = databasePublicationProblems({ ...input, worktree, binding: null, read: () => ({ workload, cost: headOnly }), policy: {} });
+  assert.deepEqual(publication.problems, []);
+  assert.deepEqual(publication.notApplicable, result.notApplicable);
+});
+
+test("a hot statement present on base, or without a verifiable anchor, still needs both base cells", t => {
+  const reason = "The probe is new in this change.";
+  for (const [label, options] of [
+    ["moved from another base file", { initial: { "src/old.ts": `export const probe = sql\`${PROBE}\`;` } }],
+    ["already in the same file", { initial: { "src/read.ts": `${READ}\n// ${PROBE}` } }],
+    ["anchor missing from the head file", { sql: "SELECT EXISTS (SELECT 1 FROM attribution WHERE org_id = $1)" }],
+    ["multi-line anchor", { sql: `${PROBE}\n` }],
+    ["no anchor", { sql: null }],
+  ]) {
+    const { input, workload, cost } = anchoredEvidence(t, { ...options, statement: { baseApplicability: reason } });
+    const result = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.version === "base") });
+    assert.equal(result.costProblems.length, 2, label);
+    assert.ok(result.costProblems.every(problem => /base flag (?:off|on) EXPLAIN/.test(problem)), label);
+    assert.deepEqual(result.notApplicable, [], label);
+  }
+  const { input, workload, cost } = anchoredEvidence(t, { statement: { baseApplicability: " " } });
+  const blank = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.version === "base") });
+  assert.equal(blank.costProblems.length, 2);
+  assert.ok(blank.costProblems.every(problem => problem.includes("baseApplicability")));
+});
+
+test("a flag-gated statement records its flag-off cells as N/A; flag-on cells stay required", t => {
+  const flagApplicability = "The probe runs only when the flag is on.";
+  const initial = { "src/old.ts": `export const probe = sql\`${PROBE}\`;` };
+  const { input, workload, cost } = anchoredEvidence(t, { initial, statement: { flagGated: true, flagApplicability } });
+  const off = cell => cell.flagState === "off";
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, off) });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["base", "head"].map(version => ({ statement: "account-read", version, flagState: "off", status: "N/A", reason: flagApplicability })));
+  for (const version of ["base", "head"]) {
+    const on = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => off(cell) || (cell.version === version && cell.flagState === "on")) });
+    assert.deepEqual(on.costProblems, [`account-read: missing or stale ${version} flag on EXPLAIN and timing`]);
+  }
+  for (const statement of [{ flagGated: false }, { flagGated: "true" }, { flagApplicability: "\t" }]) {
+    const changed = structuredClone(workload);
+    Object.assign(changed.statements[0], statement);
+    const missing = checkDatabaseChange({ ...input, workload: changed, cost: without(cost, off) });
+    assert.equal(missing.costProblems.length, 2, JSON.stringify(statement));
+    assert.ok(missing.costProblems.every(problem => /flag off EXPLAIN and timing/.test(problem)), JSON.stringify(statement));
+    assert.deepEqual(missing.notApplicable, []);
+  }
+});
+
+test("a new flag-gated statement takes the base reason for base cells and the flag reason for head flag off", t => {
+  const baseApplicability = "New probe.";
+  const flagApplicability = "Runs only with the flag on.";
+  const { input, workload, cost } = anchoredEvidence(t, { statement: { baseApplicability, flagApplicability, flagGated: true } });
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.version === "base" || cell.flagState === "off") });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable.map(({ version, flagState, reason }) => [version, flagState, reason]),
+    [["base", "off", baseApplicability], ["base", "on", baseApplicability], ["head", "off", flagApplicability]]);
+});
+
+const unreachedReason = "Base never calls the probe; this change adds its only caller.";
+
+function unreachedEvidence(t, route, statement = {}) {
+  const initial = { "src/read.ts": `${READ}\n// ${PROBE}`, "src/route.ts": route };
+  return anchoredEvidence(t, { initial, statement: { baseReachable: false, baseApplicability: unreachedReason, ...statement } });
+}
+
+test("a base statement no declared caller reaches at base records its base cells as N/A; head cells stay required", t => {
+  const { input, workload, cost } = unreachedEvidence(t, "export const GET = () => null;");
+  const base = cell => cell.version === "base";
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, base) });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["off", "on"].map(flagState => ({ statement: "account-read", version: "base", flagState, status: "N/A", reason: unreachedReason })));
+  const head = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => base(cell) || (cell.version === "head" && cell.flagState === "on")) });
+  assert.deepEqual(head.costProblems, ["account-read: missing or stale head flag on EXPLAIN and timing"]);
+});
+
+test("base cells stay required when a declared caller reaches the statement at base, or without a reason or a traceable entry point", t => {
+  const base = cell => cell.version === "base";
+  for (const [label, route, statement, hint] of [
+    ["caller reaches at base", "import { accounts } from './read'; export const GET = accounts;", {}, false],
+    ["blank reason", "export const GET = () => null;", { baseApplicability: " " }, true],
+    ["baseReachable not false", "export const GET = () => null;", { baseReachable: "false" }, false],
+  ]) {
+    const { input, workload, cost } = unreachedEvidence(t, route, statement);
+    const result = checkDatabaseChange({ ...input, workload, cost: without(cost, base) });
+    assert.equal(result.costProblems.length, 2, label);
+    assert.ok(result.costProblems.every(problem => /base flag (?:off|on) EXPLAIN/.test(problem) && problem.includes("baseApplicability") === hint), label);
+    assert.deepEqual(result.notApplicable, [], label);
+  }
+  const { input, workload, cost } = unreachedEvidence(t, "export const GET = () => null;");
+  workload.statements[0].callers[0].entryPoint = "GET /api/accounts";
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: without(cost, base) }).costProblems.length, 2);
+});
+
+test("a flag-off-only statement records its flag-on cells as N/A; flag-off cells stay required", t => {
+  const flagApplicability = "With the flag on the policy is decided first and the probe is skipped.";
+  const initial = { "src/old.ts": `export const probe = sql\`${PROBE}\`;` };
+  const { input, workload, cost } = anchoredEvidence(t, { initial, statement: { flagOffOnly: true, flagApplicability } });
+  const on = cell => cell.flagState === "on";
+  const result = checkDatabaseChange({ ...input, workload, cost: without(cost, on) });
+  assert.deepEqual(result.problems, []);
+  assert.deepEqual(result.notApplicable, ["base", "head"].map(version => ({ statement: "account-read", version, flagState: "on", status: "N/A", reason: flagApplicability })));
+  const off = checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.flagState === "off") });
+  assert.equal(off.costProblems.length, 2);
+  assert.ok(off.costProblems.every(problem => /flag off EXPLAIN and timing$/.test(problem)));
+  assert.deepEqual(off.notApplicable, []);
+  const both = structuredClone(workload);
+  both.statements[0].flagGated = true;
+  assert.deepEqual(checkDatabaseChange({ ...input, workload: both, cost }).problems,
+    ["account-read: workload manifest statement cannot set both flagGated and flagOffOnly"]);
+});
+
+test("a utility statement needs valid timing cells but no EXPLAIN plan", t => {
+  const noPlan = cost => ({ ...cost, measurements: cost.measurements.map(({ explain, ...cell }) => cell) });
+  const initial = { "src/old.ts": `export const timeout = sql\`${TIMEOUT}\`;` };
+  for (const sql of [TIMEOUT, "RESET statement_timeout", "SHOW statement_timeout;"]) {
+    const { input, workload, cost } = anchoredEvidence(t, { initial, line: sql });
+    assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: noPlan(cost) }).problems, [], sql);
+  }
+  const { input, workload, cost } = anchoredEvidence(t, { initial, line: TIMEOUT });
+  const zero = noPlan(cost);
+  zero.measurements[0].elapsedMs = 0;
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: zero }).costProblems, ["account-read: missing or stale base flag off EXPLAIN and timing"]);
+  const stale = noPlan(cost);
+  stale.measurements[1].run = "another-run";
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: stale }).costProblems.length, 1);
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: without(cost, cell => cell.flagState === "on") }).costProblems.length, 2);
+  for (const [label, options] of [
+    ["select", { line: PROBE }],
+    ["utility text missing from the head file", { line: PROBE, sql: TIMEOUT }],
+    ["several statements", { line: `${TIMEOUT}; SELECT 1` }],
+    ["no anchor", { line: TIMEOUT, sql: null }],
+  ]) {
+    const fixture = anchoredEvidence(t, { initial, ...options });
+    assert.equal(checkDatabaseChange({ ...fixture.input, workload: fixture.workload, cost: noPlan(fixture.cost) }).costProblems.length, 4, label);
+  }
+});
+
+test("a maintenance DDL statement needs timing and a recorded lockMode instead of an EXPLAIN plan", t => {
+  const timed = (cost, lockMode) => ({ ...cost, measurements: cost.measurements.map(({ explain, ...cell }) => (lockMode === undefined ? cell : { ...cell, lockMode })) });
+  const MAINTENANCE = [
+    "CREATE STATISTICS attribution_session_stats (dependencies) ON session_id, payer_id FROM attribution",
+    "ANALYZE attribution;",
+    "CREATE INDEX CONCURRENTLY attribution_session_idx ON attribution (session_id)",
+  ];
+  for (const line of MAINTENANCE) {
+    const { input, workload, cost } = anchoredEvidence(t, { line });
+    assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: timed(cost, "ShareUpdateExclusiveLock") }).problems, [], line);
+    const missing = checkDatabaseChange({ ...input, workload, cost: timed(cost) }).costProblems;
+    assert.equal(missing.length, 4, line);
+    assert.equal(missing[0], "account-read: missing or stale base flag off timing and lockMode");
+  }
+  const { input, workload, cost } = anchoredEvidence(t, { line: MAINTENANCE[0] });
+  const blank = timed(cost, "ShareUpdateExclusiveLock");
+  blank.measurements[3].lockMode = " ";
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost: blank }).costProblems, ["account-read: missing or stale head flag on timing and lockMode"]);
+  const zero = timed(cost, "ShareUpdateExclusiveLock");
+  zero.measurements[0].elapsedMs = 0;
+  assert.equal(checkDatabaseChange({ ...input, workload, cost: zero }).costProblems.length, 1);
+  for (const line of ["CREATE INDEX attribution_session_idx ON attribution (session_id)", "ALTER TABLE attribution ADD COLUMN note text", "ANALYZE attribution; SELECT 1"]) {
+    const fixture = anchoredEvidence(t, { line });
+    const problems = checkDatabaseChange({ ...fixture.input, workload: fixture.workload, cost: timed(fixture.cost, "ShareLock") }).costProblems;
+    assert.equal(problems.length, 4, line);
+    assert.equal(problems[0], "account-read: missing or stale base flag off EXPLAIN and timing", line);
+  }
+});
+
+test("schema, live paths and a changed schedule still need full measurements even when called offline", t => {
+  const { workload, cost } = offlineEvidence(t);
+  const sql = "export const report = () => client.account.findMany({ take: 2 });";
+  for (const [file, before, after] of [
+    ["db/schema.prisma", "model Account { id Int @id }", "model Account { id Int @id email String }"],
+    ["src/route.ts", "export const old = 1;", sql],
+    ["src/cron/daily.ts", "export const old = 1;", sql],
+    ["src/jobs/invoices.ts", "export const old = 1;", sql],
+    ["db/migrations/add-index.sql", "SELECT id FROM accounts", "SELECT email FROM accounts"],
+    ["apps/desktop/src/sync.ts", "export const old = 1;", sql],
+    ["vercel.json", '{"crons":[]}', '{"crons":[{"path":"/tick","schedule":"* * * * *"}]}'],
+  ]) {
+    const input = history(t, { [file]: before, "scripts/local-report.ts": `import '../${file}';` }, { [file]: after });
+    Object.assign(workload, { base: input.base, head: input.head });
+    workload.statements[0].file = file;
+    const result = checkDatabaseChange({ ...input, workload, cost });
+    assert.equal(result.costProblems.length, 4, `${file}: ${result.problems.join(", ")}`);
+    assert.deepEqual(result.notApplicable, []);
+  }
+});
+
+test("blocks a production entry point mislabeled as offline even with a complete cost receipt", t => {
+  const { workload } = offlineEvidence(t);
+  for (const [entry, source] of [
+    ["src/http/route.ts", "import { report } from '../../scripts/local-report'; export const GET = report;"],
+    ["apps/service/api.ts", "import { report } from '../../scripts/local-report'; export const serve = report;"],
+    ["src/api.ts", "import { report } from '../scripts/local-report'; router.get('/report', report);"],
+  ]) {
+    const input = history(t, { [entry]: source }, {
+      "scripts/local-report.ts": "export const report = () => client.account.findMany({ take: 2 });",
+    });
+    Object.assign(workload, { base: input.base, head: input.head });
+    workload.statements[0].callers[0].entryPoint = `${entry}:entry`;
+    const result = checkDatabaseChange({ ...input, workload, cost: evidence(input).cost });
+    assert.match(result.problems.join("\n"), /records .* as offline, but it is a live entry point/);
+    assert.deepEqual(result.notApplicable, []);
+  }
+});
+
+test("ISS-15839 a same-session database follow-up proves only the original role, head and evidence", async t => {
+  const { claimReviewMember } = await import("./code-review-pass.mjs");
+  const { evidenceFingerprint } = await import("./handoff-evidence.mjs");
+  const { finalMarker, write: writeLedger } = await import("../../fleet-orchestrator/scripts/helpers.mjs");
+  const { databaseEvidencePath, databasePublicationProblems } = await import("./database-publication.mjs");
+  const { publicationReviewProblems } = await import("./review-receipts.mjs");
+  const { followUpManagedReviewer, runManagedReviewTeam } = await import("./codex-review-runtime.mjs");
+  const { reviewFixture } = await import("./codex-reviewer-test-support.mjs");
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { input, client } = reviewFixture(t, { role: "vibe-database-reviewer" });
+  const { worktree } = input;
+  const git = (...args) => execFileSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", ...args], { encoding: "utf8" }).trim();
+  const base = git("rev-parse", "HEAD");
+  mkdirSync(path.join(worktree, "src"));
+  writeFileSync(path.join(worktree, "src/read.ts"), "export const accounts = () => client.account.findMany({ take: 2 });");
+  git("add", ".");
+  git("commit", "-qm", "query");
+  const head = git("rev-parse", "HEAD");
+  const file = databaseEvidencePath(git);
+  const data = evidence({ base, head });
+  const dispatched = [];
+  const testTeam = { ...input, base };
+  writeFileSync(file, JSON.stringify(data));
+  const team = await runManagedReviewTeam(testTeam, {
+    run: async member => { dispatched.push(member); return { report: "report" }; },
+    accept: async member => ({ receipt: member.role + ".json" }),
+  });
+  const { reviewPassFor } = await import("./code-review-pass.mjs");
+  const pass = reviewPassFor(worktree, team.pass);
+  assert.equal(dispatched.length, 5);
+  assert.equal(dispatched.filter(member => member.role === input.role).length, 1);
+  assert.ok(dispatched.every(member => member.pass === team.pass));
+  assert.equal(pass.roles.at(-1), input.role);
+  await assert.rejects(runManagedReviewTeam(testTeam, { run: async () => assert.fail("no unapproved launch") }),
+    /Do you explicitly approve code review pass 2/);
+  // Seed completed turns; the follow-up writer and both publication checks are real.
+  const ledger = {};
+  const seedMember = (role, helperName, sessionId) => {
+    claimReviewMember(worktree, pass.file, role, helperName);
+    const directory = path.join(input.orchDir, `codex-review-${helperName}`);
+    mkdirSync(directory);
+    const report = path.join(directory, "report.json");
+    const trace = path.join(directory, "final.txt");
+    const runtime = path.join(directory, "runtime.json");
+    const receipt = path.join(directory, "receipt.json");
+    const completion = { sessionId, turnId: "original-turn", status: "completed" };
+    const date = new Date(1_000).toISOString();
+    const definition = fileURLToPath(new URL(`../../../agents/${role}.md`, import.meta.url));
+    const owner = { worktree, name: helperName, kind: "reviewer", role, workerId: sessionId,
+      source: pass.source, requiresFinal: true, finalToken: "test-token", startedAt: date, finalizedAt: date, acceptedAt: date,
+      finalReportPath: report, loadedSkill: { runtime: "codex" }, agentDefinition: evidenceFingerprint(definition),
+      capabilities: evidenceFingerprint(input.capabilities) };
+    const findings = role === input.role ? [{ id: "slow-query", blocking: true }] : undefined;
+    const result = { role, runtime: "codex", workerId: sessionId, source: pass.source, completion, observedToolCalls: [], findings };
+    writeFileSync(trace, JSON.stringify(result) + "\n" + finalMarker(owner, completion) + "\n");
+    writeFileSync(runtime, JSON.stringify({ ...completion, cwd: worktree, toolCalls: ["mcp__test_graph__code_symbols"] }));
+    writeFileSync(report, JSON.stringify({ helper: owner.name, token: owner.finalToken, status: "FINAL",
+      workerId: sessionId, completion, source: pass.source, deliverable: evidenceFingerprint(trace) }));
+    owner.report = evidenceFingerprint(report);
+    owner.runtimeEvidence = evidenceFingerprint(runtime);
+    const record = { kind: "native-final", role, runtime: "codex", workerId: sessionId, helperName, orchDir: input.orchDir,
+      worktree, source: pass.source, reviewPass: pass.file, result: owner.report, trace: evidenceFingerprint(trace),
+      capabilities: owner.capabilities, sessionId, requestId: completion.turnId, findings, runtimeEvidence: owner.runtimeEvidence };
+    writeFileSync(receipt, JSON.stringify(record));
+    owner.reviewReceipt = evidenceFingerprint(receipt);
+    ledger[helperName] = owner;
+    writeLedger(input.orchDir, ledger);
+    return { threadId: sessionId, receipt, record };
+  };
+  const original = seedMember(input.role, input.helper, "thread-1");
+  const script = fileURLToPath(new URL("./database-publication.mjs", import.meta.url));
+  const gate = (receipt, sha = head) => {
+    const result = spawnSync(process.execPath, [script, "review", "--worktree", worktree,
+      "--base", base, "--head", sha, "--receipt", receipt], { encoding: "utf8",
+      env: { ...process.env, HOME: input.orchDir, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(gate(original.receipt).status, "clear", "the reviewer’s advisory defect does not block");
+  assert.match(publicationReviewProblems(worktree, [original.record], pass.source, { base }).join(),
+    /Complete one code review team pass/, "the database role alone is insufficient for PR publication");
+  const receipts = [original.record, ...pass.roles.filter(role => role !== input.role)
+    .map((role, index) => seedMember(role, role, `member-${index}`).record)];
+  assert.deepEqual(publicationReviewProblems(worktree, receipts, pass.source, { base }), []);
+  let notify;
+  const followClient = { ...client, onNotification(handler) { notify = handler; return () => {}; },
+    async request(method, params) {
+      if (method === "thread/resume") return { thread: { id: original.threadId, cwd: worktree, status: { type: "idle" } } };
+      if (method !== "turn/start") return client.request(method, params);
+      const turn = { id: "follow-up", status: "completed" };
+      notify("item/completed", { threadId: original.threadId, turnId: turn.id,
+        item: { type: "agentMessage", phase: "final_answer", text: "Same evidence reviewed." } });
+      notify("turn/completed", { threadId: original.threadId, turn });
+      return { turn };
+    } };
+  const ask = { ...input, threadId: original.threadId, base, approval: "1",
+    admissionDependencies: { verifyReply: () => ({ chat: "operator", text: "1", timestamp: new Date().toISOString() }) } };
+  await assert.rejects(followUpManagedReviewer({ ...ask, approval: undefined }, async () => followClient),
+    /Do you explicitly approve same-session reviewer follow-up/);
+  const follow = await followUpManagedReviewer(ask, async () => followClient);
+  const followReport = gate(follow.record);
+  assert.equal(followReport.status, "clear", JSON.stringify(followReport.findings));
+  const saved = JSON.parse(readFileSync(follow.record, "utf8"));
+  assert.equal(saved.role, input.role);
+  assert.equal(saved.source.head, head);
+  assert.equal(saved.sessionId, original.threadId);
+  assert.equal(saved.databaseEvidence, databasePublicationProblems({ worktree, base, head }).reviewFinding);
+  for (const changed of [{ role: "vibe-verify-worker" }, { source: { ...saved.source, head: base } },
+    { databaseEvidence: "different-measurement" }, { sessionId: "another-session" },
+    { kind: undefined, role: undefined, source: undefined, sessionId: undefined }]) {
+    const wrong = path.join(input.orchDir, "wrong-follow-up.json");
+    writeFileSync(wrong, JSON.stringify({ ...saved, ...changed }));
+    assert.equal(gate(wrong).status, "blocking-review-findings");
+  }
+  data.cost.measurements[0].elapsedMs += 1;
+  writeFileSync(file, JSON.stringify(data));
+  assert.match(gate(follow.record).findings[0].evidence, /head or database evidence/);
+  writeFileSync(path.join(worktree, "src/read.ts"), "export const accounts = () => client.account.findMany({ take: 1 });");
+  git("commit", "-qam", "Fix an advisory finding on the same branch");
+  const { sourceIdentity } = await import("../../vibe/scripts/tested-head.mjs");
+  const currentSource = sourceIdentity(worktree);
+  assert.deepEqual(publicationReviewProblems(worktree, receipts, currentSource, { base }), []);
+  const again = { ...ask, approval: "Go ahead.",
+    admissionDependencies: { verifyReply: () => ({ chat: "operator", text: "Go ahead.", timestamp: new Date().toISOString() }) } };
+  const advisory = await followUpManagedReviewer(again, async () => followClient);
+  const warnings = JSON.parse(readFileSync(advisory.record, "utf8")).warnings.join("\n");
+  assert.match(warnings, /original role, session or reviewed head/);
+  assert.match(warnings, /evidence differs from the original review/);
+  assert.equal(gate(advisory.record, currentSource.head).status, "blocking-review-findings");
+});
+
+test("the database check reads private evidence and an exact operator reply before accepting a recorded cost exception", async t => {
+  const { databasePublicationProblems, databaseEvidencePath } = await import("./database-publication.mjs");
+  const input = history(t, { "src/read.ts": "export const limit = 1;" },
+    { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
+  const gitDir = input.git("rev-parse", "--show-toplevel").trim();
+  const worktree = gitDir;
+  const valid = evidence(input);
+  const options = { ...input, worktree, program: "/fictional/programs/normal", binding: null, policy: { flag: "query-switch", receiptRequiredPrograms: ["strict"] } };
+  assert.match(databasePublicationProblems(options).problems.join("\n"), /vibe-database-evidence/);
+  writeFileSync(databaseEvidencePath(input.git), JSON.stringify(valid));
+  const publication = databasePublicationProblems(options);
+  assert.deepEqual(publication.problems, []);
+  const read = () => ({ workload: valid.workload });
+  const bodyText = "Vibe gate override: #1: database cost: seed access is pending";
+  const refused = databasePublicationProblems({ ...options, bodyText, read, verifyReply: () => null });
+  assert.match(refused.problems.join("\n"), /account-read/);
+  const verifyReply = (_program, text) => text ===
+    `Approve database cost ${input.base} ${input.head} [account-read]: seed access is pending`;
+  assert.deepEqual(databasePublicationProblems({ ...options, bodyText, read, verifyReply }).problems, []);
+  assert.match(databasePublicationProblems({ ...options, program: "/fictional/programs/strict", bodyText, read, verifyReply }).problems.join("\n"), /required for this program/);
+  assert.match(databasePublicationProblems({ ...options, bodyText, read: () => ({}), verifyReply }).problems.join("\n"), /workload manifest/);
+});
+
+test("explicit database review requires the specialist and detects a receipt from another commit", async t => {
+  const { DATABASE_REVIEW_ROLE } = await import("./database-change-gate.mjs");
+  const { reviewReceiptProblems, resolveReviewRole, REVIEW_ROLES } = await import("./review-receipts.mjs");
+  const input = history(t, { "src/query.ts": "export const constant = 1;" }, { "src/query.ts": "export const constant = 2;" });
+  const source = { head: input.head, diffSha256: "a".repeat(64), treeSha256: "b".repeat(64) };
+  assert.equal(resolveReviewRole("database"), DATABASE_REVIEW_ROLE);
+  assert.doesNotMatch(reviewReceiptProblems([], source).problems.join("\n"), /database/);
+  assert.match(reviewReceiptProblems([], source, { roles: [DATABASE_REVIEW_ROLE] }).problems.join("\n"), /database-reviewer: need exactly one/);
+  assert.equal(REVIEW_ROLES.length, 4);
+  const stale = { role: DATABASE_REVIEW_ROLE, source: { ...source, head: input.base }, findings: [] };
+  assert.match(reviewReceiptProblems([stale], source, { roles: [DATABASE_REVIEW_ROLE], reusableRoles: new Set([DATABASE_REVIEW_ROLE]) })
+    .problems.join("\n"), /review source differs/);
+});
+
+test("the explicit handoff check reports blocking review findings with a concrete rerun command", async t => {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const input = history(t, { "src/read.ts": "export const limit = 1;" },
+    { "src/read.ts": "export const accounts = () => client.account.findMany({ take: 2 });" });
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const script = fileURLToPath(new URL("./database-publication.mjs", import.meta.url));
+  const env = { ...process.env, HOME: worktree, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" };
+  const run = (action, base = input.base) => spawnSync(process.execPath,
+    [script, action, "--worktree", worktree, "--base", base, "--head", input.head],
+    { env, encoding: "utf8" });
+  const missing = run("check");
+  assert.equal(missing.status, 0, missing.stderr);
+  const missingReport = JSON.parse(missing.stdout);
+  assert.equal(missingReport.status, "blocking-review-findings");
+  assert.ok(missingReport.findings.every(item => item.blocking && item.fixCommand.includes(input.head)));
+  assert.match(missingReport.findings[0].evidence, /vibe-database-evidence/);
+
+  const badRef = run("classify", "bad-ref");
+  assert.equal(badRef.status, 1);
+  assert.equal(JSON.parse(run("check", "bad-ref").stdout).status, "blocking-review-findings");
+
+  const { databaseEvidencePath } = await import("./database-publication.mjs");
+  const file = databaseEvidencePath(input.git);
+  const good = evidence(input);
+  const stale = structuredClone(good);
+  stale.cost.measurements[3].head = input.base;
+  writeFileSync(file, JSON.stringify(stale));
+  assert.match(JSON.parse(run("check").stdout).findings[0].evidence, /account-read/);
+  const incomplete = structuredClone(good);
+  incomplete.workload.statements[0].callers = [];
+  writeFileSync(file, JSON.stringify(incomplete));
+  assert.match(JSON.parse(run("check").stdout).findings[0].evidence, /caller/);
+  writeFileSync(file, JSON.stringify(good));
+  assert.equal(JSON.parse(run("check").stdout).status, "clear");
+  const review = JSON.parse(run("review").stdout);
+  assert.equal(review.status, "blocking-review-findings");
+  assert.match(review.findings[0].evidence, /review receipt/);
+  assert.ok(review.findings[0].fixCommand.includes("--receipt"));
+});
+
+const ATTRIBUTION_ACCEPT = "apps/api/app/agent-sessions/service/attribution/accept";
+
+test("classifies the database workload in attribution publication (#10520, 01f6c8bd04)", t => {
+  const changes = {
+    "apps/api/app/agent-components/analytics-service.ts": 'export const events = () => prisma.$queryRaw`SELECT * FROM "AgentSession" WHERE "accepted" = true`;',
+    "apps/api/app/agent-sessions/[id]/attribution/query.ts": "export const attribution = id => prisma.agentSession.findUnique({ where: { id } });",
+    [ATTRIBUTION_ACCEPT + "/accept-service.ts"]: "export const accept = id => prisma.$transaction(tx => tx.agentSession.update({ where: { id }, data: { accepted: true } }));",
+  };
+  const input = history(t, { "README.md": "attribution fixture" }, changes);
+  assert.deepEqual(classifyDatabaseChange(input).changes.map(item => item.file).sort(), Object.keys(changes).sort());
+});
+
+test("classifies the background attribution finish workload (#10540, 6a9c8d492c)", t => {
+  const changes = {
+    [ATTRIBUTION_ACCEPT + "/accept-service.ts"]: "export const findPending = id => prisma.attributionFinishJob.findFirst({ where: { id } });",
+    [ATTRIBUTION_ACCEPT + "/finish-job.ts"]: "export const finish = id => prisma.attributionFinishJob.update({ where: { id }, data: { state: 'finished' } });",
+    [ATTRIBUTION_ACCEPT + "/finish-job-claim.ts"]: 'export const claim = tx => tx.$queryRaw`SELECT id FROM "AttributionFinishJob" FOR UPDATE SKIP LOCKED`;',
+    [ATTRIBUTION_ACCEPT + "/payer-lock.ts"]: "export const lock = (tx, payer) => tx.$executeRaw`SELECT pg_advisory_xact_lock(${payer})`;",
+  };
+  const input = history(t, { "README.md": "background attribution fixture" }, changes);
+  assert.deepEqual(classifyDatabaseChange(input).changes.map(item => item.file).sort(), Object.keys(changes).sort());
+});
