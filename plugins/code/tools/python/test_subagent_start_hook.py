@@ -1,7 +1,10 @@
 """Tests for subagent-start-hook.sh self-learning guard (T-6.4)."""
 
 import json
+import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -326,3 +329,51 @@ def test_injects_when_only_plain_awk_is_available(session_env: tuple[Path, Path,
     ctx = output["hookSpecificOutput"]["additionalContext"]
     assert "CLOSEDLOOP_WORKDIR=" in ctx
     assert "Always validate inputs before processing" in ctx
+
+
+@pytest.mark.parametrize(
+    ("directory", "goal_name"),
+    [
+        ("plain workdir", "standard-goal"),
+        ("operator's workdir", "standard-goal"),
+        ("plain workdir", "operator's goal"),
+    ],
+)
+def test_goal_priority_uses_literal_paths_and_names(
+    tmp_path: Path, directory: str, goal_name: str
+) -> None:
+    cwd = tmp_path / "cwd"
+    workdir = tmp_path / directory
+    state_dir = cwd / CLOSEDLOOP_STATE_DIR
+    state_dir.mkdir(parents=True)
+    (state_dir / "session-priority.workdir").write_text(str(workdir))
+    (workdir / CLOSEDLOOP_STATE_DIR).mkdir(parents=True)
+    learnings = workdir / ".learnings"
+    learnings.mkdir()
+    (learnings / "goal.yaml").write_text(
+        f"goals:\n  {json.dumps(goal_name)}:\n    pattern_priority: [insight, mistake]\n"
+    )
+    home_dir = tmp_path / "profile"
+    patterns = home_dir / CLOSEDLOOP_STATE_DIR / "learnings"
+    patterns.mkdir(parents=True)
+    (patterns / "org-patterns.toon").write_text(
+        'patterns[\n'
+        'p1,mistake,"Mistake second",high,5,0.8,"",*,"context"\n'
+        'p2,insight,"Insight first",high,5,0.8,"",*,"context"\n'
+        ']\n'
+    )
+
+    result = run_start_hook(
+        str(cwd),
+        "priority",
+        self_learning=True,
+        env_overrides={
+            "HOME": str(home_dir),
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        },
+        config_values={"CLOSEDLOOP_ACTIVE_GOAL": shlex.quote(goal_name)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert context.index("Insight first") < context.index("Mistake second")
