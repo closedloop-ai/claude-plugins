@@ -18,6 +18,13 @@
           ],
           "dest": "workdir",
           "default": null
+        },
+        {
+          "flags": [
+            "--scope-json"
+          ],
+          "dest": "scope_json",
+          "default": null
         }
       ]
     },
@@ -1108,6 +1115,13 @@
           ],
           "dest": "hygiene_only",
           "default": "false"
+        },
+        {
+          "flags": [
+            "--pin-head"
+          ],
+          "dest": "pin_head",
+          "default": ""
         }
       ]
     },
@@ -1698,6 +1712,13 @@
             "--scope-args"
           ],
           "dest": "scope_args",
+          "default": ""
+        },
+        {
+          "flags": [
+            "--pin-head"
+          ],
+          "dest": "pin_head",
           "default": ""
         },
         {

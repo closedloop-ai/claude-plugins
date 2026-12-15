@@ -6132,6 +6132,52 @@ class TestAutoIncremental:
         assert data["diff_scope"] is None
         assert "same HEAD" in data["review_mode_line"]
 
+    def test_auto_incremental_empty_increment_falls_back_to_full(
+        self, tmp_path: Path, capsys: Any,
+    ) -> None:
+        # ISS-11126: parse-diff refuses an empty diff, so an increment that nets
+        # to no change (an empty commit, a revert pair) must use the full diff.
+        state = {"reviews": {"branch:main": {"sha": "abc123"}}}
+
+        def git_side_effect(cmd: list[str]) -> str:
+            if cmd[:3] == ["merge-base", "--is-ancestor", "abc123"]:
+                return ""
+            if cmd[:2] == ["rev-parse", "HEAD"]:
+                return "def456\n"
+            if cmd[:2] == ["diff", "--name-only"] or cmd[:2] == ["diff", "--shortstat"]:
+                return ""
+            raise subprocess.CalledProcessError(1, cmd)
+
+        with patch("code_review_helpers._load_review_state", return_value=state):
+            with patch("code_review_helpers._run_git", side_effect=git_side_effect):
+                ns = self._make_args(tmp_path)
+                rc = cmd_auto_incremental(ns)
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out.strip())
+        assert data["diff_scope"] is None
+        assert "no net changes" in data["review_mode_line"]
+
+    def test_since_last_review_with_nothing_new_fails_with_reason(
+        self, tmp_path: Path, capsys: Any,
+    ) -> None:
+        state = {"reviews": {"branch:main": {"sha": "abc123"}}}
+
+        def git_side_effect(cmd: list[str]) -> str:
+            if cmd[:3] == ["merge-base", "--is-ancestor", "abc123"]:
+                return ""
+            if cmd[:2] == ["diff", "--name-only"]:
+                return ""
+            raise subprocess.CalledProcessError(1, cmd)
+
+        with patch("code_review_helpers._load_review_state", return_value=state):
+            with patch("code_review_helpers._run_git", side_effect=git_side_effect):
+                ns = self._make_args(tmp_path, since_last_review="true")
+                rc = cmd_auto_incremental(ns)
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "nothing changed since the last review" in captured.err
+
     def test_auto_incremental_exceeds_max_loc(
         self, tmp_path: Path, capsys: Any,
     ) -> None:

@@ -1,6 +1,6 @@
 ---
 description: Deep code review — standard fleet plus the always-on Design Critic and the Impact Analyzer (FEA-1401) when changed exported symbols are detected or a file is deleted
-argument-hint: "[scope] [--github] [--base <ref>] [--since-last-review] [--full-review]"
+argument-hint: "[scope] [--github] [--base <ref>] [--repo <worktree>] [--head <sha>] [--since-last-review] [--full-review]"
 ---
 
 # Deep Code Review (PLN-807 + FEA-1401)

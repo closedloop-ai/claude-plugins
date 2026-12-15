@@ -56,7 +56,9 @@
         "--base-ref-override",
         "{flags_base_ref_override}",
         "--hygiene-only",
-        "{flags_hygiene_only}"
+        "{flags_hygiene_only}",
+        "--pin-head",
+        "{flags_pin_head}"
       ],
       "stdout": "{cr_dir}/scope.json",
       "expected_outputs": [
@@ -130,7 +132,9 @@
       "kind": "helper",
       "subcommand": "parse-diff",
       "args": [
-        "--scope=<DIFF_SCOPE>"
+        "--scope=<DIFF_SCOPE>",
+        "--scope-json",
+        "{cr_dir}/scope.json"
       ],
       "stdout": "{cr_dir}/diff_data.json",
       "expected_outputs": [

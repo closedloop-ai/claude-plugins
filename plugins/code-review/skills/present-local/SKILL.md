@@ -28,7 +28,10 @@ Output in this format:
 
 **Scope:** [staged/branch/files]
 **Files Reviewed:** [count]
+**Verification:** {verification.status}[ ({verification.reason}) when reason is non-null] — {verification.verifier_outputs} of {verification.verifiers_expected} verifier outputs landed · {verification.pending_count} pending · {verification.unverified_count} not verified
 ```
+
+**Verification line (ISS-11126).** MANDATORY on every run, read from `<CR_DIR>/review_result.json` → `verification`. Render the status and reason verbatim; never omit the line, never summarize a `not_verified` or `partially_verified` run as verified, and never present `verified[]` findings as independently verified when `status` is not `verified`. If the envelope has no `verification` block, render `**Verification:** not_verified (verification_outcome_unrecorded)`.
 
 **Reviewer Fleet block (PLN-725 Phase 9 / v2.23.0).** Do NOT write the Reviewers / Model Routing / Fleet lines from scratch. Run the canonical renderer and embed its output verbatim:
 

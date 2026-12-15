@@ -1,6 +1,6 @@
 ---
 description: Run comprehensive code review — locally or on GitHub PRs with inline comments
-argument-hint: "[scope] [--github] [--hygiene-only] [--base <ref>] [--since-last-review] [--full-review] [--depth shallow|standard|deep]"
+argument-hint: "[scope] [--github] [--hygiene-only] [--base <ref>] [--repo <worktree>] [--head <sha>] [--since-last-review] [--full-review] [--depth shallow|standard|deep]"
 ---
 
 # Comprehensive Code Review
@@ -21,6 +21,8 @@ Run a multi-agent code review with partitioned deep review, deterministic hygien
 /start --github 123                 # GitHub CI: review PR #123, post inline comments
 /start --hygiene-only               # Fast hygiene-only check (zero LLM tokens)
 /start --base develop               # Diff against a specific base branch
+/start --repo /abs/worktree --base origin/main --head <sha>
+                                    # Review that worktree, not the session cwd; refuse unless its HEAD is <sha>
 /start --since-last-review          # Review only changes since last successful review
 /start --full-review                # Force full diff (disable auto-incremental)
 /start --depth shallow              # Built-ins only (no critic-gates); see Depth Tiers below
@@ -87,6 +89,8 @@ Run before the walker. Three substeps:
 MODE = "local"
 HYGIENE_ONLY = false
 BASE_REF_OVERRIDE = ""
+REPO = ""
+PIN_HEAD = ""
 SINCE_LAST_REVIEW = false
 FULL_REVIEW = false
 DEPTH = "standard"
@@ -94,6 +98,8 @@ DEPTH = "standard"
 If "--github" present:           MODE = "github"; remove
 If "--hygiene-only" present:     HYGIENE_ONLY = true; remove
 If "--base <ref>" present:       BASE_REF_OVERRIDE = <ref>; remove both tokens
+If "--repo <path>" present:      REPO = <path> made absolute; remove both tokens
+If "--head <sha>" present:       PIN_HEAD = <sha>; remove both tokens
 If "--since-last-review" present: SINCE_LAST_REVIEW = true; remove
 If "--full-review" present:       FULL_REVIEW = true; remove
 If "--depth <tier>" present:     DEPTH = <tier>; remove both tokens
@@ -107,6 +113,8 @@ Flag incompatibility checks (emit error and exit immediately):
 - `--since-last-review` with `--github` — local-only flag
 - `--since-last-review` with `--full-review` — contradictory
 - `--depth <tier>` with any value outside `shallow|standard|deep` — invalid tier
+
+**Scope never comes from the session cwd when `--repo` is given (ISS-11126).** A session's working directory can be reassigned mid-run, and a review resolved from the wrong checkout reports that checkout's diff — often an empty one — as a clean review. With `REPO` set, every helper call carries `--worktree <REPO>` (folded into `HELPERS` in stage 0b), so every git call and relative path resolves inside `REPO`, and `setup` returns an absolute `cr_dir`. With `PIN_HEAD` set, `resolve-scope` refuses (exit `3`) unless the review root's HEAD is that commit, and `parse-diff` refuses a diff whose file count differs from the pinned range. `parse-diff` always refuses an empty diff (exit `3`): zero changed files is a wrong scope or a wrong checkout, never a clean review. Surface the refusal; do not retry from a different directory.
 
 **Important:** both tokens of `--depth <tier>` MUST be removed from `$ARGUMENTS` before computing `SCOPE_ARGS` below. Leaving `--depth` or its value in the trailing args would either pollute the scope (where they'd be interpreted as paths) or be passed verbatim into `--scope-args`, where `resolve-scope` would reject them.
 
@@ -145,6 +153,8 @@ test -f <PLUGIN_ROOT>/tools/python/code_review_helpers.py && echo ok
 
 4. **Misconfiguration** — no usable candidate AND no in-repo tree exists AND no usable marketplace cache exists. The plugin is not installed anywhere reachable. Hard-fail with: `Error: could not resolve the code-review plugin root (no caller binding, no substituted plugin root, no in-repo plugin tree at ./plugins/code-review/, and no marketplace cache at ~/.claude/plugins/cache/closedloop-ai/code-review/). Invoke the plugin's /code-review:start, /code-review:deep, or /code-review:shallow command, or cd to the claude-plugins monorepo root.` Do NOT attempt the run — every helper invocation would crash on a malformed path.
 
+**Whichever outcome set `HELPERS`:** when `REPO` is set, append ` --worktree <REPO>` to it (`HELPERS = <PLUGIN_ROOT>/tools/python/code_review_helpers.py --worktree <REPO>`), so every `python3 <HELPERS> <subcommand>` in this file and in the skills it invokes runs against `REPO`. A refusal from `--worktree` exits `3`; stop and surface it.
+
 Then create a session-scoped `CR_DIR` and emit the run plan.
 
 **Do NOT redirect `setup`'s stdout to a file with `>`.** `setup` creates the `cr_dir` directory as a side effect AND prints its result JSON to stdout. A shell-style redirect would try to open `<CR_DIR>/setup.json` for writing before `cr_dir` exists, racing on directory creation. Capture stdout in-memory instead:
@@ -164,6 +174,7 @@ python3 <HELPERS> prepare-run \
   --full-review <FULL_REVIEW> \
   --base-ref-override "<BASE_REF_OVERRIDE>" \
   --scope-args "<SCOPE_ARGS>" \
+  --pin-head "<PIN_HEAD>" \
   --depth <DEPTH> \
   [--pr-number <PR_NUMBER>]
 ```
